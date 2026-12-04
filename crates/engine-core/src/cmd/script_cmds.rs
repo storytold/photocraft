@@ -114,7 +114,9 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         params: r#"{"index":int? (a script in the Scripts Manager's list; its first tag is app.name),"path":str? (a .js or .jsx file),"name":str? (with source),"source":str?} (index, path, or name with source) → {script, running} (the app starts the run; without the app this is an error)"#,
         enabled: always,
-        journal: false,
+        // Recorded into actions as a step. Only the app journals it, through
+        // `Session::journal_app_command` once its run started: this handler always refuses.
+        journal: true,
         run,
     }]
 }

@@ -143,6 +143,20 @@ pub(crate) fn listed_run(cmd: &str, s: &Session, i: usize) -> Result<(String, St
     Ok((e.name, source, e.tags.into_iter().next()))
 }
 
+/// The step a recording keeps for a run of listed script `index`: its file, or its name and text,
+/// so the action runs that script wherever it plays, whatever the list holds by then. Tags stay
+/// out: they are the list's, and a step runs with the app's own `app.name`. `None` for a run by
+/// path or text, which already names its script.
+pub(crate) fn recorded_run(s: &Session, p: &Value) -> Option<Value> {
+    p.get("index")?;
+    let e = s.prefs().scripts.entries.get(index("file.scripts.run", s, p).ok()?)?;
+    match (&e.path, &e.source) {
+        (Some(path), _) => Some(json!({ "path": path })),
+        (None, Some(source)) => Some(json!({ "name": e.name, "source": source })),
+        (None, None) => None,
+    }
+}
+
 /// The list as the commands report it (without stored texts).
 fn listing(s: &Session) -> Value {
     let entries: Vec<Value> = s
@@ -288,6 +302,56 @@ mod tests {
 
     fn session() -> Session {
         crate::session()
+    }
+
+    /// Record an action holding one run of listed script 0, as the app records it.
+    fn recorded(s: &mut Session, action: &str) -> Value {
+        s.execute("actions.record", json!({"name": action})).unwrap();
+        s.journal_app_command("file.scripts.run", json!({"index": 0}));
+        s.execute("actions.stop", json!({})).unwrap();
+        s.execute("actions.get", json!({"action": action})).unwrap()["steps"].clone()
+    }
+
+    /// A recorded run of a listed script names the script, so the action runs it whatever the
+    /// list holds later; its tags stay out of the step.
+    #[test]
+    fn a_recorded_run_of_a_listed_script_keeps_the_script_not_its_place() {
+        let mut s = session();
+        s.execute("file.scripts.load", json!({"name": "second.js", "source": "2", "tags": "T"})).unwrap();
+        let steps = recorded(&mut s, "Second");
+        assert_eq!(steps[0][0], "file.scripts.run");
+        assert_eq!(steps[0][1], json!({"name": "second.js", "source": "2"}), "the step names the script, not index 0, and no tag");
+    }
+
+    /// Played without the app (the command line, an agent's headless engine), a script step
+    /// fails with its reason: the action doesn't end as if it had run.
+    #[test]
+    fn a_script_step_played_without_the_app_fails_with_its_reason() {
+        let mut s = session();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        s.execute("file.scripts.load", json!({"name": "a.js", "source": "1"})).unwrap();
+        recorded(&mut s, "Run A");
+        let played = s.execute("actions.play", json!({"action": "Run A"}));
+        let text = match &played {
+            Ok(v) => v.to_string(),
+            Err(e) => e.to_string(),
+        };
+        assert!(text.contains(crate::script_cmds::NEEDS_THE_APP), "{text}");
+        assert!(played.is_err() || played.as_ref().is_ok_and(|v| v.get("failed").is_some()), "{text}");
+    }
+
+    /// A Photoshop `.atn` file has no PhotoCraft script step: Save Actions refuses an action
+    /// holding one and names the step, rather than writing a file that silently lacks it, and
+    /// `skipUnsupported` leaves it out on request.
+    #[test]
+    fn an_atn_save_names_the_script_step_it_cannot_write() {
+        let mut s = session();
+        s.execute("file.scripts.load", json!({"name": "a.js", "source": "1"})).unwrap();
+        recorded(&mut s, "Run A");
+        let err = s.execute("actions.save", json!({})).unwrap_err().to_string();
+        assert!(err.contains("file.scripts.run") && err.contains("skipUnsupported"), "{err}");
+        let saved = s.execute("actions.save", json!({"skipUnsupported": true})).unwrap();
+        assert_eq!(saved["skipped"][0]["id"], "file.scripts.run", "{saved}");
     }
 
     #[test]

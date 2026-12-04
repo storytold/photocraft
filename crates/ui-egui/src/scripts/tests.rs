@@ -1293,3 +1293,120 @@ fn the_scripts_managers_selection_stays_with_its_script() {
     let starts = log.starts.borrow();
     assert_eq!(starts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["b.js"], "the picked script ran");
 }
+
+/// A script file the tests run by path.
+fn script_file(dir: &tempfile::TempDir, name: &str) -> String {
+    let path = dir.path().join(name);
+    std::fs::write(&path, "1").unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// The steps of action `name`, as `[id, params]` pairs.
+fn steps_of(app: &mut PhotocraftApp, name: &str) -> Vec<Value> {
+    app.run("actions.get", json!({"action": name})).unwrap()["steps"].as_array().cloned().unwrap_or_default()
+}
+
+/// An action recorded while a script runs holds the script, once: not the commands it ran as
+/// well, which would run twice when the action plays.
+#[test]
+fn a_recorded_script_is_one_step_not_its_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script_file(&dir, "make.jsx");
+    let log = Log::default();
+    let mut app = app(vec![vec![Act::Run("layer.new.layer", json!({"name": "From the script"}))]], &log);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("actions.record", json!({"name": "Make"})).unwrap();
+    app.run("file.scripts.run", json!({"path": path})).unwrap();
+    settle(&mut app);
+    app.run("actions.stop", json!({})).unwrap();
+    assert_eq!(layer_names(&app), ["From the script"], "the script ran");
+    let steps = steps_of(&mut app, "Make");
+    assert_eq!(steps, [json!(["file.scripts.run", {"path": path}])], "one step: the script");
+}
+
+/// An action plays its script step to the end before the next step: the script's commands come
+/// first, then the step after it.
+#[test]
+fn an_action_plays_its_script_step_before_the_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script_file(&dir, "first.jsx");
+    let log = Log::default();
+    let mut app = app(vec![vec![], vec![Act::Run("layer.new.layer", json!({"name": "Script"}))]], &log);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    // Recorded with a run whose script does nothing, then a step of the user's own.
+    app.run("actions.record", json!({"name": "Both"})).unwrap();
+    app.run("file.scripts.run", json!({"path": path})).unwrap();
+    settle(&mut app);
+    app.run("layer.new.layer", json!({"name": "After"})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    app.run("layer.delete", json!({})).unwrap();
+    let played = crate::actions::play(&mut app, &json!({"action": "Both"})).unwrap();
+    assert_eq!(played["paused"]["dialog"], PLAYBACK_WAIT, "the playback waits for the script: {played}");
+    assert!(layer_names(&app).is_empty(), "the step after the script waits for it");
+    settle(&mut app);
+    assert_eq!(log.starts.borrow().len(), 2, "the step ran the script");
+    // Bottom first: the script's layer, then the next step's above it.
+    assert_eq!(layer_names(&app), ["Script", "After"], "the script's commands, then the next step");
+}
+
+/// A script that fails ends the playback there, with its error: the steps after it don't run.
+#[test]
+fn a_failing_script_step_ends_the_playback_with_its_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script_file(&dir, "fails.jsx");
+    let log = Log::default();
+    let failing = vec![Act::Emit(ScriptEvent::Finished(Err("Error: nope".into())))];
+    let mut app = app(vec![vec![], failing], &log);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("actions.record", json!({"name": "Fails"})).unwrap();
+    app.run("file.scripts.run", json!({"path": path})).unwrap();
+    settle(&mut app);
+    app.run("layer.new.layer", json!({"name": "After"})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    app.run("layer.delete", json!({})).unwrap();
+    crate::actions::play(&mut app, &json!({"action": "Fails"})).unwrap();
+    settle(&mut app);
+    assert!(layer_names(&app).is_empty(), "the step after the script didn't run");
+    assert!(app.ui.status_error && app.ui.status.contains("nope"), "{}", app.ui.status);
+}
+
+/// A route that plays an action to its end before it answers refuses a script step, which needs
+/// frames to run, instead of answering that the action finished while the script still runs.
+#[test]
+fn a_script_step_is_refused_where_the_playback_cannot_wait_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script_file(&dir, "step.jsx");
+    let log = Log::default();
+    let mut app = app(vec![vec![]], &log);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("actions.record", json!({"name": "Step"})).unwrap();
+    app.run("file.scripts.run", json!({"path": path})).unwrap();
+    settle(&mut app);
+    app.run("actions.stop", json!({})).unwrap();
+    app.programmatic_playback = true;
+    let played = crate::actions::play(&mut app, &json!({"action": "Step"})).unwrap();
+    app.programmatic_playback = false;
+    assert_eq!(played["failed"]["id"], "file.scripts.run", "{played}");
+    assert_eq!(log.starts.borrow().len(), 1, "no second run started");
+}
+
+/// Stopping a playback that waits at a script step stops the script too.
+#[test]
+fn stopping_a_playback_at_its_script_step_stops_the_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script_file(&dir, "long.jsx");
+    let log = Log::default();
+    let mut app = app(vec![vec![], vec![Act::Spin]], &log);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("actions.record", json!({"name": "Long"})).unwrap();
+    app.run("file.scripts.run", json!({"path": path})).unwrap();
+    settle(&mut app);
+    app.run("actions.stop", json!({})).unwrap();
+    crate::actions::play(&mut app, &json!({"action": "Long"})).unwrap();
+    let token = app.scripts.resume_token().expect("the run resumes the playback");
+    crate::actions::stopped(&mut app, token);
+    tick(&mut app, &egui::Context::default());
+    tick(&mut app, &egui::Context::default());
+    assert!(log.cancels.get() >= 1, "the script was stopped");
+    assert!(!app.scripts.running());
+}

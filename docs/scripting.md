@@ -141,6 +141,26 @@ the script's `index`, so the command line and the control channel can do it too.
 policy refuses them, as it refuses other File commands, and it may not set the list in the
 preferences either: a script an agent put there would later run as the user's own.
 
+## Scripts in actions
+
+An action recorded while a script runs keeps the run as one step, `file.scripts.run` with the
+script's file (or, for a script loaded on the web, its name and text): not the commands the script
+ran, which would then run twice. A listed script is recorded by its file, never by its place in
+the Scripts Manager or with its tags. A script whose text is larger than 256 KiB isn't recorded,
+and Script Output says so.
+
+When the action plays from the Actions panel, it waits at the step until the script ends, then
+goes on; the script's commands are part of the action's history step. A script that fails ends the
+playback there with its error, and Stop in the Actions panel stops the script too. Step by Step
+and Pause For wait after the step as after any other.
+
+Where an action is played to its end before the answer comes back (`engine.execute` of
+`actions.play`, the command line, an agent's headless engine), the step fails with its reason
+rather than leaving a script running behind a reply that says the action finished.
+
+A Photoshop `.atn` file has no PhotoCraft script step: Save Actions refuses an action that holds
+one and names the step, and `"skipUnsupported": true` leaves it out on request.
+
 ## Scripts that check the app's name
 
 `app.name` is "PhotoCraft" and `app.version` is "15.0.0", the scripting interface's
@@ -159,7 +179,7 @@ breaks its own host process.
 ## Still to do
 
 - Run the tests on macOS and FreeBSD, and by hand on every platform.
-- Script steps in actions, and scripts in the browser, each in its own pull request.
+- Scripts in the browser, in its own pull request.
 - Interactive palettes (their handlers don't run), and ScriptUI's `tabbedpanel`, `treeview` and
   `image` controls (adding one is an error; `iconbutton` is drawn as a plain button).
 - Text file reads and writes for scripts, within the files the user chose in the run; the Action

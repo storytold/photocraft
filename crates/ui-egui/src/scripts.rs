@@ -334,6 +334,8 @@ struct Active {
     /// The user cancelled its last file picker: the next one asks first, in a dialog with Stop
     /// Script (see [`ask_again`]).
     cancelled_picker: bool,
+    /// The action playback paused at this run's step, which goes on when the run ends.
+    resume: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -347,6 +349,11 @@ struct Open {
 
 impl Runtime {
     /// Whether a script runs.
+    /// The paused action playback the run resumes when it ends: it waits at a script step.
+    pub(crate) fn resume_token(&self) -> Option<u64> {
+        self.run.as_ref().and_then(|a| a.resume)
+    }
+
     pub(crate) fn running(&self) -> bool {
         self.run.is_some() || self.pumping
     }
@@ -398,6 +405,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, start: ScriptStart) -> Result<Value
         windows: std::collections::BTreeMap::new(),
         palettes: std::collections::BTreeMap::new(),
         cancelled_picker: false,
+        resume: None,
     });
     let template = "Running script {name}…";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("name", &name)]);
@@ -408,8 +416,23 @@ pub(crate) fn start(app: &mut PhotocraftApp, start: ScriptStart) -> Result<Value
 /// Why a second run can't start.
 const ALREADY_RUNNING: &str = "A script is already running.";
 
-/// Read the script `params` name (`{"path"}`, or `{"name", "source"}`) and start it.
-fn resolve_and_start(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+/// What a paused action playback waits at while its script step runs (the `dialog` of its
+/// `paused` report).
+pub(crate) const PLAYBACK_WAIT: &str = "__scriptStep";
+
+/// An action step `file.scripts.run`: start the run, and go on with the playback `token` names
+/// when it ends ([`crate::actions::script_step_finished`]). The step was recorded already: the run
+/// isn't recorded again.
+pub(crate) fn run_step(app: &mut PhotocraftApp, params: &Value, token: u64) -> Result<Value, String> {
+    let started = resolve(app, params).and_then(|start_with| start(app, start_with))?;
+    if let Some(a) = app.scripts.run.as_mut() {
+        a.resume = Some(token);
+    }
+    Ok(started)
+}
+
+/// What a run of the script `params` names needs, checked as a run's start checks it.
+fn resolve(app: &PhotocraftApp, params: &Value) -> Result<ScriptStart, String> {
     if app.scripts.running() {
         return Err(tl!(ALREADY_RUNNING).into());
     }
@@ -418,7 +441,24 @@ fn resolve_and_start(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
     }
     // A script from the Scripts Manager's list runs with its first tag as `app.name`.
     let (name, source, app_name) = photocraft_engine::script_cmds::resolve_in(&app.session, params).map_err(|e| e.to_string())?;
-    start(app, ScriptStart { name, source, app_name })
+    Ok(ScriptStart { name, source, app_name })
+}
+
+/// Read the script `params` name (`{"path"}`, `{"name", "source"}` or a listed one's
+/// `{"index"}`) and start it. A run that started is journaled, so an action being recorded keeps
+/// it as a step (a listed script by its file or text, not its place in the list); one whose text
+/// is too large to keep in an action isn't, and says so.
+fn resolve_and_start(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
+    let large = params.get("source").and_then(Value::as_str).is_some_and(|t| t.len() > photocraft_engine::script_list_cmds::MAX_STORED_SOURCE);
+    let started = resolve(app, params).and_then(|start_with| start(app, start_with))?;
+    if large {
+        if app.session.recording.target.is_some() {
+            app.scripts.log_line(tl!("This script's text is too large to keep in an action: it is not recorded."));
+        }
+    } else {
+        app.session.journal_app_command("file.scripts.run", params.clone());
+    }
+    Ok(started)
 }
 
 /// Whether a script can run here: without a script service a run fails with [`NO_SCRIPTS`].
@@ -570,31 +610,65 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ctx.request_repaint_after(WAITING_REPAINT);
         return;
     }
+    // A script step whose playback stopped meanwhile (Stop in the Actions panel) ends with it.
+    if let Some(token) = app.scripts.resume_token()
+        && !app.paused_playbacks.holds(token)
+        && let Some(a) = app.scripts.run.as_mut()
+    {
+        a.resume = None;
+        a.run.cancel();
+    }
+    // The commands a script runs are its own: an action recorded meanwhile holds the script's
+    // step, which runs them again when it plays, not each of them as well.
+    let recording = app.session.recording.target.is_some();
+    let journal = app.session.journal.len();
+    // A command may also fold into the last journal entry (typing, a gesture): kept to put back.
+    let last = if recording { app.session.journal.last().cloned() } else { None };
     // A run waiting at its own dialog sends nothing, but it may still end (its host was killed),
     // so it is pumped all the same. The run is taken out while it pumps, so its commands can go
     // through the app.
-    let Some(mut active) = app.scripts.run.take() else { return };
-    let (automation, gate) = (active.automation, active.gate);
-    app.scripts.pumping = true;
-    let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        active.run.pump(&mut AppCommands { app: &mut *app, automation, gate, budget: &mut active.budget }, PUMP_BUDGET)
-    }));
-    app.scripts.pumping = false;
-    let events = match pumped {
-        Ok(events) => events,
-        Err(panic) => {
-            // The app's guard reports the panic; the run ends with it, and scripts can still
-            // run afterwards: what it had open closes, so a later run isn't held by it.
-            active.run.cancel();
-            close_dialogs(app, ctx, &active);
-            std::panic::resume_unwind(panic);
+    let pump = |app: &mut PhotocraftApp| {
+        let Some(mut active) = app.scripts.run.take() else { return Vec::new() };
+        let (automation, gate) = (active.automation, active.gate);
+        app.scripts.pumping = true;
+        let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            active.run.pump(&mut AppCommands { app: &mut *app, automation, gate, budget: &mut active.budget }, PUMP_BUDGET)
+        }));
+        app.scripts.pumping = false;
+        let events = match pumped {
+            Ok(events) => events,
+            Err(panic) => {
+                // The app's guard reports the panic; the run ends with it, and scripts can still
+                // run afterwards: what it had open closes, so a later run isn't held by it. The
+                // commands it ran stay done, out of an action being recorded.
+                active.run.cancel();
+                close_dialogs(app, ctx, &active);
+                unrecord(app, recording, journal, last.clone());
+                std::panic::resume_unwind(panic);
+            }
+        };
+        // Nothing a command did may start another run meanwhile (`start` refuses while one
+        // pumps); one that did anyway is stopped rather than lost under this one.
+        if let Some(mut other) = app.scripts.run.replace(active) {
+            other.run.cancel();
         }
+        events
     };
-    // Nothing a command did may start another run meanwhile (`start` refuses while one pumps);
-    // one that did anyway is stopped rather than lost under this one.
-    if let Some(mut other) = app.scripts.run.replace(active) {
-        other.run.cancel();
-    }
+    // A playback's script step edits inside the paused action's history step.
+    let events = match app.scripts.resume_token() {
+        Some(token) => match crate::actions::within_paused(app, token, pump) {
+            Ok(events) => events,
+            Err(e) => {
+                if let Some(a) = app.scripts.run.as_mut() {
+                    a.run.cancel();
+                }
+                finish(app, ctx, Err(e));
+                return;
+            }
+        },
+        None => pump(app),
+    };
+    unrecord(app, recording, journal, last);
     for event in events {
         match event {
             ScriptEvent::Output(line) => {
@@ -642,9 +716,30 @@ fn held(app: &PhotocraftApp) -> bool {
         || crate::crop_ui::pending(app)
 }
 
+/// Take what a script's commands journaled back out of an action being recorded (`recording`
+/// when they ran): the journal back to `len` entries, the last as it was before them.
+fn unrecord(app: &mut PhotocraftApp, recording: bool, len: usize, last: Option<(String, Value)>) {
+    if !recording || app.session.recording.target.is_none() {
+        return;
+    }
+    app.session.journal.truncate(len);
+    if let (Some(last), Some(entry)) = (last, app.session.journal.last_mut()) {
+        *entry = last;
+    }
+}
+
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: Result<(), String>) {
     let Some(active) = app.scripts.run.take() else { return };
     close_dialogs(app, ctx, &active);
+    // A playback's script step: the playback goes on, or ends with the script's error, and says so.
+    if let Some(token) = active.resume {
+        if let Err(message) = &result {
+            app.scripts.log_line(message);
+            app.scripts.output_open = true;
+        }
+        crate::actions::script_step_finished(app, token, &active.name, result);
+        return;
+    }
     match &result {
         Ok(()) => {
             let template = "Ran script {name}";

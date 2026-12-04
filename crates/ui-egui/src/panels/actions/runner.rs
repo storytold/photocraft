@@ -56,10 +56,12 @@ pub(crate) fn play_targets(app: &mut PhotocraftApp, targets: &[usize], from: usi
     Ok(last)
 }
 
-/// The dialog a paused playback waits at: a step dialog by id, Check Spelling, or Step by Step and
-/// Pause For's wait before the next step.
+/// The dialog a paused playback waits at: a step dialog by id, Check Spelling, Step by Step and
+/// Pause For's wait before the next step, or a script step's run.
 fn waiting_dialog(paused: &Value) -> Option<&Value> {
-    paused.get("dialog").filter(|d| d.is_u64() || matches!(d.as_str(), Some(crate::type_panels_ui::SPELLING | playback::PLAYBACK_TIMER)))
+    paused
+        .get("dialog")
+        .filter(|d| d.is_u64() || matches!(d.as_str(), Some(crate::type_panels_ui::SPELLING | playback::PLAYBACK_TIMER | crate::scripts::PLAYBACK_WAIT)))
 }
 
 /// The token of the paused playback waiting at `dialog` (see [`waiting_dialog`]).
@@ -67,6 +69,7 @@ fn paused_token(app: &PhotocraftApp, dialog: &Value) -> Option<u64> {
     match dialog.as_u64() {
         Some(id) => app.paused_playbacks.paused.iter().find(|(_, p)| p.dialog.is_some_and(|d| d.value() == id)).map(|(token, _)| *token),
         None if dialog.as_str() == Some(playback::PLAYBACK_TIMER) => playback::waiting(app),
+        None if dialog.as_str() == Some(crate::scripts::PLAYBACK_WAIT) => app.scripts.resume_token(),
         None => app.ui.type_panels.spell.as_ref().and_then(|d| d.resume),
     }
 }
@@ -543,6 +546,26 @@ impl ActionRunner for ShellRunner<'_> {
             }
             return self.pause(json!({"step": i, "id": id, "dialog": crate::type_panels_ui::SPELLING}));
         }
+        // A script step runs in the app, over frames; the playback goes on when the script ends
+        // (`script_step_finished`), its commands inside the action's history step.
+        if id == "file.scripts.run" {
+            // This route plays the action to its end before it answers, and a script needs frames
+            // to run: refused, not left running behind a reply that says the action finished.
+            if self.app.programmatic_playback {
+                return StepOutcome::Failed(
+                    tl!("A script step can't run on this route, which plays the action to its end before it answers. Play the action from the Actions panel.")
+                        .into(),
+                );
+            }
+            let token = self.app.paused_playbacks.pause(action.name.clone(), i + 1, self.app.session.authorize);
+            return match crate::scripts::run_step(self.app, &p, token) {
+                Ok(_) => self.pause(json!({"step": i, "id": id, "dialog": crate::scripts::PLAYBACK_WAIT})),
+                Err(error) => {
+                    drop(self.app.paused_playbacks.take(token));
+                    StepOutcome::Failed(error)
+                }
+            };
+        }
         let app = &mut *self.app;
         let target = app.session.active().map(|d| d.doc.id);
         let result = match id {
@@ -996,6 +1019,11 @@ impl PausedPlaybacks {
         self.last
     }
 
+    /// Whether the playback `token` names is still paused, waiting to go on.
+    pub(crate) fn holds(&self, token: u64) -> bool {
+        self.paused.contains_key(&token)
+    }
+
     /// Consume the continuation `token` names; an expired token identifies no playback.
     fn take(&mut self, token: u64) -> Option<PausedPlayback> {
         self.paused.remove(&token)
@@ -1115,6 +1143,54 @@ pub(crate) fn prepare_history(app: &mut PhotocraftApp, token: u64) -> Result<(),
         return Err(e.to_string());
     }
     Ok(())
+}
+
+/// Run `f` (a script step's commands) inside the history step of the action paused at `token`, as
+/// a paused dialog's own command runs ([`prepare_history`]), and suspend it again after. `Err`
+/// when the playback is gone or its history can't be taken up again; `f` didn't run then.
+pub(crate) fn within_paused<T>(app: &mut PhotocraftApp, token: u64, f: impl FnOnce(&mut PhotocraftApp) -> T) -> Result<T, String> {
+    let history = app.paused_playbacks.paused.get(&token).ok_or("the action playing this script has stopped")?.history.clone();
+    prepare_history(app, token)?;
+    let out = f(app);
+    if let Some(history) = history {
+        let suspended = history.suspend_after_edit(&mut app.session);
+        let Some(paused) = app.paused_playbacks.paused.get_mut(&token) else {
+            // The playback ended while the script's commands ran: close the scope taken up above.
+            actions_cmds::finish_pending_history(&mut app.session);
+            return Ok(out);
+        };
+        match suspended {
+            Ok(rebound) => paused.history = Some(rebound),
+            Err(e) => {
+                paused.history = Some(history);
+                actions_cmds::finish_pending_history(&mut app.session);
+                return Err(e.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A playback's script step ended: the action goes on after it, or ends with the script's error.
+pub(crate) fn script_step_finished(app: &mut PhotocraftApp, token: u64, name: &str, result: Result<(), String>) {
+    match result {
+        // Step by Step and Pause For wait after it, as after any step another one follows;
+        // `resume` reports its own failure in the status bar.
+        Ok(()) => {
+            let follows = app.paused_playbacks.paused.get(&token).is_some_and(|p| {
+                app.session.actions().list.actions().iter().find(|a| a.name == p.action).is_some_and(|a| a.enabled_steps().any(|(i, _)| i >= p.from))
+            });
+            match playback::step_pause(app).filter(|_| follows) {
+                Some(wait) => playback::resume_after(app, token, wait),
+                None => drop(resume(app, token)),
+            }
+        }
+        Err(error) => {
+            let step = app.paused_playbacks.paused.get(&token).map_or(0, |p| p.from.saturating_sub(1));
+            abandoned(app, token);
+            report_play(app, &json!({"failed": {"step": step, "id": "file.scripts.run", "script": name, "error": error}}));
+        }
+    }
 }
 
 /// Check Spelling owns each correction only while it runs; the open window owns a bound token.

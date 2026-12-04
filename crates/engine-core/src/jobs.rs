@@ -1968,6 +1968,16 @@ impl Session {
         }
     }
 
+    /// Journal `id` with `params` as a command that ran, for one the app ran itself rather than
+    /// through [`Session::execute`]: `file.scripts.run`, whose run needs the app's script host. An
+    /// action being recorded keeps it as a step, as it keeps an executed command (with the
+    /// command's own recorded form, see [`crate::hooks::Hooks::recorded_steps`]).
+    pub fn journal_app_command(&mut self, id: &str, params: Value) {
+        let before = crate::actions_record::Before::capture(self);
+        let automation = self.authorize.is_some();
+        self.after_command(id, params, true, automation, None, None, &before);
+    }
+
     /// Bookkeeping after a command (or a job's apply) succeeded.
     ///
     /// `nested_from` is the journal length when the command started. A replayable command stands
