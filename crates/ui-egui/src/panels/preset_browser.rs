@@ -419,8 +419,8 @@ fn paint_gradient(cx: &ContentPainterCx, rect: Rect, stops: &[(f32, [f32; 4])]) 
     cx.with_draw(|draw| draw.stroke(&PaintShape::Rect(rect, radius), StrokeWidth::Thin, edge));
 }
 
-/// Window › Gradients: a click selects the gradient for the Gradient tool, a double click or a drop on the canvas
-/// applies it.
+/// Window › Gradients: a click selects the gradient for the Gradient tool, a double click opens its inline rename,
+/// and a drop on the canvas applies it.
 pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // PLAN: the current-gradient strip above the browser needs a painter component; the browser's selected row shows it.
     let (names, inputs) = gradient_inputs(app);
@@ -1239,6 +1239,10 @@ mod tool_presets_row_tooltip_tests;
 #[cfg(test)]
 #[path = "tool_presets_row_icon_tests.rs"]
 mod tool_presets_row_icon_tests;
+
+#[cfg(test)]
+#[path = "preset_panels/tool_presets_highlight_tests.rs"]
+mod tool_presets_highlight_tests;
 
 #[cfg(test)]
 #[path = "gradients_panel_thumbnail_tests.rs"]
