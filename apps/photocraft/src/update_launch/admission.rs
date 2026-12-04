@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, TryLockError};
-use std::io::{Read as _, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use craft::platform::owner_only;
@@ -248,9 +248,14 @@ fn retire_if_drained(root: &Path, expected: &Grant) -> Result<ReleaseCheck, Stri
     if close_receipt(&actual)? != expected || read_record::<CloseReceipt>(&receipt)? != expected {
         return Err("the update close receipt does not match the current writer grant".into());
     }
-    move_without_replace(&root.join(GRANT_NAME), &directory.join(RETIRED_NAME))
-        .map_err(|error| format!("could not retire the closed update writer grant: {error}"))?;
-    Ok(ReleaseCheck::Released)
+    match move_without_replace(&root.join(GRANT_NAME), &directory.join(RETIRED_NAME)) {
+        Ok(()) => Ok(ReleaseCheck::Released),
+        Err(error) if matches!(
+            error.raw_os_error(),
+            Some(code) if code == winsafe::co::ERROR::SHARING_VIOLATION.raw() as i32 || code == winsafe::co::ERROR::LOCK_VIOLATION.raw() as i32
+        ) => Ok(ReleaseCheck::Waiting),
+        Err(error) => Err(format!("could not retire the closed update writer grant: {error}")),
+    }
 }
 
 #[derive(Debug)]
@@ -384,10 +389,10 @@ fn publish_once(destination: &Path, record: &impl Serialize) -> Result<Publicati
     })
 }
 
-fn move_without_replace(from: &Path, to: &Path) -> Result<(), String> {
-    let from = from.to_str().ok_or("the update record staging path is not Unicode")?;
-    let to = to.to_str().ok_or("the update record path is not Unicode")?;
-    winsafe::MoveFileEx(from, Some(to), winsafe::co::MOVEFILE::WRITE_THROUGH).map_err(|error| error.to_string())
+fn move_without_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let from = from.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the update record staging path is not Unicode"))?;
+    let to = to.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the update record path is not Unicode"))?;
+    winsafe::MoveFileEx(from, Some(to), winsafe::co::MOVEFILE::WRITE_THROUGH).map_err(|error| io::Error::from_raw_os_error(error.raw() as i32))
 }
 
 pub(super) fn authorize_offer(directory: &Path, expected: &Ready, path: &str) -> Result<GrantedDocument, String> {
@@ -546,8 +551,13 @@ mod tests {
         assert!(retire_if_drained(root.path(), &grant).is_err());
         assert!(root.path().join(GRANT_NAME).is_file());
         fs::write(&close_path, bootstrap_frame(&close_receipt(&grant).unwrap()).unwrap()).unwrap();
+        let grant_path = root.path().join(GRANT_NAME);
+        let reader = pinned_regular_file(&grant_path).unwrap();
+        assert!(matches!(retire_if_drained(root.path(), &grant), Ok(ReleaseCheck::Waiting)));
+        assert!(grant_path.is_file());
+        drop(reader);
         assert!(matches!(retire_if_drained(root.path(), &grant), Ok(ReleaseCheck::Released)));
-        assert!(!root.path().join(GRANT_NAME).exists());
+        assert!(!grant_path.exists());
         assert!(directory.join(RETIRED_NAME).is_file());
     }
 }
