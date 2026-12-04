@@ -34,7 +34,7 @@ JOBS = {
 # Colour codes; `gh run view --log` prints the escape character as the two characters `^[`.
 ANSI = re.compile(r'(?:\x1b|\^\[)\[[0-9;]*m')
 # nextest's final status line of a test: `PASS [   1.673s] (   1/4515) <binary-id> <test name>`.
-RESULT = re.compile(r'\b(?:PASS|FAIL|FLAKY|LEAK|LEAK-FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGBUS|SIGILL|ABORT) \[\s*([\d.]+)s\] (?:\(\s*\d+/\d+\) )?(\S+) (.+?)\s*$')
+RESULT = re.compile(r'\b(?:PASS|FAIL|FLAKY|LEAK|LEAK-FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGBUS|SIGILL|ABORT) \[\s*([\d.]+)s\] (?:\(\s*\d+/\d+\) )?(\S+) (.*\S|.)\s*$')
 BOUNDARY = re.compile(
     r'\b(?:Nextest run ID [a-f0-9-]{36} with nextest profile: (?P<profile>\S+)[ \t]*$'
     r'|Summary\s+\[\s*[\d.]+s\]\s+(?P<total>\d+) tests? run: (?P<passed>\d+) passed\b)', re.MULTILINE
@@ -142,6 +142,12 @@ def gh(*args):
     return subprocess.run(['gh', *args], check=True, capture_output=True, text=True).stdout
 
 
+def run_id(value):
+    if not re.fullmatch(r'[1-9][0-9]*', value):
+        raise argparse.ArgumentTypeError('expected a positive numeric GitHub Actions ID')
+    return value
+
+
 def timing_jobs(os_name, jobs):
     """Return the complete, successful set of timing shards, or reject the refresh."""
     pattern, skip = JOBS[os_name]
@@ -171,11 +177,12 @@ def timing_jobs(os_name, jobs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('run')
+    parser.add_argument('run', type=run_id)
     parser.add_argument('--repo', default='storytold/photocraft')
     parser.add_argument('--force', action='store_true', help='allow an incomplete run or one other than a main push or nightly run')
     args = parser.parse_args()
-    run = json.loads(gh('run', 'view', args.run, '-R', args.repo, '--json', 'databaseId,event,headBranch,status,jobs'))
+    repo_flag = f'--repo={args.repo}'
+    run = json.loads(gh('run', 'view', repo_flag, '--json', 'databaseId,event,headBranch,status,jobs', '--', args.run))
     reason = refusal(run)
     if reason and not args.force:
         sys.exit(reason)
@@ -187,7 +194,10 @@ def main():
     for os_name, jobs in selected.items():
         times = {}
         for job in jobs:
-            log = gh('run', 'view', '-R', args.repo, '--job', str(job['databaseId']), '--log')
+            job_id = job['databaseId']
+            if type(job_id) is not int or job_id <= 0:
+                sys.exit('cannot refresh timings: invalid job ID')
+            log = gh('run', 'view', repo_flag, '--job', str(job_id), '--log')
             try:
                 found = complete_timings(log)
             except ValueError as error:
