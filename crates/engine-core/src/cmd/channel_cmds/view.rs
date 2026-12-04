@@ -38,6 +38,11 @@ pub struct ChannelView {
 }
 
 impl ChannelView {
+    /// Regular alpha channels share the layer-mask swatches; spot channels keep the pixel pair.
+    pub fn targets_alpha_swatches(&self, doc: &Document) -> bool {
+        matches!(self.target, ChannelTarget::Alpha(i) if doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()))
+    }
+
     pub fn color_selection(&self, count: usize) -> Option<crate::color_channels::ColorChannels> {
         crate::color_channels::from_view(self, count)
     }
