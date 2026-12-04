@@ -9,7 +9,7 @@ use std::cell::RefCell;
 
 use craft::behavior::geometry::{Constraint, SelectionOperation};
 use craft::behavior::kurbo::{Point, Rect};
-use craft::behavior::{CancelReason, Cursor, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
+use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{
     DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectionDrag, SelectionProbe,
     SelectionShape, drag_kind,
@@ -157,8 +157,13 @@ impl InsideSelectionDrag {
         }
     }
 
-    /// The marquee's cursor over the selection: the move cursor for the outline, kept while the drag runs.
+    /// The marquee's cursor over the selection: the move cursor for the outline, kept while the drag runs. The
+    /// marquees' own plain arrow during the drag (#18122) was measured only for them, so these tools keep the move
+    /// cursor.
     pub(crate) fn cursor(&mut self, probe: &dyn SelectionProbe, cx: &ToolContext<'_>) -> Cursor {
+        if let SelectPhase::Dragging(SelectionDrag { kind: DragKind::Outline, .. }) = self.phase() {
+            return CursorIcon::Move.into();
+        }
         self.marquee.pass(probe).cursor(cx)
     }
 
