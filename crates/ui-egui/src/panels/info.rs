@@ -1,5 +1,6 @@
 use craft::color_ui::ui::{InfoColor, InfoMeasure, InfoPanel, InfoReadings, SamplerReadout};
 use craft::ui::runtime::env::Label;
+use photocraft_engine::prefs::{Unit, UnitsAndRulers};
 
 use super::{PhotocraftApp, Value, json};
 use crate::canvas::document_display::CanvasHost;
@@ -48,8 +49,21 @@ fn pointer_cmyk_sample(app: &mut PhotocraftApp, (x, y): (i32, i32)) -> Option<[f
 
 /// The Info panel's W and H for a size of `wh` px (the selection's or the pending crop frame's):
 /// both go through the ruler unit's formatter at `dpi`, percent of the document's `extent`.
-pub(crate) fn wh_readout(ur: &photocraft_engine::prefs::UnitsAndRulers, dpi: f64, extent: [f64; 2], wh: [f64; 2]) -> [String; 2] {
+pub(crate) fn wh_readout(ur: &UnitsAndRulers, dpi: f64, extent: [f64; 2], wh: [f64; 2]) -> [String; 2] {
     [ur.format(wh[0], dpi, extent[0]), ur.format(wh[1], dpi, extent[1])]
+}
+
+/// A position in the Info panel uses fixed decimals and marks percentages.
+fn position_readout(units: &UnitsAndRulers, px: f64, dpi: f64, extent: f64) -> Label {
+    let unit = units.rulers;
+    let decimals = if unit == Unit::Millimeters { 1 } else { unit.decimals() };
+    let value = unit.from_px(px, dpi, extent, units.point_size.per_inch());
+    // Keep the existing half-away-from-zero rounding, including a half tenth of a percent.
+    let scale = 10f64.powi(decimals as i32);
+    let rounded = (value * scale).round() / scale;
+    let rounded = if rounded == 0.0 { 0.0 } else { rounded };
+    let suffix = if unit == Unit::Percent { "%" } else { "" };
+    Label::from(format!("{rounded:.decimals$}{suffix}"))
 }
 
 /// The Info panel's ruler cells (#11991), shown while the Ruler tool is active and a ruler is
@@ -126,7 +140,7 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         InfoColor::from_parts([byte(c[0]), byte(c[1]), byte(c[2])], cmyk.map(|v| v.clamp(0, 100) as u8))
     });
     // Measured from the rulers' zero point (#2955).
-    let at = |axis: usize, px: f64| Label::from(units.format(px - origin[axis], dpi, extent[axis]));
+    let at = |axis: usize, px: f64| position_readout(&units, px - origin[axis], dpi, extent[axis]);
     let position = match (&ruler, guide) {
         (Some(r), _) => Some([at(0, r.point[0]), at(1, r.point[1])]),
         (None, Some(g)) if g.along == craft::behavior::Axis::Y => Some([at(0, g.position), Label::Empty]),
@@ -157,6 +171,9 @@ fn channels<const N: usize>(v: &Value) -> Option<[u8; N]> {
 /// unit and the same RGB/CMYK readout as the pointer (one composite pixel each). A point with no colour
 /// to read is left out.
 pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Label; 2])> {
+    if app.ui.analysis.hide_color_samplers {
+        return Vec::new();
+    }
     let readouts = sampler_readouts(app);
     let Some(st) = app.session.active() else { return Vec::new() };
     let (size, dpi) = (st.doc.size, f64::from(st.doc.resolution_dpi));
@@ -171,7 +188,7 @@ pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Lab
             let number = usize::try_from(s["number"].as_i64().unwrap_or(0)).unwrap_or(0);
             // The point sits on its pixel's centre (#11725); the row names the pixel, as the pointer row does.
             let (x, y) = (at.0.floor(), at.1.floor());
-            let labels = [Label::from(units.format(x, dpi, f64::from(size.width))), Label::from(units.format(y, dpi, f64::from(size.height)))];
+            let labels = [position_readout(units, x, dpi, f64::from(size.width)), position_readout(units, y, dpi, f64::from(size.height))];
             Some((SamplerReadout::from_values(number, [x as i64, y as i64], rgb, cmyk), labels))
         })
         .collect()
@@ -229,8 +246,75 @@ mod tests {
         app.run("view.colorSamplers.add", json!({"x": 8, "y": 8})).unwrap();
         assert_eq!(sampler_readouts(&mut app).len(), 2, "so does a new sampler");
     }
+
+    /// Hovering the canvas or dragging the Eyedropper updates `hover_doc` and the Info panel's
+    /// colour and position readouts; leaving the canvas clears them (#16654).
+    #[test]
+    fn canvas_hover_and_eyedropper_drag_update_info_readings() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+
+        use crate::canvas::document_display::CanvasHost;
+        use crate::state::{Tool, View};
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+        app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "pixels"})).unwrap();
+        app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        app.session
+            .edit("blue half", |doc, active| {
+                let id = active.unwrap();
+                let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+                surf.fill_rect(photocraft_geom::Rect::new(50, 0, 100, 100), &[0.0, 0.0, 1.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+        // The image layer's task bar (#16482) would cover part of this small canvas.
+        app.ui.panels.context_task_bar = false;
+        let mut view = View { zoom: 1.0, center: [50.0, 50.0], doc_size: [100, 100], ..Default::default() };
+        view.clear_pending();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
+        let step = |app: &mut PhotocraftApp, events: Vec<Event>| {
+            let input = RawInput { screen_rect: Some(rect), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, view.clone(), true);
+            });
+            out.textures_delta.clear();
+        };
+
+        // Hover over the red half: Info reports red and (20, 30).
+        step(&mut app, vec![Event::PointerMoved(pos2(20.5, 30.5))]);
+        let r = readings(&mut app, &[]);
+        assert_eq!(r.color.map(|c| c.rgb), Some([255, 0, 0]), "hovered red pixel");
+        let pos = r.position.expect("hovered position");
+        assert!(pos[0].as_str().starts_with("20") && pos[1].as_str().starts_with("30"), "got {pos:?}");
+
+        // Dragging the Eyedropper into the blue half keeps updating the Info readout.
+        app.ui.tool = Tool::Eyedropper;
+        step(&mut app, vec![Event::PointerButton { pos: pos2(20.5, 30.5), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        step(&mut app, vec![Event::PointerMoved(pos2(75.5, 40.5))]);
+        let r = readings(&mut app, &[]);
+        assert_eq!(r.color.map(|c| c.rgb), Some([0, 0, 255]), "dragged blue pixel");
+        let pos = r.position.expect("dragged position");
+        assert!(pos[0].as_str().starts_with("75") && pos[1].as_str().starts_with("40"), "got {pos:?}");
+
+        // Releasing and leaving the canvas clears the readings.
+        step(&mut app, vec![Event::PointerButton { pos: pos2(75.5, 40.5), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        step(&mut app, vec![Event::PointerGone]);
+        let r = readings(&mut app, &[]);
+        assert_eq!(r.color, None, "cleared after leaving canvas");
+        assert_eq!(r.position, None, "position cleared after leaving canvas");
+    }
 }
 
 #[cfg(test)]
 #[path = "info_ruler_tests.rs"]
 mod info_ruler_tests;
+
+#[cfg(test)]
+#[path = "info_unit_format_tests.rs"]
+mod info_unit_format_tests;
+
+#[cfg(test)]
+#[path = "info_color_samplers_toggle_tests.rs"]
+mod info_color_samplers_toggle_tests;
