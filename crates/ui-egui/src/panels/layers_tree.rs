@@ -16,7 +16,7 @@ use craft::layers::ui::tree::{
 };
 use craft::theme::LabelColor as UiLabel;
 use craft::ui::contract::{Entry, MemoProps, PlainData, ReorderMove, Tracked};
-use craft::ui::list::{ThumbAspect, ThumbSize};
+use craft::ui::list::{LabelUnderline, ThumbAspect, ThumbSize};
 use craft::ui::menu::MenuRow;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
@@ -371,6 +371,15 @@ impl LayerTree for PhotoLayers {
         info.background = doc.is_background(l.id);
         info.renamable = !info.background;
         info.clipped = l.clipped;
+        // A clipping base, an unclipped layer with the layer directly above it clipped, has its name underlined (#20352).
+        let siblings: &[Layer] = match index.parent(*id) {
+            Some(p) => self.layer(&p).and_then(Layer::children).unwrap_or_default(),
+            None => &doc.layers,
+        };
+        let above = siblings.iter().position(|s| s.id == *id).and_then(|i| siblings.get(i + 1));
+        if !l.clipped && above.is_some_and(|a| a.clipped) {
+            info.underline = LabelUnderline::Solid;
+        }
         info.linked = l.link_group.is_some();
         info.blend_key = l.blend.key().to_string();
         info.blend_label = (!matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough)).then(|| tl!(l.blend.label()).to_string());
@@ -1313,3 +1322,7 @@ mod layers_row_menu_shortcut_hints_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_leave_out_tests.rs"]
 mod layers_row_menu_leave_out_tests;
+
+#[cfg(test)]
+#[path = "../layers_clipping_base_underline_tests.rs"]
+mod layers_clipping_base_underline_tests;
