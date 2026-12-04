@@ -110,7 +110,13 @@ pub(crate) fn inactive_pick(app: &PhotocraftApp, idx: usize, at: [f64; 2]) -> Op
     let zoom = app.ui.views.get(idx).map_or(1.0, |view| f64::from(view.zoom));
     let source = SampleLayers::parse(options.source.id())?;
     let view = &st.channel_view;
-    let plane = if let Some((mask, _)) = view.shown_layer_mask(&st.doc) {
+    let shown_mask = view.shown_layer_mask(&st.doc);
+    let mask_source = matches!(options.source, SampleSource::Current | SampleSource::CurrentAndBelow);
+    let plane = if view.target == ChannelTarget::Composite
+        && let Some(channel) = &st.doc.quick_mask
+    {
+        Some(&channel.surface)
+    } else if mask_source && let Some((mask, _)) = shown_mask {
         Some(&mask.surface)
     } else {
         match view.target {
@@ -118,7 +124,6 @@ pub(crate) fn inactive_pick(app: &PhotocraftApp, idx: usize, at: [f64; 2]) -> Op
             ChannelTarget::LayerMask if matches!(options.source, SampleSource::Current | SampleSource::CurrentAndBelow) => {
                 st.doc.layer(st.active_layer?).and_then(|layer| layer.mask.as_ref()).map(|mask| &mask.surface)
             }
-            ChannelTarget::Composite => st.doc.quick_mask.as_ref().map(|channel| &channel.surface),
             _ => None,
         }
     };
@@ -128,7 +133,7 @@ pub(crate) fn inactive_pick(app: &PhotocraftApp, idx: usize, at: [f64; 2]) -> Op
     if matches!(view.target, ChannelTarget::Alpha(_) | ChannelTarget::VectorMask) {
         return None;
     }
-    let composite = view.target == ChannelTarget::Composite;
+    let composite = view.target == ChannelTarget::Composite && shown_mask.is_none();
     if composite && let Some((rgb, inks)) = native_color_in(st, at, size, zoom, source) {
         let target = app.session.active().map(|state| state.doc.as_ref());
         return Some((rgb, same_cmyk_space(&st.doc, target).then_some(inks)));
