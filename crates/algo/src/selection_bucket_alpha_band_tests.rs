@@ -194,6 +194,25 @@ mod surfaces {
     }
 
     #[test]
+    fn opaque_seed_distinguishes_rounded_zero_from_exact_zero_at_maximum_tolerance() {
+        let area = Rect::new(-2, -1, 2, 0);
+        let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
+        for (x, alpha) in [1.0, 1.0 / 65535.0, 0.0, 1.0].into_iter().enumerate() {
+            surface.write_pixel(area.x0 + x as i32, area.y0, &[0.5, 0.25, 0.75, alpha]);
+        }
+        let img = rgba8_image(&surface, area);
+        assert_eq!((img[1][3], img[2][3]), (0, 0));
+        for contiguous in [false, true] {
+            for anti_alias in [false, true] {
+                let region = wand_region_bucket(&img, area, (-2, -1), 255.0, contiguous, anti_alias, BucketAlpha::Stepped16(&surface)).unwrap();
+                assert_eq!(region.at(-1, -1), 1.0, "off-step alpha uses the legacy band");
+                assert_eq!(region.at(0, -1), 0.0, "exact zero is a barrier and has no fringe");
+                assert_eq!(region.at(1, -1), if contiguous { 0.0 } else { 1.0 }, "only the global fill reaches across the barrier");
+            }
+        }
+    }
+
+    #[test]
     fn unmeasured_modes_float_depth_and_locked_transparency_keep_the_previous_rule() {
         let area = Rect::new(0, 0, 2, 1);
         let bytes = [100, 100, 100, 40, 120, 120, 120, 197];

@@ -16,6 +16,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "quickMask.noPixelsSelected",
     "objectSelection.notFound",
     "layer.layerMask.replace",
+    "spotHealing.altClick",
     "layer.vectorMask.trash",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
@@ -334,6 +335,16 @@ pub fn specs() -> Vec<CommandSpec> {
             menus,
             true
         ),
+        CommandSpec {
+            id: super::save_formats::COMMAND,
+            label: "Customize Save Dialog File Formats…",
+            menu: &["Edit"],
+            shortcut: None,
+            params: r#"{"list":true?,"enabled":[str,…]?,"disabled":[str,…]?} (omit all keys or pass list alone to read; pass both orders to replace them)"#,
+            enabled: always,
+            run: super::save_formats::command,
+            journal: false,
+        },
         spec!(
             "edit.toolbar",
             "Toolbar…",

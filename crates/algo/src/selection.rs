@@ -723,11 +723,10 @@ fn region_levels_by_rule(
     let seed_px = px((seed.1 - area.y0) as usize * w + (seed.0 - area.x0) as usize);
     let target = reference.unwrap_or(seed_px);
     let tol = (tolerance + 1e-3).floor().max(0.0) as i32;
-    // Copying a selection can leave RGB under zero alpha. Those invisible colours must not
-    // split a transparent region into pieces, as if the copied source were still visible.
-    let stepped_seed = match rule {
-        MatchRule::Bucket(BucketAlpha::Stepped16(surface)) => alpha_on_8bit_step(surface, seed.0, seed.1),
-        _ => true,
+    // Only a visible RGB/16 seed on an exact 8-bit step can need candidate alpha reads.
+    let stepped_surface = match rule {
+        MatchRule::Bucket(BucketAlpha::Stepped16(surface)) if target[3] != 0 && alpha_on_8bit_step(surface, seed.0, seed.1) => Some(surface),
+        _ => None,
     };
     let similar = |i: usize| {
         let p = px(i);
@@ -736,23 +735,23 @@ fn region_levels_by_rule(
                 (target[3] == 0 && p[3] == 0) || (distance.rgb_levels(p, target) <= tol && p[3].saturating_sub(target[3]).saturating_abs() <= tol)
             }
             MatchRule::Bucket(alpha) => {
-                let visible_class = match alpha {
-                    BucketAlpha::Visible => true,
-                    BucketAlpha::Stepped16(surface) => stepped_seed && alpha_on_8bit_step(surface, area.x0 + (i % w) as i32, area.y0 + (i / w) as i32),
-                    BucketAlpha::Band => false,
-                };
-                if visible_class {
-                    if target[3] == 0 { p[3] == 0 } else { p[3] != 0 && distance.rgb_levels(p, target) <= tol }
+                let visible = p[3] != 0;
+                if target[3] == 0 {
+                    // Hidden colour does not split a transparent region.
+                    return !visible;
+                }
+                if matches!(alpha, BucketAlpha::Visible) {
+                    return visible && distance.rgb_levels(p, target) <= tol;
+                }
+                if (!visible && target[3] != 255) || distance.rgb_levels(p, target) > tol {
+                    return false;
+                }
+                let band = p[3].saturating_sub(target[3]).saturating_abs() <= tol || (target[3] != 255 && p[..3] == target[..3]);
+                // Read native alpha only when switching rules would change this pixel's match.
+                if band != visible && stepped_surface.is_some_and(|surface| alpha_on_8bit_step(surface, area.x0 + (i % w) as i32, area.y0 + (i / w) as i32)) {
+                    visible
                 } else {
-                    match target[3] {
-                        0 => p[3] == 0,
-                        255 => distance.rgb_levels(p, target) <= tol && p[3].saturating_sub(255).saturating_abs() <= tol,
-                        _ => {
-                            p[3] != 0
-                                && distance.rgb_levels(p, target) <= tol
-                                && (p[..3] == target[..3] || p[3].saturating_sub(target[3]).saturating_abs() <= tol)
-                        }
-                    }
+                    band
                 }
             }
         }
