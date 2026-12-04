@@ -323,10 +323,7 @@ fn equal_gaps(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect,
     let ur = &app.session.prefs().units_and_rulers;
     let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, false);
     let label = |gap: &EqualGap| {
-        let extent = f64::from(match gap.along {
-            Axis::X => size.width,
-            Axis::Y => size.height,
-        });
+        let extent = f64::from(if gap.along == Axis::Y { size.height } else { size.width });
         format!("{} {}", ur.format(gap.len(), dpi, extent), ur.rulers.suffix())
     };
     cx.add_measures(targets.equal_gaps(moved).iter().map(|gap| Measure::gap(gap).labelled(label(gap))));

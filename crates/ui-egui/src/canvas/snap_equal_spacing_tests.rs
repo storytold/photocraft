@@ -91,11 +91,12 @@ fn the_suspend_key_marks_no_gaps() {
 
 #[test]
 fn a_column_of_unequal_sizes_follows_the_same_rule_turned() {
-    // A (100,50)-(300,150), C (120,250)-(220,310); B (600,500)-(750,580) dragged to (145,410)-(295,490).
-    let mut app = document(&[("A", [100, 50, 200, 100]), ("C", [120, 250, 100, 60]), ("B", [600, 500, 150, 80])], true, true);
-    let measures = drag(&mut app, [675.0, 540.0], [-455.0, -90.0], egui::Modifiers::NONE);
+    // A (100,50)-(300,150), C (120,300)-(220,360); B (600,680)-(750,760) dragged to (145,510)-(295,590). The gaps are
+    // wide enough that no other edge, the document centre or B's own former edges are in snap reach.
+    let mut app = document(&[("A", [100, 50, 200, 100]), ("C", [120, 300, 100, 60]), ("B", [600, 680, 150, 80])], true, true);
+    let measures = drag(&mut app, [675.0, 720.0], [-455.0, -170.0], egui::Modifiers::NONE);
     let ends = ends(&measures);
     assert_eq!(ends.len(), 2, "{measures:?}");
-    assert!(ends.contains(&(Point::new(185.0, 150.0), Point::new(185.0, 250.0))), "A to C at x 185: {ends:?}");
-    assert!(ends.contains(&(Point::new(195.0, 310.0), Point::new(195.0, 410.0))), "C to B at x 195: {ends:?}");
+    assert!(ends.contains(&(Point::new(185.0, 150.0), Point::new(185.0, 300.0))), "A to C at x 185: {ends:?}");
+    assert!(ends.contains(&(Point::new(195.0, 360.0), Point::new(195.0, 510.0))), "C to B at x 195: {ends:?}");
 }
