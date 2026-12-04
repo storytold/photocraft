@@ -762,6 +762,7 @@ impl LiveDab {
         // its accumulated coverage isn't used here, and each effect rasterizes its own footprint.
         let ctx = photocraft_paint::BrushContext::new(&stroke.brush);
         let generator = photocraft_paint::dynamics::DabGenerator::new(&stroke.brush, 1.0);
+        let generator = if cmd == "paint.backgroundEraser" { generator.for_background_eraser() } else { generator };
         let mut live = Self {
             doc: std::sync::Arc::new(doc),
             cmd: cmd.into(),

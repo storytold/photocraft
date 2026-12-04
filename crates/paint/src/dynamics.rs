@@ -269,6 +269,7 @@ pub struct PathWalker {
     last: Option<StrokePoint>,
     /// Path distance from `last` to the next step.
     next_at: f64,
+    min_distance_step: f64,
     /// First point, emitted lazily once the initial direction is known.
     pending_first: Option<StrokePoint>,
     initial_dir: Option<f32>,
@@ -293,6 +294,7 @@ impl PathWalker {
         Self {
             last: None,
             next_at: 0.0,
+            min_distance_step: 0.25,
             pending_first: None,
             initial_dir: None,
             dir: 0.0,
@@ -436,13 +438,13 @@ impl PathWalker {
                         while self.next_at <= len + 1e-9 && emitted < MAX_DISTANCE_STEPS_PER_SEGMENT && self.step < MAX_STEPS_PER_STROKE {
                             let q = lerp_pt(&a, &p, (self.next_at / len).min(1.0));
                             self.emit(q, out);
-                            self.next_at += step_len(&q, self.step.saturating_sub(1)).max(0.25);
+                            self.next_at += step_len(&q, self.step.saturating_sub(1)).max(self.min_distance_step);
                             emitted += 1;
                         }
                         // Cut short: the rest of the segment is skipped, spacing restarts at its end.
                         // Only when the cap held back a step that was still due; a segment that ends right at the cap keeps its carry-over.
                         let cut_short = emitted == MAX_DISTANCE_STEPS_PER_SEGMENT && self.next_at <= len + 1e-9;
-                        self.next_at = if cut_short { step_len(&p, self.step.saturating_sub(1)).max(0.25) } else { self.next_at - len };
+                        self.next_at = if cut_short { step_len(&p, self.step.saturating_sub(1)).max(self.min_distance_step) } else { self.next_at - len };
                     }
                 }
                 Some(iv) => {
@@ -622,12 +624,16 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 /// Distance after this dab: checked spacing uses its current pre-jitter short axis.
 /// Unchecked spacing falls back to the full diameter when a segment has no usable timestamps.
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
+    nominal_step_len(brush, p, step).max(0.5)
+}
+
+fn nominal_step_len(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     // The two initial Airbrush dabs share Fade step zero, as in DabBuilder::build_step.
     let step = if brush.build_up { step.saturating_sub(1) } else { step };
     let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step };
     let d = base_diameter(brush, &s).max(1.0);
     let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
-    f64::from(short_axis * brush.spacing.max(0.01)).max(0.5)
+    f64::from(short_axis * brush.spacing.max(0.01))
 }
 
 /// Builds the primary dabs of a step (Shape Dynamics, Scattering, Transfer, Color, Texture depth).
@@ -918,11 +924,66 @@ pub struct DabGenerator {
     /// The brush the step length is read from, apart from the builder so the walker can read it
     /// while its callback has the builder.
     step_brush: std::sync::Arc<BrushSettings>,
+    background_spacing: Option<BackgroundEraserSpacing>,
+}
+
+/// The stroke position and tip of the last stamped Background Eraser step.
+#[derive(Clone, Debug)]
+struct BackgroundEraserStamp {
+    at: Point,
+    radius: f64,
+    short_radius: f64,
+    sin: f64,
+    cos: f64,
+}
+
+impl BackgroundEraserStamp {
+    fn reaches_half_tip(&self, at: Point) -> bool {
+        let (dx, dy) = (at.x - self.at.x, self.at.y - at.y);
+        let distance_squared = dx * dx + dy * dy;
+        let (along, across) = (dx * self.cos + dy * self.sin, dy * self.cos - dx * self.sin);
+        // Divide the right side by distance_squared to get the ellipse's squared half-extent in this direction.
+        // A relative tolerance keeps decimal spacing on the nominal grid at the exact half-tip boundary.
+        let extent_times_distance = (self.radius * along).powi(2) + (self.short_radius * across).powi(2);
+        distance_squared > 0.0 && distance_squared.powi(2) * (1.0 + 4e-6) >= extent_times_distance
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct BackgroundEraserSpacing {
+    last: Option<BackgroundEraserStamp>,
+}
+
+impl BackgroundEraserSpacing {
+    fn stamp(&mut self, builder: &mut DabBuilder, step: StepInput, dabs: &mut Vec<Dab>) {
+        let at = Point::new(step.point.x, step.point.y);
+        if self.last.as_ref().is_some_and(|last| !last.reaches_half_tip(at)) {
+            return;
+        }
+        let first = dabs.len();
+        builder.build_step(step, dabs);
+        if let Some(tip) = dabs.get(first) {
+            let (sin, cos) = f64::from(tip.angle).sin_cos();
+            self.last =
+                Some(BackgroundEraserStamp { at, radius: f64::from(tip.radius), short_radius: f64::from((tip.radius * tip.roundness).max(0.5)), sin, cos });
+        }
+    }
 }
 
 impl DabGenerator {
     pub(crate) fn for_history_brush(mut self) -> Self {
         self.builder.history_brush = true;
+        self
+    }
+
+    /// Checked Background Eraser spacing skips nominal grid positions closer than half the last tip.
+    #[must_use]
+    pub fn for_background_eraser(mut self) -> Self {
+        if self.step_brush.spacing_enabled && !self.step_brush.build_up && self.walker.grid.is_none() {
+            // A nominal step can be subpixel because it marks a grid position, rather than a painted dab.
+            self.walker.min_distance_step = 0.0001;
+            self.background_spacing = Some(BackgroundEraserSpacing::default());
+        }
         self
     }
 
@@ -954,6 +1015,7 @@ impl DabGenerator {
             dual: dual_on.then(|| DualBuilder::new(&brush)),
             scratch: Vec::new(),
             step_brush: std::sync::Arc::new(brush),
+            background_spacing: None,
         }
     }
 
@@ -964,7 +1026,11 @@ impl DabGenerator {
             // step list (the pixel-grid mode can emit 1e7 steps for one).
             let brush = &*self.step_brush;
             let builder = &mut self.builder;
-            self.walker.push_indexed(p, &|q, step| step_len_for(brush, q, step), &mut |s| builder.build_step(s, dabs));
+            if let Some(spacing) = &mut self.background_spacing {
+                self.walker.push_indexed(p, &|q, step| nominal_step_len(brush, q, step), &mut |s| spacing.stamp(builder, s, dabs));
+            } else {
+                self.walker.push_indexed(p, &|q, step| step_len_for(brush, q, step), &mut |s| builder.build_step(s, dabs));
+            }
             if let (Some(w), Some(db)) = (self.dual_walker.as_mut(), self.dual.as_mut()) {
                 let step = db.step_len(&p);
                 w.push(p, &|_| step, &mut |s| db.build(&s, dual));
@@ -996,7 +1062,11 @@ impl DabGenerator {
         let mut sm = Vec::new();
         self.smoother.finish(&mut sm);
         self.walk(&sm, dabs, dual);
-        self.walker.finish(&mut |s| self.builder.build_step(s, dabs));
+        if let Some(spacing) = &mut self.background_spacing {
+            self.walker.finish(&mut |s| spacing.stamp(&mut self.builder, s, dabs));
+        } else {
+            self.walker.finish(&mut |s| self.builder.build_step(s, dabs));
+        }
         if let (Some(w), Some(db)) = (self.dual_walker.as_mut(), self.dual.as_mut()) {
             w.finish(&mut |s| db.build(&s, dual));
         }

@@ -348,7 +348,7 @@ pub fn apply_dab_stroke(
     halo: i32,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, false, effect)
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Plain, effect)
 }
 
 /// Like [`apply_dab_stroke`], but each [`Footprint`] also carries the dab's modulation map
@@ -363,7 +363,24 @@ pub fn apply_dab_stroke_with_mods(
     halo: i32,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, true, effect)
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Modulated, effect)
+}
+
+/// Run Background Eraser dabs on the tool's half-tip spacing grid, including for a colour-channel target.
+pub fn apply_background_eraser_dab_stroke(
+    target: &mut Surface,
+    stroke: &Stroke,
+    selection: Option<&Surface>,
+    effect: impl FnMut(&mut Region, &Footprint),
+) -> Result<Rect, StrokeTooLarge> {
+    apply_dab_stroke_opts(target, stroke, selection, false, 0, DabStrokeMode::BackgroundEraser, effect)
+}
+
+#[derive(PartialEq, Eq)]
+enum DabStrokeMode {
+    Plain,
+    Modulated,
+    BackgroundEraser,
 }
 
 fn apply_dab_stroke_opts(
@@ -372,10 +389,13 @@ fn apply_dab_stroke_opts(
     selection: Option<&Surface>,
     lock_transparency: bool,
     halo: i32,
-    mods: bool,
+    mode: DabStrokeMode,
     mut effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    let ds = dabs(stroke);
+    let ds = match mode {
+        DabStrokeMode::BackgroundEraser => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_background_eraser()),
+        DabStrokeMode::Plain | DabStrokeMode::Modulated => dabs(stroke),
+    };
     if ds.is_empty() {
         return Ok(Rect::EMPTY);
     }
@@ -390,7 +410,7 @@ fn apply_dab_stroke_opts(
     let orig = Region::read(target, outer);
     let mut work = orig.clone();
     for (i, d) in ds.iter().enumerate() {
-        let fp = if mods { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
+        let fp = if mode == DabStrokeMode::Modulated { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
         effect(&mut work, &fp);
     }
     mix_back(target, &orig, &work, bounds, stroke.brush.opacity, selection, lock_transparency);
