@@ -91,9 +91,13 @@ const GRADIENT_DESCRIPTOR: &str = "__atnDescriptor";
 
 /// A `gradientLayer` descriptor as the params of `layer.newFillLayer.gradient` /
 /// `gradient.fill.set`. Midpoint k belongs to the segment that ends at stop k + 1, as the PSD
-/// reader reads it; all-default midpoints give `[]`, which clears custom ones on a Set. None for
-/// what the fill does not play: a Noise gradient, a smoothness below 100 %, a non-classic
-/// interpolation, a transparency midpoint, stops out of order or values out of range.
+/// reader reads it; all-default midpoints give `[]`, which clears custom ones on a Set. On a
+/// gradient recorded as Linear (`Type` Linear) `Intr` 4096 (Smoothness 100 %) plays as `method`
+/// classic at `smoothness` 100, Classic's eased ramp (#19911). Other shapes, and a step without
+/// `Type` (a Set of one keeps the layer's shape), were not measured: `Intr` 4096 plays their stops
+/// as they are. None for what the fill does not play:
+/// a Noise gradient, any other smoothness (not measured), a non-classic interpolation, a
+/// transparency midpoint, stops out of order or values out of range.
 fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
     if t.items.iter().any(|(k, _)| !GRADIENT_LAYER_KEYS.iter().any(|g| k.is(g))) {
         return None;
@@ -121,8 +125,20 @@ fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
         return None;
     }
     let g = get_obj(t, "Grad")?;
-    if get_enum(g, "GrdF").as_deref() != Some("CstS") || g.get("Intr").is_some_and(|i| num(i) != Some(4096.0)) {
+    if get_enum(g, "GrdF").as_deref() != Some("CstS") {
         return None;
+    }
+    // Smoothness 100 % (`Intr` 4096) on a Linear gradient, with the method: a Set replaces the
+    // layer's own interpolation.
+    match g.get("Intr").map(num) {
+        None => {}
+        Some(Some(i)) if i == 4096.0 => {
+            if p.get("style").is_some_and(|s| s == "linear") {
+                p.insert("method".into(), "classic".into());
+                p.insert("smoothness".into(), json!(100));
+            }
+        }
+        Some(_) => return None,
     }
     let (mut stops, mut mids, mut previous) = (Vec::new(), Vec::new(), 0.0);
     for (i, s) in get_list(g, "Clrs").filter(|c| (2..=1024).contains(&c.len()))?.iter().enumerate() {
@@ -195,7 +211,8 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
             return Some(t);
         }
     }
-    const KEYS: &[&str] = &["style", "angle", "reverse", "dither", "align", "scale", "offset", "stops", "transparency", "midpoints", GRADIENT_DESCRIPTOR];
+    const KEYS: &[&str] =
+        &["style", "angle", "reverse", "dither", "align", "scale", "offset", "stops", "transparency", "midpoints", "method", "smoothness", GRADIENT_DESCRIPTOR];
     if p.as_object()?.iter().any(|(k, v)| !v.is_null() && !KEYS.contains(&k.as_str())) || (set && p.get("transparency").is_none()) {
         return None;
     }
@@ -203,6 +220,32 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
         let t = v.as_f64()? * 4096.0;
         ((0.0..=4096.0).contains(&t) && t.fract() == 0.0).then(|| long(t))
     };
+    // `Intr` as the import reads it back. 4096 is Classic at Smoothness 100 % on a Linear
+    // gradient (a Set also needs `method` classic: without it the command keeps the layer's own,
+    // which the event, replacing the whole gradient, cannot say) and the stops as they are on
+    // other shapes. A Linear step without Smoothness or a method leaves `Intr` out, which loads
+    // back as its stops as they are (how the reference application reads that is not measured).
+    // Any other Smoothness is not measured, so it is refused. Smoothness 100 is written with
+    // `Type` Linear, which the import needs: a Make without a style is Linear, a Set without one
+    // keeps the layer's. A Set at 100 also needs its midpoints, as the command keeps the layer's
+    // own where it has none and the event would write the default.
+    let linear = p.get("style").filter(|v| !v.is_null()).is_none_or(|s| s == "linear");
+    let method = p.get("method").filter(|m| !m.is_null());
+    if method.is_some_and(|m| m != "classic") {
+        return None;
+    }
+    let intr = match p.get("smoothness").filter(|v| !v.is_null()).map(Value::as_f64) {
+        None if method.is_some() => return None,
+        None if linear => None,
+        None => Some(4096.0),
+        Some(Some(s)) if linear && s == 100.0 && (method.is_some() || !set) => Some(4096.0),
+        _ => return None,
+    };
+    let smoothed = p.get("smoothness").is_some_and(|v| !v.is_null());
+    let styled = p.get("style").is_some_and(|v| !v.is_null());
+    if smoothed && set && (!styled || p.get("midpoints").is_none_or(Value::is_null)) {
+        return None;
+    }
     let stops = p.get("stops")?.as_array().filter(|s| (2..=1024).contains(&s.len()))?;
     let mids: Vec<f64> = match p.get("midpoints") {
         None | Some(Value::Null) => Vec::new(),
@@ -239,18 +282,22 @@ fn gradient_desc(p: &Value, set: bool) -> Option<Descriptor> {
             Some(D::Descriptor(desc("TrnS").with("Opct", pct(o.as_f64()?)).with("Lctn", location(at)?).with("Mdpn", long(50.0))))
         })
         .collect();
-    let grad = desc("Grdn")
-        .with("Nm  ", text("Custom"))
-        .with("GrdF", enm("GrdF", "CstS"))
-        .with("Intr", D::Double(4096.0))
-        .with("Clrs", D::List(clrs))
-        .with("Trns", D::List(trns?));
+    let mut grad = desc("Grdn").with("Nm  ", text("Custom")).with("GrdF", enm("GrdF", "CstS"));
+    if let Some(i) = intr {
+        grad = grad.with("Intr", D::Double(i));
+    }
+    let grad = grad.with("Clrs", D::List(clrs)).with("Trns", D::List(trns?));
     let mut t = desc("gradientLayer");
     if let Some(a) = jnum(p, "angle") {
         t = t.with("Angl", ang(a));
     }
-    if let Some(s) = jstr(p, "style") {
-        t = t.with("Type", enm("GrdT", lookup_back(GRADIENT_STYLES, s)?));
+    match jstr(p, "style") {
+        Some(s) => t = t.with("Type", enm("GrdT", lookup_back(GRADIENT_STYLES, s)?)),
+        None if smoothed => t = t.with("Type", enm("GrdT", lookup_back(GRADIENT_STYLES, "linear")?)),
+        None => {}
+    }
+    if p.get("method").is_some_and(|m| m == "classic") {
+        t = t.with("gradientsInterpolationMethod", enm("gradientInterpolationMethodType", "Gcls"));
     }
     for (param, key) in [("reverse", "Rvrs"), ("dither", "Dthr"), ("align", "Algn")] {
         if let Some(v) = p.get(param).filter(|v| !v.is_null()) {
