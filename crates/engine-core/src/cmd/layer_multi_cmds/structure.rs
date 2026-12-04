@@ -115,10 +115,25 @@ pub(crate) fn check_group_depth(doc: &Document, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Group from Layers is greyed while the Background or an artboard is among the selected layers,
-/// as in the menus (#14709, #18190).
-pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
+/// Grouping is unavailable in an Indexed Color document, whose one layer can't go into a group
+/// (#20028). Bitmap and Multichannel were not measured and keep today's behaviour.
+fn not_indexed(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document open")?.doc.mode {
+        photocraft_color::ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Group Layers (⌘G) needs a layer and refuses an Indexed Color document (#20028).
+pub(crate) fn can_group_layers(s: &Session) -> std::result::Result<(), String> {
     super::has_layer(s)?;
+    not_indexed(s)
+}
+
+/// Group from Layers is greyed while the Background or an artboard is among the selected layers,
+/// as in the menus (#14709, #18190), and in an Indexed Color document (#20028).
+pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
+    can_group_layers(s)?;
     let d = s.active().ok_or("no document open")?;
     if d.selected_layers().iter().any(|id| d.doc.is_background(*id)) {
         return Err("the Background layer can't go into a group".into());
