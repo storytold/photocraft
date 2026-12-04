@@ -25,6 +25,10 @@ pub struct ChromeState {
     /// Escape can reveal the empty workspace without changing the startup preference. A new document clears it.
     #[serde(skip)]
     empty_home_dismissed: bool,
+    /// Auto-show decides when to enter Home, not whether an already visible Home stays up.
+    /// This is transient: a new session still follows its saved startup preference.
+    #[serde(skip)]
+    empty_auto_home_visible: bool,
     /// How the Home screen lists recent files: thumbnail cards or a text list.
     #[serde(default)]
     pub home_recent_view: RecentView,
@@ -47,7 +51,8 @@ impl ChromeState {
         if self.home.is_some_and(|n| n != documents) {
             self.home = None;
         }
-        (documents == 0 && auto_show && !self.empty_home_dismissed) || self.home == Some(documents)
+        self.empty_auto_home_visible = documents == 0 && !self.empty_home_dismissed && (auto_show || self.empty_auto_home_visible);
+        self.empty_auto_home_visible || self.home == Some(documents)
     }
 
     /// Shows Home explicitly, including over an empty workspace with auto-show disabled.
@@ -69,6 +74,7 @@ impl Default for ChromeState {
             status_info: "dimensions".into(),
             home: None,
             empty_home_dismissed: false,
+            empty_auto_home_visible: false,
             home_recent_view: RecentView::default(),
             home_recent_sort: RecentSort::default(),
         }
@@ -415,3 +421,7 @@ mod tests {
         assert_eq!(marquee_end("fixedRatio", w, h, false, [0.0, 0.0], [50.0, 20.0]), [50.0, 50.0]);
     }
 }
+
+#[cfg(test)]
+#[path = "../home_auto_show_pref_tests.rs"]
+mod home_auto_show_pref_tests;

@@ -136,8 +136,9 @@ pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 /// The check mark of a menu item of this module.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
-        "window.panel.measurementLog" => Some(crate::panel_docking::is_shown(app, MEASUREMENT_LOG)),
-        "window.panel.notes" => Some(crate::panel_docking::is_shown(app, NOTES)),
+        // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
+        "window.panel.measurementLog" => Some(crate::panel_docking::window_menu_checked(app, MEASUREMENT_LOG)),
+        "window.panel.notes" => Some(crate::panel_docking::window_menu_checked(app, NOTES)),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
         // The data point set is always Custom until named presets are supported.
