@@ -177,7 +177,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
             [v[0], v[1], v[2], 1.0]
         })
         .unwrap_or(app.session.tools.foreground);
-    let swatch = Swatch::new(label(tl!("Set the text color")), Srgba::from_rgb_array([c[0], c[1], c[2]])).tooltip(tl!("Set text color")).show(ui);
+    let swatch = Swatch::new(label(tl!("Set text color")), Srgba::from_rgb_array([c[0], c[1], c[2]])).tooltip(tl!("Set text color")).show(ui);
     if swatch.clicked {
         super::defaults::open_color_picker(app, [c[0], c[1], c[2]]);
     }
