@@ -579,7 +579,7 @@ fn a_marquee_in_the_view_selects_what_it_covers() {
     assert_eq!(app.session.documents()[0].history.past_len(), steps + 1);
     assert!(selected(&app, latlong_at(RECT.center())), "the middle of the marquee is selected");
     assert!(!selected(&app, latlong_at(pos2(50.0, 150.0))), "outside it is not");
-    assert!(app.view360_ants.as_ref().is_some_and(|a| a.shows()), "the ants show");
+    assert!(app.view360_ants.values().any(|a| a.shows()), "the ants show");
 }
 
 /// Shift adds a second marquee to the first, as on the flat canvas.
@@ -660,7 +660,7 @@ fn select_all_shows_no_ants() {
     let mut app = app(800, 400, Tool::RectMarquee);
     app.run("select.all", json!({})).unwrap();
     pass(&mut app, vec![]);
-    assert!(app.view360_ants.as_ref().is_none_or(|a| !a.shows()), "no edge shows");
+    assert!(app.view360_ants.values().all(|a| !a.shows()), "no edge shows");
 }
 
 /// The Magic Wand selects the colour clicked in the view.
@@ -685,4 +685,22 @@ fn the_patch_tool_patches_from_where_the_selection_is_dropped() {
     app.run("select.rect", json!({"x": at[0] - 14.0, "y": at[1] - 14.0, "width": 28, "height": 28})).unwrap();
     drag(&mut app, &[c, c + vec2(20.0, 0.0), c + vec2(80.0, 0.0)]);
     assert!(pixel(&app, at[0], at[1])[0] > 0.5, "patched from the white: {:?}", pixel(&app, at[0], at[1]));
+}
+
+/// A selection being drawn holds the camera like a stroke: its points are in the view it began in.
+#[test]
+fn a_selection_drag_holds_the_camera() {
+    let mut app = app(800, 400, Tool::RectMarquee);
+    let c = RECT.center();
+    pass(&mut app, vec![Event::PointerMoved(c)]);
+    pass(&mut app, vec![button(c, true)]);
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(30.0, 20.0))]);
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(60.0, 40.0))]);
+    let before = look(&app);
+    assert!(command(&mut app, &json!({"yaw": before.yaw + 20.0})).is_err(), "the camera waits for the release");
+    assert_eq!(look(&app).yaw, before.yaw);
+    pass(&mut app, vec![button(c + vec2(60.0, 40.0), false)]);
+    pass(&mut app, vec![]);
+    command(&mut app, &json!({"yaw": before.yaw + 20.0})).unwrap();
+    assert_ne!(look(&app).yaw, before.yaw, "after the release it turns");
 }
