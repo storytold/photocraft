@@ -8,7 +8,7 @@
 //! the pointer is a small square there, and a press centres the pane on that document point ([`centre_on`], #9648).
 
 use craft::ui::dialog::{DialogId, StackDialog as _};
-use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, PreviewState};
 use egui::load::SizedTexture;
 use egui::{Pos2, pos2};
 use photocraft_doc::Document;
@@ -63,9 +63,13 @@ fn filtered_preview(
 /// with the view's zoom, and a pane that sized its textures from the uncapped factor built a proxy the canvas never
 /// asked for, then rebuilt it the moment the first result arrived, shifting the pane's mapping for a frame.
 fn picture_factor(app: &PhotocraftApp, id: DialogId, dialog: &HostedParamDialog, doc: &Document, subject: &Subject) -> u32 {
-    filtered_preview(app, id, doc.id, &subject.previewed, dialog.is_previewing())
-        .map(|(key, _)| key.k)
-        .unwrap_or_else(|| crate::canvas::filter_preview_factor(app, doc, &subject.command, &subject.params))
+    filtered_preview(app, id, doc.id, &subject.previewed, dialog.is_previewing()).map(|(key, _)| key.k).unwrap_or_else(|| {
+        if subject.command == subject.previewed {
+            crate::canvas::filter_preview::direct_filter_preview_factor(app, doc, &subject.command, &subject.params)
+        } else {
+            crate::canvas::filter_preview_factor(app, doc, &subject.command, &subject.params)
+        }
+    })
 }
 
 /// Gives every open dialog that has a preview pane its picture: [`HostedParamDialog::set_preview`] each pass.
@@ -77,7 +81,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp, ctx: &egui::Context) {
     for id in ids {
         let Some(picture) = picture(app, ctx, id) else { continue };
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
-            dialog.set_preview(picture);
+            dialog.set_preview(picture.map(PreviewState::Ready));
         }
     }
 }

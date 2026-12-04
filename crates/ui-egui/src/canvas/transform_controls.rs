@@ -2,7 +2,7 @@ use super::PhotocraftApp;
 use super::tools::selection::floating_outline;
 use crate::state::Tool;
 use craft::behavior::EditEvent;
-use craft::behavior::geometry::quad::{BoxRules, BoxState, TransformMode};
+use craft::behavior::geometry::quad::{BoxPart, BoxRules, BoxState, TransformMode};
 use craft::behavior::kurbo::{self, BezPath};
 use craft::draw::ui::transform::{RotateZone, TransformBox, TransformEdit};
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -12,29 +12,37 @@ use craft::ui::contract::{Bind, Props as _, Show as _};
 #[allow(unused_imports)]
 use super::{Color32, LayerContent, Pos2, Rect, Stroke, Vec2, vec2};
 
-/// View › Show › Layer Edges: the active layer's content bounds (cached per tile) where the canvas
-/// shows them, as a closed path. During a Move drag that is at the offset the image is drawn
-/// with, so the outline moves in lockstep with the layer's pixels (#2413). `None` with Layer Edges off.
+/// View › Show › Layer Edges: a closed subpath for each targeted layer's content bounds.
+/// During a Move drag the outline follows the offset of the displayed pixels (#2413).
 pub(crate) fn layer_edges(app: &PhotocraftApp, idx: usize) -> Option<BezPath> {
     if !app.ui.view.shows(app.ui.view.show.layer_edges) {
         return None;
     }
     let st = app.session.documents().get(idx)?;
-    let id = st.active_layer?;
-    let b = st.doc.layer(id)?.surface().map(photocraft_compose::bounds::content_bounds)?;
-    if b.is_empty() {
-        return None;
-    }
-    let (dx, dy) = crate::move_ui::shown_layer_offset(app, st.doc.id, st.revision, id).unwrap_or((0, 0));
-    let b = b.translate(dx, dy);
-    let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
     let mut path = BezPath::new();
-    path.move_to((x0, y0));
-    path.line_to((x1, y0));
-    path.line_to((x1, y1));
-    path.line_to((x0, y1));
-    path.close_path();
-    Some(path)
+    for &id in st.selected_layers() {
+        if st.doc.is_background(id) {
+            continue;
+        }
+        let Some(layer) = st.doc.layer(id) else { continue };
+        let bounds = match layer.surface() {
+            Some(surface) => photocraft_compose::bounds::content_bounds(surface),
+            None if layer.visible => photocraft_compose::layer_bounds(layer, st.doc.bounds()),
+            None => continue,
+        };
+        if bounds.is_empty() {
+            continue;
+        }
+        let (dx, dy) = crate::move_ui::shown_layer_offset(app, st.doc.id, st.revision, id).unwrap_or((0, 0));
+        let b = bounds.translate(dx, dy);
+        let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
+        path.move_to((x0, y0));
+        path.line_to((x1, y0));
+        path.line_to((x1, y1));
+        path.line_to((x0, y1));
+        path.close_path();
+    }
+    (!path.elements().is_empty()).then_some(path)
 }
 
 #[cfg(test)]
@@ -88,6 +96,49 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     Some(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)))
 }
 
+/// What the Move tool's controls last read of a smart object's box, and the document state, layer and
+/// revision they read it at ([`placed_controls`]).
+pub(crate) struct PlacedBoxMemo {
+    key: (photocraft_doc::DocId, u64, photocraft_doc::LayerId),
+    shown: Option<([f64; 4], [[f64; 2]; 4])>,
+}
+
+/// The box over the single framed smart object: its source rect and where its placement puts it
+/// (`smart_cmds::placed_box`), as Free Transform opens it. `None` for several layers, floating pixels
+/// and any other layer. Reading the source's bounds can decode it (an SVG every time), so the answer is
+/// kept for the document revision and layer it was read at.
+fn placed_controls(app: &mut PhotocraftApp) -> Option<([f64; 4], [[f64; 2]; 4])> {
+    let (key, shown) = {
+        let st = app.session.active()?;
+        let layers = framed_layers(app, false);
+        let [layer] = layers.as_slice() else { return None };
+        if photocraft_engine::float_cmds::floating(st).is_some() {
+            return None;
+        }
+        // A linked layer's box frames its whole link group, as Free Transform's does (`begin`).
+        let targets = photocraft_engine::transform_cmds::selection_targets(st);
+        if photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) != [layer.id] {
+            return None;
+        }
+        let key = (st.doc.id, st.revision, layer.id);
+        if let Some(memo) = app.placed_box_memo.as_ref().filter(|memo| memo.key == key) {
+            return memo.shown;
+        }
+        (key, photocraft_engine::smart_cmds::placed_box(&st.doc, layer))
+    };
+    app.placed_box_memo = Some(PlacedBoxMemo { key, shown });
+    shown
+}
+
+/// The frame and starting box of the Move tool's controls: a smart object's own bounds and its
+/// placement ([`placed_controls`]), else `bounds` (what [`frame`] returned) as an upright box.
+pub(crate) fn box_start(app: &mut PhotocraftApp, bounds: kurbo::Rect) -> (kurbo::Rect, BoxState) {
+    match placed_controls(app) {
+        Some((source, quad)) => (kurbo::Rect::new(source[0], source[1], source[2], source[3]), crate::state::placed_state(quad)),
+        None => (bounds, BoxState::from_rect(bounds)),
+    }
+}
+
 /// The reference application's alert when a Move-tool transform control is dragged on a frame
 /// that holds the Background among other layers (measured, #11101).
 pub(crate) const CONTROLS_LOCKED: &str = "Could not transform because the layer is locked.";
@@ -129,22 +180,24 @@ pub(crate) fn begin_controls(app: &mut PhotocraftApp, ctx: &egui::Context) -> Co
 const CONTROLS_LABEL: &str = "Transform controls";
 
 /// Move › Show Transform Controls over the canvas body `rect`: a `TransformBox` on [`frame`] whose inside and outside
-/// (past the corner rotate bands) and arrow keys stay the Move tool's. Its first `Begin` runs [`begin_controls`]; once
+/// (past the corner rotate bands) and arrow keys stay the Move tool's. Its centre is the reference point: a drag there
+/// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin` runs [`begin_controls`]; once
 /// a session starts, this pass's box events go to the session, and from the next pass the session's
 /// `TransformOverlay`, salted with the same [`BOX_ID_SALT`](crate::transform_tool::BOX_ID_SALT), carries the drag on.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, session_box_shown: bool) {
     if session_box_shown {
         return;
     }
-    let Some(start) = frame(app) else { return };
+    let Some(bounds) = frame(app) else { return };
+    let (start, state) = box_start(app, bounds);
     let settings = crate::transform_tool::settings(app);
     // The rules a new session starts with (`TransformSession::box_rules` in Free mode), so the drag reads the same
     // before and after the hand-off.
     let rules = BoxRules::in_mode(TransformMode::Free).with_scale(settings.scale_rule()).with_aspect_linked(settings.aspect_linked);
-    let out = TransformBox::new(CONTROLS_LABEL, Bind::given(BoxState::from_rect(start)), start, 0.0)
+    let out = TransformBox::new(CONTROLS_LABEL, Bind::given(state), start, 0.0)
         .rules(rules)
         .rotate_zone(RotateZone::Band)
-        .reference_point(false)
+        .reference_point(true)
         .inside_moves(false)
         .session_arrows(false)
         .id_salt(crate::transform_tool::BOX_ID_SALT)
@@ -157,6 +210,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     }
     let now = ui.input(|i| i.time);
     if let Some(t) = app.ui.transform.as_mut() {
+        // The session's box hides its reference point unless the setting shows it, and a hidden point takes no part
+        // of the press: show it, so the session's box carries a drag that began on the centre (#18161).
+        if out.held == Some(BoxPart::Pivot) {
+            t.session.apply(TransformEdit::ReferencePoint(true), now);
+        }
         for event in out.edit.events.iter().cloned() {
             t.session.apply(TransformEdit::Box(event), now);
         }
