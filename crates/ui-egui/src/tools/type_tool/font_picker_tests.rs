@@ -233,3 +233,22 @@ fn hovering_a_font_adds_no_history_step_and_a_pick_adds_one() {
     assert_eq!(layer_font(h.state()), "JetBrains Mono");
     assert_eq!(history_len(h.state()), before + 1, "the pick is one history step");
 }
+
+/// The toolbar's Script select offers the Indic scripts (#10996); picking Devanagari narrows the family list and is
+/// kept as the pickers' filter. Fonts come from the host, so the test checks only the bundled Latin-only Inter.
+#[test]
+fn the_family_list_filters_by_an_indic_script() {
+    let mut h = bar_harness(app_with_layer());
+    h.run_steps(4);
+    assert_eq!(h.state().ui.font_filters.script, None, "no script filter at first");
+    field(&h).click();
+    h.run();
+    let inter = |h: &Harness<'static, Box<PhotocraftApp>>| h.query_by_role_and_label(Role::TreeItem, "Inter").is_some();
+    assert!(inter(&h), "the layer's Latin-only family is listed before the filter");
+    h.get_by_role_and_label(Role::ComboBox, "Script").click();
+    h.run();
+    h.get_by_label("Devanagari").click();
+    h.run();
+    assert_eq!(h.state().ui.font_filters.script, Some(craft::font_manager::picker::FontScript::Devanagari));
+    assert!(!inter(&h), "a Latin-only family leaves the Devanagari list");
+}
