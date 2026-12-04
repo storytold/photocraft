@@ -1425,6 +1425,7 @@ dependencies = [
  "craft-tracked",
  "craft-ui",
  "craft-update",
+ "craft-webp",
  "craft-window",
  "egui",
  "toml",
@@ -2612,6 +2613,14 @@ dependencies = [
  "winreg",
  "winsafe",
  "zip",
+]
+
+[[package]]
+name = "craft-webp"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=26ea14b755616bd184fa65709db5017f8d9c4e75#26ea14b755616bd184fa65709db5017f8d9c4e75"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7182,6 +7191,7 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "toml",
+ "unicode-normalization",
  "web-time",
  "winsafe",
  "x11rb",

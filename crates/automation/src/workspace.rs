@@ -681,11 +681,11 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             "pattern.import"
                 | "pattern.export"
                 | "edit.presets.migratePresets"
-                | "measurementLog.export"
                 | "layer.videoLayers.newVideoLayerFromFile"
                 | "layer.videoLayers.replaceFootage"
                 | "layer.videoLayers.reloadFrame"
         )
+        || (id == "measurementLog.export" && params.get("path").is_some())
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)
@@ -700,9 +700,10 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// paths. Commands which implicitly resolve those settings are denied even
 /// when their request parameters contain no path. Fresh headless sessions
 /// cannot acquire such settings through the automation interface.
+/// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    if id.starts_with("image.mode.") {
+    if id.starts_with("image.mode.") || id == "measurementLog.export" {
         return Err(command_error(id));
     }
     Ok(())

@@ -493,6 +493,30 @@ fn run_rejects_invalid_filter_parameters_without_exporting() {
 }
 
 #[test]
+fn run_omits_only_the_generic_notice_for_deliberate_jpeg_output() {
+    let d = tmp("run-jpeg-notice");
+    let source = d.join("source.png");
+    write_png(&source, 8, 8, 1);
+
+    for (name, format) in [("chosen.JPEG", None), ("chosen.bin", Some(".jpg"))] {
+        let path = d.join(name);
+        let mut cmd = bin();
+        cmd.arg("run").arg(&source).arg("--out").arg(&path);
+        if let Some(format) = format {
+            cmd.args(["--format", format]);
+        }
+        let output = ok(&mut cmd);
+        assert!(output.stderr.contains("transparency composited over white"), "{}", output.stderr);
+        assert!(!output.stderr.lines().any(|line| line == "warning: lossy compression"), "{}", output.stderr);
+        assert!(std::fs::read(path).unwrap().starts_with(&[0xff, 0xd8]));
+    }
+
+    let output = ok(bin().arg("run").arg(&source).arg("--out").arg(d.join("actually-webp.jpg")).args(["--format", "webp", "--quality", "80"]));
+    assert!(output.stderr.lines().any(|line| line == "warning: lossy compression"), "{}", output.stderr);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn batch_applies_actions_to_directory() {
     let d = tmp("batch");
     let (inp, outp) = (d.join("in"), d.join("out"));
@@ -1229,6 +1253,32 @@ fn commands_listing() {
             .iter()
             .all(|c| { c["id"].as_str().unwrap().contains("layer.new") || c["label"].as_str().unwrap().to_lowercase().contains("layer.new") })
     );
+}
+
+#[test]
+fn commands_describes_one_exact_command_id() {
+    let id = "file.automate.mergeToHdrPro";
+    let text = ok(bin().args(["commands", id])).stdout;
+    assert!(text.starts_with(id), "{text}");
+    assert!(text.contains("Parameters") && text.contains(r#""exposures":[ev]?"#), "{text}");
+    assert!(!text.contains("file.automate.photomerge"), "{text}");
+
+    let json = ok(bin().args(["commands", id, "--json"])).stdout;
+    let entry: Value = serde_json::from_str(&json).unwrap();
+    let filtered = ok(bin().args(["commands", "--filter", id, "--json"])).stdout;
+    let list: Value = serde_json::from_str(&filtered).unwrap();
+    let same_entry = list.as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
+    assert_eq!(&entry, same_entry);
+
+    let Invoke { code, stdout, stderr } = invoke(&["commands", "file.automate.mergeToHdr"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("unknown command `file.automate.mergeToHdr`"), "{stderr}");
+
+    let Invoke { code, stdout, stderr } = invoke(&["commands", id, "--filter", "hdr"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("--filter"), "{stderr}");
 }
 
 #[test]
@@ -2168,4 +2218,49 @@ fn mcp_without_consent_works_headless() {
     assert_ne!(r[0]["isError"], true, "without the flag plain mcp stays headless: {}", r[0]);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&empty);
+}
+
+#[test]
+fn run_photomerge_warns_which_input_could_not_be_aligned() {
+    use photocraft_codecs::{ChannelLayout, Format, Image, encode};
+
+    let dir = tmp("photomerge-unmatched");
+    let left = dir.join("left.png");
+    let right = dir.join("right.png");
+    let blank = dir.join("blank.png");
+    let output = dir.join("panorama.png");
+    let (width, tile) = (500usize, 300usize);
+    // Two overlapping crops of a generated textured scene and one tile with no features.
+    let mut scene = vec![89u8; width * tile];
+    let mut seed = 7u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 32) as usize
+    };
+    for _ in 0..300 {
+        let (x, y) = (next() % (width - 16), next() % (tile - 16));
+        let (side, value) = (3 + next() % 13, next() as u8);
+        for row in y..y + side {
+            scene[row * width + x..row * width + x + side].fill(value);
+        }
+    }
+    let write = |path: &Path, gray: Vec<u8>| {
+        let rgb = gray.into_iter().flat_map(|v| [v; 3]).collect();
+        let image = Image::from_u8(tile as u32, tile as u32, ChannelLayout::Rgb, rgb).unwrap();
+        std::fs::write(path, encode(&image, Format::Png, &Default::default()).unwrap()).unwrap();
+    };
+    for (path, start) in [(&left, 0), (&right, width - tile)] {
+        write(path, scene.chunks_exact(width).flat_map(|row| row[start..start + tile].iter().copied()).collect());
+    }
+    write(&blank, vec![89; tile * tile]);
+
+    let params = json!({"paths": [left, right, blank], "layout": "reposition", "blend": false}).to_string();
+    let Printed { stdout, stderr } = ok(bin().args(["run", "--new", "{}", "--cmd", "file.automate.photomerge", "--params", &params, "--out"]).arg(&output));
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(result["result"]["failed"], json!(["blank.png"]), "{stdout}");
+    assert_eq!(result["result"]["placed"], json!(["left.png", "right.png"]), "{stdout}");
+    assert!(stderr.lines().any(|line| line == "warning: Photomerge could not align \"blank.png\""), "{stderr}");
+    assert_eq!(stderr.matches("Photomerge could not align").count(), 1, "{stderr}");
+    assert!(output.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
 }
