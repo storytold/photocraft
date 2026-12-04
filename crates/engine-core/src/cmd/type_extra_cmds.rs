@@ -972,6 +972,25 @@ pub fn missing_fonts_in_layer(t: &TextLayer) -> Vec<String> {
     out
 }
 
+/// The type layers of `doc`, inside groups too, that use a font family the font database cannot
+/// supply; `None` while the installed-font scan still runs. Unlike [`missing_fonts`] it never waits
+/// for that scan, so the UI can ask on its own thread (#18326).
+pub fn try_layers_with_missing_fonts(doc: &Document) -> Option<Vec<LayerId>> {
+    let layers: Vec<(LayerId, &TextLayer)> = doc
+        .walk()
+        .into_iter()
+        .filter_map(|(_, _, l)| match &l.content {
+            LayerContent::Text(t) => Some((l.id, t)),
+            _ => None,
+        })
+        .collect();
+    if layers.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut engine = photocraft_text::try_shared()?.lock().unwrap_or_else(|e| e.into_inner());
+    Some(layers.into_iter().filter(|(_, t)| t.char_runs().into_iter().any(|r| style_font_missing(&mut engine.fonts, &r.style))).map(|(id, _)| id).collect())
+}
+
 /// Warnings for missing font families in `doc`.
 pub fn missing_font_warnings(doc: &Document) -> Vec<String> {
     fonts_to_warnings(missing_fonts(doc))

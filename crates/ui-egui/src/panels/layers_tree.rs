@@ -99,6 +99,8 @@ struct LayersFacts<'a> {
     working_text: Option<u64>,
     /// The missing linked files of the open documents (the Smart Object filter).
     missing: craft::ui::contract::Revision,
+    /// The shared text engine's fonts, `None` while the installed-font scan runs (the missing-font warnings).
+    fonts: Option<u64>,
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
 }
@@ -131,6 +133,7 @@ pub(crate) fn model(
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
         missing: app.session.missing_links_revision(),
+        fonts: photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()),
         foreign_drag,
         picked,
     };
@@ -188,6 +191,8 @@ pub(crate) struct PhotoLayers {
     empty: Option<Arc<HashSet<LayerId>>>,
     /// The missing linked files, while the filter is Smart Object.
     missing: HashSet<String>,
+    /// The type layers that use a font that is not installed; none while the installed-font scan runs.
+    missing_fonts: HashSet<LayerId>,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
@@ -201,6 +206,7 @@ impl PhotoLayers {
             _ => None,
         };
         let missing = if filter.by == FilterBy::SmartObject { app.session.missing_links() } else { HashSet::new() };
+        let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
         Self {
@@ -218,6 +224,7 @@ impl PhotoLayers {
             working_text: working_text(app),
             empty,
             missing,
+            missing_fonts,
             foreign_drag,
             picked,
         }
@@ -375,7 +382,8 @@ impl LayerTree for PhotoLayers {
         }
         info.has_effects = !l.effects.items.is_empty();
         info.warning = crate::layer_row_ui::unsupported_key(l)
-            .map(|key| crate::i18n::fmt(tl!("Not rendered: this adjustment ({key}) is kept as imported."), &[("key", key)]));
+            .map(|key| crate::i18n::fmt(tl!("Not rendered: this adjustment ({key}) is kept as imported."), &[("key", key)]))
+            .or_else(|| self.missing_fonts.contains(id).then(|| tl!("This layer uses a font that is not installed.").to_string()));
         info.thumb_loads_selection = !info.background;
         info
     }
