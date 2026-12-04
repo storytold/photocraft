@@ -74,6 +74,17 @@ fn secondary_pasteboard_press_samples_the_custom_fill_and_image_press_opens_the_
 }
 
 #[test]
+fn secondary_press_on_the_image_opens_no_menu_of_another_tool_under_the_picker() {
+    let mut app = open_picker(json!({"interface.canvasColor": "custom", "interface.canvasCustomColor": "#526474"}));
+    app.ui.tool = Tool::Move;
+    testing::frame(&mut app);
+    testing::clear_of_dialogs(&mut app, IMAGE);
+    testing::secondary_click(&mut app, IMAGE, Modifiers::NONE);
+    assert!(app.ui.canvas_tool_menu.is_none(), "the modal picker blocks the Move tool's menu");
+    assert_eq!(picker_color(&mut app), "#123456");
+}
+
+#[test]
 fn document_tab_strip_presses_do_not_sample_the_canvas_surround() {
     let mut app = open_picker(json!({"interface.canvasColor": "custom", "interface.canvasCustomColor": "#526474"}));
     let view = testing::view(&app).unwrap();

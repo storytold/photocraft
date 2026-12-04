@@ -15,6 +15,7 @@ use super::{FamilyTool, ToolScope};
 use crate::canvas::document_display::CanvasHost;
 use crate::dialogs::canvas_input::{self, DialogPick};
 use crate::pattern_fill_ui::{self, PhaseDrag};
+use crate::state::Tool;
 
 /// The gesture in progress under an armed pick. Nothing else is kept between passes: the pick itself is read
 /// from `canvas_input::armed` each pass.
@@ -80,7 +81,10 @@ impl CanvasTool for DialogTool<'_> {
             && cx.rect.contains(pointer.pos)
             && cx.space().is_some_and(|space| self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard())));
         if pointer.button == PointerButton::Secondary {
-            return if sampled_pasteboard { ToolAction::Done } else { ToolAction::Ignored };
+            // The secondary press is let through to the canvas menu only under the Eyedropper, whose menu holds the
+            // sampling options. Under any other tool it would open that tool's menu behind the modal picker.
+            let eyedropper = self.scope.with_app(|app| app.ui.tool == Tool::Eyedropper);
+            return if sampled_pasteboard || !eyedropper { ToolAction::Done } else { ToolAction::Ignored };
         }
         let (pick, mods) = (self.pick, pointer.mods);
         let state = &mut *self.state;
