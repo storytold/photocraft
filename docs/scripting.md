@@ -1,7 +1,7 @@
 # Scripting: what runs where, and how it is tested
 
 PhotoCraft runs `.js` / `.jsx` automation scripts (`crates/script-js`) from **File › Scripts ›
-Browse…** on the desktop. This page says how a script runs, what it can do so far, and what is
+Browse…** and **File › Scripts › Scripts Manager…** on the desktop. This page says how a script runs, what it can do so far, and what is
 tested, platform by platform, so nobody mistakes a compile check for a test. Update it when a
 platform gains a test run or a feature.
 
@@ -127,10 +127,23 @@ Windows, a junction or other reparse point) and, on Windows, a name with an alte
 between the check and the write redirects the write. A script has no other way to touch the file
 system, so it can't arrange that by itself.
 
+## The Scripts Manager
+
+**File › Scripts › Scripts Manager…** keeps a list of scripts to run again without browsing for
+them, in the preferences (`scripts.entries`). Load… adds `.js` and `.jsx` files; a file is read
+again for every run, so editing it changes what runs. On the web, where a picked file has no path,
+the list keeps the script's text (at most 256 KiB a script, 512 KiB in all, and 256 scripts).
+Each script can have tags; the first is the `app.name` it sees when it runs from the list.
+
+Everything the window does is a command, so automation can do it too: `file.scripts.manager`
+(the list), `file.scripts.load`, `file.scripts.remove`, `file.scripts.setTags`, and
+`file.scripts.run` with the script's `index`.
+
 ## Scripts that check the app's name
 
 `app.name` is "PhotoCraft" and `app.version` is "15.0.0", the scripting interface's
-compatibility level, so version checks pass.
+compatibility level, so version checks pass. A script run from the Scripts Manager sees its first
+tag as `app.name` instead, for scripts written to check for another application's name.
 
 ## The Boa engine
 
@@ -144,8 +157,7 @@ breaks its own host process.
 ## Still to do
 
 - Run the tests on macOS and FreeBSD, and by hand on every platform.
-- The Scripts Manager, script steps in actions, and scripts in the browser, each in its own pull
-  request.
+- Script steps in actions, and scripts in the browser, each in its own pull request.
 - Interactive palettes (their handlers don't run), and ScriptUI's `tabbedpanel`, `treeview` and
   `image` controls (adding one is an error; `iconbutton` is drawn as a plain button).
 - Text file reads and writes for scripts, within the files the user chose in the run; the Action

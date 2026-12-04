@@ -1241,3 +1241,46 @@ fn stop_script_on_a_lower_window_closes_the_dialog_the_run_waits_at() {
     assert_eq!(log.cancels.get(), 1);
     assert!(!h.state().scripts.running() && !h.state().dialog_open(), "the alert went with the run");
 }
+
+/// The Scripts Manager: File › Scripts › Scripts Manager… opens it, Load… lists the scripts
+/// picked, a listed script runs with its first tag as `app.name`, and Remove takes it off the list.
+#[test]
+fn the_scripts_manager_loads_runs_and_removes_a_listed_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tool.jsx");
+    std::fs::write(&path, "1").unwrap();
+    let log = Log::default();
+    let mut h = harness(vec![vec![]], &log, vec![Picked::Paths(vec![path.clone()])]);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.scripts.manager", json!({})).unwrap();
+    h.run_steps(2);
+    shown(&h, "Load…").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.prefs().scripts.entries.len(), 1, "the picked script is listed");
+    h.state_mut().run("file.scripts.setTags", json!({"index": 0, "tags": "Tagged, Other"})).unwrap();
+    h.run_steps(2);
+    shown(&h, "Run").click();
+    h.run_steps(4);
+    {
+        let starts = log.starts.borrow();
+        assert_eq!(starts.len(), 1, "the listed script ran");
+        assert_eq!((starts[0].name.as_str(), starts[0].app_name.as_deref()), ("tool.jsx", Some("Tagged")));
+    }
+    shown(&h, "Remove").click();
+    h.run_steps(2);
+    assert!(h.state().session.prefs().scripts.entries.is_empty(), "removed from the list");
+    assert!(path.exists(), "the file stays");
+}
+
+/// A script run by path, as Browse… runs it, has no tag: `app.name` is the app's own.
+#[test]
+fn a_script_run_by_path_has_no_tag() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tool.jsx");
+    std::fs::write(&path, "1").unwrap();
+    let log = Log::default();
+    let mut app = app(vec![vec![]], &log);
+    app.run("file.scripts.load", json!({"path": path, "tags": "Tagged"})).unwrap();
+    app.run("file.scripts.run", json!({"path": path})).unwrap();
+    assert_eq!(log.starts.borrow()[0].app_name, None);
+}

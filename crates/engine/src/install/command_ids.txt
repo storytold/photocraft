@@ -1023,3 +1023,7 @@ actions.delete
 actions.toggle
 actions.rename
 actions.setColor
+file.scripts.manager
+file.scripts.load
+file.scripts.remove
+file.scripts.setTags

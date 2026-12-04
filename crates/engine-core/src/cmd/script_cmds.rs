@@ -78,9 +78,27 @@ pub fn resolve(p: &Value) -> Result<(String, String)> {
     }
 }
 
+/// What a run of the script `p` names needs, a listed one too: its name, its text, and the
+/// `app.name` it runs with. `p` is `{"index"}` (a script in the Scripts Manager's list, which
+/// runs with its first tag as `app.name`) or what [`resolve`] takes.
+///
+/// # Errors
+/// The parameters name no script, or the script can't be read.
+pub fn resolve_in(s: &Session, p: &Value) -> Result<(String, String, Option<String>)> {
+    let cmd = "file.scripts.run";
+    if p.get("index").is_some() {
+        if p.get("path").is_some() || p.get("source").is_some() {
+            return Err(bad(cmd, "give \"index\", \"path\", or \"name\" and \"source\": one of them"));
+        }
+        let i = crate::script_list_cmds::index(cmd, s, p)?;
+        return crate::script_list_cmds::listed_run(cmd, s, i);
+    }
+    resolve(p).map(|(name, source)| (name, source, None))
+}
+
 /// `file.scripts.run` where the app did not take it: the script is checked, and the run refused.
-fn run(_: &mut Session, p: &Value) -> Result<Value> {
-    resolve(p)?;
+fn run(s: &mut Session, p: &Value) -> Result<Value> {
+    resolve_in(s, p)?;
     Err(EngineError::Other(NEEDS_THE_APP.into()))
 }
 
@@ -94,7 +112,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Run Script",
         menu: &[],
         shortcut: None,
-        params: r#"{"path":str? (a .js or .jsx file),"name":str? (with source),"source":str?} (path, or name with source) → {script, running} (the app starts the run; without the app this is an error)"#,
+        params: r#"{"index":int? (a script in the Scripts Manager's list; its first tag is app.name),"path":str? (a .js or .jsx file),"name":str? (with source),"source":str?} (index, path, or name with source) → {script, running} (the app starts the run; without the app this is an error)"#,
         enabled: always,
         journal: false,
         run,

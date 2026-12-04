@@ -305,6 +305,8 @@ pub(crate) struct Runtime {
     output_open: bool,
     /// Numbers the dialogs, so each one's answer is kept apart from every other prompt's.
     dialogs: u64,
+    /// File › Scripts › Scripts Manager….
+    pub(crate) manager: manager::ManagerUi,
 }
 
 struct Active {
@@ -414,8 +416,9 @@ fn resolve_and_start(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
     if app.services.scripts.is_none() {
         return Err(tl!(NO_SCRIPTS).into());
     }
-    let (name, source) = photocraft_engine::script_cmds::resolve(params).map_err(|e| e.to_string())?;
-    start(app, ScriptStart { name, source, app_name: None })
+    // A script from the Scripts Manager's list runs with its first tag as `app.name`.
+    let (name, source, app_name) = photocraft_engine::script_cmds::resolve_in(&app.session, params).map_err(|e| e.to_string())?;
+    start(app, ScriptStart { name, source, app_name })
 }
 
 /// Whether a script can run here: without a script service a run fails with [`NO_SCRIPTS`].
@@ -450,8 +453,14 @@ pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str, params: &Value) -> Op
     }
 }
 
-/// File › Scripts › Browse… with no file named: its picker. `None` when the engine handles it.
+/// File › Scripts › Browse… with no file named: its picker; Scripts Manager… opens its window.
+/// `None` when the engine handles it.
 pub(crate) fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    // The Scripts Manager opens; the engine's command reports the list.
+    if id == "file.scripts.manager" {
+        app.scripts.manager.open = true;
+        return None;
+    }
     (id == "file.scripts.browse" && can_run(app) && params.as_object().is_none_or(|m| m.is_empty())).then(|| browse(app))
 }
 
@@ -1092,6 +1101,7 @@ fn take_windows(app: &mut PhotocraftApp) {
 
 /// Draw what scripts wrote, and a way to stop a run that is busy without a dialog.
 pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    manager::show(app, ctx);
     output_window(app, ctx);
     if let Some(a) = app.scripts.run.as_ref() {
         for (window, tree) in &a.palettes {
@@ -1167,6 +1177,7 @@ fn stop_window(ctx: &egui::Context, active: &mut Active) {
     }
 }
 
+mod manager;
 mod window;
 
 #[cfg(test)]
