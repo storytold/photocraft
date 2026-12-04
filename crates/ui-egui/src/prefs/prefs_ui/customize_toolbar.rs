@@ -240,7 +240,7 @@ impl StackDialog for CustomizeToolbarDialog {
 /// Opens the dialog on the stored layout. It needs no document.
 pub(super) fn open(app: &mut PhotocraftApp) -> DialogId {
     let lists = ToolLists::of(app.session.prefs().toolbar.layout());
-    let rows = Tool::ALL
+    let rows: HashMap<_, _> = Tool::ALL
         .into_iter()
         .map(|tool| {
             // The reference lists the bare names ("Rectangular Marquee"), without " Tool".
