@@ -352,6 +352,9 @@ impl UpdateFileOwnership {
         }
         match file.try_lock() {
             Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) if kind == "directory" => {
+                return Err(io::Error::new(ErrorKind::WouldBlock, tl!("Another file operation is using this folder. Try again after it finishes.")));
+            }
             Err(std::fs::TryLockError::WouldBlock) => return Err(io::Error::new(ErrorKind::WouldBlock, "the file is reserved by another editor")),
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
         }
@@ -764,6 +767,10 @@ mod tests {
         assert!(receiver.reserve_recovery_copy(&path(&original)).is_err());
         assert!(receiver.reserve_recovery_copy(&path(&existing)).is_err());
         let destination = receiver.reserve_recovery_copy(&path(&arrived))?;
+        let peer = UpdateFileOwnership::new(directory.path())?;
+        let busy = peer.claim_document(&path(&existing)).unwrap_err();
+        assert_eq!(busy.kind(), ErrorKind::WouldBlock);
+        assert_eq!(busy.to_string(), tl!("Another file operation is using this folder. Try again after it finishes."));
         fs::write(&arrived, b"separate file arrived")?;
         assert!(destination.write_bytes(b"must not replace", &|_| {}).is_err());
         assert_eq!(fs::read(arrived)?, b"separate file arrived");
@@ -774,8 +781,9 @@ mod tests {
         let claim = destination.published().map_err(io::Error::other)?;
         drop(destination);
         assert!(receiver.reserve_destination(&path(&existing), Some(&claim)).is_err());
-        let peer = UpdateFileOwnership::new(directory.path())?;
-        assert!(peer.claim_document(&path(&copy)).is_err());
+        let reserved = peer.claim_document(&path(&copy)).unwrap_err();
+        assert_eq!(reserved.kind(), ErrorKind::WouldBlock);
+        assert_eq!(reserved.to_string(), "the file is reserved by another editor");
 
         let destination = receiver.reserve_destination(&path(&copy), Some(&claim))?;
         destination.write_bytes(b"continued edits", &|_| {})?;

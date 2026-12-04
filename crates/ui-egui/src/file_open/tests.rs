@@ -13,6 +13,28 @@ use std::sync::Arc;
 
 #[cfg(windows)]
 #[test]
+fn a_claimed_ordinary_open_keeps_the_resolved_relative_path() {
+    let cwd = std::env::current_dir().unwrap();
+    let dir = tempfile::tempdir_in(&cwd).unwrap();
+    let path = dir.path().join("relative.pcraft");
+    let source = Document::with_background("Relative", Size::new(6, 4), ColorMode::Rgb, SampleType::U8, photocraft_color::Color::WHITE);
+    std::fs::write(&path, photocraft_format::save_to_bytes(&source, &Default::default()).unwrap()).unwrap();
+    let relative = path.strip_prefix(cwd).unwrap().to_str().unwrap();
+    let absolute = absolute(relative);
+    let coordination = tempfile::tempdir().unwrap();
+    let owner = crate::update_file_ownership::UpdateFileOwnership::new(coordination.path()).unwrap();
+    let mut editor = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    editor.background_jobs = false;
+    editor.restore_retained_update_scope(owner).unwrap();
+    editor.open_path(relative).unwrap();
+    assert_eq!(editor.session.active().unwrap().path.as_deref(), Some(absolute.as_str()));
+    assert!(editor.update_document_claims.contains_key(&absolute));
+    editor.open_path(&absolute).unwrap();
+    assert_eq!(editor.session.documents().len(), 1);
+}
+
+#[cfg(windows)]
+#[test]
 fn a_background_claim_protects_the_file_until_its_tab_closes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("incoming.pcraft");

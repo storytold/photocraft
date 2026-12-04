@@ -408,6 +408,15 @@ impl PhotocraftApp {
         if self.update_receiver_is_parked() {
             return Err(crate::update_receiver::waiting_message().into());
         }
+        #[cfg(windows)]
+        let normalized;
+        #[cfg(windows)]
+        let path = if self.update_file_ownership.is_some() && !std::path::Path::new(path).is_absolute() {
+            normalized = absolute(path);
+            normalized.as_str()
+        } else {
+            path
+        };
         if self.show_if_open(path) {
             return Ok(Vec::new());
         }
