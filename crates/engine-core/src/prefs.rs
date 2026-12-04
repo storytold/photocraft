@@ -949,6 +949,7 @@ pub struct Cursors {
     pub brush_tip_outline: BrushTipOutlineWeight,
     pub show_crosshair_in_brush_tip: bool,
     pub show_only_crosshair_while_painting: bool,
+    pub no_cursor_while_painting: bool,
     pub other: OtherCursor,
     /// Brush preview (HUD) colour.
     pub brush_preview_color: String,
@@ -961,6 +962,7 @@ impl Default for Cursors {
             brush_tip_outline: BrushTipOutlineWeight::Bold,
             show_crosshair_in_brush_tip: false,
             show_only_crosshair_while_painting: false,
+            no_cursor_while_painting: false,
             other: OtherCursor::Standard,
             brush_preview_color: "#ff0000".into(),
         }
