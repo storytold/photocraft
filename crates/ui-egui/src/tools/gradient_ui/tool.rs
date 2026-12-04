@@ -32,11 +32,20 @@ pub(crate) struct GradientDraw {
     pub(crate) redraw: Option<LayerId>,
     /// Whether the last sample snapped to 45°.
     pub(crate) shift: bool,
+    /// Whether the drag has gone at least [`MIN_DRAG`] on screen, for a right press that ends it.
+    far: bool,
+    /// Whether this pass's right press ended the drag, so the canvas menu stays closed for it.
+    ended_by_right_press: bool,
 }
 
 impl GradientDraw {
     fn clear(&mut self) {
         *self = GradientDraw::default();
+    }
+
+    /// Whether this pass's right press ended the drag: the canvas menu does not open for it.
+    pub(crate) fn ended_by_right_press(&self) -> bool {
+        self.ended_by_right_press
     }
 }
 
@@ -47,9 +56,28 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut GradientDraw, _h
 
 /// Ends the drag when the host reports its end. The tool clears it at release and cancel itself; this covers a gesture
 /// the host ended without a call, so none is left behind.
-pub(crate) fn drain(_app: &mut PhotocraftApp, state: &mut GradientDraw, response: &ToolHostResponse) {
-    if matches!(response.gesture, Some(GesturePhase::Commit | GesturePhase::Cancel)) {
+///
+/// A right press during the drag reaches the app as the host's context request while the left press goes on. With no
+/// modifier held it ends the drag there (#18703): the gradient is made at once, as a release would make it, and the
+/// rest of the left press changes nothing. A drag still shorter than [`MIN_DRAG`] makes nothing, as a short release.
+pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut GradientDraw, response: &ToolHostResponse) {
+    state.ended_by_right_press = false;
+    if let Some(request) = response.context
+        && request.momentary.is_none()
+        && request.mods.is_none()
+        && let Some(from) = state.from
+    {
+        let (to, redraw, far) = (state.to, state.redraw, state.far);
         state.clear();
+        state.ended_by_right_press = true;
+        if far {
+            commit(app, from, to, redraw);
+        }
+    }
+    if matches!(response.gesture, Some(GesturePhase::Commit | GesturePhase::Cancel)) {
+        let ended = state.ended_by_right_press;
+        state.clear();
+        state.ended_by_right_press = ended;
     }
 }
 
@@ -92,9 +120,24 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
     let mode = if o.gradient_behind && target == json!("pixels") { "behind" } else { o.gradient_blend_mode.label() };
     let params = json!({
         "from": from, "to": to, "style": o.gradient_style, "reverse": o.gradient_reverse, "dither": o.gradient_dither,
-        "opacity": o.fill_opacity, "mode": mode, "target": target,
+        "opacity": o.fill_opacity, "mode": mode, "target": target, "classic": o.gradient_classic,
     });
+    let status = (app.ui.status.clone(), app.ui.status_error);
     let result = app.run("paint.gradient", params);
+    // In Gradient mode a hidden or Lock All layer's mask is refused with the reference's alert (#18637); Classic keeps
+    // its press-time alerts and the status bar.
+    if !o.gradient_classic
+        && let Err(error) = &result
+    {
+        use photocraft_engine::hidden_target::{GRADIENT_MASK_HIDDEN, GRADIENT_MASK_LOCKED};
+        let text = error.to_string();
+        if let Some(message) = [GRADIENT_MASK_HIDDEN, GRADIENT_MASK_LOCKED].into_iter().find(|m| text.contains(m)) {
+            // The alert says it; `run` put it on the status bar too.
+            (app.ui.status, app.ui.status_error) = status;
+            let _ = crate::dialogs::alerts::alert(app, tl!(message).to_string());
+            return;
+        }
+    }
     report(app, result);
 }
 
@@ -120,6 +163,10 @@ impl CanvasTool for GradientTool<'_> {
         let (Some(from), Some(at)) = (self.state.from, doc_at(cx, pointer.pos)) else { return };
         self.state.shift = pointer.mods.shift;
         self.state.to = snapped(from, at, pointer.mods.shift);
+        if let Some(space) = cx.space() {
+            let screen = |p: [f32; 2]| space.view.to_screen(Point::new(f64::from(p[0]), f64::from(p[1])));
+            self.state.far = screen(from).distance(screen(self.state.to)) >= MIN_DRAG;
+        }
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -132,7 +179,16 @@ impl CanvasTool for GradientTool<'_> {
         if screen(from).distance(screen(to)) < MIN_DRAG {
             return;
         }
-        self.scope.with_app(|app| commit(app, from, to, redraw));
+        self.scope.with_app(|app| {
+            if !app.ui.tool_options.gradient_classic
+                && crate::canvas::paint_target(app).as_str() == Some("pixels")
+                && let Some(message) = app.session.active().and_then(|state| cmds::create_mode_refusal(state.doc.mode))
+            {
+                let _ = crate::dialogs::alerts::alert(app, tl!(message));
+                return;
+            }
+            commit(app, from, to, redraw);
+        });
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
@@ -172,3 +228,7 @@ impl CanvasTool for GradientTool<'_> {
         ToolPath::Command("the New Gradient Fill Layer command")
     }
 }
+
+#[cfg(test)]
+#[path = "../gradient_mask_target_alerts_tests.rs"]
+mod gradient_mask_target_alerts_tests;

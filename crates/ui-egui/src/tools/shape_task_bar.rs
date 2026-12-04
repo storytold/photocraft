@@ -74,6 +74,8 @@ fn target(app: &PhotocraftApp) -> Option<Target> {
         || app.transform_preview.is_some()
         || app.dialog_open()
         || crate::canvas::tools::in_gesture(app)
+        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841).
+        || crate::view_cmds::chrome_hiding(app)
     {
         return None;
     }
