@@ -151,10 +151,14 @@ def changed_files(base, cwd=None):
     """The files changed between `base` and HEAD. `--no-renames` lists both sides of a move: by
     default git names only the destination, so moving a file out of photocraft-gpu would look like a
     change in the package it moved to."""
+    if not base or any(c in base for c in '\r\n\0'):
+        raise ValueError('expected one Git revision as the base')
+    # The revision goes to Git on standard input, never into the argument list, so Git cannot read it
+    # as an option; `git cat-file --batch-check` prints the commit ID, or `<revision> missing`.
     resolved = subprocess.run(
-        ['git', 'rev-parse', '--verify', '--end-of-options', f'{base}^{{commit}}'],
-        check=True, capture_output=True, text=True, cwd=cwd,
-    ).stdout.strip()
+        ['git', 'cat-file', '--batch-check=%(objectname)'],
+        input=f'{base}^{{commit}}\n'.encode(), check=True, capture_output=True, cwd=cwd,
+    ).stdout.decode().strip()
     if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', resolved):
         raise ValueError('Git did not resolve the base to a commit ID')
     out = subprocess.run(
