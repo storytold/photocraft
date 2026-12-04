@@ -9,7 +9,7 @@ use crate::PhotocraftApp;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The page's controls: the group they sit in, their role (`None`: the only node with that label) and their label.
-const CONTROLS: [(&str, Option<Role>, &str); 10] = [
+const CONTROLS: [(&str, Option<Role>, &str); 11] = [
     ("Painting Cursors", Some(Role::RadioButton), "Standard"),
     ("Painting Cursors", Some(Role::RadioButton), "Precise"),
     ("Painting Cursors", Some(Role::RadioButton), "Normal Brush Tip"),
@@ -20,6 +20,7 @@ const CONTROLS: [(&str, Option<Role>, &str); 10] = [
     ("Other Cursors", Some(Role::RadioButton), "Precise"),
     ("Brush Preview", None, "Brush Preview Color"),
     ("Painting Cursors", Some(Role::ComboBox), "Brush Tip Outline"),
+    ("Painting Cursors", Some(Role::CheckBox), "No Cursor While Painting"),
 ];
 
 fn harness(show_tooltips: bool) -> H {
