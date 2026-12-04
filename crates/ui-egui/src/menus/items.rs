@@ -377,9 +377,11 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
     let prefs = app.session.prefs();
-    let hidden = prefs.menus.hidden.iter().filter(|id| photocraft_engine::prefs::MenuCustomization::hideable(id)).cloned();
+    // Legacy customizations for list positions must not follow a different file.
+    let fixed_item = |id: &str| !id.starts_with("file.openRecent.");
+    let hidden = prefs.menus.hidden.iter().filter(|id| fixed_item(id) && photocraft_engine::prefs::MenuCustomization::hideable(id)).cloned();
     let colors = if prefs.interface.show_menu_colors {
-        prefs.menus.colors.iter().filter_map(|(id, name)| menu_tint(name).map(|c| (id.clone(), c.into()))).collect::<Vec<_>>()
+        prefs.menus.colors.iter().filter(|(id, _)| fixed_item(id)).filter_map(|(id, name)| menu_tint(name).map(|c| (id.clone(), c.into()))).collect::<Vec<_>>()
     } else {
         Vec::new()
     };
