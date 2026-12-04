@@ -4,6 +4,7 @@ use super::{Axis, PhotocraftApp, SnapKind, targets};
 use crate::canvas::{ToolEvent, testing, tool_event, tool_event_response};
 use crate::state::Tool;
 use craft::behavior::kurbo::Rect;
+use craft::keymap::{Mods, Platform};
 use egui::Modifiers;
 use photocraft_doc::LayerId;
 use photocraft_engine::snap::{point_type_guides, target_rect_of};
@@ -80,7 +81,7 @@ fn moving_point_type_can_snap_its_baseline_to_another_layers_edge() {
             assert!(viewport.contains(testing::to_screen(&app, [x, y])), "the pointer must land inside the canvas");
         }
         tool_event(&mut app, ToolEvent::Down { x, y: start_y, pressure: 1.0 }, Modifiers::NONE);
-        let mods = Modifiers { ctrl: suspended, ..Default::default() };
+        let mods = Mods { ctrl: suspended, ..Default::default() }.to_egui(Platform::current());
         let response = tool_event_response(&mut app, ToolEvent::Move { x, y: end_y, pressure: 1.0 }, mods);
         assert!(response.readout.is_some(), "the real Move gesture reports its offset");
         let baseline = response.snapped.iter().any(|line| line.along == Axis::X && line.kind == SnapKind::LayerEdge && line.position == 400.0);
