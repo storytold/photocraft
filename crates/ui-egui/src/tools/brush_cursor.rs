@@ -135,7 +135,7 @@ fn painting_cursor(pref: PaintingPref) -> PaintingCursor {
 }
 
 /// Preferences › Cursors › Brush Tip Outline as the framework names it.
-fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
+pub(crate) fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
     match pref {
         BrushTipOutlineWeight::Thin => OutlineWeight::Thin,
         BrushTipOutlineWeight::Normal => OutlineWeight::Normal,
