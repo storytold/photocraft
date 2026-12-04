@@ -56,7 +56,7 @@ fn window_list_restores_and_keyboard_cycles_visible_floating_documents() {
             focused: false,
             ..Default::default()
         };
-        ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui));
+        let _ = ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui));
     });
 
     for name in ["First", "Second", "Docked"] {
