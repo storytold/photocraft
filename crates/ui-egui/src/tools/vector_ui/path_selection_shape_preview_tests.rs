@@ -35,8 +35,9 @@ fn a_shape_outline_moves_in_the_overlay_before_the_filled_shape_commits_once() {
     let history = state.history.entries().len();
     let LayerContent::Shape(shape) = &before.layer(layer).unwrap().content else { panic!("expected the ellipse") };
     let translated = shape.path.transform(&Affine::translate(13.0, 9.0));
-    let to = [53.4, 78.6];
-    drag(&mut app, [40.0, 70.0], to);
+    let to = [83.4, 78.6];
+    // Drag inside the ellipse so the selected shape's edge scale handle does not take the press.
+    drag(&mut app, [70.0, 70.0], to);
 
     let state = app.session.active().unwrap();
     assert!(std::sync::Arc::ptr_eq(&state.doc, &before), "the filled document stays in place");
