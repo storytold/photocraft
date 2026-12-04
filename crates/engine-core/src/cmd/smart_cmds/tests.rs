@@ -685,7 +685,8 @@ fn reset_transform_needs_a_smart_object_and_undoes_in_one_step() {
     assert!(s.execute("layer.smartObjects.resetTransform", json!({"layer": u64::MAX})).is_err());
     assert!(s.execute("layer.smartObjects.resetTransform", json!({"layer": "nope"})).is_err());
     // A locked layer can't be moved.
-    s.execute("layer.lockLayers", json!({"layer": id, "position": true})).unwrap();
+    assert_eq!(s.active().unwrap().selected_layers(), &[LayerId(id)]);
+    s.execute("layer.lockLayers", json!({"position": true})).unwrap();
     let locked = active_smart(&s).transform;
     assert!(s.execute("layer.smartObjects.resetTransform", json!({})).is_err());
     assert_eq!(active_smart(&s).transform, locked, "the placement is left alone");
@@ -735,17 +736,25 @@ fn edit_contents_updates_the_parent() {
     let open = s.documents().len();
     let again = s.execute("layer.smartObjects.editContents", json!({})).unwrap();
     assert_eq!((again["document"].as_u64(), s.active_index(), s.documents().len()), (Some(child as u64), Some(child), open));
-    // Closing an edited contents document also commits it.
-    s.set_active(child);
-    s.edit("paint2", |doc, _| {
-        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 46, 33), &[0.0, 0.0, 1.0, 1.0]);
-        Ok(())
-    })
-    .unwrap();
-    s.execute("file.close", json!({})).unwrap();
-    assert!(s.smart_links.is_empty());
+    // Closing an edited contents document without saving discards the edits (#17250): the "No"
+    // of the save prompt closes it with `file.close`, as does every spelling of discard.
     s.set_active(0);
-    assert_eq!(flat(&s)[(20 * W + 10) as usize], [0.0, 0.0, 1.0, 1.0]);
+    let revision = s.active().unwrap().revision;
+    for close in [json!({}), json!({"save": "discard"}), json!({"save": false})] {
+        let child = s.execute("layer.smartObjects.editContents", json!({})).unwrap()["document"].as_u64().unwrap() as usize;
+        s.edit("paint2", |doc, _| {
+            doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 46, 33), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let mut p = close.clone();
+        p["document"] = json!(child);
+        s.execute("file.close", p).unwrap();
+        assert!(s.smart_links.is_empty(), "{close}");
+        s.set_active(0);
+        assert_eq!(flat(&s)[(20 * W + 10) as usize], [1.0, 0.0, 0.0, 1.0], "{close}: the smart object keeps its saved contents");
+        assert_eq!(s.active().unwrap().revision, revision, "{close}: no Edit Contents step in the parent");
+    }
     let d = s.active().unwrap();
     assert!(matches!(d.doc.layer(LayerId(id)).unwrap().content, LayerContent::Smart(_)));
 }
