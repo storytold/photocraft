@@ -57,6 +57,8 @@ mod gradient_method_tests;
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
+#[cfg(test)]
+mod satin_canvas_drag_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";

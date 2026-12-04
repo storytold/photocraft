@@ -388,6 +388,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             if primary {
                 let (tool, active) = (app.ui.tool, !app.dialog_open());
                 crate::alt_grab::watch(app, ui.ctx(), egui::Id::unique(("pc-alt-grab", host.idx)), input.rect, tool, active);
+                if tool == crate::state::Tool::RotateView {
+                    body_shown.move_snap = craft::ui::canvas::canvas_snap(&body.env);
+                }
             }
             hosted = Some(tools::run(app, ui, host, &input, body_shown));
         }

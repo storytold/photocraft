@@ -586,7 +586,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         }
     }
     let styles = std::mem::take(&mut copies.text_styles);
-    let id = s.edit("Paste", |doc, active| {
+    let (id, pasted) = s.edit("Paste", |doc, active| {
         doc.patterns.extend(patterns);
         crate::layer_copy_cmds::land_text_styles(doc, styles);
         doc.metadata.psd_global_blocks.extend(linked);
@@ -602,14 +602,18 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         }
         // Bottom to top, so they keep their order on the board.
         if let Some(b) = board {
-            for (id, clipped) in pasted {
+            for &(id, clipped) in &pasted {
                 join_board(doc, id, b, clipped);
             }
         }
         crate::cmd::layer_multi_cmds::check_group_depth(doc, "Paste")?;
         doc.selection = None;
-        active.ok_or(EngineError::Other("nothing to paste".into()))
+        let id = active.ok_or(EngineError::Other("nothing to paste".into()))?;
+        Ok((id, pasted))
     })?;
+    if pasted.len() > 1 {
+        crate::layer_multi_cmds::reselect(s, pasted.into_iter().map(|(id, _)| id).collect(), Some(id));
+    }
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
 }
 
