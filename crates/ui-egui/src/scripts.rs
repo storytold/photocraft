@@ -243,6 +243,9 @@ impl ScriptCommands for AppCommands<'_> {
         let started = web_time::Instant::now();
         let was = std::mem::replace(&mut self.app.automation_input, self.automation);
         let was_programmatic = std::mem::replace(&mut self.app.programmatic_playback, true);
+        // A command's work is done before the script goes on, as a replayed save's is: a later
+        // command meets the document as this one left it, and the run's step stays one step.
+        let was_background = std::mem::replace(&mut self.app.background_jobs, false);
         let was_gate = std::mem::replace(&mut self.app.session.authorize, self.gate);
         // Script Events don't fire for a script's commands, as for automation's: what a bound
         // event would do is outside the run's budget, and a script runs what it means to.
@@ -267,6 +270,7 @@ impl ScriptCommands for AppCommands<'_> {
         }));
         self.app.automation_input = was;
         self.app.programmatic_playback = was_programmatic;
+        self.app.background_jobs = was_background;
         self.app.session.authorize = was_gate;
         // Back on, unless the command turned them on or off itself.
         if events && !self.app.session.prefs().script_events.enabled {
@@ -619,56 +623,41 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         a.run.cancel();
     }
     // The commands a script runs are its own: an action recorded meanwhile holds the script's
-    // step, which runs them again when it plays, not each of them as well.
-    let recording = app.session.recording.target.is_some();
-    let journal = app.session.journal.len();
-    // A command may also fold into the last journal entry (typing, a gesture): kept to put back.
-    let last = if recording { app.session.journal.last().cloned() } else { None };
+    // step, which runs them again when it plays, not each of them as well. Its recording is set
+    // aside while they run (what was recorded before is kept).
+    let recording = app.session.suspend_recording();
     // A run waiting at its own dialog sends nothing, but it may still end (its host was killed),
     // so it is pumped all the same. The run is taken out while it pumps, so its commands can go
     // through the app.
-    let pump = |app: &mut PhotocraftApp| {
-        let Some(mut active) = app.scripts.run.take() else { return Vec::new() };
-        let (automation, gate) = (active.automation, active.gate);
-        app.scripts.pumping = true;
-        let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            active.run.pump(&mut AppCommands { app: &mut *app, automation, gate, budget: &mut active.budget }, PUMP_BUDGET)
-        }));
-        app.scripts.pumping = false;
-        let events = match pumped {
-            Ok(events) => events,
-            Err(panic) => {
-                // The app's guard reports the panic; the run ends with it, and scripts can still
-                // run afterwards: what it had open closes, so a later run isn't held by it. The
-                // commands it ran stay done, out of an action being recorded.
-                active.run.cancel();
-                close_dialogs(app, ctx, &active);
-                unrecord(app, recording, journal, last.clone());
-                std::panic::resume_unwind(panic);
+    let Some(mut active) = app.scripts.run.take() else { return };
+    let (automation, gate) = (active.automation, active.gate);
+    app.scripts.pumping = true;
+    let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        active.run.pump(&mut AppCommands { app: &mut *app, automation, gate, budget: &mut active.budget }, PUMP_BUDGET)
+    }));
+    app.scripts.pumping = false;
+    if let Some(idx) = recording {
+        app.session.resume_recording(idx);
+    }
+    let events = match pumped {
+        Ok(events) => events,
+        Err(panic) => {
+            // The app's guard reports the panic; the run ends with it, and scripts can still
+            // run afterwards: what it had open closes, so a later run isn't held by it, and a
+            // playback waiting at its step ends.
+            active.run.cancel();
+            close_dialogs(app, ctx, &active);
+            if let Some(token) = active.resume {
+                crate::actions::abandoned(app, token);
             }
-        };
-        // Nothing a command did may start another run meanwhile (`start` refuses while one
-        // pumps); one that did anyway is stopped rather than lost under this one.
-        if let Some(mut other) = app.scripts.run.replace(active) {
-            other.run.cancel();
+            std::panic::resume_unwind(panic);
         }
-        events
     };
-    // A playback's script step edits inside the paused action's history step.
-    let events = match app.scripts.resume_token() {
-        Some(token) => match crate::actions::within_paused(app, token, pump) {
-            Ok(events) => events,
-            Err(e) => {
-                if let Some(a) = app.scripts.run.as_mut() {
-                    a.run.cancel();
-                }
-                finish(app, ctx, Err(e));
-                return;
-            }
-        },
-        None => pump(app),
-    };
-    unrecord(app, recording, journal, last);
+    // Nothing a command did may start another run meanwhile (`start` refuses while one pumps);
+    // one that did anyway is stopped rather than lost under this one.
+    if let Some(mut other) = app.scripts.run.replace(active) {
+        other.run.cancel();
+    }
     for event in events {
         match event {
             ScriptEvent::Output(line) => {
@@ -714,18 +703,6 @@ fn held(app: &PhotocraftApp) -> bool {
         || app.smart_svg.modal_open()
         || crate::distort_ui::modal_workspace(app).is_some()
         || crate::crop_ui::pending(app)
-}
-
-/// Take what a script's commands journaled back out of an action being recorded (`recording`
-/// when they ran): the journal back to `len` entries, the last as it was before them.
-fn unrecord(app: &mut PhotocraftApp, recording: bool, len: usize, last: Option<(String, Value)>) {
-    if !recording || app.session.recording.target.is_none() {
-        return;
-    }
-    app.session.journal.truncate(len);
-    if let (Some(last), Some(entry)) = (last, app.session.journal.last_mut()) {
-        *entry = last;
-    }
 }
 
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, result: Result<(), String>) {

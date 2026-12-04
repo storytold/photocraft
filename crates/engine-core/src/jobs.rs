@@ -1968,6 +1968,23 @@ impl Session {
         }
     }
 
+    /// Set the action being recorded aside while the app runs commands it doesn't record (a
+    /// script's own, whose run is recorded as one step): what was recorded so far is committed to
+    /// the action first. Returns the action's index, for [`Session::resume_recording`]; `None`
+    /// when nothing is being recorded (or the action is gone).
+    pub fn suspend_recording(&mut self) -> Option<usize> {
+        crate::actions_cmds::flush_recording(self).ok()?;
+        self.recording.target.take().map(|(_, idx)| idx)
+    }
+
+    /// Record into action `idx` again after [`Session::suspend_recording`], from the next command
+    /// on. A recording started meanwhile is kept.
+    pub fn resume_recording(&mut self, idx: usize) {
+        if self.recording.target.is_none() && crate::cmd::actions_cmds::ActionsExt::actions(self).list.action(idx).is_some() {
+            self.recording.target = Some((self.journal.len(), idx));
+        }
+    }
+
     /// Journal `id` with `params` as a command that ran, for one the app ran itself rather than
     /// through [`Session::execute`]: `file.scripts.run`, whose run needs the app's script host. An
     /// action being recorded keeps it as a step, as it keeps an executed command (with the

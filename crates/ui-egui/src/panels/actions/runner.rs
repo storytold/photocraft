@@ -551,6 +551,10 @@ impl ActionRunner for ShellRunner<'_> {
         if id == "file.scripts.run" {
             // This route plays the action to its end before it answers, and a script needs frames
             // to run: refused, not left running behind a reply that says the action finished.
+            // Judged as running a script, as any other way of starting one is.
+            if let Err(error) = authorize_owned(self.app, id, &p, None, false) {
+                return StepOutcome::Failed(error);
+            }
             if self.app.programmatic_playback {
                 return StepOutcome::Failed(
                     tl!("A script step can't run on this route, which plays the action to its end before it answers. Play the action from the Actions panel.")
@@ -716,7 +720,11 @@ fn play_steps(
         paused = Some(json!({"step": f.get("step"), "id": f.get("id"), "dialog": dialog.value()}));
         prompted = true;
     }
-    let history = if (failed.is_none() || prompted) && paused.is_some() { actions_cmds::suspend_history(&mut app.session) } else { None };
+    // A script step ends the action's history step there: the script's commands are its own steps
+    // (a script opens, switches and closes documents, which one action step can't span), and the
+    // action goes on in a new one after it.
+    let at_script = paused.as_ref().and_then(waiting_dialog).and_then(Value::as_str) == Some(crate::scripts::PLAYBACK_WAIT);
+    let history = if (failed.is_none() || prompted) && paused.is_some() && !at_script { actions_cmds::suspend_history(&mut app.session) } else { None };
     actions_cmds::finish_playback(&mut app.session, None, &action, from);
     match paused.as_ref().and_then(waiting_dialog).cloned() {
         // Paused for a dialog: the call goes on after it, so recording stays suspended.
@@ -782,8 +790,9 @@ pub(crate) fn report_play(app: &mut PhotocraftApp, v: &Value) {
     // A Continue / Stop ask carries `paused` for its message but reports the failed step below:
     // the failure line, not "waiting for its dialog", stands behind the message.
     if let Some(paused) = v.get("paused").filter(|p| p.is_object() && v.get("failed").is_none()) {
-        if paused.get("dialog").and_then(Value::as_str) == Some(playback::PLAYBACK_TIMER) {
-            // Step by Step or Pause For between two steps: the last report comes at the end.
+        if matches!(paused.get("dialog").and_then(Value::as_str), Some(playback::PLAYBACK_TIMER | crate::scripts::PLAYBACK_WAIT)) {
+            // Step by Step or Pause For between two steps, or a script step's run ("Running
+            // script …"): the last report comes at the end.
             return;
         }
         let step = paused.get("step").and_then(Value::as_u64).unwrap_or(0);
@@ -1143,32 +1152,6 @@ pub(crate) fn prepare_history(app: &mut PhotocraftApp, token: u64) -> Result<(),
         return Err(e.to_string());
     }
     Ok(())
-}
-
-/// Run `f` (a script step's commands) inside the history step of the action paused at `token`, as
-/// a paused dialog's own command runs ([`prepare_history`]), and suspend it again after. `Err`
-/// when the playback is gone or its history can't be taken up again; `f` didn't run then.
-pub(crate) fn within_paused<T>(app: &mut PhotocraftApp, token: u64, f: impl FnOnce(&mut PhotocraftApp) -> T) -> Result<T, String> {
-    let history = app.paused_playbacks.paused.get(&token).ok_or("the action playing this script has stopped")?.history.clone();
-    prepare_history(app, token)?;
-    let out = f(app);
-    if let Some(history) = history {
-        let suspended = history.suspend_after_edit(&mut app.session);
-        let Some(paused) = app.paused_playbacks.paused.get_mut(&token) else {
-            // The playback ended while the script's commands ran: close the scope taken up above.
-            actions_cmds::finish_pending_history(&mut app.session);
-            return Ok(out);
-        };
-        match suspended {
-            Ok(rebound) => paused.history = Some(rebound),
-            Err(e) => {
-                paused.history = Some(history);
-                actions_cmds::finish_pending_history(&mut app.session);
-                return Err(e.to_string());
-            }
-        }
-    }
-    Ok(out)
 }
 
 /// A playback's script step ended: the action goes on after it, or ends with the script's error.

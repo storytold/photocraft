@@ -150,9 +150,11 @@ the Scripts Manager or with its tags. A script whose text is larger than 256 KiB
 and Script Output says so.
 
 When the action plays from the Actions panel, it waits at the step until the script ends, then
-goes on; the script's commands are part of the action's history step. A script that fails ends the
-playback there with its error, and Stop in the Actions panel stops the script too. Step by Step
-and Pause For wait after the step as after any other.
+goes on. The script's commands are history steps of their own, between the action's steps before
+and after it: a script opens, switches and closes documents, which one history step can't span. A
+script that fails ends the playback there with its error, and Stop in the Actions panel stops the
+script too. Step by Step and Pause For wait after the step as after any other. A script step is
+judged as running a script, so an agent whose policy may not run scripts can't play one either.
 
 Where an action is played to its end before the answer comes back (`engine.execute` of
 `actions.play`, the command line, an agent's headless engine), the step fails with its reason

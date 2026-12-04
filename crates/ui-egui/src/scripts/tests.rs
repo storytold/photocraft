@@ -1390,7 +1390,7 @@ fn a_script_step_is_refused_where_the_playback_cannot_wait_for_it() {
     assert_eq!(log.starts.borrow().len(), 1, "no second run started");
 }
 
-/// Stopping a playback that waits at a script step stops the script too.
+/// The Actions panel's Stop ends a playback that waits at a script step, and the script too.
 #[test]
 fn stopping_a_playback_at_its_script_step_stops_the_script() {
     let dir = tempfile::tempdir().unwrap();
@@ -1403,10 +1403,34 @@ fn stopping_a_playback_at_its_script_step_stops_the_script() {
     settle(&mut app);
     app.run("actions.stop", json!({})).unwrap();
     crate::actions::play(&mut app, &json!({"action": "Long"})).unwrap();
-    let token = app.scripts.resume_token().expect("the run resumes the playback");
-    crate::actions::stopped(&mut app, token);
+    assert!(app.scripts.resume_token().is_some(), "the run resumes the playback");
+    // The Actions panel's Stop, as a click on it sends it.
+    crate::panels::actions::apply_actions_events(&mut app, vec![craft::automation::ui::actions::ActionsEvent::StopRecording]);
     tick(&mut app, &egui::Context::default());
     tick(&mut app, &egui::Context::default());
     assert!(log.cancels.get() >= 1, "the script was stopped");
     assert!(!app.scripts.running());
+}
+
+/// A script step's script may open documents: the action goes on after it, on the document it
+/// left active, as when the same commands are steps of their own.
+#[test]
+fn a_script_step_that_opens_a_document_lets_the_action_go_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script_file(&dir, "new.jsx");
+    let log = Log::default();
+    let opens = vec![Act::Run("file.new", json!({"width": 8, "height": 8, "name": "From the script"}))];
+    let mut app = app(vec![vec![], opens], &log);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("actions.record", json!({"name": "Opens"})).unwrap();
+    app.run("file.scripts.run", json!({"path": path})).unwrap();
+    settle(&mut app);
+    app.run("layer.new.layer", json!({"name": "After"})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    app.run("layer.delete", json!({})).unwrap();
+    crate::actions::play(&mut app, &json!({"action": "Opens"})).unwrap();
+    settle(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert_eq!(app.session.active().unwrap().doc.name, "From the script");
+    assert_eq!(layer_names(&app), ["After"], "the step after the script ran on the document it opened");
 }

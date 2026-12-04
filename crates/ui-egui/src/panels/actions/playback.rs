@@ -89,8 +89,16 @@ pub(super) fn resume_after(app: &mut PhotocraftApp, token: u64, wait: Duration) 
     if let Some(old) = pb.timer.replace(Timer { token, due, rev })
         && old.token != token
     {
-        pb.paused.remove(&old.token);
+        super::runner::stopped(app, old.token);
     }
+}
+
+/// End a playback waiting at a script step, and the script with it (the run ends at its next
+/// frame). Returns whether one was waiting.
+pub(crate) fn stop_script_step(app: &mut PhotocraftApp) -> bool {
+    let Some(token) = app.scripts.resume_token() else { return false };
+    super::runner::stopped(app, token);
+    true
 }
 
 /// The token of the paced playback that is waiting, if any.
