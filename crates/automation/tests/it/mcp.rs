@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use base64::Engine as _;
-use photocraft_automation::{AuthorizedWorkspace, PhotocraftMcp};
+use photocraft_automation::{AuthorizedWorkspace, Headless, PhotocraftMcp};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
 use rmcp::service::RunningService;
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
@@ -901,6 +901,58 @@ async fn doc_replace_smart_object_is_capability_scoped() {
     assert!(text(&ambient).contains("ambient filesystem paths"), "{}", text(&ambient));
     client.cancel().await.unwrap();
     cleanup(&base);
+}
+
+/// #19112: the MCP tool takes `missingImage` and `start`, so an agent gets `skipped` and
+/// `stopped` and can resume, as through `doc.exportDataSets`. A trusted session, since a workspace
+/// one refuses every Pixel Replacement path.
+#[tokio::test(flavor = "multi_thread")]
+async fn doc_export_data_sets_skips_stops_and_resumes_at_a_missing_image() {
+    let root = tmp("data-sets-missing");
+    let red = photocraft_codecs::Image::from_u8(4, 4, photocraft_codecs::ChannelLayout::Rgb, [255, 0, 0].repeat(16)).unwrap();
+    let photo = root.join("photo.png");
+    std::fs::write(&photo, photocraft_codecs::encode(&red, photocraft_codecs::Format::Png, &Default::default()).unwrap()).unwrap();
+    let missing = root.join("missing.png");
+    let client = connect(PhotocraftMcp::with_headless(Headless::trusted_local())).await;
+    let dir = |name: &str| root.join(name).to_string_lossy().into_owned();
+
+    json_of(&call(&client, "doc_new", json!({"width": 8, "height": 8, "background": "white", "name": "card"})).await);
+    let layer = json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {}})).await)["layer"].clone();
+    json_of(
+        &call(
+            &client,
+            "command_run",
+            json!({"id": "image.variables.define", "params": {"defs": [{"name": "photo", "layer": layer, "type": "pixelReplacement"}]}}),
+        )
+        .await,
+    );
+    let set = |name: &str, path: &std::path::Path| json!({"name": name, "values": [{"variable": "photo", "kind": "pixels", "value": path.to_string_lossy()}]});
+    json_of(
+        &call(
+            &client,
+            "command_run",
+            json!({"id": "image.variables.dataSets", "params": {"dataSets": [set("one", &photo), set("two", &missing), set("three", &photo)]}}),
+        )
+        .await,
+    );
+
+    let failed = call(&client, "doc_export_data_sets", json!({"dir": dir("error")})).await;
+    assert_eq!(failed.is_error, Some(true), "{}", text(&failed));
+
+    let skipped = json_of(&call(&client, "doc_export_data_sets", json!({"dir": dir("skip"), "missingImage": "skip"})).await);
+    assert_eq!(skipped["skipped"], json!(["two"]), "{skipped}");
+    assert_eq!(std::fs::read_dir(root.join("skip")).unwrap().count(), 2, "{skipped}");
+
+    let stopped = json_of(&call(&client, "doc_export_data_sets", json!({"dir": dir("stop"), "missingImage": "stop"})).await);
+    assert_eq!(stopped["stopped"]["name"], "two", "{stopped}");
+    assert_eq!(std::fs::read_dir(root.join("stop")).unwrap().count(), 1, "{stopped}");
+
+    let resume = stopped["stopped"]["index"].as_u64().expect("the stopped set's index") + 1;
+    let resumed = json_of(&call(&client, "doc_export_data_sets", json!({"dir": dir("resume"), "missingImage": "stop", "start": resume})).await);
+    assert!(resumed.get("stopped").is_none(), "{resumed}");
+    assert_eq!(std::fs::read_dir(root.join("resume")).unwrap().count(), 1, "only the sets after the stop: {resumed}");
+    client.cancel().await.unwrap();
+    cleanup(&root);
 }
 
 /// #3216: the export half of #2810. The write root scopes both exports, the read root the CSV,
