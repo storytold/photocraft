@@ -27,6 +27,11 @@ impl Session {
         &self.docs
     }
 
+    /// IDs of the documents still open, in the order they opened. Moving tabs does not change this order.
+    pub fn document_opening_order(&self) -> &[photocraft_doc::DocId] {
+        &self.open_document_order
+    }
+
     /// Changes whenever a document is opened, closed, renamed or moved to another position.
     pub fn documents_generation(&self) -> u64 {
         self.documents_generation
@@ -179,7 +184,7 @@ impl Session {
     pub fn move_document(&mut self, from: usize, to: usize) -> Option<usize> {
         let active = self.active().map(|d| d.doc.id);
         let to = move_item(&mut self.docs, from, to)?;
-        // The Window menu lists the documents by position: a move changes what each entry opens (#16252).
+        // A move changes the tab indices the Window menu's document commands target (#16252).
         if to != from {
             self.documents_generation = self.documents_generation.wrapping_add(1);
         }

@@ -16,16 +16,17 @@
 use craft::behavior::IconId;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::canvas_controls::TaskBar;
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::env::Label;
 
 use crate::PhotocraftApp;
 use crate::crop_ui;
 use crate::state::{TaskBarContext, Tool};
 
-/// The bar shows: the Crop tool with a frame, the Window toggle on, no dialog over the canvas.
+/// The bar shows: the Crop tool with a frame, the Window toggle on, no dialog over the canvas, and the
+/// editor's chrome not hidden by Tab in Standard Screen Mode (#16841).
 fn wanted(app: &PhotocraftApp) -> bool {
-    app.ui.tool == Tool::Crop && app.ui.panels.context_task_bar && !app.dialog_open() && app.session.active().is_some()
+    app.ui.tool == Tool::Crop && app.ui.panels.context_task_bar && !app.dialog_open() && app.session.active().is_some() && !crate::view_cmds::chrome_hiding(app)
 }
 
 /// Whether the bar can show now: [`wanted`] and a crop frame. `ui.inspect` checks it, so a bar
@@ -52,7 +53,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
         // Generative Expand (#41) goes here, before the preset list.
         crop_ui::bar::preset_list(app, ui);
         let armed = app.canvas_tools.crop.tool.straighten_armed();
-        let straighten = ToggleButton::new(label(tl!("Straighten")), Bind::given(armed)).icon(IconId::new("ruler")).icon_only().show(ui);
+        let straighten =
+            ToggleButton::new(label(tl!("Straighten")), Bind::given(armed)).enabled(!crop_ui::upright(app)).icon(IconId::new("ruler")).icon_only().show(ui);
         if straighten.events.committed().is_some() {
             crop_ui::toggle_straighten(app);
         }
