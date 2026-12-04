@@ -9,7 +9,7 @@ use std::cell::RefCell;
 
 use craft::behavior::geometry::{Constraint, SelectionOperation};
 use craft::behavior::kurbo::{Point, Rect};
-use craft::behavior::{CancelReason, Cursor, EditEvent, Mixed, PixelSize, PointerButton};
+use craft::behavior::{CancelReason, Cursor, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{
     DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectionDrag, SelectionProbe,
     SelectionShape, drag_kind,
@@ -194,6 +194,8 @@ pub(crate) struct PcSelection {
     has_selection: bool,
     selection: Option<photocraft_raster::Surface>,
     piece: Option<Piece>,
+    /// The active layer is a type layer: Cmd inside the selection shows the Move tool cursor, not the scissors (#18121).
+    type_layer: bool,
 }
 
 /// A floating piece: where it is shown and the outline of its pixels.
@@ -211,7 +213,15 @@ impl PcSelection {
             (st.doc.id.0 ^ app.session.active_generation(), PixelSize::new(b.width(), b.height()))
         });
         let piece = st.and_then(photocraft_engine::float_cmds::floating).map(|f| Piece { offset: f.offset, outline: f.parts.outline().cloned() });
-        Self { document, size, has_selection: crate::tool_feedback::has_selection(app), selection: st.and_then(|st| st.doc.selection.clone()), piece }
+        let type_layer = st.and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
+        Self {
+            document,
+            size,
+            has_selection: crate::tool_feedback::has_selection(app),
+            selection: st.and_then(|st| st.doc.selection.clone()),
+            piece,
+            type_layer,
+        }
     }
 }
 
@@ -252,6 +262,11 @@ impl SelectionProbe for PcSelection {
         let Some(piece) = &self.piece else { return self.inside_selection(at) };
         let at = Point::new(at.x - f64::from(piece.offset.0), at.y - f64::from(piece.offset.1));
         piece.outline.as_ref().map_or_else(|| self.inside_selection(at), |outline| covers(outline, at))
+    }
+
+    fn uncut_layer_cursor(&self) -> Option<Cursor> {
+        // The Move tool's arrow with the four-way cross (#16819).
+        self.type_layer.then(|| Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move))))
     }
 }
 
@@ -649,7 +664,12 @@ fn begin_drag(app: &mut PhotocraftApp, kind: DragKind) {
     if crate::move_lock::pixels_locked(app) {
         return;
     }
-    run(app, "select.float", json!({"dx": 0, "dy": 0, "copy": copy}));
+    let mut params = json!({"dx": 0, "dy": 0, "copy": copy});
+    // The floating piece captures its history label when the press creates it.
+    if copy {
+        params["stepName"] = json!("Duplicate");
+    }
+    run(app, "select.float", params);
 }
 
 /// The lock message of a pixel drag that could not cut: shown at the first move, never for a click.
@@ -706,6 +726,10 @@ pub(crate) fn shown_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
 #[cfg(test)]
 #[path = "../../single_line_marquee_intersect_empty_tests.rs"]
 mod single_line_marquee_intersect_empty_tests;
+
+#[cfg(test)]
+#[path = "selection_duplicate_history_tests.rs"]
+mod selection_duplicate_history_tests;
 
 #[cfg(test)]
 mod tests {
@@ -954,3 +978,7 @@ mod tests {
         assert!(app.session.active().unwrap().doc.selection.is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "../marquee_type_layer_ctrl_cursor_tests.rs"]
+mod marquee_type_layer_ctrl_cursor_tests;
