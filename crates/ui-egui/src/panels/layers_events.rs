@@ -21,6 +21,9 @@ type Action = (String, Value);
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(test)]
+mod frame_drop_filled_tests;
+
 fn egui_mods(m: Mods) -> egui::Modifiers {
     egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: false, command: m.cmd || m.ctrl }
 }
@@ -229,10 +232,17 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             match drop {
                 LayerDrop::Layers(mv) => {
                     if mv.position == LayerPosition::Into
-                        && layer(&mv.target).is_some_and(|l| l.frame.is_some())
+                        && let Some(frame) = layer(&mv.target).filter(|l| l.frame.is_some())
                         && let [content] = mv.layers.as_slice()
                     {
-                        actions.push(("layer.frame.setContent".into(), json!({"layer": mv.target.0, "content": content.0, "copy": mv.copy})));
+                        // A pixel layer dropped onto a frame that has content leaves both as they were
+                        // (#17321). The kinds not measured there (a smart object) replace it, as before.
+                        let filled = frame.children().is_some_and(|c| !c.is_empty());
+                        let pixels = layer(content).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
+                        if !(filled && pixels) {
+                            let p = json!({"layer": mv.target.0, "content": content.0, "copy": mv.copy, "replace": filled});
+                            actions.push(("layer.frame.setContent".into(), p));
+                        }
                     } else {
                         actions.push(("layer.moveTo".into(), move_params(&mv)));
                     }
@@ -382,7 +392,10 @@ fn activate(
         LayerRowKey::Layer(id) => {
             let Some(l) = doc.layer(id) else { return };
             if doc.is_background(id) {
-                actions.push(("layer.new.layerFromBackground".into(), json!({})));
+                // A plain double-click asks with the New Layer dialog, as the menu entry does (null params); ⌥ converts
+                // at once with the defaults (#14819). The event carries no modifiers, so they are read here.
+                let at_once = ctx.input(|i| i.modifiers.alt);
+                actions.push(("layer.new.layerFromBackground".into(), if at_once { json!({}) } else { Value::Null }));
                 return;
             }
             let command = match on {
@@ -490,6 +503,12 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             let mut p = p;
             p["locks"] = json!({ key: on });
             actions.push(("layer.setProps".into(), p));
+            // Locking an artboard from the panel makes the Artboard tool current, as in the reference application
+            // (#18158). A lock set by a command or an action step keeps the tool.
+            let board = app.session.active().is_some_and(|st| targets.iter().any(|id| st.doc.layer(*id).is_some_and(|l| l.artboard().is_some())));
+            if on && board {
+                crate::tool_memory::select(app, crate::state::Tool::Artboard);
+            }
         }
         _ => {}
     }
@@ -504,7 +523,7 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
         LayersFooterAction::Link => actions.push(("layer.linkLayers".into(), json!({}))),
         LayersFooterAction::NewLayer { ask, below, .. } => {
             let params = if ask {
-                Value::Null
+                json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true})
             } else if below {
                 json!({"position": "below"})
             } else {
@@ -688,7 +707,11 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
         if crate::shortcut_dispatch::fire_bridged(ctx, &id).is_some() {
             continue;
         }
-        if p.is_null() || id == "layer.newFillLayer.solidColor" || id == photocraft_engine::pattern_fill_cmds::CREATE {
+        if p.is_null()
+            || (id == crate::new_layer_ui::COMMAND && crate::new_layer_ui::from_footer_request(&p))
+            || id == "layer.newFillLayer.solidColor"
+            || id == photocraft_engine::pattern_fill_cmds::CREATE
+        {
             let params = if p.is_null() { json!({}) } else { p };
             if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
                 app.ui.status = e;
@@ -714,3 +737,7 @@ mod layers_vector_mask_click_tests;
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]
 mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_lock_board_tool_tests.rs"]
+mod layers_lock_board_tool_tests;
