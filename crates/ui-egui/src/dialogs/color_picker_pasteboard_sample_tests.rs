@@ -12,9 +12,9 @@ const IMAGE: [f64; 2] = [32.0, 32.0];
 
 fn open_picker(preferences: Value) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
-    app.session.execute("tools.setColors", json!({"foreground": "#123456"})).unwrap();
-    app.run("prefs.set", json!({"values": preferences})).unwrap();
+    app.session.execute("file.new", json!({"width": 64, "height": 64})).expect("create the small image inside the pasteboard");
+    app.session.execute("tools.setColors", json!({"foreground": "#123456"})).expect("set the picker's opening foreground color");
+    app.run("prefs.set", json!({"values": preferences})).expect("set the fixture's theme and canvas preferences");
     app.ui.tool = Tool::Eyedropper;
     app.sync_views();
     testing::window(&mut app, egui::vec2(1200.0, 800.0));
@@ -28,7 +28,8 @@ fn open_picker(preferences: Value) -> Box<PhotocraftApp> {
 
 fn picker_color(app: &mut PhotocraftApp) -> Value {
     let report = testing::control(app, "ui.inspect", json!({}));
-    report["result"]["dialogs"].as_array().unwrap().last().unwrap()["fields"]["color"].clone()
+    let dialogs = report["result"]["dialogs"].as_array().expect("inspect reports the open dialog stack");
+    dialogs.last().expect("the Color Picker is still open")["fields"]["color"].clone()
 }
 
 #[test]
