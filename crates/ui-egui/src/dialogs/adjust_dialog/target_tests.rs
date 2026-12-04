@@ -56,7 +56,7 @@ fn double_clicking_an_eyedropper_opens_its_target_color_picker() {
             assert!(matches!(color_picker_ui::target(app, top), Some(PickTarget::ToneTarget(p)) if *p == picker), "{command} {label}");
             let shown = color_picker_ui::testing::current(app, top).map(|c| color_picker_ui::rgb_hex(c.color));
             assert_eq!(shown.as_deref(), Some(color), "{command} {label}: opens on the target");
-            assert_eq!(hosted(app, id).and_then(HostedAdjustDialog::picker), Some(picker), "{command} {label}: armed");
+            assert_eq!(hosted(app, id).and_then(|dialog| dialog.picker()), Some(picker), "{command} {label}: armed");
         }
     }
     let mut h = dialog_harness(app_in(8, [0.5; 3]));
@@ -65,7 +65,7 @@ fn double_clicking_an_eyedropper_opens_its_target_color_picker() {
     h.get_by_label("Set White Point").click();
     h.run_steps(3);
     assert!(color_picker_ui::top(h.state()).is_none(), "no picker on a single click");
-    assert_eq!(hosted(h.state(), id).and_then(HostedAdjustDialog::picker), Some(TonePicker::White));
+    assert_eq!(hosted(h.state(), id).and_then(|dialog| dialog.picker()), Some(TonePicker::White));
 }
 
 /// OK in the target picker stores the colour in the `targetColors` preference; Cancel leaves it.

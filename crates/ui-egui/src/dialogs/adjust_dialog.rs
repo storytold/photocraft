@@ -962,7 +962,7 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
 /// A double-click on a Set Black / Gray / White Point button (Levels, Curves; #10091) keeps that picker armed and
 /// opens the Color Picker on its target colour over the dialog.
 fn follow_picker(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) {
-    let Some(now) = hosted(app, id).map(HostedAdjustDialog::picker) else { return };
+    let Some(now) = hosted(app, id).map(|dialog| dialog.picker()) else { return };
     let Some(open) = app.adjust_open.as_mut().filter(|open| open.id == id) else { return };
     let before = std::mem::replace(&mut open.shown_picker, now);
     let Some(picker) = crate::layer_picker::double_clicked(ctx, before, now) else { return };
