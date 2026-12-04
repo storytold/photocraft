@@ -217,10 +217,7 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     if common {
         v.push(None);
         v.push(Some((tl!("Lock Layers…"), "layer.lockLayers")));
-        v.push(Some((
-            if l.visible { tl!("Hide Layers") } else { tl!("Show Layers") },
-            if l.visible { "layer.hideLayers" } else { "layer.showLayers" },
-        )));
+        v.push(Some((if l.visible { tl!("Hide Layers") } else { tl!("Show Layers") }, if l.visible { "layer.hideLayers" } else { "layer.showLayers" })));
     }
     v
 }
