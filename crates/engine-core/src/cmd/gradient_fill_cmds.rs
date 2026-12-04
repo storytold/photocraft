@@ -14,7 +14,7 @@
 use crate::presets::PresetsExt;
 use photocraft_color::Color;
 use photocraft_compose::gradient_fill as gf;
-use photocraft_doc::{Document, Fill, GradientStyle, Layer, LayerContent, LayerId};
+use photocraft_doc::{ColorMode, Document, Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -29,6 +29,20 @@ pub const CREATE: &str = "gradient.fill.create";
 pub const SET: &str = "gradient.fill.set";
 pub const STOP: &str = "gradient.fill.stop";
 pub const GET: &str = "gradient.fill.get";
+
+/// The refusal shared by Gradient tool releases and direct Gradient Fill creation.
+pub fn create_mode_refusal(mode: ColorMode) -> Option<&'static str> {
+    match mode {
+        ColorMode::Indexed => {
+            Some("Could not use the gradient tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
+        }
+        ColorMode::Bitmap => Some("Could not use the gradient tool because it does not work with Bitmap images (convert image to Grayscale mode to edit)."),
+        ColorMode::Multichannel => {
+            Some("Could not use the gradient tool because it does not work with Multichannel images (convert image to RGB Color mode to edit).")
+        }
+        _ => None,
+    }
+}
 
 /// Largest coordinate accepted for a start/end point (pixels).
 const MAX_COORD: f32 = 1.0e7;
@@ -342,6 +356,9 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
+        if let Some(message) = create_mode_refusal(d.doc.mode) {
+            return Err(EngineError::Other(message.into()));
+        }
         new_layer(s, &d.doc, p)?
     };
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
@@ -646,3 +663,7 @@ mod tests;
 #[cfg(test)]
 #[path = "gradient_fill_selection_tests.rs"]
 mod gradient_fill_selection_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_mode_refusal_tests.rs"]
+mod gradient_fill_mode_refusal_tests;
