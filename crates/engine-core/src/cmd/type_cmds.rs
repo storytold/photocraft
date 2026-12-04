@@ -1101,6 +1101,61 @@ pub fn specs() -> Vec<CommandSpec> {
             },
         },
         CommandSpec {
+            id: "edit.pasteSpecial.pasteWithoutFormatting",
+            label: "Paste without Formatting",
+            menu: &["Edit", "Paste Special"],
+            shortcut: None,
+            params: r#"{"layer":id?,"start":char,"end":char,"text":str,"coalesce":str? (active text-edit session),"runs":[{"start":char,"end":char,…character keys}]? (pending caret style, restricted to inserted text)}"#,
+            enabled: has_doc,
+            journal: true,
+            run: |s, p| {
+                let command = "edit.pasteSpecial.pasteWithoutFormatting";
+                let text = p.get("text").and_then(Value::as_str).ok_or_else(|| bad(command, "text is required"))?;
+                if text.is_empty() { return Err(bad(command, "text is empty")); }
+                let offset = |key| p.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(command, "start and end must be character offsets"));
+                let (start, end) = (offset("start")?, offset("end")?);
+                if start > end {
+                    return Err(bad(command, "end is before start"));
+                }
+                let runs = match p.get("runs") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(value.as_array().ok_or_else(|| bad(command, "runs must be an array"))?),
+                };
+                let label = if p.get("coalesce").and_then(Value::as_str).is_some() { "Edit Type Layer" } else { "Paste Text with no Formatting" };
+                let caret = with_text_layer(s, p, label, |t, _, _| {
+                    if end > t.text.chars().count() {
+                        return Err(bad(command, "the selection is outside the text"));
+                    }
+                    let caret = start.saturating_add(norm_text(text).chars().count());
+                    let mut styled_runs = Vec::new();
+                    if let Some(runs) = runs {
+                        styled_runs.try_reserve_exact(runs.len()).map_err(|_| bad(command, "style runs do not fit in memory"))?;
+                        for run in runs {
+                            let at = |key| run.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok())
+                                .ok_or_else(|| bad(command, "run start and end must be character offsets"));
+                            let (a, b) = (at("start")?, at("end")?);
+                            // A pending caret style must never restyle characters outside this paste.
+                            if a < start || a >= b || b > caret {
+                                return Err(bad(command, "run is outside the inserted text"));
+                            }
+                            check_kerning(run).map_err(|msg| bad(command, msg))?;
+                            check_size_tracking(run).map_err(|msg| bad(command, msg))?;
+                            crate::commands::check_f32_values(command, run)?;
+                            styled_runs.push((a, b, run));
+                        }
+                    }
+                    let (a, b) = (byte_at(&t.text, start), byte_at(&t.text, end));
+                    replace_text(t, a, b, text);
+                    for (a, b, run) in styled_runs {
+                        let (a, b) = (byte_at(&t.text, a), byte_at(&t.text, b));
+                        style_range(t, a, b, &|style| { apply_char_props(style, run); });
+                    }
+                    Ok(caret)
+                })?;
+                Ok(json!({"caret": caret}))
+            },
+        },
+        CommandSpec {
             id: "type.edit",
             label: "Edit Type",
             menu: &[],
