@@ -141,7 +141,7 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
 
     let state = app.session.active()?;
     let doc = &state.doc;
-    if doc.mode != ColorMode::Multichannel || doc.quick_mask.is_some() {
+    if !doc.is_multichannel_inks_only() || doc.quick_mask.is_some() {
         return None;
     }
     let ink = match state.channel_view.target {
