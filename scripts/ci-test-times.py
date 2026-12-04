@@ -149,7 +149,7 @@ def repository(value):
 def run_id(value):
     if re.fullmatch(r'[1-9][0-9]*', value) is None:
         raise argparse.ArgumentTypeError('expected a positive numeric GitHub Actions ID')
-    return int(value)
+    return value
 
 
 def gh_env(repo):
@@ -160,7 +160,7 @@ def gh_env(repo):
 
 def gh_run(repo, number):
     return subprocess.run(
-        ['gh', 'run', 'view', '--json', 'databaseId,event,headBranch,status,jobs', '--', str(number)],
+        ['gh', 'run', 'view', '--json', 'databaseId,event,headBranch,status,jobs', '--', number],
         check=True, capture_output=True, text=True, env=gh_env(repo),
     ).stdout
 
