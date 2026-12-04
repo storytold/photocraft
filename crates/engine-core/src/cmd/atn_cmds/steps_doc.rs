@@ -7,6 +7,10 @@ use super::fields::{Mapped, none, step, steps};
 use super::tables::{ALIGN, EXTENSION, INTENT, INTERPOLATION, MODES, PROFILES, PURGE, SAVE_FORMATS, lookup, lookup_back};
 use super::{D, Descriptor, Id, Map, ReferenceItem, STOP_MESSAGE, UnicodeString, Value, json};
 
+#[cfg(test)]
+#[path = "crop_angle_sign_tests.rs"]
+mod crop_angle_sign_tests;
+
 /// `placeEvent`: File › Place Embedded / Linked, with the file and the recorded scale.
 pub(super) fn place_from(d: &Descriptor) -> Mapped {
     let Some(path) = d.get("null").and_then(path_text) else { return Mapped::Unsupported { harmless: false } };
@@ -631,7 +635,8 @@ pub(super) fn crop_from(d: &Descriptor) -> Mapped {
         p.insert("height".into(), (bottom - top).round().into());
     }
     if let Some(a) = get_num(d, "Angl") {
-        p.insert("angle".into(), a.into());
+        // ATN records the canvas turn. PhotoCraft's Crop angle describes the frame's turn.
+        p.insert("angle".into(), (-a).into());
     }
     if let Some(del) = get_bool(d, "Dlt ") {
         p.insert("deleteCroppedPixels".into(), del.into());
@@ -650,7 +655,7 @@ pub(super) fn crop_to(_: &str, p: &Value) -> Option<Descriptor> {
         d = d.with("To  ", D::Descriptor(desc("Rctn").with("Top ", px(y)).with("Left", px(x)).with("Btom", px(y + h)).with("Rght", px(x + w))));
     }
     if let Some(a) = jnum(p, "angle") {
-        d = d.with("Angl", ang(a));
+        d = d.with("Angl", ang(-a));
     }
     if let Some(del) = jbool(p, "deleteCroppedPixels") {
         d = d.with("Dlt ", D::Boolean(del));
