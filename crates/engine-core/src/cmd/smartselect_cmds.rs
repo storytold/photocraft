@@ -404,6 +404,69 @@ pub fn find_object(doc: &Document, layer: Option<LayerId>, all_layers: bool, x: 
     with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_at(smp, doc.bounds(), x, y, grabcut::OBJECT_AT_WORK_PX))
 }
 
+/// Seeds per side of the grid [`find_all_objects`] looks objects up from.
+pub const ALL_OBJECTS_GRID: i32 = 12;
+
+/// Show all objects (#18430): every object the Object Finder detects in the sampled pixels at
+/// once, each as [`find_object`] would find it from a point inside it. The points are the centres
+/// of an [`ALL_OBJECTS_GRID`]-square grid over the canvas; a point inside an object already found,
+/// or on a transparent pixel, looks nothing up. Pure, for a worker thread like [`find_object`].
+pub fn find_all_objects(doc: &Document, layer: Option<LayerId>, all_layers: bool) -> Vec<Region> {
+    with_doc_sampler(doc, layer, all_layers, |smp, doc| {
+        let canvas = doc.bounds();
+        let mut found: Vec<Region> = Vec::new();
+        if canvas.width() < 4 || canvas.height() < 4 {
+            return found;
+        }
+        // Every lookup starts with the same whole-canvas working copy: read it once.
+        let smp = CanvasMemo { inner: smp, canvas, scaled: std::sync::Mutex::new(None) };
+        let n = ALL_OBJECTS_GRID;
+        let (cw, ch) = (canvas.width() as f32 / n as f32, canvas.height() as f32 / n as f32);
+        for gy in 0..n {
+            for gx in 0..n {
+                let (x, y) = (canvas.x0 as f32 + (gx as f32 + 0.5) * cw, canvas.y0 as f32 + (gy as f32 + 0.5) * ch);
+                let (px, py) = (x.floor() as i32, y.floor() as i32);
+                if found.iter().any(|r| r.at(px, py) >= 0.5) || !grabcut::can_seed_object(&smp, canvas, px, py) {
+                    continue;
+                }
+                if let Some(r) = grabcut::object_at(&smp, canvas, x, y, grabcut::OBJECT_AT_WORK_PX) {
+                    found.push(r);
+                }
+            }
+        }
+        found
+    })
+}
+
+/// A sampler that keeps the downsampled copy of the whole canvas, which every
+/// [`grabcut::object_at`] of [`find_all_objects`] reads first.
+struct CanvasMemo<'a> {
+    inner: &'a dyn Sampler,
+    canvas: Rect,
+    scaled: std::sync::Mutex<Option<(usize, Vec<[f32; 4]>)>>,
+}
+
+impl Sampler for CanvasMemo<'_> {
+    fn rgba(&self, r: Rect) -> Vec<[f32; 4]> {
+        self.inner.rgba(r)
+    }
+
+    fn rgba_scaled(&self, r: Rect, step: usize) -> Vec<[f32; 4]> {
+        if r != self.canvas {
+            return self.inner.rgba_scaled(r, step);
+        }
+        let Ok(mut memo) = self.scaled.lock() else { return self.inner.rgba_scaled(r, step) };
+        match memo.as_ref() {
+            Some((s, px)) if *s == step => px.clone(),
+            _ => {
+                let px = self.inner.rgba_scaled(r, step);
+                *memo = Some((step, px.clone()));
+                px
+            }
+        }
+    }
+}
+
 /// Most objects remembered by [`ObjectFinderCache`].
 pub const OBJECT_FINDER_ENTRIES: usize = 12;
 

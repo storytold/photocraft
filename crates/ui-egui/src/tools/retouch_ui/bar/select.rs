@@ -149,8 +149,8 @@ fn overlay_options(app: &mut PhotocraftApp, ui: &mut egui::Ui, alert: &mut Optio
 }
 
 /// The bar's Show all objects toggle (#12860): off by default, square icon, and N flips what it
-/// shows while it is held without changing the stored setting. What the mode shows on the canvas is
-/// not measured, so the preview itself stays as it is today.
+/// shows while it is held without changing the stored setting. On, every object the finder detects
+/// is tinted at once (`object_finder`, #18430).
 fn show_all_objects(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let held = ui.input(|i| i.key_down(egui::Key::N));
     let o = &mut app.ui.tool_options;
