@@ -358,8 +358,8 @@ fn dragged(rect: [f64; 4], d: &Drag, p: [f64; 2], shift: bool, ctrl: bool) -> Op
         Handle::Corner(_) | Handle::Edge(_) => {
             // In the source rect's own space, so rotated or perspective quads scale along their sides.
             let src = corners(rect);
-            let Some(h) = homography(src, q) else { return None };
-            let Some(hi) = homography(q, src) else { return None };
+            let h = homography(src, q)?;
+            let hi = homography(q, src)?;
             // The handle moves as far as the pointer does from where it was pressed, so a press beside the handle
             // keeps its offset.
             let (Some(now), Some(was)) = (apply_h(&hi, p[0], p[1]), apply_h(&hi, d.from[0], d.from[1])) else { return None };
