@@ -85,11 +85,11 @@ pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
 }
 
 /// View › Snap To and View › Show › Smart Guides.
-fn options(app: &PhotocraftApp) -> SnapOptions {
+fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     let st = &app.ui.view.snap_to;
     let e = &app.ui.extras;
     let mut o = SnapOptions::default();
-    o.on = e.snap;
+    o.on = app.document_snap(doc);
     o.guides = st.guides && e.guides && app.ui.view.shows(app.ui.view.show.canvas_guides);
     o.grid = st.grid && e.grid;
     o.layers = st.layers;
@@ -141,7 +141,7 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
 /// `Arc` comes back while the document revision, the Snap To options, the grid and `exclude` stay.
 pub(crate) fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
-    let options = options(app);
+    let options = options(app, Some(st.doc.id));
     let grid = grid(app, st);
     let key = Key { doc: st.doc.id, revision: st.revision, options, exclude: exclude.to_vec(), grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]) };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -158,7 +158,8 @@ pub(crate) fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> A
 pub(crate) fn snap(app: &PhotocraftApp, idx: usize) -> Snap {
     let active = app.session.active_index() == Some(idx);
     let exclude = if active { moving_set(app) } else { Vec::new() };
-    Snap::new(targets(app, idx, &exclude), options(app)).whole_pixels(active && pixel_grid(app))
+    let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    Snap::new(targets(app, idx, &exclude), options(app, doc)).whole_pixels(active && pixel_grid(app))
 }
 
 /// Whether the active document's points round to whole pixels: Preferences › Tools › Snap Vector Tools and

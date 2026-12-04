@@ -299,6 +299,7 @@ pub fn start_open(
     let source_name = name;
     let name = &app.open_name(source_name);
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
+    app.sync_document_snap();
     match app.session.start_open_for_user_with_background(name, source, app.background_jobs).map_err(|e| e.to_string())? {
         // Inline (wasm, or background jobs off): finish now, like a background open that ended at
         // once. A preflight keeps the slot and set order in its memory prompt.
@@ -504,6 +505,9 @@ fn close_after_saves(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// Per frame: apply finished jobs and react to them; keep frames coming while jobs run; Esc
 /// cancels the job in view.
 pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // The active document can have changed since the frame began. Finished
+    // opens inherit its Snap state at the point they attach.
+    app.sync_document_snap();
     for e in app.session.poll_jobs() {
         on_event(app, ctx, e);
     }
