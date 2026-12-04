@@ -1,7 +1,7 @@
 //! #19850, the engine half: after Image › Mode › Multichannel every ink channel starts with its eye
-//! on, and the first ink is the target rather than the composite slot, which has no row there. Before,
-//! the conversion started every ink's eye off and left the target on the composite. How the Channels
-//! panel draws the rows (active, upright names) is tested beside it in `ui-egui`.
+//! on. The target stays where the conversion put it (the composite, or a targeted alpha channel):
+//! with an ink targeted, pixel edits would find no layer to paint. How the Channels panel highlights
+//! the rows is tested beside it in `ui-egui`.
 
 use photocraft_engine::{Session, channel_cmds::ChannelTarget};
 use serde_json::json;
@@ -43,7 +43,9 @@ fn every_ink_has_its_eye_on_and_is_active_after_the_conversion() {
                 inks.len()
             );
         }
-        assert!(matches!(v.target, ChannelTarget::Alpha(0)), "{mode}/{depth}: an ink is the target, not the composite slot (got {:?})", v.target);
+        // The target stays on the composite: with an ink targeted, pixel edits would find no layer
+        // to paint and report success. The panel highlights every ink row while it is.
+        assert!(matches!(v.target, ChannelTarget::Composite), "{mode}/{depth}: the target stays on the composite (got {:?})", v.target);
     }
 }
 

@@ -170,15 +170,14 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
     let map: Vec<Option<usize>> = (0..old).map(|i| Some(i + names.len())).collect();
     remap_view(s, view, &map);
     // The inks are the image now: as the reference leaves it after Image › Mode › Multichannel,
-    // every ink has its eye on (#19850). A targeted alpha channel stays targeted (#7002); when the
-    // composite was the target, which has no row there, the first ink is the target instead.
+    // every ink has its eye on (#19850). The target stays where `remap_view` put it (the composite,
+    // or a targeted alpha channel): with an ink targeted, pixel edits would find no layer to paint
+    // and report success, which `multichannel_background_tests` keeps refused. The panel
+    // highlights every ink row while the composite is the target.
     // The alpha channels behind the inks keep the eyes `remap_view` gave them.
     if let Some(st) = s.active_mut() {
         for i in 0..names.len() {
             st.channel_view.set_alpha_visible(i, true);
-        }
-        if st.channel_view.target == ChannelTarget::Composite {
-            st.channel_view.target = ChannelTarget::Alpha(0);
         }
         crate::channel_cmds::fix_view(st);
     }

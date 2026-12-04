@@ -39,9 +39,9 @@ fn every_ink_row_is_visible_and_highlighted_after_the_conversion() {
 }
 
 #[test]
-fn targeting_one_ink_by_a_kept_alpha_channel_leaves_the_ink_rows_highlighted() {
-    // An alpha channel behind the inks: targeting it highlights that row alone; targeting an ink
-    // again highlights every ink row.
+fn another_targeted_row_leaves_the_ink_rows_unhighlighted() {
+    // An alpha channel behind the inks: targeting it highlights that row alone. Targeting an ink
+    // highlights that ink's row alone too; back on the composite, every ink row is highlighted.
     let mut app = app_with("rgb");
     app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
     app.run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
@@ -50,8 +50,12 @@ fn targeting_one_ink_by_a_kept_alpha_channel_leaves_the_ink_rows_highlighted() {
 
     app.run("channel.target", json!({"channel": "Magenta"})).unwrap();
     let shown = states(&app);
+    assert_eq!(shown.iter().filter(|s| s.targeted).map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Magenta"], "only the targeted ink row");
+
+    app.run("channel.target", json!({"channel": "RGB"})).unwrap();
+    let shown = states(&app);
     let highlighted: Vec<_> = shown.iter().filter(|s| s.targeted).map(|s| s.name.as_str()).collect();
-    assert_eq!(highlighted, ["Cyan", "Magenta", "Yellow"], "every ink row is highlighted while an ink is the target");
+    assert_eq!(highlighted, ["Cyan", "Magenta", "Yellow"], "back on the composite, every ink row is highlighted");
 }
 
 #[test]
