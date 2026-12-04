@@ -69,3 +69,30 @@ fn the_properties_panel_stop_picker_keeps_its_title() {
     let texts = painted(&mut app);
     assert!(texts.iter().any(|t| t == "Color Picker (Stop Color)"), "the Properties panel's picker keeps its title: {texts:?}");
 }
+
+#[test]
+fn gradient_stop_picker_titles_are_translated_in_french() {
+    use crate::i18n::{fixture_lang, with_language};
+
+    const CATALOG: &str = "\tColor Picker\tSélecteur de couleurs\n\
+                           \tColor Picker ({name})\tSélecteur de couleurs ({name})\n\
+                           \tStop Color\tCouleur du point\n";
+    type OpenStop = fn(&mut PhotocraftApp, LayerId, usize);
+    let fr = fixture_lang("fr", CATALOG);
+    let cases: [(OpenStop, &str); 2] =
+        [(super::edit_canvas_stop_color, "Sélecteur de couleurs"), (super::edit_stop_color, "Sélecteur de couleurs (Couleur du point)")];
+    for (open, title) in cases {
+        let (mut app, _) = app_with_three_stops();
+        app.ctx().enable_accesskit();
+        let layer = app.session.active().unwrap().active_layer.unwrap();
+        with_language(fr, || open(&mut app, layer, 0));
+        assert!(crate::color_picker_ui::top(&app).is_some(), "the stop opens the picker");
+        let texts = painted(&mut app);
+        assert!(texts.iter().any(|t| t == title), "expected the translated title {title:?}: {texts:?}");
+        let tree = app.canvas_tools.frames.as_mut().expect("the frames ran").tree();
+        assert!(
+            tree.update().nodes.iter().any(|(_, node)| node.role() == egui::accesskit::Role::Dialog && node.label() == Some(title)),
+            "expected the translated accessible dialog name {title:?}"
+        );
+    }
+}
