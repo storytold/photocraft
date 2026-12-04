@@ -601,6 +601,7 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wa
         files: Some(Arc::new(files)),
         file_panels: Some(file_panels),
         settings: Some(settings_store()),
+        scripts: Some(crate::scripts::service()),
         write: Some(Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes))),
         write_new: Some(Box::new(|path, bytes| photocraft_format::write_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         file_stamp: Some(Box::new(|path: &str| {
