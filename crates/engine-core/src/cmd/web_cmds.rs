@@ -109,7 +109,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Quick Export",
             &[],
             None,
-            r##"{"path":str? (required unless Export Preferences › Location is "sameFolder" and the document is saved)} → {path, format, bytes, warnings}"##,
+            r##"{"path":str? (required unless "dir" is given, or Export Preferences › Location is "sameFolder" and the document is saved),"dir":folder? (writes "<document name>.<format>" there)} → {path, format, bytes, warnings}; a document with artboards writes one "<artboard name>.<format>" per board at the board's size, top board first, into "dir", else the folder of "path" (its extension picks the format), else the document's folder: {path (first file), dir, files, format, bytes, warnings} (characters a file name can't hold become "_", a name an earlier board took, ignoring case, gets "-2", "-3"…; warnings "<file name>: <warning>")"##,
             native_doc,
             quick_export
         ),
