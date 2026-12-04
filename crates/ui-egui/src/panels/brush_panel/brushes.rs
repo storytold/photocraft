@@ -254,9 +254,24 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
 pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<BrushKey>>, rows: &[BrushKey]) {
     for event in events {
         if let Some((id, params)) = command_of(app, event, rows) {
+            if id == "tools.setBrush" && params.get("preset").is_some() {
+                brush_tool_for_pick(app);
+            }
             run_or_status(app, id, params);
         }
     }
+}
+
+/// Picking a preset with a tool that has no brush (#17653) makes the Brush tool current first, so
+/// the preset lands in a tool that can paint with it, as the reference application does. A tool that
+/// already has the options-bar brush chip keeps it and takes the preset as before. The switch adds no
+/// History state: it changes no document, and the pick stays the one journaled command.
+fn brush_tool_for_pick(app: &mut PhotocraftApp) {
+    if crate::paint_mouse::has_brush_picker(app.ui.tool) {
+        return;
+    }
+    crate::tool_memory::select(app, crate::state::Tool::Brush);
+    crate::paint_mouse::sync_tool_brush(app);
 }
 
 fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKey]) -> Option<(&'static str, Value)> {
