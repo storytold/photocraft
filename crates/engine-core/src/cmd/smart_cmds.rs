@@ -265,7 +265,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.editContents",
             "Edit Contents",
             SO,
-            r##"{"layer":id?} → opens the contents as a new document; saving (layer.smartObjects.saveContents) or closing it updates the smart object"##,
+            r##"{"layer":id?} → opens the contents as a new document; saving it (layer.smartObjects.saveContents) updates the smart object; closing it without saving discards the unsaved edits"##,
             has_smart,
             edit_contents
         ),
