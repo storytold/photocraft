@@ -357,7 +357,9 @@ fn parse_dither(s: &str) -> Option<Dither> {
 /// grayscale output is a scalar sample replicated into the flattened RGB view.
 fn working_matte_color(s: &Session, doc: &Document, color: [f32; 4]) -> Result<[f32; 3]> {
     let destination = match crate::color_cmds::mode_space(doc.mode) {
-        ColorSpace::Rgb | ColorSpace::Gray => crate::color_cmds::document_profile(doc),
+        // An untagged RGB or Grayscale document is taken in Color Settings' working space (#14224),
+        // which is where the tool colour above already lives.
+        ColorSpace::Rgb | ColorSpace::Gray => s.color().document_profile(doc),
         // CMYK and Lab flatten through the compositor's sRGB view on the pinned main path.
         _ => crate::color_cmds::composite_profile(doc),
     };
@@ -487,8 +489,9 @@ pub fn preset_table(name: &str) -> Option<Vec<[u8; 3]>> {
         "grayscale" => ramp(&|t| [t; 3]),
         // Black → red → yellow → white, the incandescence scale.
         "blackBody" => ramp(&|t| [(t * 3.0).min(1.0), (t * 3.0 - 1.0).clamp(0.0, 1.0), (t * 3.0 - 2.0).clamp(0.0, 1.0)]),
+        // From magenta at index 0 down to red at index 255 (#14344).
         "spectrum" => ramp(&|t| {
-            let h = t * 300.0 / 60.0;
+            let h = (1.0 - t) * 300.0 / 60.0;
             let x = 1.0 - (h % 2.0 - 1.0).abs();
             match h as i32 {
                 0 => [1.0, x, 0.0],
@@ -900,3 +903,6 @@ mod color_table_index_tests;
 #[cfg(test)]
 #[path = "rotate_canvas_tiny_angle_tests.rs"]
 mod rotate_canvas_tiny_angle_tests;
+
+#[cfg(test)]
+mod color_table_presets_tests;

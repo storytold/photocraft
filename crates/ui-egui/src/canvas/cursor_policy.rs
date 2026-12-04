@@ -2,7 +2,7 @@
 //! which let ⌥ sample or load paint, the Pencil's tip shape, and the pointers of the tools whose
 //! cursor is no brush tip.
 
-use craft::behavior::{Cursor, PaintedCursor, PointerGlyph};
+use craft::behavior::{Cursor, CursorBadge, PaintedCursor, PointerGlyph};
 use craft::keymap::Mods;
 use photocraft_engine::prefs::PaintingCursor as PaintingPref;
 
@@ -35,6 +35,14 @@ pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -
     show_crosshair || matches!(tool, Tool::BackgroundEraser | Tool::ColorReplacement | Tool::Remove)
 }
 
+/// The mark at the centre of Quick Selection's ring with `mods` held: a "−" while ⌥ would subtract
+/// from a selection (#16822). ⇧ alone and no selection keep the plain ring, as in the reference;
+/// ⇧⌥, Control+⌥ (the brush-resize drag) and the options bar's mode were not measured and keep it
+/// too. `None` for any other tool.
+pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<CursorBadge> {
+    (app.ui.tool == Tool::QuickSelection && mods.alt && !mods.shift && !mods.ctrl && super::tool_feedback::has_selection(app)).then_some(CursorBadge::Subtract)
+}
+
 /// Whether the brush cursor is the reference's fixed sample target (a small circle with a cross
 /// through the hotspot) at any tip size: the Healing Brush's ⌥, the source point, with Painting
 /// Cursors = Normal Brush Tip (#12113). The other Painting Cursors settings were not measured and
@@ -60,6 +68,42 @@ pub(crate) fn click_tool_cursor(tool: Tool, precise: bool) -> Option<Cursor> {
         Tool::PaintBucket | Tool::MagicEraser => Some(Cursor::Painted(PaintedCursor::Crosshair)),
         _ => None,
     }
+}
+
+/// Object Selection's pointer (#12865): a crosshair centred on the hotspot with a small dotted
+/// rectangle at its lower right, the same with ⇧, ⌥ or ⇧⌥ held (the keys still add, subtract and
+/// intersect, but draw no + / − / ×). The options bar's own mode (`bar_badge`, #12853) keeps the
+/// badged crosshair, with Precise Other Cursors or Caps Lock too, as before. Otherwise Precise
+/// Other Cursors (or Caps Lock, `precise`) keep the plain crosshair, as before: the reference was
+/// not measured in either case.
+pub(crate) fn object_selection_cursor(bar_badge: Option<CursorBadge>, precise: bool) -> Cursor {
+    match bar_badge {
+        Some(badge) => PaintedCursor::badged(craft::behavior::CursorIcon::Crosshair, badge).into(),
+        None if precise => Cursor::Painted(PaintedCursor::Crosshair),
+        None => Cursor::Painted(PaintedCursor::outline(object_selection_rings())),
+    }
+}
+
+/// [`object_selection_cursor`]'s strokes around the hotspot: the four crosshair arms, then the
+/// dotted rectangle (x 4–12, y 4–10) as dashes 2 points long with 1 point gaps.
+pub(crate) fn object_selection_rings() -> Vec<Vec<egui::Pos2>> {
+    use egui::pos2;
+    let mut rings = vec![vec![pos2(-8.0, 0.0), pos2(8.0, 0.0)], vec![pos2(0.0, -8.0), pos2(0.0, 8.0)]];
+    let (x0, y0, x1, y1) = (4.0f32, 4.0f32, 12.0f32, 10.0f32);
+    let mut dashes = |a: egui::Pos2, b: egui::Pos2| {
+        let len = (b - a).length();
+        let dir = (b - a) / len;
+        let mut t = 0.0;
+        while t < len {
+            rings.push(vec![a + dir * t, a + dir * (t + 2.0).min(len)]);
+            t += 3.0;
+        }
+    };
+    dashes(pos2(x0, y0), pos2(x1, y0));
+    dashes(pos2(x1, y0), pos2(x1, y1));
+    dashes(pos2(x1, y1), pos2(x0, y1));
+    dashes(pos2(x0, y1), pos2(x0, y0));
+    rings
 }
 
 /// The Magic Eraser icon's point that sits on the pointer, in its 24-unit box: the middle of the eraser's end, which
@@ -94,15 +138,16 @@ pub(crate) fn alt_eyedropper(tool: Tool) -> bool {
 
 /// Shape tools whose Alt Eyedropper also updates the tool's Fill.
 pub(super) fn shape_alt_sets_fill(tool: Tool) -> bool {
-    matches!(tool, Tool::Triangle | Tool::CustomShape)
+    matches!(tool, Tool::Triangle | Tool::CustomShape | Tool::Rectangle | Tool::EllipseShape | Tool::Polygon | Tool::Star)
 }
 
-/// Whether an Alt or Shift+Alt press samples the Triangle or Custom Shape foreground and Fill
-/// (#13364, #15856). Sampling requires Shape mode, no active shape layer, and a sampleable pixel.
-/// Control+Alt is excluded here, as in [`alt_samples`].
+/// Whether an Alt press samples the foreground and Fill for a shape tool. Sampling requires Shape
+/// mode, no active shape layer, and a sampleable pixel. The Star keeps Shift+Alt for drawing a
+/// constrained shape from the centre. Control+Alt is excluded, as in [`alt_samples`].
 pub(crate) fn shape_alt_samples(app: &mut PhotocraftApp, mods: Mods, x: f64, y: f64) -> bool {
     mods.alt
         && !mods.ctrl
+        && (!mods.shift || app.ui.tool != Tool::Star)
         && shape_alt_sets_fill(app.ui.tool)
         && app.ui.tool_options.shape_mode == craft::draw::ui::VectorMode::Shape
         && crate::vector_ui::active_shape_path(app).is_none()
@@ -114,9 +159,71 @@ pub(crate) fn alt_loads_mixer(tool: Tool, mods: craft::keymap::Mods) -> bool {
     mods.alt && !mods.ctrl && tool == Tool::MixerBrush
 }
 
-/// Whether the Mixer Brush's target layer has Lock All on, so its cursor shows the not-allowed mark.
-pub(crate) fn mixer_target_locked(app: &PhotocraftApp) -> bool {
-    app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))).is_some_and(|layer| layer.locks.all)
+/// Whether the painting tool shows the not-allowed cursor for its current target. The Color
+/// Replacement tool shows it on a locked layer, group or artboard (#17761, #17788) and on a target
+/// it refuses (#17784).
+pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
+    use photocraft_doc::LayerContent;
+
+    let tool = app.ui.tool;
+    if tool == Tool::ArtHistoryBrush {
+        return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
+    }
+    // The Background Eraser refuses a layer mask and the composite of a 32-bit document, and shows
+    // the not-allowed cursor over both (#18097). The targets the issue left unmeasured (an alpha
+    // channel, Quick Mask, an adjustment layer, colour channels) keep the tip cursor.
+    if tool == Tool::BackgroundEraser {
+        let Some(state) = app.session.active() else { return false };
+        let target = super::paint_target(app);
+        let mask = target.as_str() == Some("mask") && !crate::adjustment_layer_active(state);
+        let wide = target.as_str() == Some("pixels") && state.doc.depth == photocraft_color::SampleType::F32;
+        return mask || wide;
+    }
+    if !matches!(tool, Tool::Brush | Tool::Eraser | Tool::PaintBucket | Tool::MixerBrush | Tool::ColorReplacement) {
+        return false;
+    }
+    let Some(state) = app.session.active() else { return false };
+    let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id)) else { return false };
+    let Some(layer) = state.doc.layer_at(path) else { return false };
+    // The Color Replacement tool's refused targets, measured in RGB documents (#17784): a pixel or
+    // adjustment layer's mask, an alpha channel, the Quick Mask, one colour channel alone and a
+    // smart object. Two colour channels, a group's mask, a disabled mask and a hidden or locked
+    // layer were not measured and keep the tip; a vector-mask-only layer paints its pixels.
+    if tool == Tool::ColorReplacement && state.doc.mode == photocraft_doc::ColorMode::Rgb {
+        let locks = state.doc.locks_at(path);
+        let settled = state.doc.shown_at(path) && !locks.all && !locks.pixels;
+        let target = super::paint_target(app);
+        let refused = match target.as_str() {
+            Some("quickMask") => true,
+            Some("mask") => {
+                settled && layer.mask.as_ref().is_some_and(|m| m.enabled) && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_))
+            }
+            Some(name) => settled && name == "pixels" && matches!(layer.content, LayerContent::Smart(_)),
+            None if target.get("channel").is_some() => true,
+            None => settled && photocraft_engine::color_channels::selected(&app.session).is_some_and(|colors| colors.len() == 1),
+        };
+        if refused {
+            return true;
+        }
+    }
+    if tool == Tool::ColorReplacement && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Group(_)) {
+        // #17788: Lock All on the layer or anything around it, also on a hidden layer, and Lock
+        // Image Pixels on the shown layer or a group around it (an artboard's was not measured).
+        // The active group or artboard itself counts as the layer.
+        let chain = (1..=path.len()).filter_map(|n| state.doc.layer_at(path.get(..n)?));
+        let (all, pixels) = chain.fold((false, false), |(all, pixels), l| (all || l.locks.all, pixels || (l.locks.pixels && l.artboard().is_none())));
+        return (all || (pixels && state.doc.shown_at(path))) && crate::brush_refusal::pixels_target(&super::paint_target(app));
+    }
+    if tool == Tool::MixerBrush {
+        // #11957 checks the active layer's own Lock All for the Mixer Brush.
+        return layer.locks.all;
+    }
+    let blocked = match &layer.content {
+        LayerContent::Raster(_) => state.doc.locks_at(path).all,
+        LayerContent::Text(_) => matches!(tool, Tool::Brush | Tool::PaintBucket),
+        _ => false,
+    };
+    blocked && state.doc.shown_at(path) && crate::brush_refusal::pixels_target(&super::paint_target(app))
 }
 
 #[cfg(test)]
@@ -160,6 +267,26 @@ mod healing_alt_cursor_tests;
 mod paint_bucket_cursor_tests;
 
 #[cfg(test)]
+#[path = "quick_selection_cursor_tests.rs"]
+mod quick_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "object_selection_cursor_tests.rs"]
+mod object_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "rectangle_alt_eyedropper_tests.rs"]
+mod rectangle_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "ellipse_alt_eyedropper_tests.rs"]
+mod ellipse_alt_eyedropper_tests;
+
+#[cfg(test)]
+#[path = "polygon_alt_eyedropper_tests.rs"]
+mod polygon_alt_eyedropper_tests;
+
+#[cfg(test)]
 #[path = "triangle_alt_eyedropper_tests.rs"]
 mod triangle_alt_eyedropper_tests;
 
@@ -170,3 +297,27 @@ mod custom_shape_alt_eyedropper_tests;
 #[cfg(test)]
 #[path = "magic_eraser_cursor_tests.rs"]
 mod magic_eraser_cursor_tests;
+
+#[cfg(test)]
+#[path = "locked_layer_cursor_tests.rs"]
+mod locked_layer_cursor_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_locked_cursor_tests.rs"]
+mod color_replacement_locked_cursor_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_target_cursor_tests.rs"]
+mod color_replacement_target_cursor_tests;
+
+#[cfg(test)]
+#[path = "color_replacement_pixel_lock_cursor_tests.rs"]
+mod color_replacement_pixel_lock_cursor_tests;
+
+#[cfg(test)]
+#[path = "art_history_mode_cursor_tests.rs"]
+mod art_history_mode_cursor_tests;
+
+#[cfg(test)]
+#[path = "background_eraser_target_cursor_tests.rs"]
+mod background_eraser_target_cursor_tests;
