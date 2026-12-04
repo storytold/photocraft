@@ -431,6 +431,16 @@ impl Stream {
         !self.jobs.is_empty() || !self.ready.is_empty()
     }
 
+    /// No work outstanding and every page a window wants is on the GPU, exact and current. Not
+    /// `busy` alone: once the quick previews are all held, the exact pages start on a later frame
+    /// (when a worker is free), so for a while there is no work although the pages will change.
+    #[cfg(test)]
+    pub fn settled(&self) -> bool {
+        !self.busy()
+            && !self.views.is_empty()
+            && self.views.values().flat_map(|(_, wanted)| wanted).all(|p| self.pages.get(p).is_some_and(|q| q.exact && !q.dirty))
+    }
+
     /// The finished pages to upload this frame: at most [`UPLOADS_PER_FRAME`], and
     /// [`UPLOAD_BYTES_PER_FRAME`] of texels (`texel_bytes` each), the first always.
     pub fn take_uploads(&mut self, wanted: &[PageId], texel_bytes: u64) -> Vec<Done> {
@@ -723,7 +733,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, vie
     }
     stream.stats.limit = limit;
     if stream.busy() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        craft::ui::runtime::frame::request_repaint_after(ctx, std::time::Duration::from_millis(16).as_secs_f64());
     }
     true
 }

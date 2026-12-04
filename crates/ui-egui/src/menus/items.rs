@@ -59,6 +59,14 @@ pub struct MenuModel {
 }
 
 impl MenuModel {
+    /// The tagged, translated menus before any platform layout: what the native bar and the Help search lay out
+    /// themselves, so a bar is never laid out twice.
+    pub fn source(&self) -> &MenuBar {
+        &self.built.source
+    }
+}
+
+impl MenuModel {
     /// The rows with labels as shown, after the user's Edit › Menus customization; each translated label carries its
     /// English name.
     pub fn rows(&self) -> &[Row] {
@@ -69,6 +77,7 @@ impl MenuModel {
 /// One build of the model: the rows and the bar laid out from them.
 struct Built {
     rows: Vec<Row>,
+    source: MenuBar,
     bar: MenuBar,
 }
 
@@ -129,6 +138,10 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a
 /// key another command wins left out); a catalogue row shows its text.
 fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option<Chord> {
+    // Quick Mask has a key binding without a hint in the Select menu.
+    if id == crate::panels::QUICK_MASK {
+        return None;
+    }
     if is_live(id) {
         return craft::ui::runtime::commands::chord(app.ctx(), &crate::shortcut_dispatch::keymap_command(id));
     }
@@ -169,14 +182,16 @@ fn decorate(row: &mut Row) {
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // 1) Photoshop's full menu tree, in Photoshop order; live where we implement the command.
+    let perspective_crop = crate::perspective_crop_ui::menu_document(app).is_some();
     let mut rows: Vec<Row> = crate::menu_catalog::CATALOG
         .iter()
         .map(|&(path, label, sc, id)| {
             if label == "---" {
                 return Row::separator(path);
             }
-            let live = is_live(id);
-            let mut row = Row::new(path, id, label).enabled(live && is_enabled(app, id));
+            // Keyboard Shortcuts also belongs to Edit; only its duplicate Workspace row is disabled.
+            let workspace_shortcuts = perspective_crop && id == "edit.keyboardShortcuts" && path == ["Window", "Workspace"];
+            let mut row = Row::new(path, id, label).enabled(!workspace_shortcuts && is_live(id) && is_enabled(app, id));
             if let Some(chord) = shortcut_of(app, id, sc) {
                 row = row.shortcut(chord);
             }
@@ -227,6 +242,18 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     {
         item.label = "Merge Group".into();
     }
+    // And Merge Clipping Mask with just the base of a clip group selected (#18481).
+    if let Some(st) = app.session.active()
+        && st.selected_layers().len() <= 1
+        && st.active_layer.is_some_and(|id| photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id))
+        && let Some(item) = find(&mut rows, "layer.mergeLayers")
+    {
+        item.label = "Merge Clipping Mask".into();
+    }
+    // Edit › Fade names the step it fades (#13803).
+    if let Some(item) = find(&mut rows, "edit.fade") {
+        item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
+    }
     // The File quick-export command uses the format selected in Export Preferences.
     // On the web it intentionally downloads PNG until the quick-export service supports
     // the other formats; the Layer quick-export command also always produces PNG.
@@ -249,6 +276,12 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     if let Some(item) = find(&mut rows, "layer.smartObjects.revealInFinder") {
         item.label = reveal_label().into();
     }
+    // Window › Arrange › New Window names the active document (#16888).
+    if let Some(st) = app.session.active()
+        && let Some(item) = find(&mut rows, "window.arrange.newWindowForDocument")
+    {
+        item.label = format!("New Window for {}", st.doc.name);
+    }
     // File › Open Recent: a dynamic submenu of recently opened files, after Open as Smart Object… (#14053).
     if let Some(after) = rows.iter().position(|i| i.command.id == "file.openAsSmartObject").or_else(|| rows.iter().position(|i| i.command.id == "file.openAs"))
     {
@@ -260,13 +293,13 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             .enumerate()
             .map(|(i, p)| {
                 let label = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
-                Row::new(&rp, format!("file.openRecent.{i}").as_str(), label)
+                Row::new(&rp, format!("file.openRecent.{i}").as_str(), label).enabled(!perspective_crop)
             })
             .collect();
         if !recent.is_empty() {
             recent.push(Row::separator(&rp));
         }
-        recent.push(Row::new(&rp, "file.clearRecent", "Clear Recent File List").enabled(!app.ui.recent_files.is_empty()));
+        recent.push(Row::new(&rp, "file.clearRecent", "Clear Recent File List").enabled(!perspective_crop && !app.ui.recent_files.is_empty()));
         for (k, it) in recent.into_iter().enumerate() {
             rows.insert(after + 1 + k, it);
         }
@@ -279,7 +312,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         let wp = ["Window", "Workspace"];
         let entries = set.saved.iter().map(|w| {
             let id = format!("window.workspace.{}", w.id);
-            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id))
+            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
         });
         for (k, it) in std::iter::once(Row::separator(&wp)).chain(entries).enumerate() {
             rows.insert(after + 1 + k, it);
@@ -298,12 +331,12 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Window: the open documents in tab order, after a separator, the active one checked.
     if let Some(last) = rows.iter().rposition(|i| i.path.first().map(String::as_str) == Some("Window")) {
         let active = app.session.active_index();
-        let docs = app
-            .session
-            .documents()
-            .iter()
-            .enumerate()
-            .map(|(i, st)| Row::new(&["Window"], format!("{DOCUMENT_ITEM}{i}").as_str(), st.doc.name.clone()).kind(ItemKind::Check(active == Some(i))));
+        let docs = app.session.documents().iter().enumerate().map(|(i, st)| {
+            let current = active == Some(i);
+            Row::new(&["Window"], format!("{DOCUMENT_ITEM}{i}").as_str(), st.doc.name.clone())
+                .kind(ItemKind::Check(current))
+                .enabled(!perspective_crop || current)
+        });
         let listed: Vec<Row> = std::iter::once(Row::separator(&["Window"])).chain(docs).collect();
         if listed.len() > 1 {
             rows.splice(last + 1..last + 1, listed);
@@ -321,7 +354,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         item.enabled = is_enabled(app, "layer.releaseClippingMask");
     }
     // Edit › Undo names the most recent change, a document's or the Actions library's.
-    if let Some(label) = crate::actions::library::edit_undo_label(app)
+    if let Some(label) = super::state::undo_menu_label(app)
         && let Some(row) = rows.iter_mut().find(|row| row.command.id == "edit.undo")
     {
         row.label = label.into();
@@ -332,9 +365,15 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     rows
 }
 
-/// [`base_rows`] with Edit › Menus applied: hidden rows dropped and the chosen colours set.
+/// [`base_rows`] as the menus show them: Layer › New's two Background entries narrowed to the one that applies, then
+/// Edit › Menus applied (hidden rows dropped and the chosen colours set).
 pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let mut rows = base_rows(app);
+    // Layer › New lists Layer from Background… while the document has a Background (or none is open) and Background
+    // from Layer while it has none, in the same slot (#16761). The Keyboard Shortcuts dialog keeps both.
+    let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
+    let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
+    rows.retain(|r| r.command.id != other);
     let prefs = app.session.prefs();
     let hidden = prefs.menus.hidden.iter().filter(|id| photocraft_engine::prefs::MenuCustomization::hideable(id)).cloned();
     let colors = if prefs.interface.show_menu_colors {
@@ -361,7 +400,7 @@ pub(super) fn menu_tint(name: &str) -> Option<egui::Color32> {
 }
 
 /// Translates the titles of menus and submenus, each translated one keeping its English title.
-fn translate_titles(bar: &mut MenuBar, lang: crate::i18n::Lang) {
+fn translate_titles(bar: &mut MenuBar, lang: crate::i18n::Lang, align_to_selection: bool) {
     /// `title` as shown in `lang`, and its English name when the two differ.
     fn translate(title: &mut String, english: &mut Option<String>, lang: crate::i18n::Lang) {
         let shown = crate::i18n::tr(lang, title).to_string();
@@ -369,19 +408,26 @@ fn translate_titles(bar: &mut MenuBar, lang: crate::i18n::Lang) {
             *english = Some(std::mem::replace(title, shown));
         }
     }
-    fn level(nodes: &mut [Node], lang: crate::i18n::Lang) {
+    fn level(nodes: &mut [Node], lang: crate::i18n::Lang, align_to_selection: bool) {
         for node in nodes {
             if let Node::Submenu { label, english, children, .. } = node {
-                translate(label, english, lang);
-                level(children, lang);
+                if align_to_selection && label.as_str() == "Align" {
+                    let shown = tl!("Align Layers to Selection");
+                    *label = shown.into();
+                    *english = (shown != "Align Layers to Selection").then(|| "Align Layers to Selection".into());
+                } else {
+                    translate(label, english, lang);
+                }
+                level(children, lang, false);
             }
         }
     }
     for menu in &mut bar.menus {
+        let layer = menu.title == "Layer";
         if menu.role != MenuRole::App {
             translate(&mut menu.title, &mut menu.english, lang);
         }
-        level(&mut menu.children, lang);
+        level(&mut menu.children, lang, layer && align_to_selection);
     }
 }
 
@@ -397,6 +443,11 @@ fn put_in_window(bar: &mut MenuBar, node: Node) {
 #[cfg(test)]
 pub(crate) fn fresh_bar(app: &PhotocraftApp) -> MenuBar {
     build(app).bar
+}
+
+/// The platform the menus are laid out for: the shell's, so a test can run the macOS layout on any build.
+pub(crate) fn target(ctx: &egui::Context) -> Target {
+    Target::of_shell(&craft::ui::runtime::windows::shell_of(ctx, egui::ViewportId::ROOT))
 }
 
 fn build(app: &PhotocraftApp) -> Built {
@@ -435,7 +486,20 @@ fn build(app: &PhotocraftApp) -> Built {
     let label = |s: &'static str| crate::i18n::tr(lang, s).to_string();
     let keys = |chord: &Chord| craft::ui::runtime::commands::holder(app.ctx(), chord);
     let options = LayoutOptions::new(crate::native_menu::APP_NAME).label(&label).keys(&keys);
-    let mut bar = layout(&bar, Target::current(), &options).bar;
-    translate_titles(&mut bar, lang);
-    Built { rows, bar }
+    let align_to_selection = app.session.active().and_then(|state| state.doc.selection.as_ref()).is_some_and(|mask| !mask.content_bounds().is_empty());
+    translate_titles(&mut bar, lang, align_to_selection);
+    let laid = layout(&bar, target(app.ctx()), &options).bar;
+    Built { rows, source: bar, bar: laid }
 }
+
+#[cfg(test)]
+#[path = "background_entry_swap_tests.rs"]
+mod background_entry_swap_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "layer_align_selection_label_tests.rs"]
+mod layer_align_selection_label_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "quick_mask_shortcut_text_tests.rs"]
+mod quick_mask_shortcut_text_tests;

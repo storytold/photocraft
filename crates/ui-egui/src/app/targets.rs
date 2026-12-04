@@ -173,6 +173,19 @@ impl PhotocraftApp {
                     self.ui.vector_mask_target = true;
                     self.ui.mask_target = false;
                 }
+                // Quick Mask takes over from the pixel layer's mask. Drop the previous thumbnail
+                // target as its swatches are put away, so it can't take over again on exit.
+                None if self.ui.mask_target
+                    && self.session.tools.mask_targeted
+                    && channel == ChannelTarget::Composite
+                    && st.doc.quick_mask.is_some()
+                    && st
+                        .active_layer
+                        .and_then(|id| st.doc.layer(id))
+                        .is_some_and(|layer| matches!(layer.content, photocraft_doc::LayerContent::Raster(_))) =>
+                {
+                    self.ui.mask_target = false;
+                }
                 None => {}
             }
             if self.ui.mask_target || self.ui.vector_mask_target {
@@ -197,5 +210,6 @@ impl PhotocraftApp {
         }
         let mask = self.layer_mask_targeted() || self.filter_mask_targeted();
         self.session.tools.target_mask(mask);
+        self.session.sync_tools_quick_mask();
     }
 }
