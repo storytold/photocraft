@@ -58,11 +58,18 @@ impl Default for SelectionTools {
 }
 
 impl SelectionTools {
-    #[cfg(test)]
-    pub(crate) fn set_rectangle_result_for_test(&mut self, document: u64, selection: &photocraft_raster::Surface, value: bool) {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn hold_rectangle_result_for_test(
+        &mut self,
+        document: u64,
+        selection: &photocraft_raster::Surface,
+    ) -> std::sync::mpsc::Sender<Result<bool, ()>> {
         let key = (document, selection.generation(), photocraft_raster::spill::read_error_generation());
-        self.rectangle.running = None;
-        self.rectangle.ready = Some((key, value));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.rectangle.ready = None;
+        self.rectangle.running = Some(RunningRectangle { key, receiver, cancel });
+        sender
     }
 
     /// Cancel obsolete work when the boundary test is no longer needed.
@@ -492,7 +499,12 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
         && matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
         && let Some(selection) = &probe.selection
     {
-        probe.shifted = state.rectangle.poll(probe.document, selection, scope.ctx());
+        if selection.known_solid_selection().is_some() {
+            state.cancel_rectangle_scan();
+            probe.shifted = true;
+        } else {
+            probe.shifted = state.rectangle.poll(probe.document, selection, scope.ctx());
+        }
     } else {
         state.cancel_rectangle_scan();
     }
