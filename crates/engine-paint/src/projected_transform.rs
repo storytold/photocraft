@@ -769,6 +769,8 @@ fn render_in_view(s: &Session, p: &Value) -> Result<(Rendered, &'static str)> {
     temp.tools = s.tools.clone();
     temp.patterns = s.patterns.clone();
     temp.type_defaults = s.type_defaults.clone();
+    // The host's gate covers the commands run here too.
+    temp.authorize = s.authorize;
     temp.execute("file.new", json!({"width": proj.w.round(), "height": proj.h.round(), "depth": depth, "background": "transparent"}))?;
     let made = temp.execute(cmd, p.get("params").cloned().unwrap_or_else(|| json!({})))?;
     let id = made.get("layer").and_then(Value::as_u64).ok_or_else(|| EngineError::Other(format!("{cmd} made no layer")))?;

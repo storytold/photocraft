@@ -320,7 +320,12 @@ impl ProjectedTool {
         }
         let base = temp.active().ok_or(EngineError::NoDocument)?.doc.clone();
         let pre = crate::channel_cmds::read_target_surface(&base, layer, &params)?.clone();
-        let size = params.get("size").and_then(Value::as_f64).unwrap_or(f64::from(s.tools.brush.size));
+        // The size the dab will have: the params', else the captured brush's (the History Brush), else the session's.
+        let size = params
+            .get("size")
+            .and_then(Value::as_f64)
+            .or_else(|| params.get("brush").and_then(|b| b.get("size")).and_then(Value::as_f64))
+            .unwrap_or(f64::from(s.tools.brush.size));
         Ok(Self { temp, base, resampler, local, reach: size * 1.5 + 16.0, pre, proj, view, layer, cmd, params, label, offset })
     }
 
@@ -358,6 +363,11 @@ impl ProjectedTool {
         }
         // The History Brush paints the state from the source half through the Clone Stamp.
         let cmd = if self.cmd == "paint.historyBrush" { "paint.cloneStamp" } else { self.cmd.as_str() };
+        if self.cmd == "paint.historyBrush"
+            && let Some(gate) = self.temp.authorize
+        {
+            gate(cmd, &p)?;
+        }
         // The brush captured at press, which the flat History Brush merges onto the session brush; the Clone Stamp
         // doesn't read it, so it is applied here.
         if self.cmd == "paint.historyBrush"
@@ -472,6 +482,10 @@ pub fn projected_tool(s: &mut Session, p: &Value) -> Result<Value> {
             Some(_) => return Err(bad("`params` must be an object")),
         };
         let vp = crate::projected_transform::projection_of(p, CMD)?;
+        // The host's gate decides on the command these edits stand for, as it would for the flat one.
+        if let Some(gate) = s.authorize {
+            gate(cmd, &params)?;
+        }
         let dmg = if cmd == "paint.gradient" {
             crate::projected_fill::gradient(s, &params, &vp, [a[0], a[1]], [b[0], b[1]])?
         } else {
@@ -601,6 +615,19 @@ mod tests {
 
     /// A command the host's gate denies is denied when the tool runs it on its own copy too.
     #[test]
+    fn the_authorize_gate_covers_the_direct_fills() {
+        fn deny(id: &str, _: &Value) -> Result<()> {
+            if id == "paint.gradient" || id == "paint.bucket" { Err(EngineError::BadParams { cmd: id.into(), msg: "denied".into() }) } else { Ok(()) }
+        }
+        let mut s = doc();
+        s.authorize = Some(deny);
+        for (command, points) in [("paint.gradient", json!([[45, 100], [80, 100]])), ("paint.bucket", json!([[45, 100]]))] {
+            let p = json!({"command": command, "params": {}, "projection": view(), "points": points});
+            assert!(s.execute(CMD, p).is_err(), "{command} is denied by the gate");
+        }
+    }
+
+    #[test]
     fn the_authorize_gate_covers_the_nested_command() {
         fn deny(id: &str, _: &Value) -> Result<()> {
             if id == "paint.healingBrush" { Err(EngineError::BadParams { cmd: id.into(), msg: "denied".into() }) } else { Ok(()) }
@@ -640,7 +667,10 @@ mod tests {
         let mut s = doc();
         let q = IDENTITY.concat();
         let run = |s: &mut Session, brush: Value| {
-            s.execute(CMD, json!({"command": "paint.historyBrush", "params": {"brush": brush}, "rotation": q, "projection": view(), "points": [[45, 100], [60, 100]]}))
+            s.execute(
+                CMD,
+                json!({"command": "paint.historyBrush", "params": {"brush": brush}, "rotation": q, "projection": view(), "points": [[45, 100], [60, 100]]}),
+            )
         };
         assert!(run(&mut s, json!({"size": 6})).is_ok(), "a good brush paints");
         assert!(run(&mut s, json!("round")).is_err(), "a malformed brush is refused");

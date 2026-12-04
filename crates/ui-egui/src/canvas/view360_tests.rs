@@ -925,6 +925,7 @@ fn free_transform_is_tied_to_its_view_and_document() {
     pass(&mut app, vec![]);
     assert!(app.view360_xform.is_none(), "it ended");
     assert_eq!(app.session.documents()[0].history.past_len(), steps + 1, "only the deselect is in History");
+}
 
 /// The preview's quaternion turns a direction the same way as the rotation it came from: a wrong one would preview a
 /// different turn from the one OK applies.

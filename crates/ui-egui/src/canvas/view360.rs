@@ -23,8 +23,8 @@
 //!   click, through their flat commands; the samplers, count markers and notes show in the view. The Paint Bucket
 //!   floods from there across the ±180° seam, and the Gradient is dragged in the view and covers the whole sphere
 //!   (`paint.projectedTool`, `projected_fill`).
-//! - The Type and shape tools make new pixel layers upright where they're made in the view (`view360_draw`), and
-//!   the Pen tools draw and edit the Work Path on the sphere (`view360_path`).
+//! - The Type and shape tools make new pixel layers upright where they're made in the view (`view360_draw`); the
+//!   shape tools' Path and Pixels modes aren't supported there, and say so. The Pen tools draw and edit the Work Path on the sphere (`view360_path`).
 //! - Other tools don't work in the view yet; pressing with one says so in the status bar and does nothing else.
 //! - The Navigator outlines what the view sees on the flat image; a click there looks at that spot.
 //!
@@ -810,7 +810,7 @@ fn look_hint(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, looked: boo
     let mut seen = looked;
     let at = Rect::from_min_size(rect.center_top() + vec2(-220.0, 12.0), vec2(440.0, 120.0)).intersect(rect);
     ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-        let message = tl!("Drag with the middle mouse button, or hold Space and drag, to look around. A left drag uses the selected tool.");
+        let message = tl!("Drag with the middle mouse button, or hold Space and drag, to look around. A left drag uses the selected tool. With the view focused, the arrow keys look around and Home looks back at the centre.");
         // On its own surface: the note sits over whatever the image shows.
         let out = Notice::new(Tone::Info, message).layout(NoticeLayout::Card).action(craft::ui::notices::NoticeAction::new(tl!("Got it"))).show(ui);
         seen |= out.action.is_some() || out.dismissed;
@@ -880,7 +880,11 @@ struct Frame {
 /// With a GPU but no picture, the stroke being drawn and any Free Transform or Move are dropped.
 fn drop_when_blind(app: &mut PhotocraftApp, ctx: &egui::Context, pane: (usize, egui::Id), blind: bool, size: [f64; 2]) {
     if blind {
-        app.view360_stroke = None;
+        // Only this pane's own stroke: another pane's keeps going.
+        let doc = app.session.documents().get(pane.0).map(|st| st.doc.id);
+        if app.view360_stroke.as_ref().is_some_and(|s| Some(s.doc) == doc && s.owner == pane.1) {
+            app.view360_stroke = None;
+        }
         super::view360_xform::cancel_if_asked(app, ctx, pane, size);
     }
 }
@@ -1102,7 +1106,7 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
         app.view360_stroke
             .take()
             .filter(|s| s.doc == doc && s.owner == owner)
-            .filter(|s| !gradient || s.points.first().zip(s.points.get(1)).is_some_and(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() >= 2.0))
+            .filter(|s| !gradient || s.points.first().zip(s.points.last()).is_some_and(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() >= 2.0))
     } else if response.clicked() && !gradient && app.view360_stroke.is_none() {
         // A click is one dab. (Space on the focused canvas also reads as a click, which must not add a dab to a stroke under way.)
         response.interact_pointer_pos().and_then(|p| start(app, to_view(p)))
@@ -1510,14 +1514,16 @@ const NAVIGATOR_MOVE: &str = "pc-view360-navigator-move";
 /// (`take_navigator_move`), and asks for that frame. Only the fields it changed are kept, so a command that sets the
 /// others meanwhile isn't undone.
 pub(crate) fn note_navigator_move(ctx: &egui::Context, doc: Option<DocId>, before: SphereView, look: SphereView) {
-    let mut p = json!({});
+    // Edits to different fields while a hold lasts all land; a later edit of one field replaces the earlier one.
+    let id = egui::Id::unique(NAVIGATOR_MOVE);
+    let mut p = ctx.data(|d| d.get_temp::<(u64, Option<u64>, Value)>(id)).filter(|(_, d, _)| *d == doc.map(|d| d.0)).map_or_else(|| json!({}), |(_, _, p)| p);
     for (k, was, now) in [("yaw", before.yaw, look.yaw), ("pitch", before.pitch, look.pitch), ("fov", before.fov, look.fov)] {
         if was != now {
             p[k] = json!(now);
         }
     }
     let frame = ctx.cumulative_frame_nr();
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(NAVIGATOR_MOVE), (frame, doc.map(|d| d.0), p)));
+    ctx.data_mut(|d| d.insert_temp(id, (frame, doc.map(|d| d.0), p)));
     ctx.request_repaint();
 }
 
