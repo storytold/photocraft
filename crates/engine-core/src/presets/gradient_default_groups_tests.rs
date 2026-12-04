@@ -52,10 +52,7 @@ fn default_gradient_library_has_twelve_reference_groups() {
     assert_eq!(names(&groups[8]), numbered("Cloud", 8));
     assert_eq!(names(&groups[9]), numbered("Iridescent", 22));
     assert_eq!(names(&groups[10]), numbered("Pastels", 9));
-    assert_eq!(
-        names(&groups[11]),
-        ["Off white_01", "Off white_02", "Sand_01", "Sand_02"].map(str::to_owned).to_vec()
-    );
+    assert_eq!(names(&groups[11]), ["Off white_01", "Off white_02", "Sand_01", "Sand_02"].map(str::to_owned).to_vec());
 
     assert!(!groups.iter().any(|g| g.name == "Browns" || g.name == "Rainbows"));
     for g in &groups[1..] {
