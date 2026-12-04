@@ -11,9 +11,8 @@ use serde_json::json;
 /// A neutral grey within one level of the measured one: the exact Gray working-space curve is not
 /// measured, and our Dot Gain 20% profile lands the midtone one level lighter (#969696).
 fn assert_near_gray(hex: &str, expected: &str) {
-    let levels = |hex: &str| -> Vec<i32> {
-        (0..3).map(|i| i32::from_str_radix(&hex.trim_start_matches('#')[2 * i..2 * i + 2], 16).expect("a hex colour")).collect()
-    };
+    let levels =
+        |hex: &str| -> Vec<i32> { (0..3).map(|i| i32::from_str_radix(&hex.trim_start_matches('#')[2 * i..2 * i + 2], 16).expect("a hex colour")).collect() };
     let (got, want) = (levels(hex), levels(expected));
     assert!(got.iter().all(|&level| level == got[0]), "{hex} is a neutral grey");
     assert!((got[0] - want[0]).abs() <= 1, "{hex} is within one level of {expected}");
