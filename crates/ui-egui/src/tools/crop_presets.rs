@@ -331,7 +331,7 @@ mod tests {
         confirm(&mut fresh, &ctx, id).unwrap();
         assert_eq!(names(&fresh), ["3 : 2", "Old"]);
         // Other tool presets are untouched.
-        assert!(fresh.session.presets().tool_presets.iter().any(|p| p.name == "Soft Round 100 px"));
+        assert!(fresh.session.presets().tool_presets.iter().any(|p| p.name == "Radial Gradient"));
     }
 
     #[test]

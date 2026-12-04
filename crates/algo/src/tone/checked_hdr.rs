@@ -62,7 +62,7 @@ pub fn validate(p: &HdrToning) -> Result<(), Error> {
     for (v, lo, hi) in [
         (p.radius, 1., 500.),
         (p.strength, 0.1, 4.),
-        (p.gamma, 0.1, 2.),
+        (p.gamma, 0.01, 9.99),
         (p.exposure, -5., 5.),
         (p.detail, -100., 300.),
         (p.shadow, -100., 100.),
