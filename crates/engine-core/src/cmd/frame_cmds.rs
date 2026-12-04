@@ -358,6 +358,16 @@ pub fn put_content(doc: &mut Document, id: LayerId, layer: Layer) -> Result<()> 
     *children = vec![layer];
     Ok(())
 }
+/// Refuse an occupied frame before command dispatch can settle a floating selection.
+pub(crate) fn precheck_set_content(s: &Session, p: &Value) -> Result<()> {
+    let id = frame_id(s, p)?;
+    let replace = p.get("replace").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("replace must be a boolean"))?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if !replace && doc.layer(id).and_then(Layer::children).is_some_and(|children| !children.is_empty()) {
+        return Err(bad("the frame already has content; pass replace: true to replace it"));
+    }
+    Ok(())
+}
 fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
     let id = frame_id(s, p)?;
     let source = LayerId(p.get("content").and_then(Value::as_u64).ok_or_else(|| bad("content must name an image layer"))?);
