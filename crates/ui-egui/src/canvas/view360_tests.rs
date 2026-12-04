@@ -841,6 +841,7 @@ fn turning_the_view_off_ends_a_selection_drag() {
     pass(&mut app, vec![button(b, false)]);
     pass(&mut app, vec![]);
     assert!(app.session.documents()[0].doc.selection.is_none(), "nothing was selected at another camera");
+}
 
 /// A pane that changes size while Free Transform is up ends it: its box is in the pixels of the old size.
 #[test]
