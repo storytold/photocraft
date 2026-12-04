@@ -32,12 +32,12 @@ def commit_id(ref):
         raise ValueError("expected one Git revision")
     result = subprocess.run(
         ["git", "cat-file", "--batch-check=%(objectname)"],
-        input=f"{ref}^{{commit}}\n".encode(), capture_output=True, check=True,
+        input=os.fsencode(f"{ref}^{{commit}}\n"), capture_output=True, check=True,
     )
-    oid = result.stdout.decode().strip()
-    if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) is None:
+    oid = result.stdout.strip()
+    if re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) is None:
         raise ValueError("Git did not resolve the revision to a commit ID")
-    return oid
+    return oid.decode("ascii")
 
 CFG_TEST = re.compile(r"#\[cfg\((?:test|all\(test\b[^\]]*\))\)\]")
 MOD_DECL = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([a-z]+\))?\s+)?mod\s+([a-z0-9_]+)\s*;")

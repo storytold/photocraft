@@ -32,6 +32,7 @@ Usage:
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -157,12 +158,12 @@ def changed_files(base, cwd=None):
     # as an option; `git cat-file --batch-check` prints the commit ID, or `<revision> missing`.
     resolved = subprocess.run(
         ['git', 'cat-file', '--batch-check=%(objectname)'],
-        input=f'{base}^{{commit}}\n'.encode(), check=True, capture_output=True, cwd=cwd,
-    ).stdout.decode().strip()
-    if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', resolved):
+        input=os.fsencode(f'{base}^{{commit}}\n'), check=True, capture_output=True, cwd=cwd,
+    ).stdout.strip()
+    if not re.fullmatch(rb'(?:[0-9a-f]{40}|[0-9a-f]{64})', resolved):
         raise ValueError('Git did not resolve the base to a commit ID')
     out = subprocess.run(
-        ['git', 'diff', '--name-only', '--no-renames', resolved, 'HEAD', '--'],
+        ['git', 'diff', '--name-only', '--no-renames', resolved.decode('ascii'), 'HEAD', '--'],
         check=True, capture_output=True, text=True, cwd=cwd,
     )
     return out.stdout.split()

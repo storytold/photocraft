@@ -138,14 +138,33 @@ def vanished(old_text, fresh):
             if old.get(os_name, set()) - new.get(os_name, set())}
 
 
-def gh(*args):
-    return subprocess.run(['gh', *args], check=True, capture_output=True, text=True).stdout
+def repository(value):
+    match = re.fullmatch(r'([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)', value)
+    if match is None or match[2] in ('.', '..'):
+        raise argparse.ArgumentTypeError('expected a GitHub owner/repository')
+    return match[1], match[2]
 
 
 def run_id(value):
-    if not re.fullmatch(r'[1-9][0-9]*', value):
+    if re.fullmatch(r'[1-9][0-9]*', value) is None:
         raise argparse.ArgumentTypeError('expected a positive numeric GitHub Actions ID')
-    return value
+    return int(value)
+
+
+def gh_run(repo, number):
+    owner, name = repo
+    return subprocess.run(
+        ['gh', 'run', 'view', '--repo', f'{owner}/{name}', '--json', 'databaseId,event,headBranch,status,jobs', '--', str(number)],
+        check=True, capture_output=True, text=True,
+    ).stdout
+
+
+def gh_job(repo, number):
+    owner, name = repo
+    return subprocess.run(
+        ['gh', 'run', 'view', '--repo', f'{owner}/{name}', '--job', str(number), '--log'],
+        check=True, capture_output=True, text=True,
+    ).stdout
 
 
 def timing_jobs(os_name, jobs):
@@ -178,11 +197,10 @@ def timing_jobs(os_name, jobs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('run', type=run_id)
-    parser.add_argument('--repo', default='storytold/photocraft')
+    parser.add_argument('--repo', type=repository, default='storytold/photocraft')
     parser.add_argument('--force', action='store_true', help='allow an incomplete run or one other than a main push or nightly run')
     args = parser.parse_args()
-    repo_flag = f'--repo={args.repo}'
-    run = json.loads(gh('run', 'view', repo_flag, '--json', 'databaseId,event,headBranch,status,jobs', '--', args.run))
+    run = json.loads(gh_run(args.repo, args.run))
     reason = refusal(run)
     if reason and not args.force:
         sys.exit(reason)
@@ -197,7 +215,7 @@ def main():
             job_id = job['databaseId']
             if type(job_id) is not int or job_id <= 0:
                 sys.exit('cannot refresh timings: invalid job ID')
-            log = gh('run', 'view', repo_flag, '--job', str(job_id), '--log')
+            log = gh_job(args.repo, job_id)
             try:
                 found = complete_timings(log)
             except ValueError as error:
