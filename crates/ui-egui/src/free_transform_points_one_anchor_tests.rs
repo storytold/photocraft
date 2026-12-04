@@ -83,3 +83,24 @@ fn cancel_leaves_the_path_unchanged() {
     assert_eq!(anchors(&path1(&app), 0), before, "the path is unchanged");
     assert_eq!(steps(&app), n, "no step was added");
 }
+
+/// Warp then OK on the one selected anchor commits: the box's frame goes with the warp, because the
+/// lone anchor's own bounds have no area. The path is bent, in one history step.
+#[test]
+fn warp_then_ok_on_one_anchor_commits() {
+    use craft::draw::ui::transform::TransformEdit;
+    use photocraft_geom::warp::{Warp, WarpStyle};
+
+    let mut app = one_anchor_app();
+    let n = steps(&app);
+    menu(&mut app, "edit.freeTransform");
+    menu(&mut app, "edit.transform.warp");
+    let bounds = app.ui.transform.as_ref().expect("the box opened").rect_array();
+    assert_eq!(bounds, [475.0, 75.0, 675.0, 325.0], "the box frames the anchor's component");
+    let warp = Warp { style: WarpStyle::Arc, bend: 50.0, ..Warp::none(bounds) };
+    let now = app.nudge_bundle.now;
+    let _ = app.ui.transform.as_mut().unwrap().session.apply(TransformEdit::Warp(crate::state::SessionWarp::new(warp, false)), now);
+    crate::transform_tool::commit(&mut app);
+    assert!(app.ui.transform.is_none(), "the box closed: {}", app.ui.status);
+    assert_eq!(steps(&app), n + 1, "one history step");
+}
