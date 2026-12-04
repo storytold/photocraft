@@ -74,7 +74,7 @@ fn pcraft_keeps_the_method() {
 }
 
 /// Verifies that a PSD round trip keeps the Smooth method and gives the same pixels, also in
-/// Grayscale and CMYK documents, whose fills hold their baked stops in the document's mode.
+/// Grayscale and CMYK documents, whose fills keep their own stops in the document's mode.
 #[test]
 fn psd_keeps_the_method_and_the_pixels() {
     for mode in ["rgb", "gray", "cmyk"] {
@@ -95,7 +95,7 @@ fn psd_keeps_the_method_and_the_pixels() {
 }
 
 /// Verifies that in Grayscale and CMYK documents the live drag also follows the Smooth curve and
-/// its baked stops stay in the document's mode.
+/// its kept stops stay in the document's mode.
 #[test]
 fn other_modes_keep_the_method_in_the_document_mode() {
     for (mode, want) in [("gray", photocraft_color::ColorMode::Grayscale), ("cmyk", photocraft_color::ColorMode::Cmyk)] {
@@ -106,8 +106,9 @@ fn other_modes_keep_the_method_in_the_document_mode() {
         let doc = &s.active().unwrap().doc;
         let Fill::Gradient { stops, interpolation, .. } = fill(doc, id) else { panic!("not a gradient fill") };
         assert!(stops.len() > 2, "{mode}: the Smooth curve is baked into stops");
-        assert!(stops.iter().all(|(_, c)| c.mode == want), "{mode}: stops in the document's mode");
         assert_eq!(interpolation.as_ref().map(|i| i.method.as_str()), Some("smooth"), "{mode}");
+        let kept = interpolation.as_ref().map(|i| i.stops.clone()).unwrap_or_default();
+        assert!(kept.len() >= 2 && kept.iter().all(|(_, c)| c.mode == want), "{mode}: kept stops in the document's mode: {kept:?}");
         let mid = stops.iter().min_by(|a, b| (a.0 - 0.25).abs().total_cmp(&(b.0 - 0.25).abs())).unwrap();
         assert!(mid.1.to_rgba8()[0] < 50, "{mode}: a quarter along is darker than a straight ramp's 64: {:?}", mid.1.to_rgba8());
     }

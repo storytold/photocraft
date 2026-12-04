@@ -349,8 +349,9 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         interpolation: None,
     }
     .in_mode(doc.mode);
-    // Baking gives RGB stops; the fill's colours stay in the document's mode.
-    let fill = with_default_method(fill).in_mode(doc.mode);
+    // The kept stops stay in the document's mode; baking gives the render stops as RGB, which
+    // the compositors read in any mode (as `fill_in_mode` keeps them).
+    let fill = with_default_method(fill);
     let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
     l.opacity = opacity;
     l.blend = blend;
