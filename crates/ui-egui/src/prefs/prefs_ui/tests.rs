@@ -1931,8 +1931,16 @@ fn preferences_buttons_stand_in_a_column_beside_the_page() {
     for button in [cancel, prev, next] {
         assert!((button.left() - ok.left()).abs() < 1.0, "one column under OK: {button:?} vs {ok:?}");
     }
-    let page = painted_texts(&h).into_iter().find(|(text, _)| text == "History states").map(|(_, rect)| rect).expect("the page is shown");
-    assert!(ok.left() > page.right(), "the buttons stand beside the page: {ok:?} {page:?}");
+    // The page is the body labelled with its title that holds its rows; a row's text alone can end well short of the
+    // page's right edge.
+    let row = painted_texts(&h).into_iter().find(|(text, _)| text == "History states").map(|(_, rect)| rect).expect("the page is shown");
+    let page = h
+        .query_all_by_label("Performance")
+        .map(|node| node.rect())
+        .filter(|rect| rect.contains_rect(row))
+        .reduce(|widest, rect| if rect.right() > widest.right() { rect } else { widest })
+        .expect("the page's body is labelled with its title");
+    assert!(ok.left() >= page.right(), "the buttons stand beside the page: {ok:?} {page:?}");
 }
 
 #[test]
