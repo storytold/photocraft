@@ -2619,7 +2619,7 @@ dependencies = [
 [[package]]
 name = "craft-webp"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=26ea14b755616bd184fa65709db5017f8d9c4e75#26ea14b755616bd184fa65709db5017f8d9c4e75"
+source = "git+https://github.com/storytold/craft-libs?rev=838e7ca6d3e85830c997daaaa629a325e93d6efc#838e7ca6d3e85830c997daaaa629a325e93d6efc"
 dependencies = [
  "thiserror 2.0.21",
 ]
