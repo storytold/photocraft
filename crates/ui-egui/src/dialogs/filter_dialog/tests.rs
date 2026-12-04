@@ -79,6 +79,39 @@ fn top_dialog(app: &PhotocraftApp) -> DialogId {
 }
 
 #[test]
+fn open_exr_parts_shows_import_warnings_after_confirmation() -> Result<(), String> {
+    use photocraft_codecs::{ChannelLayout, Format, Image, SampleType};
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let image = Image::from_f32(1, 1, ChannelLayout::Rgb, &[0.25, 0.5, 0.75]).map_err(|e| e.to_string())?;
+    let warning = "16-bit float samples are stored as 32-bit float";
+    for (name, depth, warns) in [("half.exr", SampleType::F16, true), ("full.exr", SampleType::F32, false)] {
+        let path = dir.path().join(name);
+        let image = image.convert(ChannelLayout::Rgb, depth);
+        let bytes = photocraft_codecs::encode(&image, Format::OpenExr, &Default::default()).map_err(|e| e.to_string())?;
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+
+        let mut app = new_app();
+        let ctx = app.ctx().clone();
+        let path = path.to_str().ok_or("EXR fixture path is not UTF-8")?;
+        crate::menus::invoke(&mut app, &ctx, "file.openExrParts", json!({"path": path}))?;
+        let id = top_dialog(&app);
+        assert!(try_set(&mut app, id, "path", json!("another.exr")).is_err(), "the selected file is read-only");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (_, params) = crate::control::dialogs::hosted_command(&app, id).ok_or("missing command for EXR Parts dialog")?;
+            assert_eq!(params["path"], path, "authorization sees the same source as confirmation");
+        }
+        assert!(ok(&mut app, id), "{name}: the form closes after opening");
+        let doc = &app.session.active().ok_or_else(|| format!("{name}: Open EXR Parts did not open a document: {}", app.ui.status))?.doc;
+        assert_eq!(doc.depth, photocraft_color::SampleType::F32);
+        assert_eq!(app.ui.status.contains(warning), warns, "{name}");
+        assert_eq!(app.ui.notices.iter().filter(|notice| notice.lines.iter().any(|line| line == warning)).count(), usize::from(warns), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
 fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
     // #6323: a press condition installed in the system can be the CMYK working space, as in
     // Photoshop's Color Settings; each working-space menu lists only profiles of its space.
