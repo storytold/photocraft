@@ -715,10 +715,11 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         if d.tool == Tool::HistoryBrush
             && d.history_params.as_ref().and_then(|params| params.get("eraseToHistory")).and_then(serde_json::Value::as_bool) == Some(true)
             && app.ui.status_error
-            && app.ui.status == "Cannot erase to history because the source history state has no matching layer."
+            && app.ui.status == photocraft_engine::retouch_cmds::ERASER_NO_MATCHING_LAYER
         {
-            // Only the missing-layer mask refusal is an alert. A source without the mask itself,
-            // channels, and the History Brush keep their existing status-bar handling.
+            // Only the missing-layer refusal (a mask's layer, or a pixel layer from a source of
+            // several layers) is an alert. A source without the mask itself, channels, and the
+            // History Brush keep their existing status-bar handling.
             app.ui.status.clear();
             app.ui.status_error = false;
             let _ = crate::dialogs::alerts::alert(app, tl!("Cannot erase to history because the source history state has no matching layer."));

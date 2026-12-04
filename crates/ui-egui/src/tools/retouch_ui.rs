@@ -81,7 +81,7 @@ pub(crate) fn clone_stamp_indexed(app: &PhotocraftApp) -> bool {
 /// options bar's Mode and the tool's own brush. For an Eraser with Erase to History they also
 /// carry `eraseToHistory` and the Eraser's Pencil or Block tip.
 pub(crate) fn history_brush_params(app: &PhotocraftApp) -> Value {
-    history_brush_params_with(app, app.ui.tool_options.erase_to_history)
+    history_brush_params_with(app, crate::eraser_ui::erase_to_history(app))
 }
 
 /// [`history_brush_params`], with Erase to History on whatever the option says: ⌥ reverses the
@@ -126,7 +126,7 @@ fn history_brush_params_with(app: &PhotocraftApp, erase_to_history: bool) -> Val
 
 /// The options a stroke of `tool` keeps from its press (`canvas::Drag::history_params`).
 pub(crate) fn history_params_at_press(app: &PhotocraftApp, tool: Tool, alt: bool) -> Option<Value> {
-    (tool == Tool::HistoryBrush).then(|| history_brush_params_with(app, alt != app.ui.tool_options.erase_to_history))
+    (tool == Tool::HistoryBrush).then(|| history_brush_params_with(app, alt != crate::eraser_ui::erase_to_history(app)))
 }
 
 /// The command and options-bar params (without `points` and `target`) of a sequential-dab tool:
