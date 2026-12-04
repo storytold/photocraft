@@ -3,7 +3,7 @@
 //! the outline while Auto-Select is off and no modifier is held. The hit test is the click's own
 //! (`pick_cmds::move_auto_select_target`), so a type layer is outlined anywhere inside its text, as it
 //! is picked there (#2591). The answer is cached per document revision and pointer pixel: a
-//! pointer resting on the canvas costs nothing per frame.
+//! pointer resting on the canvas costs nothing per frame. The active layer itself is never outlined.
 
 use craft::behavior::kurbo;
 use craft::ui::canvas_controls::{HoverOutline, HoverShape};
@@ -48,15 +48,23 @@ pub(crate) fn target(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: boo
     let at = [at[0].floor() as i32, at[1].floor() as i32];
     let group = app.ui.tool_options.move_target == "group";
     let st = app.session.active()?;
-    let (doc, revision) = (st.doc.id, st.revision);
-    if let Some(h) = app.move_hover.as_ref().filter(|h| h.doc == doc && h.revision == revision && h.at == at && h.group == group) {
-        app.canvas_hover_layer = h.target_layer;
-        return h.bounds;
+    let (doc, revision, active) = (st.doc.id, st.revision, st.active_layer);
+    let (target_layer, bounds) = match app.move_hover.as_ref().filter(|h| h.doc == doc && h.revision == revision && h.at == at && h.group == group) {
+        Some(h) => (h.target_layer, h.bounds),
+        None => {
+            let target_layer = photocraft_engine::pick_cmds::move_auto_select_target(&st.doc, at[0], at[1], group);
+            let bounds = target_layer.and_then(|id| outline(&st.doc, id));
+            let target_layer = if bounds.is_some() { target_layer } else { None };
+            app.move_hover = Some(Hover { doc, revision, at, group, target_layer, bounds });
+            (target_layer, bounds)
+        }
+    };
+    // The active layer is never outlined (#18433). Checked after the cache: picking another layer
+    // doesn't change the document revision.
+    if target_layer.is_some() && target_layer == active {
+        app.canvas_hover_layer = None;
+        return None;
     }
-    let target_layer = photocraft_engine::pick_cmds::move_auto_select_target(&st.doc, at[0], at[1], group);
-    let bounds = target_layer.and_then(|id| outline(&st.doc, id));
-    let target_layer = if bounds.is_some() { target_layer } else { None };
-    app.move_hover = Some(Hover { doc, revision, at, group, target_layer, bounds });
     app.canvas_hover_layer = target_layer;
     bounds
 }
@@ -126,6 +134,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
 #[cfg(test)]
 #[path = "../move_hover_auto_select_off_tests.rs"]
 mod move_hover_auto_select_off_tests;
+
+#[cfg(test)]
+#[path = "../move_hover_active_layer_tests.rs"]
+mod move_hover_active_layer_tests;
 
 #[cfg(test)]
 mod tests {
@@ -210,6 +222,8 @@ mod tests {
             })
             .unwrap();
         let target_layer = app.session.active().unwrap().active_layer.unwrap();
+        // An empty layer on top takes the active layer: the active layer isn't outlined.
+        app.session.execute("layer.new.layer", json!({})).unwrap();
         app.ui.tool = Tool::Move;
 
         // Hovering over painted layer sets canvas_hover_layer:

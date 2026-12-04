@@ -5,6 +5,7 @@ use super::*;
 #[path = "combine_shapes_hidden_top_layer_tests.rs"]
 mod combine_shapes_hidden_top_layer_tests;
 
+/// Rejected strokes roll back earlier geometry edits without adding history.
 #[test]
 fn stroke_validation_rejects_hostile_values_without_editing_history() {
     let mut s = session(100, 80, 8);
@@ -41,8 +42,9 @@ fn stroke_validation_rejects_hostile_values_without_editing_history() {
         json!({"color": {"gradient": {"opacityStops": {}}}}),
         json!({"color": {"gradient": {"midpoints": 1}}}),
     ];
+    // The valid move occurs before stroke validation, so failures must undo a partial edit.
     for stroke in invalid {
-        assert!(s.execute("shape.edit", json!({"layer": id, "stroke": stroke})).is_err(), "{stroke}");
+        assert!(s.execute("shape.edit", json!({"layer": id, "move": [2, 1], "stroke": stroke})).is_err(), "{stroke}");
         assert_eq!(s.active().unwrap().doc, before);
         assert_eq!(s.active().unwrap().history.past_len(), history);
         assert!(s.execute("shape.create", json!({"rect": [20, 20, 50, 30], "stroke": stroke})).is_err(), "{stroke}");
@@ -654,6 +656,30 @@ fn selection_to_work_path_roundtrip_iou() {
     // Undo restores state
     assert!(s.undo());
     assert_eq!(s.active().unwrap().doc.layers.last().unwrap().name, "Fine Shape");
+}
+
+#[test]
+fn convert_to_shape_rejects_unknown_parameters_before_creating_a_layer() {
+    let mut s = session(100, 100, 8);
+    s.execute("select.rect", json!({"x": 12, "y": 14, "width": 24, "height": 26})).unwrap();
+    let selection = selection_mask(&s);
+    let st = s.active().unwrap();
+    let active = st.active_layer;
+    let layer_count = st.doc.layers.len();
+    let past = st.history.past_len();
+
+    let err = s.execute("select.convertToShape", json!({"tolerence": 1.5, "name": "My Shape"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `tolerence`"), "{err}");
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, active);
+    assert_eq!(st.doc.layers.len(), layer_count);
+    assert_eq!(st.history.past_len(), past);
+    assert_eq!(selection_mask(&s), selection);
+
+    let shape = s.execute("select.convertToShape", json!({"name": "My Shape", "stroke": {"width": 3, "color": "#ff0000"}})).unwrap();
+    assert_eq!(shape["name"], "My Shape");
+    assert_eq!(shape["stroke"]["width"].as_f64(), Some(3.0));
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
 }
 
 #[test]
