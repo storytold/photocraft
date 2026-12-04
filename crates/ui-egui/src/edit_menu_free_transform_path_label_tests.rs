@@ -40,3 +40,30 @@ fn a_selected_work_path_names_the_row_free_transform_path() {
     app.ui.tool = Tool::Move;
     assert_eq!(free_transform_row(&mut app), ("Free Transform".to_string(), shortcut), "off the path tools it transforms the layer");
 }
+
+/// Any anchor Direct Selection has selected is the Free Transform Points case (#13209, #19684), even one
+/// straight anchor whose frame has no area, so the row doesn't read Free Transform Path. One context
+/// throughout: the cached menu model follows the targeted path and the anchors selected on it.
+#[test]
+fn a_selected_anchor_keeps_the_plain_label() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.sync_views();
+    app.run("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]}]}}))
+        .unwrap();
+    app.ui.tool = Tool::DirectSelection;
+    let ctx = egui::Context::default();
+    let label = |app: &mut PhotocraftApp| {
+        let (req, _rx) = crate::control::ControlRequest::new("ui.menu.list", json!({}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(app, &ctx, &req) else { panic!("ui.menu.list: expected an immediate reply") };
+        let rows = reply["result"].as_array().expect("ui.menu.list returns an array").clone();
+        rows.iter().find(|r| r["id"] == "edit.freeTransform").and_then(|r| r["label"].as_str()).unwrap_or_default().to_string()
+    };
+    assert_eq!(label(&mut app), "Free Transform", "no path targeted");
+    app.ui.selected_path = Some("Path 1".into());
+    assert_eq!(label(&mut app), "Free Transform Path", "the saved path targeted, no anchor selected");
+
+    crate::canvas::testing::click(&mut app, [300.0, 300.0], egui::Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "one straight anchor is selected");
+    assert_eq!(label(&mut app), "Free Transform", "one anchor selected");
+}
