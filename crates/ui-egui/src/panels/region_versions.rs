@@ -72,10 +72,14 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
 }
 
 /// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
-/// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a view reads.
+/// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a
+/// view reads. The footer's "Add or generate images" flyout greys its entry exactly while File > Place Embedded... is
+/// greyed, which the active document and the file service decide (#16880): a document closed or a service released
+/// runs no command, so those two inputs are in the version and not only in the footer's own read.
 pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
     let quick_mask = super::toolbar::QuickMaskState::of(app);
-    version(app, (colours(app), quick_mask, app.ui.view.screen_mode))
+    let place = (app.session.active().is_some(), app.services.files.is_some(), crate::menus::is_enabled(app, super::toolbar::PLACE_IMAGE));
+    version(app, (colours(app), quick_mask, app.ui.view.screen_mode, place))
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
