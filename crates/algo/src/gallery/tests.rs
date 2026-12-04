@@ -228,7 +228,7 @@ fn iris_profile_baseline_stages() {
 fn four_channel_path_blur_matches_generic_sampling_at_edges() {
     let bounds = Rect::new(-17, 4, 52, 39);
     let mut src = image(bounds, 4);
-    for px in src.data.chunks_exact_mut(4).step_by(5) {
+    for px in src.data.as_chunks_mut::<4>().0.iter_mut().step_by(5) {
         px[3] = 0.0;
     }
     let paths = [BlurPath { points: vec![[0.0, 0.1], [0.4, 0.7], [1.0, 0.3]], speed: 120.0, taper: 75.0 }, BlurPath::default()];
