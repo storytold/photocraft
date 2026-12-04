@@ -877,6 +877,28 @@ impl Surface {
         Ok(())
     }
 
+    /// Write and prove an exact solid selection only on a fresh zero-default GRAY8 surface.
+    /// A nonmatching input leaves the surface untouched; a failed write returns its error.
+    pub fn try_write_solid_selection(&mut self, r: Rect, data: &[f32]) -> Result<bool, AllocationError> {
+        let count = (r.width() as usize).checked_mul(r.height() as usize).ok_or(AllocationError::SizeOverflow)?;
+        if self.format != PixelFormat::GRAY8
+            || !self.tiles.is_empty()
+            || self.default_pixel.as_ref() != [0]
+            || r.is_empty()
+            || data.len() != count
+            || !data.iter().all(|v| *v == 1.0)
+            || spill::any_failed()
+        {
+            return Ok(false);
+        }
+        let generation = spill::read_error_generation();
+        self.try_write_region(r, data)?;
+        spill::check_since(generation).map_err(AllocationError::ScratchRead)?;
+        self.scratch_health().map_err(AllocationError::ScratchRead)?;
+        self.known_solid_selection = Some(r);
+        Ok(true)
+    }
+
     /// Tile rects that differ between `self` and `other`: tiles present in only one, or holding
     /// a different (copied-on-write) tile. Compares pointers, never pixels, so it is cheap and
     /// never reads spilled tiles back. `None` when the format or default pixel differ (every
