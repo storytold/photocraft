@@ -2,6 +2,7 @@ use photocraft_doc::{LayerContent, LayerId, VectorMask};
 use serde_json::json;
 
 use crate::Session;
+use crate::actions_cmds::ActionsExt;
 
 const MOVE: &str = "layer.vectorMask.moveTo";
 
