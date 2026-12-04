@@ -9,6 +9,15 @@ fn has_entry<T: serde::de::DeserializeOwned>(value: Option<&Value>) -> bool {
     value.and_then(Value::as_array).is_some_and(|list| list.iter().any(|item| serde_json::from_value::<T>(item.clone()).is_ok()))
 }
 
+fn normalize_entry<T: serde::de::DeserializeOwned + serde::Serialize>(value: &mut Value) -> bool {
+    let Ok(parsed) = serde_json::from_value::<T>(value.clone()) else { return false };
+    if value.is_array() {
+        let Ok(object) = serde_json::to_value(parsed) else { return false };
+        *value = object;
+    }
+    true
+}
+
 fn uses_object_pins(layer: &Layer) -> bool {
     matches!(&layer.content, LayerContent::Smart(sm) if sm.smart_filters.iter().any(|f|
         super::is_blur_gallery(&f.command)
@@ -66,7 +75,7 @@ fn params(command: &str, value: &mut Value, h: &Homography, from: Rect, to: Rect
         if has_entry::<photocraft_algo::BlurPath>(map.get("paths")) {
             let Some(paths) = map.get_mut("paths").and_then(Value::as_array_mut) else { return };
             for path in paths {
-                if serde_json::from_value::<photocraft_algo::BlurPath>(path.clone()).is_err() {
+                if !normalize_entry::<photocraft_algo::BlurPath>(path) {
                     continue;
                 }
                 let Some(path) = path.as_object_mut() else { continue };
@@ -94,9 +103,9 @@ fn params(command: &str, value: &mut Value, h: &Homography, from: Rect, to: Rect
         let Some(pins) = map.get_mut("pins").and_then(Value::as_array_mut) else { return };
         for pin in pins {
             let valid = match command {
-                "filter.blurGallery.fieldBlur" => serde_json::from_value::<photocraft_algo::FieldPin>(pin.clone()).is_ok(),
-                "filter.blurGallery.irisBlur" => serde_json::from_value::<photocraft_algo::IrisPin>(pin.clone()).is_ok(),
-                "filter.blurGallery.spinBlur" => serde_json::from_value::<photocraft_algo::SpinPin>(pin.clone()).is_ok(),
+                "filter.blurGallery.fieldBlur" => normalize_entry::<photocraft_algo::FieldPin>(pin),
+                "filter.blurGallery.irisBlur" => normalize_entry::<photocraft_algo::IrisPin>(pin),
+                "filter.blurGallery.spinBlur" => normalize_entry::<photocraft_algo::SpinPin>(pin),
                 _ => false,
             };
             if !valid {
@@ -150,5 +159,26 @@ mod tests {
         let before = p.clone();
         params("filter.blurGallery.fieldBlur", &mut p, &h, Rect::new(0, 0, 100, 100), Rect::new(0, 0, 100, 100));
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn sequence_form_pins_and_paths_follow_a_flip() {
+        let h = Homography([-1.0, 0.0, 100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        let bounds = Rect::new(0, 0, 100, 100);
+        for command in ["filter.blurGallery.fieldBlur", "filter.blurGallery.irisBlur", "filter.blurGallery.spinBlur"] {
+            let mut p = json!({"pins": [[0.25, 0.5]]});
+            params(command, &mut p, &h, bounds, bounds);
+            let x = match command {
+                "filter.blurGallery.fieldBlur" => serde_json::from_value::<photocraft_algo::FieldPin>(p["pins"][0].clone()).unwrap().x,
+                "filter.blurGallery.irisBlur" => serde_json::from_value::<photocraft_algo::IrisPin>(p["pins"][0].clone()).unwrap().x,
+                _ => serde_json::from_value::<photocraft_algo::SpinPin>(p["pins"][0].clone()).unwrap().x,
+            };
+            assert!((x - 0.75).abs() < 1e-6, "{command}: {p}");
+        }
+        let mut p = json!({"paths": [[[[0.25, 0.5], [0.75, 0.5]], 20.0, 0.0]]});
+        params("filter.blurGallery.pathBlur", &mut p, &h, bounds, bounds);
+        let path: photocraft_algo::BlurPath = serde_json::from_value(p["paths"][0].clone()).unwrap();
+        assert!((path.points[0][0] - 0.75).abs() < 1e-6);
+        assert!((path.points[1][0] - 0.25).abs() < 1e-6);
     }
 }

@@ -189,6 +189,11 @@ fn pin_of(kind: BlurKind, v: &Value) -> BlurPin {
     pin
 }
 
+fn normalize_pin<T: serde::de::DeserializeOwned + serde::Serialize>(v: Value) -> Option<Value> {
+    let parsed = serde_json::from_value::<T>(v.clone()).ok()?;
+    if v.is_array() { serde_json::to_value(parsed).ok() } else { Some(v) }
+}
+
 /// One pin as the command takes it.
 fn pin_json(kind: BlurKind, p: &BlurPin) -> Value {
     match kind {
@@ -212,11 +217,11 @@ pub(crate) fn pins_of(fields: &DialogFields, kind: BlurKind, bounds: [f64; 4]) -
     } else {
         let saved: Vec<_> = json_pins(fields)
             .into_iter()
-            .filter(|v| match kind {
-                BlurKind::Field => serde_json::from_value::<photocraft_algo::FieldPin>(v.clone()).is_ok(),
-                BlurKind::Iris => serde_json::from_value::<photocraft_algo::IrisPin>(v.clone()).is_ok(),
-                BlurKind::Spin => serde_json::from_value::<photocraft_algo::SpinPin>(v.clone()).is_ok(),
-                _ => false,
+            .filter_map(|v| match kind {
+                BlurKind::Field => normalize_pin::<photocraft_algo::FieldPin>(v),
+                BlurKind::Iris => normalize_pin::<photocraft_algo::IrisPin>(v),
+                BlurKind::Spin => normalize_pin::<photocraft_algo::SpinPin>(v),
+                _ => None,
             })
             .take(MAX_PINS)
             .map(|v| pin_of(kind, &v))

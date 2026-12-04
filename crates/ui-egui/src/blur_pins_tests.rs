@@ -161,6 +161,14 @@ fn outside_and_fallback_pins_match_the_renderer() {
     assert_eq!((fallback.pins[0].x, fallback.pins[0].y), (0.6, 0.4));
 }
 
+#[test]
+fn sequence_form_pin_opens_at_its_recorded_position() {
+    let mut fields = DialogFields::new();
+    fields.set("pins", FieldValue::Json(json!([[0.25, 0.5, 12.0]])));
+    let pins = pins_of(&fields, kind_of(COMMAND).unwrap(), [0.0, 0.0, 100.0, 100.0]);
+    assert_eq!((pins.pins[0].x, pins.pins[0].y, pins.pins[0].amount), (0.25, 0.5, 12.0));
+}
+
 /// Changes the smart object of the active layer, as an earlier version left its filter or its source.
 fn edit_smart<T>(app: &mut PhotocraftApp, change: impl FnOnce(&mut photocraft_doc::SmartObject) -> T) -> T {
     app.session
