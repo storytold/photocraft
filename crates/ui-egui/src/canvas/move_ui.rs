@@ -39,6 +39,16 @@ pub(crate) fn color_target(app: &PhotocraftApp) -> Option<photocraft_engine::col
     photocraft_engine::color_channels::selected(&app.session)
 }
 
+/// A colour target or a selection moving only unlinked masks has no linked-layer partners to move.
+pub(crate) fn moves_isolated_samples(app: &PhotocraftApp) -> bool {
+    color_target(app).is_some()
+        || (mask_target(app)
+            && app.session.active().is_some_and(|st| {
+                !st.selected_layers().is_empty()
+                    && st.selected_layers().iter().all(|id| st.doc.layer(*id).is_some_and(photocraft_engine::layer_multi_cmds::moves_mask_alone))
+            }))
+}
+
 /// A native selected region cannot use the RGBA floating-copy route, even for one component.
 pub(crate) fn native_copy_unsupported(app: &PhotocraftApp) -> bool {
     color_target(app).is_some_and(|colors| colors.len() > 1 || app.session.active().is_some_and(|st| st.doc.selection.is_some()))
@@ -58,12 +68,13 @@ pub(crate) fn native_selection_cursor(app: &PhotocraftApp, mods: craft::keymap::
 
 /// Copying for a geometric edit keeps a shown mask on the copy. Otherwise changing the active layer
 /// ends the mask view and can expose retained colour rows as a different movement target.
-pub(crate) fn duplicate_for_geometry(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
+pub(crate) fn duplicate_for_geometry(app: &mut PhotocraftApp, with_links: bool) -> Result<serde_json::Value, String> {
     if native_copy_unsupported(app) {
         return Err(COPY_SET_DRAG_UNSUPPORTED.into());
     }
     let viewed = app.session.active().and_then(photocraft_engine::mask_view_cmds::current);
-    let copied = app.run("layer.duplicate", json!({"inPlace": true}))?;
+    let with_links = with_links && !moves_isolated_samples(app);
+    let copied = app.run("layer.duplicate", json!({"inPlace": true, "withLinks": with_links}))?;
     if let Some(viewed) = viewed {
         let mode = match viewed.mode {
             photocraft_engine::mask_view_cmds::MaskViewMode::Gray => "gray",

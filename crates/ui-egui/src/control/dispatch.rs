@@ -718,9 +718,11 @@ impl CropSet {
             let show = parse_like(&crop.guide_show, v, || "cropOverlayShow must be one of auto, always, never".to_string())?;
             writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_show = show));
         }
+        // Up to the Golden Spiral's eight (#17672); a guide with fewer starts over when it shows.
+        let orientations = CropGuide::ALL.iter().map(|g| g.orientations()).max().unwrap_or(1);
         match uint_field(p, "cropOverlayOrientation")? {
-            Some(o) if o < 4 => writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_orientation = o as u8)),
-            Some(_) => return Err("cropOverlayOrientation must be 0, 1, 2 or 3".into()),
+            Some(o) if o < u64::from(orientations) => writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_orientation = o as u8)),
+            Some(_) => return Err(format!("cropOverlayOrientation must be 0 to {}", orientations - 1)),
             None => {}
         }
         // The Crop tool's Fill (#3823): "background" (Background (default), or Transparent
@@ -730,6 +732,12 @@ impl CropSet {
                 return Err("cropFill must be \"background\" or \"contentAware\"".into());
             }
             let fill = parse_like(&crop.fill, v, || "cropFill must be \"background\" or \"contentAware\"".to_string())?;
+            // Greyed in the bar for the active layer (#17686): refused here too, with the bar's reason.
+            if fill == craft::draw::ui::crop::CropFill::ContentAware
+                && let Some(reason) = crate::crop_ui::content_aware_unavailable(app)
+            {
+                return Err(reason);
+            }
             writes.push(Box::new(move |app| app.ui.tool_options.crop.fill = fill));
         }
         // The Crop tool's gear menu: Show Cropped Area and the shield (#1919).
@@ -832,7 +840,9 @@ impl PanelSet {
         writes.extend(preset_browsers_param(app, p)?);
         // The toolbar's width in tool columns: its dock column's steps, from one to the cells of its grid.
         if let Some(columns) = uint_field(p, "toolbarColumns")? {
-            let most = crate::panels::toolbar::cells(app);
+            // With the "…" slot hidden and every tool in the extras the grid has no cell of its own
+            // (#14622); one column is still a width the channel can set.
+            let most = crate::panels::toolbar::cells(app).max(1);
             let steps = u16::try_from(columns).ok().filter(|steps| (1..=most).contains(&usize::from(*steps)));
             let steps = steps.ok_or_else(|| format!("toolbarColumns must be 1 to {most}"))?;
             writes.push(Box::new(move |app| {

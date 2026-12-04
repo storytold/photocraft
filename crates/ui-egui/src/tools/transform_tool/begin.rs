@@ -470,7 +470,7 @@ pub fn begin_copy(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
     if viewed.is_some() || params["target"] == "mask" {
         // A selected mask copies its host unchanged, then transforms only the copied mask.
         // Pixel Layer via Copy would crop/rasterize the host and lose the captured target.
-        crate::move_ui::duplicate_for_geometry(app)?;
+        crate::move_ui::duplicate_for_geometry(app, false)?;
     } else {
         app.run(if selection { "layer.new.layerViaCopy" } else { "layer.duplicate" }, if selection { json!({}) } else { json!({"inPlace": true}) })?;
     }
