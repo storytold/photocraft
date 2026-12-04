@@ -87,11 +87,12 @@ pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
     set
 }
 
-/// The box the live Move-tool drag started from, while a whole-layer drag of a single pixel layer
-/// runs: the start position counts as a target like another layer's box (#16855). The measured
-/// case is one pixel layer: groups and multi-layer or linked sets, floating pixels, a Cmd stand-in
-/// and an open Free Transform are not measured and keep today's behaviour, so no box comes back
-/// for them.
+/// The box the live Move-tool drag started from, while a whole-layer drag of one single layer runs:
+/// the start position counts as a target like another layer's box (#16855). The gate is one
+/// non-group layer of any content kind, which is what the drag moves; a group, a multi-layer or
+/// linked set, floating pixels, a Cmd stand-in and an open Free Transform keep today's behaviour, so
+/// no box comes back for them. Which content kinds a single non-group layer may be is not measured
+/// beyond the pixel layer of the issue's table, so the gate stays on the layer count.
 fn start_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
     if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
         return None;

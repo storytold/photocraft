@@ -4,6 +4,7 @@
 //! an edge guide runs from the far end of the live box to the far end of the start box.
 
 use super::*;
+use crate::canvas::document_display::CanvasHost;
 use crate::canvas::transform_controls::{ControlsPress, begin_controls};
 use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use craft::behavior::geometry::SnapLine;
@@ -59,6 +60,17 @@ fn drag_up(app: &mut PhotocraftApp, to: [f64; 2]) {
     tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, egui::Modifiers::NONE);
 }
 
+/// Another Move sample of a drag that is already down, giving that sample's snap lines.
+fn drag_more(app: &mut PhotocraftApp, to: [f64; 2]) -> Vec<SnapLine> {
+    tool_event_response(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, egui::Modifiers::NONE).snapped
+}
+
+/// The id of the layer named `name`.
+fn layer_id(app: &PhotocraftApp, name: &str) -> LayerId {
+    let st = app.session.active().unwrap();
+    st.doc.walk().into_iter().find(|(_, _, l)| l.name == name).unwrap().2.id
+}
+
 /// The horizontal (across y) line at `at`.
 fn h_line(lines: &[SnapLine], at: f64) -> Option<&SnapLine> {
     lines.iter().find(|l| l.along == Axis::X && (l.position - at).abs() < 1e-9)
@@ -77,6 +89,8 @@ fn near(app: &PhotocraftApp, exclude: &[LayerId], along: Axis, at: f64) -> Optio
 /// Done when 1: a horizontal drag with y unchanged lines the live box up with its start box - the
 /// top, bottom and centre of the start box each draw their line; the edge lines run from the far
 /// end of one box to the far end of the other.
+/// Red without the start box: on old `upstream/main` `build` adds no rect for the press box, so no
+/// line stands at M's top, bottom or centre.
 #[test]
 fn the_start_position_lines_up_under_a_drag() {
     let mut app = app_with_mover();
@@ -95,13 +109,29 @@ fn the_start_position_lines_up_under_a_drag() {
     let centre = h_line(&lines, (M[1] + M[3]) / 2.0).expect("a line at the start box's centre");
     assert_eq!(centre.kind, SnapKind::LayerCenter);
     assert!(lines.iter().all(|l| l.along == Axis::X), "the x drag lands past every vertical target: {lines:?}");
-    drag_up(&mut app, to);
+    // Two more Move samples, then the pointer back at the press point: the start box stays the box
+    // at the press, so the coincident box lines up with its own press edges and the release commits
+    // no offset.
+    let further = [(M[0] + M[2]) / 2.0 + dx - 200.0, (M[1] + M[3]) / 2.0];
+    let _further = drag_more(&mut app, further);
+    let _further = drag_more(&mut app, [further[0] - 200.0, further[1]]);
+    let at = [(M[0] + M[2]) / 2.0, (M[1] + M[3]) / 2.0];
+    let back = drag_more(&mut app, at);
+    let top = h_line(&back, M[1]).expect("the press box's top edge still draws after several samples");
+    assert_eq!(top.kind, SnapKind::LayerEdge);
+    let bottom = h_line(&back, M[3]).expect("the press box's bottom edge still draws after several samples");
+    assert_eq!(bottom.kind, SnapKind::LayerEdge);
+    drag_up(&mut app, at);
     let b = bounds_of(&app, "mover");
-    assert_eq!((b.x0, b.y0, b.x1, b.y1), (lo as i32, M[1] as i32, hi as i32, M[3] as i32), "y stayed put, x kept its raw offset");
+    assert_eq!((b.x0, b.y0, b.x1, b.y1), (M[0] as i32, M[1] as i32, M[2] as i32, M[3] as i32), "a drag back to the press point commits offset 0");
 }
 
 /// Done when 2: the start position pulls like another layer's box, within the same distance:
 /// a drag that lands the live box's left edge 3 px past the start box's right edge snaps to that edge.
+/// "The copy" is the dragged layer's live box, not a duplicated layer: nothing here makes a duplicate.
+/// What the test pins is that the start box pulls the live box to its edge like any other layer's box.
+/// Red without the start box: on old `upstream/main` nothing stands at M's right edge, so the box keeps
+/// its raw offset.
 #[test]
 fn the_start_position_pulls_the_copy_to_its_edge() {
     let mut app = app_with_mover();
@@ -117,6 +147,7 @@ fn the_start_position_pulls_the_copy_to_its_edge() {
 
 /// While the drag runs the start box is in the target set with the mover excluded from the walk;
 /// after the release it is gone.
+/// Red without the start box: the three mid-drag assertions need it in the target set.
 #[test]
 fn the_start_box_is_a_target_only_while_the_drag_runs() {
     let mut app = app_with_mover();
@@ -136,6 +167,8 @@ fn the_start_box_is_a_target_only_while_the_drag_runs() {
 
 /// A drag whose box lands clear of every target - start box, quiet layer, document - keeps today's
 /// behaviour: no line and the raw offset.
+/// Guard test, passes on old `upstream/main` as well: it pins that the change adds nothing where no
+/// target lines up.
 #[test]
 fn an_unaligned_drag_draws_no_line_and_keeps_the_raw_offset() {
     let mut app = app_with_mover();
@@ -150,6 +183,7 @@ fn an_unaligned_drag_draws_no_line_and_keeps_the_raw_offset() {
 
 /// Other layers keep pulling and lining exactly as before, with the start box in the set: the
 /// quiet layer's edge still takes the live box's edge.
+/// Guard test, passes on old `upstream/main` as well: it pins the neighbours the change must not move.
 #[test]
 fn other_layers_still_pull_and_line_as_before() {
     let mut app = app_with_mover();
@@ -165,6 +199,7 @@ fn other_layers_still_pull_and_line_as_before() {
 
 /// Measured: an open Free Transform draws no start-position lines. With Free Transform open the
 /// layer is the transform's, no layers drag runs, and the start box must not join the targets.
+/// Guard test, passes on old `upstream/main` as well: it pins that this case keeps today's behaviour.
 #[test]
 fn free_transform_open_adds_no_start_position_target() {
     let mut app = app_with_mover();
@@ -176,4 +211,54 @@ fn free_transform_open_adds_no_start_position_target() {
     for (along, at) in [(Axis::Y, M[0]), (Axis::Y, M[2]), (Axis::Y, (M[0] + M[2]) / 2.0), (Axis::X, M[1]), (Axis::X, M[3]), (Axis::X, (M[1] + M[3]) / 2.0)] {
         assert_eq!(near(&app, &[mover], along, at), None, "{along:?} {at}: the start box is no target with Free Transform open");
     }
+}
+
+/// Neighbour case (#16855's "not measured" rows): two selected layers dragged together keep today's
+/// behaviour, so no start box joins the targets mid-drag. The group, linked, floating-pixels and
+/// Cmd stand-in arms are the same single-layer gate, so one test covers them.
+/// Guard test, passes on old `upstream/main` as well - it pins that the change adds nothing here.
+#[test]
+fn two_layers_dragged_together_add_no_start_position_target() {
+    let mut app = app_with_mover();
+    let (mover, still) = (mover_id(&app), layer_id(&app, "still"));
+    app.run("layer.select", json!({"name": "still", "mode": "add"})).unwrap();
+    let moving = [mover, still];
+    let mut selected = app.session.active().unwrap().selected_layers().to_vec();
+    selected.sort_unstable_by_key(|l| l.0);
+    let mut pair = moving.to_vec();
+    pair.sort_unstable_by_key(|l| l.0);
+    assert_eq!(selected, pair, "both layers are the drag's moving set");
+    // Land the pair clear of every other target: no line, and nothing at the mover's press edges.
+    let to = [(M[0] + M[2]) / 2.0 + 100.0, (M[1] + M[3]) / 2.0 + 300.0];
+    let lines = drag_move(&mut app, to);
+    assert!(lines.iter().all(|l| l.kind != SnapKind::LayerEdge && l.kind != SnapKind::LayerCenter), "no layer guide for a two-layer drag: {lines:?}");
+    for (along, at) in [(Axis::Y, M[0]), (Axis::Y, M[2]), (Axis::Y, (M[0] + M[2]) / 2.0), (Axis::X, M[1]), (Axis::X, M[3]), (Axis::X, (M[1] + M[3]) / 2.0)] {
+        assert_eq!(near(&app, &moving, along, at), None, "{along:?} {at}: the press box of a two-layer drag is no target");
+    }
+    drag_up(&mut app, to);
+}
+
+/// Neighbour case: Escape cancels a Move drag, and the start box goes with the drag - the press point
+/// and its edges are no targets once the host has cancelled the gesture.
+/// Red without the start box: the assertion before the cancel needs the start box as a target; the
+/// assertions after the cancel pass on old `upstream/main` as well.
+#[test]
+fn a_cancelled_drag_leaves_no_start_position_target() {
+    let mut app = app_with_mover();
+    let mover = mover_id(&app);
+    let at = [(M[0] + M[2]) / 2.0, (M[1] + M[3]) / 2.0];
+    tool_event(&mut app, ToolEvent::Down { x: at[0], y: at[1], pressure: 1.0 }, egui::Modifiers::NONE);
+    let to = [at[0] + 100.0, at[1]];
+    let lines = drag_more(&mut app, to);
+    assert!(lines.iter().any(|l| l.kind == SnapKind::LayerEdge), "the drag's own start box is a target before the cancel: {lines:?}");
+    // The host's cancel, the way a tool change or Escape reaches a running canvas gesture.
+    let ctx = app.ctx().clone();
+    let host = CanvasHost::primary(&app, 0);
+    crate::canvas::tools::tool_changed(&mut app, &ctx, host);
+    assert!(!app.canvas_tools.mover.dragging(), "the cancel ended the Move drag");
+    for (along, at) in [(Axis::Y, M[0]), (Axis::Y, M[2]), (Axis::Y, (M[0] + M[2]) / 2.0), (Axis::X, M[1]), (Axis::X, M[3]), (Axis::X, (M[1] + M[3]) / 2.0)] {
+        assert_eq!(near(&app, &[mover], along, at), None, "{along:?} {at}: no start box after the cancel");
+    }
+    let b = bounds_of(&app, "mover");
+    assert_eq!((b.x0, b.y0, b.x1, b.y1), (M[0] as i32, M[1] as i32, M[2] as i32, M[3] as i32), "a cancelled drag moves nothing");
 }
