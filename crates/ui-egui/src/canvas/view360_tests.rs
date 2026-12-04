@@ -1132,3 +1132,42 @@ fn the_zoom_row_reads_and_sets_the_field_of_view() {
     }
     assert!(SphereView::fov_at_zoom(1e9, iw, h) <= narrow.fov && SphereView::fov_at_zoom(1e-9, iw, h) >= wide.fov);
 }
+
+/// A Navigator move waits for a stroke in its own document, but one in another document doesn't hold it.
+#[test]
+fn a_stroke_only_holds_navigator_moves_for_its_own_document() {
+    let mut app = app(800, 400, Tool::Brush);
+    let c = RECT.center();
+    pass(&mut app, vec![Event::PointerMoved(c)]);
+    pass(&mut app, vec![button(c, true)]);
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(20.0, 0.0))]);
+    assert!(app.view360_stroke.is_some(), "the stroke is being drawn");
+    let doc = app.session.documents()[0].doc.id;
+    let ctx = app.ctx().clone();
+    let before = look(&app);
+    let to = SphereView { yaw: before.yaw + 10.0, ..before };
+    // For this document: it waits.
+    super::note_navigator_move(&ctx, Some(doc), before, to);
+    pass(&mut app, vec![]);
+    super::take_navigator_move(&mut app, &ctx);
+    assert!(super::navigator_move_key(&ctx).is_some(), "the move waits for the stroke");
+    // For another document: it is taken (and dropped, as it isn't the active one) at once.
+    super::note_navigator_move(&ctx, Some(photocraft_doc::DocId(doc.0 + 100)), before, to);
+    pass(&mut app, vec![]);
+    super::take_navigator_move(&mut app, &ctx);
+    assert!(super::navigator_move_key(&ctx).is_none(), "the stroke in another document doesn't hold it");
+}
+
+/// The front guide of Rotate Panorama stays drawn in a narrow, tall canvas, where neighbouring samples are far
+/// apart in height.
+#[test]
+fn the_front_guide_survives_a_narrow_canvas() {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(48.0, 1600.0));
+    let vp = photocraft_engine::equirect::ViewProjection::new(photocraft_engine::equirect::Camera { yaw: 0.0, pitch: 0.0, fov: 8.0 }, 48.0, 1600.0);
+    let runs = super::guide_runs(rect, 1.0, &vp);
+    assert!(
+        runs.iter().any(|r| r.len() > 10 && r.iter().all(|p| (p.x - 24.0).abs() < 1.0)),
+        "a long run down the middle: {:?}",
+        runs.iter().map(Vec::len).collect::<Vec<_>>()
+    );
+}

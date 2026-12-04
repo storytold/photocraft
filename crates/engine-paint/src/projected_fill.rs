@@ -133,11 +133,16 @@ pub fn gradient_look(s: &Session, params: &Value, vp: &ViewProjection, from: [f6
     // The card draws it over the whole picture: a visible layer above would hide what the release paints.
     let walk = doc.walk();
     let at = walk.iter().position(|(_, _, l)| l.id == id)?;
-    if walk[at + 1..].iter().any(|(_, _, l)| l.visible) {
+    if walk[at + 1..].iter().any(|(_, _, l)| l.visible) || !effectively_visible(&walk, at) {
         return None;
     }
     let g = crate::paint_cmds::gradient_setup(s, params).ok()?;
     if g.blend != BlendMode::Normal {
+        return None;
+    }
+    // Two stops closer than one step of the lookup can fall between its samples, and the preview would blur a hard
+    // edge or miss a narrow band that the release draws: the CPU preview shows those exactly.
+    if g.stops.windows(2).any(|w| w[1].0 - w[0].0 < 1.0 / (LOOK_COLORS - 1) as f32) {
         return None;
     }
     let sg = SphereGradient::new(vp, from, to, g.shape)?;
@@ -158,6 +163,24 @@ pub fn gradient_look(s: &Session, params: &Value, vp: &ViewProjection, from: [f6
         })
         .collect();
     Some(GradientLook { axes: [f(sg.a, sg.th_a), f(sg.c, sg.len), f(sg.e, sg.radial_len)], shape, colors })
+}
+
+/// Whether the layer at `at` in a pre-order `walk` and every group around it are shown: a hidden target paints
+/// nothing the picture would show, so a gradient drawn over the composite would be wrong.
+fn effectively_visible(walk: &[(photocraft_doc::LayerPath, usize, &photocraft_doc::Layer)], at: usize) -> bool {
+    let mut depth = walk[at].1;
+    if !walk[at].2.visible {
+        return false;
+    }
+    for (_, d, l) in walk[..at].iter().rev() {
+        if *d < depth {
+            if !l.visible {
+                return false;
+            }
+            depth = *d;
+        }
+    }
+    true
 }
 
 fn bad(msg: &str) -> EngineError {
@@ -251,40 +274,45 @@ pub(crate) fn seam_region(img: &mut [[u8; 4]], area: Rect, seed: (i32, i32), tol
     // The union, full-size, built only once a second flood is needed.
     let mut union: Option<Vec<u8>> = None;
     let mut regions = vec![first];
-    let covered = |regions: &[Region], union: &Option<Vec<u8>>, x: i32, y: i32| -> bool {
-        match union {
-            Some(u) => u[(y - area.y0) as usize * w + (x - area.x0) as usize] > 0,
+    // A pixel is reached when a region covers it and it matches the seed itself: the soft edge a region has with
+    // anti-aliasing on is not a path across the seam.
+    let reached = |img: &[[u8; 4]], regions: &[Region], union: &Option<Vec<u8>>, x: i32, y: i32| -> bool {
+        let at = (y - area.y0) as usize * w + (x - area.x0) as usize;
+        let inside = match union {
+            Some(u) => u[at] > 0,
             None => regions.iter().any(|r| r.at(x, y) > 0.0),
-        }
+        };
+        inside && similar(img[at])
     };
     let (xl, xr) = (area.x0, area.x1 - 1);
-    // Each pass covers at least one more edge pixel, so there are at most two per row: the flood goes on until no
-    // matching pixel across the seam is left, however many crossings it takes.
-    for _ in 0..=2 * h {
-        let mut next = None;
-        'scan: for yy in 0..h {
-            let y = area.y0 + yy as i32;
-            for (from, to) in [(xl, xr), (xr, xl)] {
-                if covered(&regions, &union, from, y) && !covered(&regions, &union, to, y) && similar(img[yy * w + (to - area.x0) as usize]) {
-                    next = Some((to, y));
-                    break 'scan;
-                }
+    // Rows still to look at. A row is looked at again only when a new region reaches one of its edge pixels, so
+    // every row is scanned about once however many pockets there are.
+    let mut rows: Vec<i32> = (area.y0..area.y1).rev().collect();
+    while let Some(y) = rows.pop() {
+        for (from, to) in [(xl, xr), (xr, xl)] {
+            if !(reached(img, &regions, &union, from, y)
+                && !reached(img, &regions, &union, to, y)
+                && similar(img[(y - area.y0) as usize * w + (to - area.x0) as usize]))
+            {
+                continue;
             }
+            let i = (y - area.y0) as usize * w + (to - area.x0) as usize;
+            let keep = img[i];
+            img[i] = target;
+            let r = photocraft_algo::selection::wand_region(img, area, (to, y), tol, contiguous, aa);
+            img[i] = keep;
+            let Some(r) = r else { continue };
+            let u = union.get_or_insert_with(|| {
+                let mut u = vec![0u8; w * h];
+                merge(&mut u, area, &regions[0]);
+                u
+            });
+            merge(u, area, &r);
+            if r.bbox.x0 == xl || r.bbox.x1 - 1 == xr {
+                rows.extend((r.bbox.y0..r.bbox.y1).filter(|&ry| r.at(xl, ry) > 0.0 || r.at(xr, ry) > 0.0));
+            }
+            regions.push(r);
         }
-        let Some((x, y)) = next else { break };
-        let i = (y - area.y0) as usize * w + (x - area.x0) as usize;
-        let keep = img[i];
-        img[i] = target;
-        let r = photocraft_algo::selection::wand_region(img, area, (x, y), tol, contiguous, aa);
-        img[i] = keep;
-        let Some(r) = r else { break };
-        let u = union.get_or_insert_with(|| {
-            let mut u = vec![0u8; w * h];
-            merge(&mut u, area, &regions[0]);
-            u
-        });
-        merge(u, area, &r);
-        regions.push(r);
     }
     match union {
         None => regions.pop(),
@@ -376,6 +404,68 @@ mod tests {
         let filled = (0..65).filter(|k| r.at(w - 1, 2 * k) > 0.0).count();
         assert_eq!(filled, 65);
         assert_eq!(r.at(2, 10), 0.0, "the white middle stays out");
+    }
+
+    /// The soft edge a region gets with anti-aliasing is not a way across the seam: a pocket on the right edge whose
+    /// row has only a black fringe pixel at the left stays out.
+    #[test]
+    fn a_fringe_pixel_does_not_carry_the_flood_across_the_seam() {
+        let (w, h) = (6, 5);
+        let area = Rect::new(0, 0, w, h);
+        let mut img = vec![[0u8, 0, 0, 255]; (w * h) as usize];
+        for y in 0..h {
+            for x in 1..w - 2 {
+                img[(y * w + x) as usize] = [255, 255, 255, 255];
+            }
+        }
+        img[(2 * w + w - 1) as usize] = [255, 255, 255, 255];
+        let r = seam_region(&mut img, area, (1, 0), 0.0, true, true).expect("a region");
+        assert!(r.at(1, 0) > 0.0, "the seed's own region is selected");
+        assert_eq!(r.at(w - 1, 2), 0.0, "the pocket has no matching path to it");
+    }
+
+    /// Many pockets along the seam, one on every other row, are all reached.
+    #[test]
+    fn the_seam_flood_reaches_pockets_on_alternating_rows() {
+        let (w, h) = (6, 400);
+        let area = Rect::new(0, 0, w, h);
+        let mut img = vec![[0u8, 0, 0, 255]; (w * h) as usize];
+        for y in 0..h {
+            img[(y * w) as usize] = [255, 255, 255, 255];
+        }
+        for k in 0..h / 2 {
+            img[(2 * k * w + w - 1) as usize] = [255, 255, 255, 255];
+        }
+        let r = seam_region(&mut img, area, (0, 0), 0.0, true, false).expect("a region");
+        assert_eq!((0..h / 2).filter(|k| r.at(w - 1, 2 * k) > 0.0).count(), (h / 2) as usize);
+    }
+
+    fn look_session() -> (Session, ViewProjection) {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 64, "height": 32, "background": "white"})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        (s, ViewProjection::new(Camera { yaw: 0.0, pitch: 0.0, fov: 90.0 }, 160.0, 80.0))
+    }
+
+    /// The card draws over the visible composite, so a hidden target layer, which the release paints without any
+    /// visible change, gets no GPU gradient.
+    #[test]
+    fn a_hidden_target_gets_no_gpu_gradient() {
+        let (mut s, vp) = look_session();
+        assert!(gradient_look(&s, &json!({}), &vp, [50.0, 40.0], [110.0, 40.0]).is_some(), "a visible target gets one");
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.hideLayers", json!({"layer": id.0})).unwrap();
+        assert!(gradient_look(&s, &json!({}), &vp, [50.0, 40.0], [110.0, 40.0]).is_none());
+    }
+
+    /// Stops closer together than a step of the colour lookup are left to the CPU preview, which draws them as the
+    /// release does.
+    #[test]
+    fn stops_closer_than_a_lookup_step_get_no_gpu_gradient() {
+        let (s, vp) = look_session();
+        let colors = |n: usize| json!({"colors": (0..n).map(|i| if i % 2 == 0 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] }).collect::<Vec<_>>()});
+        assert!(gradient_look(&s, &colors(3), &vp, [50.0, 40.0], [110.0, 40.0]).is_some());
+        assert!(gradient_look(&s, &colors(80), &vp, [50.0, 40.0], [110.0, 40.0]).is_none());
     }
 
     #[test]

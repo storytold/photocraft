@@ -1182,32 +1182,37 @@ fn unflat(q: &[f64; 9]) -> Rot {
 /// The true horizon (level, all the way round) and the front (straight ahead, from the ground up to the sky), dashed
 /// over the view.
 fn guides(painter: &egui::Painter, rect: Rect, ppp: f32, vp: &ViewProjection, colors: &Colors) {
+    for run in guide_runs(rect, ppp, vp) {
+        painter.extend(egui::Shape::dashed_line(&run, Stroke::new(3.0, colors.halo), 8.0, 6.0));
+        painter.extend(egui::Shape::dashed_line(&run, Stroke::new(1.0, colors.line), 8.0, 6.0));
+    }
+}
+
+/// The horizon and the front meridian as runs of screen points: a run ends where the line goes behind the camera or
+/// jumps across the view, which is more than the view's longer side.
+fn guide_runs(rect: Rect, ppp: f32, vp: &ViewProjection) -> Vec<Vec<Pos2>> {
     let tau = std::f64::consts::TAU;
     let horizon = (0..=360).map(|i| f64::from(i) * tau / 360.0).map(|t| [t.sin(), 0.0, t.cos()]).collect::<Vec<_>>();
     let front = (-89..=89).map(|i| f64::from(i).to_radians()).map(|a| [0.0, a.sin(), a.cos()]).collect::<Vec<_>>();
+    let jump = rect.width().max(rect.height());
+    let mut runs = Vec::new();
     for line in [horizon, front] {
         let mut run: Vec<Pos2> = Vec::new();
-        let flush = |run: &mut Vec<Pos2>| {
-            if run.len() > 1 {
-                painter.extend(egui::Shape::dashed_line(run, Stroke::new(3.0, colors.halo), 8.0, 6.0));
-                painter.extend(egui::Shape::dashed_line(run, Stroke::new(1.0, colors.line), 8.0, 6.0));
-            }
-            run.clear();
-        };
         for d in line {
-            match vp.dir_to_view(d) {
-                Some([x, y]) => {
-                    let p = rect.min + vec2(x as f32, y as f32) / ppp;
-                    if run.last().is_some_and(|l| l.distance(p) > rect.width()) {
-                        flush(&mut run);
-                    }
-                    run.push(p);
-                }
-                None => flush(&mut run),
+            let Some([x, y]) = vp.dir_to_view(d) else {
+                runs.push(std::mem::take(&mut run));
+                continue;
+            };
+            let p = rect.min + vec2(x as f32, y as f32) / ppp;
+            if run.last().is_some_and(|l| l.distance(p) > jump) {
+                runs.push(std::mem::take(&mut run));
             }
+            run.push(p);
         }
-        flush(&mut run);
+        runs.push(run);
     }
+    runs.retain(|r| r.len() > 1);
+    runs
 }
 
 /// `q` transposed: for a rotation, its inverse.
@@ -1530,8 +1535,11 @@ pub(crate) fn navigator_move_key(ctx: &egui::Context) -> Option<(u64, String)> {
 pub(crate) fn take_navigator_move(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let id = egui::Id::unique(NAVIGATOR_MOVE);
     let Some((frame, doc, p)) = ctx.data(|d| d.get_temp::<(u64, Option<u64>, Value)>(id)) else { return };
-    // A stroke or a transform being drawn holds the camera: the move waits for it to end.
-    if frame >= ctx.cumulative_frame_nr() || app.view360_stroke.is_some() || app.view360_xform.is_some() {
+    // A stroke or a transform being drawn in the document the move is for holds its camera: the move waits for it to
+    // end. One in another document leaves it alone.
+    let holds = app.view360_stroke.as_ref().is_some_and(|s| Some(s.doc.0) == doc)
+        || app.view360_xform.as_ref().is_some_and(|x| Some(x.doc) == app.session.active_index());
+    if frame >= ctx.cumulative_frame_nr() || holds {
         return;
     }
     ctx.data_mut(|d| d.remove::<(u64, Option<u64>, Value)>(id));
