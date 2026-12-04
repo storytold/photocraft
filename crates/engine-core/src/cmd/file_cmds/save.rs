@@ -341,7 +341,9 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     // them (#19865). Only the copy changes; the open document stays as it is.
     let alpha_channels = match p.get("alphaChannels") {
         None | Some(Value::Null) => true,
-        Some(v) => v.as_bool().ok_or_else(|| EngineError::BadParams { cmd: "file.saveACopy".into(), msg: format!("`alphaChannels` must be true or false, got {v}") })?,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| EngineError::BadParams { cmd: "file.saveACopy".into(), msg: format!("`alphaChannels` must be true or false, got {v}") })?,
     };
     if !alpha_channels {
         photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
