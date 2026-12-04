@@ -827,6 +827,8 @@ pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;
 pub mod brush_preset_dialog;
+#[cfg(test)]
+mod brush_preset_dialog_defaults_tests;
 pub mod caf_ui;
 #[cfg(test)]
 mod calculations_preview_tests;
