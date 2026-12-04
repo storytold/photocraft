@@ -6,11 +6,11 @@ use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
 #[cfg(test)]
-#[path = "type_paste_lorem_greyed_tests.rs"]
-mod type_paste_lorem_greyed_tests;
-#[cfg(test)]
 #[path = "paste_enabled_by_clipboard_tests.rs"]
 mod paste_enabled_by_clipboard_tests;
+#[cfg(test)]
+#[path = "type_paste_lorem_greyed_tests.rs"]
+mod type_paste_lorem_greyed_tests;
 
 /// Whether the OS clipboard reports pasteable text (#18253).
 fn os_clipboard_has_text(app: &PhotocraftApp) -> bool {
@@ -138,12 +138,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
         "select.all" if app.ui.text_edit.is_some() => true,
         // Paste while editing type only when the clipboard holds text, not pixels or layers (#18253).
-        "edit.paste" if app.ui.text_edit.is_some() => app.session.clipboard.is_none() && os_clipboard_has_text(app),
-        "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside"
-            if app.ui.text_edit.is_some() =>
-        {
-            false
-        }
+        // Hosts that cannot probe text ahead of time (`clipboard_has_text: None`) keep Paste enabled.
+        "edit.paste" if app.ui.text_edit.is_some() => app.session.clipboard.is_none() && app.services.clipboard_has_text.as_ref().is_none_or(|probe| probe()),
+        "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
         // An image copied in another app can only be seen by reading the OS clipboard. Paste and New
         // from Clipboard need no document (with none open, Paste makes one); Paste in Place does.
         // Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).

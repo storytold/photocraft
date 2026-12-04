@@ -104,3 +104,13 @@ fn not_editing_with_pixel_clipboard_keeps_paste_enabled() {
     assert!(paste_row(&app, "edit.paste"));
     assert!(paste_row(&app, "edit.pasteSpecial.pasteInPlace"));
 }
+
+#[test]
+fn editing_type_without_text_probe_keeps_paste_enabled_until_pixels_copied() {
+    let mut app = doc_app(Services::default());
+    start_type_edit(&mut app);
+    assert!(paste_row(&app, "edit.paste"));
+    copy_pixels(&mut app);
+    start_type_edit(&mut app);
+    assert!(!paste_row(&app, "edit.paste"));
+}
