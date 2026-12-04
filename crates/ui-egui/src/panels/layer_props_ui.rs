@@ -138,7 +138,11 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
                 run(app, "edit.transform", params);
             }
         }
-        let (dx, dy) = ((after.state.pivot.x - before.state.pivot.x).round() as i32, (after.state.pivot.y - before.state.pivot.y).round() as i32);
+        // The displayed box may cover several layers. Typing an absolute position still edits
+        // the active layer, using its own current origin as it did before the union readout.
+        let Some(bb) = current_frame(app, layer.id) else { continue };
+        let dx = if after.state.pivot.x != before.state.pivot.x { (after.state.pivot.x - bb[0]).round() as i32 } else { 0 };
+        let dy = if after.state.pivot.y != before.state.pivot.y { (after.state.pivot.y - bb[1]).round() as i32 } else { 0 };
         if dx != 0 || dy != 0 {
             let params = crate::move_ui::pattern_wrap(app, json!({"layer": layer.id.0, "dx": dx, "dy": dy}));
             run(app, "layer.translate", params);
@@ -199,6 +203,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
     let row = TransformRow::new(BoxState::new(corners, corners[0]), 0.0);
     let shown = Section::new(tl!("Transform")).show(ui, |ui, _| {
         TransformFields::new(tl!("Transform"), Bind::given(row), rect, Bind::bound(&mut app.ui.properties_linked))
+            // These editors use current_frame, which requires the active layer's surface.
+            // A selected group can contribute a union readout without an editable frame.
+            .enabled(layer.surface().is_some())
             .groups(groups)
             .document(Size::new(dw, dh))
             .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
@@ -215,8 +222,8 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
 /// sections (Character/Paragraph/Type Options for type, Appearance/Shape for shapes), then Quick
 /// Actions, all with the same collapsible headers (#155).
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
-    if let Some(s) = layer.surface() {
-        let bb = frame(layer, app.layer_frame_bounds(layer, s));
+    let bounds = super::properties::transform_bounds(app, layer).or_else(|| layer.surface().map(|s| frame(layer, app.layer_frame_bounds(layer, s))));
+    if let Some(bb) = bounds {
         transform_section(app, ui, layer, bb);
     }
     // Gradient fills: their gradient first, as in Photoshop's Properties panel.
