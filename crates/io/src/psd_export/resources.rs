@@ -1,4 +1,4 @@
-use super::{Document, ImageResource, TaggedBlock};
+use super::{Document, GlobalLayerMask, ImageResource, TaggedBlock};
 
 pub(crate) fn legacy_name(s: &str) -> Vec<u8> {
     craft_psd::resources::encode_legacy_name(s)
@@ -10,6 +10,22 @@ pub(crate) fn unicode_names_resource(names: &[&str]) -> Vec<u8> {
 
 pub(crate) fn pascal_names_resource(names: &[&str]) -> Vec<u8> {
     craft_psd::channel_resources::pascal_names(names.iter().copied())
+}
+
+/// The global layer mask info: the document's Layer Mask Display Options as an RGB colour with
+/// 16-bit components and the opacity in percent, kind 128 (use the per-layer setting) and the filler
+/// byte, as Photoshop writes it. A document without them keeps the empty record.
+pub(crate) fn global_layer_mask(doc: &Document) -> GlobalLayerMask {
+    let Some(o) = doc.mask_overlay else { return GlobalLayerMask::default() };
+    let mut data = vec![0, 0];
+    for v in o.color.to_rgb() {
+        data.extend_from_slice(&((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_be_bytes());
+    }
+    data.extend_from_slice(&[0, 0]);
+    let opacity = if o.opacity.is_finite() { (o.opacity.clamp(0.0, 1.0) * 100.0).round() as u16 } else { 50 };
+    data.extend_from_slice(&opacity.to_be_bytes());
+    data.extend_from_slice(&[128, 0]);
+    GlobalLayerMask { data }
 }
 
 pub(crate) fn guides_resource(doc: &Document) -> Vec<u8> {

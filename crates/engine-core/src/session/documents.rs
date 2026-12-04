@@ -234,6 +234,11 @@ impl Session {
         }
         self.open_document_order.push(doc.id);
         let mut st = DocState::new(doc, path);
+        // A new document, or a file without its own, takes the Layer Mask Display Options last
+        // confirmed in any document.
+        if !st.mask_overlay_own {
+            st.mask_overlay = self.prefs.get().layer_mask_overlay.overlay();
+        }
         st.history.max_states = self.prefs.get().performance.history_states.max(1) as usize;
         st.history.max_bytes = self.prefs.get().performance.history_cap_bytes();
         st.history.non_linear = self.prefs.get().history_options.allow_non_linear_history;
@@ -253,6 +258,29 @@ impl Session {
         // A new document opens outside Quick Mask (#17490).
         self.sync_tools_quick_mask();
         i
+    }
+
+    /// Every open document holds its Layer Mask Display Options from now on
+    /// ([`DocState::mask_overlay_own`]): before the value last confirmed changes.
+    pub(crate) fn own_mask_overlays(&mut self) {
+        for st in &mut self.docs {
+            if !st.mask_overlay_own {
+                st.mask_overlay_own = true;
+            }
+        }
+    }
+
+    /// Writes the Layer Mask Display Options of each document that holds its own
+    /// ([`DocState::mask_overlay_own`]) into its current document, also where undo or a history step
+    /// brought back an older value, so a save keeps the live one. Runs before and after every
+    /// command; a comparison per document when nothing changed.
+    pub(crate) fn sync_mask_overlays(&mut self) {
+        for st in &mut self.docs {
+            let o = st.mask_overlay;
+            if st.mask_overlay_own && st.doc.mask_overlay != Some(o) {
+                std::sync::Arc::make_mut(st.doc_mut()).mask_overlay = Some(o);
+            }
+        }
     }
 
     /// Holds a decoded document back from opening (see `held_opens`); returns its id.
