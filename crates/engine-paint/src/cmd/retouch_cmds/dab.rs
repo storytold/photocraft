@@ -481,8 +481,15 @@ fn blur_effect(fmt: &PixelFormat, strength: f32, canvas: Rect) -> DabEffect {
                 let o = ((y - r.y0) as usize * rw + (x - r.x0) as usize) * n;
                 let i = (x - wx0) as usize * n;
                 if let (Some(px), Some(b)) = (line.get_mut(i..i + n), out.get(o..o + n)) {
-                    for (p, b) in px.iter_mut().zip(b) {
-                        *p += (b - *p) * k;
+                    match a {
+                        // Mixed premultiplied, so a partial step next to transparency doesn't
+                        // show the colour stored under transparent pixels.
+                        Some(a) => photocraft_paint::retouch::mix_premultiplied(px, b, a, k),
+                        None => {
+                            for (p, b) in px.iter_mut().zip(b) {
+                                *p += (b - *p) * k;
+                            }
+                        }
                     }
                 }
             }

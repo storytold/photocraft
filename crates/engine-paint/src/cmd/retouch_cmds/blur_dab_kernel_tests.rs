@@ -135,14 +135,21 @@ fn sixteen_bit_gives_the_eight_bit_values() {
 
 #[test]
 fn transparent_pixels_blur_premultiplied() {
-    // Red at full alpha for x < 400, transparent (stored green) from x 400.
-    let mut s = doc(8, true, |x, _| if x < 400 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0, 0.0] });
-    run(&mut s, "paint.blur", json!([[400, 300]]), json!({"strength": 100}));
-    let (a, b) = (px(&s, 399, 300), px(&s, 400, 300));
-    // The colour stays red on both sides; alpha spreads by the kernel's quarter.
-    assert_eq!([a[0], a[1], a[2]], [255, 0, 0], "{a:?}");
-    assert_eq!([b[0], b[1], b[2]], [255, 0, 0], "{b:?}");
-    assert!((a[3] - 191).abs() <= 2 && (b[3] - 64).abs() <= 2, "alpha {} / {}", a[3], b[3]);
+    // Red at full alpha for x < 400, transparent (stored green) from x 400. The colour stays red
+    // on both sides, also for a partial step, and alpha spreads by the step's quarter.
+    for (strength, size, hardness) in [(100, 40, 100), (50, 40, 100), (50, 13, 0)] {
+        let mut s = doc(8, true, |x, _| if x < 400 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0, 0.0] });
+        s.execute("paint.blur", json!({"points": [[400, 300]], "size": size, "hardness": hardness, "strength": strength})).unwrap();
+        let (a, b) = (px(&s, 399, 300), px(&s, 400, 300));
+        let at = format!("{strength} %, {size} px, hardness {hardness}");
+        assert_eq!([a[0], a[1], a[2]], [255, 0, 0], "{at}: {a:?}");
+        assert_eq!([b[0], b[1], b[2]], [255, 0, 0], "{at}: {b:?}");
+        if (strength, hardness) == (100, 100) {
+            assert!((a[3] - 191).abs() <= 2 && (b[3] - 64).abs() <= 2, "{at}: alpha {} / {}", a[3], b[3]);
+        } else {
+            assert!(a[3] < 255 && b[3] > 0, "{at}: alpha {} / {}", a[3], b[3]);
+        }
+    }
 }
 
 #[test]
