@@ -87,7 +87,7 @@ pub(crate) fn document_area_status(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let label = env.words::<ShellWords>().status.clone();
     let version = super::region_versions::status_bar(app);
     // Reserve the bottom pane every pass, even when its chrome and controls replay.
-    egui::Panel::bottom(ui.id().with(("document_status", ui.is_sizing_pass())))
+    egui::Panel::bottom(ui.scope_id().with(("document_status", ui.is_sizing_pass())))
         .frame(egui::Frame::NONE)
         .resizable(false)
         .show_separator_line(false)
