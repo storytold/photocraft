@@ -62,3 +62,20 @@ fn converting_keeps_stops_edited_since_the_gradient_was_kept() {
     assert_eq!(stops.len(), 2, "the edited stops are converted, not replaced by the kept gradient");
     assert!(stops[0].1.c[..3].iter().all(|v| *v < 0.01) && stops[1].1.c[..3].iter().all(|v| *v > 0.99), "{stops:?}");
 }
+
+/// CodeRabbit on #18551: Lab stops kept with a method other than Classic bake into RGB render
+/// stops in an RGB document; converting the profile converts those render stops like every
+/// other colour, and they are still the kept gradient baked.
+#[test]
+fn converting_converts_render_stops_baked_from_lab_stops() {
+    let lab = |c: Color| c.in_mode(ColorMode::Lab);
+    let mut src = GradientInterpolation::new("perceptual", 0.0, vec![(0.0, lab(Color::rgba(0.9, 0.1, 0.1, 1.0))), (1.0, lab(Color::rgba(0.1, 0.2, 0.9, 1.0)))]);
+    src.midpoints = vec![0.3];
+    let mut d = document(&src);
+    let before = bake_interpolation(&src);
+    assert!(before.iter().all(|(_, c)| c.mode == ColorMode::Rgb));
+    convert_document(&mut d, Builtin::DisplayP3.profile(), Intent::RelativeColorimetric, false).unwrap();
+    assert_eq!(kept(&d), (true, true), "the rendered stops are the converted gradient baked");
+    let LayerContent::Fill(Fill::Gradient { stops, .. }) = &d.layers.last().unwrap().content else { panic!() };
+    assert_ne!(*stops, before, "the render stops were converted");
+}

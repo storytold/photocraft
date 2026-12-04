@@ -15,7 +15,7 @@ use crate::presets::PresetsExt;
 use photocraft_color::Color;
 use photocraft_compose::gradient_fill as gf;
 use photocraft_doc::effects::GradientInterpolation;
-use photocraft_doc::{Document, Fill, GradientStyle, Layer, LayerContent, LayerId};
+use photocraft_doc::{ColorMode, Document, Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_io::gradient_bake;
 use serde_json::{Value, json};
@@ -25,12 +25,26 @@ use crate::presets::gradients::{GradientPreset, transparency_param};
 use crate::{EngineError, Result, Session};
 
 mod source;
-pub use source::{rebake, source_view};
+pub use source::{fill_in_mode, rebake, source_view};
 
 pub const CREATE: &str = "gradient.fill.create";
 pub const SET: &str = "gradient.fill.set";
 pub const STOP: &str = "gradient.fill.stop";
 pub const GET: &str = "gradient.fill.get";
+
+/// The refusal shared by Gradient tool releases and direct Gradient Fill creation.
+pub fn create_mode_refusal(mode: ColorMode) -> Option<&'static str> {
+    match mode {
+        ColorMode::Indexed => {
+            Some("Could not use the gradient tool because it does not work with Indexed Color images (convert image to RGB Color mode to edit).")
+        }
+        ColorMode::Bitmap => Some("Could not use the gradient tool because it does not work with Bitmap images (convert image to Grayscale mode to edit)."),
+        ColorMode::Multichannel => {
+            Some("Could not use the gradient tool because it does not work with Multichannel images (convert image to RGB Color mode to edit).")
+        }
+        _ => None,
+    }
+}
 
 /// Largest coordinate accepted for a start/end point (pixels).
 const MAX_COORD: f32 = 1.0e7;
@@ -300,7 +314,8 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
 
 /// The Gradient Fill layer `gradient.fill.create` adds to `doc` for `p` (also the canvas's live
 /// preview of a Gradient tool drag): laid out on the canvas, so the handles land exactly where
-/// the drag was, and masked by the selection (`create` then drops the selection, #12196).
+/// the drag was. The selection becomes its mask (`create` then drops it, #12196); without a
+/// selection it uses the same default-mask preference as a new fill layer from the Layer menu.
 pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     const CMD: &str = CREATE;
     let from = point(CMD, p, "from")?.ok_or_else(|| bad(CMD, "missing `from` [x, y]"))?;
@@ -340,6 +355,9 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     l.opacity = opacity;
     l.blend = blend;
     l.mask = crate::commands::selection_mask(doc)?;
+    if l.mask.is_none() && crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true) {
+        l.mask = Some(crate::commands::mask_at_depth(photocraft_doc::LayerMask::reveal_all(), doc.depth)?);
+    }
     Ok(l)
 }
 
@@ -357,6 +375,9 @@ fn with_default_method(f: Fill) -> Fill {
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
+        if let Some(message) = create_mode_refusal(d.doc.mode) {
+            return Err(EngineError::Other(message.into()));
+        }
         new_layer(s, &d.doc, p)?
     };
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
@@ -391,7 +412,7 @@ fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<
     s.edit(label, |doc, _| {
         let mode = doc.mode;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        l.content = LayerContent::Fill(new.in_mode(mode));
+        l.content = LayerContent::Fill(fill_in_mode(new, mode));
         Ok(())
     })
 }
@@ -656,6 +677,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "gradient_fill_default_mask_tests.rs"]
+mod gradient_fill_default_mask_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -665,3 +690,7 @@ mod gradient_fill_selection_tests;
 #[cfg(test)]
 #[path = "gradient_fill_method_tests.rs"]
 mod gradient_fill_method_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_mode_refusal_tests.rs"]
+mod gradient_fill_mode_refusal_tests;

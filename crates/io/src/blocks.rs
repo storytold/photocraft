@@ -467,14 +467,19 @@ pub(crate) fn gradient_desc_source(src: &GradientInterpolation, opacity: &[(f32,
     let own = !src.opacity_stops.is_empty();
     let mut op: Vec<(f32, f32)> = if own { &src.opacity_stops } else { opacity }.iter().map(|(t, o)| (unit(*t), unit(*o))).collect();
     op.sort_by(|a, b| a.0.total_cmp(&b.0));
-    if op.iter().all(|o| o.1 >= 1.0 - 1e-4) {
+    let alpha_from_colours = op.iter().all(|o| o.1 >= 1.0 - 1e-4) && stops.iter().any(|s| s.1.alpha < 1.0 - 1e-4);
+    if alpha_from_colours {
+        // Translucent stop colours render their alpha; a saved stop colour carries none, so it
+        // goes into the opacity stops.
+        op = stops.iter().map(|(t, c)| (*t, unit(c.alpha))).collect();
+    } else if op.iter().all(|o| o.1 >= 1.0 - 1e-4) {
         // Fully opaque (Photoshop's stop colours carry no alpha).
         op = vec![(0.0, 1.0), (1.0, 1.0)];
     } else if let [(_, a)] = op[..] {
         // One opacity stop holds across the whole gradient.
         op = vec![(0.0, a), (1.0, a)];
     }
-    let op_mids: &[f32] = if own { &src.opacity_midpoints } else { &[] };
+    let op_mids: &[f32] = if own && !alpha_from_colours { &src.opacity_midpoints } else { &[] };
     let smooth = if src.smoothness.is_finite() { src.smoothness.clamp(0.0, 100.0) } else { 0.0 };
     gradient_desc_parts(&stops, &src.midpoints, &op, op_mids, f64::from((smooth / 100.0 * 4096.0).round()))
 }

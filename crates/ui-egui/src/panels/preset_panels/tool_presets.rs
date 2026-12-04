@@ -1,10 +1,32 @@
 //! Tool Presets: choosing a preset applies its tool and options; the + button stores the current tool's own options.
 
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use super::run;
 use crate::PhotocraftApp;
 use crate::state::Tool;
+
+/// Options a tool preset neither stores nor applies, though Reset Tool resets them: the
+/// Gradient / Classic gradient mode sits outside the reference application's tool presets (#17494).
+const NOT_IN_PRESETS: &[&str] = &["gradient_classic"];
+
+/// A chosen tool change clears the highlight; the pen's temporary eraser end keeps the selected tool.
+/// A clicked preset already names the tool it switches to, so it stays selected.
+pub(crate) fn clear_other_tool_selection(app: &mut PhotocraftApp) {
+    let current = crate::tool_memory::selected(app);
+    let other_tool = app
+        .ui
+        .presets_ui
+        .selected
+        .get("toolPresets")
+        .and_then(|name| app.session.presets().tool_presets.iter().find(|preset| &preset.name == name))
+        .and_then(|preset| Tool::from_name(&preset.tool))
+        .is_some_and(|tool| tool != current);
+    if other_tool {
+        app.ui.presets_ui.selected.remove("toolPresets");
+    }
+}
 
 /// Apply a tool preset: the engine sets the brush/colour, the shell switches tool and options.
 pub fn select(app: &mut PhotocraftApp, name: &str) {
@@ -25,9 +47,14 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         let mut stored = stored.clone();
         // PLAN: `tool_memory::upgrade(&mut Value)` per cx.P6 (tools-w71) does not exist at the base.
         crate::tool_memory::upgrade(&mut stored);
+        let show_reference_point = stored
+            .get_mut("transform")
+            .and_then(Value::as_object_mut)
+            .and_then(|transform| transform.remove("showReferencePoint"))
+            .and_then(|value| value.as_bool());
         let mut cur = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
         if let (Some(c), Some(o)) = (cur.as_object_mut(), stored.as_object()) {
-            for (k, v) in o {
+            for (k, v) in o.iter().filter(|(k, _)| !NOT_IN_PRESETS.contains(&k.as_str())) {
                 // An object option (`sample_all`, one per tool) takes only the entries the
                 // preset stored, so the other tools' keep theirs (#5524).
                 match (c.get_mut(k), v) {
@@ -40,6 +67,9 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         }
         if let Ok(opts) = serde_json::from_value(cur) {
             *app.ui.tool_options = opts;
+            if let Some(show) = show_reference_point {
+                crate::transform_tool::set_reference_point(app, show);
+            }
         }
     }
     // As the options bar does: a crop preset's ratio (or W x H) fits the frame at once.
@@ -53,8 +83,14 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
 /// preset later leaves the other tools' settings alone.
 pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
     let all = serde_json::to_value(&app.ui.tool_options).unwrap_or_default();
-    let mut own: serde_json::Map<String, Value> =
-        crate::tool_reset::option_keys(tool).iter().filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone()))).collect();
+    let mut own: serde_json::Map<String, Value> = crate::tool_reset::option_keys(tool)
+        .iter()
+        .filter(|k| !NOT_IN_PRESETS.contains(k))
+        .filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone())))
+        .collect();
+    if let Some(transform) = own.get_mut("transform").and_then(Value::as_object_mut) {
+        transform.insert("showReferencePoint".into(), json!(app.session.prefs().tools.show_reference_point));
+    }
     // Sample All Layers is each tool's own (#5524): store `tool`'s alone.
     if let Some(k) = crate::tool_reset::sample_all_key(tool)
         && let Some(v) = all.get("sample_all").and_then(|m| m.get(&k))
@@ -63,6 +99,10 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
     }
     json!({"name": tool.label(), "tool": tool.id(), "options": {"toolOptions": own}})
 }
+
+#[cfg(test)]
+#[path = "gradient_preset_classic_mode_tests.rs"]
+mod gradient_preset_classic_mode_tests;
 
 #[cfg(test)]
 mod tests {
@@ -83,9 +123,9 @@ mod tests {
         select(&mut app, "Radial Gradient");
         assert_eq!(app.ui.tool, Tool::Gradient);
         assert_eq!(app.ui.tool_options.gradient_style, "radial");
-        select(&mut app, "Soft Eraser 60 px");
-        assert_eq!(app.ui.tool, Tool::Eraser);
-        assert_eq!(app.session.tools.brush.size, 60.0);
+        select(&mut app, "Background Eraser Once 40 px");
+        assert_eq!(app.ui.tool, Tool::BackgroundEraser);
+        assert_eq!(app.session.tools.brush.size, 40.0);
         assert_eq!(Tool::CloneStamp.id(), "cloneStamp");
         assert_eq!(Tool::PatternStamp.id(), "patternStamp");
         assert_eq!(Tool::from_name(Tool::CustomShape.id()), Some(Tool::CustomShape));
