@@ -250,7 +250,7 @@ fn a_stroke_without_a_point_keeps_the_soft_dab() {
     let r = s.execute(CMD, json!({"kind": "levels", "points": [[100, 120, 1.0]], "size": 100, "hardness": 0.0, "opacity": 1.0, "flow": 1.0})).unwrap();
     assert_eq!((flag(&r, "created"), r.get("object").is_some()), (true, false), "no `object` key without a point");
     let row: Vec<f32> = [60, 95, 100, 105, 175].iter().map(|&x| mask_at(&s, x, 120)).collect();
-    assert!(row[2] > 250.0 && row[4] < 10.0 && row.windows(2).any(|w| w[0] != w[1]), "soft falloff, not a hard edge: {row:?}");
+    assert!(row[2] > 250.0 && row[4] < 10.0 && row.iter().any(|&v| v > 0.5 && v < 254.5), "soft falloff, not a hard edge: {row:?}");
 }
 
 #[test]

@@ -218,3 +218,20 @@ fn another_tool_keeps_its_own_finder_rule() {
     app.ui.tool_options.object_finder = true;
     assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "and its own option still works");
 }
+
+#[test]
+fn object_selections_manual_refresh_survives_a_switch_to_the_brush() {
+    // Neighbour guard: the brush's finder rules must not drop Object Selection's Manual Refresh
+    // analysis when the user switches tools and comes back (#12857).
+    let mut app = app();
+    app.ui.tool = Tool::ObjectSelection;
+    app.ui.tool_options.object_finder = true;
+    app.ui.tool_options.object_finder_mode = crate::state::ObjectFinderMode::Manual;
+    crate::object_finder::refresh(&mut app);
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "Refresh analysed the pixels");
+    pick(&mut app);
+    let ctx = app.ctx().clone();
+    assert!(crate::object_finder::update(&mut app, None, false, 200.0, &ctx).shown.is_none());
+    app.ui.tool = Tool::ObjectSelection;
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "the analysis is still there without a new Refresh");
+}

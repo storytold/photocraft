@@ -61,6 +61,9 @@ pub(crate) struct Finder {
     shown: Option<Arc<Region>>,
     /// The hover mask of `shown`, with the object it was made from.
     mask: Option<(Arc<Region>, HoverMask)>,
+    /// Started for the Adjustment Brush's "Choose an object" (#17619): never kept as Object
+    /// Selection's Manual Refresh analysis.
+    brush: bool,
     /// The document whose pixels were last analysed (Manual Refresh compares against it).
     basis: Arc<Document>,
 }
@@ -244,8 +247,10 @@ fn spawn(doc: Arc<Document>, layer: Option<LayerId>, all_layers: bool, px: [i32;
 /// Drops the preview. Auto Refresh forgets the finder; Manual Refresh keeps the analysed
 /// pixels so the pointer leaving or a tool switch doesn't lose them.
 fn idle(app: &mut PhotocraftApp) {
-    if manual_refresh(app)
-        && let Some(f) = app.object_finder.as_mut()
+    // Object Selection's own setting, whatever tool is active now: a switch away from it keeps
+    // its Manual Refresh analysis. The Adjustment Brush's finder is never kept.
+    if app.ui.tool_options.object_finder_mode == ObjectFinderMode::Manual
+        && let Some(f) = app.object_finder.as_mut().filter(|f| !f.brush)
     {
         f.shown = None;
         f.job = None;
@@ -283,6 +288,7 @@ fn start(app: &PhotocraftApp) -> Option<Finder> {
         misses: Vec::new(),
         shown: None,
         mask: None,
+        brush: app.ui.tool == Tool::AdjustmentBrush,
         basis: Arc::clone(&st.doc),
     })
 }
