@@ -279,10 +279,20 @@ pub struct ToolOptions {
     pub marquee_width: f32,
     #[serde(default = "one")]
     pub marquee_height: f32,
-    /// The unit Fixed Size's Width and Height show (a [`photocraft_engine::prefs::Unit`] name,
-    /// picked by right-clicking them); the size itself stays in pixels (#7910).
+    /// The Width and Height Fixed Ratio and Fixed Size each keep while the other Style (or Normal)
+    /// is picked: switching back shows them again, with no conversion (#18144).
+    #[serde(default = "ratio_start")]
+    pub marquee_ratio: [f32; 2],
+    #[serde(default = "size_start")]
+    pub marquee_size: [f32; 2],
+    /// The unit Fixed Size's Width shows (a [`photocraft_engine::prefs::Unit`] name, picked by
+    /// right-clicking it); the size itself stays in pixels (#7910).
     #[serde(default = "default_marquee_unit")]
     pub marquee_unit: String,
+    /// Height's own unit (#18145); `None` (settings saved when both fields shared one) is Width's.
+    /// Read it through [`Self::marquee_height_unit`].
+    #[serde(default)]
+    pub marquee_height_unit: Option<String>,
     /// Slice tool options bar: the same Styles as the marquee's, with the ratio or the size in px
     /// (#8360).
     #[serde(default = "default_marquee_style")]
@@ -451,6 +461,16 @@ fn one() -> f32 {
     1.0
 }
 
+/// Fixed Ratio's pair after a tool reset: 1 : 1.
+fn ratio_start() -> [f32; 2] {
+    [1.0, 1.0]
+}
+
+/// Fixed Size's pair after a tool reset: 64 x 64 px.
+fn size_start() -> [f32; 2] {
+    [64.0, 64.0]
+}
+
 fn fifty() -> f32 {
     50.0
 }
@@ -548,6 +568,26 @@ impl SampleAllLayers {
 }
 
 impl ToolOptions {
+    /// Picks the marquee's Style: the Width and Height of the Style left are kept for it, and a
+    /// Fixed Ratio or Fixed Size picked shows the pair it kept (Normal shows 1 and 1) (#18144).
+    pub(crate) fn set_marquee_style(&mut self, style: &str) {
+        if style == self.marquee_style {
+            return;
+        }
+        let held = [self.marquee_width, self.marquee_height];
+        match self.marquee_style.as_str() {
+            "fixedRatio" => self.marquee_ratio = held,
+            "fixedSize" => self.marquee_size = held,
+            _ => {}
+        }
+        [self.marquee_width, self.marquee_height] = match style {
+            "fixedRatio" => self.marquee_ratio,
+            "fixedSize" => self.marquee_size,
+            _ => [1.0, 1.0],
+        };
+        self.marquee_style = style.into();
+    }
+
     /// Tools whose options bars offer New, Add, Subtract and Intersect.
     pub(crate) fn has_selection_mode(tool: Tool) -> bool {
         matches!(
@@ -577,6 +617,11 @@ impl ToolOptions {
         } else {
             self.selection_modes.insert(tool.id().into(), mode.min(3));
         }
+    }
+
+    /// The unit Fixed Size's Height shows: its own, else (settings from before #18145) Width's.
+    pub fn marquee_height_unit(&self) -> &str {
+        self.marquee_height_unit.as_deref().unwrap_or(&self.marquee_unit)
     }
 }
 
@@ -682,7 +727,10 @@ impl Default for ToolOptions {
             marquee_style: default_marquee_style(),
             marquee_width: 1.0,
             marquee_height: 1.0,
+            marquee_ratio: ratio_start(),
+            marquee_size: size_start(),
             marquee_unit: default_marquee_unit(),
+            marquee_height_unit: None,
             slice_style: default_marquee_style(),
             slice_width: 1.0,
             slice_height: 1.0,

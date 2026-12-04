@@ -534,7 +534,7 @@ impl ToolSet {
         }
         let o = &mut app.ui.tool_options;
         if let Some(style) = self.marquee_style {
-            o.marquee_style = style;
+            o.set_marquee_style(&style);
         }
         if let Some([w, h]) = self.marquee_size {
             (o.marquee_width, o.marquee_height) = (w, h);
