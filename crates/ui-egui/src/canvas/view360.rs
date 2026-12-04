@@ -284,6 +284,9 @@ impl Stroke360 {
                     None => self.texture = Some(ctx.load_texture("pc-360-stroke", image, egui::TextureOptions::LINEAR)),
                 }
                 self.shown = Some(o.rect);
+            } else {
+                // The latest points show nothing (or can't be shown): don't leave the last picture up.
+                self.shown = None;
             }
         }
         if self.rendered != self.points.len() {
@@ -685,7 +688,15 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
                     "projection": projection,
                 }),
             ),
-            _ => ("paint.projectedStroke", json!({"erase": tool == Tool::Eraser, "zoom": 1.0, "target": target, "projection": projection})),
+            // Size and colour are taken at the press, so a tool or colour change under the drag can't make the commit
+            // differ from the preview.
+            _ => (
+                "paint.projectedStroke",
+                json!({
+                    "erase": tool == Tool::Eraser, "zoom": 1.0, "target": target, "projection": projection,
+                    "size": app.session.tools.brush.size, "color": app.session.tools.foreground,
+                }),
+            ),
         };
         let mut params = params;
         // The preview and the commit share one jitter seed, from where the stroke starts, and one layer, whatever is

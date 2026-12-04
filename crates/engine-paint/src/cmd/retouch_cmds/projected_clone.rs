@@ -238,6 +238,11 @@ mod tests {
         // Stroke 1 at yaw 0, centre (u = 360) → green.
         clone(&mut s, 0.0, [200.0, 150.0], &q);
         assert!(rgba(&s, 360, 180)[1] > 0.9);
+        // Stroke 1's dab also reached the next destination: overwrite it, so only stroke 2 can make it green again.
+        s.execute("select.rect", json!({"x": 360, "y": 160, "width": 40, "height": 40})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        assert!(rgba(&s, 370, 180)[0] > 0.9 && rgba(&s, 370, 180)[1] < 0.1);
         // Look 20° to the left and paint at another sphere point (right of centre): the
         // same rotation still samples the green patch.
         let b = ViewProjection::new(Camera { yaw: -20.0, pitch: 0.0, fov: 90.0 }, 400.0, 300.0);

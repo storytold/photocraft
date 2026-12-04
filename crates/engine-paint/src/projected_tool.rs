@@ -80,6 +80,10 @@ impl ProjectedTool {
             None => crate::commands::explicit_layer(s, &params)?,
         }
         .or(st.active_layer);
+        // The tool edits the layer read back and written: its own params name that one too.
+        if let (Some(id), Some(m)) = (layer, params.as_object_mut()) {
+            m.insert("layer".into(), json!(id.0));
+        }
         let (iw, ih) = (st.doc.size.width as i32, st.doc.size.height as i32);
         if iw < 2 || ih < 1 {
             return Err(EngineError::Other("document too small for a projected stroke".into()));
@@ -339,6 +343,8 @@ mod tests {
         s.execute(CMD, p).unwrap();
         let outside: Vec<f32> = (315..326).map(|x| rgba(&s, x, 180)[0]).collect();
         assert!(outside.iter().all(|v| *v < 0.01), "pixels past the selection edge changed: {outside:?}");
+        let inside: Vec<f32> = (300..315).map(|x| rgba(&s, x, 180)[0]).collect();
+        assert!(inside.iter().any(|v| *v > 0.05), "the selected part of the blemish was repaired: {inside:?}");
     }
 
     /// The layer the command names at its top level is the one retouched, even when another is active.
@@ -350,11 +356,11 @@ mod tests {
         let other = s.active().unwrap().active_layer.unwrap();
         let vp = ViewProjection::new(Camera { yaw: 0.0, pitch: 0.0, fov: 60.0 }, 200.0, 200.0);
         let q = rotation_between(vp.view_to_dir(45.0, 100.0), vp.view_to_dir(150.0, 100.0));
-        let p = json!({"command": "paint.healingBrush", "layer": target.0, "params": {"size": 30, "hardness": 100, "sampleLayer": "current"},
+        let p = json!({"command": "paint.healingBrush", "layer": target.0, "params": {"size": 30, "hardness": 100, "sampleLayer": "current", "layer": other.0},
             "rotation": q.concat(), "projection": view(), "points": [[45, 100], [46, 100]]});
         s.execute(CMD, p).unwrap();
         let px = |id| s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(326, 180)[0];
-        assert!(px(target) > 0.3, "the named layer's band healed");
+        assert!(px(target) > 0.3, "the named layer's band healed, whatever the nested params name");
         assert!(px(other) < 0.01, "the active layer, which had nothing, stayed empty");
     }
 
