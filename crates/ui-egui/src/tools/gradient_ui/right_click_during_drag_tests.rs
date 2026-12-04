@@ -4,7 +4,8 @@
 //! makes nothing, and with a modifier held (not measured) the right press keeps today's behaviour.
 
 use egui::Modifiers;
-use photocraft_doc::{Layer, LayerId};
+use photocraft_color::{Color, ColorMode, SampleType};
+use photocraft_doc::{Document, Layer, LayerId, Size};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -78,6 +79,79 @@ fn a_right_press_mid_drag_makes_the_gradient_there_and_the_release_adds_nothing(
         release(&mut app, C, Modifiers::NONE);
         assert_eq!(steps(&app), before + 1, "the left release adds no step (classic: {classic})");
         assert!(layers(&app) == made, "nor moves the end point (classic: {classic})");
+    }
+}
+
+/// Make a document in a refused mode. For the redraw case, retain a fill like one already stored
+/// before the creation guard was introduced.
+fn unsupported_app(mode: ColorMode, redraw: bool, stored_classic: bool) -> Box<PhotocraftApp> {
+    let mut app = app(stored_classic);
+    let mut doc = Document::with_background("Unsupported mode", Size::new(200, 150), mode, SampleType::U8, Color::WHITE);
+    let old_fill = redraw.then(|| {
+        let made = app.session.execute("gradient.fill.create", json!({"from": [140, 32], "to": [170, 32]})).unwrap();
+        let id = LayerId(made["layer"].as_u64().unwrap());
+        doc.layers.push(app.session.active().unwrap().doc.layer(id).unwrap().clone());
+        id
+    });
+    app.session.add_document(doc, None);
+    if let Some(id) = old_fill {
+        app.session.select_layer(id).unwrap();
+    }
+    app.sync_views();
+    app
+}
+
+#[test]
+fn either_drag_ending_refuses_new_and_existing_fills_in_unsupported_modes() {
+    for mode in [ColorMode::Indexed, ColorMode::Bitmap, ColorMode::Multichannel] {
+        let message = super::cmds::create_mode_refusal(mode).unwrap();
+        // A selected Gradient Fill forces live editing even when Classic was selected earlier.
+        for (redraw, stored_classic) in [(false, false), (true, false), (true, true)] {
+            for (right_press, dismiss) in [(false, false), (true, false), (true, true)] {
+                let case = format!("{mode:?}, redraw={redraw}, stored Classic={stored_classic}, right press={right_press}, dismiss={dismiss}");
+                let mut app = unsupported_app(mode, redraw, stored_classic);
+                assert_eq!(crate::canvas::paint_target(&app), json!("pixels"));
+                assert_eq!(super::active_gradient(&app).is_some(), redraw);
+                assert!(super::live_mode(&app), "{case}: edits a Gradient Fill");
+                let (history, before) = (steps(&app), layers(&app));
+                let alert = |app: &PhotocraftApp| {
+                    let dialogs = app.framework.dialogs.open_dialogs();
+                    assert_eq!(dialogs.len(), 1, "{case}: one alert");
+                    let dialog = &dialogs[0];
+                    let text = dialog.fields.as_ref().and_then(|fields| fields.get("message")).and_then(|value| value.as_str());
+                    assert_eq!(text, Some(message), "{case}: the mode alert");
+                    dialog.id
+                };
+                let unchanged = |app: &PhotocraftApp| {
+                    assert!(app.ui.canvas_tool_menu.is_none(), "{case}: no context menu");
+                    assert_eq!(steps(app), history, "{case}: no History entry");
+                    assert!(layers(app) == before, "{case}: layers and fill geometry unchanged");
+                };
+                drag_to_b(&mut app);
+                assert!(app.canvas_tools.gradient.from.is_some(), "{case}: the press reaches the live Gradient tool");
+                assert_eq!(app.canvas_tools.gradient.redraw.is_some(), redraw, "{case}: the drag keeps its captured fill target");
+                if right_press {
+                    secondary_click(&mut app, B, Modifiers::NONE);
+                    let id = alert(&app);
+                    unchanged(&app);
+                    assert!(app.canvas_tools.gradient.from.is_none(), "{case}: the right press ends the drag before left release");
+                    if dismiss {
+                        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+                        assert!(app.framework.dialogs.open_dialogs().is_empty(), "{case}: OK closes the alert before left release");
+                    }
+                    release(&mut app, C, Modifiers::NONE);
+                    if dismiss {
+                        assert!(app.framework.dialogs.open_dialogs().is_empty(), "{case}: left release opens no new alert");
+                    } else {
+                        assert_eq!(alert(&app), id, "{case}: the original alert stays open after left release");
+                    }
+                } else {
+                    release(&mut app, B, Modifiers::NONE);
+                    let _ = alert(&app);
+                }
+                unchanged(&app);
+            }
+        }
     }
 }
 
