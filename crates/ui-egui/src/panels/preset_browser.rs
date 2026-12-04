@@ -919,6 +919,7 @@ fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<Pre
                 Some(tool) => row.accessible_name(crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", name), ("tool", tl!(tool.label()))])),
                 None => row,
             }
+            .tooltip(name.clone())
         })
         .collect()
 }
@@ -1232,8 +1233,16 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 mod tests;
 
 #[cfg(test)]
+#[path = "tool_presets_row_tooltip_tests.rs"]
+mod tool_presets_row_tooltip_tests;
+
+#[cfg(test)]
 #[path = "tool_presets_row_icon_tests.rs"]
 mod tool_presets_row_icon_tests;
+
+#[cfg(test)]
+#[path = "preset_panels/tool_presets_highlight_tests.rs"]
+mod tool_presets_highlight_tests;
 
 #[cfg(test)]
 #[path = "gradients_panel_thumbnail_tests.rs"]

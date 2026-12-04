@@ -764,6 +764,8 @@ mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
 #[cfg(test)]
+mod layer_style_submenu_separator_tests;
+#[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
@@ -884,6 +886,8 @@ mod color_replacement_digit_keys_tests;
 mod color_replacement_size_pressure_default_tests;
 #[cfg(test)]
 mod color_replacement_tests;
+#[cfg(test)]
+mod customize_toolbar_show_toggles_tests;
 #[cfg(test)]
 mod eyedropper_shift_sampler_tests;
 #[cfg(test)]
@@ -1119,6 +1123,8 @@ mod artboards_to_pdf_reverse_tests;
 #[cfg(test)]
 mod browse_field_tests;
 #[cfg(test)]
+mod eraser_history_mask_missing_layer_tests;
+#[cfg(test)]
 mod export_data_sets_missing_image_tests;
 #[cfg(test)]
 mod export_quality_tests;
@@ -1184,6 +1190,9 @@ mod edit_presets_submenu_tests;
 mod place_visible_centre_tests;
 
 #[cfg(test)]
+mod screen_mode_tab_standard_tests;
+
+#[cfg(test)]
 mod file_info_categories_tests;
 
 #[cfg(test)]
@@ -1191,3 +1200,6 @@ mod quick_mask_exit_alert_tests;
 
 #[cfg(test)]
 mod brush_transfer_control_entries_tests;
+
+#[cfg(test)]
+mod shape_stroke_width_alert_title_tests;
