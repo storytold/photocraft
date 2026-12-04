@@ -33,7 +33,7 @@ doesn't run the crate's commands.
 import os, re, sys, collections
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from rust_source import mask, block_end, test_regions, CFG_TEST, MOD_DECL, module_file, git_show, inline_mods
+from rust_source import mask, block_end, test_regions, CFG_TEST, MOD_DECL, module_file, git_show, inline_mods, repo_path
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 SRC = ROOT + "/crates/engine-core/src"
@@ -554,8 +554,12 @@ def parent_path(unit):
     return "photocraft_engine::" + "::".join(p) + "::"
 
 
+def read_list(path):
+    return sys.stdin.read() if path == "-" else repo_path(path).read_text(encoding="utf-8")
+
+
 def move(tsv):
-    names = [l.split("\t")[0] for l in open(tsv).read().splitlines() if l.strip() and not l.startswith("#")]
+    names = [l.split("\t")[0] for l in read_list(tsv).splitlines() if l.strip() and not l.startswith("#")]
     units, tests = build_units()
     UNITS[:] = units
     found, missing = {}, []
@@ -1090,7 +1094,7 @@ def list_tests(crate, previous, old_ref):
     mod_re = re.compile(r"(?<![A-Za-z0-9_])(?:crate::|super::)*(?:cmd::)?(" + "|".join(sorted(crate_modules(crate))) + r")::")
     prev = set()
     if previous:
-        prev = {l.split("\t")[0].split("::")[-1] + "\t" + l.split("\t")[1] for l in open(previous).read().splitlines() if l.strip() and not l.startswith("#")}
+        prev = {l.split("\t")[0].split("::")[-1] + "\t" + l.split("\t")[1] for l in read_list(previous).splitlines() if l.strip() and not l.startswith("#")}
     old = {}
     _, tests = build_units()
     rows, kept, scan_only, prev_only = [], 0, 0, []
@@ -1207,13 +1211,15 @@ def main():
     sub = ap.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("list")
     p.add_argument("crate")
-    p.add_argument("--previous")
+    p.add_argument("--previous", help="checkout-local TSV or - to read stdin")
     p.add_argument("--old-ref", help="the commit the previous run's list was made on; tests and helpers unchanged since keep its verdict")
     p = sub.add_parser("move")
     p.add_argument("crate")
-    p.add_argument("tsv")
+    p.add_argument("tsv", help="checkout-local TSV or - to read stdin")
     p.add_argument("--dry", action="store_true")
     a = ap.parse_args()
+    if re.fullmatch(r"[a-z0-9][a-z0-9-]*", a.crate) is None:
+        ap.error("invalid engine crate name")
     CRATE[0] = a.crate
     if a.mode == "list":
         if a.previous and not a.old_ref:

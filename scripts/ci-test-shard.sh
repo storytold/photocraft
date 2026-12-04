@@ -35,7 +35,24 @@ case "${1:-}" in
       exit 1
     fi
     if [ "$GATE_SHARD" = 1 ]; then
-      exec python3 scripts/ci-gpu-lavapipe.py "${xtask[@]}" --gpu
+      shopt -s nullglob
+      icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+      if [[ ${#icds[@]} -eq 0 ]]; then
+        echo '::error::Install mesa-vulkan-drivers and libvulkan1 before this check' >&2
+        exit 1
+      fi
+      # Keep the executable and argument construction in this launcher. Python only checks the log.
+      printf -v icd_list '%s:' "${icds[@]}"
+      if WGPU_BACKEND=vulkan VK_ICD_FILENAMES="${icd_list%:}" "${xtask[@]}" --gpu 2>&1 |
+          python3 scripts/ci-gpu-lavapipe.py; then
+        exit 0
+      else
+        statuses=("${PIPESTATUS[@]}")
+        if [[ ${statuses[0]} -ne 0 ]]; then
+          exit "${statuses[0]}"
+        fi
+        exit "${statuses[1]}"
+      fi
     fi
     exec "${xtask[@]}" --no-gpu
     ;;
