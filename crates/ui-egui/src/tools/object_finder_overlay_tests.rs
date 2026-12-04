@@ -1,8 +1,8 @@
 //! #12860: the Object Selection gear popup ends with the reference application's **Overlay Options**
 //! section (Color with thirteen names at Magenta, Outline 0-50 px at 0 px, Opacity whole percents
 //! 0-100 at 32 %, and the Auto / Always / Never Show Overlay radios at Auto), and the options bar
-//! carries the Show all objects toggle between Refresh and the gear, off by default and flipped while
-//! N is held. The gear's four rows (#12857) stay as they were. The hover tint draws in the chosen
+//! carries the Show all objects toggle between Refresh and the gear, off by default (its held key, N, is
+//! #18431's `input/toggle_preview_mode_tests.rs`). The gear's four rows (#12857) stay as they were. The hover tint draws in the chosen
 //! colour and opacity with an outline of the chosen width.
 
 use egui::accesskit::{Role, Toggled};
@@ -364,26 +364,6 @@ fn picking_a_colour_in_the_gear_changes_the_hover_tint() {
         "and the tint follows it"
     );
 }
-#[test]
-fn holding_n_flips_the_toggle_while_it_is_held() {
-    let mut h = bar(false);
-    let key = |h: &mut H, pressed: bool| {
-        h.event(egui::Event::Key { key: egui::Key::N, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
-        h.run_steps(2);
-    };
-    key(&mut h, true);
-    assert!(pressed_on(&h, SHOW_ALL), "N held: the button reads on");
-    assert!(!h.state().ui.tool_options.object_show_all_objects, "the stored setting stays off");
-    key(&mut h, false);
-    assert!(!pressed_on(&h, SHOW_ALL), "released: back off");
-    press_named(&mut h, SHOW_ALL, Role::Button);
-    assert!(h.state().ui.tool_options.object_show_all_objects, "a click stores on");
-    key(&mut h, true);
-    assert!(!pressed_on(&h, SHOW_ALL), "N flips a stored on back off while held");
-    key(&mut h, false);
-    assert!(pressed_on(&h, SHOW_ALL), "and gives it back");
-}
-
 #[test]
 fn typing_an_outline_and_an_opacity_puts_them_in_the_tool_options() {
     let mut h = gear();
