@@ -302,6 +302,32 @@ fn count_groups_markers_and_undo() {
 }
 
 #[test]
+fn count_move_and_remove_validate_keys_and_keep_position_lookup_options() {
+    let mut s = session(100, 100, 8);
+    s.execute("count.add", json!({"x": 10, "y": 10})).unwrap();
+    s.execute("count.newGroup", json!({})).unwrap();
+    s.execute("count.add", json!({"x": 20, "y": 10})).unwrap();
+    let before = s.execute("image.analysis.countTool", json!({})).unwrap();
+    let history = s.active().unwrap().history.past_len();
+
+    let err = s.execute("count.move", json!({"x": 10, "y": 10, "raduis": 12, "to": [13, 14]})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `raduis`"), "{err}");
+    let err = s.execute("count.remove", json!({"index": 0, "gruop": 0})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `gruop`"), "{err}");
+    assert_eq!(s.execute("image.analysis.countTool", json!({})).unwrap(), before);
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    s.execute("count.move", json!({"x": 20, "y": 10, "radius": 12, "group": 0, "to": [13, 14]})).unwrap();
+    assert_eq!(d(&s).measurement.count_groups[0].points, vec![[13.0, 14.0]]);
+    assert_eq!(d(&s).measurement.count_groups[1].points, vec![[20.0, 10.0]]);
+    s.execute("count.remove", json!({"x": 20, "y": 10, "radius": 9, "group": 0})).unwrap();
+    assert!(d(&s).measurement.count_groups[0].points.is_empty());
+    assert_eq!(d(&s).measurement.count_groups[1].points, vec![[20.0, 10.0]]);
+    s.execute("count.remove", json!({"index": 0, "group": 1})).unwrap();
+    assert_eq!(d(&s).measurement.count_total(), 0);
+}
+
+#[test]
 fn deleting_an_earlier_count_group_keeps_the_active_group() {
     let mut s = session(100, 100, 8);
     s.execute("count.add", json!({"x": 10, "y": 10})).unwrap();
