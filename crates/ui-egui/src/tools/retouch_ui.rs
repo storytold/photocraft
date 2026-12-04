@@ -574,6 +574,11 @@ pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
     if o.patch_transparent {
         p["transparent"] = json!(true);
     }
+    let diffusion = o.patch_diffusion.round().clamp(1.0, 7.0) as u8;
+    // The engine defaults to 5, so the default leaves older recorded steps unchanged.
+    if diffusion != 5 {
+        p["diffusion"] = json!(diffusion);
+    }
     // #12121: on a Type layer the reference asks its rasterize question instead of refusing, and OK
     // applies this very patch on the layer it just rasterized. Only the measured case asks: the
     // layer's own pixels in plain mode, and only on a layer that is actually shown: the engine never
