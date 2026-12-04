@@ -14,10 +14,14 @@ mod control;
 pub(crate) mod doc_queries;
 mod files;
 pub(crate) use files::SavedFile;
+#[cfg(windows)]
+pub(crate) use files::SavedFilePublication;
 pub(crate) use files::ensure_memory_to_save;
 mod frame;
 pub(crate) mod framework;
 mod gpu;
+#[cfg(windows)]
+pub(crate) mod handoff;
 mod prefs;
 mod targets;
 pub(crate) mod thumbs;
@@ -43,7 +47,7 @@ impl PhotocraftApp {
     /// under.
     pub fn with_context(ctx: egui::Context, session: Session, services: Services) -> Box<Self> {
         let mut app = Self::build(ctx, session, services);
-        app.finish_initialization();
+        app.finish_initialization(true);
         app
     }
 
@@ -57,8 +61,22 @@ impl PhotocraftApp {
     ) -> Result<(Box<Self>, T), String> {
         let mut app = Self::build(ctx, session, services);
         let update = configure(&mut app)?;
-        app.finish_initialization();
+        app.finish_initialization(true);
         Ok((app, update))
+    }
+
+    /// Load the old editor's ordinary settings before attaching its exact frozen session.
+    #[cfg(windows)]
+    pub fn with_source_recovery_context(
+        ctx: egui::Context,
+        session: Session,
+        services: Services,
+        restore: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Box<Self>, String> {
+        let mut app = Self::build(ctx, session, services);
+        app.finish_initialization(false);
+        restore(&mut app)?;
+        Ok(app)
     }
 
     fn build(ctx: egui::Context, mut session: Session, services: Services) -> Box<Self> {
@@ -113,6 +131,8 @@ impl PhotocraftApp {
             opacity_keys: craft::behavior::DigitKeys::default(),
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
+            #[cfg(windows)]
+            control_dispatching: false,
             live_adjust: None,
             #[cfg(test)]
             preview_test_area_multiplier: 1,
@@ -243,9 +263,15 @@ impl PhotocraftApp {
             #[cfg(windows)]
             update_document_claims: Default::default(),
             #[cfg(windows)]
+            unconfirmed_update_saves: Default::default(),
+            #[cfg(windows)]
             recovered_update_copies: Default::default(),
             #[cfg(windows)]
-            recovery_copy_destination: None,
+            receiver_drafts: Default::default(),
+            #[cfg(windows)]
+            update_draft_destination: None,
+            #[cfg(windows)]
+            update_save_as_destination: None,
             #[cfg(windows)]
             update_file_ownership: None,
             #[cfg(windows)]
@@ -254,6 +280,12 @@ impl PhotocraftApp {
             update_close: None,
             #[cfg(windows)]
             update_receiver: None,
+            #[cfg(windows)]
+            update_session_requests: None,
+            #[cfg(windows)]
+            active_session_recovery: None,
+            #[cfg(windows)]
+            source_handoff_fence: None,
             #[cfg(windows)]
             update_open_completion: None,
             prompt_order: Default::default(),
@@ -280,7 +312,7 @@ impl PhotocraftApp {
         })
     }
 
-    fn finish_initialization(&mut self) {
+    fn finish_initialization(&mut self, start_application: bool) {
         #[cfg(all(test, not(target_arch = "wasm32")))]
         photocraft_raster::spill::use_test_volume_space();
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
@@ -299,7 +331,9 @@ impl PhotocraftApp {
         if self.update_file_ownership.is_some() || self.update_receiver_is_parked() {
             return;
         }
-        photocraft_engine::automate_cmds::fire_event(&mut self.session, "startApplication");
+        if start_application {
+            photocraft_engine::automate_cmds::fire_event(&mut self.session, "startApplication");
+        }
     }
 
     /// The window's egui context: the one every pass of the app runs on. SAVED-tier reads and
@@ -330,8 +364,23 @@ impl eframe::App for PhotocraftApp {
     /// Drain the platform's optional WinTab queue before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         #[cfg(windows)]
-        if self.update_receiver_is_parked() {
-            raw_input.events.clear();
+        if self.update_input_refusal().is_some() {
+            if self.source_handoff_can_cancel() {
+                // The fenced frame only renders the handoff status and its
+                // Cancel button. No document shortcuts or input hooks run.
+                raw_input.events.retain(|event| {
+                    matches!(
+                        event,
+                        egui::Event::PointerMoved(_)
+                            | egui::Event::PointerGone
+                            | egui::Event::PointerButton { button: egui::PointerButton::Primary, .. }
+                            | egui::Event::Key { key: egui::Key::Tab | egui::Key::Enter | egui::Key::Space, .. }
+                            | egui::Event::AccessKitActionRequest(_)
+                    )
+                });
+            } else {
+                raw_input.events.clear();
+            }
             raw_input.hovered_files.clear();
             raw_input.dropped_files.clear();
             return;

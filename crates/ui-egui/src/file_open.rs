@@ -30,11 +30,7 @@ pub enum OsEvent {
 }
 
 #[cfg(windows)]
-/// Whether an explicit update offer names an absolute native document path.
-pub fn is_native_update_document_path(path: &str) -> bool {
-    let path = std::path::Path::new(path);
-    path.is_absolute() && path.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case(photocraft_format::EXTENSION))
-}
+pub use crate::update_file_claims::is_native_update_document_path;
 
 /// Where files dropped on the window land, as in the reference app. The framework's drop targets
 /// say it: the tab strip (`Slot`), the document canvas (`Canvas`) and the window (`Window`).
@@ -295,8 +291,8 @@ impl PhotocraftApp {
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
         #[cfg(windows)]
-        if self.update_receiver_is_parked() {
-            return Err(crate::update_receiver::waiting_message().into());
+        if let Some(reason) = self.update_input_refusal() {
+            return Err(reason.into());
         }
         #[cfg(windows)]
         if self.update_file_ownership.is_some() {
@@ -359,8 +355,8 @@ impl PhotocraftApp {
         claim: crate::update_file_ownership::UpdateDocumentClaim,
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<(), String> {
-        if self.update_receiver_is_parked() {
-            return Err(crate::update_receiver::waiting_message().into());
+        if let Some(reason) = self.update_input_refusal() {
+            return Err(reason.into());
         }
         let path = claim.path().to_owned();
         if self.update_file_ownership.as_ref().is_some_and(|owner| !owner.same_scope(claim.owner())) {
@@ -390,7 +386,9 @@ impl PhotocraftApp {
 
     #[cfg(windows)]
     pub(crate) fn trim_update_file_claims(&mut self) {
+        self.trim_unconfirmed_update_saves();
         self.recovered_update_copies.retain(|id| self.session.documents().iter().any(|doc| doc.doc.id == *id));
+        self.receiver_drafts.retain(|id, tab| self.session.documents().iter().any(|doc| doc.doc.id == *id && doc.open_tab_id() == *tab && doc.path.is_none()));
         // The job can hand the open to a prompt before it becomes a live document.
         self.update_document_claims.retain(|path, _| {
             self.session.documents().iter().any(|doc| doc.path.as_ref() == Some(path))
@@ -405,8 +403,8 @@ impl PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn open_path_placed(&mut self, path: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<Vec<String>, String> {
         #[cfg(windows)]
-        if self.update_receiver_is_parked() {
-            return Err(crate::update_receiver::waiting_message().into());
+        if let Some(reason) = self.update_input_refusal() {
+            return Err(reason.into());
         }
         #[cfg(windows)]
         let normalized;
@@ -469,18 +467,32 @@ impl PhotocraftApp {
         self.open_paths_in_order(&paths)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn open_update_startup_paths(&mut self, paths: &[String]) -> usize {
+        let mut paths = paths.to_vec();
+        paths.sort_by(|a, b| natural_cmp(a, b));
+        let (opened, existing) = self.open_ordered_paths(&paths);
+        opened + existing
+    }
+
     /// [`Self::open_paths`] without the name sort: the files open in the order given and the last
     /// one is the active document. File › Open uses it, so files picked together open as picked.
     pub fn open_paths_in_order(&mut self, paths: &[String]) -> usize {
+        self.open_ordered_paths(paths).0
+    }
+
+    fn open_ordered_paths(&mut self, paths: &[String]) -> (usize, usize) {
         // The command line's files open before the first frame, which otherwise applies the
         // interface language: their status lines and notices would come out in English.
         crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.session.prefs().interface.language));
         let paths: Vec<String> = paths.iter().map(|p| absolute(p)).collect();
         let batch = crate::jobs_ui::begin_batch(self);
         let mut opened = 0;
+        let mut existing = 0;
         for (seq, abs) in paths.iter().enumerate() {
             // Not a member of the set: its tab is already in place.
             if self.show_if_open(abs) {
+                existing += 1;
                 continue;
             }
             let order = crate::jobs_ui::OpenOrder { batch, seq };
@@ -492,7 +504,7 @@ impl PhotocraftApp {
             }
         }
         crate::jobs_ui::end_batch(self);
-        opened
+        (opened, existing)
     }
 
     /// Show the existing open rather than open a second copy bound to the same file (#6598).

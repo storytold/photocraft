@@ -11,6 +11,22 @@ use crate::registry::{self, Install, Table};
 use crate::smartselect_cmds::{SmartSelectExt, SubjectCache};
 use crate::{Result, Session};
 
+/// Fail-closed inventory of session slots whose semantics the native handoff
+/// version handles or whose contents are reconstructable caches/runtime handles.
+pub(crate) fn handoff_slot_types() -> [std::any::TypeId; 8] {
+    use std::any::TypeId;
+    [
+        TypeId::of::<crate::color_cmds::ColorState>(),
+        TypeId::of::<SubjectCache>(),
+        TypeId::of::<crate::smartselect_cmds::ObjectFinderCache>(),
+        TypeId::of::<crate::actions_cmds::ActionState>(),
+        TypeId::of::<Option<crate::print_cmds::Spooler>>(),
+        TypeId::of::<Option<crate::print_cmds::PrinterSource>>(),
+        TypeId::of::<craft_tracked::Tracked<crate::presets::PresetState>>(),
+        TypeId::of::<Option<crate::preset_store::PresetStore>>(),
+    ]
+}
+
 /// This crate's command tables with their names. The app's registry order comes from
 /// `crates/engine/src/install/command_ids.txt`; here they stay in that order, so core alone lists
 /// its commands as the app does. The `table` fragments are grouped by the crate that will own

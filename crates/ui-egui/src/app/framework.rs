@@ -74,10 +74,11 @@ pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<De
     // benches, the web) gets none: otherwise the held buttons Windows reports (no real button is down) end every
     // scripted press as a lost release.
     let desktop: Arc<dyn WindowSystem> = if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) };
-    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop)
-        .wheel(wheel)
-        .app_id(crate::os_window::app_id())
-        .system(SystemReader::start(move || wake.request_repaint()));
+    // The same goes for the OS's appearance: a headless context starts no desktop watcher. Each watcher has a worker
+    // thread, and a test binary that runs every test in one process (plain `cargo test` on FreeBSD and Windows) would
+    // otherwise keep one per context until it can spawn no more threads.
+    let system = if frame.is_some() { SystemReader::start(move || wake.request_repaint()) } else { SystemReader::unwatched() };
+    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
     if let Some(decision) = frame {
         spec = spec.frame(decision);
     }
@@ -294,8 +295,8 @@ fn base_root() -> RootEnv {
     root.sizes = Arc::clone(app_sizes());
     // Photoshop's Tab hides the panels, Shift+Tab all but the tools, over the canvas.
     root.tab_toggles_chrome = true;
-    // Tab in a dialog moves between its fields, as in Photoshop.
-    root.dialog_tab = TabReach::Fields;
+    // Tab in a dialog reaches its controls in order and wraps inside the dialog.
+    root.dialog_tab = TabReach::Root;
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
     // shows as Windows' four-way Move cursor (#16993).
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
@@ -326,6 +327,35 @@ fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn F
 }
 
 impl Framework {
+    #[cfg(windows)]
+    /// A transfer must not discard commands already fired, dialog answers or
+    /// preference-section writes waiting for the frame's synchronization pass.
+    pub(crate) fn handoff_quiescent(&self) -> bool {
+        self.fired.is_empty()
+            && self.delivered.is_empty()
+            && self.captured.is_empty()
+            && !self.refused
+            && self.sections.0.lock().is_ok_and(|tables| tables.written.is_empty())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn handoff_rebind(&mut self) -> Result<(), String> {
+        if !self.handoff_quiescent() {
+            return Err("framework has pending commands or settings writes".into());
+        }
+        *self.sections.0.lock().map_err(|_| "framework settings lock is poisoned".to_string())? = Tables::default();
+        self.overrides_key = None;
+        self.catalog = None;
+        self.catalog_rows.clear();
+        self.catalog_actions.clear();
+        self.catalog_rows_rev = None;
+        self.held_states = HeldStates::default();
+        self.synced = None;
+        self.synced_rev = None;
+        self.started = true;
+        Ok(())
+    }
+
     /// The host the framework's components read services from. A window that previews another language
     /// takes a copy with `Host::with_lang`.
     pub(crate) fn host(&self) -> &Arc<Host> {
@@ -774,6 +804,7 @@ impl PhotocraftApp {
         self.framework.held_states = held;
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
+        crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
@@ -921,6 +952,10 @@ pub(crate) fn keys_pass(app: &mut PhotocraftApp, ctx: &egui::Context, input: egu
     app.framework_before_input(ctx);
     crate::shortcuts::handle(app, ctx);
 }
+
+#[cfg(test)]
+#[path = "../dialogs/dialog_tab_order_tests.rs"]
+mod dialog_tab_order_tests;
 
 #[cfg(test)]
 mod tests {

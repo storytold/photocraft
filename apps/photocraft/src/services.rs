@@ -3,7 +3,7 @@
 
 use photocraft_doc::Document;
 use photocraft_format::RecoveryStore;
-use photocraft_ui_egui::{Recoverable, Services};
+use photocraft_ui_egui::{Recoverable, RecoveredDocument, Services};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -110,6 +110,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// [`write_atomic`] for an encoded save, reporting the fraction written (a background save's
 /// progress, #3389). A PSD/PSB is serialized straight into the temporary file, so the whole file
 /// is never held in memory next to its model (#6607).
+#[cfg(any(not(windows), test))]
 fn write_encoded_atomic(path: &Path, encoded: &photocraft_io::Encoded, progress: &dyn Fn(f32)) -> Result<(), String> {
     match encoded {
         photocraft_io::Encoded::Bytes(bytes) => photocraft_format::atomic_write_progress(path, bytes, progress),
@@ -121,6 +122,32 @@ fn write_encoded_atomic(path: &Path, encoded: &photocraft_io::Encoded, progress:
         }
     }
     .map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn write_document_observed(path: &Path, bytes: &[u8], progress: &dyn Fn(f32)) -> Result<Option<photocraft_io::FilePublication>, String> {
+    photocraft_format::atomic::atomic_write_observed(path, bytes, progress, photocraft_io::FilePublication::observe).map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn write_encoded_observed(path: &Path, encoded: &photocraft_io::Encoded, progress: &dyn Fn(f32)) -> Result<Option<photocraft_io::FilePublication>, String> {
+    match encoded {
+        photocraft_io::Encoded::Bytes(bytes) => write_document_observed(path, bytes, progress),
+        photocraft_io::Encoded::Psd(_) => photocraft_format::atomic::atomic_write_stream_observed(
+            path,
+            encoded.encoded_len().unwrap_or(0),
+            progress,
+            &mut |file| encoded.write_to(file),
+            photocraft_io::FilePublication::observe,
+        )
+        .map_err(|error| error.to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn write_document_inline(path: &str, bytes: &[u8]) -> Result<Option<photocraft_io::FileIdentity>, String> {
+    let path = Path::new(path);
+    Ok(write_document_observed(path, bytes, &|_| {})?.and_then(|publication| publication.verify(path)))
 }
 
 /// Whether `a` and `b` reach the same file: the same device and inode on Unix, the same final path
@@ -204,11 +231,18 @@ fn save_file(
     ctl: &photocraft_ui_egui::jobs_ui::SaveCtl,
 ) -> Result<Vec<String>, String> {
     save_through(doc, path, settings, ctl, |p, encoded, progress| {
+        let path = Path::new(p);
         #[cfg(windows)]
-        if let Some(result) = ctl.write_guarded(encoded, progress) {
-            return result;
+        {
+            if let Some(result) = ctl.write_guarded(encoded, progress) {
+                return result;
+            }
+            let publication = write_encoded_observed(path, encoded, progress)?;
+            ctl.record_ordinary_publication(path, publication);
+            Ok(())
         }
-        write_encoded_atomic(Path::new(p), encoded, progress)
+        #[cfg(not(windows))]
+        write_encoded_atomic(path, encoded, progress)
     })
 }
 
@@ -237,7 +271,7 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
         autosave: Some(Box::new(move |doc: &Arc<Document>, revision: u64, path: Option<&str>, update_file| {
             with_store(&s1, |s| s.autosave_with_update_file(doc, revision, path.map(str::to_string), update_file))?
         })),
-        autosave_results: Some(Box::new(move || with_store(&s4, |s| s.take_completed()).unwrap_or_default())),
+        autosave_results: Some(Box::new(move || with_store(&s4, RecoveryStore::take_completed).unwrap_or_default())),
         flush_autosaves: Some(Box::new(move || with_store(&s5, RecoveryStore::flush).unwrap_or_default())),
         discard_autosave: Some(Box::new(move |id: u64| {
             let _ = with_store(&s2, |s| s.discard(id));
@@ -252,7 +286,7 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
                     name: e.info.document_name.clone(),
                     path: e.info.original_path.clone(),
                     update_file: e.info.update_file.clone(),
-                    load: Box::new(move || photocraft_format::recover(&e).map_err(|e| e.to_string())),
+                    load: Box::new(move || photocraft_format::recover(&e).map(RecoveredDocument::snapshot).map_err(|e| e.to_string())),
                 })
                 .collect()
         })),
@@ -618,6 +652,8 @@ pub fn native(automation: Option<photocraft_automation::AuthorizedWorkspace>, wa
         file_panels: Some(file_panels),
         settings: Some(settings_store()),
         write: Some(Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes))),
+        #[cfg(windows)]
+        write_document: Some(Box::new(write_document_inline)),
         write_new: Some(Box::new(|path, bytes| photocraft_format::write_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         file_stamp: Some(Box::new(|path: &str| {
             // Follows a symlink, as Save writes through it to the file it points at.

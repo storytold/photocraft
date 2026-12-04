@@ -43,7 +43,13 @@ pub struct RecoveryInfo {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UpdateRecoveryFile {
     Detached,
-    Claimed { grant_digest: String, file_revision: String },
+    Claimed {
+        grant_digest: String,
+        file_revision: String,
+        /// Legacy records lack a content proof and must reopen as unsaved copies.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_digest: Option<String>,
+    },
 }
 
 /// One recoverable document found by [`list_recovery`].
@@ -739,8 +745,8 @@ mod tests {
         ));
         let doc =
             Arc::new(Document::new("Work", photocraft_doc::Size { width: 4, height: 4 }, photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8));
-        let old = UpdateRecoveryFile::Claimed { grant_digest: "12".repeat(32), file_revision: "34".repeat(32) };
-        let current = UpdateRecoveryFile::Claimed { grant_digest: "12".repeat(32), file_revision: "56".repeat(32) };
+        let old = UpdateRecoveryFile::Claimed { grant_digest: "12".repeat(32), file_revision: "34".repeat(32), content_digest: None };
+        let current = UpdateRecoveryFile::Claimed { grant_digest: "12".repeat(32), file_revision: "56".repeat(32), content_digest: Some("78".repeat(32)) };
         let write = |revision, path: &str, update_file| {
             let saver = Autosaver::new_with_committed_metadata(dir.clone(), "work", true);
             saver.request_with_update_file(doc.clone(), revision, Some(path.into()), SaveOptions::default(), Some(update_file)).unwrap();

@@ -11,7 +11,13 @@ fn document(name: &str) -> Document {
 }
 
 fn entry(key: &str, doc: Document) -> Recoverable {
-    Recoverable { key: key.into(), name: doc.name.clone(), path: Some("original.psb".into()), update_file: None, load: Box::new(move || Ok(doc)) }
+    Recoverable {
+        key: key.into(),
+        name: doc.name.clone(),
+        path: Some("original.psb".into()),
+        update_file: None,
+        load: Box::new(move || Ok(crate::RecoveredDocument::snapshot(doc))),
+    }
 }
 
 type RecoveryLog = Arc<Mutex<Vec<String>>>;
@@ -41,7 +47,7 @@ fn gated(doc: Document) -> (Recoverable, mpsc::Receiver<()>, mpsc::Sender<()>, m
         let _ = started.send(());
         wait.recv_timeout(Duration::from_secs(10)).map_err(|e| e.to_string())?;
         let _ = finished.send(());
-        Ok(doc)
+        Ok(crate::RecoveredDocument::snapshot(doc))
     });
     (item, start, release, finish)
 }
@@ -65,6 +71,125 @@ fn settle(app: &mut PhotocraftApp, ctx: &egui::Context) {
         assert!(Instant::now() < deadline, "recovery did not finish");
         std::thread::yield_now();
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn startup_recovery_reattaches_only_the_bytes_decoded_by_the_updated_editor() {
+    use std::fs::{self, FileTimes, OpenOptions};
+
+    use crate::update_file_ownership::UpdateFileOwnership;
+    use crate::update_receiver::GrantedDocument;
+    use photocraft_format::autosave::UpdateRecoveryFile;
+
+    for (changed, legacy) in [(false, false), (true, false), (false, true)] {
+        let files = tempfile::tempdir().unwrap();
+        let registry = tempfile::tempdir().unwrap();
+        let path = files.path().join("original.pcraft");
+        let path_text = path.to_str().unwrap().to_owned();
+        let bytes = photocraft_format::save_to_bytes(&document("Saved"), &Default::default()).unwrap();
+        fs::write(&path, &bytes).unwrap();
+
+        let owner = UpdateFileOwnership::new(registry.path()).unwrap();
+        let claim = owner.claim_document(&path_text).unwrap();
+        let original_identity = claim.identity();
+        let grant = GrantedDocument { revision: claim.handoff_revision(), grant_digest: "12".repeat(32), reservation: claim.handoff_reservation().clone() };
+        claim.restrict_receiver(&grant.reservation, grant.grant_digest.clone()).unwrap();
+        let mut first = PhotocraftApp::new(Session::new(), Services::default());
+        first.open_claimed_native_document(claim, None).unwrap();
+        first.session.execute("layer.new.layer", json!({})).unwrap();
+        let state = first.session.active().unwrap();
+        let digest = blake3::hash(&bytes).to_hex().to_string();
+        assert_eq!(state.opened_file.as_ref().unwrap().content_digest.as_deref(), Some(digest.as_str()));
+        let mut proof = first.autosave_update_file(state).unwrap();
+        let UpdateRecoveryFile::Claimed { content_digest, .. } = &mut proof else { panic!("the decoded bytes must be recorded with the draft") };
+        assert_eq!(content_digest.as_deref(), Some(digest.as_str()));
+        if legacy {
+            *content_digest = None;
+        }
+        let layers = state.doc.layers.len();
+        let snapshot = photocraft_format::save_to_bytes(&state.doc, &Default::default()).unwrap();
+        drop(first);
+        drop(owner);
+
+        let mut expected = bytes;
+        if changed {
+            expected[0] ^= 1;
+            fs::write(&path, &expected).unwrap();
+            OpenOptions::new().write(true).open(&path).unwrap().set_times(FileTimes::new().set_modified(original_identity.modified)).unwrap();
+            assert_eq!(photocraft_io::FileIdentity::of_path(&path).unwrap(), original_identity);
+        }
+        let recovered = Recoverable {
+            key: "work".into(),
+            name: "Saved".into(),
+            path: Some(path_text.clone()),
+            update_file: Some(proof.clone()),
+            load: Box::new(move || photocraft_format::load_from_bytes(&snapshot).map(crate::RecoveredDocument::snapshot).map_err(|error| error.to_string())),
+        };
+        let (services, log) = services(vec![recovered]);
+        let mut updated = PhotocraftApp::new(Session::new(), services);
+        updated.restore_updated_profile(UpdateFileOwnership::new(registry.path()).unwrap(), grant).unwrap();
+        let ctx = updated.ctx().clone();
+        settle(&mut updated, &ctx);
+
+        let state = updated.session.active().unwrap();
+        assert!(state.is_dirty());
+        assert_eq!(state.doc.layers.len(), layers);
+        assert!(!state.history.can_undo());
+        assert_eq!(*log.lock().unwrap(), [format!("adopt {} work", state.doc.id.0)]);
+        if changed || legacy {
+            assert!(state.path.is_none());
+            assert!(state.opened_file.is_none());
+            assert!(!updated.update_document_claims.contains_key(&path_text));
+            assert!(updated.recovered_update_copies.contains(&state.doc.id));
+        } else {
+            assert_eq!(state.path.as_deref(), Some(path_text.as_str()));
+            assert_eq!(updated.autosave_update_file(state), Some(proof));
+        }
+        assert_eq!(fs::read(&path).unwrap(), expected);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_recovered_new_document_route_waits_for_startup_recovery_to_drain() {
+    use crate::update_file_ownership::UpdateFileOwnership;
+    use crate::update_receiver::GrantedDocument;
+
+    let files = tempfile::tempdir().unwrap();
+    let registry = tempfile::tempdir().unwrap();
+    let file = files.path().join("admitted.pcraft");
+    std::fs::write(&file, b"ordinary fixture for the existing file claim").unwrap();
+    let owner = UpdateFileOwnership::new(registry.path()).unwrap();
+    let original = owner.claim_document(file.to_str().unwrap()).unwrap();
+    let grant = GrantedDocument { revision: original.handoff_revision(), grant_digest: "12".repeat(32), reservation: original.handoff_reservation().clone() };
+    drop(original);
+
+    let (mut draft, started, release, finished) = gated(document("Recovered"));
+    draft.path = None;
+    let (services, _) = services(vec![draft]);
+    let mut b = PhotocraftApp::new(Session::new(), services);
+    b.restore_updated_profile(owner, grant).unwrap();
+    let (_source, requests) = mpsc::sync_channel(1);
+    let (ready, drained) = mpsc::channel();
+    b.receive_update_new_documents(requests, Some(ready));
+    let context = b.ctx().clone();
+    crate::updates_ui::tick(&mut b);
+    assert_eq!(drained.try_recv(), Err(mpsc::TryRecvError::Empty), "the recovery scan has not started");
+
+    frame(&mut b, &context);
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    crate::updates_ui::tick(&mut b);
+    assert_eq!(drained.try_recv(), Err(mpsc::TryRecvError::Empty), "the decode is still active");
+    assert!(b.session.documents().is_empty());
+
+    release.send(()).unwrap();
+    finished.recv_timeout(Duration::from_secs(10)).unwrap();
+    settle(&mut b, &context);
+    assert_eq!(b.session.documents().len(), 1);
+    crate::updates_ui::tick(&mut b);
+    drained.try_recv().unwrap();
+    assert_eq!(drained.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
 
 #[test]
@@ -184,7 +309,7 @@ fn cancelling_recovery_skips_the_queue_and_never_adopts_a_late_result() {
         update_file: None,
         load: Box::new(move || {
             calls.fetch_add(1, Ordering::SeqCst);
-            Ok(document("Second"))
+            Ok(crate::RecoveredDocument::snapshot(document("Second")))
         }),
     };
     let (services, log) = services(vec![pending, second]);
@@ -248,4 +373,61 @@ fn disabled_recovery_never_discovers_or_decodes_entries() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(!app.session.has_jobs());
     assert!(app.session.documents().is_empty());
+}
+
+#[test]
+fn snapshot_recovery_requires_a_local_choice_and_opens_a_distinct_unsaved_copy() {
+    use craft::ui::dialog::{PromptChoice, StandardPrompt};
+    use photocraft_engine::handoff::editing_session::{PreparedEditingSession, SNAPSHOT_VERSION, prepare};
+
+    for accept in [false, true] {
+        let source = document("Recovery draft");
+        let id = source.id;
+        let snapshot = photocraft_format::save_to_bytes(&source, &photocraft_format::SaveOptions::default()).unwrap();
+        let lease = Arc::new(());
+        let original = Arc::clone(&lease);
+        let item = Recoverable {
+            key: "snapshot-consent".into(),
+            name: source.name,
+            path: None,
+            update_file: None,
+            load: Box::new(move || {
+                let PreparedEditingSession::SnapshotOnly { copy, reason } = prepare(SNAPSHOT_VERSION, &snapshot, Err("Unreadable history".into())).unwrap()
+                else {
+                    panic!("the native snapshot is readable");
+                };
+                Ok(crate::RecoveredDocument::SnapshotOffer(crate::SnapshotRecoveryOffer { copy, reason, lease: Box::new(original) }))
+            }),
+        };
+        let (services, calls) = services(vec![item]);
+        let mut app = PhotocraftApp::new(Session::new(), services);
+        let ctx = app.ctx().clone();
+        settle(&mut app, &ctx);
+        frame(&mut app, &ctx);
+        let prompt = super::recovery_snapshot_prompt(&app).expect("the editor should request snapshot consent");
+        assert!(app.session.documents().is_empty());
+        assert_eq!(Arc::strong_count(&lease), 2, "the original lease is held while deciding");
+        let dialog = app.framework.dialogs.get_mut::<StandardPrompt>().unwrap();
+        dialog.set_choice(PromptChoice::Proceed);
+        app.automation_input = true;
+        assert!(crate::dialogs::confirm(&mut app, &ctx, prompt).is_err());
+        assert!(app.session.documents().is_empty());
+        assert_eq!(super::recovery_snapshot_prompt(&app), Some(prompt));
+        app.automation_input = false;
+
+        if accept {
+            crate::dialogs::confirm(&mut app, &ctx, prompt).unwrap();
+            let copy = app.session.active().unwrap();
+            assert_ne!(copy.doc.id, id);
+            assert_eq!(copy.doc.name, "Recovery draft");
+            assert!(copy.is_dirty());
+            assert!(copy.path.is_none());
+            assert!(!copy.history.can_undo() && !copy.history.can_redo());
+        } else {
+            crate::dialogs::cancel(&mut app, &ctx, prompt).unwrap();
+            assert!(app.session.documents().is_empty());
+        }
+        assert_eq!(Arc::strong_count(&lease), 1);
+        assert!(calls.lock().unwrap().is_empty(), "the separate copy does not adopt or discard the original");
+    }
 }

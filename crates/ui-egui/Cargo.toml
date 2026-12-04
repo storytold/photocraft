@@ -72,6 +72,8 @@ sys-locale = "=0.3.2"
 # The update editors must derive the same lease names across builds. Already in Cargo.lock.
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 winsafe = { version = "=0.0.29", default-features = false, features = ["kernel", "dxgi", "advapi", "user"] }
+# Share window on Windows (`dialogs/export_dialog.rs`, `share`). Pinned like winsafe above.
+robius-share = "=0.3.0"
 
 # Safe physical display dimensions for View > Actual Size. Both are already in the lockfile.
 [target.'cfg(target_os = "macos")'.dependencies]

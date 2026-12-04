@@ -376,6 +376,137 @@ impl Gates {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn a_completed_update_save_cannot_rebind_a_reopened_tab() {
+    use super::{SaveJob, SaveState, finish_save};
+    use crate::update_file_ownership::UpdateFileOwnership;
+    use photocraft_engine::jobs::JobOutcome;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("written.pcraft");
+    std::fs::write(&path, b"already written fixture").unwrap();
+    let path = path.to_str().unwrap();
+    let owner = UpdateFileOwnership::new(directory.path()).unwrap();
+    let claim = owner.claim_document(path).unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let initial = app.session.active().unwrap();
+    let saved_doc = Arc::clone(&initial.doc);
+    let (doc, tab, revision) = (saved_doc.id, initial.open_tab_id(), initial.revision);
+    app.session.close(0).unwrap();
+    app.session.add_document((*saved_doc).clone(), None);
+    let reopened = app.session.active().unwrap();
+    assert_eq!(reopened.doc.id, doc);
+    assert_eq!(reopened.revision, revision);
+    assert_ne!(reopened.open_tab_id(), tab);
+
+    let state = Arc::new(SaveState::default());
+    *state.published_file.lock().unwrap() = Some(crate::app::SavedFilePublication::Guarded(claim));
+    let job = SaveJob {
+        job: JobId(0),
+        doc,
+        tab,
+        revision,
+        path: path.into(),
+        copy: false,
+        automation: false,
+        state: Arc::clone(&state),
+        ended: false,
+        foreground: false,
+    };
+    let context = app.ctx().clone();
+    finish_save(&mut app, &context, job, "Save", JobOutcome::Done(json!({"path": path, "warnings": []})));
+
+    let reopened = app.session.active().unwrap();
+    assert!(reopened.path.is_none());
+    assert!(reopened.opened_file.is_none());
+    assert!(state.completed_update_file().is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn an_uncertain_guarded_save_retries_without_writing_and_refuses_changed_bytes() {
+    use std::fs::{self, FileTimes, OpenOptions};
+
+    use crate::update_file_ownership::UpdateFileOwnership;
+
+    let drain = |app: &mut PhotocraftApp| {
+        let ctx = app.ctx().clone();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.jobs.saves.is_empty() {
+            assert!(Instant::now() < deadline, "the guarded save did not finish");
+            super::tick(app, &ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    for changed in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("saved.pcraft");
+        let path = target.to_str().unwrap();
+        let owner = UpdateFileOwnership::new(directory.path()).unwrap();
+        let peer = UpdateFileOwnership::new(directory.path()).unwrap();
+        let writes = Arc::new(AtomicUsize::new(0));
+        let write_count = Arc::clone(&writes);
+        let save: crate::SaveFileFn = Arc::new(move |doc, _, _, ctl| {
+            let bytes = photocraft_format::save_to_bytes(doc, &Default::default()).map_err(|error| error.to_string())?;
+            ctl.commit()?;
+            write_count.fetch_add(1, Ordering::SeqCst);
+            let destination = ctl.destination.as_ref().ok_or("the fixture did not reserve its save")?;
+            let mut publication = destination.write_bytes(&bytes, &|_| {}).map_err(|error| error.to_string())?;
+            publication.durability = Err(std::io::Error::other("injected directory flush failure"));
+            *ctl.published.lock().unwrap() = Some(destination.published(publication)?);
+            Err("injected directory flush failure".into())
+        });
+        let services = crate::Services { save_file: Some(save), ..Default::default() };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.background_jobs = true;
+        app.enable_update_file_protection(owner);
+        app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        app.write_document(path.to_owned(), &Default::default(), false).unwrap();
+        drain(&mut app);
+
+        let original = fs::read(&target).unwrap();
+        let initial = photocraft_io::FileIdentity::of_path(&target).unwrap();
+        let tab = app.session.active().unwrap();
+        assert!(tab.is_dirty());
+        assert!(tab.path.is_none());
+        assert_eq!(app.pending_update_save().unwrap().path(), path);
+        assert!(peer.claim_document(path).is_err());
+
+        let expected = if changed {
+            // The same physical file keeps its size and timestamp, but its bytes differ.
+            let mut bytes = original.clone();
+            bytes[0] ^= 1;
+            fs::write(&target, &bytes).unwrap();
+            OpenOptions::new().write(true).open(&target).unwrap().set_times(FileTimes::new().set_modified(initial.modified)).unwrap();
+            assert_eq!(photocraft_io::FileIdentity::of_path(&target).unwrap(), initial);
+            bytes
+        } else {
+            original
+        };
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "file.save", json!(null)).unwrap();
+        drain(&mut app);
+        let tab = app.session.active().unwrap();
+        assert_eq!(tab.is_dirty(), changed);
+        assert_eq!(tab.path.as_deref(), (!changed).then_some(path));
+        assert_eq!(writes.load(Ordering::SeqCst), 1, "confirmation must never call the writer");
+        assert_eq!(fs::read(&target).unwrap(), expected);
+        assert_eq!(photocraft_io::FileIdentity::of_path(&target).unwrap(), initial);
+        assert_eq!(app.pending_update_save().is_some(), changed);
+
+        if changed {
+            app.session.execute("layer.new.layer", json!({})).unwrap();
+            app.trim_update_file_claims();
+            assert!(app.pending_update_save().is_none());
+            assert!(peer.claim_document(path).is_ok());
+        }
+    }
+}
+
 /// A notice (or toast card) carrying `text` is up after the harness's passes.
 fn noticed(h: &Harness<'_, Box<PhotocraftApp>>, text: &str) -> bool {
     crate::notices::shown(h.state(), &h.ctx).iter().any(|(title, lines, _)| title.contains(text) || lines.iter().any(|l| l.contains(text)))

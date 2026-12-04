@@ -399,6 +399,12 @@ pub(crate) fn live_stroke(app: &PhotocraftApp, idx: usize) -> Option<&LiveStroke
 pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<f64>]) -> serde_json::Value {
     let tool = d.tool;
     let mut p = json!({ "points": points, "erase": d.erase, "zoom": app.point_zoom(), "target": paint_target(app) });
+    // Project opt-in stylus eraser tip geometry into both live preview and commit params.
+    if tool == Tool::Eraser
+        && let Some(tip) = crate::stylus::Stylus::eraser_tip_params(app)
+    {
+        p["brush"] = tip;
+    }
     unsmoothed_line(&mut p, d.line);
     if d.clear {
         p["mode"] = json!("clear");
@@ -706,6 +712,17 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         || crate::retouch_ui::finish_stroke_with(app, d.tool, &d.points, d.modifiers, d.line, d.history_params.clone());
     app.session.clear_live_stroke();
     if finished {
+        if d.tool == Tool::HistoryBrush
+            && d.history_params.as_ref().and_then(|params| params.get("eraseToHistory")).and_then(serde_json::Value::as_bool) == Some(true)
+            && app.ui.status_error
+            && app.ui.status == "Cannot erase to history because the source history state has no matching layer."
+        {
+            // Only the missing-layer mask refusal is an alert. A source without the mask itself,
+            // channels, and the History Brush keep their existing status-bar handling.
+            app.ui.status.clear();
+            app.ui.status_error = false;
+            let _ = crate::dialogs::alerts::alert(app, tl!("Cannot erase to history because the source history state has no matching layer."));
+        }
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
@@ -762,6 +779,14 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
     let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
     if let Some(seed) = live.as_ref().and_then(|l| l.seed) {
         p["seed"] = json!(seed);
+    } else if app.session.handoff_needs_stroke_seed() {
+        // Without a preview the command resolves its seed from the final points. Capture that
+        // same native choice explicitly for replay; do not invent a different random seed or
+        // change the normal unrecorded commit. A resolver failure still follows the original
+        // command/error path, and the missing seed makes this recording unknown.
+        if let Ok(brush) = photocraft_engine::brush_cmds::resolve_brush(&app.session, &p, stroke_command(app, d.tool)) {
+            p["seed"] = json!(brush.seed);
+        }
     }
     let Some(l) = live else {
         let _ = app.run(stroke_command(app, d.tool), p);
@@ -879,3 +904,41 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]
 mod eraser_shift_click_mode_change_tests;
+
+#[cfg(test)]
+mod handoff_seed_tests {
+    use super::*;
+    use crate::canvas::{ToolEvent, tool_event};
+
+    #[test]
+    fn brush_without_a_live_preview_records_its_native_seed_only_when_enabled() {
+        for recording in [false, true] {
+            let mut session = photocraft_engine::Session::new();
+            session.execute("file.new", json!({"name":"Brush fixture","width":16,"height":16,"background":"transparent"})).unwrap();
+            let mut app = PhotocraftApp::new(session, crate::Services::default());
+            app.sync_views();
+            let ctx = app.ctx().clone();
+            crate::prefs_ui::tick(&mut app, &ctx, std::time::Instant::now());
+            app.ui.tool = crate::Tool::Brush;
+            app.run("tools.setBrush", json!({"size":3,"hardness":1.0,"opacity":1.0,"flow":1.0,"smoothing":{"enabled":false,"amount":0.0}})).unwrap();
+            crate::canvas::testing::shown(&mut app);
+            crate::canvas::testing::still_clock(&mut app);
+            if recording {
+                app.session.begin_handoff_recording().unwrap();
+            }
+
+            tool_event(&mut app, ToolEvent::Down { x: 3.0, y: 4.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            assert!(app.live_stroke.take().is_some());
+            tool_event(&mut app, ToolEvent::Up { x: 3.0, y: 4.0 }, egui::Modifiers::NONE);
+            let mut params = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap().1.clone();
+            let chosen = params.as_object_mut().unwrap().remove("seed");
+            if recording {
+                let resolved = photocraft_engine::brush_cmds::resolve_brush(&app.session, &params, "paint.stroke").unwrap();
+                assert_eq!(chosen.and_then(|seed| seed.as_u64()), Some(resolved.seed));
+                assert_eq!(app.session.handoff_recorded_operations(), Some(1));
+            } else {
+                assert!(chosen.is_none());
+            }
+        }
+    }
+}

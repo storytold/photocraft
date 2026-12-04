@@ -12,7 +12,7 @@
 //! mask thumbnail on its Smart Filters row), and painting while it's shown paints that mask.
 
 use photocraft_doc::LayerId;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -24,7 +24,7 @@ pub const ID: &str = "view.layerMask";
 pub const OVERLAY_ID: &str = "layer.toggleMaskOverlay";
 
 /// How a shown layer mask is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub enum MaskViewMode {
     /// The mask alone, as a grayscale image (⌥-click).
@@ -34,7 +34,7 @@ pub enum MaskViewMode {
 }
 
 /// Which layer's mask is shown, and how.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct LayerMaskView {
     pub layer: LayerId,
     pub mode: MaskViewMode,
@@ -110,7 +110,10 @@ pub fn view_json(st: &DocState) -> Value {
     }
 }
 
-/// `{"layer":id?,"mode":"off"|"gray"|"overlay"|"toggleGray"|"toggleOverlay"="toggleGray","mask":"layer"|"filter"="layer"}`.
+/// `{"layer":id?,"mode":"off"|"gray"|"overlay"|"toggleGray"|"toggleOverlay"|"backslash"="toggleGray","mask":"layer"|"filter"="layer"}`.
+///
+/// `toggleOverlay` shows the overlay unless it is shown (the ⇧⌥-click on a mask thumbnail);
+/// `backslash` is the `\` key's cycle, normal > overlay > normal.
 fn set_view(s: &mut Session, p: &Value) -> Result<Value> {
     let filter = match p.get("mask") {
         None | Some(Value::Null) => false,
@@ -139,6 +142,10 @@ fn set_view(s: &mut Session, p: &Value) -> Result<Value> {
         "overlay" => Some(MaskViewMode::Overlay),
         "toggleGray" => (shown != Some(MaskViewMode::Gray)).then_some(MaskViewMode::Gray),
         "toggleOverlay" => (shown != Some(MaskViewMode::Overlay)).then_some(MaskViewMode::Overlay),
+        // The `\` key's cycle, normal > overlay > normal: from the black and white view it goes back
+        // to the normal composite first, a second `\` shows the overlay (#19800). `toggleOverlay`,
+        // the ⇧⌥-click on a mask thumbnail, keeps switching the black and white view to the overlay.
+        "backslash" => shown.is_none().then_some(MaskViewMode::Overlay),
         other => return Err(bad(format!("unknown mode `{other}` (off|gray|overlay|toggleGray|toggleOverlay)"))),
     };
     if want.is_some() && !has_mask {
@@ -177,14 +184,15 @@ fn active_has_mask(s: &Session) -> std::result::Result<(), String> {
     if layer.mask.is_some() { Ok(()) } else { Err(format!("layer \"{}\" has no layer mask", layer.name)) }
 }
 
-/// `{"layer":id?}`: [`ID`] with mode `toggleOverlay` (a `mode` param is ignored).
+/// `{"layer":id?}`: [`ID`] with the `\` key's cycle (`backslash`: overlay when nothing is shown,
+/// else the normal composite; a `mode` param is ignored).
 fn toggle_overlay(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = match p {
         Value::Object(m) => m.get("layer").cloned().unwrap_or(Value::Null),
         Value::Null => Value::Null,
         _ => return Err(EngineError::BadParams { cmd: OVERLAY_ID.into(), msg: "expected an object".into() }),
     };
-    set_view(s, &json!({"layer": layer, "mode": "toggleOverlay"}))
+    set_view(s, &json!({"layer": layer, "mode": "backslash"}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -194,7 +202,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "View Layer Mask",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"mode":"off"|"gray"|"overlay"|"toggleGray"|"toggleOverlay"="toggleGray","mask":"layer"|"filter"="layer" (filter: a smart object's filter mask)} (gray: the mask alone, ⌥-click its thumbnail; overlay: red rubylith over the composite, ⇧⌥-click or `\`; view state, not an undo step; painting while shown paints the mask)"##,
+            params: r##"{"layer":id?,"mode":"off"|"gray"|"overlay"|"toggleGray"|"toggleOverlay"|"backslash"="toggleGray" (toggleOverlay: the overlay unless it is shown, the ⇧⌥-click on a mask thumbnail; backslash: the `\` key's normal > overlay > normal cycle),"mask":"layer"|"filter"="layer" (filter: a smart object's filter mask)} (gray: the mask alone, ⌥-click its thumbnail; overlay: red rubylith over the composite, ⇧⌥-click or `\`; view state, not an undo step; painting while shown paints the mask)"##,
             enabled: has_doc,
             run: set_view,
             journal: false,

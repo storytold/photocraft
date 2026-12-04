@@ -217,21 +217,34 @@ fn link_updates(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// A saved or closed document needs no `Autosave::forget` here: the timer's next `due` finds it
 /// clean or gone and lists it in `discard` (craft-platform autosave/timer.rs:124-132).
 fn autosave(app: &mut PhotocraftApp, now: Instant) {
+    // A successful queue operation is not a successful disk write. Poll each frame, including
+    // frames before the next autosave interval, so failures are visible.
+    if let Some(results) = app.services.autosave_results.as_mut() {
+        for (id, revision, result) in results() {
+            app.prefs_rt.record_autosave_completion(id, revision);
+            if let Some(failed) = app.autosave.finished(id, revision, result) {
+                autosave_failed(app, failed);
+            }
+        }
+    }
+    // Closing or saving a tab can make the timer forget it before its writer finishes.
+    // Keep the outcome available before retiring that document's recovery stream.
+    let drained: Vec<_> =
+        app.prefs_rt.autosave_discards.iter().copied().filter(|id| !app.prefs_rt.autosave_outstanding.iter().any(|(pending_id, _)| pending_id == id)).collect();
+    for id in drained {
+        app.prefs_rt.autosave_discards.remove(&id);
+        if app.session.documents().iter().any(|state| state.doc.id.0 == id && state.is_dirty()) {
+            app.autosave.autosave_now();
+        } else if let Some(discard) = app.services.discard_autosave.as_mut() {
+            discard(id);
+        }
+    }
     if app.services.autosave.is_none() {
         return;
     }
     let fh = &app.session.prefs().file_handling;
     let interval = fh.autosave.then(|| interval_for_minutes(prefs::nearest_autosave_minutes(fh.autosave_minutes))).flatten();
     app.autosave.set_interval(interval);
-    // A successful queue operation is not a successful disk write. Poll each frame, including
-    // frames before the next autosave interval, so failures are visible.
-    if let Some(results) = app.services.autosave_results.as_mut() {
-        for (id, revision, result) in results() {
-            if let Some(failed) = app.autosave.finished(id, revision, result) {
-                autosave_failed(app, failed);
-            }
-        }
-    }
     // Apply Data Set's Preview is not the document: autosave waits until the preview ends, and
     // the timer keeps what is due for the next tick.
     if crate::panels::apply_data_set_ui::previewing(app) {
@@ -241,30 +254,33 @@ fn autosave(app: &mut PhotocraftApp, now: Instant) {
     let due = app.autosave.due(now, docs);
     if let Some(discard) = app.services.discard_autosave.as_mut() {
         for id in &due.discard {
-            discard(*id);
+            if app.prefs_rt.autosave_outstanding.iter().any(|(pending_id, _)| pending_id == id) {
+                app.prefs_rt.autosave_discards.insert(*id);
+            } else {
+                discard(*id);
+            }
         }
     }
-    let jobs: Vec<_> = due
-        .save
-        .iter()
-        .filter_map(|id| app.session.documents().iter().find(|d| d.doc.id.0 == *id))
-        .map(|d| {
-            #[cfg(windows)]
-            let update_file = app.autosave_update_file(d.path.as_deref());
-            #[cfg(not(windows))]
-            let update_file = None;
-            (d.doc.clone(), d.revision, d.path.clone(), update_file)
-        })
-        .collect();
     let reports_later = app.services.autosave_results.is_some();
-    for (doc, revision, path, update_file) in jobs {
-        let Some(save) = app.services.autosave.as_mut() else { return };
-        let queued = save(&doc, revision, path.as_deref(), update_file);
+    for id in due.save {
+        // A closed tab and a restored tab can share an ID and revision while
+        // the closed tab still has a worker. Queue the restored tab after it.
+        if app.prefs_rt.autosave_discards.contains(&id) {
+            app.autosave.forget(id);
+            continue;
+        }
+        let Some(state) = app.session.documents().iter().find(|state| state.doc.id.0 == id) else { continue };
+        #[cfg(windows)]
+        let update_file = app.autosave_update_file(state);
+        #[cfg(not(windows))]
+        let update_file = None;
+        let revision = state.revision;
+        let queued = app.services.queue_autosave(state, update_file);
         // Synchronous or mocked services report completion on return; a failure to queue is the
         // write's failure either way.
-        if (queued.is_err() || !reports_later)
-            && let Some(failed) = app.autosave.finished(doc.id.0, revision, queued)
-        {
+        if queued.is_ok() && reports_later {
+            app.prefs_rt.autosave_outstanding.insert((id, revision));
+        } else if let Some(failed) = app.autosave.finished(id, revision, queued) {
             autosave_failed(app, failed);
         }
     }
@@ -311,5 +327,54 @@ fn history_log(app: &mut PhotocraftApp) {
     }
     if !text.is_empty() {
         let _ = append(&hl.file_path, &text);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod handoff_autosave_tests {
+    use std::sync::{Arc, Mutex, atomic::AtomicBool};
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn updated_editor_close_waits_until_a_closed_tabs_recovery_writer_finishes() {
+        let queued = Arc::new(Mutex::new(Vec::new()));
+        let completed = Arc::new(Mutex::new(Vec::new()));
+        let discarded = Arc::new(Mutex::new(Vec::new()));
+        let (save_log, completion_log, discard_log) = (queued.clone(), completed.clone(), discarded.clone());
+        let services = crate::Services {
+            autosave: Some(Box::new(move |document, revision, _, _| {
+                save_log.lock().unwrap().push((document.id.0, revision));
+                Ok(())
+            })),
+            autosave_results: Some(Box::new(move || std::mem::take(&mut *completion_log.lock().unwrap()))),
+            discard_autosave: Some(Box::new(move |id| discard_log.lock().unwrap().push(id))),
+            ..Default::default()
+        };
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"name":"Autosave fixture","width":4,"height":4})).unwrap();
+        session.execute("layer.new.layer", json!({"name":"Unsaved edit"})).unwrap();
+        let mut app = PhotocraftApp::new(session, services);
+        app.track_update_receiver_close(Arc::new(AtomicBool::new(false)));
+        let now = Instant::now();
+        autosave(&mut app, now);
+        autosave_now(&mut app);
+        autosave(&mut app, now);
+        let (id, revision) = {
+            let queued = queued.lock().unwrap();
+            assert_eq!(queued.len(), 1);
+            queued[0]
+        };
+        app.session.close(0).unwrap();
+        autosave(&mut app, now);
+        assert!(app.update_close_waits_for_work());
+        assert!(discarded.lock().unwrap().is_empty());
+
+        completed.lock().unwrap().push((id, revision, Ok(())));
+        autosave(&mut app, now);
+        assert!(!app.update_close_waits_for_work());
+        assert_eq!(*discarded.lock().unwrap(), [id]);
     }
 }

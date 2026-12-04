@@ -90,6 +90,23 @@ fn notices(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
 /// Snapshot of everything on screen, addressable by id.
 pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     let screen = ctx.content_rect();
+    let updates = json!({
+        "supported": cfg!(not(target_arch = "wasm32")),
+        "currentVersion": photocraft_engine::build_info::VERSION,
+        "status": crate::updates_ui::status_message(app),
+    });
+    #[cfg(windows)]
+    let updates = {
+        let mut updates = updates;
+        let versions = app.editor_versions(app.session.active().is_some());
+        updates["versions"] = json!({
+            "editing": versions.editing,
+            "newDocuments": versions.new_documents,
+            "unavailableNewDocuments": versions.unavailable_new_documents,
+            "availableVersion": versions.available.map(ToString::to_string),
+        });
+        updates
+    };
     // The framework host's dialogs in their one stack order (top last).
     let mut dialogs = craft::automation::dialogs::inspect(&app.framework.dialogs);
     crate::layer_style::describe_params(app, &mut dialogs);
@@ -112,12 +129,15 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // The old `panels` and `dockTabs` words, derived from the workspace for readers that still use them.
     let legacy = crate::panel_docking::legacy_view(app);
     let picker = &app.ui.brush_picker_state;
+    // Preserve the tool option in the control response after moving its value to Preferences.
+    let mut tool_options = (*app.ui.tool_options).clone();
+    tool_options.transform.show_reference_point = app.session.prefs().tools.show_reference_point;
     json!({
         "window": {"width": screen.width(), "height": screen.height(), "pixelsPerPoint": ctx.pixels_per_point()},
         "scratch": photocraft_raster::spill::stats(),
         "memory": photocraft_raster::memory::stats(),
         "tool": app.ui.tool,
-        "toolOptions": app.ui.tool_options,
+        "toolOptions": tool_options,
         "artboardTool": app.ui.artboard_tool,
         "perspectiveCrop": crate::perspective_crop_ui::quad(app),
         "strokeOptionsOpen": app.ui.shape_stroke_open,
@@ -190,11 +210,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "statusError": app.ui.status_error,
         "notices": notices(app, ctx),
         "updatesOpen": app.ui.updates_open,
-        "updates": {
-            "supported": cfg!(not(target_arch = "wasm32")),
-            "currentVersion": photocraft_engine::build_info::VERSION,
-            "status": crate::updates_ui::status_message(app),
-        },
+        "updates": updates,
         "gpuFallbackNotice": app.ui.gpu_fallback_notice,
         "frame": app.frame,
         "session": photocraft_engine::inspect::session(&app.session),

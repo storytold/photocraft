@@ -698,6 +698,8 @@ fn independent_of_document(id: &str) -> bool {
 pub struct OpenedFile {
     pub path: String,
     pub identity: photocraft_io::FileIdentity,
+    /// Exact bytes passed to the native decoder for an admitted update open.
+    pub content_digest: Option<String>,
 }
 
 /// A decoded document waiting for the shell to resolve an open prompt.
@@ -913,11 +915,22 @@ pub fn edit_job<R: Send + 'static>(
     f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
     finish: impl FnOnce(R) -> Value + Send + 'static,
 ) -> Result<Value> {
+    edit_job_then(s, label, f, move |_, r| Ok(finish(r)))
+}
+
+/// [`edit_job`] whose `finish` also gets the session, once the edit is in history (inline or when
+/// the background job is applied): for view state that follows the edit, like the edit target.
+pub fn edit_job_then<R: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
+    finish: impl FnOnce(&mut Session, R) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     if !s.jobs.threaded() {
         // Inline: exactly `Session::edit`, as before jobs existed.
         let ctx = s.jobs.inline.clone().unwrap_or_default();
         let r = s.edit(label, |doc, active| f(doc, active, &ctx))?;
-        return Ok(finish(r));
+        return finish(s, r);
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (base, active) = (st.doc.clone(), st.active_layer);
@@ -938,7 +951,7 @@ pub fn edit_job<R: Send + 'static>(
                 *active = new_active;
                 Ok(())
             })?;
-            Ok(finish(r))
+            finish(s, r)
         },
     )
 }
@@ -1084,9 +1097,11 @@ impl Session {
     /// Run a command, in the background when it supports it (see [`jobs`](crate::jobs)). Errors
     /// like [`Session::execute`] for unknown, disabled or failing commands.
     pub fn start(&mut self, id: &str, params: Value) -> Result<Started> {
+        let recorded = self.handoff_before_operation(id, &params);
         let before = self.active_layer_stamp();
         let started = self.dispatch(id, params, true);
         self.note_layer_change(before);
+        self.handoff_after_start(recorded, &started);
         started
     }
 
@@ -1365,11 +1380,22 @@ impl Session {
                     }
                     OpenSource::Path(p) => {
                         let mut opened = None;
+                        #[cfg(windows)]
+                        let mut content_digest = None;
+                        #[cfg(not(windows))]
+                        let content_digest = None;
                         let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| match &verification {
                             OpenVerification::Ordinary(_) => import_path(&name_w, &p, &opts, expected_fingerprint, ctl, &mut opened),
                             #[cfg(windows)]
                             OpenVerification::ClaimedNative(claim) => {
-                                let decoded = photocraft_io::import_claimed_native_document(&name_w, std::path::Path::new(&p), claim, &opts, ctl);
+                                let decoded = photocraft_io::import_claimed_native_document(
+                                    &name_w,
+                                    std::path::Path::new(&p),
+                                    claim,
+                                    &opts,
+                                    ctl,
+                                    &mut content_digest,
+                                );
                                 if decoded.is_ok() {
                                     opened = Some(claim.clone());
                                 }
@@ -1378,7 +1404,7 @@ impl Session {
                         });
                         match res {
                             Ok(imported) => {
-                                let opened_file = opened.map(|identity| OpenedFile { path: p, identity });
+                                let opened_file = opened.map(|identity| OpenedFile { path: p, identity, content_digest });
                                 WorkResult::Decoded { imported: Box::new(imported), opened_file }
                             }
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
@@ -1721,12 +1747,16 @@ impl Session {
     /// No worker or queued completion can still apply a document or file effect.
     #[cfg(windows)]
     pub fn update_file_workers_idle(&self) -> bool {
-        !self.jobs.spawn
-            && self.jobs.pending.is_none()
-            && self.jobs.running.is_empty()
-            && self.jobs.events.is_empty()
-            && self.jobs.inline.is_none()
-            && self.jobs.draining.is_empty()
+        self.handoff_jobs_quiescent()
+    }
+
+    pub(crate) fn handoff_jobs_quiescent(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let draining = !self.jobs.draining.is_empty();
+        #[cfg(target_arch = "wasm32")]
+        let draining = false;
+
+        !self.jobs.spawn && self.jobs.pending.is_none() && self.jobs.running.is_empty() && self.jobs.events.is_empty() && self.jobs.inline.is_none() && !draining
     }
 
     /// Running job `id`.
@@ -2246,6 +2276,7 @@ impl Session {
         // Every terminal path invalidates a preview, including worker errors, cancellation
         // and discarded results whose document was closed or changed.
         self.live_commit = None;
+        self.handoff_finish_job(job.id, &outcome);
         let (state, result, error) = match &outcome {
             JobOutcome::Done(v) if job.command == "file.automate.batch" && v.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 ("cancelled", Some(v.clone()), None)

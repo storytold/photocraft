@@ -99,13 +99,22 @@ pub const SAVE_JOB: &str = "file.save";
 pub struct SaveState {
     finished: AtomicBool,
     #[cfg(windows)]
-    published_update_file: std::sync::Mutex<Option<crate::update_file_ownership::UpdateDocumentClaim>>,
+    published_file: std::sync::Mutex<Option<crate::app::SavedFilePublication>>,
+    #[cfg(windows)]
+    completed_update_file: std::sync::Mutex<Option<crate::update_file_ownership::SavedUpdateDocument>>,
+    #[cfg(windows)]
+    unconfirmed_update_file: std::sync::Mutex<Option<crate::update_file_ownership::PendingUpdateFile>>,
 }
 
 impl SaveState {
     /// The worker has returned (or unwound): nothing of this save can still touch the file.
     pub fn finished(&self) -> bool {
         self.finished.load(Ordering::Acquire)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn completed_update_file(&self) -> Option<crate::update_file_ownership::SavedUpdateDocument> {
+        self.completed_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 }
 
@@ -126,7 +135,9 @@ pub struct SaveCtl {
     #[cfg(windows)]
     destination: Option<crate::update_file_ownership::UpdateDestinationClaim>,
     #[cfg(windows)]
-    published: std::sync::Mutex<Option<crate::update_file_ownership::UpdateDocumentClaim>>,
+    published: std::sync::Mutex<Option<crate::update_file_ownership::VerifiedUpdateSave>>,
+    #[cfg(windows)]
+    ordinary_publication: std::sync::Mutex<Option<photocraft_io::FileIdentity>>,
 }
 
 impl SaveCtl {
@@ -147,6 +158,13 @@ impl SaveCtl {
         self.job.commit().map_err(|_| SAVE_CANCELLED.into())
     }
 
+    /// Keep the actual ordinary Windows save identity for the matching tab's completion.
+    #[cfg(windows)]
+    pub fn record_ordinary_publication(&self, path: &std::path::Path, evidence: Option<photocraft_io::FilePublication>) {
+        let identity = evidence.and_then(|evidence| evidence.verify(path));
+        *self.ordinary_publication.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = identity;
+    }
+
     /// If an update is managing this save, publish through its reservation and retain the new
     /// file identity until the editor can install the save's result.
     #[cfg(windows)]
@@ -156,9 +174,16 @@ impl SaveCtl {
             if published.is_some() {
                 return Err("this update save has already published its file".into());
             }
-            destination.write_encoded(encoded, progress).map_err(|error| error.to_string())?;
-            *published = Some(destination.published()?);
-            Ok(())
+            let publication = destination.write_encoded(encoded, progress).map_err(|error| error.to_string())?;
+            use crate::update_file_ownership::VerifiedUpdateSave;
+
+            let result = destination.published(publication)?;
+            let status = match &result {
+                VerifiedUpdateSave::Durable(_) => Ok(()),
+                VerifiedUpdateSave::Unconfirmed { error, .. } => Err(error.clone()),
+            };
+            *published = Some(result);
+            status
         })
     }
 }
@@ -171,6 +196,8 @@ const SAVE_CANCELLED: &str = "cancelled";
 pub struct SaveJob {
     pub job: JobId,
     pub doc: DocId,
+    #[cfg(windows)]
+    pub(crate) tab: photocraft_engine::OpenTabId,
     /// The document's revision when the save started (the job locks it against edits).
     pub revision: u64,
     pub path: String,
@@ -471,19 +498,49 @@ pub fn start_save(
     save: SaveFileFn,
     automation: bool,
 ) -> Result<Option<(String, Vec<String>)>, String> {
+    start_save_job(app, path, settings, copy, SaveWork::Write(save), automation)
+}
+
+enum SaveWork {
+    Write(SaveFileFn),
+    #[cfg(windows)]
+    Confirm(Arc<crate::update_file_ownership::PendingUpdateFile>),
+}
+
+#[cfg(windows)]
+pub(crate) fn start_pending_update_save(
+    app: &mut PhotocraftApp,
+    pending: Arc<crate::update_file_ownership::PendingUpdateFile>,
+) -> Result<Option<(String, Vec<String>)>, String> {
+    let settings = app.save_settings();
+    start_save_job(app, pending.path().to_owned(), settings, false, SaveWork::Confirm(pending), false)
+}
+
+fn start_save_job(
+    app: &mut PhotocraftApp,
+    path: String,
+    settings: ExportSettings,
+    copy: bool,
+    work: SaveWork,
+    automation: bool,
+) -> Result<Option<(String, Vec<String>)>, String> {
     let st = app.session.active().ok_or("no document")?;
     if let Some(j) = app.session.job_on(st.doc.id) {
         // The engine's wording for a command refused while a job runs.
         return Err(format!("“{}” is still running on this document; wait for it to finish or cancel it (Esc)", j.label));
     }
-    crate::app::ensure_memory_to_save(&st.doc, &path)?;
+    if matches!(&work, SaveWork::Write(_)) {
+        crate::app::ensure_memory_to_save(&st.doc, &path)?;
+    }
     let name = crate::file_open::display_name(&path);
     // One writer per file: an older snapshot must not land after a newer one.
     if app.jobs.saves.iter().any(|s| s.path == path) {
         return Err(crate::i18n::fmt(tl!("A save to {name} is still running; try again when it finishes"), &[("name", &name)]));
     }
     #[cfg(windows)]
-    let destination = app.reserve_update_save(&path, automation)?;
+    let destination = if matches!(&work, SaveWork::Write(_)) { app.reserve_update_save(&path, automation)? } else { None };
+    #[cfg(windows)]
+    let tab = st.open_tab_id();
     let (snapshot, doc, revision) = (Arc::clone(&st.doc), st.doc.id, st.revision);
     let label = crate::i18n::fmt(tl!("Saving {name}"), &[("name", &name)]);
     let target = path.clone();
@@ -506,41 +563,81 @@ pub fn start_save(
                 destination,
                 #[cfg(windows)]
                 published: Default::default(),
+                #[cfg(windows)]
+                ordinary_publication: Default::default(),
             };
-            let warnings = save(&snapshot, &target, &settings, &ctl)
-                .map_err(|e| if ctl.check().is_err() { photocraft_engine::EngineError::Cancelled } else { photocraft_engine::EngineError::Other(e) })?;
+            let result = match work {
+                SaveWork::Write(save) => save(&snapshot, &target, &settings, &ctl),
+                #[cfg(windows)]
+                SaveWork::Confirm(file) => ctl.commit().and_then(|()| {
+                    let claim = file.confirm()?;
+                    *worker.published_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(crate::app::SavedFilePublication::Guarded(claim));
+                    Ok(Vec::new())
+                }),
+            };
             #[cfg(windows)]
             if ctl.destination.is_some() {
-                let claim = ctl
-                    .published
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take()
-                    .ok_or_else(|| photocraft_engine::EngineError::Other("the save did not publish through its update file reservation".into()))?;
-                if !copy {
-                    *worker.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(claim);
+                use crate::update_file_ownership::VerifiedUpdateSave;
+
+                match ctl.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+                    Some(VerifiedUpdateSave::Durable(claim)) if !copy && result.is_ok() => {
+                        *worker.published_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(crate::app::SavedFilePublication::Guarded(claim));
+                    }
+                    Some(VerifiedUpdateSave::Unconfirmed { file, error }) => {
+                        if !copy {
+                            *worker.unconfirmed_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
+                        }
+                        return Err(photocraft_engine::EngineError::Other(error));
+                    }
+                    None if result.is_ok() => {
+                        return Err(photocraft_engine::EngineError::Other("the save did not publish through its update file reservation".into()));
+                    }
+                    _ => {}
+                }
+            } else if !copy && result.is_ok() {
+                let identity = ctl.ordinary_publication.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                if let Some(identity) = identity {
+                    *worker.published_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(crate::app::SavedFilePublication::Ordinary(identity));
                 }
             }
-            Ok(warnings)
+            result.map_err(|e| if ctl.check().is_err() { photocraft_engine::EngineError::Cancelled } else { photocraft_engine::EngineError::Other(e) })
         },
         move |_, warnings: Vec<String>| Ok(json!({"path": result_path, "warnings": warnings})),
     );
-    match started.map_err(|e| e.to_string())? {
-        Started::Done(v) => {
+    match started {
+        Err(error) => {
+            #[cfg(windows)]
+            keep_unconfirmed_file(app, doc, tab, revision, &state);
+            Err(error.to_string())
+        }
+        Ok(Started::Done(v)) => {
             let warnings = warnings_of(&v);
             let file = SavedFile {
                 path: &path,
                 #[cfg(windows)]
-                published: state.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
+                published: state.published_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
             };
             let kind = if automation { SaveKind::Automation } else { SaveKind::User };
             app.record_save(doc, revision, file, &warnings, copy, kind);
             Ok(Some((path, warnings)))
         }
-        Started::Job(job) => {
+        Ok(Started::Job(job)) => {
             // Preferences › File Handling › Save in Background, read when the save starts.
             let foreground = !app.session.prefs().file_handling.save_in_background;
-            app.jobs.saves.push(SaveJob { job, doc, revision, path, copy, automation, state, ended: false, foreground });
+            app.jobs.saves.push(SaveJob {
+                job,
+                doc,
+                #[cfg(windows)]
+                tab,
+                revision,
+                path,
+                copy,
+                automation,
+                state,
+                ended: false,
+                foreground,
+            });
             // Control and MCP requests wait on it, as for other jobs.
             app.jobs.last_started = Some(job);
             // The status bar's progress readout names the save; clear any old message.
@@ -555,6 +652,13 @@ fn warnings_of(v: &Value) -> Vec<String> {
     v.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
 }
 
+#[cfg(windows)]
+fn keep_unconfirmed_file(app: &mut PhotocraftApp, doc: DocId, tab: photocraft_engine::OpenTabId, revision: u64, state: &SaveState) {
+    if let Some(file) = state.unconfirmed_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        app.remember_unconfirmed_update_save(doc, tab, revision, file);
+    }
+}
+
 /// A background save ended: record it, or report why not. The close prompt waiting on it moves
 /// on, or asks again.
 fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, label: &str, outcome: JobOutcome) {
@@ -563,15 +667,30 @@ fn finish_save(app: &mut PhotocraftApp, ctx: &egui::Context, save: SaveJob, labe
             let file = SavedFile {
                 path: &save.path,
                 #[cfg(windows)]
-                published: save.state.published_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
+                published: save.state.published_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(),
             };
+            #[cfg(windows)]
+            let guarded = matches!(file.published.as_ref(), Some(crate::app::SavedFilePublication::Guarded(_)));
+            #[cfg(windows)]
+            if file.published.is_some() && app.session.tracked(save.doc).is_none_or(|state| state.open_tab_id() != save.tab) {
+                // The file write can finish after its tab closes. A reopened tab must not
+                // inherit the save record or authorize a fresh open in another editor.
+                close_after_saves(app, ctx);
+                return;
+            }
             let kind = if save.automation { SaveKind::Automation } else { SaveKind::User };
             app.record_save(save.doc, save.revision, file, &warnings_of(&v), save.copy, kind);
+            #[cfg(windows)]
+            if guarded && app.session.tracked(save.doc).is_some_and(|state| state.open_tab_id() == save.tab) {
+                *save.state.completed_update_file.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = app.saved_update_document(save.doc).ok();
+            }
             if !save.copy {
                 crate::discard_ui::saved_document(app, ctx, save.doc);
             }
         }
         JobOutcome::Failed(err) => {
+            #[cfg(windows)]
+            keep_unconfirmed_file(app, save.doc, save.tab, save.revision, &save.state);
             // Don't close the window over the error.
             app.jobs.close_after_saves = false;
             notices::error(app, crate::i18n::fmt(tl!("Save failed: {error}"), &[("error", &err)]));
@@ -798,6 +917,12 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
         JobOutcome::Done(_) if cancelled_batch => {
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
             app.ui.status_error = false;
+        }
+        JobOutcome::Done(ref result) if e.command == "file.automate.batch" => {
+            app.sync_views();
+            app.ui.status = e.label;
+            app.ui.status_error = false;
+            crate::dialogs::batch_result(app, result);
         }
         JobOutcome::Done(_) => {
             app.sync_views();

@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, SyncSender},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -15,6 +15,7 @@ use super::{ExplicitUpdateOffer, GrantedDocument};
 // Allow the UTF-8 representation of a long Windows path while bounding each complete message.
 const MAX_FRAME_BYTES: usize = 256 * 1024;
 const FIRST_OFFER: u64 = 1;
+const FIRST_NEW_DOCUMENT: u64 = FIRST_OFFER + 1;
 const EDITOR_REPLY_LIMIT: Duration = Duration::from_secs(45);
 
 /// The document exchange bound to the nonce of an already authenticated desktop launch.
@@ -59,6 +60,76 @@ enum ReceiptOutcome {
     Refused { reason: String },
 }
 
+/// One New Document dialog request, delivered on a native editor's UI thread.
+pub struct UpdateNewDocumentRequest {
+    deadline: Instant,
+    reply: mpsc::Sender<NewDocumentOutcome>,
+}
+
+impl UpdateNewDocumentRequest {
+    pub fn new(deadline: Instant) -> (Self, mpsc::Receiver<NewDocumentOutcome>) {
+        let (reply, result) = mpsc::channel();
+        (Self { deadline, reply }, result)
+    }
+
+    pub fn expired(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    pub fn complete(self, outcome: NewDocumentOutcome) {
+        let _ = self.reply.send(outcome);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NewDocumentOutcome {
+    Shown,
+    Refused(String),
+    Unavailable(String),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NewDocumentCommand {
+    launch_nonce: String,
+    sequence: u64,
+    action: NewDocumentAction,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NewDocumentAction {
+    ShowNewDocument,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NewDocumentReceipt {
+    launch_nonce: String,
+    sequence: u64,
+    outcome: NewDocumentResult,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+enum NewDocumentResult {
+    Shown {},
+    Refused { reason: String },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveredNewDocumentReady {
+    launch_nonce: String,
+    state: RecoveredNewDocumentState,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RecoveredNewDocumentState {
+    RecoveryDrained,
+}
+
 impl ExplicitUpdateChannel {
     /// Bind the one-document exchange to the nonce verified by the desktop startup handshake.
     pub fn new(launch_nonce: String) -> Result<Self, String> {
@@ -70,11 +141,11 @@ impl ExplicitUpdateChannel {
 
     /// Offer one file after the source claims are installed, on the admitted child's pipes.
     /// Call from the host's worker, which enforces the overall process and pipe deadline.
-    pub fn offer(self, path: String, output: &mut impl Write, input: &mut impl BufRead) -> OfferOutcome {
+    pub fn offer(&self, path: String, output: &mut impl Write, input: &mut impl BufRead) -> OfferOutcome {
         if !super::is_native_update_document_path(&path) {
             return OfferOutcome::NotSent("the selected file is not an absolute PhotoCraft document path".into());
         }
-        let offer = Offer { launch_nonce: self.launch_nonce, sequence: FIRST_OFFER, path };
+        let offer = Offer { launch_nonce: self.launch_nonce.clone(), sequence: FIRST_OFFER, path };
         let frame = match encode(&offer) {
             Ok(frame) => frame,
             Err(error) => return OfferOutcome::NotSent(error),
@@ -98,13 +169,13 @@ impl ExplicitUpdateChannel {
     /// The caller creates the bounded editor channel and starts this worker only after readiness.
     /// `authorize` must provide the attested file revision and reservation before forwarding.
     pub fn receive(
-        self,
+        &self,
         input: &mut impl BufRead,
         output: &mut impl Write,
         editor: SyncSender<ExplicitUpdateOffer>,
         context: &egui::Context,
         authorize: impl FnOnce(&str) -> Result<GrantedDocument, String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let reply_finished = Arc::new(AtomicBool::new(false));
         let result = self.receive_inner(input, output, &editor, context, authorize, Arc::clone(&reply_finished));
         // A known refusal can close the empty window only after the wire reply was attempted.
@@ -116,14 +187,14 @@ impl ExplicitUpdateChannel {
     }
 
     fn receive_inner(
-        self,
+        &self,
         input: &mut impl BufRead,
         output: &mut impl Write,
         editor: &SyncSender<ExplicitUpdateOffer>,
         context: &egui::Context,
         authorize: impl FnOnce(&str) -> Result<GrantedDocument, String>,
         reply_finished: Arc<AtomicBool>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let offer: Offer = read(input)?;
         if offer.launch_nonce != self.launch_nonce || offer.sequence != FIRST_OFFER {
             return Err("the file offer does not match the admitted update launch".into());
@@ -142,8 +213,97 @@ impl ExplicitUpdateChannel {
                 }
             }
         };
-        let bytes = encode(&Receipt { launch_nonce: self.launch_nonce, sequence: offer.sequence, outcome })?;
-        output.write_all(&bytes).and_then(|()| output.flush()).map_err(|error| error.to_string())
+        let opened = matches!(outcome, ReceiptOutcome::Open {});
+        let bytes = encode(&Receipt { launch_nonce: self.launch_nonce.clone(), sequence: offer.sequence, outcome })?;
+        output.write_all(&bytes).and_then(|()| output.flush()).map_err(|error| error.to_string())?;
+        Ok(opened)
+    }
+
+    /// Wait for the new child to finish draining ordinary profile recovery after the startup Ready.
+    pub fn await_recovered_new_document_route(&self, input: &mut impl BufRead) -> Result<(), String> {
+        let ready: RecoveredNewDocumentReady = read(input)?;
+        if ready.launch_nonce != self.launch_nonce {
+            return Err("the recovered New Document route does not match this launch".into());
+        }
+        Ok(())
+    }
+
+    /// The UI signals only after the recovered profile's startup work has drained.
+    pub fn announce_recovered_new_document_route(&self, drained: mpsc::Receiver<()>, on_ready: impl FnOnce(), output: &mut impl Write) -> Result<(), String> {
+        drained.recv_timeout(EDITOR_REPLY_LIMIT).map_err(|error| error.to_string())?;
+        on_ready();
+        let frame = encode(&RecoveredNewDocumentReady { launch_nonce: self.launch_nonce.clone(), state: RecoveredNewDocumentState::RecoveryDrained })?;
+        output.write_all(&frame).and_then(|()| output.flush()).map_err(|error| error.to_string())
+    }
+
+    /// Run on the source worker after B confirms Open or its recovered route announces readiness.
+    pub fn send_new_documents(
+        &self,
+        requests: mpsc::Receiver<UpdateNewDocumentRequest>,
+        output: &mut impl Write,
+        input: &mut impl BufRead,
+        context: &egui::Context,
+    ) {
+        let mut sequence = FIRST_NEW_DOCUMENT;
+        while let Ok(request) = requests.recv() {
+            if request.expired() {
+                continue;
+            }
+            let result = self.show_new_document(sequence, output, input);
+            let keep_channel = !matches!(result, NewDocumentOutcome::Unavailable(_));
+            request.complete(result);
+            context.request_repaint();
+            if !keep_channel {
+                break;
+            }
+            let Some(next) = sequence.checked_add(1) else { break };
+            sequence = next;
+        }
+    }
+
+    /// Run on the admitted child's inherited pipe. Only the UI thread can acknowledge opening a dialog.
+    pub fn receive_new_documents(
+        &self,
+        input: &mut impl BufRead,
+        output: &mut impl Write,
+        editor: SyncSender<UpdateNewDocumentRequest>,
+        context: &egui::Context,
+    ) -> Result<(), String> {
+        let mut sequence = FIRST_NEW_DOCUMENT;
+        while !input.fill_buf().map_err(|error| error.to_string())?.is_empty() {
+            let command: NewDocumentCommand = read(input)?;
+            if command.launch_nonce != self.launch_nonce || command.sequence != sequence {
+                return Err("the new document request does not match the admitted update launch".into());
+            }
+            let (request, reply) = UpdateNewDocumentRequest::new(Instant::now() + EDITOR_REPLY_LIMIT);
+            editor.try_send(request).map_err(|_| "the updated editor cannot show New Document")?;
+            context.request_repaint();
+            let outcome = match reply.recv_timeout(EDITOR_REPLY_LIMIT).map_err(|error| error.to_string())? {
+                NewDocumentOutcome::Shown => NewDocumentResult::Shown {},
+                NewDocumentOutcome::Refused(reason) => NewDocumentResult::Refused { reason },
+                NewDocumentOutcome::Unavailable(reason) => return Err(reason),
+            };
+            let bytes = encode(&NewDocumentReceipt { launch_nonce: self.launch_nonce.clone(), sequence, outcome })?;
+            output.write_all(&bytes).and_then(|()| output.flush()).map_err(|error| error.to_string())?;
+            sequence = sequence.checked_add(1).ok_or("the new document request sequence is exhausted")?;
+        }
+        Ok(())
+    }
+
+    fn show_new_document(&self, sequence: u64, output: &mut impl Write, input: &mut impl BufRead) -> NewDocumentOutcome {
+        let mut exchange = || {
+            let bytes = encode(&NewDocumentCommand { launch_nonce: self.launch_nonce.clone(), sequence, action: NewDocumentAction::ShowNewDocument })?;
+            output.write_all(&bytes).and_then(|()| output.flush()).map_err(|error| error.to_string())?;
+            let receipt: NewDocumentReceipt = read(input)?;
+            if receipt.launch_nonce != self.launch_nonce || receipt.sequence != sequence {
+                return Err("the new document receipt does not match its request".to_owned());
+            }
+            Ok(match receipt.outcome {
+                NewDocumentResult::Shown {} => NewDocumentOutcome::Shown,
+                NewDocumentResult::Refused { reason } => NewDocumentOutcome::Refused(reason),
+            })
+        };
+        exchange().unwrap_or_else(NewDocumentOutcome::Unavailable)
     }
 }
 
@@ -205,6 +365,48 @@ mod tests {
         let mut sent = Vec::new();
         assert_eq!(ExplicitUpdateChannel::new(nonce).unwrap().offer(ORDINARY.into(), &mut sent, &mut receipt.as_slice()), OfferOutcome::Open);
         assert_eq!(sent, request);
+    }
+
+    #[test]
+    fn recovered_new_document_route_requires_a_matching_drained_reply() {
+        let channel = ExplicitUpdateChannel::new("17".repeat(32)).unwrap();
+        let other = ExplicitUpdateChannel::new("31".repeat(32)).unwrap();
+        let (ready, drained) = mpsc::channel();
+        ready.send(()).unwrap();
+        let mut frame = Vec::new();
+        channel.announce_recovered_new_document_route(drained, || {}, &mut frame).unwrap();
+        assert!(channel.await_recovered_new_document_route(&mut frame.as_slice()).is_ok());
+        assert!(other.await_recovered_new_document_route(&mut frame.as_slice()).is_err());
+        assert!(channel.await_recovered_new_document_route(&mut &b""[..]).is_err());
+
+        let (ready, disconnected) = mpsc::channel();
+        drop(ready);
+        let mut incomplete = Vec::new();
+        assert!(channel.announce_recovered_new_document_route(disconnected, || panic!("recovery has not drained"), &mut incomplete).is_err());
+        assert!(incomplete.is_empty());
+    }
+
+    #[test]
+    fn new_document_requires_the_native_reply_and_uses_a_separate_sequence() {
+        let nonce = "17".repeat(32);
+        let ctx = egui::Context::default();
+        let channel = ExplicitUpdateChannel::new(nonce.clone()).unwrap();
+        let command =
+            encode(&NewDocumentCommand { launch_nonce: nonce.clone(), sequence: FIRST_NEW_DOCUMENT, action: NewDocumentAction::ShowNewDocument }).unwrap();
+        let (send, requests) = mpsc::sync_channel::<UpdateNewDocumentRequest>(1);
+        let mut wire_reply = Vec::new();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let request = requests.recv().unwrap();
+                assert!(!request.expired());
+                request.complete(NewDocumentOutcome::Shown);
+            });
+            channel.receive_new_documents(&mut command.as_slice(), &mut wire_reply, send, &ctx).unwrap();
+        });
+        let mut written = Vec::new();
+        assert_eq!(channel.show_new_document(FIRST_NEW_DOCUMENT, &mut written, &mut wire_reply.as_slice()), NewDocumentOutcome::Shown);
+        assert_eq!(written, command);
+        assert!(matches!(channel.show_new_document(FIRST_NEW_DOCUMENT + 1, &mut Vec::new(), &mut wire_reply.as_slice()), NewDocumentOutcome::Unavailable(_)));
     }
 
     #[test]

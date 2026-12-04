@@ -42,7 +42,7 @@ fn short_socket_path(tag: &str) -> PathBuf {
 
 /// The loopback port the primary under `dir` listens on.
 fn port_of(dir: &Path) -> u16 {
-    match read_info(dir).unwrap().0 {
+    match read_info(dir).unwrap().endpoint {
         Endpoint::Port(port) => port,
         #[cfg(unix)]
         Endpoint::Socket(path) => panic!("expected a loopback port, found {}", path.display()),
@@ -66,6 +66,40 @@ fn second_launch_hands_its_paths_to_the_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
+#[test]
+fn update_forwarding_requires_a_live_confirmed_listener() {
+    let folder = tempfile::tempdir().unwrap();
+    let route = folder.path().join("private-updated-editor");
+    let paths = vec![r"E:\Fixture\queued.pcraft".to_owned()];
+    assert!(forward_active(&route, &paths, || Ok(())).is_err());
+    assert!(!route.exists());
+
+    let primary = primary(&route);
+    let ctx = egui::Context::default();
+    let mut ui = primary.connect_update(&ctx);
+    assert!(forward_active(&route, &paths, || Err("wrong process".into())).is_err());
+    assert!(ui().is_empty());
+
+    let client = std::thread::spawn({
+        let route = route.clone();
+        let paths = paths.clone();
+        move || forward_active(&route, &paths, || Ok(()))
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let event = loop {
+        if let Some(event) = ui().into_iter().next() {
+            break event;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(event, OsEvent::Open(paths.clone()));
+    client.join().unwrap().unwrap();
+    primary.shutdown();
+    assert!(forward_active(&route, &paths, || Ok(())).is_err());
+}
+
 #[test]
 fn simultaneous_launches_all_land_in_one_instance() {
     let dir = temp_dir("race");
@@ -85,6 +119,7 @@ fn simultaneous_launches_all_land_in_one_instance() {
             match launch {
                 Launch::Primary(p) => primaries.push(p),
                 Launch::Forwarded => forwarded += 1,
+                Launch::Unconfirmed(reason) => panic!("unconfirmed: {reason}"),
                 Launch::Standalone(reason) => panic!("standalone: {reason}"),
             }
         }
@@ -110,7 +145,7 @@ fn a_crashed_instance_leaves_nothing_in_the_way() {
     // instance.json from a process that is gone; the lock is free.
     std::fs::write(dir.join(INFO_FILE), r#"{"port":1,"token":"x","pid":1}"#).unwrap();
     let primary = primary(&dir);
-    assert!(read_info(&dir).is_some_and(|(endpoint, _)| endpoint != Endpoint::Port(1)));
+    assert!(read_info(&dir).is_some_and(|contact| contact.endpoint != Endpoint::Port(1)));
     drop(primary);
     // Released with the handle, as on process exit.
     assert!(matches!(claim_with(&dir, &[], FAST), Launch::Primary(_)));
@@ -135,11 +170,11 @@ fn a_launch_waiting_on_a_closing_instance_takes_over() {
     primary.shutdown();
     let Launch::Primary(next) = waiting.join().unwrap() else { panic!("the waiting launch becomes the primary") };
     // After shutdown new connections are refused too. (Read before the drop, which removes the file.)
-    let (endpoint, token) = read_info(&dir).unwrap();
+    let contact = read_info(&dir).unwrap();
     drop(next);
     drop(primary);
     let short = Instant::now() + Duration::from_millis(300);
-    assert!(send(&endpoint, &token, &["b.psd".into()], short).is_err());
+    assert!(send(&contact, &["b.psd".into()], short).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -318,6 +353,100 @@ fn an_unreachable_instance_falls_back_to_a_standalone_launch() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_lost_receipt_stops_the_launch_after_the_other_instance_received_the_paths() {
+    let dir = temp_dir("lost-receipt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let held = File::create(dir.join(LOCK_FILE)).unwrap();
+    held.lock().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let token = generate_token().unwrap();
+    write_info(&dir, &Endpoint::Port(listener.local_addr().unwrap().port()), &token).unwrap();
+    let waiting = launch(&dir, &["a.psd"], TIMING);
+    accept_open_without_receipt(&listener, &token, &["a.psd"]);
+    drop(listener);
+    assert!(matches!(waiting.join().unwrap(), Launch::Unconfirmed(_)));
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_updated_editor_can_take_files_without_confirming_the_launch() {
+    let folder = tempfile::tempdir().unwrap();
+    let held = File::create(folder.path().join(LOCK_FILE)).unwrap();
+    held.lock().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let token = generate_token().unwrap();
+    write_info(folder.path(), &Endpoint::Port(listener.local_addr().unwrap().port()), &token).unwrap();
+    let client_dir = folder.path().to_owned();
+    let file = r"E:\Fixture\once.pcraft";
+    let client = std::thread::spawn(move || forward_active(&client_dir, &[file.into()], || Ok(())));
+    accept_open_without_receipt(&listener, &token, &[file]);
+    assert!(matches!(client.join().unwrap(), Err(SendError::Unconfirmed(_))));
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_reconnected_editor_only_accepts_new_document_for_its_live_listener() {
+    let folder = tempfile::tempdir().unwrap();
+    let (requests, editor) = sync_channel(1);
+    let broker = bind_update_new_document(folder.path(), requests, &egui::Context::default(), None).unwrap();
+    let pid = std::process::id();
+    assert!(matches!(forward_new_document(folder.path(), pid.saturating_add(1), || panic!("incorrect listener PID")), NewDocumentOutcome::Unavailable(_)));
+    assert!(matches!(forward_new_document(folder.path(), pid, || Err("stale writer".into())), NewDocumentOutcome::Unavailable(_)));
+
+    let contact = read_info(folder.path()).unwrap();
+    let send_unaccepted = |message| {
+        let deadline = Instant::now() + FAST.handoff;
+        let mut stream = Stream::connect(&contact.endpoint, FAST.handoff).unwrap();
+        write_message(&mut stream, &message, deadline).unwrap();
+        assert!(read_request(&stream, deadline).is_none(), "the private listener must drop this request");
+    };
+    send_unaccepted(json!({"token": generate_token().unwrap(), "new_document": true, "wait_ms": 200}));
+    send_unaccepted(json!({"token": contact.token, "new_document": true, "open": ["unexpected.pcraft"], "wait_ms": 200}));
+    assert!(editor.try_recv().is_err());
+
+    let route = folder.path().to_owned();
+    let fresh_source = std::thread::spawn(move || forward_new_document(&route, pid, || Ok(())));
+    editor.recv_timeout(FAST.handoff).unwrap().complete(NewDocumentOutcome::Shown);
+    assert_eq!(fresh_source.join().unwrap(), NewDocumentOutcome::Shown);
+
+    let route = folder.path().to_owned();
+    let fresh_source = std::thread::spawn(move || forward_new_document(&route, pid, || Ok(())));
+    drop(editor.recv_timeout(FAST.handoff).unwrap());
+    assert!(matches!(fresh_source.join().unwrap(), NewDocumentOutcome::Unavailable(_)));
+    assert!(editor.try_recv().is_err(), "a lost receipt must not send the same request again");
+    broker.shutdown();
+    assert!(matches!(forward_new_document(folder.path(), pid, || Ok(())), NewDocumentOutcome::Unavailable(_)));
+}
+
+fn accept_open_without_receipt(listener: &TcpListener, token: &str, expected: &[&str]) {
+    let deadline = Instant::now() + TIMING.request;
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                break Stream::Tcp(stream);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "the launch never connected");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    };
+    let probe = read_request(&stream, deadline).unwrap();
+    assert!(serde_json::from_str::<Value>(&probe).unwrap().get("open").is_none(), "files were sent before the receiver was ready");
+    write_message(&mut stream, &json!({"ready": true}), deadline).unwrap();
+    let request = read_request(&stream, deadline).unwrap();
+    assert_eq!(parse_request(&request, token).unwrap().0, expected);
+    // The receiver got the paths, but the connection disappears before its receipt.
+}
+
 /// Review of #3755, point 2 and the smaller points: who takes part in single-instance.
 #[test]
 fn only_per_user_launches_without_process_options_take_part() {
@@ -367,8 +496,9 @@ fn a_sandboxed_second_launch_hands_its_paths_over_a_unix_socket() {
     assert_eq!(drain(&mut ui, 1), vec![OsEvent::Open(paths.to_vec())]);
     assert!(matches!(second.join().unwrap(), Launch::Forwarded));
     // The token still gates the socket.
-    let (endpoint, _) = read_info(&dir).unwrap();
-    assert!(send(&endpoint, "not the token", &["x.psd".into()], Instant::now() + FAST.handoff).is_err());
+    let mut contact = read_info(&dir).unwrap();
+    contact.token = "not the token".into();
+    assert!(send(&contact, &["x.psd".into()], Instant::now() + FAST.handoff).is_err());
     primary.shutdown();
     assert!(!socket.exists(), "shutdown removes the socket file");
     // The next primary binds the same path; the old one's drop (a second shutdown) must leave it.
@@ -396,6 +526,7 @@ fn a_crashed_primary_s_socket_file_does_not_block_the_next_one() {
     let primary = match claim_in(&dir, &["a.psd".into()], FAST, &Transport::Socket(socket.clone())) {
         Launch::Primary(p) => p,
         Launch::Forwarded => panic!("nothing was listening"),
+        Launch::Unconfirmed(e) => panic!("{e}"),
         Launch::Standalone(e) => panic!("{e}"),
     };
     assert!(std::fs::metadata(&socket).unwrap().file_type().is_socket());

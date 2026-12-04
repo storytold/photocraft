@@ -285,6 +285,46 @@ impl FileIdentity {
     }
 }
 
+/// Metadata handle pinned to the physical file an ordinary Windows save wrote.
+#[cfg(windows)]
+pub struct FilePublication {
+    observer: std::fs::File,
+    written: FileIdentity,
+}
+
+#[cfg(windows)]
+impl FilePublication {
+    /// Capture the staging file's identity from the writer and retain only an attribute handle.
+    /// The writer closes before Windows can carry the old file's metadata through ReplaceFile.
+    pub fn observe(staging: &std::path::Path, writer: std::fs::File) -> Option<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let writing = FileIdentity::of_handle(&writer).ok()?;
+        let file_id = writing.windows_file_id?;
+        let observer = std::fs::OpenOptions::new().access_mode(0).open(staging).ok()?;
+        let before_close = FileIdentity::of_handle(&observer).ok()?;
+        if before_close.windows_file_id != Some(file_id) {
+            return None;
+        }
+        drop(writer);
+        let written = FileIdentity::of_handle(&observer).ok()?;
+        if written.windows_file_id != Some(file_id) || written.len != writing.len {
+            return None;
+        }
+        Some(Self { observer, written })
+    }
+
+    /// Verify that the destination names the physical file pinned by the writer. The final
+    /// metadata comes from that same handle after Windows finishes the replacement.
+    pub fn verify(self, path: &std::path::Path) -> Option<FileIdentity> {
+        let published = FileIdentity::of_handle(&self.observer).ok()?;
+        if published.windows_file_id != self.written.windows_file_id || published.len != self.written.len {
+            return None;
+        }
+        (FileIdentity::of_path(path).ok()? == published).then_some(published)
+    }
+}
+
 /// The import note for a file whose horizontal and vertical resolutions (`x`, `y`, in pixels per
 /// inch) differ: a document has one resolution, so it keeps the horizontal one and saves it on
 /// both axes (#1018). Differences under 0.01 ppi are below what the warning can show.
@@ -883,7 +923,7 @@ pub fn import_file_for_open_verified(
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
 ) -> Result<(ImportResult, bool), IoError> {
-    import_verified_file(name, path, expected, false, opts, ctl, identity_out)
+    import_verified_file(name, path, expected, None, opts, ctl, identity_out)
 }
 
 /// Opens the claimed file with the native document decoder. The claim must include the Windows
@@ -895,11 +935,12 @@ pub fn import_claimed_native_document(
     claim: &FileIdentity,
     opts: &ImportOptions,
     ctl: &photocraft_raster::Interrupt,
+    content_digest: &mut Option<String>,
 ) -> Result<(ImportResult, bool), IoError> {
     if claim.windows_file_id.is_none() {
         return Err(IoError::SourceChanged);
     }
-    import_verified_file(name, path, Some(claim), true, opts, ctl, &mut None)
+    import_verified_file(name, path, Some(claim), Some(content_digest), opts, ctl, &mut None)
 }
 
 #[cfg(any(unix, windows))]
@@ -907,7 +948,7 @@ fn import_verified_file(
     name: &str,
     path: &std::path::Path,
     expected: Option<&FileIdentity>,
-    native_document_only: bool,
+    content_digest: Option<&mut Option<String>>,
     opts: &ImportOptions,
     ctl: &photocraft_raster::Interrupt,
     identity_out: &mut Option<FileIdentity>,
@@ -924,12 +965,13 @@ fn import_verified_file(
     // the identity from it after parsing, and never from a path that may point elsewhere now.
     let watch = source.file().try_clone().map_err(read_failed)?;
     let mut magic = [0u8; 4];
-    let psd = !native_document_only
+    let psd = content_digest.is_none()
         && !has_extension(name, photocraft_format::EXTENSION)
         && craft_psd::ReadAt::read_at(&source, 0, &mut magic).is_ok()
         && is_psd(&magic);
-    let result = if native_document_only {
+    let result = if let Some(content_digest) = content_digest {
         let bytes = photocraft_format::read::read_all(&mut source.file(), craft_psd::ReadAt::len(&source)).map_err(read_failed)?;
+        *content_digest = Some(blake3::hash(&bytes).to_hex().to_string());
         import_for_open_with_as(name, &bytes, Some(photocraft_format::EXTENSION), opts, ctl)
     } else if psd {
         import_source_with_options(name, craft_psd::Source::new(source), ctl, opts)

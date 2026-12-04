@@ -168,7 +168,9 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &str, from: usize, id: &str,
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
 /// command opens on `values`; the other editors take theirs from [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
-    if crate::sizing::is_sizing(command) {
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
+    } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if crate::filter_dialog::has_dialog(command)
         || crate::adjust_dialog::has_dialog(command)
@@ -199,6 +201,9 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         // opening the generic step editor over them.
         Err(Some(reason)) => return Err(reason),
         Err(None) => {}
+    }
+    if id == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
     let dialog = open_step_editor(app, id, &values)?;
     if !crate::sizing::is_sizing(id) {
@@ -963,6 +968,11 @@ pub(crate) struct PausedPlaybacks {
 }
 
 impl PausedPlaybacks {
+    #[cfg(windows)]
+    pub(crate) fn handoff_quiescent(&self) -> bool {
+        self.paused.is_empty() && self.timer.is_none()
+    }
+
     /// Allocate an opaque token retaining the action, resume position and captured authorization gate.
     pub(super) fn pause(&mut self, action: String, from: usize, gate: Option<Gate>) -> u64 {
         self.last = self.last.wrapping_add(1);

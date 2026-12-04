@@ -27,6 +27,11 @@ impl Session {
         &self.docs
     }
 
+    /// IDs of the documents still open, in the order they opened. Moving tabs does not change this order.
+    pub fn document_opening_order(&self) -> &[photocraft_doc::DocId] {
+        &self.open_document_order
+    }
+
     /// Changes whenever a document is opened, closed, renamed or moved to another position.
     pub fn documents_generation(&self) -> u64 {
         self.documents_generation
@@ -179,7 +184,7 @@ impl Session {
     pub fn move_document(&mut self, from: usize, to: usize) -> Option<usize> {
         let active = self.active().map(|d| d.doc.id);
         let to = move_item(&mut self.docs, from, to)?;
-        // The Window menu lists the documents by position: a move changes what each entry opens (#16252).
+        // A move changes the tab indices the Window menu's document commands target (#16252).
         if to != from {
             self.documents_generation = self.documents_generation.wrapping_add(1);
         }
@@ -220,11 +225,18 @@ impl Session {
     /// Add a document (from File → New, an import, etc.) and make it active.
     /// Preserve its identity unless an open document or a picked clone source reserves it.
     /// Identity-dependent callers must read the admitted document at the returned index.
-    pub fn add_document(&mut self, mut doc: Document, path: Option<String>) -> usize {
+    pub fn add_document(&mut self, doc: Document, path: Option<String>) -> usize {
+        self.add_document_avoiding_id(doc, path, None)
+    }
+
+    pub(crate) fn add_document_avoiding_id(&mut self, mut doc: Document, path: Option<String>, excluded: Option<photocraft_doc::DocId>) -> usize {
         // A saved copy can reuse a closed source's persisted ID. Give the new tab another ID so
         // a closed clone source stays invalid until the user explicitly picks a new source.
         // Persisted IDs can overlap the allocator, so check every replacement too.
-        while self.docs.iter().any(|st| st.doc.id == doc.id) || crate::registry::hooks().doc_id_reserved.iter().any(|reserved| reserved(self, doc.id)) {
+        while Some(doc.id) == excluded
+            || self.docs.iter().any(|st| st.doc.id == doc.id)
+            || crate::registry::hooks().doc_id_reserved.iter().any(|reserved| reserved(self, doc.id))
+        {
             doc.id = photocraft_doc::DocId::fresh();
         }
         self.open_document_order.push(doc.id);
@@ -309,6 +321,7 @@ impl Session {
         self.note_active_change();
         // The swatches follow the document now active, in or out of Quick Mask (#17490).
         self.sync_tools_quick_mask();
+        self.reset_automatic_recording_at_empty();
         Some(d)
     }
 }

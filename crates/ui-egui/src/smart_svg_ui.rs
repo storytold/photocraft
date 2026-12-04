@@ -59,6 +59,11 @@ pub(crate) struct State {
 }
 
 impl State {
+    #[cfg(windows)]
+    pub(crate) fn handoff_quiescent(&self) -> bool {
+        self.editing.is_empty() && self.pending.is_none() && !self.internal_once && self.dialog.is_none()
+    }
+
     /// True while the editor-choice dialog awaits OK or Cancel.
     pub(crate) fn modal_open(&self) -> bool {
         self.pending.is_some()

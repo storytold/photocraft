@@ -16,13 +16,15 @@ use std::sync::Arc;
 
 use photocraft_doc::{Document, LayerId};
 
+pub mod handoff;
 mod tiles;
 
 /// The layers a state targeted: the active ("key") layer and every selected layer. Undo and redo
 /// bring them back with the state's document, as the reference app does. Selecting layers is not
 /// a step of its own, so the session updates the current state's target with
 /// [`History::set_current_layers`] just before recording the next step (#1356).
-#[derive(Clone, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, craft_ui_macros::PlainData)]
+#[serde(deny_unknown_fields)]
 pub struct LayerTarget {
     pub active: Option<LayerId>,
     pub selected: Vec<LayerId>,

@@ -57,6 +57,12 @@ impl PhotocraftApp {
         if self.update_close_is_drained() {
             return;
         }
+        #[cfg(windows)]
+        if self.source_handoff_is_fenced() {
+            self.poll_update_observer();
+            craft::ui::shell::embed::logic(ctx, || discard_ui::close_decision(self));
+            return;
+        }
         self.cap_frame_rate();
         // Shortcuts run in this phase: a pass whose input carries an injected step acts for the
         // automation client here too.
@@ -76,13 +82,15 @@ impl PhotocraftApp {
         self.last_frame_time = now;
         #[cfg(windows)]
         if self.update_receiver_is_parked() {
-            if !ctx.input(|input| input.viewport().close_requested()) && !self.window_lost() {
+            if self.staged_session_handoff_revision().is_none() && !ctx.input(|input| input.viewport().close_requested()) && !self.window_lost() {
                 self.check_gpu(ctx);
             }
             self.poll_update_receiver(ctx);
             craft::ui::shell::embed::logic(ctx, || discard_ui::close_decision(self));
             return;
         }
+        #[cfg(windows)]
+        self.poll_update_session(ctx);
         self.sync_views();
         crate::brush_picker::note_recent(self);
         crate::memory_warning::tick(self, now);
@@ -104,6 +112,10 @@ impl PhotocraftApp {
         transform_tool::end_if_left(self);
         prefs_ui::tick(self, ctx, std::time::Instant::now());
         updates_ui::tick(self);
+        #[cfg(windows)]
+        if self.source_handoff_is_fenced() {
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::tick(self, ctx);
         monitor_status::poll_frame(self, ctx, frame);
@@ -150,7 +162,13 @@ impl PhotocraftApp {
         crate::file_open::log_drag_over(ctx, ctx.input(|i| i.raw.hovered_files.len()));
         self.place_next_dropped(ctx);
         #[cfg(windows)]
-        self.trim_update_file_claims();
+        {
+            self.trim_update_file_claims();
+            if let Some(mut recovery) = self.active_session_recovery.take() {
+                recovery.tick(self, std::time::Instant::now());
+                self.active_session_recovery = Some(recovery);
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let capture_unissued = self.poll_captures(ctx);
         #[cfg(target_arch = "wasm32")]
@@ -172,9 +190,12 @@ impl PhotocraftApp {
             return;
         }
         #[cfg(windows)]
-        if self.update_receiver_is_parked() {
-            ui.label(crate::update_receiver::waiting_message());
-            gpu_status::check_window(self, &ctx);
+        if let Some(reason) = self.update_input_refusal() {
+            ui.label(reason);
+            self.show_source_handoff_status(ui);
+            if self.update_receiver_is_parked() && self.staged_session_handoff_revision().is_none() {
+                gpu_status::check_window(self, &ctx);
+            }
             return;
         }
         // A real UI pass, not a hidden `run_logic` tick, which leaves these input values stale:
@@ -237,6 +258,7 @@ impl PhotocraftApp {
     /// The frame's UI, between `ui_start` and `finish_frame`.
     fn ui_body(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let home_escape_blocked = canvas::start_screen::home_escape_blocked(self, &ctx);
         // Each painting tool keeps its own brush (#218), so switch the active tool's brush in
         // before anything this frame reads it (the cursor, the options bar, a stroke).
         paint_mouse::sync_tool_brush(self);
@@ -293,7 +315,9 @@ impl PhotocraftApp {
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
-        crate::shortcuts::escape_keys(self, &ctx);
+        if !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
+            crate::shortcuts::escape_keys(self, &ctx);
+        }
         // A device lost while drawing this frame: switch to the CPU canvas before the next one.
         gpu_status::check(self, &ctx);
         // The tool's brush (settings and tip references) is remembered the same way. Like the

@@ -1,10 +1,27 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::{Arc, Document, History, LayerId, LayerTarget, channel_cmds, float_cmds, history_cmds, symmetry_cmds};
+
+pub(crate) mod handoff;
+
+/// Process-local identity of one opening of a tab. It is separate from the file's document ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::PlainData)]
+pub struct OpenTabId(u64);
+
+impl OpenTabId {
+    fn fresh() -> Self {
+        Self(NEXT_OPEN_TAB.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+static NEXT_OPEN_TAB: AtomicU64 = AtomicU64::new(1);
 
 /// Per-document editing state. Plain data: the session holds each in a `Tracked`, whose revision moves with every
 /// write, view state included.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
 pub struct DocState {
     inputs: DocStateInputs,
+    open_tab_id: OpenTabId,
     selected_cache: SelectedOrder,
     pub history: History,
     /// Anchor of range selection (the last plainly or command-clicked layer).
@@ -121,6 +138,11 @@ impl std::ops::Deref for DocState {
 }
 
 impl DocState {
+    /// Stable through edits, saves, renames and tab moves. Reopening starts a new tab.
+    pub fn open_tab_id(&self) -> OpenTabId {
+        self.open_tab_id
+    }
+
     /// Trim the history to its budget, counting the tiles only History panel snapshots hold
     /// against it too (#4530). Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {
@@ -152,6 +174,7 @@ impl DocState {
         let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target };
         Self {
             inputs: DocStateInputs { doc, active_layer, selected_layers: active_layer.into_iter().collect() },
+            open_tab_id: OpenTabId::fresh(),
             selected_cache: SelectedOrder::default(),
             history,
             layer_anchor: active_layer,

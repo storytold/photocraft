@@ -100,17 +100,45 @@ fn assert_row(s: &Session, y: i32, x0: i32, x1: i32, want: [f32; 3], tol: f32, w
 const LEVELS3: f32 = 3.0 / 255.0;
 
 /// Done when #1: the black spot (180,380, 40 x 40) dragged onto the checker (source at
-/// (140,120), the offset up and left) fills to the plain grey of its surroundings, for every
-/// Structure 1..7 and Color 0..10. No checker texture may appear.
-#[test]
-fn content_aware_patch_fills_the_black_spot_with_its_grey_surroundings_for_every_structure_and_color() {
-    for structure in 1..=7u8 {
-        for color in 0..=10u8 {
-            let s = patched([-40, -260], structure, color, 180, 380, 40, 40);
-            assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, &format!("structure {structure}, color {color}"));
-        }
+/// (140,120), the offset up and left) fills to the plain grey of its surroundings at `structure`,
+/// for every Color 0..10. No checker texture may appear.
+fn black_spot_fills_with_its_grey_surroundings(structure: u8) {
+    for color in 0..=10u8 {
+        let s = patched([-40, -260], structure, color, 180, 380, 40, 40);
+        assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, &format!("structure {structure}, color {color}"));
     }
 }
+
+/// Done when #2: the white spot (580,180, 40 x 40) dragged onto the red stripe (the issue's
+/// offset: the stripe lands under x 590..600 of the selection) fills to the plain green of its
+/// surroundings at `structure`, for every Color 0..10. No red stripe may appear.
+fn white_spot_fills_with_its_green_surroundings(structure: u8) {
+    for color in 0..=10u8 {
+        let s = patched([-195, 200], structure, color, 580, 180, 40, 40);
+        assert_row(&s, 200, 582, 618, [l8(40), l8(160), l8(60)], LEVELS3, &format!("structure {structure}, color {color}"));
+    }
+}
+
+/// Done when #1 and #2 for every Structure 1..7, one test per Structure: each case solves a fresh
+/// document, and all 77 of a spot in one test ran past the CI profile's time limit (#19377).
+macro_rules! every_structure {
+    ($($structure:literal => $name:ident),* $(,)?) => {
+        mod black_spot_fills_with_its_grey_surroundings {
+            $(#[test]
+            fn $name() {
+                super::black_spot_fills_with_its_grey_surroundings($structure);
+            })*
+        }
+        mod white_spot_fills_with_its_green_surroundings {
+            $(#[test]
+            fn $name() {
+                super::white_spot_fills_with_its_green_surroundings($structure);
+            })*
+        }
+    };
+}
+
+every_structure!(1 => structure_1, 2 => structure_2, 3 => structure_3, 4 => structure_4, 5 => structure_5, 6 => structure_6, 7 => structure_7);
 
 /// The depth the replaced test had (8 and 16): the black-spot cell at 16 bit, same window and
 /// the command's defaults - the fill runs at 16 bit and lands within the same 3 levels of the
@@ -122,19 +150,6 @@ fn content_aware_patch_fill_works_at_16_bits() {
     let r = s.execute("paint.patch", json!({"offset": [-40, -260], "contentAware": true})).unwrap();
     assert_eq!(r["contentAware"], json!(true));
     assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, "16 bit");
-}
-
-/// Done when #2: the white spot (580,180, 40 x 40) dragged onto the red stripe (the issue's
-/// offset: the stripe lands under x 590..600 of the selection) fills to the plain green of its
-/// surroundings, for every Structure 1..7 and Color 0..10. No red stripe may appear.
-#[test]
-fn content_aware_patch_fills_the_white_spot_with_its_green_surroundings_for_every_structure_and_color() {
-    for structure in 1..=7u8 {
-        for color in 0..=10u8 {
-            let s = patched([-195, 200], structure, color, 580, 180, 40, 40);
-            assert_row(&s, 200, 582, 618, [l8(40), l8(160), l8(60)], LEVELS3, &format!("structure {structure}, color {color}"));
-        }
-    }
 }
 
 /// Done when #3: only the selected area changes; the selection stays; the History step is the

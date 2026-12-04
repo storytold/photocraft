@@ -149,7 +149,7 @@ fn is_prompt<T: std::any::Any>(app: &PhotocraftApp, id: DialogId) -> bool {
 }
 
 fn is_unsaved(app: &PhotocraftApp, id: DialogId) -> bool {
-    host(app).get_by_id::<craft::ui::dialog::UnsavedChangesDialog>(id).is_some()
+    host(app).get_by_id::<craft::ui::dialog::HostedUnsavedChangesDialog>(id).is_some()
 }
 
 /// Whether confirming dialog `id` answers the unsaved-changes prompt with Save.
@@ -375,6 +375,9 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
             Err(e) => return Some(err(e)),
         }
     };
+    if crate::prefs_ui::recovery_snapshot_prompt(app) == Some(id) {
+        return Some(err("Choose whether to open the recovery copy in PhotoCraft."));
+    }
     Some(match req.method.as_str() {
         "ui.dialog.set" => set(app, ctx, id, p),
         "ui.dialog.confirm" => confirm(app, ctx, id, p),

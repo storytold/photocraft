@@ -29,6 +29,7 @@ use crate::{EngineError, Result, Session};
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
 mod convert_profile_same_tests;
+pub(crate) mod handoff;
 mod profile_dither;
 
 // ------------------------------------------------------------------ state

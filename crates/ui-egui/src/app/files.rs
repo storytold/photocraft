@@ -8,10 +8,17 @@ use super::{
 };
 use crate::{camera_raw_ui, dds_options_ui, jpeg_options_ui, targa_options_ui, tiff_options_ui};
 
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) enum SavedFilePublication {
+    Guarded(crate::update_file_ownership::UpdateDocumentClaim),
+    Ordinary(photocraft_io::FileIdentity),
+}
+
 pub(crate) struct SavedFile<'a> {
     pub(crate) path: &'a str,
     #[cfg(windows)]
-    pub(crate) published: Option<crate::update_file_ownership::UpdateDocumentClaim>,
+    pub(crate) published: Option<SavedFilePublication>,
 }
 
 impl<'a> From<&'a str> for SavedFile<'a> {
@@ -101,8 +108,8 @@ impl PhotocraftApp {
         order: Option<crate::jobs_ui::OpenOrder>,
     ) -> Result<Vec<String>, String> {
         #[cfg(windows)]
-        if self.update_receiver_is_parked() {
-            return Err(crate::update_receiver::waiting_message().into());
+        if let Some(reason) = self.update_input_refusal() {
+            return Err(reason.into());
         }
         #[cfg(windows)]
         if self.update_file_ownership.is_some() {
@@ -252,15 +259,18 @@ impl PhotocraftApp {
         }
         #[cfg(windows)]
         if let Some(state) = self.session.active()
-            && state.path.is_none()
-            && self.recovered_update_copies.contains(&state.doc.id)
+            && self.needs_update_draft_filename(state)
         {
             if path.is_some() || self.automation_input || self.session.authorize.is_some() || self.programmatic_playback {
-                return Err(tl!("Use Save As to choose a new file for the recovered draft.").into());
+                return Err(tl!("Use Save As to choose an unused PhotoCraft (.pcraft) file.").into());
             }
-            let doc = state.doc.id;
+            let (doc, tab) = (state.doc.id, state.open_tab_id());
+            if let Some(path) = &state.path {
+                let suggested = std::path::PathBuf::from(path);
+                return self.pick_update_save_as(&suggested, move |app, path| app.save_update_draft_file(doc, tab, path));
+            }
             let name = state.doc.name.clone();
-            return self.pick_recovered_update_copy(doc, &name);
+            return self.pick_update_draft_file(doc, tab, &name, self.recovered_update_copies.contains(&doc));
         }
         // Edit Contents documents save back into their smart object.
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
@@ -301,6 +311,18 @@ impl PhotocraftApp {
                 };
                 std::path::Path::new(source).with_extension(ext).to_string_lossy().into_owned()
             }
+        };
+        #[cfg(windows)]
+        let suggested = if self.update_file_ownership.is_some() && st.path.is_some() {
+            let path = std::path::Path::new(&suggested);
+            let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or(tl!("Untitled"));
+            let name = match path.extension().and_then(|extension| extension.to_str()) {
+                Some(extension) => format!("{stem}-copy.{extension}"),
+                None => format!("{stem}-copy"),
+            };
+            path.with_file_name(name).to_string_lossy().into_owned()
+        } else {
+            suggested
         };
         let doc = st.doc.id;
         self.pick_save(&suggested, move |app, path| {
@@ -635,12 +657,26 @@ impl PhotocraftApp {
         #[cfg(windows)]
         let destination = self.reserve_update_save(&path, false)?;
         let (doc, written, previous) = (st.doc.id, st.revision, st.saved_revision);
+        #[cfg(windows)]
+        let tab = st.open_tab_id();
         let export = self.services.export.as_ref().ok_or("no exporter configured")?;
         let (bytes, warnings) = export(&st.doc, &path, settings)?;
         #[cfg(windows)]
         let published = if let Some(destination) = destination {
-            destination.write_bytes(&bytes, &|_| {}).map_err(|error| error.to_string())?;
-            (!copy).then(|| destination.published()).transpose()?
+            let publication = destination.write_bytes(&bytes, &|_| {}).map_err(|error| error.to_string())?;
+            use crate::update_file_ownership::VerifiedUpdateSave;
+
+            match destination.published(publication)? {
+                VerifiedUpdateSave::Durable(claim) => (!copy).then_some(SavedFilePublication::Guarded(claim)),
+                VerifiedUpdateSave::Unconfirmed { file, error } => {
+                    if !copy {
+                        self.remember_unconfirmed_update_save(doc, tab, written, file);
+                    }
+                    return Err(error);
+                }
+            }
+        } else if let Some(write) = self.services.write_document.as_mut() {
+            write(&path, &bytes)?.filter(|_| !copy).map(SavedFilePublication::Ordinary)
         } else {
             self.services.write.as_mut().ok_or("no writer configured")?(&path, &bytes)?;
             None
@@ -655,6 +691,31 @@ impl PhotocraftApp {
         };
         self.record_save(doc, revision, file, &warnings, copy, SaveKind::User);
         Ok(Some((path, warnings)))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn retry_pending_update_save(
+        &mut self,
+        pending: std::sync::Arc<crate::update_file_ownership::PendingUpdateFile>,
+    ) -> Result<Value, String> {
+        if self.smart_svg.modal_open() {
+            return Err("Answer Edit SVG Contents before starting a save".into());
+        }
+        if self.save_options_open() {
+            return Err(SAVE_OPTIONS_OPEN.into());
+        }
+        let path = pending.path().to_owned();
+        if self.background_jobs {
+            return match jobs_ui::start_pending_update_save(self, pending)? {
+                Some((path, warnings)) => Ok(serde_json::json!({"path": path, "warnings": warnings})),
+                None => Ok(serde_json::json!({"path": path, "warnings": [], "pending": true, "job": self.jobs.last_started.map(|j| j.0)})),
+            };
+        }
+        let state = self.session.active().ok_or("no document")?;
+        let (doc, revision) = (state.doc.id, state.revision);
+        let claim = pending.confirm()?;
+        self.record_save(doc, revision, SavedFile { path: &path, published: Some(SavedFilePublication::Guarded(claim)) }, &[], false, SaveKind::User);
+        Ok(serde_json::json!({"path": path, "warnings": []}))
     }
 
     /// After `saver` was written to `path`, any other open document bound to that file no longer
@@ -711,10 +772,25 @@ impl PhotocraftApp {
     pub(crate) fn record_save(&mut self, doc: DocId, revision: u64, file: SavedFile<'_>, warnings: &[String], copy: bool, kind: SaveKind) {
         let path = file.path;
         #[cfg(windows)]
-        let opened_file = file.published.filter(|claim| !copy && claim.path() == path).map(|claim| {
-            let opened_file = photocraft_engine::jobs::OpenedFile { path: path.to_owned(), identity: claim.identity() };
-            self.remember_published_update_file(Some(claim));
-            opened_file
+        let opened_file = if copy || self.services.write_unconfirmed {
+            None
+        } else {
+            let identity = match file.published {
+                Some(SavedFilePublication::Guarded(claim)) if claim.path() == path => {
+                    let identity = claim.identity();
+                    self.remember_published_update_file(Some(claim));
+                    Some(identity)
+                }
+                Some(SavedFilePublication::Ordinary(identity)) => Some(identity),
+                _ => None,
+            };
+            identity.map(|identity| photocraft_engine::jobs::OpenedFile { path: path.to_owned(), identity, content_digest: None })
+        };
+        #[cfg(windows)]
+        let written_stamp = opened_file.as_ref().map(|opened| crate::FileStamp {
+            len: opened.identity.len,
+            modified: Some(opened.identity.modified),
+            windows_file_id: opened.identity.windows_file_id,
         });
         // Per-output Image Assets failures from the after-save hook, reported with this save (#11117).
         let mut asset_errors: Vec<String> = Vec::new();
@@ -735,7 +811,12 @@ impl PhotocraftApp {
         self.detach_others_from_file(path, doc);
         if !copy {
             #[cfg(windows)]
-            self.recovered_update_copies.remove(&doc);
+            {
+                self.recovered_update_copies.remove(&doc);
+                if self.session.tracked(doc).is_some_and(|state| state.revision == revision) {
+                    self.unconfirmed_update_saves.remove(&doc);
+                }
+            }
             // A background save may finish while another document is active (or after its
             // document was closed, when there is nothing left to record).
             let _ = self.with_document(doc, |app| {
@@ -745,10 +826,17 @@ impl PhotocraftApp {
                     if let Some(st) = app.session.active_mut() {
                         st.saved_revision = revision;
                         #[cfg(windows)]
-                        if !app.services.write_unconfirmed {
+                        {
                             st.opened_file = opened_file;
                         }
                     }
+                    #[cfg(windows)]
+                    if let Some(stamp) = written_stamp {
+                        app.disk_stamps.insert(doc, (path.to_owned(), stamp));
+                    } else {
+                        app.remember_stamp(doc, path);
+                    }
+                    #[cfg(not(windows))]
                     app.remember_stamp(doc, path);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
@@ -965,6 +1053,29 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn an_unconfirmed_save_cannot_reuse_the_tabs_previous_publication() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("document.pcraft");
+        std::fs::write(&path, b"existing file")?;
+        let identity = photocraft_io::FileIdentity::of_path(&path)?;
+        let path = path.to_str().unwrap();
+        let publication = || SavedFile { path, published: Some(SavedFilePublication::Ordinary(identity.clone())) };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 8, "height": 8}))?;
+        let state = app.session.active().unwrap();
+        let (doc, revision) = (state.doc.id, state.revision);
+        app.record_save(doc, revision, publication(), &[], false, SaveKind::User);
+        assert!(app.saved_update_document(doc).is_ok());
+
+        app.services.write_unconfirmed = true;
+        app.record_save(doc, revision, publication(), &[], false, SaveKind::User);
+        assert!(app.session.active().unwrap().opened_file.is_none());
+        assert!(app.saved_update_document(doc).is_err());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn save_completion_retains_the_published_identity_for_its_document() -> Result<(), Box<dyn std::error::Error>> {
         use crate::update_file_ownership::UpdateFileOwnership;
 
@@ -987,8 +1098,8 @@ mod tests {
         app.session.execute("file.new", json!({"width": 8, "height": 8}))?;
         let other = app.session.active().unwrap().doc.id;
 
-        app.record_save(doc, revision, SavedFile { path, published: Some(published) }, &[], false, SaveKind::User);
-        app.record_save(doc, revision, SavedFile { path: copy, published: Some(owner.claim_document(copy)?) }, &[], true, SaveKind::User);
+        app.record_save(doc, revision, SavedFile { path, published: Some(SavedFilePublication::Guarded(published)) }, &[], false, SaveKind::User);
+        app.record_save(doc, revision, SavedFile { path: copy, published: Some(SavedFilePublication::Guarded(owner.claim_document(copy)?)) }, &[], true, SaveKind::User);
 
         let source = app.session.documents().iter().find(|state| state.doc.id == doc).unwrap();
         assert_eq!(source.saved_revision, revision);

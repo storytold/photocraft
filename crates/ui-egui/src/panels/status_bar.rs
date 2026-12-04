@@ -6,6 +6,11 @@ use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, ShowContainer as _}
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::text::InvalidZoom;
+#[cfg(windows)]
+use craft::ui::{
+    contract::Show as _,
+    display::{Divider, Elide, Text},
+};
 
 use super::{PhotocraftApp, chrome_ui};
 
@@ -44,6 +49,8 @@ struct StatusProps<'a> {
     /// (a pan leaves it as it is); a document not yet shown has no readout.
     zoom: Option<f64>,
     message: Option<StatusMessage>,
+    #[cfg(windows)]
+    versions: Vec<String>,
     out: Outbox<'a, StatusEvent>,
 }
 
@@ -53,6 +60,8 @@ struct TrailingProps<'a> {
     render_path: Option<StatusMessage>,
     redraw: Option<Progress>,
     job: Option<Progress>,
+    #[cfg(windows)]
+    cancel_update: bool,
     out: Outbox<'a, StatusEvent>,
 }
 
@@ -66,6 +75,8 @@ enum StatusEvent {
     InvalidZoom(InvalidZoom),
     /// The job's Cancel was clicked.
     CancelJob,
+    #[cfg(windows)]
+    CancelUpdate,
 }
 
 /// The status bar, in the shell's status slot: the zoom readout of the active document and the latest status
@@ -86,16 +97,34 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .map(|(label, tip, command)| StatusMessage::new(label).tone(Tone::Warn).command(CommandRef::new(command)).tooltip(tip));
     let redraw = crate::background_redraw::progress(app);
     let progress = job.as_ref().map(|(_, progress)| progress.clone());
+    #[cfg(windows)]
+    let versions = version_labels(app.editor_versions(document.is_some()));
     // The bar may run each group more than once in a pass (it measures the trailing group first); each run sends into
     // its group's outbox, and the last of each kind of event applies below.
     let (mut body_sent, mut trailing_sent) = (Vec::new(), Vec::new());
     Bar::new("", BarKind::Status)
         .trailing(|ui, _| {
-            let props = TrailingProps { render_path: render_path.clone(), redraw: redraw.clone(), job: progress.clone(), out: Outbox::new(&mut trailing_sent) };
+            let props = TrailingProps {
+                render_path: render_path.clone(),
+                redraw: redraw.clone(),
+                job: progress.clone(),
+                #[cfg(windows)]
+                cancel_update: app.session_update_can_cancel(),
+                out: Outbox::new(&mut trailing_sent),
+            };
             let _ = MemoView::new("status-bar-trailing", props, trailing_view).show(ui);
         })
         .show(ui, |ui, _| {
-            let props = StatusProps { values: values.clone(), item, document, zoom, message: message.clone(), out: Outbox::new(&mut body_sent) };
+            let props = StatusProps {
+                values: values.clone(),
+                item,
+                document,
+                zoom,
+                message: message.clone(),
+                #[cfg(windows)]
+                versions: versions.clone(),
+                out: Outbox::new(&mut body_sent),
+            };
             let _ = MemoView::new("status-bar", props, body_view).show(ui);
         });
     let (mut picked, mut edited, mut invalid_zoom, mut cancelled) = (None, None, None, false);
@@ -105,6 +134,8 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             StatusEvent::Zoom(new) => edited = Some(new),
             StatusEvent::InvalidZoom(invalid) => invalid_zoom = Some(invalid),
             StatusEvent::CancelJob => cancelled = true,
+            #[cfg(windows)]
+            StatusEvent::CancelUpdate => app.cancel_session_update(),
         }
     }
     if let Some(picked) = picked {
@@ -132,6 +163,10 @@ fn trailing_view(props: &mut TrailingProps<'_>, ui: &mut egui::Ui) {
 
 /// The members of the status bar's trailing group: the render-path note, the background redraw and the job.
 fn trailing_members(props: &mut TrailingProps<'_>, ui: &mut egui::Ui) {
+    #[cfg(windows)]
+    if props.cancel_update && ui.button(tl!("Cancel update")).clicked() {
+        props.out.send(StatusEvent::CancelUpdate);
+    }
     if let Some(shown) = &props.render_path {
         shown.show(ui);
     }
@@ -175,6 +210,36 @@ fn body_members(props: &mut StatusProps<'_>, ui: &mut egui::Ui) {
     if let Some(shown) = &props.message {
         shown.show(ui);
     }
+    #[cfg(windows)]
+    for label in &props.versions {
+        show_version(ui, label);
+    }
+}
+
+#[cfg(windows)]
+fn version_labels(versions: crate::updates_ui::EditorVersions<'_>) -> Vec<String> {
+    let mut labels = Vec::with_capacity(3);
+    if let Some(version) = versions.editing {
+        labels.push(editing_label(version));
+    }
+    if let Some(label) = versions.new_document_label() {
+        labels.push(label);
+    }
+    if let Some(version) = versions.available {
+        labels.push(crate::i18n::fmt(tl!("Update {version} available"), &[("version", &version.to_string())]));
+    }
+    labels
+}
+
+#[cfg(windows)]
+fn editing_label(version: &str) -> String {
+    crate::i18n::fmt(tl!("Editing {version}"), &[("version", version)])
+}
+
+#[cfg(windows)]
+fn show_version(ui: &mut egui::Ui, label: &str) {
+    Divider::vertical().show(ui);
+    Text::new(label.to_owned()).elide(Elide::End).show(ui);
 }
 
 /// The status bar of a floating document window: the readout of its own document `doc` (the zoom field, then the item
@@ -196,6 +261,10 @@ pub(crate) fn document_window_status(app: &mut PhotocraftApp, ui: &mut egui::Ui,
                 zoomed
             });
             invalid_zoom = out.invalid_zoom;
+            #[cfg(windows)]
+            if let Some(version) = app.editor_versions(true).editing {
+                show_version(ui, &editing_label(version));
+            }
         }
     });
     if let Some(picked) = picked {

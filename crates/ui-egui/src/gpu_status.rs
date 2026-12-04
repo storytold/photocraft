@@ -122,10 +122,10 @@ fn save_for_recovery(app: &mut PhotocraftApp) -> Result<(), String> {
         .filter(|d| d.is_dirty())
         .map(|d| {
             #[cfg(windows)]
-            let update_file = app.autosave_update_file(d.path.as_deref());
+            let update_file = app.autosave_update_file(d);
             #[cfg(not(windows))]
             let update_file = None;
-            (d.doc.clone(), d.revision, d.path.clone(), update_file)
+            (d.clone(), update_file)
         })
         .collect();
     if jobs.is_empty() {
@@ -133,10 +133,10 @@ fn save_for_recovery(app: &mut PhotocraftApp) -> Result<(), String> {
     }
     // (document id, why) for each document not known to be saved.
     let mut failed: Vec<(u64, String)> = Vec::new();
-    let Some(save) = app.services.autosave.as_mut() else { return Err("no crash-recovery autosave".into()) };
-    for (doc, revision, path, update_file) in &jobs {
-        if let Err(e) = save(doc, *revision, path.as_deref(), update_file.clone()) {
-            failed.push((doc.id.0, format!("{}: {e}", doc.name)));
+    let ctx = app.ctx().clone();
+    for (state, update_file) in &jobs {
+        if let Err(e) = app.services.queue_autosave(state, &ctx, update_file.clone()) {
+            failed.push((state.doc.id.0, format!("{}: {e}", state.doc.name)));
         }
     }
     // Without a flush, only a service whose `autosave` reports the finished write can confirm it.
@@ -145,8 +145,13 @@ fn save_for_recovery(app: &mut PhotocraftApp) -> Result<(), String> {
         None if app.services.autosave_results.is_none() => Vec::new(),
         None => return Err("crash-recovery autosaves can't be waited for".into()),
     };
+    for (id, revision, _) in &outcomes {
+        app.prefs_rt.record_autosave_completion(*id, *revision);
+    }
     let confirm = app.services.flush_autosaves.is_some();
-    for (doc, revision, _, _) in &jobs {
+    for (state, _) in &jobs {
+        let doc = &state.doc;
+        let revision = &state.revision;
         if failed.iter().any(|(id, _)| *id == doc.id.0) {
             continue;
         }

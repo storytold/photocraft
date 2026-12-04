@@ -283,6 +283,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
                 width: p.width,
                 height: p.height,
                 source_mode: p.source_mode,
+                source_table: p.source_table.clone(),
                 surface: surface_m(&p.surface, sink),
             })
             .collect(),
@@ -690,6 +691,7 @@ impl Loader<'_> {
                 width: p.width,
                 height: p.height,
                 source_mode: p.source_mode,
+                source_table: p.source_table.clone(),
                 surface: self.surface(&p.surface)?,
             });
         }

@@ -62,16 +62,20 @@ impl Session {
     /// Runs synchronously, including job-capable commands (see [`jobs`]; [`Session::start`] runs
     /// those in the background).
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
+        let recorded = self.handoff_before_operation(id, &params);
         let before = self.active_layer_stamp();
         let result = self.dispatch(id, params, false);
         self.note_layer_change(before);
         // Undo, a document switch or a close can enter or leave Quick Mask too.
         self.sync_tools_quick_mask();
-        match result? {
-            jobs::Started::Done(v) => Ok(v),
+        let result = match result {
+            Err(error) => Err(error),
+            Ok(jobs::Started::Done(value)) => Ok(value),
             // Not reached: inline dispatch never starts a job. Waiting is still correct.
-            jobs::Started::Job(j) => self.wait_job(j),
-        }
+            Ok(jobs::Started::Job(job)) => self.wait_job(job),
+        };
+        self.handoff_after_operation(recorded, result.as_ref().err().map(|error| error as &dyn std::fmt::Display));
+        result
     }
 
     /// Withdraw an offer the command didn't take.
@@ -111,6 +115,9 @@ impl Session {
         }
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
             crate::group_options::GroupOptions::parse(id, params)?;
+        }
+        if id == "layer.new.layerFromBackground" {
+            crate::extra_cmds::precheck_layer_from_background(self, params)?;
         }
         // A command that takes `"layer"` (an id or a name, as it resolves it) fails on one the
         // document doesn't have.
