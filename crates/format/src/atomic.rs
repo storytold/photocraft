@@ -38,6 +38,7 @@
 
 pub mod meta;
 
+use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -100,29 +101,50 @@ pub struct RealFs;
 /// How much [`RealFs::write_new_progress`] writes between progress reports.
 const WRITE_CHUNK: usize = 8 << 20;
 
+fn open_staging_file(tmp: &Path, identify: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(identify).write(true).create_new(true);
+    #[cfg(windows)]
+    if identify {
+        use std::os::windows::fs::OpenOptionsExt;
+        let share = winsafe::co::FILE_SHARE::READ | winsafe::co::FILE_SHARE::DELETE;
+        options.share_mode(share.raw());
+    }
+    options.open(tmp)
+}
+
+fn write_bytes_to_new_file(tmp: &Path, bytes: &[u8], progress: &dyn Fn(f32), identify: bool) -> io::Result<File> {
+    let mut file = open_staging_file(tmp, identify)?;
+    let mut written = 0usize;
+    for chunk in bytes.chunks(WRITE_CHUNK) {
+        file.write_all(chunk)?;
+        written = written.saturating_add(chunk.len());
+        progress(written as f32 / bytes.len().max(1) as f32);
+    }
+    sync_file(&file)?;
+    Ok(file)
+}
+
+fn write_stream_to_new_file(tmp: &Path, write: &mut StreamWriter<'_>, identify: bool) -> io::Result<File> {
+    let file = open_staging_file(tmp, identify)?;
+    let mut out = io::BufWriter::new(file);
+    // Only an open failure can be a temporary-name collision. After creating the file,
+    // a serialization failure removes the staging file without trying the writer again.
+    write(&mut out).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { io::Error::other(e) } else { e })?;
+    let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
+    sync_file(&file)?;
+    Ok(file)
+}
+
 impl AtomicFs for RealFs {
     fn write_new(&self, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
         self.write_new_progress(tmp, bytes, &|_| {})
     }
     fn write_new_progress(&self, tmp: &Path, bytes: &[u8], progress: &dyn Fn(f32)) -> io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
-        let mut written = 0usize;
-        for chunk in bytes.chunks(WRITE_CHUNK) {
-            f.write_all(chunk)?;
-            written = written.saturating_add(chunk.len());
-            progress(written as f32 / bytes.len().max(1) as f32);
-        }
-        sync_file(&f)
+        write_bytes_to_new_file(tmp, bytes, progress, false).map(drop)
     }
     fn write_new_stream(&self, tmp: &Path, write: &mut StreamWriter<'_>) -> io::Result<()> {
-        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
-        let mut out = io::BufWriter::new(f);
-        // `AlreadyExists` means a temporary name collided, which makes the caller retry with
-        // another name and leave this one alone: from the writer, once the file is ours, it is
-        // a plain failure (the partial file is removed, the writer is not run again).
-        write(&mut out).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { io::Error::other(e) } else { e })?;
-        let f = out.into_inner().map_err(io::IntoInnerError::into_error)?;
-        sync_file(&f)
+        write_stream_to_new_file(tmp, write, false).map(drop)
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         std::fs::rename(from, to)
@@ -229,6 +251,18 @@ pub fn atomic_write_progress(path: &Path, bytes: &[u8], progress: &dyn Fn(f32)) 
     atomic_write_with_progress(&RealFs, RenameRetry::platform(), path, bytes, progress)
 }
 
+/// Observe the actual Windows staging file before it is published, through the ordinary
+/// atomic replacement and durability path. The observer must not keep a data-access handle open
+/// across ReplaceFile, which opens its replacement without sharing.
+#[cfg(windows)]
+pub fn atomic_write_observed<T>(path: &Path, bytes: &[u8], progress: &dyn Fn(f32), observe: impl Fn(&Path, File) -> T) -> io::Result<T> {
+    let (observation, durability) = publish_with(&RealFs, RenameRetry::platform(), path, true, None, false, &mut |tmp| {
+        let writer = write_bytes_to_new_file(tmp, bytes, progress, false)?;
+        Ok(observe(tmp, writer))
+    })?;
+    durability.map(|()| observation)
+}
+
 /// [`atomic_write`] through an explicit file system and retry policy (the failure-injection seam).
 pub fn atomic_write_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_with_progress(fs, retry, path, bytes, &|_| {})
@@ -236,14 +270,43 @@ pub fn atomic_write_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, byt
 
 /// [`atomic_write_with`] reporting write progress (see [`atomic_write_progress`]).
 pub fn atomic_write_with_progress(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, bytes: &[u8], progress: &dyn Fn(f32)) -> io::Result<()> {
-    replace_with(fs, retry, path, true, &mut |tmp| fs.write_new_progress(tmp, bytes, progress))
+    replace_with(fs, retry, path, true, None, &mut |tmp| fs.write_new_progress(tmp, bytes, progress))
 }
 
 /// [`atomic_write`] that never follows a symlink at `path`: a link there is replaced by the new
 /// file (the rename swaps the directory entry), so a link planted between a caller's own check
 /// and this write cannot carry it outside the folder (a store managing its own entries).
 pub fn atomic_write_no_follow(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_with(&RealFs, RenameRetry::platform(), path, false, &mut |tmp| RealFs.write_new_progress(tmp, bytes, &|_| {}))
+    replace_with(&RealFs, RenameRetry::platform(), path, false, None, &mut |tmp| RealFs.write_new_progress(tmp, bytes, &|_| {}))
+}
+
+/// A guarded write that installed the staged file at the reserved name.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct GuardedPublication {
+    /// The same open file that received the bytes before publication.
+    pub file: File,
+    /// The final directory flush. Failure means the name was installed but its durability is uncertain.
+    pub durability: io::Result<()>,
+}
+
+/// Write to a caller-reserved unused path without resolving a final symbolic link.
+/// The caller pins the parent and validates the destination before writing and before
+/// each publication attempt. Publication also refuses any file already at that name.
+/// `require_directory_flush` keeps an unsupported directory flush a failure for callers
+/// that must prove durability before granting another editor the document.
+#[cfg(windows)]
+pub fn atomic_write_guarded(
+    path: &Path,
+    bytes: &[u8],
+    progress: &dyn Fn(f32),
+    validate: &dyn Fn() -> io::Result<()>,
+    require_directory_flush: bool,
+) -> io::Result<GuardedPublication> {
+    let (file, durability) = publish_with(&RealFs, RenameRetry::platform(), path, false, Some(validate), require_directory_flush, &mut |tmp| {
+        write_bytes_to_new_file(tmp, bytes, progress, true)
+    })?;
+    Ok(GuardedPublication { file, durability })
 }
 
 /// [`atomic_write`] for a file serialized as it is written (#6607): `write` fills the temporary
@@ -255,20 +318,60 @@ pub fn atomic_write_stream(path: &Path, write: &mut StreamWriter<'_>) -> io::Res
     atomic_write_stream_with(&RealFs, RenameRetry::platform(), path, write)
 }
 
+/// Streaming counterpart of [`atomic_write_no_follow`].
+pub fn atomic_write_stream_no_follow(path: &Path, write: &mut StreamWriter<'_>) -> io::Result<()> {
+    replace_with(&RealFs, RenameRetry::platform(), path, false, None, &mut |tmp| RealFs.write_new_stream(tmp, write))
+}
+
 /// [`atomic_write_stream`] reporting the fraction written to `progress` as it goes: the furthest
 /// position reached over `expected_len` (an estimate; capped below 1.0 until `write` is done).
 pub fn atomic_write_stream_progress(path: &Path, expected_len: u64, progress: &dyn Fn(f32), write: &mut StreamWriter<'_>) -> io::Result<()> {
-    atomic_write_stream_with(&RealFs, RenameRetry::platform(), path, &mut |w| {
-        let mut counted = Progress { w, pos: 0, reached: 0, reported: 0, expected: expected_len.max(1), progress };
-        write(&mut counted)?;
-        progress(1.0);
-        Ok(())
+    replace_with(&RealFs, RenameRetry::platform(), path, true, None, &mut |tmp| {
+        RealFs.write_new_stream(tmp, &mut |file| write_counted(file, expected_len, progress, write))
     })
+}
+
+/// Streaming counterpart of [`atomic_write_observed`].
+#[cfg(windows)]
+pub fn atomic_write_stream_observed<T>(
+    path: &Path,
+    expected_len: u64,
+    progress: &dyn Fn(f32),
+    write: &mut StreamWriter<'_>,
+    observe: impl Fn(&Path, File) -> T,
+) -> io::Result<T> {
+    let (observation, durability) = publish_with(&RealFs, RenameRetry::platform(), path, true, None, false, &mut |tmp| {
+        let writer = write_stream_to_new_file(tmp, &mut |file| write_counted(file, expected_len, progress, write), false)?;
+        Ok(observe(tmp, writer))
+    })?;
+    durability.map(|()| observation)
+}
+
+/// Streaming counterpart of [`atomic_write_guarded`].
+#[cfg(windows)]
+pub fn atomic_write_stream_guarded(
+    path: &Path,
+    expected_len: u64,
+    progress: &dyn Fn(f32),
+    write: &mut StreamWriter<'_>,
+    validate: &dyn Fn() -> io::Result<()>,
+) -> io::Result<GuardedPublication> {
+    let (file, durability) = publish_with(&RealFs, RenameRetry::platform(), path, false, Some(validate), false, &mut |tmp| {
+        write_stream_to_new_file(tmp, &mut |file| write_counted(file, expected_len, progress, write), true)
+    })?;
+    Ok(GuardedPublication { file, durability })
+}
+
+fn write_counted(file: &mut dyn WriteSeek, expected_len: u64, progress: &dyn Fn(f32), write: &mut StreamWriter<'_>) -> io::Result<()> {
+    let mut counted = Progress { w: file, pos: 0, reached: 0, reported: 0, expected: expected_len.max(1), progress };
+    write(&mut counted)?;
+    progress(1.0);
+    Ok(())
 }
 
 /// [`atomic_write_stream`] through an explicit file system and retry policy.
 pub fn atomic_write_stream_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, write: &mut StreamWriter<'_>) -> io::Result<()> {
-    replace_with(fs, retry, path, true, &mut |tmp| fs.write_new_stream(tmp, write))
+    replace_with(fs, retry, path, true, None, &mut |tmp| fs.write_new_stream(tmp, write))
 }
 
 /// A stream reporting how far it has got (see [`atomic_write_stream_progress`]), every
@@ -311,15 +414,44 @@ impl Seek for Progress<'_, '_> {
 
 /// The steps every atomic write shares: `write_tmp` fills a fresh temporary file beside the
 /// target, which is then renamed over it.
-fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool, write_tmp: &mut dyn FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
+fn replace_with(
+    fs: &dyn AtomicFs,
+    retry: RenameRetry,
+    path: &Path,
+    follow: bool,
+    validate: Option<&dyn Fn() -> io::Result<()>>,
+    write_tmp: &mut dyn FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    publish_with(fs, retry, path, follow, validate, false, write_tmp)?.1
+}
+
+fn publish_with<T>(
+    fs: &dyn AtomicFs,
+    retry: RenameRetry,
+    path: &Path,
+    follow: bool,
+    validate: Option<&dyn Fn() -> io::Result<()>>,
+    require_directory_flush: bool,
+    write_tmp: &mut dyn FnMut(&Path) -> io::Result<T>,
+) -> io::Result<(T, io::Result<()>)> {
+    let check = || validate.map_or(Ok(()), |validate| validate());
+    check()?;
     let target = if follow { resolve_symlink(path).map_err(|e| context(e, format!("cannot save {}", path.display())))? } else { path.to_path_buf() };
     let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", path.display())))?;
     let dir = match target.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    std::fs::create_dir_all(&dir).map_err(|e| context(e, format!("cannot create the folder {}", dir.display())))?;
-    if fs.is_readonly(&target) {
+    if validate.is_none() {
+        std::fs::create_dir_all(&dir).map_err(|e| context(e, format!("cannot create the folder {}", dir.display())))?;
+    } else {
+        match std::fs::symlink_metadata(&target) {
+            Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Choose an unused filename with Save As.")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if validate.is_none() && fs.is_readonly(&target) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("cannot save {}: the file is read-only; {UNCHANGED}", path.display())));
     }
 
@@ -329,8 +461,8 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
     for _ in 0..8 {
         let candidate = dir.join(temp_name(&name.to_string_lossy()));
         match write_tmp(&candidate) {
-            Ok(()) => {
-                tmp = Some(candidate);
+            Ok(written) => {
+                tmp = Some((candidate, written));
                 break;
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -341,23 +473,42 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
             }
         }
     }
-    let tmp = tmp.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))?;
+    let (tmp, written) = tmp.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))?;
+    if let Err(error) = check() {
+        let _ = fs.remove(&tmp);
+        return Err(error);
+    }
 
     // Keep what the file being replaced carried: its mode (e.g. 0600) instead of the process
     // default, its extended attributes, and its ACL. Best effort, and before the swap, so the
     // file the user ends up with never passes through a more permissive state.
-    let replacing = target.exists();
+    let replacing = validate.is_none() && target.exists();
     // A link that is replaced rather than followed has nothing to carry over: reading the target's
     // attributes would open whatever it points at (a FIFO with no writer blocks there).
-    let replaced_link = !follow && std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
-    if replacing && !replaced_link {
-        let _ = fs.copy_metadata(&target, &tmp);
+    if replacing {
+        let replaced_link = !follow && std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
+        if !replaced_link {
+            let _ = fs.copy_metadata(&target, &tmp);
+        }
     }
 
     // Replacing an existing file goes through `replace_existing`, which on Windows is the one
     // call that can keep the destination's DACL and named streams; creating a new one is a
     // plain rename, with nothing to preserve.
-    let swap = || if replacing { fs.replace_existing(&tmp, &target) } else { fs.rename(&tmp, &target) };
+    let swap = || {
+        check()?;
+        #[cfg(windows)]
+        if validate.is_some() {
+            // A new guarded name must stay empty until the move. This also
+            // rejects a file that appeared after the last ownership check.
+            let (Some(temp_name), Some(target_name)) = (tmp.to_str(), target.to_str()) else {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "save path is not Unicode"));
+            };
+            return winsafe::MoveFileEx(temp_name, Some(target_name), winsafe::co::MOVEFILE::default())
+                .map_err(|error| io::Error::from_raw_os_error(error.raw() as i32));
+        }
+        if replacing { fs.replace_existing(&tmp, &target) } else { fs.rename(&tmp, &target) }
+    };
     if let Err(e) = retry_rename(retry, swap) {
         let _ = fs.remove(&tmp);
         return Err(rename_error(e, path));
@@ -367,11 +518,13 @@ fn replace_with(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, follow: bool
     // system that can't flush directories at all counts as done; any other failure is reported,
     // so the caller keeps the document unsaved and its recovery data instead of discarding them
     // on a save that may not last.
+    let flush = fs.sync_dir(&dir);
+    let durability = if require_directory_flush { flush } else { dir_synced(flush) };
     #[cfg(windows)]
-    dir_synced(fs.sync_dir(&dir)).map_err(|e| publication_error(e, path))?;
+    let durability = durability.map_err(|e| publication_error(e, path));
     #[cfg(not(windows))]
-    dir_synced(fs.sync_dir(&dir)).map_err(|e| unconfirmed_error(e, path))?;
-    Ok(())
+    let durability = durability.map_err(|e| unconfirmed_error(e, path));
+    Ok((written, durability))
 }
 
 /// `dir` opened to flush it, or `None` when it can't be opened for that because it has no read

@@ -26,6 +26,9 @@ pub type Manifest = craft_pcraft_format::Manifest<DocM>;
 pub struct DocM {
     pub id: u64,
     pub name: String,
+    /// Recovery metadata committed with this snapshot in an updated editor's private profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) committed_recovery: Option<serde_json::Value>,
     pub size: Size,
     pub resolution_dpi: f32,
     pub mode: ColorMode,
