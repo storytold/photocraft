@@ -4,6 +4,7 @@ use craft::ui::style::StyleCx;
 use egui::{Color32, ColorImage};
 use photocraft_color::{ColorMode, PixelFormat, SampleType, convert::srgb_to_linear};
 use photocraft_doc::{Document, Layer, LayerId};
+use photocraft_engine::{color_cmds::ColorExt, display_color::Display};
 use photocraft_geom::{Rect, Size};
 use serde_json::json;
 
@@ -116,4 +117,22 @@ fn rgb32_thumbnail_matches_canvas_over_both_checker_colours() {
             );
         }
     }
+
+    app.run("edit.colorSettings", json!({"monitorProfile": "auto"})).unwrap();
+    let layers_version = |app: &PhotocraftApp| crate::panels::region_versions::panel(app, "layers");
+    let before = layers_version(&app);
+    let at = (16, 36);
+    let original = thumbnail(&app, layer)[at];
+    let p3 = photocraft_engine::color_cmds::resolve_profile("display-p3", None, None).unwrap().to_bytes();
+    app.session.color_mut().set_displays(Ok(vec![Display {
+        id: 1,
+        name: "Test display".into(),
+        frame: [0.0, 0.0, 1920.0, 1080.0],
+        profile_name: Some("Display P3".into()),
+        icc: Some(p3),
+    }]));
+    assert_ne!(layers_version(&app), before, "the replayed Layers panel must refresh when the monitor changes");
+    let updated = thumbnail(&app, layer)[at];
+    assert!(!colours_agree(original, updated));
+    assert!(colours_agree(updated, canvas(&app)[at]), "the same layer now uses the new display profile");
 }

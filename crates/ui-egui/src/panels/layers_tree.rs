@@ -956,11 +956,14 @@ struct LayerThumbDisplay {
     checker_points: f32,
 }
 
+pub(super) fn uses_thumbnail_display(doc: &Document) -> bool {
+    matches!((doc.mode, doc.depth), (ColorMode::Grayscale, SampleType::U8 | SampleType::F32) | (ColorMode::Rgb, SampleType::F32))
+}
+
 impl LayerThumbDisplay {
     fn new(app: &PhotocraftApp, doc: &Document) -> Option<Self> {
-        match (doc.mode, doc.depth) {
-            (ColorMode::Grayscale, SampleType::U8 | SampleType::F32) | (ColorMode::Rgb, SampleType::F32) => {}
-            _ => return None,
+        if !uses_thumbnail_display(doc) {
+            return None;
         }
         let (canvas, _) = crate::canvas::canvas_display(app, doc, None);
         let canvas = canvas?;
