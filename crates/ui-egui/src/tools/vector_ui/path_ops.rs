@@ -365,10 +365,10 @@ pub(crate) fn edit_path(path: &Path, key: u64) -> EditPath {
 /// Free Transform Points (#13209): when Direct Selection has anchors selected on that same path, the
 /// params name those anchors as well, so the box transforms only them, and
 /// [`free_transform_point_bounds`] is the frame they span. The reference application was measured on
-/// a work or saved path with every selected anchor in one subpath, no segment selected and a frame
-/// that has an area; a shape layer's path, a vector mask, anchors across subpaths, a segment on its
-/// own, a selection spanning no area (one straight anchor, anchors on one line) and no selection keep
-/// today's whole-path transform.
+/// a work or saved path with every selected anchor in one subpath and no segment selected; a
+/// selection spanning no area (one straight anchor, anchors on one line) frames its whole component
+/// and moves only those anchors (#19684). A shape layer's path, a vector mask, anchors across
+/// subpaths, a segment on its own and no selection keep today's whole-path transform.
 pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> {
     if !matches!(app.ui.tool, Tool::PathSelection | Tool::DirectSelection) {
         return None;
@@ -407,10 +407,9 @@ fn free_transform_anchor_selection(app: &PhotocraftApp, target: PathRef, path: &
         path.subpaths.get(s)?.knots.get(k)?;
         out.push([s, k]);
     }
-    // A box needs an area to work in: one straight anchor, or anchors on one line, span none, and the
-    // session then has no map to move them by. That was not measured, so it keeps the whole path.
-    let (x0, y0, x1, y1) = point_frame(path, &out)?;
-    (x1 > x0 && y1 > y0).then_some(out)
+    // One straight anchor, or anchors on one line, span no area: the box then frames their whole
+    // component and still moves only them (#19684), see [`free_transform_point_bounds`].
+    Some(out)
 }
 
 /// The anchors Free Transform Points params name (`[subpath, knot]`, as `path.moveAnchors` names
@@ -429,9 +428,23 @@ pub(crate) fn free_transform_point_anchors(params: &Value) -> Option<Vec<[usize;
 
 /// The frame the Free Transform box opens over: the bounds of the anchors and their own handles the
 /// params name (Free Transform Points, #13209), so the options bar reads the selection's X, Y, W and
-/// H. `None` when the params name no anchors: the whole path's control bounds then frame the box.
+/// H. When the anchors span no area (one straight anchor, or anchors on one line), the box frames the
+/// whole component they sit on, as the reference application does, and still moves only them
+/// (#19684). `None` when the params name no anchors: the whole path's control bounds then frame the
+/// box.
 pub(crate) fn free_transform_point_bounds(params: &Value, path: &Path) -> Option<(f64, f64, f64, f64)> {
-    point_frame(path, &free_transform_point_anchors(params)?)
+    let anchors = free_transform_point_anchors(params)?;
+    let frame @ (x0, y0, x1, y1) = point_frame(path, &anchors)?;
+    if x1 > x0 && y1 > y0 {
+        return Some(frame);
+    }
+    let mut component: Vec<[usize; 2]> = Vec::new();
+    for &[s, _] in &anchors {
+        if !component.iter().any(|&[c, _]| c == s) {
+            component.extend((0..path.subpaths.get(s)?.knots.len()).map(|k| [s, k]));
+        }
+    }
+    point_frame(path, &component)
 }
 
 /// The bounds the knots `anchors` span: their anchors and their own handles, the same measure
