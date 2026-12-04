@@ -345,10 +345,7 @@ fn snap_moving_type(
                 // The SDK constructs guide lines. Keep the selected target and extend its line across the old box.
                 let mut selected = SnapTargets::new().reach_past_spans();
                 selected.add(target);
-                let point = match along {
-                    Axis::Y => Point::new(target.position, center.y),
-                    Axis::X => Point::new(center.x, target.position),
-                };
+                let point = if along == Axis::Y { Point::new(target.position, center.y) } else { Point::new(center.x, target.position) };
                 let (_, mut guide_lines) = selected.snap_point(point, 0.0);
                 if let Some(mut line) = guide_lines.pop() {
                     line.span = target.span.map(|(lo, hi)| (lo.min(extent.0), hi.max(extent.1)));
