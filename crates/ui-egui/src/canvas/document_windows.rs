@@ -191,14 +191,15 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             *v = view;
         }
     }
+    // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
+    for id in closed {
+        close_window(app, id);
+    }
     if let Some((window, doc)) = minimized_active
         && app.session.active().is_some_and(|active| active.doc.id == doc)
         && let Some(next) = frontmost_visible(app, ui.ctx(), window)
     {
         app.session.set_active(next);
-    }
-    for id in closed {
-        close_window(app, id);
     }
     // A window whose title bar was dropped on the main window's tabs goes back into them, its document in front.
     for (id, doc) in docked {

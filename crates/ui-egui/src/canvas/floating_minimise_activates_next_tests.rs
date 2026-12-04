@@ -120,6 +120,9 @@ impl Desktop {
     /// Gives `name`'s window OS focus (`None`: the main window), as a click on it does.
     fn focus(&mut self, name: Option<&str>) {
         let viewport = name.map(|name| self.viewport(name));
+        self.focus_viewport(viewport);
+    }
+    fn focus_viewport(&mut self, viewport: Option<ViewportId>) {
         self.host.borrow_mut().focused = viewport;
         self.steps(3);
     }
@@ -135,6 +138,9 @@ impl Desktop {
     /// Minimises `minimised`'s window and presses `closed`'s OS close button, both reported in the same pass.
     fn minimise_and_close(&mut self, minimised: &str, closed: &str) {
         let (minimised, closed) = (self.viewport(minimised), self.viewport(closed));
+        self.minimise_and_close_viewports(minimised, closed);
+    }
+    fn minimise_and_close_viewports(&mut self, minimised: ViewportId, closed: ViewportId) {
         let mut host = self.host.borrow_mut();
         host.minimized.insert(minimised);
         host.closing.insert(closed);
@@ -197,4 +203,27 @@ fn closing_an_earlier_document_in_the_same_pass_keeps_the_handoff() {
     desktop.minimise_and_close("Front", "Closed");
     assert!(desktop.h.state().session.documents().iter().all(|state| state.doc.name != "Closed"), "the closed document is gone");
     assert_eq!(desktop.active(), Some(desktop.index("Behind")), "the window behind the minimised one still takes over");
+}
+
+#[test]
+fn a_second_view_closed_in_the_same_pass_does_not_keep_the_document_active() {
+    // Front's second view sits right behind Front's own window; closing it in the pass that minimises Front leaves
+    // Front with no visible window, so Behind takes over.
+    let mut desktop = Desktop::new(&["Behind", "Front"], &[]);
+    let primary = desktop.viewport("Front");
+    let before: HashSet<ViewportId> = desktop.host.borrow().windows.keys().copied().collect();
+    let front_id = desktop.h.state().session.documents()[desktop.index("Front")].doc.id;
+    let view = desktop.h.state().ui.views[desktop.index("Front")].clone();
+    let state = desktop.h.state_mut();
+    let window = state.ui.document_windows.new_window_for(&front_id, Rect::from_min_size(pos2(300.0, 200.0), vec2(400.0, 300.0)));
+    state.ui.window_views.insert(window, view);
+    desktop.steps(3);
+    let second = desktop.host.borrow().windows.keys().copied().find(|id| !before.contains(id)).expect("the second view's OS window");
+    desktop.focus(Some("Behind"));
+    desktop.focus_viewport(Some(second));
+    desktop.focus_viewport(Some(primary));
+    let front = desktop.index("Front");
+    assert_eq!(desktop.active(), Some(front));
+    desktop.minimise_and_close_viewports(primary, second);
+    assert_eq!(desktop.active(), Some(desktop.index("Behind")), "the closed second view is no successor");
 }
