@@ -9,7 +9,7 @@ use std::cell::RefCell;
 
 use craft::behavior::geometry::{Constraint, SelectionOperation};
 use craft::behavior::kurbo::{Point, Rect};
-use craft::behavior::{CancelReason, Cursor, EditEvent, Mixed, PixelSize, PointerButton};
+use craft::behavior::{CancelReason, Cursor, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{
     DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectionDrag, SelectionProbe,
     SelectionShape, drag_kind,
@@ -197,6 +197,8 @@ pub(crate) struct PcSelection {
     /// rectangle at 100% zoom, so other zooms, feathered edges and other shapes keep the plain test.
     shifted: bool,
     piece: Option<Piece>,
+    /// The active layer is a type layer: Cmd inside the selection shows the Move tool cursor, not the scissors (#18121).
+    type_layer: bool,
 }
 
 /// A floating piece: where it is shown and the outline of its pixels.
@@ -216,7 +218,8 @@ impl PcSelection {
         let piece = st.and_then(photocraft_engine::float_cmds::floating).map(|f| Piece { offset: f.offset, outline: f.parts.outline().cloned() });
         let selection = st.and_then(|st| st.doc.selection.clone());
         let shifted = app.current_zoom() == 1.0 && selection.as_ref().is_some_and(hard_rectangle);
-        Self { document, size, has_selection: crate::tool_feedback::has_selection(app), selection, shifted, piece }
+        let type_layer = st.and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Text(_)));
+        Self { document, size, has_selection: crate::tool_feedback::has_selection(app), selection, shifted, piece, type_layer }
     }
 }
 
@@ -277,6 +280,11 @@ impl SelectionProbe for PcSelection {
         let at = Point::new(at.x - f64::from(piece.offset.0), at.y - f64::from(piece.offset.1));
         // A layer-mask piece has no outline of its own and reads the selection, unshifted like every floating piece.
         piece.outline.as_ref().or(self.selection.as_ref()).is_some_and(|outline| covers(outline, at, 0))
+    }
+
+    fn uncut_layer_cursor(&self) -> Option<Cursor> {
+        // The Move tool's arrow with the four-way cross (#16819).
+        self.type_layer.then(|| Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::Move))))
     }
 }
 
@@ -988,3 +996,7 @@ mod tests {
         assert!(app.session.active().unwrap().doc.selection.is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "../marquee_type_layer_ctrl_cursor_tests.rs"]
+mod marquee_type_layer_ctrl_cursor_tests;
