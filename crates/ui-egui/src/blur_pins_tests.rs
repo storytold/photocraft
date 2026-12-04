@@ -129,6 +129,38 @@ fn the_object_bounds_follow_the_object_after_an_edit() {
     assert_eq!(initial(&mut app, COMMAND).unwrap().1, [110.0, 55.0, 310.0, 155.0]);
 }
 
+#[test]
+fn reopening_a_blur_filter_shows_the_pin_after_a_flip() {
+    let mut app = app_with(false);
+    make_object(&mut app);
+    app.run(COMMAND, json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 8.0}]})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.run("edit.transform", json!({"layer": layer.0, "matrix": [-1, 0, 0, 1, 400, 0], "interpolation": "nearest"})).unwrap();
+    let recorded = edit_smart(&mut app, |sm| sm.smart_filters[0].params.as_object().cloned().unwrap());
+    let target = crate::smart_filter_dialog::target(&app, layer, 0).unwrap();
+    crate::filter_dialog::open_smart_edit(&mut app, COMMAND, &recorded, target).unwrap();
+    let bounds = document_bounds(&mut app, true).unwrap();
+    let dialog = app.framework.dialogs.get::<HostedParamDialog>().expect("the dialog is hosted");
+    let pins = pins_of(dialog.fields(), kind_of(COMMAND).unwrap(), bounds);
+    assert!((pins.pins[0].x - 0.75).abs() < 1e-6);
+    assert!((pins.pins[0].y - 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn outside_and_fallback_pins_match_the_renderer() {
+    let bounds = [0.0, 0.0, 100.0, 100.0];
+    let mut fields = DialogFields::new();
+    fields.set("pins", FieldValue::Json(json!([{"x": -0.2, "y": 1.3, "blur": 5.0}])));
+    let pins = pins_of(&fields, kind_of(COMMAND).unwrap(), bounds);
+    assert_eq!((pins.pins[0].x, pins.pins[0].y), (-0.2, 1.3));
+    fields.set("pins", FieldValue::Json(json!([])));
+    fields.set("centerX", FieldValue::Number(0.6));
+    fields.set("centerY", FieldValue::Number(0.4));
+    let fallback = pins_of(&fields, kind_of(COMMAND).unwrap(), bounds);
+    assert_eq!(fallback.pins.len(), 1);
+    assert_eq!((fallback.pins[0].x, fallback.pins[0].y), (0.6, 0.4));
+}
+
 /// Changes the smart object of the active layer, as an earlier version left its filter or its source.
 fn edit_smart<T>(app: &mut PhotocraftApp, change: impl FnOnce(&mut photocraft_doc::SmartObject) -> T) -> T {
     app.session
