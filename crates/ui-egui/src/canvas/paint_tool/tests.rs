@@ -353,7 +353,7 @@ fn soft_brush_click_stays_inside_the_selected_cursor_outline() {
         assert_eq!(app.session.prefs().cursors.painting, mode);
         app.ui.tool = Tool::Brush;
 
-        let radius = if mode == PaintingCursor::NormalTip { photocraft_paint::half_coverage_radius(40.0, 0.0) } else { 40.0 };
+        let radius = if mode == PaintingCursor::NormalTip { 27.2_f32 } else { 60.0 };
         let check = |doc: &Document| {
             let s = doc.layers[0].surface().unwrap();
             assert!(s.rgba(64, 64)[3] > 0.9);
@@ -394,8 +394,8 @@ fn one_pixel_soft_normal_brush_marks_the_pixel_corner_inside_its_outline() {
 
 #[test]
 fn subpixel_soft_brush_uses_the_displayed_outline() {
-    // Full Size shows a 0.25 px radius for either outline. The traced Normal tip is smaller still.
-    for (mode, angle, inside, outside) in [("fullSizeTip", 0.0, 0.125, 0.375), ("fullSizeTip", 30.0, 0.125, 0.375), ("normalTip", 30.0, 0.125, 0.1875)] {
+    // The plain Full Size circle has a 1 px radius floor. A traced Full Size tip shows a 0.25 px radius.
+    for (mode, angle, inside, outside) in [("fullSizeTip", 0.0, 0.375, 1.125), ("fullSizeTip", 30.0, 0.125, 0.375), ("normalTip", 30.0, 0.125, 0.1875)] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 32, "height": 32, "background": "transparent", "depth": 32})).unwrap();
         app.run("tools.setBrush", json!({"brush": {"size": 0.5, "hardness": 0.0, "angle": angle}})).unwrap();
@@ -408,7 +408,7 @@ fn subpixel_soft_brush_uses_the_displayed_outline() {
             let check = |doc: &Document| {
                 let surface = doc.layers[0].surface().unwrap();
                 assert_eq!(surface.rgba(16, y)[3] > 0.0, painted, "{mode}, angle {angle}, distance {distance}");
-                assert_eq!(surface.rgba(15, y)[3], 0.0);
+                assert_eq!(surface.rgba(17, y)[3], 0.0);
             };
             tool_event(&mut app, ToolEvent::Down { x, y: point_y, pressure: 1.0 }, M);
             check(&display_doc(&mut app, 0).0);
@@ -461,7 +461,7 @@ fn brush_drag_shows_the_real_stroke_and_commits_it() {
     assert_ne!(key, 0);
     // The preview shows the taper inside the Normal tip boundary.
     assert!(alpha(&shown, 40, 30) > 0.5 && (0.01..0.95).contains(&alpha(&shown, 40, 33)), "soft stroke while drawing");
-    assert_eq!(alpha(&shown, 40, 36), 0.0, "outside the Normal tip boundary");
+    assert_eq!(alpha(&shown, 40, 38), 0.0, "outside the Normal tip boundary");
     assert_eq!(alpha(&app.session.documents()[0].doc, 40, 30), 0.0, "not committed yet");
     // The canvas redraws only what the stroke touched.
     let dk = canvas_display(&app, &app.session.documents()[0].doc, None).1;
@@ -470,7 +470,7 @@ fn brush_drag_shows_the_real_stroke_and_commits_it() {
     tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 30.0 }, M);
     let doc = app.session.documents()[0].doc.clone();
     assert!(app.live_stroke.is_none() && display_doc(&mut app, 0).1 == 0);
-    assert_eq!((alpha(&doc, 40, 33), alpha(&doc, 40, 36)), (alpha(&shown, 40, 33), alpha(&shown, 40, 36)), "commit matches the preview");
+    assert_eq!((alpha(&doc, 40, 33), alpha(&doc, 40, 38)), (alpha(&shown, 40, 33), alpha(&shown, 40, 38)), "commit matches the preview");
 }
 
 #[test]

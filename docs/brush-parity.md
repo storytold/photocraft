@@ -85,8 +85,8 @@ tablets against Photoshop side by side.
 | Brush choice kept per tool (Brush, Eraser, Blur each their own) | partial | #2542 |
 
 PhotoCraft tapers soft computed Brush and brush-mode Eraser dabs to zero at the displayed tip
-boundary. Normal Brush Tip retains the size of the original 50% contour. Full Size Brush Tip
-retains the nominal brush diameter. This makes the visible outline the limit of each dab.
+boundary. Plain round tips use the measured Normal and Full Size cursor rings (#16831). Traced
+computed tips use the 50% contour in Normal mode and the nominal radius in Full Size mode.
 
 ## Symmetry
 

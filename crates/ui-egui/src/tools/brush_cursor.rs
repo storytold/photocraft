@@ -6,11 +6,11 @@
 //! [`cursor`] builds it per call.
 
 use craft::behavior::kurbo::Rect;
-use craft::behavior::{Cursor, CursorIcon, PointerSample};
+use craft::behavior::{Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerSample};
 use craft::keymap::Mods;
 use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
-use photocraft_engine::prefs::PaintingCursor as PaintingPref;
+use photocraft_engine::prefs::{BrushTipOutlineWeight, PaintingCursor as PaintingPref};
 use photocraft_paint::brush::{BrushSettings, Control, TipShape};
 use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle};
 
@@ -84,20 +84,29 @@ pub(crate) fn soft_tip_boundary(app: &PhotocraftApp, tool: Tool) -> Option<f32> 
     if !matches!(tool, Tool::Brush | Tool::Eraser) || aliased(app, tool).is_some() || brush.hardness >= 1.0 || !matches!(*brush.tip, TipShape::Round) {
         return None;
     }
-    let radius = brush.size / 2.0;
+    let size = f64::from(brush.size);
+    let radius = size / 2.0;
+    let (normal, full) = if is_plain(brush) {
+        plain_round_radii(size, brush.hardness)
+    } else {
+        (radius * f64::from(photocraft_paint::half_coverage_radius(1.0, brush.hardness)), radius)
+    };
     let outline_radius = match app.session.prefs().cursors.painting {
-        PaintingPref::NormalTip if is_plain(brush) => normal_round_radius(brush),
-        PaintingPref::NormalTip => radius * photocraft_paint::half_coverage_radius(1.0, brush.hardness),
-        PaintingPref::FullSizeTip => radius,
-        // These cursors have no tip outline to match; keep the unbounded soft falloff.
+        PaintingPref::NormalTip => normal,
+        PaintingPref::FullSizeTip => full,
         PaintingPref::Standard | PaintingPref::Precise => return None,
     };
     // The outline uses the selected size, while the renderer uses at least a half-pixel dab radius.
-    Some(outline_radius / radius.max(0.5))
+    Some((outline_radius / radius.max(0.5)) as f32)
 }
 
-fn normal_round_radius(brush: &BrushSettings) -> f32 {
-    photocraft_paint::half_coverage_radius(brush.size / 2.0, brush.hardness).max(1.0)
+fn plain_round_radii(size: f64, hardness: f32) -> (f64, f64) {
+    // These are the measured Normal and Full Size cursor rings for a round tip (#16831).
+    let radius = size / 2.0;
+    let hardness = f64::from(hardness).clamp(0.0, 1.0);
+    let normal = (radius * (0.68 + 0.30 * hardness)).max(1.0);
+    let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
+    (normal, full)
 }
 
 /// The tip of `brush`: two circles for a plain round tip, else the engine's traced outlines.
@@ -108,8 +117,8 @@ fn build(brush: &BrushSettings) -> BrushTip {
     {
         return BrushTip::new(size, BrushTipOutline::traced(TipRings::new(normal), TipRings::new(full)));
     }
-    let normal = normal_round_radius(brush);
-    BrushTip::round(size, f64::from(normal))
+    let (normal, full) = plain_round_radii(size, brush.hardness);
+    BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
 
 /// The tip's axes for the pen's pose, in document space before the view: the brush angle from the shape dynamics
@@ -150,22 +159,35 @@ fn painting_cursor(pref: PaintingPref) -> PaintingCursor {
     }
 }
 
+/// Preferences › Cursors › Brush Tip Outline as the framework names it.
+fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
+    match pref {
+        BrushTipOutlineWeight::Thin => OutlineWeight::Thin,
+        BrushTipOutlineWeight::Normal => OutlineWeight::Normal,
+        BrushTipOutlineWeight::Bold => OutlineWeight::Bold,
+        BrushTipOutlineWeight::ExtraBold => OutlineWeight::ExtraBold,
+    }
+}
+
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
 /// tip it is the system arrow.
-pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
+pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>, painting: bool) -> Cursor {
     let arrow = Cursor::System(CursorIcon::Default);
     let Some(space) = cx.space() else { return arrow };
     let tool = app.ui.tool;
     let prefs = &app.session.prefs().cursors;
     let options = BrushCursorOptions::new(painting_cursor(prefs.painting))
         .show_only_crosshair_while_painting(prefs.show_only_crosshair_while_painting)
+        .outline_weight(outline_weight(prefs.brush_tip_outline))
         .caps_lock_precise(true);
     let option = cx.mods.alt || app.ui.shell.latched.alt;
     if crate::canvas::cursor_policy::source_target(tool, option, prefs.painting, cx.caps_lock) {
         return crate::canvas::cursor_policy::sample_target();
     }
+    if painting && prefs.no_cursor_while_painting && !prefs.show_only_crosshair_while_painting && !cx.caps_lock {
+        return Cursor::Painted(PaintedCursor::Hidden);
+    }
     let centre = crate::canvas::cursor_policy::brush_tip_centre(tool, option, prefs.show_crosshair_in_brush_tip);
-    let painting = crate::canvas::paint_tool::stroking(app).is_some();
     // The framework's Standard cursor is the tool's icon.
     let icon = crate::icons::tool_icon(tool);
     let brush = &app.session.tools.brush;
@@ -177,6 +199,9 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
 
         let round = !block && crate::canvas::cursor_policy::pencil_tip_is_round(size);
         let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(Rect::new(x0, y0, x1, y1), round));
+        // The Eraser's Block square stays as it is with Caps Lock on; Brush and Pencil mode and the Pencil keep
+        // the precise crosshair (#17697).
+        let options = if block { options.caps_lock_precise(false) } else { options };
         return BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).cursor(cx, &options, &space.view);
     }
     let Some((_, tip)) = &app.brush_tip else { return arrow };
@@ -193,3 +218,19 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
         (cursor, _) => cursor,
     }
 }
+
+#[cfg(test)]
+#[path = "../canvas/eraser_block_caps_lock_cursor_tests.rs"]
+mod eraser_block_caps_lock_cursor_tests;
+
+#[cfg(test)]
+#[path = "../canvas/brush_tip_outline_tests.rs"]
+mod brush_tip_outline_tests;
+
+#[cfg(test)]
+#[path = "../canvas/no_cursor_while_painting_tests.rs"]
+mod no_cursor_while_painting_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_soft_size_tests.rs"]
+mod brush_cursor_soft_size_tests;

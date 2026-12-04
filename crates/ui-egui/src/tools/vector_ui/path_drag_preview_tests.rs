@@ -133,16 +133,26 @@ fn the_selected_saved_path_previews_too() {
 }
 
 #[test]
-fn a_shape_layer_drag_previews_no_outline() {
-    // Its pixels move only on release, so its outline does not run ahead of them.
+fn a_shape_layer_drag_moves_its_outline_before_its_fill() {
     let mut app = app();
     app.run("shape.create", json!({"kind": "rect", "rect": [20, 20, 60, 60], "fill": "#ff0000"})).unwrap();
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let before = st.doc.clone();
+    let photocraft_doc::LayerContent::Shape(shape) = &before.layer(layer).unwrap().content else { panic!("not a shape layer") };
     press_and_move(&mut app, [40.0, 40.0], [50.0, 50.0]);
-    assert!(preview(&app).is_none());
+    assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &before), "the filled document does not move during the drag");
+    let (which, shown) = preview(&app).expect("the drag previews the shape's outline");
+    assert_eq!(which, MovedPath::Shape(layer.0));
+    assert_eq!(shown, shape.path.transform(&Affine::translate(10.0, 10.0)));
+    let shape_ref = PathRef::Layer(layer.0);
+    let (_, outline, _) = overlay_paths(&app, before.id).into_iter().find(|(path, ..)| *path == shape_ref).expect("the shape's outline is shown");
+    assert_eq!(outline.subpaths, super::path_ops::edit_path(&shown, shape_ref.key()).subpaths);
     release(&mut app, [50.0, 50.0]);
     let st = app.session.active().unwrap();
     let photocraft_doc::LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("not a shape layer") };
     assert_eq!(sh.path.control_bounds().map(|b| [b.0, b.1]), Some([30.0, 30.0]), "the release still moves it");
+    assert_eq!(sh.path, shown, "the release puts the shape where the outline was shown");
 }
 
 #[test]
