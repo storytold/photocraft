@@ -13,7 +13,7 @@
 use crate::preset_store::PresetStoreExt;
 use photocraft_algo::inpaint::{self, CompleteParams};
 use photocraft_algo::poisson;
-use photocraft_algo::retouch::{ToneRange, dodge_burn, local_blur, local_sharpen, sponge};
+use photocraft_algo::retouch::{ToneRange, dodge_burn, local_sharpen, sponge};
 use photocraft_color::{BlendMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
