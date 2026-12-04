@@ -96,6 +96,9 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         let pixel_layer = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_)));
         return (!hidden && pixel_layer && layer_refusal(app, tool) == Some(LOCKED)).then(|| tl!(REMOVE_LOCKED).to_string());
     }
+    if tool == Tool::Brush && photocraft_engine::hidden_target::hidden_alpha_target(&app.session) {
+        return Some(tl!("Could not use the brush tool because the target channel is hidden.").to_owned());
+    }
     // A Spot Healing press on a hidden empty pixel layer, Sample All Layers off, is refused quietly (#12581).
     if hidden && spot_healing_quiet(app, tool) {
         return None;
@@ -103,6 +106,14 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     // The Color Replacement tool's target alerts come before the hidden and locked ones (#17782).
     if tool == Tool::ColorReplacement
         && let Some(why) = photocraft_engine::hidden_target::color_replacement_target(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
+    {
+        return Some(tl!(why).to_owned());
+    }
+    // The Background Eraser's target alerts (#18094): a layer mask gets the composite alert, an alpha
+    // channel or the Quick Mask the alpha alert. A hidden target keeps today's status-bar refusal.
+    if !hidden
+        && tool == Tool::BackgroundEraser
+        && let Some(why) = photocraft_engine::eraser_cmds::background_eraser_target_refusal(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
     {
         return Some(tl!(why).to_owned());
     }
@@ -164,12 +175,14 @@ fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
     matches!(crate::canvas::paint_target(app).as_str(), Some("mask" | "pixels"))
 }
 
-/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the active layer's pixels.
+/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush on a locked layer mask.
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
     if crate::canvas::paint_target(app) != json!("pixels") {
-        None
+        // Lock All protects the mask; pixel, transparency and position locks do not.
+        let brush_mask = tool == Tool::Brush && crate::canvas::paint_target(app) == json!("mask");
+        (brush_mask && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
     } else if layer.is_group() {
         Some(GROUP)
     } else if locked(st.doc.effective_locks(layer.id), tool) {
@@ -209,6 +222,10 @@ mod magic_eraser_refusal_alerts_tests;
 #[cfg(test)]
 #[path = "../brush_refusal_alert_tests.rs"]
 pub(super) mod brush_refusal_alert_tests;
+
+#[cfg(test)]
+#[path = "../brush_locked_mask_alert_tests.rs"]
+mod brush_locked_mask_alert_tests;
 
 #[cfg(test)]
 #[path = "../brush_adjustment_content_tests.rs"]
@@ -261,3 +278,68 @@ mod clone_stamp_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../paint_bucket_refusal_alerts_tests.rs"]
 mod paint_bucket_refusal_alerts_tests;
+
+#[cfg(test)]
+mod background_eraser_target_alert_tests {
+    use serde_json::json;
+
+    use super::brush_refusal_alert_tests::{active, alerts, app, refused, steps, stroke};
+    use super::*;
+
+    const MASK: &str = "Could not use the background eraser because the target channels do not cover the composite.";
+    const ALPHA: &str = "Could not use the background eraser because it does not work with alpha channels.";
+
+    fn masked() -> Box<PhotocraftApp> {
+        let mut app = app(Tool::BackgroundEraser);
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.ui.mask_target = true;
+        app.sync_views();
+        app
+    }
+
+    #[test]
+    fn a_layer_mask_drag_opens_one_composite_alert() {
+        let mut app = masked();
+        refused(&mut app, MASK);
+        assert!(!app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
+
+        let id = active(&app);
+        app.run("layer.layerMask.enabled", json!({"layer": id, "enabled": false})).unwrap();
+        app.ui.mask_target = true;
+        refused(&mut app, MASK);
+    }
+
+    #[test]
+    fn an_alpha_channel_and_the_quick_mask_open_one_alpha_alert() {
+        let mut alpha = app(Tool::BackgroundEraser);
+        alpha.run("channel.new", json!({"name": "Alpha", "fill": "white"})).unwrap();
+        alpha.run("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
+        refused(&mut alpha, ALPHA);
+
+        let mut quick = app(Tool::BackgroundEraser);
+        quick.run("select.editInQuickMaskMode", json!({})).unwrap();
+        quick.sync_views();
+        refused(&mut quick, ALPHA);
+    }
+
+    #[test]
+    fn a_vector_mask_only_layer_still_erases_and_a_hidden_layer_keeps_the_status_bar() {
+        let mut app = app(Tool::BackgroundEraser);
+        app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+        app.sync_views();
+        let before = steps(&app);
+        stroke(&mut app);
+        assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
+        assert_eq!(steps(&app), before + 1, "the stroke was applied");
+
+        let mut hidden = masked();
+        let id = active(&hidden);
+        hidden.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+        hidden.ui.mask_target = true;
+        let before = steps(&hidden);
+        stroke(&mut hidden);
+        assert!(alerts(&hidden).is_empty(), "hidden layer keeps the status bar");
+        assert_eq!(hidden.ui.status, photocraft_engine::hidden_target::HIDDEN);
+        assert_eq!(steps(&hidden), before);
+    }
+}

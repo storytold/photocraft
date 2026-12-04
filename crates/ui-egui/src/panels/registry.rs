@@ -58,6 +58,9 @@ pub(crate) const CANVAS_MIN: [f32; 2] = [200.0, 120.0];
 /// The least width of a panel's body.
 const MIN_WIDTH: f32 = 220.0;
 
+/// The standalone Tool Presets window, one list cell and its scrollbar gutter wide.
+pub(super) const TOOL_PRESETS_FLOAT_WIDTH: f32 = 208.0;
+
 fn no_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
     Vec::new()
 }
@@ -101,7 +104,7 @@ const BRUSHES_HEIGHTS: DockHeights = DockHeights::new(170.0).compact(120.0).fill
 /// Every registered panel: the docked panels in their groups' one tab order, top to bottom, then the panels that
 /// float or open below the canvas.
 pub(crate) static PANELS: &[PanelEntry] = &[
-    PanelEntry { min: [0.0, 0.0], ..panel(TOOLBAR, || tl!("Tools").to_string(), "move", 0.0, drawn_by_group_view) },
+    PanelEntry { min: [0.0, 0.0], states: super::toolbar::source_states, ..panel(TOOLBAR, || tl!("Tools").to_string(), "move", 0.0, drawn_by_group_view) },
     // The Color panel sizes its field to the group and scrolls its slider modes itself (#6000).
     PanelEntry {
         heights: Some(COLOR_HEIGHTS),
@@ -191,7 +194,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..floating("styles", || tl!("Styles").to_string(), "sparkles", [300.0, 420.0], |app, ui| scrolled(app, ui, super::preset_panels::styles_panel))
     },
     floating("shapes", || tl!("Shapes").to_string(), "square", [300.0, 420.0], super::preset_panels::shapes_panel),
-    floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [300.0, 380.0], super::preset_panels::tool_presets_panel),
+    floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [TOOL_PRESETS_FLOAT_WIDTH, 380.0], super::preset_panels::tool_presets_panel),
     floating("cloneSource", || tl!("Clone Source").to_string(), "stamp", [300.0, 360.0], |app, ui| scrolled(app, ui, super::preset_panels::clone_source_panel)),
     PanelEntry {
         rows: super::type_panels_ui::styles::panel_rows,
