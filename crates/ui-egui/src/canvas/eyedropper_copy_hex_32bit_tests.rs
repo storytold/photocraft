@@ -9,7 +9,9 @@ use crate::{PhotocraftApp, state::Tool};
 fn copied(app: &mut PhotocraftApp, command: &str) -> Vec<String> {
     assert!(open_at(app, Tool::Eyedropper, Mods::NONE, egui::pos2(2.0, 2.0), [3.0, 3.0], None));
     let ctx = app.ctx().clone();
-    ctx.run_ui(egui::RawInput::default(), |ui| choose(app, ui.ctx(), command))
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| choose(app, ui.ctx(), command));
+    output.textures_delta.clear();
+    output
         .platform_output
         .commands
         .into_iter()
