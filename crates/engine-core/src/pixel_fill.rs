@@ -217,13 +217,25 @@ pub fn read_rgba(src: &Surface, area: Rect, purpose: &str) -> Result<Vec<[f32; 4
 /// a paste into a layer mask or channel, which keeps the pasted pixels' luminosity (#1035).
 pub fn composite_over(surf: &mut Surface, src: &Surface, area: Rect, limit: Option<&Surface>) -> Result<()> {
     let source = Source::Pixels(area, read_rgba(src, area, "pasting pixels")?);
-    blend_into(surf, area, &source, limit, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false })
+    blend_into(
+        surf,
+        area,
+        &source,
+        limit,
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+    )
 }
 
 /// `area` of `surf` filled with an opaque `color` (Normal, 100 %), weighted by `sel` when given:
 /// Clear on a targeted alpha channel or the Quick Mask (#2734).
 pub fn fill_color(surf: &mut Surface, area: Rect, color: [f32; 4], sel: Option<&Surface>) -> Result<()> {
-    blend_into(surf, area, &Source::Color(color), sel, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false })
+    blend_into(
+        surf,
+        area,
+        &Source::Color(color),
+        sel,
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+    )
 }
 
 /// Reuse Edit › Fill's compositing for Edit › Stroke. The stroke's rasterized band
@@ -244,7 +256,13 @@ pub fn blend_color_mask(
         Some(cmyk) if color[3] >= 1.0 => Source::Cmyk { rgba: color, cmyk },
         _ => Source::Color(color),
     };
-    blend_into(surf, area, &source, Some(coverage), Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, threshold: false, mask_target: false })
+    blend_into(
+        surf,
+        area,
+        &source,
+        Some(coverage),
+        Blend { mode, opacity, keep_alpha: preserve_transparency, restore: false, threshold: false, mask_target: false },
+    )
 }
 
 /// How the source goes onto the target.
