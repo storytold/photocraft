@@ -337,9 +337,14 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response, 
         let d = if patch {
             Drag::Patch { start: q, began: now_began }
         } else {
-    let pressed = ctx.data(|d| d.get_temp::<egui::Modifiers>(press_id(canvas))).unwrap_or(modifiers);
-    // The Magic Wand and the single-pixel marquees select with a click.
-    if clicks(tool) {
+            Drag::Shape { mode: shape_mode(app, tool, press), points: vec![q], began: now_began }
+        };
+        ctx.data_mut(|x| x.insert_temp(id, d));
+    } else if response.clicked_by(PointerButton::Primary) && drag.is_none() {
+        // A Quick Selection click is one dab; a click with a marquee or a lasso has no shape.
+        let at: Vec<[f64; 2]> = response.interact_pointer_pos().filter(|_| tool == Tool::QuickSelection).map(|p| pass.to_view(p)).into_iter().collect();
+        let mode = shape_mode(app, tool, press);
+        commit(app, tool, mode, &at, pass);
         return;
     }
     let Some(drag) = ctx.data(|d| d.get_temp::<Drag>(id)) else { return };
