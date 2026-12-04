@@ -235,7 +235,13 @@ fn hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
     let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
     let p = 2.0 * l - q;
     let t = |t: f32| {
-        let t = if t < 0.0 { t + 1.0 } else if t > 1.0 { t - 1.0 } else { t };
+        let t = if t < 0.0 {
+            t + 1.0
+        } else if t > 1.0 {
+            t - 1.0
+        } else {
+            t
+        };
         if t < 1.0 / 6.0 {
             p + (q - p) * 6.0 * t
         } else if t < 0.5 {
@@ -251,18 +257,13 @@ fn hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
 
 fn from_rgbs(name: String, colors: &[[f32; 3]]) -> GradientPreset {
     let n = colors.len().max(2) - 1;
-    GradientPreset {
-        name,
-        stops: colors.iter().enumerate().map(|(i, c)| (i as f32 / n as f32, StopColor::Rgb(*c))).collect(),
-        opacity: Vec::new(),
-    }
+    GradientPreset { name, stops: colors.iter().enumerate().map(|(i, c)| (i as f32 / n as f32, StopColor::Rgb(*c))).collect(), opacity: Vec::new() }
 }
 
 /// One family's `count` presets. `seed` keeps the first few hand-authored (tests pin a few of
 /// those colours); the rest fill the hue band with 2–5 stop ramps. Colours are our own.
 fn family(prefix: &str, count: usize, hue0: f32, hue1: f32, seed: &[&[&str]]) -> Vec<GradientPreset> {
-    let mut out: Vec<GradientPreset> =
-        seed.iter().enumerate().map(|(i, c)| GradientPreset::new(&format!("{prefix}_{:02}", i + 1), c)).collect();
+    let mut out: Vec<GradientPreset> = seed.iter().enumerate().map(|(i, c)| GradientPreset::new(&format!("{prefix}_{:02}", i + 1), c)).collect();
     for i in out.len()..count {
         let t = i as f32 / (count - 1).max(1) as f32;
         let h = hue0 + (hue1 - hue0) * t;
@@ -326,12 +327,7 @@ fn iridescent_family(count: usize) -> Vec<GradientPreset> {
             let light = 0.35 + 0.25 * (((i * 2) % 5) as f32 / 4.0);
             let stops = match i % 5 {
                 0 => vec![hsl(shift, sat, light), hsl(shift + 60.0, sat, light + 0.2), hsl(shift + 140.0, sat * 0.9, light)],
-                1 => vec![
-                    hsl(shift + 20.0, sat, 0.25),
-                    hsl(shift + 80.0, sat, 0.5),
-                    hsl(shift + 160.0, sat, 0.55),
-                    hsl(shift + 240.0, sat * 0.8, 0.4),
-                ],
+                1 => vec![hsl(shift + 20.0, sat, 0.25), hsl(shift + 80.0, sat, 0.5), hsl(shift + 160.0, sat, 0.55), hsl(shift + 240.0, sat * 0.8, 0.4)],
                 2 => vec![hsl(shift + 40.0, sat * 0.7, 0.7), hsl(shift + 120.0, sat, 0.45), hsl(shift + 200.0, sat * 0.8, 0.65)],
                 3 => vec![
                     hsl(shift, sat, 0.2),
