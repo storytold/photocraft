@@ -18,8 +18,8 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) {
         || app.ui.transform.is_some()
         || app.dialog_open()
         || !app.ui.panels.context_task_bar
-        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841).
-        || crate::view_cmds::chrome_hiding(app)
+        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841), Shift+Tab with the dock.
+        || crate::view_cmds::chrome_hiding_in(app, ui)
     {
         return;
     }

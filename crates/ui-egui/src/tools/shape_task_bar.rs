@@ -68,14 +68,19 @@ struct Target {
 }
 
 fn target(app: &PhotocraftApp) -> Option<Target> {
+    target_with(app, crate::view_cmds::chrome_hiding(app))
+}
+
+/// [`target`] with whether the shell hides the task bars, as the caller read it.
+fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     if !app.ui.panels.context_task_bar
         || app.ui.tool == Tool::Crop
         || app.ui.transform.is_some()
         || app.transform_preview.is_some()
         || app.dialog_open()
         || crate::canvas::tools::in_gesture(app)
-        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841).
-        || crate::view_cmds::chrome_hiding(app)
+        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841), Shift+Tab with the dock.
+        || chrome_hiding
     {
         return None;
     }
@@ -153,7 +158,7 @@ impl Run {
 /// Shows the bar under the selected shape layer, inside `area` (the canvas body's rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     let ctx = ui.ctx().clone();
-    let Some(t) = target(app) else {
+    let Some(t) = target_with(app, crate::view_cmds::chrome_hiding_in(app, ui)) else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
         return;
     };
