@@ -232,6 +232,10 @@ mod brush_locked_mask_alert_tests;
 mod brush_adjustment_content_tests;
 
 #[cfg(test)]
+#[path = "../brush_hidden_alpha_alert_tests.rs"]
+mod brush_hidden_alpha_alert_tests;
+
+#[cfg(test)]
 #[path = "../spot_healing_refusal_alert_tests.rs"]
 mod spot_healing_refusal_alert_tests;
 
