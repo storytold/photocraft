@@ -136,6 +136,16 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
     rows.iter_mut().find(|r| r.command.id == id)
 }
 
+/// Edit › Free Transform reads Free Transform Path while it would transform a Work Path or saved path (#19685). Any
+/// anchor Direct Selection has selected, even one that spans no area and so still transforms the whole path today, is
+/// the Free Transform Points case (#13209, #19684), and the paths of shape layers and vector masks keep the plain
+/// label: the reference wasn't measured there.
+pub(super) fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
+    let ds = &app.ui.direct_selection;
+    let anchors_selected = app.ui.tool == crate::state::Tool::DirectSelection && !ds.anchors.is_empty() && crate::direct_select::still_valid(app, ds);
+    !anchors_selected && crate::vector_ui::free_transform_path(app).is_some_and(|(params, _)| params["name"] != "layer" && params.get("anchors").is_none())
+}
+
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a
 /// key another command wins left out); a catalogue row shows its text.
 fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option<Chord> {
@@ -258,6 +268,11 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Edit › Fade names the step it fades (#13803).
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
+    }
+    if free_transform_reads_path(app)
+        && let Some(item) = find(&mut rows, "edit.freeTransform")
+    {
+        item.label = "Free Transform Path".into();
     }
     // The File quick-export command uses the format selected in Export Preferences.
     // On the web it intentionally downloads PNG until the quick-export service supports
