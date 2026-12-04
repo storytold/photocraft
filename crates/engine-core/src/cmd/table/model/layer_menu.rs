@@ -70,7 +70,7 @@ fn duplication() -> Vec<CommandSpec> {
         "Duplicate Layer…",
         ["Layer"],
         None,
-        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"name":str? (one layer: the copy's name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
+        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies),"name":str? (one layer: the copy's name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
         has_layer,
         |s, p| {
             if let Some(d) = p.get("document") {
@@ -91,8 +91,13 @@ fn duplication() -> Vec<CommandSpec> {
             }
             let in_place = p.get("inPlace").and_then(Value::as_bool).unwrap_or(false);
             let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
+            // A lone layer without linked partners takes the plain copy below, which names it `name`.
+            let with_links = p.get("layer").is_none() && p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
+            if with_links && s.active().is_some_and(|d| crate::layer_multi_cmds::move_targets(&d.doc, d.selected_layers()).len() > 1) {
+                return crate::layer_multi_cmds::duplicate_selected_with_links(s, in_place, "Duplicate Layers");
+            }
             if crate::layer_multi_cmds::multi(s, p) {
-                return crate::layer_multi_cmds::duplicate_selected(s, in_place, "Duplicate Layers");
+                return crate::layer_multi_cmds::duplicate_selected(s, in_place, "Duplicate Layer");
             }
             let id = layer_param(s, p)?;
             let add_copy = layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
