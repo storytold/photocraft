@@ -1241,6 +1241,10 @@ mod tool_presets_row_tooltip_tests;
 mod tool_presets_row_icon_tests;
 
 #[cfg(test)]
+#[path = "preset_panels/tool_presets_highlight_tests.rs"]
+mod tool_presets_highlight_tests;
+
+#[cfg(test)]
 #[path = "gradients_panel_thumbnail_tests.rs"]
 mod gradients_panel_thumbnail_tests;
 

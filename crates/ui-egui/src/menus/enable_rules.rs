@@ -140,11 +140,29 @@ fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool 
         && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()) && doc.layers.index().parent(*l).is_none())
 }
 
+/// Free Transform of one targeted artboard is disabled. Transforming its contents,
+/// a targeted path or channel, or a selection that includes other layers is separate.
+fn free_transform_targets_one_artboard(app: &crate::PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(id) = st.active_layer else { return false };
+    if app.ui.transform.is_some() || st.doc.selection.is_some() || !st.doc.layer(id).is_some_and(|layer| layer.artboard().is_some()) {
+        return false;
+    }
+    if crate::canvas::paint_target(app) != "pixels" || crate::vector_ui::free_transform_path(app).is_some() {
+        return false;
+    }
+    let targets = photocraft_engine::transform_cmds::selection_targets(st);
+    targets == [id] && photocraft_engine::transform_cmds::box_targets(&st.doc, &targets) == [id]
+}
+
 /// Why a menu item that [`disabled`] greys for the layer selection is refused when it is invoked
 /// anyway (a shortcut, the control channel's `ui.menu.invoke`), before any session opens. A
 /// control call (`{"ui": …}`) for a Puppet Warp or Perspective Warp already open is not refused: it
 /// commits, cancels or edits that session, opened on one layer, whatever is selected since.
 pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value) -> Option<String> {
+    if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
+        return Some(tl!("Free Transform is unavailable for an artboard. Select a layer inside it to transform its contents.").into());
+    }
     let open = match id {
         "edit.puppetWarp" => app.distort.puppet.is_some(),
         "edit.perspectiveWarp" => app.distort.perspective.is_some(),
@@ -165,6 +183,9 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
 }
 
 pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
+    if id == "edit.freeTransform" && free_transform_targets_one_artboard(app) {
+        return true;
+    }
     let Some(st) = app.session.active() else { return false };
     let active = st.active_layer.and_then(|a| st.doc.layer(a));
     if several_layers_block(&st.doc, st.selected_layers(), id) {
@@ -270,6 +291,10 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
 #[cfg(test)]
 #[path = "fill_layer_transform_greying_tests.rs"]
 mod fill_layer_transform_greying_tests;
+
+#[cfg(test)]
+#[path = "free_transform_artboard_tests.rs"]
+mod free_transform_artboard_tests;
 
 #[cfg(test)]
 mod tests {
