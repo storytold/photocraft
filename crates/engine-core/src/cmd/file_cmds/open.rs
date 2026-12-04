@@ -6,6 +6,10 @@ use crate::color_cmds::ColorExt;
 #[path = "place_locked_frame_tests.rs"]
 mod place_locked_frame_tests;
 
+#[cfg(test)]
+#[path = "place_into_frame_tests.rs"]
+mod place_into_frame_tests;
+
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
     let binding = s.batch_open.as_ref()?;
@@ -193,7 +197,7 @@ pub fn open_bytes_as_with_options(
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.psd_high_memory_approved = approve_high_memory;
     opts.psd_approved_estimate = None;
-    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), path.as_deref(), bytes)?;
+    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
         (imported, Some(settings))
     } else {
@@ -432,7 +436,7 @@ impl PlaceInput {
             let [a, b, c, d, _, _] = f.transform.m;
             (a.hypot(b), c.hypot(d))
         });
-        // Not into a frame, whose image fills the frame.
+        // A frame placement is centred in the frame, rather than on the canvas selection.
         let on_selection =
             if frame.is_none() && params.get("centerOnSelection").and_then(Value::as_bool) == Some(true) { selection_centre(&d.doc) } else { None };
         let approve = match p.get("approveHighMemory") {
@@ -514,12 +518,26 @@ pub(crate) struct Prepared {
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
     let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, deselect } = p;
+    let embedded_frame =
+        frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
+    let label = if let Some(frame_id) = embedded_frame {
+        let filled = s.active().and_then(|st| st.doc.layer(frame_id)).and_then(Layer::children).is_some_and(|children| !children.is_empty());
+        if filled { "Replace Frame Content" } else { "Place Embedded Smart Object" }
+    } else {
+        label
+    };
+    let frame_name = embedded_frame.map(|_| format!("{layer_name} Frame"));
     let layer = Layer::new(layer_name, content);
     let id = layer.id;
     s.edit(label, move |doc, active| {
         if let Some(frame_id) = frame {
             crate::frame_cmds::put_content(doc, frame_id, layer)?;
-            *active = Some(frame_id);
+            if let Some(name) = frame_name {
+                doc.layer_mut(frame_id).ok_or(EngineError::NoLayer(frame_id))?.name = name;
+                *active = Some(id);
+            } else {
+                *active = Some(frame_id);
+            }
         } else {
             crate::layer_place::insert_new(doc, *active, layer, place_slot(doc, *active));
             *active = Some(id);
@@ -529,7 +547,15 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({"layer": id.0, "frame": frame.map(|f| f.0), "scale": scale * 100.0, "bounds": bounds, "smartObject": smart, "warnings": warnings}))
+    Ok(json!({
+        "layer": id.0,
+        "frame": frame.map(|f| f.0),
+        "scale": scale * 100.0,
+        "bounds": bounds,
+        "boundsLTRB": bounds,
+        "smartObject": smart,
+        "warnings": warnings,
+    }))
 }
 
 /// Where a placed layer goes: as a new layer that is edited right away
