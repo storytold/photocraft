@@ -91,7 +91,7 @@ fn edit_vector_mask(s: &mut Session, p: &Value, label: &str) -> Result<Value> {
                 .ok_or_else(|| bad(CMD, "`density` must be a finite number within 0..100 (%)"))
         })
         .transpose()?;
-    // A shape layer's path is its vector mask (Photoshop's Properties â€º Masks): Density and
+    // A shape layer's path is its vector mask (Photoshop's Properties › Masks): Density and
     // Feather soften its fill; the path itself is edited with the shape and path commands.
     if s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)) && l.vector_mask.is_none()) {
         if let Some(k) = ["path", "enabled", "linked", "invert"].into_iter().find(|k| p.get(*k).is_some()) {
@@ -209,7 +209,7 @@ pub(super) fn vector_mask_delete(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Layer â€º Rasterize â€º Vector Mask: multiplies the vector mask into the pixel mask. When a feather
+/// Layer › Rasterize › Vector Mask: multiplies the vector mask into the pixel mask. When a feather
 /// (either mask's) or the pixel mask's density shapes the rendered edge, the pixel mask instead
 /// becomes exactly what the compositor showed, with those settings baked in (#992).
 pub(super) fn vector_mask_rasterize(s: &mut Session, p: &Value) -> Result<Value> {
@@ -266,8 +266,8 @@ pub(super) fn toggle_vector_mask(s: &mut Session, p: &Value, key: &str) -> Resul
         let vm = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?.vector_mask.as_ref().ok_or_else(|| EngineError::Other("layer has no vector mask".into()))?;
         if key == "enabled" { vm.enabled } else { vm.linked }
     };
-    // A call that says the direction (the Layers panel's â‡§-click and chain) is named by it, as in Photoshop
-    // (#16786); a plain toggle (Layer â€º Vector Mask) keeps its name.
+    // A call that says the direction (the Layers panel's ⇧-click and chain) is named by it, as in Photoshop
+    // (#16786); a plain toggle (Layer › Vector Mask) keeps its name.
     let label = match (key, p.get(key).and_then(Value::as_bool)) {
         ("enabled", Some(true)) => "Enable Vector Mask",
         ("enabled", Some(false)) => "Disable Vector Mask",
