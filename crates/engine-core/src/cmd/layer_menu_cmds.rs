@@ -10,7 +10,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, layer_param};
+use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -70,9 +70,21 @@ fn has_linked_smart(s: &Session) -> Enabled {
     }
 }
 
-fn has_effects(s: &Session) -> Enabled {
+/// The active layer has an enabled effect. Also Scale Effects' check for a call that names its
+/// `layer`, which keeps the check it had before the single-selection rule (#14993).
+pub(crate) fn has_effects(s: &Session) -> Enabled {
     let l = active_layer(s)?;
     if l.effects.items.iter().any(Effect::enabled) { Ok(()) } else { Err("the layer has no layer effects".into()) }
+}
+
+/// Scale Effects: the active layer has effects and no other layer is selected. The reference
+/// greys the entry while two or more layers are selected and never scales a multi-selection
+/// (#14993).
+fn scale_effects_enabled(s: &Session) -> Enabled {
+    if s.active().is_some_and(|d| d.selected_layers().len() > 1) {
+        return Err("Scale Effects needs a single selected layer".into());
+    }
+    has_effects(s)
 }
 
 fn has_content_options(s: &Session) -> Enabled {
@@ -393,8 +405,9 @@ fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn stack_mode(s: &mut Session, p: &Value, mode: Option<StackMode>) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let label = mode.map_or("None", StackMode::label);
-    s.edit(&format!("Stack Mode: {label}"), |doc, _| {
+    // The History state of a mode is named after the rendering, with the entry's label; None keeps its own (#18295).
+    let name = mode.map_or_else(|| "Stack Mode: None".to_string(), |mode| format!("Rendering Image Stack {}", mode.label()));
+    s.edit(&name, |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         let LayerContent::Smart(sm) = &mut l.content else {
             return Err(other("the active layer is not a smart object"));
@@ -757,15 +770,18 @@ pub(crate) fn global_light_params(cur: photocraft_doc::effects::GlobalLight, p: 
 }
 
 fn scale_effects(s: &mut Session, p: &Value) -> Result<Value> {
-    // Params (scripts, JSON) may pass more than the dialog's 1000 % (5000 scales by 50); below 1
-    // counts as 1, as before (#14989).
+    // Scripts and JSON can pass more than the dialog maximum (#14989).
     let pct = p.get("scale").and_then(Value::as_f64).unwrap_or(100.0).max(1.0);
-    let id = layer_param(s, p)?;
-    if s.active().is_none_or(|d| d.doc.layer(id).is_none()) {
-        return Err(EngineError::NoLayer(id));
+    // Without a `layer` param it acts on the selection, which must be a single layer (#14993).
+    if explicit_layer(s, p)?.is_none() {
+        scale_effects_enabled(s).map_err(EngineError::Other)?;
     }
-    // 100 % changes nothing: no History step, and the style keeps its imported data.
+    let id = layer_param(s, p)?;
+    // At 100 % nothing changes: the reference adds no history state, so the document stays
+    // unmodified and keeps the layer's preserved PSD effects block (#14991).
     if pct == 100.0 {
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         return Ok(Value::Null);
     }
     s.edit("Scale Effects", |doc, _| {
@@ -1129,8 +1145,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.layerStyle.scaleEffects",
             "Scale Effects…",
             ["Layer", "Layer Style"],
-            r##"{"scale":1..1000=100} (%: params (scripts, JSON) may pass more, 5000 scales by 50; sizes and distances are stored rounded half up to whole pixels within their ranges)"##,
-            has_effects,
+            r##"{"scale":1..1000=100,"layer":id?} (%: params (scripts, JSON) may pass more, 5000 scales by 50; sizes and distances are rounded half up to whole pixels within their ranges)"##,
+            scale_effects_enabled,
             scale_effects
         ),
         spec!(
@@ -1172,6 +1188,14 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod global_light_background_only_tests;
+#[cfg(test)]
+#[path = "scale_effects_multi_select_tests.rs"]
+mod scale_effects_multi_select_tests;
+#[cfg(test)]
+#[path = "scale_effects_noop_tests.rs"]
+mod scale_effects_noop_tests;
+#[cfg(test)]
+mod stack_mode_history_tests;
 #[cfg(test)]
 mod tests;
 
