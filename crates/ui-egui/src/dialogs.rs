@@ -851,6 +851,9 @@ pub(crate) mod contact_sheet_ui;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
+mod define_pattern_dialog;
+#[cfg(test)]
+mod define_pattern_dialog_tests;
 pub mod delete_layer_prompt;
 pub mod discard_ui;
 pub mod disk_change_prompt;
