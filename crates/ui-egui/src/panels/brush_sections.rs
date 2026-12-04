@@ -345,7 +345,8 @@ impl Pane<'_> {
         if let Some(name) = self.tip_grid(ui, "brush-tip-grid", selected)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&name)
         {
-            (b.tip, b.size, b.hardness, b.angle, b.roundness, b.spacing) = (tip.into(), size, hardness, angle, roundness, spacing);
+            let tip_name = self.app.session.tools.presets.iter().find(|p| p.name == name).and_then(|p| p.brush.tip_name.clone());
+            (b.tip, b.tip_name, b.size, b.hardness, b.angle, b.roundness, b.spacing) = (tip.into(), tip_name, size, hardness, angle, roundness, spacing);
             self.out.picked = Some(name);
             return;
         }

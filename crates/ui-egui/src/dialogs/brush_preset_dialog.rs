@@ -9,7 +9,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamK
 use craft::ui::primitives::textures::TextureCache;
 use craft::ui::runtime::env::Label;
 use egui::{Color32, pos2, vec2};
-use photocraft_paint::{BrushPreset, BrushSettings};
+use photocraft_paint::{BrushPreset, BrushSettings, TipShape};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -25,18 +25,27 @@ pub(crate) fn owns(key: &str) -> bool {
     key == KEY
 }
 
-/// The name the dialog suggests, as Photoshop does (#19843): the tip's name, the size in px and
-/// the first free number ("Hard Round 40 1"), so OK never overwrites a preset. The tip's name is
-/// the current preset's: the built-in presets are named after their tips. A brush that isn't a
-/// preset's has no tip name, so it keeps "Brush N".
-pub fn suggested_name(presets: &[BrushPreset], current: Option<&str>, size: f32) -> String {
-    match current.filter(|n| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))) {
-        Some(tip) => {
-            let base = format!("{tip} {}", size.round() as i64);
-            (1..).map(|n| format!("{base} {n}")).find(|n| !taken(presets.iter().map(|p| p.name.as_str()), n)).unwrap_or_else(|| base.to_string())
-        }
-        None => crate::brush_panel::new_preset_name(presets),
+/// The tip name for `brush`: its own tip name, falling back to a matching built-in sampled tip's
+/// name for older saved presets that lack a stored `tip_name`.
+fn tip_name<'a>(presets: &'a [BrushPreset], brush: &'a BrushSettings) -> &'a str {
+    if !matches!(*brush.tip, TipShape::Round)
+        && brush.tip_name.as_deref().map(str::trim).is_none_or(str::is_empty)
+        && let Some(bm) = brush.tip.bitmap()
+        && let Some(builtin) = presets.iter().find(|p| p.builtin && p.brush.tip.bitmap() == Some(bm))
+    {
+        return &builtin.name;
     }
+    brush.tip_display_name()
+}
+
+/// The name the dialog suggests, as Photoshop does (#19843, #20184): the tip's own name, the
+/// brush's size in px and the first free number ("Hard Round 40 1"), so OK never overwrites a
+/// preset. It comes from the brush's tip and size, whether or not the brush was picked from a
+/// preset.
+pub fn suggested_name(presets: &[BrushPreset], brush: &BrushSettings) -> String {
+    let tip = tip_name(presets, brush);
+    let base = format!("{tip} {}", brush.size.round() as i64);
+    (1..).map(|n| format!("{base} {n}")).find(|n| !taken(presets.iter().map(|p| p.name.as_str()), n)).unwrap_or(base)
 }
 
 /// Whether `name` is one of `names`, as presets compare names.
@@ -54,9 +63,9 @@ pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId 
     let tools = &app.session.tools;
     let names = preset_names(app);
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
-    // The size in the name is the shown brush's, the number under the thumbnail and the size a
-    // preset keeps: the Brush Settings panel's copy can be ahead of the tool's brush by a frame.
-    let suggested = suggested_name(&tools.presets, tools.current_preset.as_deref(), shown.size);
+    // Both tip name and size come from the shown brush: the Brush Settings panel's copy can be
+    // ahead of the tool's brush by a frame.
+    let suggested = suggested_name(&tools.presets, &shown);
     let captured = match brush.and_then(|b| serde_json::to_value(b).ok()) {
         Some(b) => json!({ "brush": b }),
         None => Value::Null,

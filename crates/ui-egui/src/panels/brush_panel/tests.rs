@@ -9,7 +9,7 @@ use craft::ui::runtime::env::Env;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use photocraft_engine::paint::{Control, GrayTile, MaskMode, Pattern, PatternStyle, TipShape};
+use photocraft_engine::paint::{self, Control, GrayTile, MaskMode, Pattern, PatternStyle, TipShape};
 
 use super::brushes::{BrushKey, apply_events, parts_of, preset_rows, run_picks};
 use super::*;

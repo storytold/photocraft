@@ -60,10 +60,10 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     assert!(h.state().session.tools.presets.iter().any(|p| p.name == "Chalk"), "the preset it came from is still there");
     assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Chalk 40 1"));
 
-    // Again: named after the current brush, now "Chalk 40 1" at its size; and a name in use greys OK out.
+    // Again: still named after the Chalk tip at its size, taking the next free number; and a name in use greys OK out.
     let id = open(h.state_mut(), None);
     h.run_steps(3);
-    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 40 1 40 1"), "named after the current brush, now Chalk 40 1");
+    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 40 2"), "still named after the Chalk tip, taking the next free number");
     set(h.state_mut(), id, "name", json!("chalk")).unwrap();
     h.run_steps(2);
     let before = h.state().session.tools.presets.len();
