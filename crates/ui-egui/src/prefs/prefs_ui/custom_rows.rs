@@ -16,7 +16,7 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::{Env, Word, system_appearance};
+use craft::ui::runtime::env::{Env, Label, Word, system_appearance};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
@@ -24,10 +24,12 @@ use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-use super::fields::{PrefPages, RESET_WARNING_DIALOGS_ROW, choice_label};
+use super::fields::{PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
-use craft::ui::patterns::preferences::{CustomSettings, SettingsDraft};
+use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
 use photocraft_engine::prefs::{RawSharpen, RawSharpenAmount};
+
+pub(super) mod artboard_guides;
 
 const MEMORY_PERCENT: &str = "performance.memoryUsagePercent";
 const MEMORY_MB: &str = "performance.memoryUsageMb";
@@ -46,6 +48,9 @@ const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
 const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
 const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
+const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
+const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
+const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -59,7 +64,7 @@ pub(super) struct PrefsCustom {
     suite: SuiteView,
     picker_open: bool,
     // Shared only by clones for this Preferences pass; never a global pending picker request.
-    cursor_color: Arc<Mutex<Option<ColorRequest>>>,
+    pending_color: Arc<Mutex<Option<ColorRequest>>>,
     lang: crate::i18n::Lang,
     gpu_info: Vec<String>,
     adapters: Vec<String>,
@@ -73,8 +78,8 @@ pub(super) struct PrefsCustom {
 }
 
 impl PrefsCustom {
-    pub(super) fn take_cursor_color(&self) -> Option<ColorRequest> {
-        self.cursor_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    pub(super) fn take_pending_color(&self) -> Option<ColorRequest> {
+        self.pending_color.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
     /// The rows for the next pass. `picker_open` is the dialog host's answer: whether a Color Picker opened from the
@@ -85,7 +90,7 @@ impl PrefsCustom {
         PrefsCustom {
             suite: app.framework.suite().view(),
             picker_open,
-            cursor_color: Arc::default(),
+            pending_color: Arc::default(),
             lang: crate::i18n::Lang::from_pref(&app.session.prefs().interface.language),
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
@@ -107,6 +112,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                     ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
                 }
             }
+            artboard_guides::SHOW_INACTIVE => artboard_guides::rows(ui, draft, &self.pending_color),
             MEMORY_PERCENT => memory_percent_row(ui, draft),
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
@@ -118,8 +124,12 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "tools.tabletInput" => tablet_input_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
+            RECENT_FONTS => recent_fonts_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
+            GRIDLINE_EVERY => gridline_every_row(ui, draft),
+            GRID_UNIT => grid_unit_row(ui, draft, self.lang),
+            GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
             _ => {}
         }
         false
@@ -127,7 +137,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
 
     fn page(&mut self, ui: &mut egui::Ui, page: &str, draft: &mut SettingsDraft) -> bool {
         if page == "cursors" {
-            cursors_rows(ui, draft, &self.cursor_color);
+            cursors_rows(ui, draft, &self.pending_color);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {
@@ -222,10 +232,41 @@ fn choices_of(path: &str) -> Vec<(String, String)> {
     prefs::choices(path).unwrap_or(&[]).iter().map(|o| (o.to_string(), choice_label(o))).collect()
 }
 
-/// Where [`raw_resolution_row`] leaves the message of a value it clamped, in the frame's memory: the row has no app to
-/// open an alert on, so the window takes the message after its pass.
+/// A modal validation message left by a custom numeric row for the dialog host.
+#[derive(Clone, Default)]
+pub(super) struct RangeNotice {
+    pub(super) title: Label,
+    pub(super) message: String,
+    pub(super) error_icon: bool,
+}
+
 pub(super) fn range_alert_id() -> egui::Id {
     egui::Id::unique("photocraft.preferences.range-alert")
+}
+
+fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let Some((lo, hi)) = prefs::range(RECENT_FONTS) else { return };
+    let stored: u32 = draft.get(RECENT_FONTS).unwrap_or_else(|| prefs::TypePrefs::default().recent_fonts);
+    let env = Env::of(ui);
+    let reader = env.units().reader(None);
+    let mut codec = NumberCodec::new(reader.clone(), 0);
+    if env.format().separators() == (',', Some('.')) {
+        // This field drops grouping periods even when they precede fewer than three digits.
+        codec = codec.parse_with(move |text| reader.read(&text.replace('.', ""), Some(f64::from(stored))).ok());
+    }
+    let label = Word::keyed("setting.type.recentFonts", "Recent fonts");
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    if let Some(next) = shown.edit.events.landed().copied().flatten()
+        && next as u32 != stored
+    {
+        draft.set(RECENT_FONTS, &(next as u32));
+    }
+    if shown.out_of_range.is_some() {
+        let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
+        let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
+    }
 }
 
 /// RAW Defaults › Resolution: whole numbers within [`prefs::RawDefaults::RESOLUTION`], as the reference application's
@@ -248,7 +289,7 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         // The sentence of a value with a unit: the reference words this field's alert with "A value".
         let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
         let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
-        ui.data_mut(|data| data.insert_temp(range_alert_id(), message));
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: "PhotoCraft".into(), message, ..Default::default() }));
     }
 }
 
@@ -289,6 +330,72 @@ fn raw_sharpen_amount_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     if amount != stored {
         draft.set(RAW_SHARPEN_AMOUNT, &amount);
     }
+}
+
+/// The grid field and its alert use the unit's precision. Only the alert pads trailing zeroes.
+fn grid_decimals(unit: prefs::Unit) -> usize {
+    match unit {
+        prefs::Unit::Pixels | prefs::Unit::Millimeters => 3,
+        prefs::Unit::Inches => 5,
+        prefs::Unit::Centimeters => 4,
+        prefs::Unit::Points => 1,
+        prefs::Unit::Picas | prefs::Unit::Percent => 2,
+    }
+}
+
+fn gridline_every_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let grid: prefs::GuidesGridAndSlices = draft.get("guidesGridAndSlices").unwrap_or_default();
+    let range = prefs::gridline_range(grid.grid_unit);
+    if let Some(value) = grid_number(ui, tl!("Gridline every"), grid.gridline_every, range, grid_decimals(grid.grid_unit)) {
+        draft.set(GRIDLINE_EVERY, &value);
+    }
+}
+
+fn grid_unit_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i18n::Lang) {
+    let grid: prefs::GuidesGridAndSlices = draft.get("guidesGridAndSlices").unwrap_or_default();
+    let options: Vec<_> = choices_of(GRID_UNIT).into_iter().map(|(id, label)| (id, crate::i18n::tr(lang, &label).to_owned())).collect();
+    let picked = choose(ui, tl!("Grid unit"), GRID_UNIT, grid.grid_unit.name().into(), &options);
+    let Some(unit) = picked.as_deref().and_then(prefs::Unit::parse).filter(|unit| *unit != grid.grid_unit) else { return };
+    let (lo, hi) = prefs::gridline_range(unit);
+    let relative = |unit| matches!(unit, prefs::Unit::Pixels | prefs::Unit::Percent);
+    let mut spacing = grid.gridline_every;
+    if !relative(grid.grid_unit) && !relative(unit) {
+        let point_size: prefs::PointSize = draft.get("unitsAndRulers.pointSize").unwrap_or_default();
+        let ppi = point_size.per_inch();
+        let inches = grid.grid_unit.to_px(spacing, 1.0, 1.0, ppi);
+        spacing = unit.from_px(inches, 1.0, 1.0, ppi);
+    }
+    draft.set(GRID_UNIT, &unit);
+    draft.set(GRIDLINE_EVERY, &spacing.clamp(lo, hi));
+}
+
+fn grid_subdivisions_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let grid: prefs::GuidesGridAndSlices = draft.get("guidesGridAndSlices").unwrap_or_default();
+    let Some(range) = prefs::range(GRID_SUBDIVISIONS) else { return };
+    if let Some(value) = grid_number(ui, tl!("Subdivisions"), f64::from(grid.subdivisions), range, 0) {
+        draft.set(GRID_SUBDIVISIONS, &(value.round() as u32));
+    }
+}
+
+fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64), decimals: usize) -> Option<f64> {
+    let env = Env::of(ui);
+    let units = env.units();
+    let integer = decimals == 0;
+    let shown = NumberField::new(label.to_owned(), Bind::given(Some(value)))
+        .range(lo..=hi)
+        .step(1.0)
+        .whole_only(integer)
+        .codec(NumberCodec::new(units.reader(None), decimals))
+        .show(ui);
+    if shown.out_of_range.is_some() {
+        let text = env.words::<TextWords>();
+        let template = if integer { &text.range_integer } else { &text.range_number };
+        let low = units.number_ungrouped(lo, decimals..=decimals);
+        let high = units.number_ungrouped(hi, decimals..=decimals);
+        let message = template.fill(&[("low", &low), ("high", &high)]);
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
+    }
+    shown.edit.events.landed().cloned().flatten()
 }
 
 /// A checkbox enabling a 1–95 % field; off stores no value.
@@ -634,3 +741,7 @@ mod cursors_page_layout_tests;
 
 #[cfg(test)]
 mod raw_resolution_alert_tests;
+
+#[cfg(test)]
+#[path = "recent_fonts_range_tests.rs"]
+mod recent_fonts_range_tests;
