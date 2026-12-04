@@ -523,11 +523,23 @@ pub(crate) fn clip_key_command(app: &PhotocraftApp, id: String) -> String {
 pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
         || match id {
+            _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ => "not available in the current state".into(),
         },
     )
+}
+
+/// The reason a filter greyed on a locked layer gives; the status bar shows it translated
+/// ([`crate::app::translated_refusal`]) and automation gets it in English.
+pub(crate) const LAYER_LOCKED: &str = "the layer is locked";
+
+/// A filter greyed because the active layer's pixels are locked (`enable_rules::locked_layer_blocks`).
+fn locked_filter(app: &PhotocraftApp, id: &str) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let target = crate::canvas::paint_target(app);
+    st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(|l| crate::enable_rules::locked_layer_blocks(id, l, &target))
 }
 
 fn label(id: &str) -> String {
