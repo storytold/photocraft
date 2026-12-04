@@ -22,12 +22,12 @@ impl Range {
 const ARC_PARTS: usize = 8;
 
 #[derive(Clone, Copy)]
-struct Limits {
+pub(super) struct Transforms {
     sin: Range,
     cos: Range,
 }
 
-impl Limits {
+impl Transforms {
     const EMPTY: Self = Self { sin: Range(f32::INFINITY, f32::NEG_INFINITY), cos: Range(f32::INFINITY, f32::NEG_INFINITY) };
 
     fn include(&mut self, (s, c): (f32, f32)) {
@@ -67,11 +67,6 @@ impl Limits {
     }
 }
 
-pub(super) struct Transforms {
-    full: Limits,
-    arcs: Option<[Limits; ARC_PARTS]>,
-}
-
 #[derive(Clone, Copy)]
 struct Pass {
     index: usize,
@@ -93,36 +88,40 @@ impl Pass {
 }
 
 impl Transforms {
-    pub(super) fn new(plan: &Plan) -> Option<Self> {
-        let mut full = Limits::EMPTY;
-        for &tap in &plan.tables {
-            full.include(tap);
+    pub(super) fn new(tables: &[(f32, f32)]) -> Option<Self> {
+        tables.first()?;
+        let mut limits = Self::EMPTY;
+        for &tap in tables {
+            limits.include(tap);
         }
-        let arcs = if plan.method == RadialMethod::Spin && plan.max_intervals >= ARC_PARTS {
-            let mut limits = [Limits::EMPTY; ARC_PARTS];
-            let mut tables = plan.tables.as_slice();
-            for intervals in 1..=plan.max_intervals {
-                let (table, rest) = tables.split_at_checked(intervals + 1)?;
-                tables = rest;
-                for (index, part) in limits.iter_mut().enumerate() {
-                    for &tap in (Pass { index, count: ARC_PARTS }).taps(table) {
-                        part.include(tap);
-                    }
+        Some(limits)
+    }
+
+    fn spin_arcs(plan: &Plan) -> Option<[Self; ARC_PARTS]> {
+        if plan.method != RadialMethod::Spin || plan.max_intervals < ARC_PARTS {
+            return None;
+        }
+        let mut limits = [Self::EMPTY; ARC_PARTS];
+        let mut tables = plan.tables.as_slice();
+        for intervals in 1..=plan.max_intervals {
+            let (table, rest) = tables.split_at_checked(intervals + 1)?;
+            tables = rest;
+            for (index, part) in limits.iter_mut().enumerate() {
+                for &tap in (Pass { index, count: ARC_PARTS }).taps(table) {
+                    part.include(tap);
                 }
             }
-            Some(limits)
-        } else {
-            None
-        };
-        Some(Self { full, arcs })
+        }
+        Some(limits)
     }
+
     pub(super) fn filter(&self, plan: &Plan, src: &Source<'_>, out: Rect, ctl: &Interrupt<'_>, dst: &mut [f32]) -> Option<()> {
         let blocks = || {
             (out.y0..out.y1).step_by(BLOCK as usize).flat_map(|y| {
                 (out.x0..out.x1).step_by(BLOCK as usize).map(move |x| Rect::new(x, y, x.saturating_add(BLOCK).min(out.x1), y.saturating_add(BLOCK).min(out.y1)))
             })
         };
-        let capacity = |limits: &[Limits]| {
+        let capacity = |limits: &[Self]| {
             blocks().try_fold(0, |mut largest: usize, block| {
                 if ctl.cancelled() {
                     return None;
@@ -135,15 +134,16 @@ impl Transforms {
         };
         // Prefer a single pass. For wide Spin arcs, preflight every shorter arc
         // before writing any partial sums into the destination tile.
-        let full = std::slice::from_ref(&self.full);
+        let full = std::slice::from_ref(self);
+        let arcs;
         let (limits, capacity) = if let Some(size) = capacity(full) {
             (full, size)
         } else {
             if ctl.cancelled() {
                 return None;
             }
-            let arcs = self.arcs.as_ref()?.as_slice();
-            (arcs, capacity(arcs)?)
+            arcs = Self::spin_arcs(plan)?;
+            (arcs.as_slice(), capacity(&arcs)?)
         };
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(capacity).ok()?;

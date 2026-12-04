@@ -126,7 +126,7 @@ impl Plan {
         {
             // Larger Best tables can contain millions of rotations. Keep their existing
             // streaming sampler rather than scanning them to size a small working block.
-            self.integer_transforms = integer::Transforms::new(&self);
+            self.integer_transforms = integer::Transforms::new(&self.tables);
         }
         self
     }
