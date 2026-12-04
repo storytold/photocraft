@@ -10,6 +10,7 @@
   "signer_tooling_revision": "main",
   "release_branch": "nightly-signer",
   "manual_actors": [
+    "aiongg",
     "bflatastic",
     "dylanmtaylor",
     "echelon",

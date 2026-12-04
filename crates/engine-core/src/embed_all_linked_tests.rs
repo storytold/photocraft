@@ -99,7 +99,7 @@ fn embed_all_linked_embeds_both_linked_objects_in_one_undoable_step() {
     assert_eq!(embedded(&s, ids[2]), third, "the already embedded object is untouched");
     let entries = s.active().unwrap().history.entries();
     assert_eq!(entries.len(), before + 1, "one history step");
-    assert_eq!(entries.last().map(String::as_str), Some("Embed All Linked"));
+    assert_eq!(entries.last().map(String::as_str), Some("Embed All Linked Smart Objects"));
     assert!(!s.is_enabled("layer.smartObjects.embedAllLinked"), "nothing left to embed");
 
     s.execute("edit.undo", json!({})).unwrap();

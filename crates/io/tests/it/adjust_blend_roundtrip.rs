@@ -84,7 +84,12 @@ fn adjustments() -> Vec<(Adjustment, bool)> {
         (
             Adjustment::ColorLookup {
                 name: "Look.cube".into(),
-                source: Some(adjust::LutSource { format: adjust::LutFormat::Cube, bytes: Arc::new(craft_cms::lutfile::write_cube(&lut).into_bytes()) }),
+                source: Some(adjust::LutSource {
+                    format: adjust::LutFormat::Cube,
+                    bytes: Arc::new(craft_cms::lutfile::write_cube(&lut).into_bytes()),
+                    data_order_bgr: false,
+                    table_order_rgb: false,
+                }),
                 lut: Some(Arc::new(lut.data)),
                 size: 5,
                 tetrahedral: false,
