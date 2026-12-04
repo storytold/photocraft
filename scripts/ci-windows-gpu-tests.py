@@ -32,6 +32,7 @@ Usage:
 """
 
 import json
+import re
 import subprocess
 import sys
 
@@ -150,7 +151,16 @@ def changed_files(base, cwd=None):
     """The files changed between `base` and HEAD. `--no-renames` lists both sides of a move: by
     default git names only the destination, so moving a file out of photocraft-gpu would look like a
     change in the package it moved to."""
-    out = subprocess.run(['git', 'diff', '--name-only', '--no-renames', base, 'HEAD'], check=True, capture_output=True, text=True, cwd=cwd)
+    resolved = subprocess.run(
+        ['git', 'rev-parse', '--verify', '--end-of-options', f'{base}^{{commit}}'],
+        check=True, capture_output=True, text=True, cwd=cwd,
+    ).stdout.strip()
+    if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', resolved):
+        raise ValueError('Git did not resolve the base to a commit ID')
+    out = subprocess.run(
+        ['git', 'diff', '--name-only', '--no-renames', resolved, 'HEAD', '--'],
+        check=True, capture_output=True, text=True, cwd=cwd,
+    )
     return out.stdout.split()
 
 
