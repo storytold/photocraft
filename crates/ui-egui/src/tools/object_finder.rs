@@ -138,13 +138,16 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     let target = sampled_target(&st.doc, st.active_layer, all_layers);
     let (doc, revision, layer) = (st.doc.id, st.revision, st.active_layer);
     let px = [at[0].floor() as i32, at[1].floor() as i32];
-    let fresh = app.object_finder.as_ref().is_some_and(|f| f.doc == doc && f.revision == revision && f.target == target && f.all_layers == all_layers);
+    let fresh = app.object_finder.as_ref().is_some_and(|f| {
+        f.doc == doc && f.revision == revision && f.target == target && f.all_layers == all_layers && f.brush == (app.ui.tool == Tool::AdjustmentBrush)
+    });
     let doc_arc = Arc::clone(&st.doc);
     if !fresh {
         let manual = manual_refresh(app);
         match app.object_finder.as_mut() {
             // Manual Refresh: a selection-only change keeps the analysis, a pixel edit makes it stale.
-            Some(f) if manual && f.doc == doc => {
+            // A finder kept from the Adjustment Brush is not Object Selection's analysis.
+            Some(f) if manual && f.doc == doc && !f.brush => {
                 if f.target == target && f.all_layers == all_layers && photocraft_engine::layer_multi_cmds::same_pixels(&f.basis, &doc_arc) {
                     f.revision = revision;
                 } else {
