@@ -112,8 +112,12 @@ pub(crate) fn adapt_copies(s: &Session, copies: &mut Document, dest: &Document) 
         }
     }
     if (copies.mode, &copies.icc_profile) != (dest.mode, &dest.icc_profile) {
-        let profile = crate::color_cmds::document_profile(dest);
-        crate::color_cmds::convert_document(copies, &profile, s.color().settings.intent(), s.color().settings.bpc)?;
+        // Both sides are read as the session reads them: an untagged document, source or
+        // destination, is taken in its working space (#14224), so the copies keep their look on
+        // the destination's canvas instead of landing as raw numbers.
+        let untagged = s.color().untagged_profile(copies);
+        let profile = s.color().document_profile(dest);
+        crate::color_cmds::convert_document_from(copies, &untagged, &profile, s.color().settings.intent(), s.color().settings.bpc)?;
     }
     if copies.depth != dest.depth {
         crate::image_cmds::for_each_surface(&mut copies.layers, true, &mut |surf, _| {
@@ -316,7 +320,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !ddoc.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
     let styles = std::mem::take(&mut copies.text_styles);
     s.set_active(dest);
-    let label = if ids.len() == 1 { "Duplicate Layer" } else { "Duplicate Layers" };
+    // One layer or several, the step is "Duplicate Layer" (#14611).
+    let label = "Duplicate Layer";
     let edited = s.edit(label, |doc, active| {
         doc.patterns.extend(patterns);
         land_text_styles(doc, styles);
@@ -370,7 +375,12 @@ pub(crate) fn duplicate_to_new_document(s: &mut Session, p: &Value) -> Result<Va
     if !layered(sdoc.mode) {
         return Err(EngineError::Other(format!("layers can't be duplicated with a {:?} document", sdoc.mode)));
     }
-    let doc_name = p.get("documentName").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| format!("{} copy", sdoc.name));
+    let doc_name = p
+        .get("documentName")
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| crate::cmd::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n)));
     let mut nd = Document::new(doc_name, sdoc.size, sdoc.mode, sdoc.depth);
     nd.resolution_dpi = sdoc.resolution_dpi;
     nd.icc_profile.clone_from(&sdoc.icc_profile);
