@@ -255,6 +255,27 @@ fn converting_a_shape_uses_its_outline_and_leaves_an_empty_frame() {
 }
 
 #[test]
+fn refusing_filled_frame_preserves_a_moved_floating_selection() {
+    let (mut s, a, b) = session();
+    let frame = s.execute("layer.new.frame", json!({"x":4,"y":4,"width":20,"height":20,"layer":a.0})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer":b.0})).unwrap();
+    s.execute("select.rect", json!({"x":30,"y":20,"width":4,"height":4})).unwrap();
+    s.execute("select.float", json!({"dx":8})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.entries();
+    let journal = s.journal.clone();
+    let params = json!({"layer":frame,"content":b.0});
+    assert!(s.precheck("layer.frame.setContent", &params).unwrap_err().to_string().contains("already has content"));
+    assert!(s.execute("layer.frame.setContent", params).unwrap_err().to_string().contains("already has content"));
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+    assert_eq!(s.active().unwrap().history.entries(), history);
+    assert_eq!(s.journal, journal);
+    s.execute("layer.frame.setContent", json!({"layer":frame,"content":b.0,"replace":true})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_none());
+}
+
+#[test]
 fn fitting_transparent_images_uses_their_canvas_and_is_idempotent() {
     let (mut s, _, _) = session();
     let frame = s.execute("layer.new.frame", json!({"x":10,"y":10,"width":40,"height":30})).unwrap()["layer"].as_u64().unwrap();

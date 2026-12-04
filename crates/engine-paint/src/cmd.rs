@@ -9,6 +9,8 @@ mod adjustment_brush_choose_object_tests;
 pub mod adjustment_brush_cmds;
 #[cfg(test)]
 mod adjustment_brush_cmds_tests;
+#[cfg(test)]
+mod adjustment_brush_new_kinds_tests;
 pub mod brush_cmds;
 pub mod brush_key_cmds;
 pub mod eraser_cmds;
