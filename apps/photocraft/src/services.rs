@@ -328,9 +328,16 @@ fn unreadable_file_message(path: &std::path::Path, error: &std::io::Error, flatp
     let Some(app_id) = flatpak_id.filter(|id| !id.is_empty()) else { return message };
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path);
     format!(
-        "{message}. PhotoCraft runs as a Flatpak and can only read files in folders it has access to: open the file with File › Open, or share its folder with `flatpak override --user --filesystem={} {app_id}`",
-        shell_literal(&folder.display().to_string())
+        "{message}. PhotoCraft runs as a Flatpak and can only read files in folders it has access to: open the file with File › Open, or share its folder with `flatpak override --user --filesystem={} {app_id}`, then restart PhotoCraft and paste again.",
+        shell_literal(&flatpak_filesystem_path(&folder.display().to_string()))
     )
+}
+
+/// `path` as the PATH part of Flatpak's `--filesystem=PATH[:MODE]`: its parser ends the path at
+/// an unescaped `:` (a folder named `photos:ro` would share `photos` read-only) and takes a
+/// backslash as an escape, so both get a backslash.
+fn flatpak_filesystem_path(path: &str) -> String {
+    path.replace('\\', r"\\").replace(':', r"\:")
 }
 
 /// `text` as one literal POSIX shell word: single-quoted, so `$`, backquotes and spaces stay as

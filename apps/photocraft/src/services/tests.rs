@@ -407,10 +407,25 @@ fn an_unreadable_file_in_a_flatpak_says_how_to_reach_it() {
     let sandboxed = unreadable_file_message(path, &error, Some("ai.storyteller.photocraft"));
     assert!(sandboxed.starts_with(&plain), "{sandboxed}");
     assert!(sandboxed.contains("File › Open"), "{sandboxed}");
-    assert!(sandboxed.ends_with("`flatpak override --user --filesystem='/media/me/HDD 2TB/Imgs' ai.storyteller.photocraft`"), "{sandboxed}");
+    assert!(sandboxed.contains("`flatpak override --user --filesystem='/media/me/HDD 2TB/Imgs' ai.storyteller.photocraft`"), "{sandboxed}");
     // The folder is one literal shell word: no expansion, and a quote in the name survives.
     let odd = unreadable_file_message(std::path::Path::new("/media/me/$Photos/Bob's/cat.png"), &error, Some("ai.storyteller.photocraft"));
-    assert!(odd.ends_with(r"--filesystem='/media/me/$Photos/Bob'\''s' ai.storyteller.photocraft`"), "{odd}");
+    assert!(odd.contains(r"--filesystem='/media/me/$Photos/Bob'\''s' ai.storyteller.photocraft`"), "{odd}");
+}
+
+/// Flatpak reads `--filesystem=PATH[:MODE]`: an unescaped `:` starts the mode suffix (`:ro`) and
+/// a backslash escapes the next character (`parse_filesystem_flags`), so both are escaped for
+/// Flatpak before the shell quoting. The override only applies when the app starts, so the
+/// message also says to restart.
+#[test]
+fn the_flatpak_hint_escapes_the_folder_and_says_to_restart() {
+    let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let hint = |path: &str| unreadable_file_message(std::path::Path::new(path), &error, Some("ai.storyteller.photocraft"));
+    let colon = hint("/home/user/photos:ro/cat.png");
+    assert!(colon.contains(r"--filesystem='/home/user/photos\:ro' ai.storyteller.photocraft`"), "{colon}");
+    let backslash = hint(r"/home/user/a\b/cat.png");
+    assert!(backslash.contains(r"--filesystem='/home/user/a\\b' ai.storyteller.photocraft`"), "{backslash}");
+    assert!(colon.ends_with("`, then restart PhotoCraft and paste again."), "{colon}");
 }
 
 /// A copied folder named like an image opens but can't be read (EISDIR): it isn't an image,
