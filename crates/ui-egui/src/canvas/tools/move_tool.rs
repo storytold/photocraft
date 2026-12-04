@@ -239,13 +239,18 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
                 && probe.as_ref().ok().and_then(|v| v["layer"].as_u64()).is_some_and(|id| {
                     app.session.active().is_some_and(|st| {
                         let id = photocraft_doc::LayerId(id);
-                        let locks = st.doc.effective_locks(id);
+                        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, id);
                         locks.position || locks.all || st.doc.is_background(id)
                     })
                 });
             let active_before = app.session.active().and_then(|st| st.active_layer);
             let revealed = crate::layer_reveal::mark(app);
-            let _ = app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "mode": mode, "moveAutoSelect": auto}));
+            // After Show Previous / Next Layer Boundary a plain Auto-Select click picks the layer the outline shows (#18432).
+            let plain_auto = app.ui.tool_options.move_auto_select && !mods.cmd && mode == "replace" && target == "layer";
+            let _ = match plain_auto.then(|| crate::move_hover::cycled_layer(app, p)).flatten() {
+                Some(layer) => app.run("layer.select", json!({"layer": layer.0, "mode": "replace"})),
+                None => app.run("layer.pickAt", json!({"x": p[0], "y": p[1], "target": target, "mode": mode, "moveAutoSelect": auto})),
+            };
             picked = app.session.active().and_then(|st| st.active_layer) != active_before;
             note_move_pick(app, active_before);
             crate::layer_reveal::file(app, revealed);

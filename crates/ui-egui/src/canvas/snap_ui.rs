@@ -66,7 +66,7 @@ fn selection_moves(app: &PhotocraftApp, moving_pixels: bool) -> bool {
 /// unless selected pixels float, what it moves whole (the layers linked to them and everything inside a group, so a
 /// group does not snap to its own layers' starting edges), the type layer being edited (a paragraph-box handle drag
 /// does not snap to the text it resizes, #6819), the layers of the open Free Transform and the shape layers the shape
-/// scale box or a corner widget is pressing.
+/// scale box or a corner widget is pressing, and the empty frame the Frame tool moves (#13871).
 pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
     moving_set_for(app, moving_pixels(app))
 }
@@ -95,6 +95,10 @@ fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<Layer
         set.extend(crate::transform_tool::moving_layers(t));
     }
     set.extend(crate::shape_controls::pressed_layers(app));
+    // An empty frame the Frame tool moves doesn't snap to its own starting edges (#13871).
+    if let Some(id) = app.ui.frame_tool.moving {
+        set.push(LayerId(id));
+    }
     set
 }
 
