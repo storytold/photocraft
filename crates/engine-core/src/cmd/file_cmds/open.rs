@@ -197,7 +197,7 @@ pub fn open_bytes_as_with_options(
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.psd_high_memory_approved = approve_high_memory;
     opts.psd_approved_estimate = None;
-    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), path.as_deref(), bytes)?;
+    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
         (imported, Some(settings))
     } else {
@@ -618,7 +618,15 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({"layer": id.0, "frame": frame.map(|f| f.0), "scale": scale * 100.0, "bounds": bounds, "smartObject": smart, "warnings": warnings}))
+    Ok(json!({
+        "layer": id.0,
+        "frame": frame.map(|f| f.0),
+        "scale": scale * 100.0,
+        "bounds": bounds,
+        "boundsLTRB": bounds,
+        "smartObject": smart,
+        "warnings": warnings,
+    }))
 }
 
 /// Where a placed layer goes: as a new layer that is edited right away

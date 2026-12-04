@@ -180,6 +180,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod group_from_layers_history_tests;
+
+#[cfg(test)]
 mod layers_panel_parity_tests;
 
 #[cfg(test)]
