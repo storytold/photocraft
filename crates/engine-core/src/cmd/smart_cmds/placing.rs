@@ -199,19 +199,16 @@ fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
 }
 
 /// Builds the smart-object layer replacing `l` in `doc`: the layer (with its mask, effects and
-/// fill opacity) becomes a nested document cropped to its rendered bounds; visibility, opacity,
-/// blend mode, clipping and label stay on the smart layer. The cache is the exact composite, so
+/// fill opacity) becomes a nested document cropped to its rendered bounds. Visibility, clipping and
+/// label stay on the smart layer; the layer's own opacity and blend mode stay on the contents and the
+/// smart layer is left at 100 % with that blend mode (#18463). The cache is the exact composite, so
 /// the document looks the same before and after.
 pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
     let background = doc.is_background(l.id);
     let mut inner = l.clone();
     inner.visible = true;
-    inner.opacity = 1.0;
     inner.clipped = false;
     inner.locks = Default::default();
-    if !(inner.is_group() && inner.blend == BlendMode::PassThrough) {
-        inner.blend = BlendMode::Normal;
-    }
     if background {
         inner.name = "Layer 0".into();
     }
@@ -220,7 +217,7 @@ pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
         out.name = "Layer 0".into();
     }
     out.visible = l.visible;
-    out.opacity = l.opacity;
+    out.opacity = 1.0;
     out.blend = if l.blend == BlendMode::PassThrough { BlendMode::Normal } else { l.blend };
     out.clipped = l.clipped;
     out.label = l.label;
@@ -252,13 +249,13 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     sub.layers = layers.into();
 
     let buf = photocraft_compose::render(&sub, region);
-    let w = region.width() as usize;
-    let mut b = Rect::EMPTY;
-    for (i, p) in buf.px.iter().enumerate() {
-        if p[3] > 0.0 {
-            let (x, y) = (region.x0 + (i % w) as i32, region.y0 + (i / w) as i32);
-            b = b.union(&Rect::new(x, y, x + 1, y + 1));
-        }
+    let mut b = alpha_bounds(&buf, region);
+    if b.is_empty() && sub.layers.iter().any(|l| l.opacity <= 0.0) {
+        // A layer at 0 % opacity renders nothing but still has content (#18463 keeps its opacity
+        // inside the contents): find the bounds as if it were opaque.
+        let mut probe = sub.clone();
+        probe.layers.iter_mut().for_each(|l| l.opacity = 1.0);
+        b = alpha_bounds(&photocraft_compose::render(&probe, region), region);
     }
     if b.is_empty() {
         return Err(other("the layer is empty, so there is nothing to convert"));
@@ -281,6 +278,19 @@ pub fn layers_to_smart(doc: &Document, name: &str, layers: Vec<Layer>) -> Result
     Ok(Layer::new(name, LayerContent::Smart(SmartObject::new(source, Affine::translate(b.x0 as f64, b.y0 as f64), Some(cache)))))
 }
 
+/// The bounds of the pixels in `buf` (covering `region`) with any coverage.
+fn alpha_bounds(buf: &photocraft_compose::Buffer, region: Rect) -> Rect {
+    let w = region.width() as usize;
+    let mut b = Rect::EMPTY;
+    for (i, p) in buf.px.iter().enumerate() {
+        if p[3] > 0.0 {
+            let (x, y) = (region.x0 + (i % w) as i32, region.y0 + (i / w) as i32);
+            b = b.union(&Rect::new(x, y, x + 1, y + 1));
+        }
+    }
+    b
+}
+
 pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
@@ -290,6 +300,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
         let ids = crate::layer_multi_cmds::top_level(doc, &ids);
         let top = *ids.last().ok_or_else(|| other("no layer selected"))?;
         let l = doc.layer(top).ok_or(EngineError::NoLayer(top))?;
+        let source_opacity = l.opacity;
         let so = if ids.len() == 1 {
             layer_to_smart(doc, l)?
         } else {
@@ -304,7 +315,7 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
             doc.remove(*id).ok_or(EngineError::NoLayer(*id))?;
         }
         if let [only] = ids[..] {
-            retarget_layer_refs(doc, only, new_id);
+            retarget_layer_refs(doc, only, new_id, source_opacity);
         }
         *active = Some(new_id);
         Ok(new_id)
@@ -313,12 +324,17 @@ pub(super) fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": new_id.0}))
 }
 
-fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
+/// Points comps, variables and slices at the smart object that replaced layer `from`. The
+/// layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
+/// against it: applying the comp keeps the opacity it recorded (as far as 100 % on the smart
+/// object allows) instead of multiplying it in twice.
+fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_opacity: f32) {
     let Some((fill_opacity, effects)) = doc.layer(to).map(|l| (l.fill_opacity, l.effects.clone())) else { return };
     for comp in doc.layer_comps.iter_mut().chain(doc.last_document_state.as_mut()) {
         for state in comp.states.iter_mut().filter(|state| state.layer == from) {
             state.layer = to;
             if let Some(appearance) = &mut state.appearance {
+                appearance.opacity = if source_opacity > 0.0 { (appearance.opacity / source_opacity).min(1.0) } else { 1.0 };
                 appearance.fill_opacity = fill_opacity;
                 appearance.effects = effects.clone();
             }
