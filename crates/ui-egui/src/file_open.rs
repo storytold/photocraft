@@ -559,7 +559,8 @@ impl PhotocraftApp {
     /// When the active document takes no placed files (#19764), says why in an OK alert and
     /// returns that message.
     pub(crate) fn refuse_place(&mut self) -> Option<String> {
-        let why = tl!(self.session.active().and_then(|st| photocraft_engine::file_cmds::place_refusal(&st.doc))?);
+        self.session.active().and_then(|st| photocraft_engine::file_cmds::place_refusal(&st.doc))?;
+        let why = tl!("Placing is not available for Indexed Color documents.");
         crate::dialogs::alerts::alert(self, why);
         Some(why.to_owned())
     }
@@ -627,16 +628,19 @@ impl PhotocraftApp {
         }
         // A box still preparing (or its canceled job not yet handled) holds the queue too: the
         // next place would lock the document before a canceled place could be taken back.
+        // The web build's drops arrive here without passing `open_dropped`. Refused before the
+        // wait for an open transform, so the alert comes when they land.
+        if let Some(active) = self.session.active().map(|st| st.doc.id)
+            && self.place_refused()
+        {
+            if self.drop_places.iter().any(|(doc, _)| *doc == active) {
+                self.drop_places.retain(|(doc, _)| *doc != active);
+                self.refuse_place();
+            }
+            return;
+        }
         while self.ui.transform.is_none() && self.transform_preparing.is_none() && self.jobs.place.is_none() && self.session.active_job().is_none() {
             let Some(active) = self.session.active().map(|st| st.doc.id) else { return };
-            // The web build's drops arrive here without passing `open_dropped`.
-            if self.place_refused() {
-                if self.drop_places.iter().any(|(doc, _)| *doc == active) {
-                    self.drop_places.retain(|(doc, _)| *doc != active);
-                    self.refuse_place();
-                }
-                return;
-            }
             let Some((_, next)) = self.drop_places.iter().position(|(doc, _)| *doc == active).and_then(|i| self.drop_places.remove(i)) else {
                 return;
             };

@@ -1275,11 +1275,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
         "file.openAsSmartObject" => Some(app.open_dialog_as_smart_object()),
         "file.saveACopy" => Some(save_a_copy(app)),
         "file.placeEmbedded" | "file.placeLinked" => {
-            if app.ui.transform.is_some() {
-                return Some(Err("Commit or cancel the transform first".into()));
-            }
             if let Some(why) = app.refuse_place() {
                 return Some(Err(why));
+            }
+            if app.ui.transform.is_some() {
+                return Some(Err("Commit or cancel the transform first".into()));
             }
             let doc = match app.active_doc_id() {
                 Ok(doc) => doc,
