@@ -178,6 +178,9 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let stops = match method {
         Some(m) if stops.len() >= 2 => {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
+            let rgb8_pixels = matches!(m, photocraft_io::GradientMethod::Smooth | photocraft_io::GradientMethod::Perceptual)
+                && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+                && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::U8);
             // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
             // the method, the opacity by Smooth's measured transparency curve (#12010). Merged
             // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
@@ -192,13 +195,16 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                                 && matches!(st.doc.depth, SampleType::U8 | SampleType::U16)
                         }) =>
                 {
-                    smooth_split_stops_with(split, photocraft_io::gradient_bake::bake_smooth_mask_opacity)
+                    smooth_split_stops_with(split, photocraft_io::gradient_bake::bake_smooth_mask_opacity, false)
                 }
+                Some(split) if rgb8_pixels => smooth_split_stops_with(split, photocraft_io::bake_gradient_smooth_opacity, true),
                 Some(split) => smooth_split_stops(split),
                 None => {
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
-                    let baked = if m == photocraft_io::GradientMethod::Smooth {
+                    let baked = if rgb8_pixels {
+                        photocraft_io::gradient_bake::bake_rgb8_tool(colors, &mids, smoothness, m)
+                    } else if m == photocraft_io::GradientMethod::Smooth {
                         photocraft_io::bake_gradient(colors, &mids, smoothness, m)
                     } else {
                         photocraft_io::gradient_bake::bake_with_linear_alpha(colors, &mids, smoothness, m)
@@ -280,12 +286,17 @@ pub(crate) const GRADIENT_MASK_STEP: &str = "Draw gradient on mask";
 /// every interval into four (385 stops instead of 97), and `paint_gradient` scans the stops for
 /// every pixel. Positions that differ still go through `apply_opacity`.
 pub(crate) fn smooth_split_stops(stops: gradients::FillStops) -> gradients::Stops {
-    smooth_split_stops_with(stops, photocraft_io::bake_gradient_smooth_opacity)
+    smooth_split_stops_with(stops, photocraft_io::bake_gradient_smooth_opacity, false)
 }
 
-fn smooth_split_stops_with((cs, os): gradients::FillStops, bake_opacity: impl FnOnce(Vec<(f32, f32)>, &[f32]) -> Vec<(f32, f32)>) -> gradients::Stops {
+fn smooth_split_stops_with(
+    (cs, os): gradients::FillStops,
+    bake_opacity: impl FnOnce(Vec<(f32, f32)>, &[f32]) -> Vec<(f32, f32)>,
+    rgb8_pixels: bool,
+) -> gradients::Stops {
     let mids = vec![0.5; cs.len().saturating_sub(1)];
-    let colours: gradients::Stops = photocraft_io::bake_gradient(cs, &mids, 1.0, photocraft_io::GradientMethod::Smooth)
+    let bake = if rgb8_pixels { photocraft_io::gradient_bake::bake_rgb8_tool } else { photocraft_io::bake_gradient };
+    let colours: gradients::Stops = bake(cs, &mids, 1.0, photocraft_io::GradientMethod::Smooth)
         .into_iter()
         .map(|(t, c)| {
             let rgb = c.to_rgb();
@@ -386,3 +397,7 @@ mod bucket_behind_tests;
 #[cfg(test)]
 #[path = "gradient_opacity_step_tests.rs"]
 mod gradient_opacity_step_tests;
+
+#[cfg(test)]
+#[path = "gradient_smooth_neutral_tests.rs"]
+mod gradient_smooth_neutral_tests;
