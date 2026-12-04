@@ -286,17 +286,24 @@ fn lift_region(src: &Surface, sel: Option<&Surface>, r: Rect, n: usize) -> Resul
     Ok(px)
 }
 
-/// Merged composite of the visible document as a surface in the document's format.
-fn merged_surface(doc: &Document) -> Surface {
+/// Merged composite of the visible document over `area` as a surface in the document's format
+/// (the rest of the surface stays empty).
+fn merged_surface(doc: &Document, area: Rect, what: &str) -> Result<Surface> {
     let fmt = doc.pixel_format();
-    photocraft_compose::flatten_to_surface(doc, PixelFormat::new(fmt.mode, fmt.sample, true), None)
+    let fmt = PixelFormat::new(fmt.mode, fmt.sample, true);
+    // The composite holds all of `area`: one past the budget can't be held.
+    crate::allocation::check_layer(area, fmt.bytes_per_pixel() as u64, what)?;
+    Ok(photocraft_compose::composite_to_surface(doc, area, fmt, None))
 }
 
-fn copy(s: &mut Session, merged: bool) -> Result<Value> {
+fn copy(s: &mut Session, merged: bool, what: &str) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let canvas = d.doc.bounds();
     let clip = if merged {
-        lift(&merged_surface(&d.doc), d.doc.selection.as_ref(), canvas)?
+        // Only what the selection covers is composited, so a small selection on a huge canvas
+        // copies as cheaply as on a small one.
+        let area = d.doc.selection.as_ref().map_or(canvas, |m| m.content_bounds().intersect(&canvas));
+        lift(&merged_surface(&d.doc, area, what)?, d.doc.selection.as_ref(), canvas)?
     } else {
         let id = d.active_layer.ok_or(EngineError::Other("no active layer".into()))?;
         let several = multi_copy_ids(d);
@@ -315,7 +322,7 @@ fn copy(s: &mut Session, merged: bool) -> Result<Value> {
                 for l in &mut shown.layers {
                     l.visible = true;
                 }
-                let clip = lift(&merged_surface(&shown), None, canvas)?;
+                let clip = lift(&merged_surface(&shown, shown.bounds(), what)?, None, canvas)?;
                 let bounds = if clip.bounds.is_empty() { canvas } else { clip.bounds };
                 Clip { components: None, layers, bounds, ..clip }
             }
@@ -784,7 +791,7 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         if is_background && visible.len() == doc.layers.len() {
             merged.id = base.id;
         }
-        *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]));
+        *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]))?;
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
         for (i, l) in doc.layers.drain(..).enumerate() {
@@ -1259,7 +1266,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(k) = crate::channel_clip::paste_color_target(s, p) {
                     return crate::channel_clip::cut(s, id, k);
                 }
-                let r = copy(s, false)?;
+                let r = copy(s, false, "Cut")?;
                 let bg = s.tools.background;
                 s.edit("Cut Pixels", |doc, _| clear_selected(doc, id, bg))?;
                 Ok(r)
@@ -1278,11 +1285,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 match crate::channel_clip::copy(s, p)? {
                     Some(r) => Ok(r),
-                    None => copy(s, false),
+                    None => copy(s, false, "Copy"),
                 }
             }
         ),
-        spec!("edit.copyMerged", "Copy Merged", &["Edit"], Some("Cmd+Shift+C"), "{}", has_doc, |s, _| copy(s, true)),
+        spec!("edit.copyMerged", "Copy Merged", &["Edit"], Some("Cmd+Shift+C"), "{}", has_doc, |s, _| copy(s, true, "Copy Merged")),
         spec!(
             "edit.paste",
             "Paste",
