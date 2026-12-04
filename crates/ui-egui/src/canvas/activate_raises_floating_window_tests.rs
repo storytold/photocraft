@@ -17,7 +17,9 @@ fn frame(app: &mut PhotocraftApp, viewports: &RefCell<ViewportIdMap<ViewportInfo
     let mut input =
         RawInput { viewports: viewports.borrow().clone(), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))), ..Default::default() };
     app.raw_input_hook(&ctx, &mut input);
-    ctx.run_ui(input, |ui| super::extra_windows(app, ui))
+    let mut output = ctx.run_ui(input, |ui| super::extra_windows(app, ui));
+    output.textures_delta.clear();
+    output
 }
 
 fn invoke(app: &mut PhotocraftApp, id: &str) {
@@ -56,7 +58,7 @@ fn window_list_restores_and_keyboard_cycles_visible_floating_documents() {
             focused: false,
             ..Default::default()
         };
-        let _ = ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui));
+        ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui)).textures_delta.clear();
     });
 
     for name in ["First", "Second", "Docked"] {
