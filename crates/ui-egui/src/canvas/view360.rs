@@ -198,6 +198,9 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
     {
         return Err(tl!("The camera can't change while a stroke is being drawn.").into());
     }
+    if (yaw.is_some() || pitch.is_some() || fov.is_some()) && p.get("on").is_none_or(|v| v.as_bool() != Some(false)) && super::view360_xform::open_on(app, idx) {
+        return Err(tl!("The camera can't change while a Free Transform or Move is open.").into());
+    }
     if (yaw.is_some() || pitch.is_some() || fov.is_some())
         && p.get("on").is_none_or(|v| v.as_bool() != Some(false))
         && super::view360_select::holds_camera(app.ctx())
@@ -225,6 +228,10 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
     // So does a selection drag: it was drawn in the view's camera, which a later view won't have.
     if !on && was_on {
         super::view360_select::cancel_live(app.ctx());
+        // A Free Transform or Move was set up for this view's projection: it ends with the view.
+        if app.view360_xform.as_ref().is_some_and(|x| x.doc == idx) {
+            app.view360_xform = None;
+        }
     }
     if on && !was_on {
         // The Navigator outlines what the view sees on the flat image.
