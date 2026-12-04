@@ -265,9 +265,9 @@ fn pixel_centres_and_grid_lines_ignore_nonfinite_zero_weight_neighbours() {
     for origin in [0, 17, (1 << 23) - 2, 1 << 23] {
         let bounds = Rect::new(origin, 5, origin + 4, 9);
         let mut image = Image::new(bounds, 4);
-        for (index, pixel) in image.data.chunks_exact_mut(4).enumerate() {
+        for (index, pixel) in image.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let values = if index % 4 == 2 || index / 4 == 2 { [f32::NAN, f32::INFINITY, 0.0, 0.5] } else { [0.75, -0.25, 1.5, 0.5] };
-            pixel.copy_from_slice(&values);
+            *pixel = values;
         }
         let src = Source::new(&image).unwrap();
         for (dx, y) in [(1.5, 6.5), (1.5, 5.75), (0.75, 6.5), (3.5, 8.5)] {
@@ -287,8 +287,8 @@ fn grouped_samples_match_individual_pixels_at_strip_ends_and_large_coordinates()
     for origin in [-97, 0, 231, (1 << 23) - 32, i32::MAX - 76] {
         let rect = Rect::new(origin, -3, origin + 75, 16);
         let mut src = Image::new(rect, 4);
-        for (i, pixel) in src.data.chunks_exact_mut(4).enumerate() {
-            *pixel.first_chunk_mut::<4>().unwrap() = std::array::from_fn(|c| ((13 * i + 31 * c) % 251) as f32 / 255.0);
+        for (i, pixel) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = std::array::from_fn(|c| ((13 * i + 31 * c) % 251) as f32 / 255.0);
         }
         let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
         for method in [RadialMethod::Spin, RadialMethod::Zoom] {
