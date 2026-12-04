@@ -588,6 +588,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::type_panels_ui::color_picker::check(app, ui.ctx());
     palette::show(app, ui);
     crate::filter_dialog::reconcile_match_color(app);
+    adjust_dialog::feed_gradient_map_reset(app);
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     alerts::feed_restored_warning(app, ui.ctx());
