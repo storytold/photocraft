@@ -31,7 +31,7 @@ pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{ObjectFinderMode, SampleAllLayers, ToolOptions};
 use tool_options::{default_brush_tool, yes};
-pub use transform::{CamTransform, ContentAwareOptions, Extras, FreeTransform, MadeLayer, SessionWarp};
+pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panels {
@@ -67,6 +67,10 @@ pub enum TaskBarContext {
     Frame { doc: u64, layer: u64 },
     /// A shape layer's bar for that layer.
     Shape { doc: u64, layer: u64 },
+    /// The Type tool's bar for one text layer being edited.
+    Text { doc: u64, layer: u64 },
+    /// The image layer Quick Actions bar for one pixel layer or smart object.
+    Image { doc: u64, layer: u64 },
 }
 
 /// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
