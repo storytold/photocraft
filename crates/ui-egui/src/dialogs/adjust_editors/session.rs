@@ -80,6 +80,12 @@ fn layer_key(id: LayerId) -> String {
     format!("{GESTURE_KEY}:layer-{}", id.0)
 }
 
+/// The `coalesce` key of a [`merges_edits`] kind's edits: [`layer_key`] for the run since the
+/// active layer last changed, so selecting another layer and coming back starts a new step.
+fn run_key(app: &PhotocraftApp, id: LayerId) -> String {
+    format!("{}:run-{}", layer_key(id), app.session.active_layer_changes())
+}
+
 fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
     ValueCx::new(mode, committed.clone())
 }
@@ -239,7 +245,13 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         match &event {
             EditEvent::Update { value: proposed, .. } => app.live_adjust = Some((id, values::to_params(proposed, &vcx, true))),
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                let key = if session || merges_edits(kind) { Some(layer_key(id)) } else { crate::history_keys::coalesce(GESTURE_KEY, &event) };
+                let key = if session {
+                    Some(layer_key(id))
+                } else if merges_edits(kind) {
+                    Some(run_key(app, id))
+                } else {
+                    crate::history_keys::coalesce(GESTURE_KEY, &event)
+                };
                 commit(app, id, &mut record, &committed, after, &vcx, key);
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,
