@@ -154,8 +154,9 @@ fn a_scaled_flipped_and_moved_box_saves_as_the_relative_form() {
 fn a_layer_style_dialog_step_saves_loads_and_plays_the_same() {
     let mut recorded = record(&[("layer.layerStyle.replace", |layer| layer_style_ok(layer, json!({})))]);
     let (native, loaded, steps) = save_load_play(&mut recorded);
-    assert_eq!(steps.as_array().unwrap().len(), 1, "{steps}");
-    assert_eq!(steps[0][0], "layer.layerStyle.replace");
+    // The Blending Options it carries load as their own steps, before the effects.
+    let ids: Vec<&str> = steps.as_array().unwrap().iter().map(|s| s[0].as_str().unwrap()).collect();
+    assert_eq!(ids, ["layer.layerStyle.blendingOptions", "layer.setProps", "layer.layerStyle.replace"], "{steps}");
     same_result(&native, &loaded, 2.0 / 255.0);
     let shadow = |s: &Session| s.active().unwrap().doc.layers.last().unwrap().effects.items.clone();
     assert_eq!(shadow(&native).len(), 1);
@@ -180,6 +181,42 @@ fn changed_blending_options_save_with_the_layer_style_step() {
     same_result(&native, &loaded, 2.0 / 255.0);
 }
 
+/// The dialog's OK sets every Blending Options value it carries. Recorded at a new layer's
+/// values and played on a layer at 60 % opacity, 50 % fill, Multiply and Transparency Shapes
+/// Layer off, the step resets them all, and so does the step saved and loaded back.
+#[test]
+fn blending_options_at_a_new_layers_values_reset_the_layer_after_a_round_trip() {
+    let mut recorded = record(&[("layer.layerStyle.replace", |layer| layer_style_ok(layer, json!({})))]);
+    let saved = recorded.execute("actions.save", json!({"action": "A"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]), "{saved}");
+    let steps = recorded.execute("actions.get", json!({"action": "A"})).unwrap()["steps"].clone();
+    let changed = || {
+        let (mut s, layer) = fixture();
+        s.execute("layer.setProps", json!({"layer": layer.0, "opacity": 0.6, "fill": 0.5, "blend": "Multiply"})).unwrap();
+        s.execute("layer.layerStyle.blendingOptions", json!({"layer": layer.0, "transparencyShapesLayer": false})).unwrap();
+        s
+    };
+    let mut native = changed();
+    let action = photocraft_engine::actions_cmds::Action::new(
+        "A",
+        steps.as_array().unwrap().iter().map(|s| photocraft_engine::actions_cmds::ActionStep::new(s[0].as_str().unwrap(), s[1].clone())).collect(),
+    );
+    use photocraft_engine::actions_cmds::ActionsExt;
+    native.actions_mut().list.push(action).unwrap();
+    native.execute("actions.play", json!({"action": "A"})).unwrap();
+    let mut loaded = changed();
+    let r = loaded.execute("actions.load", json!({"data": saved["data"]})).unwrap();
+    assert_eq!(r["unsupported"], json!([]), "{r}");
+    loaded.execute("actions.play", json!({"action": "A"})).unwrap();
+    let layer = |s: &Session| {
+        let l = s.active().unwrap().doc.layers.last().unwrap().clone();
+        (l.opacity, l.fill_opacity, l.blend, l.advanced.transparency_shapes)
+    };
+    assert_eq!(layer(&native), (1.0, 1.0, photocraft_color::BlendMode::Normal, true));
+    assert_eq!(layer(&loaded), layer(&native));
+    same_result(&native, &loaded, 2.0 / 255.0);
+}
+
 /// The box and the dialog recorded together, as the issue did, save every step: the file is not
 /// an empty action.
 #[test]
@@ -189,7 +226,7 @@ fn the_reported_recording_saves_every_step() {
         ("layer.layerStyle.replace", |layer| layer_style_ok(layer, json!({}))),
     ]);
     let (native, loaded, steps) = save_load_play(&mut recorded);
-    assert_eq!(steps.as_array().unwrap().len(), 2, "{steps}");
+    assert_eq!(steps.as_array().unwrap().len(), 4, "{steps}");
     same_result(&native, &loaded, 2.0 / 255.0);
 }
 
@@ -240,7 +277,9 @@ fn a_loaded_layer_style_set_saves_back_unchanged() {
     use photocraft_engine::atn_cmds::{export, import};
     let step = layer_style_ok(LayerId(2), json!({}));
     let mut step = step.as_object().unwrap().clone();
+    // The effects alone, as a loaded Photoshop step has them.
     step.remove("layer");
+    step.remove("blendingOptions");
     let (bytes, _) = export("S", &[&Action::new("A", vec![ActionStep::new("layer.layerStyle.replace", Value::Object(step))])], &[], false).unwrap();
     // As Photoshop would write it, with a setting PhotoCraft has no field for.
     let mut file = atn::parse(&bytes).unwrap();
@@ -284,6 +323,7 @@ fn a_scaled_or_switched_off_layer_style_set_stays_a_kept_step() {
     use photocraft_engine::atn_cmds::{export, import};
     let mut step = layer_style_ok(LayerId(2), json!({}));
     step.as_object_mut().unwrap().remove("layer");
+    step.as_object_mut().unwrap().remove("blendingOptions");
     let (bytes, _) = export("S", &[&Action::new("A", vec![ActionStep::new("layer.layerStyle.replace", step)])], &[], false).unwrap();
     for (key, value) in [("Scl ", D::UnitFloat { unit: *b"#Prc", value: 200.0 }), ("masterFXSwitch", D::Boolean(false))] {
         let mut file = atn::parse(&bytes).unwrap();
@@ -307,8 +347,8 @@ fn a_layer_style_step_with_its_dialog_on_stops_once() {
     loaded.execute("actions.load", json!({"data": saved["data"]})).unwrap();
     let action = loaded.execute("actions.get", json!({"action": "A"})).unwrap();
     let ids: Vec<&str> = action["steps"].as_array().unwrap().iter().map(|s| s[0].as_str().unwrap()).collect();
-    assert_eq!(ids.len(), 2, "{action}");
-    assert_eq!(action["dialogs"], json!([1]), "{action}");
+    assert_eq!(ids.len(), 3, "{action}");
+    assert_eq!(action["dialogs"], json!([2]), "{action}");
 }
 
 /// Ctrl+T over a selection wider than the layer's pixels: the box is the selection's bounds, and
@@ -346,6 +386,7 @@ fn saved_shadow_set() -> craft_psd::atn::AtnFile {
     use photocraft_engine::actions_cmds::{Action, ActionStep};
     let mut step = layer_style_ok(LayerId(2), json!({}));
     step.as_object_mut().unwrap().remove("layer");
+    step.as_object_mut().unwrap().remove("blendingOptions");
     let (bytes, _) =
         photocraft_engine::atn_cmds::export("S", &[&Action::new("A", vec![ActionStep::new("layer.layerStyle.replace", step)])], &[], false).unwrap();
     craft_psd::atn::parse(&bytes).unwrap()

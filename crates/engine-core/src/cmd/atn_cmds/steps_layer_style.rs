@@ -178,15 +178,16 @@ fn replace_descriptor(p: &Value) -> Option<Descriptor> {
     Some(desc("null").with("null", effects_ref(p)?).with("T   ", D::Descriptor(fx)))
 }
 
-/// The dialog's Blending Options values, which `layer.layerStyle.replace` carries whole, as
-/// the `set` of the layer Photoshop records for the ones that differ from a new layer's.
-/// `Some(None)`: all are a new layer's, nothing to write. `None`: a changed value the `set` has
-/// no key for (channels, knockout, Blend If, the interior and mask options), so the step stays
-/// unexported rather than play back without it.
+/// The dialog's Blending Options values, which `layer.layerStyle.replace` carries whole, as a
+/// `set` of the layer: opacity, fill, mode and (on the target layer) the Advanced checkboxes,
+/// each as the step carries it. `Some(None)`: the step carries none of them, nothing to write.
+/// `None`: a changed value the `set` has no key for (channels, knockout, Blend If, the interior
+/// and mask options), so the step stays unexported rather than play back without it.
 pub(super) fn replace_blending(p: &Value) -> Option<Option<Descriptor>> {
     let Some(b) = p.get("blendingOptions").filter(|b| !b.is_null()) else { return Some(None) };
     let b = b.as_object()?;
     let full_range = |v: Option<&Value>| v.is_none_or(|v| v.as_array().is_some_and(|a| a.iter().map(Value::as_f64).eq([0.0, 0.0, 255.0, 255.0].map(Some))));
+    let named = p.get("layer").is_some_and(|l| !l.is_null());
     let mut t = desc("Lyr ");
     for (key, value) in b {
         let as_default = match key.as_str() {
@@ -200,25 +201,23 @@ pub(super) fn replace_blending(p: &Value) -> Option<Option<Descriptor>> {
             "blendIf" => value.as_array().map(|list| list.iter().all(|e| full_range(e.get("thisLayer")) && full_range(e.get("underlying")))),
             _ => None,
         }?;
-        if as_default {
-            continue;
-        }
+        // The step sets every value it carries, so the ones the `set` has a key for are written
+        // also at a new layer's value: an explicit 100 % opacity resets a layer at 60 %.
         t = match key.as_str() {
             "opacity" => t.with("Opct", pct(value.as_f64()?)),
             "fillOpacity" => t.with("fillOpacity", pct(value.as_f64()?)),
             "blend" => t.with("Md  ", enm("BlnM", blend_ps(value.as_str()?)?)),
-            "blendClippedLayersAsGroup" => t.with("blendClipped", D::Boolean(false)),
-            "transparencyShapesLayer" => t.with("transparencyShapesLayer", D::Boolean(false)),
+            // A Set of a named layer loads its opacities and mode, not the Advanced checkboxes.
+            "blendClippedLayersAsGroup" | "transparencyShapesLayer" if named && !as_default => return None,
+            "blendClippedLayersAsGroup" | "transparencyShapesLayer" if named => continue,
+            "blendClippedLayersAsGroup" => t.with("blendClipped", D::Boolean(value.as_bool()?)),
+            "transparencyShapesLayer" => t.with("transparencyShapesLayer", D::Boolean(value.as_bool()?)),
+            _ if as_default => continue,
             _ => return None,
         };
     }
     if t.items.is_empty() {
         return Some(None);
-    }
-    // A Set of a named layer loads its opacities and mode, not the Advanced checkboxes.
-    let named = p.get("layer").is_some_and(|l| !l.is_null());
-    if named && t.items.iter().any(|(k, _)| k.is("blendClipped") || k.is("transparencyShapesLayer")) {
-        return None;
     }
     let layer = layer_ref(p)?;
     Some(Some(desc("null").with("null", layer).with("T   ", D::Descriptor(t))))
