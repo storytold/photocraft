@@ -70,6 +70,7 @@ mod pdf_editable;
 mod pdf_import;
 mod pdn;
 pub use pcraft_cache::PcraftExportCache;
+pub mod photoshop_raw;
 pub mod pixels;
 pub mod psd_budget;
 mod psd_export;
@@ -414,6 +415,9 @@ pub struct ExportOptions {
     /// PSD/PSB always keep XMP; `.pcraft` keeps both. Everything by default, as Save As does;
     /// Export As offers None.
     pub xmp: XmpEmbed,
+    /// Leave EXIF out of a flat raster export. Resolution is kept when the encoder can
+    /// store it outside EXIF. Pixel orientation and the ICC profile follow the usual rules.
+    pub strip_exif: bool,
     /// Targa: bits per pixel of an RGB file. `None` writes 32 when the document has an alpha
     /// channel or transparency, else 24; Save As asks, starting at [`tga_default_bits`].
     pub tga_bits: Option<TgaBits>,
@@ -458,6 +462,7 @@ impl Default for ExportOptions {
             tiff_transparency: None,
             preserve_alpha: false,
             xmp: XmpEmbed::All,
+            strip_exif: false,
             tga_bits: None,
             bmp_bits: None,
             image_previews: true,
@@ -1225,6 +1230,9 @@ fn export_stages_with_renderer(
     renderer: Option<&mut dyn BandRenderer>,
 ) -> Result<EncodedExport, IoError> {
     let ext = extension(name_or_ext);
+    if opts.strip_exif && (ext == photocraft_format::EXTENSION || matches!(ext.as_str(), "ora" | "pdf" | "psd" | "psb")) {
+        return Err(IoError::Unsupported("EXIF removal requires a flat raster output format".into()));
+    }
     if ext == "pdn" {
         return Err(IoError::Unsupported("PDN is import-only; save as .pcraft to preserve all layers and blend modes".into()));
     }
@@ -1320,6 +1328,9 @@ fn export_stages_with_renderer(
         .and_then(photocraft_formats::Format::raster_codec)
         .ok_or_else(|| IoError::UnknownFormat(name_or_ext.to_string()))?;
     if format == photocraft_codecs::Format::Tiff && opts.tiff_layers && tiff_layers::would_write_layers(doc) {
+        if opts.strip_exif {
+            return Err(IoError::Unsupported("EXIF removal requires a flat TIFF output; turn off layers".into()));
+        }
         let mut res = tiff_layers::export_layered(doc, opts, ctl)?;
         if let Some(r) = renderer {
             res.warnings.push("TIFF layered export uses CPU compositor; GPU rendering applies to flat formats".into());

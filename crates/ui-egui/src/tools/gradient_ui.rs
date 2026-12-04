@@ -137,13 +137,17 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
 /// Opens the Color Picker on colour stop `i` from the Properties panel, titled "Color Picker (Stop Color)"; OK runs
 /// `gradient.fill.stop` (one history step).
 pub(crate) fn edit_stop_color(app: &mut PhotocraftApp, layer: LayerId, i: usize) {
-    open_stop_picker(app, layer, i, "Color Picker (Stop Color)");
+    open_stop_picker(app, layer, i, &stop_color_picker_title());
 }
 
 /// Opens the Color Picker on colour stop `i` from a double click on the canvas: Photoshop titles it plain
 /// "Color Picker" (#17505). OK runs `gradient.fill.stop` (one history step).
 pub(crate) fn edit_canvas_stop_color(app: &mut PhotocraftApp, layer: LayerId, i: usize) {
-    open_stop_picker(app, layer, i, "Color Picker");
+    open_stop_picker(app, layer, i, tl!("Color Picker"));
+}
+
+fn stop_color_picker_title() -> String {
+    crate::color_picker_ui::title_for(tl!("Stop Color"))
 }
 
 /// The Color Picker on colour stop `i`, titled `title`.
