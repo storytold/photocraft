@@ -671,13 +671,13 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let before = painting.clone();
             RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
-                    for (value, label) in [
-                        ("standard", tl!("Standard")),
-                        ("precise", tl!("Precise")),
-                        ("normalTip", tl!("Normal Brush Tip")),
-                        ("fullSizeTip", tl!("Full Size Brush Tip")),
+                    for (value, label, tooltip) in [
+                        ("standard", tl!("Standard"), tl!("Painting tools show their tool icon as the pointer.")),
+                        ("precise", tl!("Precise"), tl!("Painting tools show a crosshair as the pointer.")),
+                        ("normalTip", tl!("Normal Brush Tip"), tl!("The brush outline marks where the brush paints at half strength.")),
+                        ("fullSizeTip", tl!("Full Size Brush Tip"), tl!("The brush outline marks the whole area the brush covers.")),
                     ] {
-                        Radio::new(value.to_string()).label(label).show(ui);
+                        Radio::new(value.to_string()).label(label).tooltip(tooltip).show(ui);
                     }
                 });
             });
@@ -689,7 +689,7 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let mut checked = stored || painting == "precise";
             Checkbox::new(Bind::bound(&mut checked))
                 .label(tl!("Show Crosshair in Brush Tip"))
-                .tooltip(Word::keyed("setting.cursors.showCrosshairInBrushTip.help", "Always show crosshair in center of brush cursor"))
+                .tooltip(tl!("Draws a crosshair at the center of the brush outline."))
                 .enabled(enabled)
                 .show(ui);
             if enabled && checked != stored {
@@ -699,10 +699,7 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let mut checked = stored;
             Checkbox::new(Bind::bound(&mut checked))
                 .label(tl!("Show Only Crosshair While Painting"))
-                .tooltip(Word::keyed(
-                    "setting.cursors.showOnlyCrosshairWhilePainting.help",
-                    "Switch to only a crosshair while painting to improve performance with large brushes",
-                ))
+                .tooltip(tl!("Shows just a crosshair during a stroke, which keeps large brushes responsive."))
                 .enabled(enabled)
                 .show(ui);
             if enabled && checked != stored {
@@ -715,8 +712,8 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let before = other.clone();
             RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
-                    Radio::new("standard".to_string()).label(tl!("Standard")).show(ui);
-                    Radio::new("precise".to_string()).label(tl!("Precise")).show(ui);
+                    Radio::new("standard".to_string()).label(tl!("Standard")).tooltip(tl!("Other tools show their tool icon as the pointer.")).show(ui);
+                    Radio::new("precise".to_string()).label(tl!("Precise")).tooltip(tl!("Other tools show a crosshair as the pointer.")).show(ui);
                 });
             });
             if other != before {
@@ -730,7 +727,7 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
                 Text::new(tl!("Color:")).show(ui);
                 let shown = Swatch::new(tl!("Brush Preview Color"), color)
                     .picker(CURSOR_COLOR)
-                    .tooltip(Word::keyed("setting.cursors.brushPreviewColor.help", "Color to use for brush editing preview"))
+                    .tooltip(tl!("The color of the preview shown while you edit a brush."))
                     .show(ui);
                 if let Some(request) = shown.pick_color {
                     *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Preview Color")));
