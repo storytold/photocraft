@@ -747,7 +747,7 @@ fn painting_preview(draft: &SettingsDraft) -> PaintedCursor {
     let centre: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
     match painting.as_str() {
         "standard" => PaintedCursor::tool(crate::icons::tool_icon(crate::state::Tool::Brush), egui::vec2(12.0, 12.0), None),
-        "precise" => PaintedCursor::Crosshair,
+        "precise" => PaintedCursor::PreciseCrosshair,
         "fullSizeTip" => PaintedCursor::circle(10.0).marked(centre, None),
         _ => PaintedCursor::circle(5.0).marked(centre, None),
     }

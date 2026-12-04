@@ -73,7 +73,7 @@ fn painting_choices_and_both_marked_tip_sizes_reuse_the_canvas_cursor_shapes() {
     let mut images = Vec::new();
     for (choice, mark, expected) in [
         ("standard", false, PaintedCursor::tool(crate::icons::tool_icon(crate::state::Tool::Brush), vec2(12.0, 12.0), None)),
-        ("precise", false, PaintedCursor::Crosshair),
+        ("precise", false, PaintedCursor::PreciseCrosshair),
         ("normalTip", false, PaintedCursor::circle(5.0)),
         ("fullSizeTip", false, PaintedCursor::circle(10.0)),
         ("normalTip", true, PaintedCursor::circle(5.0).marked(true, None)),
@@ -87,7 +87,8 @@ fn painting_choices_and_both_marked_tip_sizes_reuse_the_canvas_cursor_shapes() {
         images.push(painted.pixels);
     }
     assert_eq!(painting_preview(&draft("standard", true, "standard")), painting_preview(&draft("standard", false, "standard")));
-    assert_eq!(painting_preview(&draft("precise", true, "standard")), PaintedCursor::Crosshair);
+    assert_eq!(painting_preview(&draft("precise", true, "standard")), PaintedCursor::PreciseCrosshair);
+    assert_ne!(painting_preview(&draft("precise", false, "precise")), other_preview(&draft("precise", false, "precise")));
 }
 
 #[test]
