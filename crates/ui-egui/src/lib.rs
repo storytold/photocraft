@@ -436,6 +436,10 @@ pub struct PhotocraftApp {
     pub last_canvas_rect: egui::Rect,
     /// The egui layer the main canvas was drawn on last frame: preset drops target it.
     pub last_canvas_layer: egui::LayerId,
+    /// The laid-out document area, including when all open documents float.
+    pub(crate) document_arrange_area: Option<egui::Rect>,
+    /// Default-position windows created before the first document-area layout.
+    pub(crate) pending_float_placement: Vec<u64>,
     /// Physical pixels per egui point of the canvas last frame (`ctx.pixels_per_point`, which
     /// folds in both the display scale and Interface › UI Scale). The canvas maps document pixels
     /// to physical pixels, so point-space geometry divides the view zoom by this (see
@@ -937,6 +941,8 @@ mod toolbar_group_order_tests;
 mod pixel_aspect_tests;
 
 #[cfg(test)]
+mod edit_paste_no_document_tests;
+#[cfg(test)]
 mod transform_controls_pointer_tests;
 #[cfg(test)]
 mod transform_fx_tests;
@@ -948,6 +954,8 @@ mod transform_drag_start_tests;
 
 #[cfg(test)]
 mod artboard_from_group_label_tests;
+#[cfg(test)]
+mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
@@ -1144,6 +1152,8 @@ mod artboards_to_pdf_reverse_tests;
 mod browse_field_tests;
 #[cfg(test)]
 mod eraser_history_mask_missing_layer_tests;
+#[cfg(test)]
+mod export_data_sets_extension_tests;
 #[cfg(test)]
 mod export_data_sets_missing_image_tests;
 #[cfg(test)]

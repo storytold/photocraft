@@ -252,10 +252,10 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         Some(None) => guide_select::clear(app),
         None => {}
     }
-    // ⌥-click turns the guide through the point clicked, as one "Edit Guide" step; the turned guide stays selected.
-    if let Some((key, _, at)) = output.clicked.filter(|(key, mods, _)| mods.alt && passed(*key).is_some()) {
+    // ⌥-click turns the guide at its own number (a vertical guide at x 800 becomes a horizontal one at y 800, wherever
+    // along it the click lands), as one "Edit Guide" step; the turned guide stays selected.
+    if let Some((key, position)) = output.clicked.filter(|(_, mods, _)| mods.alt).and_then(|(key, _, _)| Some((key, passed(key)?.position))) {
         let (vertical, index) = guide_select::unkey(key);
-        let position = round(if vertical { at.y } else { at.x });
         let params = json!({"orientation": orientation(vertical), "index": index, "newOrientation": orientation(!vertical), "position": position});
         match app.run("view.editGuide", params) {
             Ok(_) => select_position(app, !vertical, position),
@@ -282,3 +282,7 @@ fn select_position(app: &mut PhotocraftApp, vertical: bool, position: f64) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "guide_alt_click_flip_tests.rs"]
+mod guide_alt_click_flip_tests;
