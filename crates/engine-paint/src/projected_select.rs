@@ -237,7 +237,10 @@ fn reproject(mask: &[f32], view: Rect, proj: &ViewProjection, iw: i32, ih: i32, 
                 }
             }
         });
-        out.push(Region { bbox: rect, mask: bytes });
+        // A thin shape can reach a rectangle without covering any of its pixels: that rectangle selects nothing.
+        if bytes.iter().any(|&v| v > 0) {
+            out.push(Region { bbox: rect, mask: bytes });
+        }
     }
     out
 }
@@ -380,6 +383,15 @@ mod tests {
             m.read_pixel(x, y, &mut v);
             v[0]
         })
+    }
+
+    #[test]
+    fn a_shape_that_covers_no_pixel_replaces_the_selection_with_none() {
+        let mut s = doc();
+        s.execute(CMD, json!({"kind": "rect", "rect": [80, 80, 120, 120], "projection": view(0.0)})).unwrap();
+        assert!(s.active().unwrap().doc.selection.is_some());
+        s.execute(CMD, json!({"kind": "rect", "rect": [100.0, 100.0, 100.0, 100.0], "projection": view(0.0)})).unwrap();
+        assert!(s.active().unwrap().doc.selection.is_none(), "nothing covered, nothing selected");
     }
 
     #[test]

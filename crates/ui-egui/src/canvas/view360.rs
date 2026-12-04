@@ -196,6 +196,12 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
     {
         return Err(tl!("The camera can't change while a stroke is being drawn.").into());
     }
+    if (yaw.is_some() || pitch.is_some() || fov.is_some())
+        && p.get("on").is_none_or(|v| v.as_bool() != Some(false))
+        && super::view360_select::holds_camera(app.ctx())
+    {
+        return Err(tl!("The camera can't change while a selection is being drawn.").into());
+    }
     let view = app.ui.views.get_mut(idx).ok_or("no document open")?;
     let on = match p.get("on") {
         None | Some(Value::Null) => yaw.is_some() || pitch.is_some() || fov.is_some() || view.projection.is_none(),

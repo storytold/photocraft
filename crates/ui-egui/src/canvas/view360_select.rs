@@ -70,10 +70,10 @@ impl Pass<'_> {
 }
 
 /// The mode a press with `tool` and `modifiers` combines its selection with the current one by.
-fn mode(app: &PhotocraftApp, tool: Tool, modifiers: egui::Modifiers) -> &'static str {
+fn mode(app: &PhotocraftApp, tool: Tool, press: Press) -> &'static str {
     let has = app.session.active().is_some_and(|st| st.doc.selection.is_some());
-    let mods = Mods::from_egui(&modifiers, Platform::current());
-    crate::tool_feedback::mode_name(crate::tool_feedback::selection_op(tool, app.ui.selection_mode, mods, has))
+    let mods = Mods::from_egui(&press.modifiers, Platform::current());
+    crate::tool_feedback::mode_name(crate::tool_feedback::selection_op(tool, press.bar, mods, has))
 }
 
 /// `select.projected` params for `tool` with `points` (view device pixels).
@@ -108,7 +108,7 @@ fn params(app: &PhotocraftApp, tool: Tool, mode: &str, points: &[[f64; 2]], pass
 fn commit(app: &mut PhotocraftApp, tool: Tool, mode: &str, points: &[[f64; 2]], pass: &Pass<'_>) {
     let small = match tool {
         Tool::RectMarquee | Tool::EllipseMarquee => {
-            points.first().zip(points.last()).is_none_or(|(a, b)| (a[0] - b[0]).abs() < 2.0 || (a[1] - b[1]).abs() < 2.0)
+            points.first().zip(points.last()).is_none_or(|(a, b)| (a[0] - b[0]).abs() < 2.0 && (a[1] - b[1]).abs() < 2.0)
         }
         Tool::Lasso | Tool::Patch => points.len() < 3,
         _ => false,
@@ -165,8 +165,15 @@ pub(crate) fn cancel(ctx: &egui::Context, canvas: egui::Id) {
     });
 }
 
-/// The modifiers held when the primary button went down on the view of `canvas`: a drag combines by them, as on the
-/// flat canvas, even if they are let go before it starts.
+/// What the primary button went down with on the view of `canvas`: a gesture combines by the modifiers and the options
+/// bar's mode of that moment, as on the flat canvas, even if they change before it ends.
+#[derive(Clone, Copy)]
+struct Press {
+    modifiers: egui::Modifiers,
+    bar: u8,
+}
+
+/// Where the press of `canvas` is kept.
 fn press_id(canvas: egui::Id) -> egui::Id {
     canvas.with("360-select-press")
 }
@@ -176,8 +183,31 @@ fn shift_id(canvas: egui::Id) -> egui::Id {
     canvas.with("360-ants-shift")
 }
 
+/// Where the view that owns a live selection drag is kept, so a camera command can tell one is under way.
+fn owner_id() -> egui::Id {
+    egui::Id::unique("360-select-owner")
+}
+
+/// Whether a selection drag is being drawn in some view with the button still down: its points are in the camera it
+/// began in, so the camera waits for the release.
+pub(crate) fn holds_camera(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<egui::Id>(owner_id())).is_some() && ctx.input(|i| i.pointer.any_down())
+}
+
 /// Runs a selection tool (or the Patch tool) in the view of `canvas`.
 pub(crate) fn tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response, painter: &egui::Painter, canvas: egui::Id, pass: &Pass<'_>) {
+    run(app, ctx, response, painter, canvas, pass);
+    let live = ctx.data(|d| d.get_temp::<Drag>(drag_id(canvas))).is_some();
+    ctx.data_mut(|d| {
+        if live {
+            d.insert_temp(owner_id(), canvas);
+        } else if d.get_temp::<egui::Id>(owner_id()) == Some(canvas) {
+            d.remove::<egui::Id>(owner_id());
+        }
+    });
+}
+
+fn run(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response, painter: &egui::Painter, canvas: egui::Id, pass: &Pass<'_>) {
     let tool = app.ui.tool;
     let id = drag_id(canvas);
     let colors = super::view360::colors(ctx);
@@ -214,15 +244,17 @@ pub(crate) fn tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui
                 _ => None,
             })
         });
-        ctx.data_mut(|d| d.insert_temp(press_id(canvas), at_press.unwrap_or(modifiers)));
+        let press = Press { modifiers: at_press.unwrap_or(modifiers), bar: app.ui.selection_mode };
+        ctx.data_mut(|d| d.insert_temp(press_id(canvas), press));
     }
-    let pressed = ctx.data(|d| d.get_temp::<egui::Modifiers>(press_id(canvas))).unwrap_or(modifiers);
+    let press = ctx.data(|d| d.get_temp::<Press>(press_id(canvas))).unwrap_or(Press { modifiers, bar: app.ui.selection_mode });
+    let pressed = press.modifiers;
     // The Magic Wand selects with a click.
     if tool == Tool::MagicWand {
         if response.clicked_by(PointerButton::Primary)
             && let Some(p) = response.interact_pointer_pos()
         {
-            let mode = mode(app, tool, pressed);
+            let mode = mode(app, tool, press);
             commit(app, tool, mode, &[pass.to_view(p)], pass);
         }
         return;
@@ -235,12 +267,12 @@ pub(crate) fn tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui
         let d = if patch {
             Drag::Patch { start: q, began: now_began }
         } else {
-            Drag::Shape { mode: mode(app, if tool == Tool::Patch { Tool::Lasso } else { tool }, pressed), points: vec![q], began: now_began }
+            Drag::Shape { mode: mode(app, if tool == Tool::Patch { Tool::Lasso } else { tool }, press), points: vec![q], began: now_began }
         };
         ctx.data_mut(|x| x.insert_temp(id, d));
     } else if response.clicked_by(PointerButton::Primary) && drag.is_none() {
         // A click with a marquee or the lasso: no shape.
-        let mode = mode(app, tool, pressed);
+        let mode = mode(app, tool, press);
         commit(app, tool, mode, &[], pass);
         return;
     }
@@ -359,23 +391,23 @@ const ANTS_SCALE: f32 = 2.0;
 pub(crate) fn ants(app: &mut PhotocraftApp, ctx: &egui::Context, painter: &egui::Painter, canvas: egui::Id, idx: usize, pass: &Pass<'_>) {
     let Some(st) = app.session.documents().get(idx) else { return };
     if st.doc.selection.is_none() {
-        app.view360_ants = None;
+        app.view360_ants.remove(&canvas);
         return;
     }
     let (rect, ppp, look) = (pass.rect, pass.ppp, pass.look);
     let (w, h) = (((rect.width() * ppp) / ANTS_SCALE).ceil().max(1.0) as u32, ((rect.height() * ppp) / ANTS_SCALE).ceil().max(1.0) as u32);
     let key = (std::sync::Arc::as_ptr(&st.doc) as usize, [look.yaw, look.pitch, look.fov].map(f32::to_bits), [w, h]);
-    if app.view360_ants.as_ref().is_none_or(|a| a.key != key) {
+    if app.view360_ants.get(&canvas).is_none_or(|a| a.key != key) {
         let Some(m) = photocraft_engine::projected_select::projected_selection_mask(&st.doc, look.camera(), w, h) else {
-            app.view360_ants = None;
+            app.view360_ants.remove(&canvas);
             return;
         };
         let (edges, bbox) = edges(&m, w, h);
-        let texture = app.view360_ants.take().and_then(|a| a.texture);
-        app.view360_ants = Some(Ants { key, edges, bbox, texture, phase: u32::MAX });
+        let texture = app.view360_ants.remove(&canvas).and_then(|a| a.texture);
+        app.view360_ants.insert(canvas, Ants { key, edges, bbox, texture, phase: u32::MAX });
     }
     let colors = super::view360::colors(ctx);
-    let Some(a) = app.view360_ants.as_mut() else { return };
+    let Some(a) = app.view360_ants.get_mut(&canvas) else { return };
     if a.edges.is_empty() {
         return;
     }
