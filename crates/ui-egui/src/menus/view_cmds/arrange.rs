@@ -160,7 +160,7 @@ fn match_views(app: &mut PhotocraftApp, zoom: bool, loc: bool, rot: bool) -> Res
     // (which picking the Crop tool made 0), so it isn't copied (#9308).
     let crop = crate::crop_ui::turns_view(app);
     let rotation = if crop { 0.0 } else { src.rotation };
-    let spaces = loc.then(|| match_location_spaces(app, i));
+    let spaces = loc.then(|| match_location_spaces(app));
     let aspect = app.ui.view.display_aspect();
     let take = |d: usize, v: &mut View, space: Option<CanvasSpace>| {
         let [w, h] = sizes.get(d).copied().unwrap_or(v.doc_size);
@@ -214,12 +214,17 @@ fn shown_space(app: &PhotocraftApp, host: CanvasHost) -> Option<CanvasSpace> {
 
 /// Use the real body, after rulers and other chrome. In the ordinary tabbed layout, swapping a
 /// docked tab takes over the currently shown main body, including for a tab that has never drawn.
-fn match_location_spaces(app: &PhotocraftApp, active: usize) -> Vec<Option<CanvasSpace>> {
+fn match_location_spaces(app: &PhotocraftApp) -> Vec<Option<CanvasSpace>> {
     let windows = &app.ui.document_windows;
     let documents = app.session.documents();
     let full_screen = crate::canvas::document_windows::full_screen_shows_active(app);
-    let active_docked = documents.get(active).is_some_and(|state| !document_is_floating(app, state.doc.id));
-    let tab_body = (windows.arrangement.is_none() && !full_screen && active_docked).then(|| shown_space(app, CanvasHost::main(active))).flatten();
+    // As in the document area, panes show only with an arrangement and at least two docked groups.
+    let arranged = windows.arrangement.is_some() && windows.docked.len() >= 2;
+    // The ordinary tabbed canvas shows the document the main area draws: the active docked one, else the first docked one.
+    let tab_body = (!arranged && !full_screen)
+        .then(|| crate::canvas::tabs::main_canvas_document(app))
+        .flatten()
+        .and_then(|shown| shown_space(app, CanvasHost::main(shown)));
     documents
         .iter()
         .enumerate()
@@ -229,7 +234,7 @@ fn match_location_spaces(app: &PhotocraftApp, active: usize) -> Vec<Option<Canva
                 return None;
             }
             let host = CanvasHost::primary(app, idx);
-            if host.window.is_some() || (windows.arrangement.is_some() && windows.docked.iter().any(|group| group.shown == Some(id))) {
+            if host.window.is_some() || (arranged && windows.docked.iter().any(|group| group.shown == Some(id))) {
                 shown_space(app, host)
             } else if !document_is_floating(app, id) {
                 tab_body
