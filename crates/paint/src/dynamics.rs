@@ -532,7 +532,8 @@ pub fn control_angle(c: Control, fade_steps: u32, s: &StepInput) -> f32 {
             if p.tilt_x == 0.0 && p.tilt_y == 0.0 {
                 0.0
             } else {
-                (-p.tilt_y).atan2(p.tilt_x).to_degrees()
+                // The tip's long axis lies across the lean, with tilt Y positive down-screen.
+                (-p.tilt_y).atan2(p.tilt_x).to_degrees() + 90.0
             }
         }
         Control::StylusWheel => 360.0 * p.wheel.clamp(0.0, 1.0),
@@ -607,11 +608,13 @@ pub fn dynamic_color(b: &BrushSettings, s: &StepInput, seed: u64, index: u64) ->
 pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     let sd = &b.shape_dynamics;
     let mut f = 1.0;
-    if sd.enabled && sd.size.control != Control::Off {
+    // The options bar's Pressure for Size overrides the preset's Size Control and Minimum
+    // Diameter, as in the reference (#17766).
+    if b.pressure_size {
+        f = s.point.pressure.clamp(0.0, 1.0);
+    } else if sd.enabled && sd.size.control != Control::Off {
         let min = sd.size.minimum.clamp(0.0, 1.0);
         f = min + (1.0 - min) * dynamic_value(&sd.size, s);
-    } else if b.pressure_size {
-        f = s.point.pressure.clamp(0.0, 1.0);
     }
     b.size * f
 }
@@ -635,11 +638,13 @@ pub struct DabBuilder {
     /// Per-stroke colour (Color Dynamics with per-tip off), computed at the first step.
     stroke_color: Option<[f32; 4]>,
     next_index: u64,
+    /// Only History Brush opts into the measured small pressure-dab restore ceiling.
+    history_brush: bool,
 }
 
 impl DabBuilder {
     pub fn new(brush: &BrushSettings) -> Self {
-        Self { brush: brush.clone(), seed: brush.seed, stroke_color: None, next_index: 0 }
+        Self { brush: brush.clone(), seed: brush.seed, stroke_color: None, next_index: 0, history_brush: false }
     }
 
     pub fn step_len(&self, p: &StrokePoint) -> f64 {
@@ -744,12 +749,21 @@ impl DabBuilder {
             let tr = &b.transfer;
             let (mut opacity, mut flow) = (1.0, b.flow);
             if tr.enabled {
-                opacity = scalar(&tr.opacity, s, r(stream::OPACITY));
+                // Pressure for Opacity overrides the preset's Opacity Control and its Minimum
+                // (#17766), also with the control Off; the Opacity Jitter still applies.
+                opacity = if b.pressure_opacity {
+                    scalar(&Dynamic { control: Control::Off, minimum: 0.0, ..tr.opacity }, s, r(stream::OPACITY))
+                } else {
+                    scalar(&tr.opacity, s, r(stream::OPACITY))
+                };
                 flow *= scalar(&tr.flow, s, r(stream::FLOW));
             }
             let (wet, mix) = if tr.enabled { (scalar(&tr.wetness, s, r(stream::WET)), scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
-            if b.pressure_opacity && !(tr.enabled && tr.opacity.control != Control::Off) {
+            if b.pressure_opacity {
                 opacity *= s.point.pressure.clamp(0.0, 1.0);
+            }
+            if self.history_brush {
+                opacity *= history_brush_small_dab_ceiling(b, s, diameter);
             }
             // Colour.
             let color = if b.color_dynamics.enabled {
@@ -849,6 +863,28 @@ impl DualBuilder {
     }
 }
 
+/// A tiny hard History Brush dab cannot restore a whole pixel even after overlapping dabs.
+/// Keep its unfloored area relative to a 2 px dab as the accumulation ceiling; at 2 px this
+/// reaches one, retaining the already-matching wider strokes. Other tools never opt in.
+fn history_brush_small_dab_ceiling(b: &BrushSettings, s: &StepInput, diameter: f32) -> f32 {
+    let sd = &b.shape_dynamics;
+    let pressure_size = if sd.enabled && sd.size.control != Control::Off { sd.size.control == Control::PenPressure } else { b.pressure_size };
+    if pressure_size
+        && s.point.pressure < 1.0
+        && diameter < 2.0
+        && b.hardness >= 1.0
+        && b.flow >= 1.0
+        && !b.aliased
+        && !b.transfer.enabled
+        && !b.pressure_opacity
+        && matches!(&*b.tip, crate::brush::TipShape::Round)
+    {
+        (diameter.max(0.0) * 0.5).powi(2)
+    } else {
+        1.0
+    }
+}
+
 /// Apply Brush Pose to an input point.
 pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
     let pose = &b.pose;
@@ -885,6 +921,11 @@ pub struct DabGenerator {
 }
 
 impl DabGenerator {
+    pub(crate) fn for_history_brush(mut self) -> Self {
+        self.builder.history_brush = true;
+        self
+    }
+
     /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or
     /// smoothing still catching up)? The canvas then keeps feeding it the held point.
     pub fn wants_time(&self) -> bool {
@@ -1231,3 +1272,7 @@ mod grid_bridge_tests {
 #[cfg(test)]
 #[path = "smoothing_lag_tests.rs"]
 mod smoothing_lag_tests;
+
+#[cfg(test)]
+#[path = "pen_tilt_angle_tests.rs"]
+mod pen_tilt_angle_tests;

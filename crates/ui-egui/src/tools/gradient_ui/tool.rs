@@ -103,7 +103,14 @@ fn snapped(from: [f32; 2], to: [f32; 2], shift: bool) -> [f32; 2] {
 
 /// Runs the drag `from`→`to` as the active mode does: the live Gradient Fill layer, or the classic paint.
 fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<LayerId>) {
+    let target = crate::canvas::paint_target(app);
     if live_mode(app) {
+        if target.as_str() == Some("pixels")
+            && let Some(message) = app.session.active().and_then(|state| cmds::create_mode_refusal(state.doc.mode))
+        {
+            let _ = crate::dialogs::alerts::alert(app, tl!(message));
+            return;
+        }
         let result = match redraw {
             Some(id) => app.run(cmds::SET, json!({"layer": id.0, "from": from, "to": to})),
             None => {
@@ -115,7 +122,6 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
         return;
     }
     let o = app.ui.tool_options.clone();
-    let target = crate::canvas::paint_target(app);
     // A stored Behind paints Normal on a mask, a channel or Quick Mask, where the bar greys it.
     let mode = if o.gradient_behind && target == json!("pixels") { "behind" } else { o.gradient_blend_mode.label() };
     let params = json!({

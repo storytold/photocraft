@@ -169,7 +169,7 @@ pub fn composite_name(mode: ColorMode) -> &'static str {
 
 /// Before New Channel or Calculations (Result: New Channel), which target the channel they make:
 /// the history state the step starts from and the channel view then.
-pub(super) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
+pub(crate) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
     let st = s.active()?;
     Some((st.history.row_id(st.history.past_len())?, st.channel_view.clone()))
 }
@@ -177,7 +177,7 @@ pub(super) fn view_before_step(s: &Session) -> Option<(u64, ChannelView)> {
 /// After that step: undoing it (leaving the state it made for the one it started from) brings
 /// `before`'s view back (#14683). Kept for the step, so undo after redo brings it back again. The
 /// views of steps history no longer holds are dropped.
-pub(super) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelView)>) {
+pub(crate) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelView)>) {
     let (Some(st), Some((from, view))) = (s.active_mut(), before) else { return };
     let Some(to) = st.history.row_id(st.history.past_len()) else { return };
     let history = &st.history;

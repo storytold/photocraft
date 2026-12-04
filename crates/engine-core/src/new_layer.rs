@@ -1,7 +1,6 @@
 //! Layer › New › Layer: Photoshop's New Layer options (name, Use Previous Layer to Create Clipping
 //! Mask, color label, mode, opacity, and Fill with neutral color), applied in one history step.
 
-use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{BlendMode, Document, LabelColor, Layer};
 use serde_json::{Value, json};
 
@@ -9,29 +8,35 @@ use crate::{EngineError, Result, Session};
 
 const CMD: &str = "layer.new.layer";
 
+/// Internal per-invocation provenance: Alt-footer placement is not part of #19647’s measurement.
+pub const FOOTER_ORIGIN: &str = "_fromLayersFooter";
+
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
 
-/// The New Layer dialog only greys modes measured in RGB 32-bit and Lab 8-bit.
-pub fn greyed_modes(doc: &Document) -> &'static [BlendMode] {
-    match (doc.mode, doc.depth) {
-        (ColorMode::Rgb, SampleType::F32) | (ColorMode::Lab, SampleType::U8) => crate::pixel_fill::greyed_modes(doc.mode, doc.depth),
-        _ => &[],
+fn footer_origin(p: &Value) -> Result<bool> {
+    match p.get(FOOTER_ORIGIN) {
+        None | Some(Value::Null) => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| bad(format!("`{FOOTER_ORIGIN}` must be true or false"))),
     }
 }
 
+/// The modes the New Layer dialog greys for `doc` (RGB 32-bit, Lab 8/16-bit, Grayscale; #17369, #18166).
+pub fn greyed_modes(doc: &Document) -> &'static [BlendMode] {
+    crate::pixel_fill::greyed_layer_modes(doc.mode, doc.depth)
+}
+
 fn check_mode_available(s: &Session, mode: BlendMode) -> Result<()> {
-    if let Some(st) = s.active()
-        && greyed_modes(&st.doc).contains(&mode)
-    {
-        crate::pixel_fill::check_mode_available(CMD, &st.doc, mode)?;
+    match s.active() {
+        Some(st) => crate::pixel_fill::check_layer_mode_available(CMD, &st.doc, mode),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Refuse an unavailable mode before dispatch can settle a floating selection or the UI can commit a transform.
 pub(crate) fn precheck_mode(s: &Session, p: &Value) -> Result<()> {
+    let _ = footer_origin(p)?;
     if let Some(mode) = p.get("mode").and_then(Value::as_str).and_then(crate::commands::parse_blend) {
         check_mode_available(s, mode)?;
     }
@@ -58,6 +63,7 @@ pub(crate) struct NewLayer {
     label: LabelColor,
     neutral: Option<[f32; 3]>,
     below: bool,
+    from_footer: bool,
     name: Option<String>,
 }
 
@@ -65,10 +71,10 @@ pub(crate) struct NewLayer {
 /// the active layer, inside it when it is an open group, below it with `position: below`, the Layers
 /// panel's ⌘/Ctrl-click), joining the clip group it lands in.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let NewLayer { clip, mode, opacity, label, neutral, below, name } = parse(p)?;
+    let NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name } = parse(p)?;
     check_mode_available(s, mode)?;
-    let place = if below { crate::layer_place::Place::Below } else { crate::layer_place::Place::Auto };
     let id = s.edit("New Layer", |doc, active| {
+        let place = crate::layer_place::new_plain_layer(doc, *active, below, from_footer);
         let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());
         let mut layer = Layer::raster(name, doc.pixel_format());
         layer.blend = mode;
@@ -126,7 +132,8 @@ pub(crate) fn parse(p: &Value) -> Result<NewLayer> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().ok_or_else(|| bad("`name` must be a string"))?.to_string()),
     };
-    Ok(NewLayer { clip, mode, opacity, label, neutral, below, name })
+    let from_footer = footer_origin(p)?;
+    Ok(NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name })
 }
 
 #[cfg(test)]
@@ -222,3 +229,15 @@ mod tests {
         assert_eq!(s.active().unwrap().doc.layers.last().unwrap().opacity, 1.0);
     }
 }
+
+#[cfg(test)]
+#[path = "new_layer_modes_gray_lab16_tests.rs"]
+mod new_layer_modes_gray_lab16_tests;
+
+#[cfg(test)]
+#[path = "new_layer_collapsed_artboard_tests.rs"]
+mod new_layer_collapsed_artboard_tests;
+
+#[cfg(test)]
+#[path = "new_layer_neutral_fill_artboard_tests.rs"]
+mod new_layer_neutral_fill_artboard_tests;

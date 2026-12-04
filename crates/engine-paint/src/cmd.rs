@@ -34,6 +34,9 @@ pub(crate) fn has_paintable(s: &crate::Session) -> std::result::Result<(), Strin
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
     }
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let l = crate::active_layer_of(s)?;
     if matches!(l.content, photocraft_doc::LayerContent::Raster(_)) || l.mask.is_some() {
         Ok(())
