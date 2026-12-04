@@ -226,10 +226,11 @@ impl ThumbSource<Row> for ChannelThumbs<'_> {
             }
             Row::Alpha(_) | Row::QuickMask | Row::LayerMask => {
                 let Some(surface) = self.surface(key) else { return ThumbRender::Blank };
-                // An ink channel of a Multichannel document stores ink density (1 = solid ink). Its
-                // thumbnail reads dark where the ink prints, like a CMYK document's colour rows
-                // (#19851); alpha channels and Quick Mask keep showing their stored value.
-                let ink = matches!(key, Row::Alpha(i) if is_multichannel_ink(doc, *i));
+                // A spot channel stores ink density (1 = solid ink) in every mode, a Multichannel
+                // document's inks included. Its thumbnail reads dark where the ink prints, like a
+                // CMYK document's colour rows (#19851, #20455); alpha channels and Quick Mask keep
+                // showing their stored value.
+                let ink = matches!(key, Row::Alpha(i) if is_spot(doc, *i));
                 frame_image(frame, request.side, |x, y| {
                     let v = surface.sample_channel((x0 + x) as i32, (y0 + y) as i32, 0);
                     let shown = if ink { 1.0 - v } else { v };
@@ -242,10 +243,10 @@ impl ThumbSource<Row> for ChannelThumbs<'_> {
     }
 }
 
-/// Whether `doc.channels[i]` is an ink channel of a Multichannel document (its surface stores ink
-/// density, as the reference's ink thumbnails show it).
-fn is_multichannel_ink(doc: &Document, i: usize) -> bool {
-    doc.mode == photocraft_doc::ColorMode::Multichannel && doc.channels.get(i).is_some_and(|c| c.spot.is_some())
+/// Whether `doc.channels[i]` is a spot channel: its surface stores ink density, in any mode, as
+/// the reference's ink thumbnails show it.
+fn is_spot(doc: &Document, i: usize) -> bool {
+    doc.channels.get(i).is_some_and(|c| c.spot.is_some())
 }
 
 /// The inks of a CMYK document's `w`×`h` channel thumbnails, row by row: the document's own

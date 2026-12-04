@@ -1,7 +1,7 @@
 //! #19851: in a Multichannel document each ink's thumbnail reads dark where the ink prints and
 //! white where there is none, as the reference shows them. Before, they drew the stored ink density
 //! as grey, so ink came out white and paper black. Alpha channel and Quick Mask thumbnails keep
-//! their stored values.
+//! their stored values. #20455: spot channels in other modes read their ink dark the same way.
 
 use craft::ui::primitives::textures::{ThumbRender, ThumbRequest, ThumbSource};
 use serde_json::json;
@@ -86,13 +86,19 @@ fn alpha_channel_thumbnails_keep_their_stored_value() {
 }
 
 #[test]
-fn a_spot_channel_in_an_rgb_document_keeps_its_stored_value() {
-    // Not a Multichannel ink: an ordinary spot channel keeps today's look.
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 200, "height": 100, "mode": "rgb", "background": "white"})).unwrap();
-    app.run("channel.newSpot", json!({"name": "Spot", "color": "#c8102e"})).unwrap();
-    // `channel.newSpot` starts empty; fill the spot channel itself to see what it shows.
-    app.run("channel.target", json!({"channel": "Spot"})).unwrap();
-    app.run("edit.fill", json!({"contents": "white"})).unwrap();
-    assert_eq!(level_at(&app, Row::Alpha(0), 0.5), 255, "a filled spot channel reads white, as before");
+fn spot_channel_thumbnails_read_ink_dark_in_every_mode() {
+    // #20455: a spot channel stores ink (1 = solid ink) in every mode, not only in Multichannel,
+    // so its thumbnail reads dark where the ink prints there too.
+    for mode in ["rgb", "cmyk", "grayscale", "lab"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 100, "mode": mode, "background": "white"})).unwrap();
+        app.run("channel.newSpot", json!({"name": "Spot", "color": "#c8102e"})).unwrap();
+        // `channel.newSpot` starts with no ink; store solid ink on the left half only.
+        app.run("channel.target", json!({"channel": "Spot"})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
+        app.run("edit.fill", json!({"contents": "white"})).unwrap();
+        let i = app.session.active().unwrap().doc.channels.iter().position(|c| c.name == "Spot").unwrap();
+        let (ink, paper) = (level_at(&app, Row::Alpha(i), 0.2), level_at(&app, Row::Alpha(i), 0.8));
+        assert!(ink < paper, "{mode}: the spot ink ({ink}) reads darker than the paper ({paper})");
+    }
 }
