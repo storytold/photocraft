@@ -482,6 +482,9 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
                 actions.push(super::options_bar::pct_action(&p, key, value as f32, coalesce));
             }
         }
+        LayerPropertyEdit::OutOfRange(_) => {
+            crate::dialogs::alerts::alert(app, tl!("An integer between 0% and 100% is required. Closest value inserted."));
+        }
         LayerPropertyEdit::Lock { kind, on, .. } => {
             let key = match kind {
                 LockKind::Transparency => "transparency",
@@ -721,3 +724,7 @@ mod layers_vector_mask_click_tests;
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]
 mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_opacity_range_alert_tests.rs"]
+mod layers_opacity_range_alert_tests;

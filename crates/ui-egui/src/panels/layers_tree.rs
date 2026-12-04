@@ -470,6 +470,7 @@ impl LayerTree for PhotoLayers {
         p.group = self.targets().iter().all(|id| self.layer(id).is_some_and(Layer::is_group));
         p.opacity = f64::from(l.opacity) * 100.0;
         p.fill = f64::from(l.fill_opacity) * 100.0;
+        p.whole_percentages = true;
         p.locks = self.info(&l.id).locks;
         p.editable = !self.doc().is_background(l.id);
         Some(p)
