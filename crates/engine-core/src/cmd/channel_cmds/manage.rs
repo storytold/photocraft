@@ -2,7 +2,9 @@ use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, pla
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
 use super::targeting::target;
-use super::view::{ChannelTarget, QuickMaskOptions, color_names, composite_name, fix_view, keep_view_for_undo, touch, view_before_step};
+use super::view::{
+    ChannelTarget, QuickMaskOptions, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
+};
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
 };
@@ -194,7 +196,7 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
         };
         fix_view_now(st);
     }
-    keep_view_for_undo(s, before);
+    keep_view_for_undo_and_redo(s, before);
     Ok(Value::Null)
 }
 
@@ -254,7 +256,7 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         }
         touch(st);
     }
-    keep_view_for_undo(s, before);
+    keep_view_for_undo_and_redo(s, before);
     Ok(json!({ "channel": to }))
 }
 
