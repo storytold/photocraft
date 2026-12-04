@@ -311,7 +311,9 @@ pub(crate) fn seam_region(img: &mut [[u8; 4]], area: Rect, seed: (i32, i32), tol
             if r.bbox.x0 == xl || r.bbox.x1 - 1 == xr {
                 rows.extend((r.bbox.y0..r.bbox.y1).filter(|&ry| r.at(xl, ry) > 0.0 || r.at(xr, ry) > 0.0));
             }
-            regions.push(r);
+            // The union holds the pixels now: only the box is kept, so many pockets don't each keep a mask.
+            regions[0].mask = Vec::new();
+            regions.push(Region { bbox: r.bbox, mask: Vec::new() });
         }
     }
     match union {

@@ -839,7 +839,6 @@ struct Input<'a> {
 fn run_tool(app: &mut PhotocraftApp, ui: &mut egui::Ui, input: &Input<'_>, pass: &super::view360_select::Pass<'_>, frame: &Frame) -> SphereView {
     let ctx = ui.ctx().clone();
     let Input { response, painter, canvas, idx, gesture, held, painting } = *input;
-    let (rect, ppp) = (frame.rect, pass.ppp);
     if held {
         super::view360_xform::transform(app, &ctx, response, painter, pass, idx);
     } else if painting && gesture == Gesture::Move {

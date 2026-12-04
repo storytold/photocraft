@@ -491,7 +491,20 @@ impl ProjectedPreview {
         let convert =
             |q: &[[f64; 3]]| -> Vec<photocraft_paint::StrokePoint> { q.iter().map(|q| photocraft_paint::StrokePoint::new(q[0], q[1], q[2] as f32)).collect() };
         if points.is_empty() {
-            return None;
+            // A stroke taken back to nothing clears what it had shown; with nothing shown there is nothing to say.
+            let PreviewKind::Brush { live, .. } = &mut self.kind else { return None };
+            live.take()?;
+            self.post = self.pre.out.clone();
+            let (body, tail) = (std::mem::take(&mut self.body), std::mem::take(&mut self.tail));
+            let shown = if body.is_empty() {
+                tail
+            } else if tail.is_empty() {
+                body
+            } else {
+                body.union(&tail)
+            };
+            let shown = shown.intersect(&self.view);
+            return if shown.is_empty() { None } else { overlay(&self.pre.out, &self.post, shown) };
         }
         let damage = match &mut self.kind {
             PreviewKind::Brush { brush, lock, live } => {
@@ -1003,6 +1016,22 @@ pub(crate) mod tests {
         let r = all.rect;
         let shown = |p: &ProjectedPreview| overlay(&p.pre.out, &p.post, r).map(|o| o.px);
         assert!(shown(&parts) == shown(&whole), "the same stroke either way");
+    }
+
+    /// A stroke taken back to no points clears what it showed; before any stroke there is nothing to clear.
+    #[test]
+    fn an_emptied_stroke_clears_its_preview() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 720, "height": 360, "background": "white"})).unwrap();
+        let p = json!({"size": 30, "color": "#ff0000", "projection": {"yaw": 0.0, "pitch": 0.0, "fov": 90.0, "width": 400, "height": 300}});
+        let mut live = ProjectedPreview::brush(&s, &p).unwrap();
+        assert!(live.render(&[]).is_none(), "nothing to clear yet");
+        let shown = live.render(&[[200.0, 150.0, 1.0], [220.0, 150.0, 1.0]]).expect("the stroke shows");
+        let cleared = live.render(&[]).expect("the old paint is taken back");
+        assert!(cleared.rect.contains_rect(&shown.rect), "{:?} covers {:?}", cleared.rect, shown.rect);
+        assert!(cleared.px.iter().all(|c| c[3] == 0), "nothing is left showing");
+        let again = live.render(&[[200.0, 150.0, 1.0]]).expect("a new stroke shows again");
+        assert!(again.px.iter().any(|c| c[3] > 0));
     }
 
     #[test]

@@ -631,7 +631,7 @@ fn a_marquee_drag_ends_when_its_tool_or_pane_changes() {
     assert!(!crate::canvas::view360_select::holds_camera(app.ctx()), "a tool switch lets the camera go at once");
     pass(&mut app, vec![button(b, false)]);
     pass(&mut app, vec![]);
-    assert!(!selected(&app, latlong_at(pos2(200.0, 150.0))), "a tool switch made no selection");
+    assert!(app.session.documents()[0].doc.selection.is_none(), "a tool switch made no selection");
 
     let mut app = self::app(800, 400, Tool::RectMarquee);
     pass(&mut app, vec![Event::PointerMoved(a)]);
@@ -1137,6 +1137,10 @@ fn the_zoom_row_reads_and_sets_the_field_of_view() {
 #[test]
 fn a_stroke_only_holds_navigator_moves_for_its_own_document() {
     let mut app = app(800, 400, Tool::Brush);
+    // A second document, open before the stroke starts.
+    app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+    app.sync_views();
+    let other = app.session.documents()[1].doc.id;
     let c = RECT.center();
     pass(&mut app, vec![Event::PointerMoved(c)]);
     pass(&mut app, vec![button(c, true)]);
@@ -1152,7 +1156,7 @@ fn a_stroke_only_holds_navigator_moves_for_its_own_document() {
     super::take_navigator_move(&mut app, &ctx);
     assert!(super::navigator_move_key(&ctx).is_some(), "the move waits for the stroke");
     // For another document: it is taken (and dropped, as it isn't the active one) at once.
-    super::note_navigator_move(&ctx, Some(photocraft_doc::DocId(doc.0 + 100)), before, to);
+    super::note_navigator_move(&ctx, Some(other), before, to);
     pass(&mut app, vec![]);
     super::take_navigator_move(&mut app, &ctx);
     assert!(super::navigator_move_key(&ctx).is_none(), "the stroke in another document doesn't hold it");

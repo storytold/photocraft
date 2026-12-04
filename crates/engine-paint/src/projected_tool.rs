@@ -358,6 +358,13 @@ impl ProjectedTool {
         }
         // The History Brush paints the state from the source half through the Clone Stamp.
         let cmd = if self.cmd == "paint.historyBrush" { "paint.cloneStamp" } else { self.cmd.as_str() };
+        // The brush captured at press, which the flat History Brush merges onto the session brush; the Clone Stamp
+        // doesn't read it, so it is applied here.
+        if self.cmd == "paint.historyBrush"
+            && let Some(brush) = p.as_object_mut().and_then(|o| o.remove("brush"))
+        {
+            self.temp.execute("tools.setBrush", json!({ "brush": brush }))?;
+        }
         if cmd == "paint.cloneStamp" {
             // An explicit opacity (the History Brush's own 0..100) stands, as it does on the flat canvas.
             if p.get("opacity").is_none() {
@@ -459,7 +466,11 @@ pub fn projected_tool(s: &mut Session, p: &Value) -> Result<Value> {
     // The Gradient and the Paint Bucket cover the whole latlong, not just the view.
     if let Some(cmd @ ("paint.gradient" | "paint.bucket")) = p.get("command").and_then(Value::as_str) {
         let (Some(a), Some(b)) = (points.first(), points.last()) else { return Err(bad("no points")) };
-        let params = p.get("params").cloned().unwrap_or_else(|| json!({}));
+        let params = match p.get("params") {
+            None | Some(Value::Null) => json!({}),
+            Some(v @ Value::Object(_)) => v.clone(),
+            Some(_) => return Err(bad("`params` must be an object")),
+        };
         let vp = crate::projected_transform::projection_of(p, CMD)?;
         let dmg = if cmd == "paint.gradient" {
             crate::projected_fill::gradient(s, &params, &vp, [a[0], a[1]], [b[0], b[1]])?
@@ -615,9 +626,24 @@ mod tests {
             json!({"command": "paint.healingBrush", "params": {}, "rotation": "turn", "projection": view(), "points": [[45, 100]]}),
             json!({"command": "paint.healingBrush", "params": {}, "rotation": [1, 0, 0, 0, 1, 0, 0, 0, 1, null], "projection": view(), "points": [[45, 100]]}),
             json!({"command": "paint.patch", "params": {"mode": "destination"}, "rotation": q, "projection": view()}),
+            json!({"command": "paint.bucket", "params": [], "projection": view(), "points": [[45, 100]]}),
+            json!({"command": "paint.gradient", "params": "red", "projection": view(), "points": [[45, 100], [80, 100]]}),
         ] {
             assert!(s.execute(CMD, p.clone()).is_err(), "{p}");
         }
+    }
+
+    /// The History Brush applies the brush captured at press: a brush that can't be applied is refused rather than
+    /// ignored in favour of the session's.
+    #[test]
+    fn the_history_brush_applies_its_captured_brush() {
+        let mut s = doc();
+        let q = IDENTITY.concat();
+        let run = |s: &mut Session, brush: Value| {
+            s.execute(CMD, json!({"command": "paint.historyBrush", "params": {"brush": brush}, "rotation": q, "projection": view(), "points": [[45, 100], [60, 100]]}))
+        };
+        assert!(run(&mut s, json!({"size": 6})).is_ok(), "a good brush paints");
+        assert!(run(&mut s, json!("round")).is_err(), "a malformed brush is refused");
     }
 
     /// A 32-bit float (EXR-like) latlong: smooth HDR gradient with texture, and a black dot.
