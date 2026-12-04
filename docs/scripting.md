@@ -66,7 +66,7 @@ there the command fails and says the run needs the app.
 | Windows | As on Linux | Time; memory by the heap cap and resident-size polling (a job-object memory limit would need unsafe code); a job object ends the host with the app |
 | FreeBSD | As on Linux | Time; memory by the heap cap and resident-size polling; process group stopped with the run |
 | 32-bit systems | As above, with a 64 MiB script stack (256 MiB on 64-bit) and a 1 GiB memory limit (2 GiB on 64-bit), to fit 2 GiB of address space | As above |
-| Web (wasm) | Scripts don't run in the browser yet | — |
+| Web (wasm) | In a Worker of its own (`photocraft-script-worker`), started per run; the page checks every request the Worker makes as the desktop app checks a script host's (`isolate/web_job.rs`). Needs a cross-origin-isolated page (`packaging/web/README.md`); otherwise scripts stay off and say why | Time (the page counts it and terminates the Worker); memory (the Worker's heap cap, 1 GiB) |
 
 **Isolation, not containment.** The host starts with an empty environment and the temporary
 folder as its working directory. It runs with the user's rights: the separate process keeps a
@@ -86,6 +86,23 @@ updates together are capped in number per run, and output at 32 MiB. The app giv
 minutes of its own time.
 
 A run may make at most 10,000 layers and 64 documents, counting every layer a duplicate copies.
+
+**In the browser.** Each run gets its own Worker. The Worker posts its requests to the page and
+waits for each answer in shared memory (`Atomics.wait`), so a run goes on where it was after a
+command or a dialog, as on the desktop. The page checks every message: the command and its
+parameters, dialogs, windows, the per-run bounds, and a Worker that sends while it should wait.
+It counts the run's time from each message's arrival, with the clock stopped while the Worker
+waits, so a hidden tab that draws no frames doesn't eat a run's time. It checks the limit each
+time it polls the run (every frame while one runs) and terminates the Worker on the first poll
+past it; while the page draws no frames, the Worker can compute past the limit until the next
+one. Until then the page holds what the Worker sent, up to what a run may send (about 600 MiB at
+most), and stops a Worker that sends more. A frame checks the Worker's messages for at most about 8 ms, so a large batch is spread over
+frames. A crash in the Worker (a failed allocation, a stack overflow, an engine
+panic) ends that run only. The Worker's stack in its memory is 64 MiB, as the script host's; the
+browser's own call stack still limits how deeply a script nests, a little less deeply than on
+the desktop. A command's result to a script holds at most 32 MiB there (the shared memory the
+Worker reads it from): a larger one reaches the script as the command's error. A run's commands
+go about one per frame, since the page reads the Worker's messages between frames.
 
 A script reaches only the commands in `script-js/src/commands.rs`, each parameter checked by the
 host and again by the app, and its commands go through the app's own command path
@@ -110,6 +127,7 @@ The script host is a binary of the app's package (`apps/photocraft/src/bin`):
 | macOS | Not run on pull requests | Not run | Not run | Not yet |
 | Windows ARM64 and x86 | Compile-checked only | Not run | Not run | Not yet |
 | FreeBSD | Not run on pull requests | Not run | Not run | Not yet |
+| Web (wasm) | The page's side (`isolate/web_job.rs`) on every platform, with a fake Worker; the Worker itself is built for wasm32 by the web build job | — | The web app's script service with a fake Worker (`photocraft-web/src/scripts.rs`) | Not yet |
 
 The tests run scripts against a real session (`tests/it/dom.rs`, `tests/it/run.rs`), against hostile script hosts
 that forge or flood messages (`tests/it/isolate.rs`), through the app with a fake script service
@@ -126,6 +144,9 @@ Windows, a junction or other reparse point) and, on Windows, a name with an alte
 (`photo.png:hidden`). A race remains: another program that swaps a granted file for a link
 between the check and the write redirects the write. A script has no other way to touch the file
 system, so it can't arrange that by itself.
+
+In the browser a script can't save at all: the browser's file and folder pickers give back a bare
+name (`out.png`), not a path, and a bare name grants nothing, so a save after the picker fails.
 
 ## The Scripts Manager
 
@@ -187,7 +208,8 @@ breaks its own host process.
 ## Still to do
 
 - Run the tests on macOS and FreeBSD, and by hand on every platform.
-- Scripts in the browser, in its own pull request.
+- Try scripts by hand in a browser. A shared-memory channel both ways would let one frame take
+  several of a run's commands there.
 - Interactive palettes (their handlers don't run), and ScriptUI's `tabbedpanel`, `treeview` and
   `image` controls (adding one is an error; `iconbutton` is drawn as a plain button).
 - Text file reads and writes for scripts, within the files the user chose in the run; the Action

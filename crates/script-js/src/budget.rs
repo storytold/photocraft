@@ -4,7 +4,11 @@
 //! host ([`crate::isolate`]) adds the hard limit.
 
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
+// `std::time::Instant` panics in the browser.
+#[cfg(target_arch = "wasm32")]
+use web_time::{Duration, Instant};
 
 /// Decides whether a run may continue. Charged before every host call, after each one but a
 /// dialog, once per promise job and once as the run starts.

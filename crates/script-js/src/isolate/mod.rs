@@ -29,7 +29,15 @@
 //!   one the run validly made, and the interface may still carry it out; nothing of the run
 //!   arrives after `Event::Finished`.
 //!
-//! The web build has no processes, and runs no scripts yet.
+//! The web build has no processes. A run there sends the same [`protocol`] messages over
+//! `postMessage` to a dedicated Worker that holds the engine; [`web_job`] is the page's side and
+//! checks every request as the desktop supervisor does. The Worker waits for each answer in
+//! shared memory, so a run goes on where it was after a command or a dialog. The page checks the
+//! time limit each time it polls the run (every frame while one runs; a large batch of messages
+//! is checked by each one's arrival time) and calls the Worker's `terminate()` on the first poll
+//! past it. The Worker's heap is capped as the script host's is. A page that isn't
+//! cross-origin isolated runs no scripts. WebAssembly builds abort on panic, so the Worker
+//! boundary is what turns an engine panic into a failed run.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -42,6 +50,9 @@ mod link;
 pub mod protocol;
 #[cfg(not(target_arch = "wasm32"))]
 mod supervisor;
+pub mod web_job;
+#[cfg(target_arch = "wasm32")]
+pub mod worker;
 
 pub use heap::{HostAllocator, host_allocator};
 #[cfg(not(target_arch = "wasm32"))]
@@ -51,6 +62,8 @@ pub use supervisor::{
     COMMAND_REPLY_LIMIT, Crash, CrashCause, DEFAULT_MEMORY_LIMIT, DIALOG_REPLY_LIMIT, Event, Failure, FailureKind, HelperCommand, IsolateOptions, IsolatedJob,
     MIN_MEMORY_LIMIT, QUEUE_GRACE, Reply,
 };
+#[cfg(target_arch = "wasm32")]
+pub use worker::{WorkerTransport, cross_origin_isolated, serve_worker};
 
 /// The message a cancelled run ends with.
 pub const CANCELLED: &str = "The script was cancelled.";

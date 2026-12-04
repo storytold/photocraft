@@ -225,12 +225,24 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R, cap: usize) -> Result
     }
     let mut body = vec![0u8; len];
     r.read_exact(&mut body).map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { FrameError::Truncated } else { FrameError::Io(e) })?;
+    parse_body(&body, cap).map(Some)
+}
+
+/// Parse one message's body (a frame without its length, or a web Worker's message), with the
+/// checks [`read_frame`] makes.
+///
+/// # Errors
+/// Over `cap`, too many values, or malformed.
+pub fn parse_body<T: DeserializeOwned>(body: &[u8], cap: usize) -> Result<T, FrameError> {
+    if body.len() > cap {
+        return Err(FrameError::TooLarge(body.len()));
+    }
     // Parsed values take far more memory than their text when they are tiny (`[0,0,0,…]`): a
-    // frame within the size cap could still need gigabytes. Count them before parsing.
-    if values_in(&body) > MAX_FRAME_VALUES {
+    // body within the size cap could still need gigabytes. Count them before parsing.
+    if values_in(body) > MAX_FRAME_VALUES {
         return Err(FrameError::Malformed(format!("more than {MAX_FRAME_VALUES} values in one message")));
     }
-    serde_json::from_slice(&body).map(Some).map_err(|e| FrameError::Malformed(e.to_string()))
+    serde_json::from_slice(body).map_err(|e| FrameError::Malformed(e.to_string()))
 }
 
 /// Most JSON values one message may hold. A ScriptUI window is the largest legitimate message:

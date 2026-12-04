@@ -791,6 +791,7 @@ dependencies = [
  "fast-float2",
  "futures-concurrency",
  "futures-lite",
+ "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "icu_normalizer",
  "indexmap",
@@ -816,6 +817,7 @@ dependencies = [
  "thin-vec",
  "thiserror 2.0.21",
  "time",
+ "web-time",
 ]
 
 [[package]]
@@ -7372,11 +7374,15 @@ dependencies = [
  "boa_engine",
  "boa_gc",
  "cap",
+ "js-sys",
  "photocraft-engine",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sysinfo",
+ "wasm-bindgen",
+ "web-sys",
+ "web-time",
  "win32job",
 ]
 
@@ -7498,12 +7504,14 @@ dependencies = [
  "photocraft-io",
  "photocraft-paint",
  "photocraft-raster",
+ "photocraft-script-js",
  "photocraft-ui-egui",
  "rfd",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]
@@ -9614,6 +9622,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
+ "js-sys",
  "libc",
  "num-conv",
  "num_threads",
