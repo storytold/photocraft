@@ -65,7 +65,7 @@ impl SelectionTools {
         self.rectangle.ready = Some((key, value));
     }
 
-    /// Cancel obsolete work when the active tool or zoom no longer needs the boundary test.
+    /// Cancel obsolete work when the boundary test is no longer needed.
     pub(crate) fn cancel_rectangle_scan(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(running) = &self.rectangle.running {
@@ -493,6 +493,8 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
         && let Some(selection) = &probe.selection
     {
         probe.shifted = state.rectangle.poll(probe.document, selection, scope.ctx());
+    } else {
+        state.cancel_rectangle_scan();
     }
     state.marquee.kind(marquee_kind(tool)).operation(bar).constraint(constraint);
     state.lasso.operation(bar);
@@ -1156,6 +1158,32 @@ mod marquee_type_layer_ctrl_cursor_tests;
 mod rectangle_runtime_tests {
     use super::*;
     use photocraft_color::{ColorMode, PixelFormat, SampleType};
+
+    #[test]
+    fn clearing_the_selection_cancels_the_pending_rectangle_scan() {
+        use crate::canvas::{ToolEvent, tool_event};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, mpsc};
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
+        app.run("select.rect", json!({"x": 20, "y": 20, "width": 300, "height": 200})).unwrap();
+        app.run("view.actualPixels", json!({})).unwrap();
+        app.sync_views();
+        app.ui.tool = Tool::RectMarquee;
+        let probe = PcSelection::of(&app);
+        let selection = probe.selection.as_ref().unwrap();
+        let key = (probe.document, selection.generation(), photocraft_raster::spill::read_error_generation());
+        let (_pending, receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.canvas_tools.selection.rectangle.running = Some(RunningRectangle { key, receiver, cancel: cancel.clone() });
+
+        app.run("select.deselect", json!({})).unwrap();
+        tool_event(&mut app, ToolEvent::Move { x: 25.0, y: 25.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert_eq!(app.current_zoom(), 1.0);
+        assert_eq!(app.ui.tool, Tool::RectMarquee);
+        assert!(cancel.load(Ordering::Relaxed), "clearing the mask cancels its obsolete scan");
+    }
 
     #[test]
     fn failed_classification_is_cached_until_the_selection_changes() {
