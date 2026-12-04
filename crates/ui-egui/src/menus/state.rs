@@ -44,6 +44,9 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    if crate::perspective_crop_ui::blocks_menu(app, id) {
+        return false;
+    }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
         return app.session.active().is_some() && !app.brush_resize.active();
@@ -57,6 +60,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     }
     if id == "ui.symmetryTransform" {
         return crate::symmetry_ui::can_transform(app);
+    }
+    // Share only works on some systems; the item stays in the menu but is greyed.
+    if id == "file.export.shareJpg" && !crate::export_dialog::share_supported() {
+        return false;
     }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
@@ -124,7 +131,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "view.darkenInterface" | "view.lightenInterface" => true,
         // Appearance and Language rows: the theme and the language change with or without a document.
         THEME_COMMAND | LANGUAGE_COMMAND => true,
-        "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" => {
+        "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" | "file.export.shareJpg" => {
             app.session.active().is_some() && app.services.export.is_some()
         }
         i if i.starts_with("window.toggle.") => true,
@@ -308,7 +315,8 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(match id {
         "window.toggle.dock" => shown("dock"),
         "window.togglePanels" => ["tools", "options", "dock"].into_iter().any(shown),
-        _ => return panel_of(id).map(shown),
+        // A panel's row is ticked while it is the active tab of its group (#19813).
+        _ => return panel_of(id).map(|panel| crate::panel_docking::window_menu_checked(app, panel)),
     })
 }
 

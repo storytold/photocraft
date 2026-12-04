@@ -20,7 +20,7 @@ use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
 use craft::ui::primitives::IconSpec;
 use serde_json::{Map, Value, json};
 
-use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOLBAR};
+use super::registry::{self, CANVAS, CANVAS_MIN, LEGACY_GROUPS, TOOL_PRESETS_FLOAT_WIDTH, TOOLBAR};
 use crate::PhotocraftApp;
 
 /// The saved arrangement: layout, hidden panels with their return places, and the floated panels' docked places.
@@ -42,11 +42,28 @@ pub(crate) fn is_shown(app: &PhotocraftApp, id: &str) -> bool {
     app.ui.docking.layout().contains(&id.to_owned())
 }
 
-/// Whether `panel`'s Window menu row is checked: it is in the layout, or, in a column collapsed to icons, its flyout is
-/// open.
+/// Whether `panel` is open: it is in the layout, or, in a column collapsed to icons, its flyout is open. The Window
+/// menu ticks by [`window_menu_checked`].
 pub(crate) fn is_checked(app: &PhotocraftApp, id: &str) -> bool {
     let panel = id.to_owned();
     if app.ui.docking.layout().opens_in_flyout(&panel) { app.ui.flyout.as_ref() == Some(&panel) } else { is_shown(app, id) }
+}
+
+/// Whether `panel`'s Window menu row is checked: it is the active tab of its group, docked or floating, as the
+/// reference application ticks it (#19813); a panel behind another tab is not. A minimized group still ticks its active
+/// tab. Not measured, so as [`is_checked`] has it: a column collapsed to icons ticks the panel whose flyout is open, and
+/// a panel in a stack of entries (no tabs) is ticked while it is in the layout.
+pub(crate) fn window_menu_checked(app: &PhotocraftApp, id: &str) -> bool {
+    let panel = id.to_owned();
+    let layout = app.ui.docking.layout();
+    if layout.opens_in_flyout(&panel) {
+        return app.ui.flyout.as_ref() == Some(&panel);
+    }
+    let Some(place) = layout.place(&panel) else { return false };
+    if let Some(Node::Tabs { panels, active, .. }) = layout.node_of(&place) {
+        return panels.get(*active) == Some(&panel);
+    }
+    layout.group(&place).is_none_or(|group| group.active_panel() == Some(&panel))
 }
 
 /// Whether `panel` shows: the active tab of its group in an expanded column, neither the group minimized nor its column
@@ -148,13 +165,21 @@ pub(crate) struct DockSpecs {
     documents: String,
     /// The toolbar's cells ([`super::toolbar::cells`]).
     toolbar_cells: usize,
+    /// A standalone Tool Presets window can be narrower than a docked or shared group.
+    tool_presets_floating_alone: bool,
 }
 
 impl DockSpecs {
     /// The specs' model for the interface language and the toolbar now.
     fn of(app: &PhotocraftApp) -> Self {
         let labels = registry::PANELS.iter().map(|entry| (entry.id.to_owned(), (entry.label)())).collect();
-        DockSpecs { lang: crate::i18n::current().code().to_owned(), labels, documents: tl!("Documents").to_string(), toolbar_cells: super::toolbar::cells(app) }
+        DockSpecs {
+            lang: crate::i18n::current().code().to_owned(),
+            labels,
+            documents: tl!("Documents").to_string(),
+            toolbar_cells: super::toolbar::cells(app),
+            tool_presets_floating_alone: tool_presets_floating_alone(app),
+        }
     }
 }
 
@@ -180,12 +205,20 @@ impl Default for DockModel {
     }
 }
 
-/// The spec model for the interface language and the toolbar now: the held one while both are unchanged.
+fn tool_presets_floating_alone(app: &PhotocraftApp) -> bool {
+    app.ui.docking.layout().floating.iter().any(|window| window.contains("toolPresets") && window.panels().count() == 1)
+}
+
+/// Keep the specs while the language, toolbar shape and floating Tool Presets limit are unchanged.
 fn dock_specs(app: &mut PhotocraftApp) -> Arc<Tracked<DockSpecs>> {
     let lang = crate::i18n::current().code();
     let toolbar_cells = super::toolbar::cells(app);
     let held = &app.dock_model.specs;
-    if held.lang != lang || held.toolbar_cells != toolbar_cells || held.labels.is_empty() {
+    if held.lang != lang
+        || held.toolbar_cells != toolbar_cells
+        || held.tool_presets_floating_alone != tool_presets_floating_alone(app)
+        || held.labels.is_empty()
+    {
         app.dock_model.specs = Arc::new(Tracked::new(DockSpecs::of(app)));
     }
     Arc::clone(&app.dock_model.specs)
@@ -200,7 +233,8 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
     }
     let Some(entry) = registry::entry(panel) else { return PanelSpec::new(panel.to_owned()) };
     let label = specs.labels.iter().find(|(id, _)| id == panel).map_or_else(|| (entry.label)(), |(_, label)| label.clone());
-    let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(entry.min[0], entry.min[1])));
+    let least_width = if panel == "toolPresets" && specs.tool_presets_floating_alone { TOOL_PRESETS_FLOAT_WIDTH } else { entry.min[0] };
+    let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(entry.icon))).limits(SizeLimits::at_least(egui::vec2(least_width, entry.min[1])));
     if let Some(heights) = entry.heights {
         spec = spec.heights(heights);
     }
@@ -1080,5 +1114,13 @@ pub(crate) mod probe {
 mod tests;
 
 #[cfg(test)]
+#[path = "tool_presets_default_width_tests.rs"]
+mod tool_presets_default_width_tests;
+
+#[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod native_tests;
+
+#[cfg(test)]
+#[path = "window_menu_front_tab_check_tests.rs"]
+mod window_menu_front_tab_check_tests;
