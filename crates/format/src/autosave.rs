@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use photocraft_doc::Document;
 use serde::{Deserialize, Serialize};
 
-use crate::{FormatError, PcraftWriter, Result, SaveOptions, SaveStats};
+use crate::{ByteSource, FormatError, PcraftWriter, Result, SaveOptions, SaveStats, manifest::Hash};
 
 /// Sidecar describing an autosave.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,9 +30,26 @@ pub struct RecoveryInfo {
     pub document_name: String,
     /// Where the user last saved the document, if anywhere.
     pub original_path: Option<String>,
+    /// A path decision recorded by the admitted update editor for this snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_file: Option<UpdateRecoveryFile>,
     /// Seconds since the Unix epoch.
     pub saved_at: u64,
     pub revision: u64,
+}
+
+/// Whether this snapshot can keep the original editor's protected save path on restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UpdateRecoveryFile {
+    Detached,
+    Claimed {
+        grant_digest: String,
+        file_revision: String,
+        /// Legacy records lack a content proof and must reopen as unsaved copies.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_digest: Option<String>,
+    },
 }
 
 /// One recoverable document found by [`list_recovery`].
@@ -40,6 +57,7 @@ pub struct RecoveryInfo {
 pub struct RecoveryEntry {
     pub info: RecoveryInfo,
     pub bundle: PathBuf,
+    committed_manifest: Option<Hash>,
 }
 
 struct Job {
@@ -72,7 +90,10 @@ fn sanitize(key: &str) -> String {
 impl Autosaver {
     /// `key` identifies the document across autosaves (e.g. its DocId).
     pub fn new(recovery_dir: impl Into<PathBuf>, key: &str) -> Self {
-        let dir = recovery_dir.into();
+        Self::new_with_committed_metadata(recovery_dir.into(), key, false)
+    }
+
+    fn new_with_committed_metadata(dir: PathBuf, key: &str, committed_metadata: bool) -> Self {
         let key = sanitize(key);
         let (tx, rx) = mpsc::channel::<Job>();
         let last = Arc::new(Mutex::new(None));
@@ -83,7 +104,8 @@ impl Autosaver {
         let completed2 = completed.clone();
         // A thread that never started must not look like a working autosave: record the
         // failure where `last_result`/`flush` report it, so recovery health checks see it.
-        let spawned = std::thread::Builder::new().name(format!("autosave-{key}")).spawn(move || worker(rx, bundle, sidecar, last2, completed2));
+        let spawned =
+            std::thread::Builder::new().name(format!("autosave-{key}")).spawn(move || worker(rx, bundle, sidecar, last2, completed2, committed_metadata));
         let handle = match spawned {
             Ok(h) => Some(h),
             Err(e) => {
@@ -107,10 +129,22 @@ impl Autosaver {
     /// Queue a snapshot, reporting a worker that could not start or has stopped.
     /// Success here means queued, not written: use `take_completed` for write outcomes.
     pub fn request_checked(&self, snapshot: Arc<Document>, revision: u64, original_path: Option<String>, opts: SaveOptions) -> std::result::Result<(), String> {
+        self.request_with_update_file(snapshot, revision, original_path, opts, None)
+    }
+
+    fn request_with_update_file(
+        &self,
+        snapshot: Arc<Document>,
+        revision: u64,
+        original_path: Option<String>,
+        opts: SaveOptions,
+        update_file: Option<UpdateRecoveryFile>,
+    ) -> std::result::Result<(), String> {
         let info = RecoveryInfo {
             key: self.key.clone(),
             document_name: snapshot.name.clone(),
             original_path,
+            update_file,
             saved_at: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
             revision,
         };
@@ -158,7 +192,14 @@ impl Drop for Autosaver {
     }
 }
 
-fn worker(rx: Receiver<Job>, bundle: PathBuf, sidecar: PathBuf, last: Arc<Mutex<Option<Result<SaveStats>>>>, completed: CompletedWrites) {
+fn worker(
+    rx: Receiver<Job>,
+    bundle: PathBuf,
+    sidecar: PathBuf,
+    last: Arc<Mutex<Option<Result<SaveStats>>>>,
+    completed: CompletedWrites,
+    committed_metadata: bool,
+) {
     let mut writer = PcraftWriter::new();
     while let Ok(mut job) = rx.recv() {
         // Coalesce: skip to the newest queued snapshot.
@@ -167,7 +208,7 @@ fn worker(rx: Receiver<Job>, bundle: PathBuf, sidecar: PathBuf, last: Arc<Mutex<
         }
         let r = (|| {
             std::fs::create_dir_all(&bundle)?;
-            let stats = writer.save_dir(&job.snapshot, &bundle, &job.opts)?;
+            let stats = writer.save_recovery_dir(&job.snapshot, &bundle, &job.opts, committed_metadata.then_some(&job.info))?;
             write_sidecar(&sidecar, &serde_json::to_vec_pretty(&job.info)?)?;
             Ok(stats)
         })();
@@ -279,6 +320,16 @@ fn read_sidecar_bounded(path: &Path, max: usize) -> Option<Vec<u8>> {
 /// document's first sidecar while the listing runs, and judging the bundle and the sidecar as
 /// each name came up listed that bundle twice, or not at all.
 pub fn list_recovery(recovery_dir: &Path) -> Vec<RecoveryEntry> {
+    list_recovery_entries(recovery_dir, recovery_entry)
+}
+
+/// Reopen the updated editor's private profile. Its committed snapshot and metadata
+/// can be newer than the sidecar if the app stopped between those publications.
+pub fn list_updated_recovery(recovery_dir: &Path) -> Vec<RecoveryEntry> {
+    list_recovery_entries(recovery_dir, updated_recovery_entry)
+}
+
+fn list_recovery_entries(recovery_dir: &Path, entry: fn(&Path, &str) -> Option<RecoveryEntry>) -> Vec<RecoveryEntry> {
     let Ok(rd) = std::fs::read_dir(recovery_dir) else {
         return Vec::new();
     };
@@ -289,7 +340,7 @@ pub fn list_recovery(recovery_dir: &Path) -> Vec<RecoveryEntry> {
             name.strip_suffix(".json").or_else(|| name.strip_suffix(".pcraft")).map(str::to_string)
         })
         .collect();
-    let mut out: Vec<RecoveryEntry> = keys.iter().filter_map(|key| recovery_entry(recovery_dir, key)).collect();
+    let mut out: Vec<RecoveryEntry> = keys.iter().filter_map(|key| entry(recovery_dir, key)).collect();
     out.sort_by(|a, b| b.info.saved_at.cmp(&a.info.saved_at).then(a.info.key.cmp(&b.info.key)));
     out
 }
@@ -301,11 +352,44 @@ fn recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntry> {
     sidecar_entry(recovery_dir, key, &bundle).or_else(|| sidecarless_entry(recovery_dir, &bundle)).or_else(|| sidecar_entry(recovery_dir, key, &bundle))
 }
 
+fn updated_recovery_entry(recovery_dir: &Path, key: &str) -> Option<RecoveryEntry> {
+    let bundle = recovery_dir.join(format!("{key}.pcraft"));
+    let Some((manifest, saved_at, manifest_digest)) = committed_manifest(&bundle, key) else {
+        return recovery_entry(recovery_dir, key).map(|mut entry| {
+            entry.info.original_path = None;
+            entry.info.update_file = Some(UpdateRecoveryFile::Detached);
+            entry
+        });
+    };
+    let Some(metadata) = manifest.document.committed_recovery else {
+        return recovery_entry(recovery_dir, key).map(|mut entry| {
+            // Legacy snapshots can still match the initial grant. A sidecar never supplies
+            // authority to attach a snapshot to a later file revision.
+            entry.info.update_file = None;
+            entry.committed_manifest = Some(manifest_digest);
+            entry
+        });
+    };
+    // A malformed or mismatched stamp cannot associate a readable snapshot with a file.
+    let info = serde_json::from_value::<RecoveryInfo>(metadata).ok().filter(|info| info.key == key).unwrap_or_else(|| RecoveryInfo {
+        key: key.to_owned(),
+        document_name: manifest.document.name,
+        original_path: None,
+        update_file: Some(UpdateRecoveryFile::Detached),
+        saved_at,
+        revision: 0,
+    });
+    Some(RecoveryEntry { info, bundle, committed_manifest: Some(manifest_digest) })
+}
+
 fn sidecar_entry(recovery_dir: &Path, key: &str, bundle: &Path) -> Option<RecoveryEntry> {
     let bytes = read_sidecar_bounded(&recovery_dir.join(format!("{key}.json")), 1 << 20)?;
     let info = serde_json::from_slice::<RecoveryInfo>(&bytes).ok()?;
-    (sanitize(&info.key) == info.key && info.key == key && bundle.join(crate::store::MANIFEST).is_file())
-        .then(|| RecoveryEntry { info, bundle: bundle.to_path_buf() })
+    (sanitize(&info.key) == info.key && info.key == key && bundle.join(crate::store::MANIFEST).is_file()).then(|| RecoveryEntry {
+        info,
+        bundle: bundle.to_path_buf(),
+        committed_manifest: None,
+    })
 }
 
 /// A committed `<key>.pcraft` bundle (its manifest is written last) whose sidecar was never
@@ -314,24 +398,40 @@ fn sidecar_entry(recovery_dir: &Path, key: &str, bundle: &Path) -> Option<Recove
 /// readable manifest) and bundles with anything at the sidecar's path are not entries.
 fn sidecarless_entry(recovery_dir: &Path, bundle: &Path) -> Option<RecoveryEntry> {
     let key = bundle.file_name()?.to_str()?.strip_suffix(".pcraft")?;
-    if !std::fs::symlink_metadata(bundle).is_ok_and(|m| m.is_dir())
-        || key.is_empty()
-        || sanitize(key) != key
-        || std::fs::symlink_metadata(recovery_dir.join(format!("{key}.json"))).is_ok()
-    {
+    if std::fs::symlink_metadata(recovery_dir.join(format!("{key}.json"))).is_ok() {
+        return None;
+    }
+    let (manifest, saved_at, _) = committed_manifest(bundle, key)?;
+    let info = RecoveryInfo { key: key.to_string(), document_name: manifest.document.name, original_path: None, update_file: None, saved_at, revision: 0 };
+    Some(RecoveryEntry { info, bundle: bundle.to_path_buf(), committed_manifest: None })
+}
+
+fn committed_manifest(bundle: &Path, key: &str) -> Option<(crate::Manifest, u64, Hash)> {
+    if key.is_empty() || sanitize(key) != key || !std::fs::symlink_metadata(bundle).is_ok_and(|m| m.is_dir()) {
         return None;
     }
     let meta = std::fs::symlink_metadata(bundle.join(crate::store::MANIFEST)).ok().filter(|m| m.is_file())?;
-    let source = crate::store::DirSource::new(bundle, &crate::LoadOptions::default()).ok()?;
-    let manifest = crate::store::read_manifest(&source, &crate::LoadOptions::default()).ok()?;
+    let opts = crate::LoadOptions::default();
+    let source = crate::store::DirSource::new(bundle, &opts).ok()?;
+    let raw = source.get(crate::store::MANIFEST, opts.max_manifest_bytes).ok()?;
+    let manifest = crate::store::read_manifest_bytes(&raw, &opts).ok()?;
     let saved_at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let info = RecoveryInfo { key: key.to_string(), document_name: manifest.document.name, original_path: None, saved_at, revision: 0 };
-    Some(RecoveryEntry { info, bundle: bundle.to_path_buf() })
+    Some((manifest, saved_at, crate::store::hash_bytes(&raw)))
 }
 
 /// Load a recovered document.
 pub fn recover(entry: &RecoveryEntry) -> Result<Document> {
-    crate::load_path(&entry.bundle)
+    let Some(expected) = entry.committed_manifest.as_ref() else {
+        return crate::load_path(&entry.bundle);
+    };
+    let opts = crate::LoadOptions::default();
+    let source = crate::store::DirSource::new(&entry.bundle, &opts)?;
+    let raw = source.get(crate::store::MANIFEST, opts.max_manifest_bytes)?;
+    if &crate::store::hash_bytes(&raw) != expected {
+        return Err(FormatError::corrupt("the recovery snapshot changed after it was listed"));
+    }
+    let manifest = crate::store::read_manifest_bytes(&raw, &opts)?;
+    crate::store::load_manifest(&source, &opts, &manifest).map(|(doc, _)| doc)
 }
 
 /// Delete a recovery entry.
@@ -353,25 +453,35 @@ pub struct RecoveryStore {
     session: String,
     savers: HashMap<u64, Autosaver>,
     adopted: HashMap<u64, String>,
+    committed_metadata: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl RecoveryStore {
     pub fn new(recovery_dir: impl Into<PathBuf>) -> Self {
+        Self::in_profile(recovery_dir.into(), false)
+    }
+
+    /// Save recovery metadata with the manifest in the updated editor's private profile.
+    pub fn for_updated_profile(recovery_dir: PathBuf) -> Self {
+        Self::in_profile(recovery_dir, true)
+    }
+
+    fn in_profile(dir: PathBuf, committed_metadata: bool) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static STORES: AtomicU64 = AtomicU64::new(0);
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let session = format!("{t:x}_{:x}_{:x}", std::process::id(), STORES.fetch_add(1, Ordering::Relaxed));
-        let dir = recovery_dir.into();
         sweep_orphans(&dir, ORPHAN_AGE);
-        RecoveryStore { dir, session, savers: HashMap::new(), adopted: HashMap::new() }
+        RecoveryStore { dir, session, savers: HashMap::new(), adopted: HashMap::new(), committed_metadata }
     }
 
     /// Load every recoverable document, newest first, with the entry it came from. Nothing is
     /// deleted: [`adopt`](Self::adopt) each document the app opens. Entries that fail to load stay
     /// on disk untouched.
     pub fn recover(&self) -> Vec<(RecoveryEntry, Document)> {
-        list_recovery(&self.dir).into_iter().filter_map(|e| recover(&e).ok().map(|doc| (e, doc))).collect()
+        let entries = if self.committed_metadata { list_updated_recovery(&self.dir) } else { list_recovery(&self.dir) };
+        entries.into_iter().filter_map(|e| recover(&e).ok().map(|doc| (e, doc))).collect()
     }
 
     /// Document `doc_id` was opened from the recovery entry `key`: its autosaves now replace that
@@ -387,12 +497,24 @@ impl RecoveryStore {
 
     /// Queue a snapshot, reporting enqueue failures to the application.
     pub fn autosave_checked(&mut self, doc: &Arc<Document>, revision: u64, original_path: Option<String>) -> std::result::Result<(), String> {
+        self.autosave_with_update_file(doc, revision, original_path, None)
+    }
+
+    /// Queue a snapshot and the admitted receiver's observation of its saved file.
+    pub fn autosave_with_update_file(
+        &mut self,
+        doc: &Arc<Document>,
+        revision: u64,
+        original_path: Option<String>,
+        update_file: Option<UpdateRecoveryFile>,
+    ) -> std::result::Result<(), String> {
         let id = doc.id.0;
         let saver = self.savers.entry(id).or_insert_with(|| {
             let key = self.adopted.get(&id).cloned().unwrap_or_else(|| format!("doc-{}-{id}", self.session));
-            Autosaver::new(&self.dir, &key)
+            Autosaver::new_with_committed_metadata(self.dir.clone(), &key, self.committed_metadata)
         });
-        saver.request_checked(doc.clone(), revision, original_path, SaveOptions::default())
+        let update_file = self.committed_metadata.then(|| update_file.unwrap_or(UpdateRecoveryFile::Detached));
+        saver.request_with_update_file(doc.clone(), revision, original_path, SaveOptions::default(), update_file)
     }
 
     /// Return completed write outcomes as (document id, revision, outcome), without blocking.
@@ -611,6 +733,42 @@ mod tests {
         assert!(own.iter().all(|p| p.is_file()), "this process's temp files are kept");
         assert!(others.iter().all(|p| p.is_file()), "anything else is left alone");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_updated_profile_uses_metadata_from_the_committed_snapshot() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcraft-update-recovery-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let doc =
+            Arc::new(Document::new("Work", photocraft_doc::Size { width: 4, height: 4 }, photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8));
+        let old = UpdateRecoveryFile::Claimed { grant_digest: "12".repeat(32), file_revision: "34".repeat(32), content_digest: None };
+        let current = UpdateRecoveryFile::Claimed { grant_digest: "12".repeat(32), file_revision: "56".repeat(32), content_digest: Some("78".repeat(32)) };
+        let write = |revision, path: &str, update_file| {
+            let saver = Autosaver::new_with_committed_metadata(dir.clone(), "work", true);
+            saver.request_with_update_file(doc.clone(), revision, Some(path.into()), SaveOptions::default(), Some(update_file)).unwrap();
+            assert!(saver.flush().is_some_and(|result| result.is_ok()));
+        };
+        write(1, "previous.pcraft", old);
+        let sidecar = dir.join("work.json");
+        let stale = std::fs::read(&sidecar).unwrap();
+        write(2, "saved.pcraft", current.clone());
+        // Both bundle generations have the same document content. Interrupt the metadata
+        // publication after the new manifest commits by restoring the older sidecar.
+        std::fs::write(&sidecar, stale).unwrap();
+        let entries = list_updated_recovery(&dir);
+        let [entry] = entries.as_slice() else { panic!("expected one committed snapshot") };
+        assert_eq!(entry.info.original_path.as_deref(), Some("saved.pcraft"));
+        assert_eq!(entry.info.update_file, Some(current));
+        assert_eq!(entry.info.revision, 2);
+        assert_eq!(recover(entry).unwrap(), *doc);
+        assert_eq!(list_recovery(&dir)[0].info.original_path.as_deref(), Some("previous.pcraft"));
+        write(3, "later.pcraft", UpdateRecoveryFile::Detached);
+        assert!(recover(entry).is_err(), "recovery cannot load new contents under the listed snapshot's file claim");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
