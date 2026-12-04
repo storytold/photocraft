@@ -121,6 +121,8 @@ fn inks_of(doc: &Document) -> Vec<(String, Color, Vec<f32>)> {
 }
 
 fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
+    // The conversion changes the Channels view (every ink's eye comes on, every ink is targeted); undo brings back the view it started from.
+    let view_before = crate::channel_cmds::view_before_step(s);
     let Some((old, view)) = s.active().map(|st| (st.doc.channels.len(), (st.channel_view.target, st.channel_view.alpha_visible.clone()))) else {
         return Err(EngineError::NoDocument);
     };
@@ -169,6 +171,22 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
     // The alpha channels moved behind the inks.
     let map: Vec<Option<usize>> = (0..old).map(|i| Some(i + names.len())).collect();
     remap_view(s, view, &map);
+    // The inks are the image now: as the reference leaves it after Image › Mode › Multichannel,
+    // every ink has its eye on (#19850). A targeted alpha channel stays targeted (#7002); when the
+    // composite was the target, which has no row there, every ink is the target instead.
+    // The alpha channels behind the inks keep the eyes `remap_view` gave them.
+    if let Some(st) = s.active_mut() {
+        for i in 0..names.len() {
+            st.channel_view.set_alpha_visible(i, true);
+        }
+        // The composite was the target: every ink is, as every colour channel is in RGB.
+        if st.channel_view.target == ChannelTarget::Composite {
+            st.channel_view.target = ChannelTarget::Alpha(0);
+            st.channel_view.all_inks = true;
+        }
+        crate::channel_cmds::fix_view(st);
+    }
+    crate::channel_cmds::keep_view_for_undo(s, view_before);
     Ok(json!({ "mode": "multichannel", "channels": names }))
 }
 

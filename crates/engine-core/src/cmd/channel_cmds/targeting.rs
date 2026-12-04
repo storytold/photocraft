@@ -330,6 +330,35 @@ pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
     }
 }
 
+/// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
+/// document is targeted (#19850): the engine's real target there is all of them, as it is every
+/// colour channel while the composite is targeted in RGB. `None` for any other target, for a
+/// call that names a different one, and for commands that aren't edits of the plates (copy, cut,
+/// paste, transforms, plug-ins, catalogue queries).
+pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
+    let st = s.active()?;
+    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !routed(id) {
+        return None;
+    }
+    if matches!(id, "edit.copy" | "edit.cut" | "plugin.run" | "image.applyImage")
+        || PASTE_IDS.contains(&id)
+        || id.starts_with("edit.transform.")
+        || id.ends_with(".list")
+        || params.get("list").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    // No target, or the one the panel and canvas send for the first ink.
+    let ChannelTarget::Alpha(first) = st.channel_view.target else { return None };
+    match params.get("target") {
+        None | Some(Value::Null) => {}
+        Some(t) if t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
+        Some(_) => return None,
+    }
+    let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
+    (inks.len() > 1).then_some(inks)
+}
+
 /// The smart object whose filter mask command `id` with `params` edits (`"target":"filterMask"`):
 /// its `"layer"` param, else the active layer. None for a command that doesn't edit the filter
 /// mask, so moving the smart object doesn't re-render its filters.
@@ -445,6 +474,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         let n = st.doc.channels.len();
         let v = &mut st.channel_view;
         v.target = t;
+        v.all_inks = false;
         v.selected_colors.clear();
         match t {
             // Like clicking RGB in Photoshop: the alpha overlays go away with their eyes.
