@@ -534,8 +534,17 @@ fn default_name(kind: &str) -> &'static str {
     }
 }
 
-/// Creates a shape layer, or adds path components to the shape identified by `addTo`.
-/// Line Tool additions keep the tool's History name. Other shape additions use Add Shape.
+/// The label of a shape addition (`addTo`): Add Shape, or the tool's own step named by
+/// `addHistoryName`. Only the Polygon tool's press-time operation names its addition ("Polygon
+/// Tool", storytold/photocraft#13320); any other value is refused.
+fn addition_history_name(p: &Value, cmd: &str) -> Result<&'static str> {
+    match p.get("addHistoryName") {
+        None | Some(Value::Null) => Ok("Add Shape"),
+        Some(v) if v.as_str() == Some("Polygon Tool") => Ok("Polygon Tool"),
+        Some(_) => Err(bad(cmd, "`addHistoryName` must be \"Polygon Tool\"")),
+    }
+}
+
 /// The optional `useAlignedRendering` param (a shape layer's Align Edges): `None` when omitted.
 fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
     match p.get("useAlignedRendering") {
@@ -545,11 +554,15 @@ fn aligned_param(cmd: &str, p: &Value) -> Result<Option<bool>> {
     }
 }
 
+/// Creates a shape layer, or adds path components to the shape identified by `addTo`.
+/// Line Tool additions keep the tool's History name; the Polygon tool's press-time additions take
+/// the one `addHistoryName` names ([`addition_history_name`]). Other shape additions use Add Shape.
 pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.create";
     let add_to = p.get("addTo").and_then(Value::as_u64);
     let default_label = if add_to.is_some() { "Add Shape" } else { "New Shape Layer" };
     let label = super::paths::pen_history_name(p, CMD, default_label)?;
+    let add_label = addition_history_name(p, CMD)?;
     let kind = p.get("kind").and_then(Value::as_str).unwrap_or("rect");
     let (path, live) = if kind == "path" {
         let v = p.get("path").ok_or_else(|| bad(CMD, "kind \"path\" needs `path`"))?;
@@ -565,7 +578,7 @@ pub(super) fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(target) = add_to {
         let op = p.get("op").and_then(Value::as_str).map_or(Some(PathOp::Combine), op_from).ok_or_else(|| bad(CMD, "unknown `op`"))?;
         let id = LayerId(target);
-        let label = if kind == "line" && label == "Line Tool" { label } else { "Add Shape" };
+        let label = if kind == "line" && label == "Line Tool" { label } else { add_label };
         with_shape(s, id, label, |sh, _| {
             // An addition keeps the target layer's Align Edges unless the param says otherwise.
             if let Some(enabled) = use_aligned_rendering {

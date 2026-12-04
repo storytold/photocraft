@@ -50,7 +50,7 @@ craft-print = { workspace = true }
 # (`craft::keymap`), the palette (`craft::color_ui`), preferences storage and autosave
 # (`craft::settings`, `craft::platform`), and `craft::theme::ThemeId`, the theme ids the
 # appearance preferences hold.
-craft = { workspace = true, features = ["automation", "color-ui", "keymap", "palette", "platform", "settings"] }
+craft = { workspace = true, features = ["automation", "color-ui", "keymap", "palette", "platform", "settings", "webp"] }
 
 # Release tags use the same semantic versions as Cargo.
 semver = "1"

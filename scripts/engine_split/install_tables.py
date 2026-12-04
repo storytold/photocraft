@@ -20,10 +20,11 @@ would be lost. Per table, compared between BASE and HEAD:
 Running it twice gives the same result. Anything it cannot place is listed at the end. Edits of
 inline commands are `table_fragments.py`'s; run both.
 """
-import argparse, os, re, subprocess, sys
+import argparse, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from engine_cut import units  # noqa: E402
+from rust_source import git_show  # noqa: E402
 
 CMD = "crates/engine/src/cmd.rs"
 INSTALL = "crates/engine-core/src/install.rs"
@@ -31,11 +32,6 @@ CRATES = ("model", "store", "vector", "paint", "image", "files")
 INSTALL_BEFORE_SPLIT = "crates/engine/src/install.rs"
 EXTEND_RE = re.compile(r"^\s*v\.extend\(((?:crate::)?(?:cmd::)?)([a-z0-9_:]+?)::([a-z0-9_]+)\(\)\);", re.M)
 ENTRY_RE = re.compile(r'^\s*\("([^"]+)",\s*([A-Za-z0-9_:]+)\),', re.M)
-
-
-def git_show(ref, path):
-    r = subprocess.run(["git", "show", f"{ref}:{path}"], capture_output=True, text=True)
-    return r.stdout if r.returncode == 0 else None
 
 
 def block(source, start):

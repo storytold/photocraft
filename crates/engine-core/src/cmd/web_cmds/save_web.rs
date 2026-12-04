@@ -1,6 +1,6 @@
 use super::assets::{asset_output_path, asset_path_components};
 use super::optimizer::{optimize, web_document, web_exif, web_warnings, web_xmp};
-use super::settings::{WebSettings, rgb_hex};
+use super::settings::{WebFormat, WebSettings, rgb_hex};
 use super::{EngineError, Rect, ResolvedSlice, Result, Session, SliceKind, Value, bad, join, json, other, portable_device_name, slices, stem, write_file};
 
 /// A file-name-safe slice name.
@@ -218,6 +218,8 @@ fn slice_pick(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> Result<Sl
     Ok(SlicePick::Numbers(numbers))
 }
 
+/// Export the whole image or the requested slices. Validate every selected image slice's
+/// scaled, clipped dimensions against the codec limit before writing the first slice.
 fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u8]) -> Result<()>, native_paths: bool) -> Result<Value> {
     let cmd = "file.export.saveForWebLegacy";
     if let Some(authorize) = s.authorize {
@@ -256,14 +258,19 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let dpi = wdoc.resolution_dpi;
     let mut warnings = web_warnings(&st, exif, dpi);
     warnings.extend(slices::overflow_warning(&doc));
-    let all = slices::resolve(&doc);
+    let single = p.get("path").and_then(Value::as_str).filter(|v| !v.is_empty());
+    // A `path` names the generated slice files too: `banner.png` gives `banner_01.png`,
+    // `banner_02.png`… whatever the document is called (#16662).
+    let all = match single.map(stem).filter(|base| !base.is_empty()) {
+        Some(base) => slices::resolve_named(&doc, &base),
+        None => slices::resolve(&doc),
+    };
     let picked = |r: &ResolvedSlice| match &pick {
         SlicePick::Numbers(n) => n.contains(&(r.number as u64)),
         SlicePick::User => r.origin != photocraft_doc::SliceOrigin::Auto,
         SlicePick::All => true,
     };
     let chosen: Vec<&ResolvedSlice> = all.iter().filter(|r| picked(r)).collect();
-    let single = p.get("path").and_then(Value::as_str).filter(|v| !v.is_empty());
     let dir = p.get("dir").and_then(Value::as_str).filter(|v| !v.is_empty());
     // `folder` (with no `path` or `dir`): the whole image into that folder under the document's
     // own name, so an action recorded with the suggested name saves each document it is played
@@ -306,6 +313,26 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let images = web_images_folder(p.get("imagesFolder").and_then(Value::as_str).unwrap_or("images"), cmd)?;
     let trusted_slice_html = p.get("trustedSliceHtml").and_then(Value::as_bool).unwrap_or(false);
     let base = portable_generated_stem(single.map(stem).unwrap_or_else(|| slices::base_name(&doc)));
+    let piece_for = |r: &ResolvedSlice| scale_rect(r.rect, sx, sy).intersect(&wdoc.bounds());
+    let limit = match st.format {
+        WebFormat::Gif => photocraft_codecs::Format::Gif.max_dimensions(),
+        WebFormat::Jpeg => photocraft_codecs::Format::Jpeg.max_dimensions(),
+        WebFormat::Webp if st.lossless => photocraft_codecs::Format::WebP.max_dimensions(),
+        WebFormat::Webp => {
+            let max = craft::webp::MAX_VP8_DIMENSION;
+            Some((max, max))
+        }
+        _ => None,
+    };
+    // Reject a known codec failure before an earlier slice reaches the writer.
+    if let Some((w, h)) = limit {
+        for r in chosen.iter().copied().filter(|r| r.kind != SliceKind::NoImage) {
+            let piece = piece_for(r);
+            if !piece.is_empty() && (i64::from(piece.width()) > i64::from(w) || i64::from(piece.height()) > i64::from(h)) {
+                return Err(other(format!("Image slice {} exceeds the {w}x{h} limit for {}", r.number, st.format.ext())));
+            }
+        }
+    }
     let mut files = Vec::new();
     let mut cells: Vec<(Rect, String, String)> = Vec::new();
     let mut total = 0usize;
@@ -325,13 +352,24 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         }
         name
     };
+    // Names the user gave are reserved first, in display order: a generated `<base>_NN` that
+    // matches one takes the `_2`, never the slice the user named (#16662).
+    let ext = st.format.ext();
+    let reserved: Vec<Option<String>> = all
+        .iter()
+        .map(|r| {
+            let named = r.id.and_then(|id| doc.slices.get(id)).is_some_and(|s| !s.name.is_empty());
+            let written = r.kind != SliceKind::NoImage && picked(r) && !piece_for(r).is_empty();
+            (named && written).then(|| unique(&slice_file(&r.name), ext))
+        })
+        .collect();
     // Slices never overlap here: one covered by later slices comes as its visible pieces (see
     // `slices::resolve`), each its own image and cell, as Photoshop's subslices. A no-image cell's
     // text goes into its first piece only. In the HTML, a slice that isn't exported stays as an
     // empty cell, so the exported ones keep their place in the table.
     let mut texted = std::collections::HashSet::new();
-    for r in &all {
-        let piece = scale_rect(r.rect, sx, sy).intersect(&wdoc.bounds());
+    for (r, reserved) in all.iter().zip(reserved) {
+        let piece = piece_for(r);
         if piece.is_empty() {
             continue;
         }
@@ -352,7 +390,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
             continue;
         }
         let o = optimize(&buf.px, bw, piece, &st, icc, exif, xmp.as_deref(), dpi, false)?;
-        let name = unique(&slice_file(&r.name), o.ext);
+        let name = reserved.unwrap_or_else(|| unique(&slice_file(&r.name), o.ext));
         let rel = if images.is_empty() { name.clone() } else { format!("{images}/{name}") };
         let out = join(&dir, &rel);
         write(&web_derived_path(&dir, &rel, native_paths)?, &o.bytes)?;
