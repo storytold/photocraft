@@ -263,6 +263,8 @@ fn global_light_dialog_reflects_active_document_light() {
     const CMD: &str = "layer.layerStyle.globalLight";
     let mut app = new_app();
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    // A document holding only the Background greys Global Light (#14681).
+    app.run("layer.new.layer", json!({})).unwrap();
     let doc1_id = app.session.active().unwrap().doc.id;
     let light = |app: &PhotocraftApp| {
         let gl = app.session.active().unwrap().doc.global_light;
@@ -304,6 +306,8 @@ fn global_light_dialog_reflects_active_document_light() {
 
     // 5. Each document opens the dialog at its own light.
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    // A document holding only the Background greys Global Light (#14681).
+    app.run("layer.new.layer", json!({})).unwrap();
     let doc2_id = app.session.active().unwrap().doc.id;
     assert_ne!(doc1_id, doc2_id);
     app.run(CMD, json!({"angle": -45.0, "altitude": 15.0})).unwrap();
@@ -1919,3 +1923,6 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     assert_eq!(app.session.documents()[0].history.past_len(), steps[0] + 1, "Lens Blur ran on the first document");
     assert_eq!(app.session.documents()[1].history.past_len(), steps[1], "the second document is untouched");
 }
+
+#[path = "lens_correction_defaults_tests.rs"]
+mod lens_correction_defaults_tests;
