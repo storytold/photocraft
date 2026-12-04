@@ -13,15 +13,17 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::rails::{
     DrawerGroup, FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolbarDrawer, ToolbarEdit, apply_toolbar_edit, visible_slots,
 };
-use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
 use photocraft_color::ColorMode;
 use photocraft_doc::ColorIndicates;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
+use std::sync::Arc;
 
 use super::tool_commands;
+use crate::app::framework::{SourceStates, derived_states};
 
 #[cfg(test)]
 #[path = "../toolbar_add_image_slot_tests.rs"]
@@ -201,7 +203,7 @@ pub(crate) fn run_quick_mask(app: &mut PhotocraftApp, params: serde_json::Value)
 }
 
 /// The Quick Mask glyph and selected state shown for the active document.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, MemoProps)]
 pub(super) enum QuickMaskState {
     Off,
     MaskedAreas,
@@ -224,6 +226,20 @@ impl QuickMaskState {
             Self::SelectedAreas => IconId::new("quick-mask-selected-areas"),
         })
     }
+}
+
+/// The Quick Mask button's accessible description follows the active document's mask.
+pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let state = QuickMaskState::of(app);
+    let facts = (state, crate::i18n::current().code());
+    derived_states(app, name, &facts, || {
+        let hint = match state {
+            QuickMaskState::Off => return Vec::new(),
+            QuickMaskState::MaskedAreas => tl!("Color marks masked areas"),
+            QuickMaskState::SelectedAreas => tl!("Color marks selected areas"),
+        };
+        vec![(CommandRef::new(QUICK_MASK), CommandState::new().hint(hint.to_string()))]
+    })
 }
 
 /// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks.
