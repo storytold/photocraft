@@ -683,6 +683,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 super::tabs::close_document(app, ui.ctx(), doc_id);
             }
         }
+        if output.focus_gained {
+            raise_in_stacking(ui.ctx(), Some(id));
+        }
         // Whether the app has already seen this window standing without the keyboard: from then on its keyboard came
         // from the user, whoever opened the window (#16891).
         let picked_return = returning.is_some() && clicked;
@@ -713,13 +716,6 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 app.session.set_active(doc);
                 ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
             }
-        }
-        if output.focus_gained
-            && let Some(pos) = app.ui.document_windows.floating.iter().position(|(g, _)| g.id == id)
-            && pos + 1 < app.ui.document_windows.floating.len()
-        {
-            let entry = app.ui.document_windows.floating.remove(pos);
-            app.ui.document_windows.floating.push(entry);
         }
         if output.focused {
             return_facts.ambiguous_focus |= return_facts.focused_document.is_some_and(|focused| focused != document);
@@ -926,7 +922,7 @@ fn stacking_key() -> egui::Id {
 }
 
 /// Puts `window` (`None` for the main window) at the front of the stacking order.
-fn raise_in_stacking(ctx: &egui::Context, window: Option<u64>) {
+pub(crate) fn raise_in_stacking(ctx: &egui::Context, window: Option<u64>) {
     ctx.data_mut(|d| {
         let stacking = d.get_temp_mut_or_default::<Vec<Option<u64>>>(stacking_key());
         stacking.retain(|stacked| *stacked != window);
@@ -978,6 +974,27 @@ fn frontmost_visible(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) -
             if main_minimized { None } else { super::tabs::main_canvas_document(app).filter(|&doc| app.session.active_index() != Some(doc)) }
         }
     })
+}
+
+/// Indices into `app.ui.document_windows.floating` ordered front-to-back by focus stacking
+/// (most recently focused first, then never-focused windows in reverse creation order).
+pub(crate) fn floating_front_to_back(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<usize> {
+    let floating = &app.ui.document_windows.floating;
+    let stacking = ctx.data(|d| d.get_temp::<Vec<Option<u64>>>(stacking_key())).unwrap_or_default();
+    let mut indices = Vec::with_capacity(floating.len());
+    for window_id in stacking.iter().rev().flatten() {
+        if let Some(pos) = floating.iter().position(|(g, _)| g.id == *window_id)
+            && !indices.contains(&pos)
+        {
+            indices.push(pos);
+        }
+    }
+    for pos in (0..floating.len()).rev() {
+        if !indices.contains(&pos) {
+            indices.push(pos);
+        }
+    }
+    indices
 }
 
 /// The viewport facts for the floating window `window`, if it is rendered in an OS window.

@@ -1009,3 +1009,30 @@ fn stale_release_in_inactive_floating_viewport_does_not_fire_on_new_root_drag() 
     assert_ne!(source_square(&h, paint), before, "in-document Move drag still completes in source document");
     assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1);
 }
+
+#[test]
+fn drop_target_at_prefers_most_recently_focused_floating_window_without_reordering() {
+    let (mut h, _) = harness();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.document_windows.floating.len(), 2);
+
+    let overlap = Rect::from_min_size(egui::pos2(200.0, 120.0), vec2(400.0, 300.0));
+    h.state_mut().ui.document_windows.floating[0].1 = overlap;
+    h.state_mut().ui.document_windows.floating[1].1 = overlap;
+    let id0 = h.state().ui.document_windows.floating[0].0.id;
+    let id1 = h.state().ui.document_windows.floating[1].0.id;
+    let doc0 = crate::canvas::tabs::document_index(h.state(), h.state().ui.document_windows.floating[0].0.documents[0]).unwrap();
+    let doc1 = crate::canvas::tabs::document_index(h.state(), h.state().ui.document_windows.floating[1].0.documents[0]).unwrap();
+
+    // Without prior focus, reverse creation order selects the second floating window.
+    assert_eq!(super::target_at(h.state(), overlap.center()).map(|(d, _)| d), Some(doc1));
+
+    // Raising the first floating window in focus stacking selects it on overlap while keeping `floating` order intact.
+    crate::canvas::document_windows::raise_in_stacking(&ctx, Some(id1));
+    crate::canvas::document_windows::raise_in_stacking(&ctx, Some(id0));
+    assert_eq!(super::target_at(h.state(), overlap.center()).map(|(d, _)| d), Some(doc0));
+    let order: Vec<u64> = h.state().ui.document_windows.floating.iter().map(|(g, _)| g.id).collect();
+    assert_eq!(order, vec![id0, id1], "floating window order must remain stable across focus changes");
+}
