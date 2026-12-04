@@ -70,6 +70,8 @@ sys-locale = "=0.3.2"
 # uses, pinned to the same version.
 [target.'cfg(target_os = "windows")'.dependencies]
 winsafe = { version = "=0.0.29", default-features = false, features = ["kernel", "dxgi", "advapi", "user"] }
+# Share window on Windows (`dialogs/export_dialog.rs`, `share`). Pinned like winsafe above.
+robius-share = "=0.3.0"
 
 # Safe physical display dimensions for View > Actual Size. Both are already in the lockfile.
 [target.'cfg(target_os = "macos")'.dependencies]

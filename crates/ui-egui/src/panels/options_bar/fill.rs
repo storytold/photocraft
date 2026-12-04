@@ -79,6 +79,26 @@ pub(crate) fn mode_entries(tool: Tool, behind_enabled: bool, threshold: bool) ->
     })
 }
 
+/// In Indexed and Bitmap documents the History Brush has the same rows as the Pattern Stamp
+/// (Threshold, Dissolve, Behind, then the blend groups) with its own enabled modes.
+pub(super) fn history_brush_mode_entries(doc_mode: Option<photocraft_doc::ColorMode>) -> Vec<Entry<PaintMode>> {
+    let Some(mode) = doc_mode else { return mode_entries(Tool::HistoryBrush, false, false) };
+    let greyed = photocraft_engine::retouch_cmds::history_brush_greyed_modes(mode);
+    if greyed.is_empty() {
+        return mode_entries(Tool::HistoryBrush, false, false);
+    }
+    static CACHE: crate::i18n::LangCache<photocraft_doc::ColorMode, Vec<Entry<PaintMode>>> = crate::i18n::LangCache::new();
+    CACHE.get_or_build(mode, || {
+        mode_entries(Tool::PatternStamp, false, true)
+            .into_iter()
+            .map(|entry| match entry.value() {
+                Some(PaintMode::Blend(blend)) if greyed.contains(blend) => entry.enabled(false),
+                _ => entry,
+            })
+            .collect()
+    })
+}
+
 /// The Mode select over `entries` (from [`mode_entries`]) and the bound `mode`.
 pub(crate) fn mode_select<'a>(mode: Bind<'a, PaintMode>, entries: &'a [Entry<PaintMode>]) -> Select<'a, PaintMode> {
     Select::new(tl!("Mode").to_owned(), mode, entries)
