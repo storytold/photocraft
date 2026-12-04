@@ -11,7 +11,7 @@ pub(crate) const COMMAND: &str = "edit.fade";
 
 /// The Mode row of the Fade dialog, labelled `label`: the blend list with the active document's greyed modes disabled.
 pub(crate) fn param(app: &PhotocraftApp, label: Label) -> Param {
-    super::blend_options::document_mode_param(app, label)
+    super::blend_options::document_mode_param(app, label, false)
 }
 
 #[cfg(test)]

@@ -26,6 +26,35 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
+/// Edit › Transform › Warp takes one layer: not several, not one that linked layers move with, and not a group, the
+/// targets the menu greys (#18500). Artboards keep their state, as in the menu rule. Not measured, so as before: a
+/// smart object, type or shape layer among several selected layers, and a linked partner that is hidden or locked.
+fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
+    const ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
+    has_layer(s)?;
+    let st = s.active().ok_or("no document")?;
+    let doc = &st.doc;
+    // A group is refused whatever is selected with it.
+    if st.active_layer.and_then(|id| doc.layer(id)).is_some_and(|layer| layer.is_group() && layer.artboard().is_none()) {
+        return Err("Warp doesn't work on a group".into());
+    }
+    let targets = crate::transform_cmds::selection_targets(st);
+    if targets.len() > 1 {
+        let unmeasured =
+            |id: &LayerId| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_) | LayerContent::Text(_) | LayerContent::Shape(_)));
+        return if targets.iter().any(unmeasured) { Ok(()) } else { Err(ONE_LAYER.into()) };
+    }
+    if targets.first() != st.active_layer.as_ref() {
+        return Err(ONE_LAYER.into());
+    }
+    let plain = |id: &LayerId| doc.path_of(*id).is_some_and(|path| doc.shown_at(&path) && doc.locks_at(&path) == Locks::default());
+    let mut partners = crate::transform_cmds::box_targets(doc, &targets).into_iter().filter(|id| !targets.contains(id)).peekable();
+    if partners.peek().is_some() && partners.all(|id| plain(&id)) {
+        return Err(ONE_LAYER.into());
+    }
+    Ok(())
+}
+
 fn active_smart(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document")?;
     match d.active_layer.and_then(|id| d.doc.layer(id)).map(|l| &l.content) {
@@ -240,6 +269,8 @@ fn warp_layer(
     if locks.position || locks.all {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
     }
+    // The layer's own pixels decide the kernel (#17577); a group passes the choice on to each child.
+    let interp = l.surface().map_or(interp, |s| photocraft_algo::warp::warp_interp(interp, s.format()));
     let map = |x: f64, y: f64| w.map(x, y);
     // A selection limits the linked mask exactly as it limits the pixels (#4175, as Free Transform
     // and Perspective Warp do, #3083); a layer that moves whole takes its whole mask along.
@@ -442,8 +473,10 @@ fn target(s: &Session, cmd: &str, p: &Value) -> Result<(LayerId, Rect)> {
 fn type_warp(cmd: &str, w: &Warp) -> Result<Option<photocraft_doc::text::TextWarp>> {
     let clamp = |v: f64| if v.is_finite() { v.clamp(-100.0, 100.0) as f32 } else { 0.0 };
     match w.style {
+        // A style with no bend or distortion is no Warp Text (#12499): over type the bar offers no
+        // None, so Bend, H and V at 0 is how a stored Warp Text is taken off.
         WarpStyle::None => Ok(None),
-        WarpStyle::Custom if w.is_identity() => Ok(None),
+        _ if w.is_identity() => Ok(None),
         WarpStyle::Custom => Err(bad(cmd, "type can only take a warp style (arc, flag, …); a custom mesh needs rasterized type")),
         WarpStyle::Cylinder => Err(bad(cmd, "type can only take a warp style (arc, flag, …); a cylinder needs rasterized type")),
         s => Ok(Some(photocraft_doc::text::TextWarp {
@@ -796,7 +829,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Edit", "Transform"],
             shortcut: None,
             params: P,
-            enabled: has_layer,
+            enabled: one_warp_target,
             journal: true,
             run: |s, p| apply(s, p, "edit.transform.warp"),
         },
@@ -881,3 +914,7 @@ mod warp_remove_split_default_grid_tests;
 #[cfg(test)]
 #[path = "warp_pref_hard_edge_tests.rs"]
 mod warp_pref_hard_edge_tests;
+
+#[cfg(test)]
+#[path = "warp_several_targets_refused_tests.rs"]
+mod warp_several_targets_refused_tests;
