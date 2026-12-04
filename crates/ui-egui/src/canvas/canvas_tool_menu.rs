@@ -895,6 +895,8 @@ fn selection_rows_greyed_by_layer(app: &PhotocraftApp, command: &str) -> bool {
     }
     let locks = st.doc.effective_locks(layer.id);
     match &layer.content {
+        // A targeted mask takes Fill (the engine fills it); the other fills and Free Transform refuse these layers.
+        LayerContent::Text(_) | LayerContent::Smart(_) if command == "edit.fill" && app.layer_mask_targeted() => false,
         LayerContent::Text(_) | LayerContent::Smart(_) => command == "edit.freeTransform" || FILLS.contains(&command),
         LayerContent::Group(_) => command == LAST_FILTER || FILLS.contains(&command),
         LayerContent::Adjustment(_) => matches!(command, "layer.new.layerViaCut" | "edit.contentAwareFill" | "edit.deleteAndFillSelection"),

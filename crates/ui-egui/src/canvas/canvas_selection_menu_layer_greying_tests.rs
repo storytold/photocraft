@@ -123,6 +123,22 @@ fn hidden_locked_and_masked_layers_grey_the_measured_rows() {
 }
 
 #[test]
+fn a_targeted_mask_on_type_or_a_smart_object_keeps_fill_which_fills_the_mask() {
+    // Not measured: Fill keeps its menu-bar rule, as it fills the mask there; the rows the engine
+    // refuses on these layers (Stroke, Content-Aware Fill, Free Transform) stay greyed.
+    let greyed: Vec<_> = with(&["edit.freeTransform"], true).into_iter().filter(|c| *c != "edit.fill").collect();
+    for (name, make) in [("type", "type.create"), ("smart object", "layer.smartObjects.convertToSmartObject")] {
+        check(name, &greyed, |app, _| {
+            let p = if make == "type.create" { json!({"text": "Hello", "size": 14, "x": 1, "y": 22}) } else { json!({}) };
+            app.run(make, p).unwrap();
+            app.run("layer.layerMask.revealAll", json!({})).unwrap();
+            app.run("channel.target", json!({"channel": "mask"})).unwrap();
+            assert!(crate::menus::is_enabled(app, "edit.fill"), "{name}: the menu bar's Fill fills the mask");
+        });
+    }
+}
+
+#[test]
 fn several_layers_or_none_grey_the_rows_that_need_one_target() {
     check("two layers", &with(&["select.selectAndMask", "filter.lastFilter"], true), |app, pixels| {
         app.run("type.create", json!({"text": "Hello", "size": 14, "x": 1, "y": 22})).unwrap();
