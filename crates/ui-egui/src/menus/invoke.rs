@@ -72,6 +72,9 @@ fn keeps_box_drag(id: &str) -> bool {
 
 /// Run a command id from any source (menu, shortcut, palette, automation).
 pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+    if crate::perspective_crop_ui::blocks_menu(app, id) {
+        return Err(tl!("This command is unavailable while a Perspective Crop is pending.").into());
+    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {
@@ -420,6 +423,9 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
     if id == "layer.selectUnderCursor" {
         return select_layer_under_cursor(app, ctx);
     }
+    if let Some(up) = crate::move_hover::boundary_command(id) {
+        return boundary_step(app, ctx, &params, up);
+    }
     if let Some(result) = invoke_early_commands(app, ctx, id, &params) {
         return result;
     }
@@ -541,6 +547,19 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         }
         // Select › Find Layers: the Layers panel's Name filter (#10884).
         "select.findLayers" => crate::layer_filter_ui::find::invoke(app, params),
+        "select.sky" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            let result = app.run(id, params)?;
+            let no_sky = tl!("No sky was detected");
+            match result.get("changed").and_then(Value::as_bool) {
+                Some(false) => {
+                    app.ui.status = no_sky.into();
+                    app.ui.status_error = false;
+                }
+                Some(true) if app.ui.status == no_sky => app.ui.status.clear(),
+                _ => {}
+            }
+            Ok(result)
+        }
         // Photoshop's "Select and Mask…" is the engine's select.refineEdge.
         // Select › Color Range… from the menu: the dialog (with params: the engine directly).
         "select.colorRange" if params.as_object().is_none_or(|o| o.is_empty()) => crate::color_range_ui::open(app).map(dialog_reply),
@@ -587,7 +606,11 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             app.run("edit.paste", p)
         }
         // Layer › New › Layer… (⇧⌘N) asks first, as in Photoshop; with params it runs as is.
-        crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::new_layer_ui::open(app)?)),
+        crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) || crate::new_layer_ui::from_footer_request(&params) => {
+            let dialog =
+                if crate::new_layer_ui::from_footer_request(&params) { crate::new_layer_ui::open_from_footer(app)? } else { crate::new_layer_ui::open(app)? };
+            Ok(dialog_reply(dialog))
+        }
         // Layer › New › Layer from Background… asks with the New Layer dialog too (#14819); with params it runs as is.
         crate::dialogs::layer_from_background_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
             Ok(dialog_reply(crate::dialogs::layer_from_background_ui::open(app)?))
@@ -638,6 +661,7 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
     let result = match id {
         "file.export.exportAs" => Some(Ok(json!({"dialog": crate::export_dialog::open(app)?.value()}))),
         "file.export.quickExportAsPng" => Some(crate::export_dialog::quick_export_png(app)),
+        "file.export.shareJpg" => Some(crate::export_dialog::share(app)),
         "file.export.renderVideo" if params.get("dir").is_none() => {
             #[cfg(target_arch = "wasm32")]
             {
@@ -792,6 +816,9 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 return Err(crate::transform_tool::CAS_ONLY_SCALES.into());
             }
             if app.ui.transform.is_none() {
+                if let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)? {
+                    return Ok(dialog_reply(prompt));
+                }
                 crate::transform_tool::begin(app, ctx)?;
             }
             let now = ctx.input(|input| input.time);
@@ -802,9 +829,15 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             Ok(transform_reply(app))
         })()),
         "edit.freeTransformCopy" => Some(crate::transform_tool::begin_copy(app, ctx).map(|_| transform_reply(app))),
-        "edit.transform.warp" | "layer.smartObjects.warp" if params.as_object().is_none_or(|object| object.is_empty()) => {
-            Some(crate::transform_tool::begin_warp(app, ctx).map(|_| transform_reply(app)))
-        }
+        "edit.transform.warp" | "layer.smartObjects.warp" if params.as_object().is_none_or(|object| object.is_empty()) => Some((|| {
+            if id == "edit.transform.warp"
+                && let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)?
+            {
+                return Ok(dialog_reply(prompt));
+            }
+            crate::transform_tool::begin_warp(app, ctx)?;
+            Ok(transform_reply(app))
+        })()),
         "edit.transform.splitWarpCrosswise"
         | "edit.transform.splitWarpHorizontally"
         | "edit.transform.splitWarpVertically"
@@ -942,6 +975,25 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
     Ok(picked)
 }
 
+/// Show Previous / Next Layer Boundary at the point the parameters name (`x`, `y`, document px),
+/// else at the pointer over the active canvas (#18432). A non-null `from` steps from that layer
+/// instead of the stored cycle.
+fn boundary_step(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value, up: bool) -> Result<Value, String> {
+    let from = match params.get("from") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(photocraft_doc::LayerId(v.as_u64().ok_or_else(|| "`from` must be a layer id".to_string())?)),
+    };
+    let given = params.get("x").and_then(Value::as_f64).zip(params.get("y").and_then(Value::as_f64));
+    let at = given.map(|(x, y)| [x, y]).or_else(|| {
+        let pointer = ctx.pointer_hover_pos()?;
+        crate::canvas::document_display::doc_point_at(app, pointer).map(|p| [p.x, p.y])
+    });
+    crate::move_hover::step(app, at, from, up)
+}
+
+#[cfg(test)]
+#[path = "select_sky_status_tests.rs"]
+mod select_sky_status_tests;
 #[cfg(test)]
 #[path = "view_show_grid_extras_off_tests.rs"]
 mod view_show_grid_extras_off_tests;
