@@ -12,12 +12,18 @@
 //! [`take`] is the one entry the result pump calls each pass: it answers the editor's asks, follows a retarget, and
 //! turns the host's OK or Cancel into the command, the Actions step hooks and the remembered settings.
 
+use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
 use craft::imaging::ui::adjust::{AdjustDialogCx, CurvesPanel, HostedAdjustDialog as FrameworkDialog, ToneChannels, TonePicker};
 use craft::theme::Srgba;
-use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Sampler as _, Show as _, pressed};
+use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog};
+use craft::ui::patterns::form_dialogs::FormDialog;
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::Initial;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use photocraft_doc::ColorMode;
 use photocraft_engine::channel_cmds::ToneTarget;
@@ -31,8 +37,142 @@ use crate::tone::{self, HistSource};
 
 const PREFIX: &str = "image.adjustments.";
 
-/// The hosted adjustment dialog the app opens.
-pub(crate) type HostedAdjustDialog = FrameworkDialog<DialogValue, AdjustAsk>;
+/// The shared adjustment host, with a side-button form for Exposure.
+pub(crate) struct HostedAdjustDialog {
+    inner: FrameworkDialog<DialogValue, AdjustAsk>,
+    exposure: Option<ExposureForm>,
+}
+
+struct ExposureForm {
+    open: bool,
+    held: HeldAnswer<DialogValue>,
+    comparing: bool,
+    canvas: Option<egui::Id>,
+    setup: Arc<Mutex<EditorSetup>>,
+}
+
+impl Deref for HostedAdjustDialog {
+    type Target = FrameworkDialog<DialogValue, AdjustAsk>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl DerefMut for HostedAdjustDialog {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+impl HostedAdjustDialog {
+    pub(crate) fn is_comparing(&self) -> bool {
+        self.exposure.as_ref().map_or_else(|| self.inner.is_comparing(), |form| form.comparing)
+    }
+
+    fn take_ok(&mut self) -> Option<DialogValue> {
+        match &mut self.exposure {
+            Some(form) => form.held.take(),
+            None => self.inner.take_ok(),
+        }
+    }
+
+    fn answer_ok(&mut self, answer: Result<(), Label>) {
+        match &mut self.exposure {
+            Some(form) => {
+                form.held.answer(answer);
+            }
+            None => self.inner.answer_ok(answer),
+        }
+    }
+}
+
+impl StackDialog for HostedAdjustDialog {
+    type Result = DialogValue;
+
+    fn id(&self) -> DialogId {
+        self.inner.id()
+    }
+
+    fn key(&self) -> Option<&str> {
+        self.inner.key()
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
+        let Some(form) = &mut self.exposure else { return self.inner.confirm(ctx) };
+        if form.held.is_accepted() {
+            return form.held.finish();
+        }
+        if !form.held.is_waiting() {
+            form.held.file(self.inner.value().clone());
+        }
+        None
+    }
+
+    fn held_state(&self) -> Option<HeldOk> {
+        match &self.exposure {
+            Some(form) => form.held.state(),
+            None => self.inner.held_state(),
+        }
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        self.inner.json_fields()
+    }
+
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        self.inner.set_json_field(ctx, field, value)
+    }
+
+    fn cancelled(&mut self, ctx: &egui::Context) {
+        self.inner.cancelled(ctx);
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        let Some(form) = &mut self.exposure else { return self.inner.show(ui, stack) };
+        let mut preview = self.inner.is_previewing();
+        if stack.top() == Some(self.inner.id()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
+            preview = !preview;
+            let announcement = if preview { tl!("Preview on").to_string() } else { tl!("Preview off").to_string() };
+            announce(ui.ctx(), announcement, Politeness::Polite);
+        }
+
+        let before = self.inner.value();
+        let mut value = before.clone();
+        let mut comparing = false;
+        let reset = reset_target("exposure".into());
+        let stale = form.setup.lock().map_or(true, |setup| setup.stale);
+        let shown = FormDialog::new(tl!("Exposure").to_string(), Bind::bound(&mut value))
+            .opened(Bind::bound(&mut form.open))
+            .button_place(ButtonPlace::Side)
+            .shaped(|dialog| dialog.initial_focus(Initial::FirstField))
+            .reset_with(|current, opening, _| reset(opening, current))
+            .held(&mut form.held)
+            .footer_extra(|ui| {
+                let shown = Checkbox::new(Bind::bound(&mut preview)).label(tl!("Preview (Alt+P)").to_string()).show(ui);
+                comparing = preview && pressed(&shown.response);
+            })
+            .show(ui, |ui, cx, value| {
+                if let Some(canvas) = form.canvas {
+                    cx.keep_view_open(canvas);
+                }
+                if stale {
+                    ui.label(tl!("The adjustment target is missing or unavailable.").to_string());
+                } else if adjust_editors::exposure_dialog_rows(ui, &mut value.value) {
+                    cx.accept();
+                }
+                true
+            });
+        form.comparing = comparing;
+        if &value != before {
+            *self.inner.value_mut() = value;
+        }
+        if preview != self.inner.is_previewing() {
+            let _ = self.inner.set_json_field(ui.ctx(), "preview", Value::Bool(preview));
+        }
+        shown.accepted.map(DialogResult::Ok).or(shown.closed.map(|_| DialogResult::Cancel))
+    }
+}
 
 /// What the hosted dialog holds: the editor's value and the context it converts to the command's parameters in, so
 /// the dialog lists its own parameters. The context is not the user's to edit: an opening or a retarget seeds it.
@@ -636,7 +776,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
     let gray = gray_context(app, &kind, &seeded.target);
     let dynamic = app.session.prefs().interface.dynamic_color_sliders;
     let value = DialogValue { value: seeded.value, cx: seeded.cx };
-    let mut dialog = HostedAdjustDialog::new(
+    let mut dialog = FrameworkDialog::new(
         format!("photocraft.adjust.{kind}"),
         super::filter_dialog::title_of(spec.label),
         value,
@@ -646,13 +786,15 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
     .reset_with(reset_target(kind.clone()))
     .json_form(json_form)
     .held_ok();
-    if let Some(idx) = app.session.active_index() {
-        dialog = dialog.canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
+    let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
+    if let Some(canvas) = canvas {
+        dialog = dialog.canvas(canvas);
     }
     if kind == "curves" {
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
     }
-    let id = app.framework.dialogs.open(dialog);
+    let exposure = (kind == "exposure").then(|| ExposureForm { open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });
+    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure });
     app.adjust_open = Some(OpenAdjust {
         id,
         kind,
@@ -781,7 +923,7 @@ pub(crate) fn smart_filter_params(app: &PhotocraftApp, open: &OpenAdjust, value:
 /// dialog edits and writes the weights into the value; a colour well opens the Color Picker as the dialog's child; the
 /// colour it answers with goes into the value.
 fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
-    let Some(asks) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id).map(HostedAdjustDialog::take_asks) else { return };
+    let Some(asks) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id).map(|dialog| dialog.take_asks()) else { return };
     for ask in asks {
         match ask {
             AdjustAsk::Auto => {
