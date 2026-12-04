@@ -433,11 +433,15 @@ fn doc_place_reads_through_the_read_root_and_never_outside_it() {
 
     let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
     h.handle("doc.new", json!({"width": 40, "height": 30})).unwrap();
-    let placed = h.handle("doc.place", json!({"path": "logo.png", "scale": 50})).unwrap();
+    let placed = h.handle("doc.place", json!({"path": "logo.png", "scale": 50, "center": [14.0, 11.5]})).unwrap();
     assert!(placed["layer"].as_u64().is_some(), "{placed}");
     assert_eq!(placed["scale"].as_f64(), Some(50.0), "the options reach the command: {placed}");
+    assert_eq!(placed["boundsLTRB"], json!([12.0, 10.0, 16.0, 13.0]));
+    assert_eq!(placed["bounds"], placed["boundsLTRB"], "the legacy field keeps its format");
     let inspected = h.handle("doc.inspect", json!({})).unwrap();
     assert_eq!(inspected["layers"].as_array().map(Vec::len), Some(2), "the placed layer is in the document: {inspected}");
+    let layer = inspected["layers"].as_array().unwrap().iter().find(|layer| layer["id"] == placed["layer"]).unwrap();
+    assert_eq!(layer["bounds"], json!([12, 10, 4, 3]), "inspection still reports x, y, width and height");
     // A path outside the read root is refused the way the ambient command is (#2810).
     for (path, reason) in [("../outside/logo.png", "parent traversal"), (absolute.as_str(), "must be inside an automation read root")] {
         let refused = h.handle("doc.place", json!({"path": path})).unwrap_err().to_string();
@@ -573,7 +577,7 @@ fn doc_export_layers_reports_skips_in_workspace_and_trusted_sessions() {
         let mut h =
             if trusted { Headless::trusted_local() } else { Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&base), Some(&base)).unwrap()) };
         h.handle("doc.new", json!({"width": 4, "height": 4, "background": "white", "name": "card"})).unwrap();
-        let adjustment = h.handle("engine.execute", json!({"command": "layer.newAdjustmentLayer.levels"})).unwrap()["layer"].clone();
+        h.handle("engine.execute", json!({"command": "layer.newAdjustmentLayer.levels"})).unwrap();
         h.handle("engine.execute", json!({"command": "layer.setProps", "params": {"name": "Levels"}})).unwrap();
         let hidden = h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Hidden"}})).unwrap()["layer"].clone();
         h.handle("engine.execute", json!({"command": "layer.setProps", "params": {"visible": false}})).unwrap();
@@ -586,23 +590,22 @@ fn doc_export_layers_reports_skips_in_workspace_and_trusted_sessions() {
         let reply: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(reply["id"], 8491);
         assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["result"]["files"], json!([format!("{out_dir}/card_0002_Background.png")]));
+        assert_eq!(reply["result"]["files"], json!([format!("{out_dir}/card_0001_Levels.png"), format!("{out_dir}/card_0002_Background.png")]));
         if !trusted {
-            assert_eq!(reply["result"]["count"], 1);
+            assert_eq!(reply["result"]["count"], 2);
         }
         assert_eq!(
             reply["result"]["skipped"],
             json!([
-                {"layer": hidden, "name": "Hidden", "reason": "hidden by visibleOnly"},
-                {"layer": adjustment, "name": "Levels", "reason": "adjustment layer has no pixels of its own"}
+                {"layer": hidden, "name": "Hidden", "reason": "hidden by visibleOnly"}
             ])
         );
-        assert_eq!(std::fs::read_dir(base.join("out")).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(base.join("out")).unwrap().count(), 2);
         let mut h = h.into_inner().unwrap();
         let all_dir = base.join("all").to_string_lossy().into_owned();
         let all = h.export_layers(None, &all_dir, &json!({"visibleOnly": false})).unwrap();
-        assert_eq!(all["files"].as_array().unwrap().len(), 2);
-        assert_eq!(all["skipped"].as_array().unwrap().len(), 1);
+        assert_eq!(all["files"].as_array().unwrap().len(), 3);
+        assert_eq!(all["skipped"].as_array().unwrap().len(), 0);
         // Workspace no-overwrite errors still fail and remove only newly created files.
         if !trusted {
             let collision = base.join("collision");
@@ -624,9 +627,12 @@ fn doc_export_layers_writes_only_beneath_the_write_root() {
     std::fs::create_dir_all(&root).unwrap();
     let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
     h.handle("doc.new", json!({"width": 12, "height": 8, "background": "white", "name": "card"})).unwrap();
-    h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap();
-
     let out = root.join("out");
+    let refused = h.handle("doc.exportLayers", json!({"dir": out.to_string_lossy()})).unwrap_err().to_string();
+    assert!(refused.contains("Layers to Files needs a document with multiple layers."), "{refused}");
+    assert!(!out.exists() || std::fs::read_dir(&out).unwrap().next().is_none(), "the refusal wrote no files");
+
+    h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap();
     let exported = h.handle("doc.exportLayers", json!({"dir": out.to_string_lossy(), "format": "png", "prefix": "card"})).unwrap();
     assert_eq!(exported["count"].as_u64(), Some(2), "{exported}");
     let mut names: Vec<String> = std::fs::read_dir(&out).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();

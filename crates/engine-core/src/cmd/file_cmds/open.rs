@@ -2,6 +2,14 @@ use super::paths::{file_name, read_file, stem, template_name};
 use super::{Arc, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
 use crate::color_cmds::ColorExt;
 
+#[cfg(test)]
+#[path = "place_locked_frame_tests.rs"]
+mod place_locked_frame_tests;
+
+#[cfg(test)]
+#[path = "place_into_frame_tests.rs"]
+mod place_into_frame_tests;
+
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
     let binding = s.batch_open.as_ref()?;
@@ -43,7 +51,7 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(s.prefs().raw_defaults.resolution, name, bytes)
+    import_at_raw_ppi(f64::from(s.prefs().raw_defaults.resolution), name, bytes)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -154,12 +162,13 @@ pub fn raw_defaults(s: &Session, warnings: &[String], doc: &mut Document) {
 
 /// RAW resolution inherited by nested Batch inputs, or the session preference outside a binding.
 pub(crate) fn raw_open_resolution(s: &Session) -> f64 {
-    s.batch_open.as_ref().map_or_else(|| s.prefs().raw_defaults.resolution, |binding| binding.raw_ppi)
+    s.batch_open.as_ref().map_or_else(|| f64::from(s.prefs().raw_defaults.resolution), |binding| binding.raw_ppi)
 }
 
 fn raw_resolution(ppi: f64, warnings: &[String], doc: &mut Document) {
     if ppi.is_finite() && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
-        doc.resolution_dpi = ppi.clamp(1.0, 10_000.0) as f32;
+        let (lo, hi) = crate::prefs::RawDefaults::RESOLUTION.into_inner();
+        doc.resolution_dpi = ppi.clamp(f64::from(lo), f64::from(hi)) as f32;
     }
 }
 
@@ -188,7 +197,7 @@ pub fn open_bytes_as_with_options(
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.psd_high_memory_approved = approve_high_memory;
     opts.psd_approved_estimate = None;
-    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), path.as_deref(), bytes)?;
+    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
         (imported, Some(settings))
     } else {
@@ -364,6 +373,9 @@ pub(crate) struct PlaceInput {
     pub(super) linked: Option<String>,
     pub(super) params: Value,
     pub(super) canvas: (f64, f64),
+    /// File › Place Embedded's centre on the selection (`"centerOnSelection"`, #14102): the
+    /// placed image is centred there and the selection removed in the place's own step.
+    pub(super) on_selection: Option<(f64, f64)>,
     /// The document's resolution (ppi): a placed file keeps its physical size in it.
     pub(super) ppi: f64,
     pub(super) fmt: PixelFormat,
@@ -392,10 +404,24 @@ impl PlaceInput {
     fn with_file(s: &Session, name: &str, file: PlaceFile, linked: Option<String>, p: &Value) -> Result<Self> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let prefs = s.prefs();
+        let mut params = p.clone();
         let frame_id = match p.get("frame") {
             Some(Value::Bool(false)) => None,
             Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
-            _ => d.active_layer.and_then(|id| crate::frame_cmds::frame_of(&d.doc, id)),
+            _ => d.active_layer.and_then(|id| {
+                // Import Image uses implicit Place Embedded. With Lock All on the selected
+                // frame, place beside it at the canvas centre so the place transform can open.
+                let locked_frame = linked.is_none() && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all);
+                if locked_frame {
+                    if let Some(fields) = params.as_object_mut() {
+                        fields.remove("center");
+                        fields.remove("centerOnSelection");
+                    }
+                    None
+                } else {
+                    crate::frame_cmds::frame_of(&d.doc, id)
+                }
+            }),
         };
         let frame = frame_id
             .map(|id| {
@@ -410,6 +436,9 @@ impl PlaceInput {
             let [a, b, c, d, _, _] = f.transform.m;
             (a.hypot(b), c.hypot(d))
         });
+        // A frame placement is centred in the frame, rather than on the canvas selection.
+        let on_selection =
+            if frame.is_none() && params.get("centerOnSelection").and_then(Value::as_bool) == Some(true) { selection_centre(&d.doc) } else { None };
         let approve = match p.get("approveHighMemory") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(b)) => *b,
@@ -423,6 +452,7 @@ impl PlaceInput {
         Ok(Self {
             name: name.to_string(),
             canvas,
+            on_selection,
             ppi: f64::from(d.doc.resolution_dpi),
             fmt: d.doc.pixel_format(),
             opts,
@@ -436,7 +466,7 @@ impl PlaceInput {
                 PlaceFile::Path(_) => Some(Arc::clone(&d.doc)),
             },
             frame,
-            params: p.clone(),
+            params,
             file,
             linked,
         })
@@ -453,6 +483,22 @@ impl PlaceInput {
     }
 }
 
+/// The centre of the selection a File › Place Embedded centres the placed image on (#14102):
+/// the bounds of a hard-edged rectangle on the canvas, the selection measured. Any other
+/// selection (feathered, not rectangular, or reaching past the canvas) leaves the place centred
+/// as before, and kept.
+fn selection_centre(doc: &Document) -> Option<(f64, f64)> {
+    let sel = doc.selection.as_ref()?;
+    let b = sel.content_bounds();
+    if b.is_empty() || b.intersect(&doc.bounds()) != b || sel.default_pixel().first().is_some_and(|v| *v > 0.0) {
+        return None;
+    }
+    // Row by row, so a large selection is never read at once.
+    let n = sel.channels().max(1);
+    let hard = (b.y0..b.y1).all(|y| sel.read_region(photocraft_geom::Rect::new(b.x0, y, b.x1, y + 1)).chunks_exact(n).all(|px| px[0] >= 1.0));
+    hard.then(|| (f64::from(b.x0 + b.x1) / 2.0, f64::from(b.y0 + b.y1) / 2.0))
+}
+
 /// A place decoded, flattened and fitted, ready to be inserted by [`apply_place`].
 pub(crate) struct Prepared {
     pub(super) warnings: Vec<String>,
@@ -465,24 +511,62 @@ pub(crate) struct Prepared {
     pub(super) smart: bool,
     /// The frame the layer fills, if any (it becomes the frame's content instead of a new layer).
     pub(super) frame: Option<LayerId>,
+    /// The place was centred on the selection, which it removes in the same step.
+    pub(super) deselect: bool,
 }
 
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
-    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame } = p;
+    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, deselect } = p;
+    let embedded_frame =
+        frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
+    let label = if let Some(frame_id) = embedded_frame {
+        let filled = s.active().and_then(|st| st.doc.layer(frame_id)).and_then(Layer::children).is_some_and(|children| !children.is_empty());
+        if filled { "Replace Frame Content" } else { "Place Embedded Smart Object" }
+    } else {
+        label
+    };
+    let frame_name = embedded_frame.map(|_| format!("{layer_name} Frame"));
     let layer = Layer::new(layer_name, content);
     let id = layer.id;
     s.edit(label, move |doc, active| {
         if let Some(frame_id) = frame {
             crate::frame_cmds::put_content(doc, frame_id, layer)?;
-            *active = Some(frame_id);
+            if let Some(name) = frame_name {
+                doc.layer_mut(frame_id).ok_or(EngineError::NoLayer(frame_id))?.name = name;
+                *active = Some(id);
+            } else {
+                *active = Some(frame_id);
+            }
         } else {
-            crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);
+            crate::layer_place::insert_new(doc, *active, layer, place_slot(doc, *active));
             *active = Some(id);
+        }
+        if deselect {
+            doc.selection = None;
         }
         Ok(())
     })?;
-    Ok(json!({"layer": id.0, "frame": frame.map(|f| f.0), "scale": scale * 100.0, "bounds": bounds, "smartObject": smart, "warnings": warnings}))
+    Ok(json!({
+        "layer": id.0,
+        "frame": frame.map(|f| f.0),
+        "scale": scale * 100.0,
+        "bounds": bounds,
+        "boundsLTRB": bounds,
+        "smartObject": smart,
+        "warnings": warnings,
+    }))
+}
+
+/// Where a placed layer goes: as a new layer that is edited right away
+/// ([`Place::AutoEditable`](crate::layer_place::Place::AutoEditable)), except that with an open
+/// group active it goes directly above the group, not inside it, as in the reference application
+/// (#14108). A closed group and documents with artboards (not measured) keep that rule.
+fn place_slot(doc: &Document, active: Option<LayerId>) -> crate::layer_place::Place {
+    let open_group = active
+        .and_then(|id| doc.layer(id))
+        .is_some_and(|l| l.frame.is_none() && matches!(&l.content, LayerContent::Group(g) if g.expanded && g.artboard.is_none()));
+    if open_group && !doc.layers.iter().any(|l| l.artboard().is_some()) { crate::layer_place::Place::Above } else { crate::layer_place::Place::AutoEditable }
 }
 
 pub(super) fn place(s: &mut Session, p: &Value, linked: bool) -> Result<Value> {

@@ -153,49 +153,58 @@ pub struct EditState {
 // Image › Analysis (`analysis_cmds`)
 
 const COMMON: &[&str] = &["label", "dateTime", "document", "source", "scale", "scaleUnits", "scaleFactor"];
-const SELECTION_ONLY: &[&str] =
+const SELECTION: &[&str] =
     &["count", "area", "perimeter", "circularity", "height", "width", "grayMin", "grayMax", "grayMean", "grayMedian", "integratedDensity", "histogram"];
-const RULER_ONLY: &[&str] = &["length", "angle"];
-const COUNT_ONLY: &[&str] = &["count"];
+const RULER: &[&str] = &["count", "length", "angle"];
+const COUNT: &[&str] = &["count"];
 
-/// Data points a measurement source can record.
+/// The groups and their keys in the Select Data Points dialog. Count appears in all three source groups.
+pub const DATA_POINT_GROUPS: [&[&str]; 4] = [COMMON, SELECTION, RULER, COUNT];
+
+/// Data points a measurement source can offer.
 pub fn available(source: &str) -> Vec<&'static str> {
     let extra = match source {
-        "selection" => SELECTION_ONLY,
-        "ruler" => RULER_ONLY,
-        _ => COUNT_ONLY,
+        "selection" => SELECTION,
+        "ruler" => RULER,
+        _ => COUNT,
     };
     COMMON.iter().chain(extra).copied().collect()
 }
 
-/// Image › Analysis › Select Data Points: what Record Measurements writes per source.
+/// Image › Analysis › Select Data Points: one session-wide set, in Measurement Log column order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DataPoints {
-    pub selection: Vec<String>,
-    pub ruler: Vec<String>,
-    pub count: Vec<String>,
+    pub(crate) selected: Vec<String>,
 }
 
 impl Default for DataPoints {
     fn default() -> Self {
-        let all = |s| available(s).into_iter().map(String::from).collect();
-        Self { selection: all("selection"), ruler: all("ruler"), count: all("count") }
+        Self { selected: crate::analysis_cmds::COLUMNS.iter().map(|&(key, _)| String::from(key)).collect() }
     }
 }
 
 impl DataPoints {
-    pub(crate) fn of(&self, source: &str) -> &[String] {
-        match source {
-            "selection" => &self.selection,
-            "ruler" => &self.ruler,
-            _ => &self.count,
-        }
+    /// Whether the named point is enabled for recording.
+    pub fn contains(&self, key: &str) -> bool {
+        self.selected.iter().any(|point| point == key)
     }
-    pub(crate) fn of_mut(&mut self, source: &str) -> &mut Vec<String> {
-        match source {
-            "selection" => &mut self.selection,
-            "ruler" => &mut self.ruler,
-            _ => &mut self.count,
+
+    /// Selected keys that are available for the given source.
+    pub fn of(&self, source: &str) -> Vec<&'static str> {
+        available(source).into_iter().filter(|key| self.contains(key)).collect()
+    }
+
+    pub(crate) fn is_shared(key: &str) -> bool {
+        COMMON.contains(&key) || key == "count"
+    }
+
+    pub(crate) fn set(&mut self, key: &str, on: bool) {
+        if on {
+            if !self.contains(key) {
+                self.selected.push(key.into());
+            }
+        } else {
+            self.selected.retain(|point| point != key);
         }
     }
 }
@@ -247,7 +256,7 @@ pub struct ColorChannels(u64);
 
 /// The colour channels the running command may change, on one layer.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Restriction {
+pub struct Restriction {
     pub colors: ColorChannels,
     pub layer: photocraft_doc::LayerId,
 }
@@ -286,21 +295,21 @@ impl ColorChannels {
 // ---------------------------------------------------------------------------------------------
 // Live strokes (`brush_cmds`)
 
-/// A finished live stroke offered to its own commit ([`Session::offer_live_stroke`],
-/// [`Session::offer_live_retouch`]): when the committing command matches it (same command,
+/// A finished live stroke offered to its own commit (the paint crate's `offer_live_stroke` and
+/// `offer_live_retouch`): when the committing command matches it (same command,
 /// document revision, params, seed and points), it takes these pixels instead of rendering the
 /// stroke again.
 pub struct LiveCommit {
     /// Mixer load before and after the stroke; transient, never serialized into the journal.
-    pub(crate) mixer: Option<(MixerState, MixerState)>,
-    pub(crate) cmd: String,
-    pub(crate) base: (photocraft_doc::DocId, u64),
-    pub(crate) params: Value,
+    pub mixer: Option<(MixerState, MixerState)>,
+    pub cmd: String,
+    pub base: (photocraft_doc::DocId, u64),
+    pub params: Value,
     /// The Brush's and Pencil's seed; the retouching tools have none.
-    pub(crate) seed: Option<u64>,
-    pub(crate) points: Vec<StrokePoint>,
-    pub(crate) surface: Surface,
-    pub(crate) bounds: Rect,
+    pub seed: Option<u64>,
+    pub points: Vec<StrokePoint>,
+    pub surface: Surface,
+    pub bounds: Rect,
 }
 
 impl LiveCommit {
@@ -314,7 +323,8 @@ impl LiveCommit {
         p
     }
 
-    pub(crate) fn matches(&self, s: &Session, cmd: &str, p: &Value, pts: &[StrokePoint]) -> bool {
+    /// Whether a commit of `cmd` with `p` and `pts` on the session's active document takes these pixels.
+    pub fn matches(&self, s: &Session, cmd: &str, p: &Value, pts: &[StrokePoint]) -> bool {
         let base = s.active().map(|st| (st.doc.id, st.revision));
         self.cmd == cmd
             && base == Some(self.base)
@@ -430,6 +440,6 @@ pub fn builtin() -> Vec<Pattern> {
 /// A file's size and modification time (nanoseconds since 1970).
 pub type Stamp = (u64, u128);
 
-/// Stamps of a document's linked files taken on a worker thread: (document id, [(file, layer
-/// ids, stamp)]).
-pub type LinkScan = Arc<Mutex<Option<(u64, Vec<(String, Vec<u64>, Option<Stamp>)>)>>>;
+/// Stamps of a document's linked files taken on a worker thread: (document id, [(stored path,
+/// the file it resolved to, layer ids, stamp)]).
+pub type LinkScan = Arc<Mutex<Option<(u64, Vec<(String, Option<std::path::PathBuf>, Vec<u64>, Option<Stamp>)>)>>>;

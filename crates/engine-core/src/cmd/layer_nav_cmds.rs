@@ -49,7 +49,8 @@ enum Step {
 }
 
 /// Selects (or with `add`, adds to the selection) the row `step` away from the active layer.
-/// At the top or bottom row the selection stays as it is.
+/// Selecting wraps around from the top row to the bottom one and back (#17631); adding stops at
+/// the top or bottom row.
 fn navigate(s: &mut Session, step: Step, add: bool) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let rows = panel_rows(&st.doc);
@@ -58,6 +59,8 @@ fn navigate(s: &mut Session, step: Step, add: bool) -> Result<Value> {
     let target = match (step, current) {
         (Step::Top, _) | (Step::Above, None) => 0,
         (Step::Bottom, _) | (Step::Below, None) => last,
+        (Step::Above, Some(0)) if !add => last,
+        (Step::Below, Some(i)) if i == last && !add => 0,
         (Step::Above, Some(i)) => i.saturating_sub(1),
         (Step::Below, Some(i)) => (i + 1).min(last),
     };
@@ -144,15 +147,15 @@ mod tests {
     }
 
     #[test]
-    fn steps_follow_the_panel_rows_and_stop_at_the_ends() {
+    fn steps_follow_the_panel_rows_and_wrap_at_the_ends() {
         let (mut s, [bg, a, group, b, c, d]) = session();
         assert_eq!(panel_rows(&s.active().unwrap().doc), vec![d, group, c, b, a, bg]);
         s.execute("layer.select", json!({"layer": d.0})).unwrap();
-        for want in [group, c, b, a, bg, bg] {
+        for want in [group, c, b, a, bg, d] {
             s.execute("layer.selectBelow", json!({})).unwrap();
             assert_eq!(active(&s), want);
         }
-        for want in [a, b, c, group, d, d] {
+        for want in [bg, a, b, c, group, d] {
             s.execute("layer.selectAbove", json!({})).unwrap();
             assert_eq!(active(&s), want);
         }
@@ -194,7 +197,9 @@ mod tests {
         let (mut s, _) = session();
         let st = s.active_mut().unwrap();
         st.saved_revision = st.revision;
-        s.execute("layer.selectTop", json!({"junk": [1, 2]})).unwrap();
+        // An undocumented key is refused rather than ignored (#7596).
+        assert!(s.execute("layer.selectTop", json!({"junk": [1, 2]})).unwrap_err().to_string().contains("unknown parameter `junk`"));
+        s.execute("layer.selectTop", json!({})).unwrap();
         assert!(!s.active().unwrap().is_dirty(), "selecting a layer is not an edit");
         let mut empty = crate::session();
         for c in specs() {
@@ -214,3 +219,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "layer_select_wrap_tests.rs"]
+mod layer_select_wrap_tests;
