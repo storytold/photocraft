@@ -1,0 +1,96 @@
+use craft::ui::dialog::{HostedAlert, StackDialog};
+use egui::{Key, Modifiers};
+use serde_json::json;
+
+use super::{BackgroundTarget, MESSAGE};
+use crate::canvas::{ToolEvent, testing, tool_event, tool_event_response};
+use crate::dialogs::alerts;
+use crate::state::Tool;
+use crate::{PhotocraftApp, Services};
+
+fn app(depth: u32) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 80, "height": 60, "mode": "rgb", "depth": depth, "background": "white"})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app
+}
+
+fn drag_until_held(app: &mut PhotocraftApp) -> Option<craft::ui::canvas::ToolReadout> {
+    tool_event(app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, Modifiers::NONE);
+    tool_event_response(app, ToolEvent::Move { x: 42.0, y: 29.0, pressure: 1.0 }, Modifiers::NONE).readout
+}
+
+fn release(app: &mut PhotocraftApp) {
+    tool_event(app, ToolEvent::Up { x: 42.0, y: 29.0 }, Modifiers::NONE);
+}
+
+#[test]
+fn the_background_drag_reads_the_offset_then_enter_converts_without_moving() {
+    for depth in [8, 32] {
+        let mut app = app(depth);
+        let state = app.session.active().unwrap();
+        let background = state.doc.background().unwrap();
+        let (id, bounds, before) = (background.id, background.surface().unwrap().content_bounds(), state.history.past_len());
+        let readout = drag_until_held(&mut app).expect("the held drag has the ordinary offset readout");
+        assert_eq!(readout.rows.into_iter().map(|(_, value)| value).collect::<Vec<_>>(), ["22 px", "9 px"]);
+        assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none(), "the prompt waits for release");
+        release(&mut app);
+        assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_some());
+        assert_eq!(app.session.active().unwrap().history.past_len(), before, "release makes no document edit");
+
+        testing::key(&mut app, Key::Enter, Modifiers::NONE);
+        let state = app.session.active().unwrap();
+        assert!(state.doc.background().is_none(), "the default action converts the Background");
+        assert_eq!(state.doc.layer(id).unwrap().surface().unwrap().content_bounds(), bounds);
+        assert_eq!(state.history.past_len(), before + 1);
+    }
+}
+
+#[test]
+fn clicking_or_canceling_the_conversion_keeps_the_background_and_history() {
+    let mut app = app(8);
+    let doc = app.session.active().unwrap().doc.clone();
+    let before = app.session.active().unwrap().history.past_len();
+    testing::click(&mut app, [20.0, 20.0], Modifiers::NONE);
+    assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none());
+
+    let _ = drag_until_held(&mut app);
+    release(&mut app);
+    assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_some());
+    testing::key(&mut app, Key::Escape, Modifiers::NONE);
+    let state = app.session.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &doc));
+    assert_eq!(state.history.past_len(), before);
+}
+
+#[test]
+fn a_background_under_another_layer_keeps_the_existing_lock_alert() {
+    let mut app = app(8);
+    let id = app.session.active().unwrap().doc.background().unwrap().id;
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.select", json!({"layer": id})).unwrap();
+    let before = app.session.active().unwrap().history.past_len();
+    assert!(drag_until_held(&mut app).is_none());
+    let alert = app.framework.dialogs.get::<HostedAlert>().unwrap().json_fields().unwrap();
+    assert_eq!(alert["message"], MESSAGE);
+    release(&mut app);
+    assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none());
+    assert_eq!(app.session.active().unwrap().history.past_len(), before);
+}
+
+#[test]
+fn confirming_after_a_document_edit_does_not_convert_a_stale_target() {
+    let mut app = app(8);
+    let _ = drag_until_held(&mut app);
+    release(&mut app);
+    assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_some());
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let before = app.session.active().unwrap().history.past_len();
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    let state = app.session.active().unwrap();
+    assert!(state.doc.background().is_some());
+    assert_eq!(state.history.past_len(), before);
+}
