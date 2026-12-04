@@ -264,6 +264,7 @@ path.stroke
 layer.vectorMask.add
 layer.vectorMask.fromPath
 layer.vectorMask.edit
+layer.vectorMask.moveTo
 layer.vectorMask.delete
 layer.rasterize.vectorMask
 layer.vectorMask.revealAll
