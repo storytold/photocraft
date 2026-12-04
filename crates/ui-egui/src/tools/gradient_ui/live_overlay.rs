@@ -12,7 +12,7 @@ use photocraft_doc::{Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::{Value, json};
 
-use super::{active_gradient, edit_stop_color, edited_fill, live_mode, stops};
+use super::{active_gradient, edit_canvas_stop_color, edited_fill, live_mode, stops};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -74,7 +74,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     }
     let out = overlay.show_at(ui, at);
     if let Some(requested) = &out.color_requested {
-        edit_stop_color(app, layer.id, requested.index);
+        edit_canvas_stop_color(app, layer.id, requested.index);
     }
     let events = &out.edit.events;
     match events.ended() {

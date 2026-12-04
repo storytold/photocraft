@@ -8,19 +8,22 @@ use craft::behavior::kurbo::Point;
 use craft::ui::buttons::Button;
 use craft::ui::canvas_controls::TaskBar;
 use craft::ui::contract::{Bind, Show as _};
+use photocraft_doc::Layer;
 use serde_json::json;
 
-/// Shows the bar under the selected frame inside `at` (the canvas rect), while the Frame tool is active and no
-/// frame drag, transform or dialog is running.
+/// Shows the bar under the selected frame inside `at` (the canvas rect), while [`wanted`] picks a frame and no
+/// gesture, transform or dialog is running.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) {
-    if app.ui.tool != Tool::Frame || crate::canvas::tools::in_gesture(app) || app.ui.transform.is_some() || app.dialog_open() || !app.ui.panels.context_task_bar
+    if crate::canvas::tools::in_gesture(app)
+        || app.ui.transform.is_some()
+        || app.dialog_open()
+        || !app.ui.panels.context_task_bar
+        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841).
+        || crate::view_cmds::chrome_hiding(app)
     {
         return;
     }
-    let Some(l) = selected(app) else { return };
-    if !visible(app, l.id) {
-        return;
-    }
+    let Some(l) = wanted(app) else { return };
     let (id, empty) = (l.id, l.children().is_none_or(|c| c.is_empty()));
     let Some(f) = &l.frame else { return };
     let b = f.bounds();
@@ -53,3 +56,28 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) {
         report(app, r);
     }
 }
+
+/// The frame the bar is for (#19677). A rectangle frame at the top of the layer stack, as measured in the reference,
+/// has its bar with every tool but Crop (which has its own bar), also while it is hidden, but only while it alone is
+/// selected (not its content, not with other layers) and no selection is active. Other frames (other shapes, inside
+/// a group or artboard) were not measured and keep the earlier rule: the Frame tool and a visible frame.
+pub(crate) fn wanted(app: &PhotocraftApp) -> Option<&Layer> {
+    let l = selected(app)?;
+    let st = app.session.active()?;
+    let measured = st.doc.path_of(l.id).is_some_and(|p| p.len() == 1) && l.frame.as_ref().is_some_and(|f| f.path == unit_rect());
+    let shows = if measured {
+        app.ui.tool != Tool::Crop && st.selected_layers() == [l.id] && st.doc.selection.is_none()
+    } else {
+        app.ui.tool == Tool::Frame && visible(app, l.id)
+    };
+    shows.then_some(l)
+}
+
+/// The outline a rectangle frame keeps: the unit square its transform scales to the frame.
+fn unit_rect() -> photocraft_doc::Path {
+    photocraft_engine::vector_cmds::shape_path(&json!({"kind":"rect","rect":[0, 0, 1, 1]})).unwrap_or_default()
+}
+
+#[cfg(test)]
+#[path = "task_bar_visibility_tests.rs"]
+mod task_bar_visibility_tests;
