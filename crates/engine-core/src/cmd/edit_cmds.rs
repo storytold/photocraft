@@ -158,9 +158,24 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Layer Via Cut is greyed while a group around the active layer has Lock All (#18277). A Lock All on the layer
-/// itself and the other lock kinds were not measured: the entry stays enabled and running it is refused.
+/// Layer › New › Group…, Artboard…, Frame from Layers, Layer Via Copy and Layer Via Cut are
+/// disabled in Bitmap, Indexed Color and Multichannel documents (#18163). Duotone was not
+/// measured and keeps today's behaviour.
+pub(crate) fn layer_new_mode_enabled(s: &Session) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document open")?;
+    match st.doc.mode {
+        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Layer Via Cut is greyed while a group around the active layer has Lock All (#18277) and in
+/// Bitmap, Indexed Color and Multichannel documents (#18163). A Lock All on the layer itself and
+/// the other lock kinds were not measured: the entry stays enabled and running it is refused.
 fn can_layer_via_cut(s: &Session) -> std::result::Result<(), String> {
+    layer_new_mode_enabled(s)?;
     has_pixels(s)?;
     let d = s.active().ok_or("no document open")?;
     let path = d.active_layer.and_then(|id| d.doc.path_of(id)).unwrap_or_default();
@@ -1299,7 +1314,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_clip,
             |s, p| paste(s, p, true)
         ),
-        spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", has_doc, |s, _| layer_via(s, false)),
+        spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", layer_new_mode_enabled, |s, _| layer_via(s, false)),
         spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
         spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "tone")),
@@ -1374,3 +1389,7 @@ mod layer_via_cut_locked_group_tests;
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
 mod transform_again_needs_prior_tests;
+
+#[cfg(test)]
+#[path = "layer_new_special_modes_tests.rs"]
+mod layer_new_special_modes_tests;
