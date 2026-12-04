@@ -91,6 +91,13 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         return serde_json::json!({"offset": offset});
     }
     let Some(doc) = before.doc.as_deref() else { return params };
+    if id == "image.perspectiveCrop"
+        && s.recording.target.is_some()
+        && ["width", "height", "center"].into_iter().all(|key| params.get(key).is_none_or(Value::is_null))
+        && let Some(object) = params.as_object_mut()
+    {
+        object.insert("center".into(), json!(crate::perspective_crop_cmds::document_center(doc)));
+    }
     if id == "type.create" && s.recording.target.is_some() && params.get("box").is_none() && doc.size.width > 0 && doc.size.height > 0 {
         let x = params.get("x").and_then(Value::as_f64).unwrap_or(0.0);
         let y = params.get("y").and_then(Value::as_f64).unwrap_or(0.0);

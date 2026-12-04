@@ -33,7 +33,7 @@ fn cursors(tool: Tool, eraser_mode: &str) -> (Cursor, Cursor) {
 fn caps_lock_keeps_the_block_square() {
     let (off, on) = cursors(Tool::Eraser, "block");
     assert!(matches!(off, Cursor::Painted(_)), "Block mode draws its square: {off:?}");
-    assert_ne!(on, Cursor::Painted(PaintedCursor::Crosshair), "no precise crosshair in Block mode");
+    assert_ne!(on, Cursor::Painted(PaintedCursor::PreciseCrosshair), "no precise crosshair in Block mode");
     assert_eq!(on, off, "Caps Lock leaves the Block square unchanged");
 }
 
@@ -41,7 +41,7 @@ fn caps_lock_keeps_the_block_square() {
 fn caps_lock_still_gives_the_crosshair_elsewhere() {
     for (tool, mode) in [(Tool::Eraser, "pencil"), (Tool::Pencil, "brush"), (Tool::Brush, "brush"), (Tool::Eraser, "brush")] {
         let (off, on) = cursors(tool, mode);
-        assert_ne!(off, Cursor::Painted(PaintedCursor::Crosshair), "{tool:?} in {mode} mode: no crosshair with Caps Lock off");
-        assert_eq!(on, Cursor::Painted(PaintedCursor::Crosshair), "{tool:?} in {mode} mode: Caps Lock gives the precise crosshair");
+        assert_ne!(off, Cursor::Painted(PaintedCursor::PreciseCrosshair), "{tool:?} in {mode} mode: no crosshair with Caps Lock off");
+        assert_eq!(on, Cursor::Painted(PaintedCursor::PreciseCrosshair), "{tool:?} in {mode} mode: Caps Lock gives the precise crosshair");
     }
 }
