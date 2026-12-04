@@ -82,8 +82,7 @@ fn find_edges_keeps_more_on_noise() {
     let mut co = base;
     click(&mut fe, (100.0, 100.0), 0.5, Limits::FindEdges);
     click(&mut co, (100.0, 100.0), 0.5, Limits::Contiguous);
-    let (f_sum, c_sum): (i32, i32) = (0..200)
-        .flat_map(|y| (0..200).map(move |x| (x, y)))
-        .fold((0, 0), |(f, c), (x, y)| (f + alpha(&fe, x, y), c + alpha(&co, x, y)));
+    let (f_sum, c_sum): (i32, i32) =
+        (0..200).flat_map(|y| (0..200).map(move |x| (x, y))).fold((0, 0), |(f, c), (x, y)| (f + alpha(&fe, x, y), c + alpha(&co, x, y)));
     assert!(f_sum > c_sum + 5_000, "noisy area: Find Edges keeps clearly more ({f_sum} vs {c_sum})");
 }

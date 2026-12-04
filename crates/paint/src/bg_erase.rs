@@ -107,7 +107,6 @@ fn graded_weight(d: f32, tol: f32) -> f32 {
     (1.0 - (d - d0) / (tol - d0)).clamp(0.0, 1.0)
 }
 
-
 /// Erase along `stroke`. The brush opacity is ignored (Photoshop's Background Eraser has none);
 /// the selection limits the effect. Returns the damaged rectangle; empty when the surface has no
 /// alpha channel, an error when the stroke is too large to run.
