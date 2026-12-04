@@ -58,6 +58,8 @@ roxmltree = "0.21"
 web-time = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-wingman.workspace = true
+image = { workspace = true, features = ["png"] }
 # `FilePanels::pump_with`: rfd's folder picker and file paths exist on native only. Agents in the
 # open window (`craft::automation::agents`: the link, the launcher's switch, the Agents page) too.
 craft = { workspace = true, features = ["dialogs", "update", "automation-agents"] }

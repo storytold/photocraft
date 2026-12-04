@@ -247,28 +247,86 @@ fn range_order(layers: &[Layer], include_collapsed: bool, out: &mut Vec<LayerId>
 /// `layer.select {"layers": [id…]}`: exactly these layers, the last one active (the Layers panel's
 /// Shift-click and Shift+arrow range, which the panel computes from what it shows). The anchor stays
 /// when it is in the set.
-fn select_set(s: &mut Session, list: &Value) -> Result<Value> {
+fn select_set(s: &mut Session, list: &Value, mode: &str) -> Result<Value> {
+    use std::collections::HashSet;
+    if !matches!(mode, "replace" | "add" | "toggle" | "remove") {
+        return Err(bad("layer.select", "multiple IDs use replace, add, toggle or remove; use a single ID for range"));
+    }
     let Some(items) = list.as_array().filter(|a| !a.is_empty() && a.len() <= 10_000) else {
         return Err(bad("layer.select", format!("`layers` is a non-empty list of layer ids, got {list}")));
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let mut ids = Vec::with_capacity(items.len());
+    let mut seen = HashSet::with_capacity(items.len());
     for v in items {
         let id = v.as_u64().map(LayerId).ok_or_else(|| bad("layer.select", format!("`layers` holds layer ids, got {v}")))?;
         if st.doc.layer(id).is_none() {
             return Err(EngineError::NoLayer(id));
         }
-        if !ids.contains(&id) {
+        if seen.insert(id) {
             ids.push(id);
         }
     }
-    let active = ids.last().copied();
-    let anchor = st.layer_anchor.filter(|a| ids.contains(a)).or(ids.first().copied());
-    set_selection(s, ids, active, anchor)?;
+    if mode == "replace" {
+        let active = ids.last().copied();
+        let anchor = st.layer_anchor.filter(|a| seen.contains(a)).or(ids.first().copied());
+        set_selection(s, ids, active, anchor)?;
+    } else {
+        let mut order = st.selected_layers().to_vec();
+        let mut members: HashSet<_> = order.iter().copied().collect();
+        let mut active = st.active_layer;
+        let mut changed = false;
+        for id in ids {
+            if mode == "add" || (mode == "toggle" && !members.contains(&id)) {
+                if members.insert(id) {
+                    order.push(id);
+                }
+                active = Some(id);
+                changed = true;
+            } else if members.len() > 1 && members.remove(&id) {
+                changed = true;
+            }
+        }
+        if changed {
+            order.retain(|id| members.contains(id));
+            let active = active.filter(|id| members.contains(id)).or_else(|| order.last().copied());
+            set_selection(s, order, active, active)?;
+        }
+    }
     Ok(json!({"selected": selected(s).iter().map(|l| l.0).collect::<Vec<_>>()}))
 }
 
+#[cfg(test)]
+#[test]
+fn multi_object_selection_matches_individual_ctrl_clicks_and_rejects_a_bad_tail() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":8,"height":8})).unwrap();
+    let ids = (0..3).map(|_| s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap()).collect::<Vec<_>>();
+    let selected = |s: &Session| {
+        let d = s.active().unwrap();
+        (d.selected_layers().to_vec(), d.active_layer, d.layer_anchor)
+    };
+    s.execute("layer.select", json!({"layer":ids[0]})).unwrap();
+    for id in [ids[1], ids[0], ids[2]] {
+        s.execute("layer.select", json!({"layer":id,"mode":"toggle"})).unwrap();
+    }
+    let expected = selected(&s);
+    s.execute("layer.select", json!({"layer":ids[0]})).unwrap();
+    let initial = selected(&s);
+    assert!(s.execute("layer.select", json!({"layers":[ids[1],u64::MAX],"mode":"add"})).is_err());
+    assert_eq!(selected(&s), initial);
+    s.execute("layer.select", json!({"layers":[ids[1],ids[0],ids[2]],"mode":"toggle"})).unwrap();
+    assert_eq!(selected(&s), expected);
+}
+
 pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(list) = p.get("layers") {
+        if ["layer", "name", "occurrence"].iter().any(|k| p.get(k).is_some()) {
+            return Err(bad("layer.select", "use either a layers list or a single layer reference"));
+        }
+        let mode = p.get("mode").map(|v| v.as_str().ok_or_else(|| bad("layer.select", "mode must be a string"))).transpose()?.unwrap_or("replace");
+        return select_set(s, list, mode);
+    }
     if let Some(selector @ Value::Object(fields)) = p.get("layer")
         && (fields.contains_key("index") || fields.contains_key("ordinal"))
         && crate::commands::recorded_layer(s, selector)?.is_none()
@@ -282,9 +340,6 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // A group-end index leaves the active layer, anchor and full selection unchanged.
         return Ok(json!({"selected": selected(s).iter().map(|id| id.0).collect::<Vec<_>>()}));
-    }
-    if let Some(list) = p.get("layers") {
-        return select_set(s, list);
     }
     let id = selection_target(s, p)?;
     let mode = p.get("mode").and_then(Value::as_str).unwrap_or("replace");

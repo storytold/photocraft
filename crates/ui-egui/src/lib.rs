@@ -91,6 +91,10 @@ pub use state::{Tool, UiState};
 mod paint_test_support;
 
 mod app;
+#[cfg(not(target_arch = "wasm32"))]
+mod wingman;
+#[cfg(not(target_arch = "wasm32"))]
+pub use craft_wingman::set_config_dir as set_wingman_config_dir;
 mod input;
 mod prefs;
 mod services;
@@ -316,6 +320,16 @@ pub use tools::vector_ui;
 type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 
 pub struct PhotocraftApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman: craft_wingman::Wingman,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_snippet: wingman::Snippet,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_selection_preview: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman_launcher: Option<egui::Id>,
     pub session: Session,
     pub ui: UiState,
     pub services: Services,

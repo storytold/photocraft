@@ -225,6 +225,14 @@ PhotoCraft's PSD support is a standalone crate written from Adobe's public speci
 - **Pixels that match:** a composite oracle compares our render with Photoshop's own merged image, covering gradient interpolation (Classic, Perceptual and Linear), layer effects, shape strokes, clipping and fill opacity.
 - **Large documents:** PSB, 16 and 32-bit files, and CMYK and Lab documents open natively.
 
+### Wingman (desktop)
+
+See the [Wingman guide](docs/wingman.md) for context references, examples and configuration.
+
+Enable **Show Wingman pane** in **Preferences → Interface**, then select **Wingman** on the top bar. In the pane, open the configuration to choose a provider and model.
+
+Use `@document`, `@selection` or `@layers` to attach image context. Wingman can inspect nested layer groups, adjust colors, crop the canvas, create type and masks, or change layer properties. Edits go through PhotoCraft’s normal undo history. Image-capable models can request a preview of the composited image with approval.
+
 ## Built for agents
 
 Every menu item, tool and dialog runs a command from one registry of 500+ commands. The UI, the CLI, the JSON control channel and the MCP server all call the same commands, so anything you can click, a script or an AI agent can do too.
