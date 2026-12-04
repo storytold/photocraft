@@ -149,7 +149,7 @@ fn is_prompt<T: std::any::Any>(app: &PhotocraftApp, id: DialogId) -> bool {
 }
 
 fn is_unsaved(app: &PhotocraftApp, id: DialogId) -> bool {
-    host(app).get_by_id::<craft::ui::dialog::UnsavedChangesDialog>(id).is_some()
+    host(app).get_by_id::<craft::ui::dialog::HostedUnsavedChangesDialog>(id).is_some()
 }
 
 /// Whether confirming dialog `id` answers the unsaved-changes prompt with Save.
@@ -339,8 +339,10 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
 /// engine command or a shell one such as `file.save`). Automation is judged for it when the dialog is confirmed.
 pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
     let key = key_of(app, id)?;
-    (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key))
-        .then(|| (key, fields_of(app, id)))
+    (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key)).then(|| {
+        let params = crate::dialogs::filter_dialog::with_exr_parts_source(app, &key, fields_of(app, id));
+        (key, params)
+    })
 }
 
 // ---- ui.dialog.* ----
