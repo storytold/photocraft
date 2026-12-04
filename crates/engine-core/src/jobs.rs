@@ -1861,7 +1861,9 @@ impl Session {
                 job.command = id.to_string();
                 job.params = params;
                 job.journal = spec.journal;
-                job.started_in_take = self.recording.target.map(|_| self.recording.take);
+                // A job a held script starts is the script's: applied after the hold ends, it
+                // counts as started outside the recording and stays out of it.
+                job.started_in_take = self.recording.target.filter(|_| self.recording.held_from.is_none()).map(|_| self.recording.take);
                 job.recorded_by = job.started_in_take.filter(|_| self.recording.record_tools || !crate::actions_record::tool_stroke(id));
                 job.automation = automation;
                 job.pre_selected = pre_selected.clone();
@@ -1968,21 +1970,28 @@ impl Session {
         }
     }
 
-    /// Set the action being recorded aside while the app runs commands it doesn't record (a
-    /// script's own, whose run is recorded as one step): what was recorded so far is committed to
-    /// the action first. Returns the action's index, for [`Session::resume_recording`]; `None`
-    /// when nothing is being recorded (or the action is gone).
-    pub fn suspend_recording(&mut self) -> Option<usize> {
-        crate::actions_cmds::flush_recording(self).ok()?;
-        self.recording.target.take().map(|(_, idx)| idx)
+    /// Keep what the app journals from now on out of the action being recorded: a script's own
+    /// commands, whose run is recorded as one step. The recording itself goes on as it is, still
+    /// guarded as a recording is. [`Session::release_recording`] ends the hold.
+    pub fn hold_recording(&mut self) {
+        if self.recording.target.is_some() && self.recording.held_from.is_none() {
+            self.recording.held_from = Some(self.journal.len());
+        }
     }
 
-    /// Record into action `idx` again after [`Session::suspend_recording`], from the next command
-    /// on. A recording started meanwhile is kept.
-    pub fn resume_recording(&mut self, idx: usize) {
-        if self.recording.target.is_none() && crate::cmd::actions_cmds::ActionsExt::actions(self).list.action(idx).is_some() {
-            self.recording.target = Some((self.journal.len(), idx));
+    /// End [`Session::hold_recording`]: what was recorded before the hold is committed to the
+    /// action, what was journaled during it is left out, and recording goes on from the next
+    /// command.
+    pub fn release_recording(&mut self) {
+        let Some(held) = self.recording.held_from else { return };
+        if self.journal.len() > held && self.recording.target.is_some() {
+            // Committed while the hold still leaves the script's entries out.
+            let _ = crate::actions_cmds::flush_recording(self);
+            if let Some((from, _)) = self.recording.target.as_mut() {
+                *from = self.journal.len();
+            }
         }
+        self.recording.held_from = None;
     }
 
     /// Journal `id` with `params` as a command that ran, for one the app ran itself rather than

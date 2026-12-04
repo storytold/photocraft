@@ -1324,6 +1324,38 @@ fn a_recorded_script_is_one_step_not_its_commands() {
     assert_eq!(steps, [json!(["file.scripts.run", {"path": path}])], "one step: the script");
 }
 
+/// A script run while an action records can't pull the recording out from under it: deleting an
+/// action or starting another recording is refused as it is for any caller, and what the user
+/// records around the script still goes into the action being recorded.
+#[test]
+fn a_script_cannot_redirect_the_recording_it_runs_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script_file(&dir, "meddle.jsx");
+    let log = Log::default();
+    let meddle = vec![
+        Act::Try("actions.delete", json!({"action": "Other"})),
+        Act::Try("actions.record", json!({"name": "Theirs"})),
+        Act::Run("layer.new.layer", json!({"name": "Script"})),
+    ];
+    let mut app = app(vec![meddle], &log);
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("actions.record", json!({"name": "Other"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Old"})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    app.run("actions.record", json!({"name": "Mine"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Before"})).unwrap();
+    app.run("file.scripts.run", json!({"path": path})).unwrap();
+    settle(&mut app);
+    app.run("layer.new.layer", json!({"name": "After"})).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    assert!(layer_names(&app).contains(&"Script".to_owned()), "the script ran");
+    assert_eq!(steps_of(&mut app, "Other").len(), 1, "the other action is kept");
+    let mine: Vec<Value> = steps_of(&mut app, "Mine").into_iter().map(|s| s[0].clone()).collect();
+    assert_eq!(mine, [json!("layer.new.layer"), json!("file.scripts.run"), json!("layer.new.layer")], "the user's steps and the script, in order");
+    let actions = app.run("actions.list", json!({})).unwrap().to_string();
+    assert!(!actions.contains("Theirs"), "the script started no recording of its own");
+}
+
 /// An action plays its script step to the end before the next step: the script's commands come
 /// first, then the step after it.
 #[test]

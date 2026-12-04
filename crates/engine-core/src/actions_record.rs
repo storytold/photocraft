@@ -51,6 +51,11 @@ pub struct ActionRecording {
     pub script_depth: u8,
     /// Steps run by the current top-level script and everything it calls.
     pub script_steps: u64,
+    /// While the app runs a script's own commands, the journal length they started at: what is
+    /// journaled from there is the script's, recorded as its one run step, not step by step.
+    /// The recording itself stays as it is, so it is still guarded (an action being recorded
+    /// can't be deleted, a move keeps its index). See [`crate::Session::hold_recording`].
+    pub held_from: Option<usize>,
 }
 
 /// The active document as it was before a command ran, captured by the dispatcher.

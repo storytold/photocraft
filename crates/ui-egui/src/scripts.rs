@@ -622,23 +622,21 @@ pub(crate) fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         a.resume = None;
         a.run.cancel();
     }
-    // The commands a script runs are its own: an action recorded meanwhile holds the script's
-    // step, which runs them again when it plays, not each of them as well. Its recording is set
-    // aside while they run (what was recorded before is kept).
-    let recording = app.session.suspend_recording();
     // A run waiting at its own dialog sends nothing, but it may still end (its host was killed),
     // so it is pumped all the same. The run is taken out while it pumps, so its commands can go
     // through the app.
     let Some(mut active) = app.scripts.run.take() else { return };
+    // The commands a script runs are its own: an action recorded meanwhile holds the script's
+    // step, which runs them again when it plays, not each of them as well. The recording goes on,
+    // holding them out (what was recorded before is kept).
+    app.session.hold_recording();
     let (automation, gate) = (active.automation, active.gate);
     app.scripts.pumping = true;
     let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         active.run.pump(&mut AppCommands { app: &mut *app, automation, gate, budget: &mut active.budget }, PUMP_BUDGET)
     }));
     app.scripts.pumping = false;
-    if let Some(idx) = recording {
-        app.session.resume_recording(idx);
-    }
+    app.session.release_recording();
     let events = match pumped {
         Ok(events) => events,
         Err(panic) => {

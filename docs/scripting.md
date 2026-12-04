@@ -147,7 +147,10 @@ An action recorded while a script runs keeps the run as one step, `file.scripts.
 script's file (or, for a script loaded on the web, its name and text): not the commands the script
 ran, which would then run twice. A listed script is recorded by its file, never by its place in
 the Scripts Manager or with its tags. A script whose text is larger than 256 KiB isn't recorded,
-and Script Output says so.
+and Script Output says so. The recording goes on while the script runs, so the script is held to
+it as any caller is: while it goes on, the script can't delete an action or start a recording of
+its own. `actions.stop` from the script ends the recording with the steps recorded before the
+script.
 
 When the action plays from the Actions panel, it waits at the step until the script ends, then
 goes on. The script's commands are history steps of their own, between the action's steps before
@@ -155,6 +158,9 @@ and after it: a script opens, switches and closes documents, which one history s
 script that fails ends the playback there with its error, and Stop in the Actions panel stops the
 script too. Step by Step and Pause For wait after the step as after any other. A script step is
 judged as running a script, so an agent whose policy may not run scripts can't play one either.
+A script's commands run one after another on the interface, as their history steps need, so on
+the desktop a long command in a script (a large filter, say) holds the window until it ends rather
+than running in the background with a progress bar.
 
 Where an action is played to its end before the answer comes back (`engine.execute` of
 `actions.play`, the command line, an agent's headless engine), the step fails with its reason
