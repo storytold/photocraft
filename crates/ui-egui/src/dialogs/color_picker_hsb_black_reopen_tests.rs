@@ -55,3 +55,46 @@ fn automation_sets_a_background_hsb_the_picker_reopens_on() {
     let id = open(&mut app, "background");
     assert_eq!(hsb_shown(&app, id), Some([220.0, 100.0, 0.0]));
 }
+
+/// Opens the full app's picker for `target`, types `hex` into its focused hex field and presses Enter (OK), then reopens
+/// it and returns the HSB it shows.
+fn type_hex_and_reopen(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, target: &str, hex: &str) -> Option<[f32; 3]> {
+    use egui_kittest::kittest::Queryable;
+    let id = open(h.state_mut(), target);
+    h.run_steps(6);
+    h.get_by_label("Hex color").type_text(hex);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.get_by_id::<ColorPickerDialog>(id).is_none(), "Enter confirms the picker");
+    let id = open(h.state_mut(), target);
+    h.run_steps(2);
+    let shown = hsb_shown(h.state(), id);
+    crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
+    h.run_steps(2);
+    shown
+}
+
+fn app_harness() -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
+    });
+    h.run_steps(8);
+    h
+}
+
+/// Typed by keyboard: the same `000000` over an HSB black is not an edit and keeps the hue; `000000` over a non-black
+/// HSB colour is a hex edit and drops it.
+#[test]
+fn retyping_the_shown_hex_keeps_the_hsb_and_a_new_hex_drops_it() {
+    for target in ["foreground", "background"] {
+        let mut h = app_harness();
+        h.state_mut().run("tools.setColors", json!({target: "#000000", format!("{target}Hsb"): [220, 100, 0]})).unwrap();
+        assert_eq!(type_hex_and_reopen(&mut h, target, "000000"), Some([220.0, 100.0, 0.0]), "{target}: retyping the same hex");
+
+        let blue = photocraft_color::convert::hsb_to_rgb([220.0, 1.0, 0.5]);
+        h.state_mut().run("tools.setColors", json!({target: blue, format!("{target}Hsb"): [220, 100, 50]})).unwrap();
+        assert_ne!(type_hex_and_reopen(&mut h, target, "000000").map(|v| v[0]), Some(220.0), "{target}: #000000 over H 220 S 100 B 50");
+    }
+}
