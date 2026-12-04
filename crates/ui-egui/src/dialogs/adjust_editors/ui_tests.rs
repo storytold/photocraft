@@ -309,7 +309,7 @@ fn every_adjustment_control_family_edits_through_properties() {
         } else if kind == "curves" {
             assert!(label_rect(&h, "Input").is_some() && label_rect(&h, "Output").is_some(), "Curves point controls in Properties");
         } else if kind == "colorLookup" {
-            assert!(h.query_all_by_role(Role::ComboBox).next().is_some(), "Color Lookup dropdown");
+            assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.accesskit_node().label().as_deref() == Some("3D LUT File")), "Color Lookup LUT picker");
         }
         h.run_steps(4);
         let (_, after) = layer(&h);
