@@ -869,6 +869,7 @@ pub mod file_ui;
 pub mod fill_script_ui;
 pub mod fill_ui;
 pub mod filter_dialog;
+pub mod filter_gpu_preview;
 pub(super) mod filter_preview_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod filter_preview_worker;
