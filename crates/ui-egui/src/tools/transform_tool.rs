@@ -23,7 +23,7 @@ use crate::PhotocraftApp;
 use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
-pub(crate) use begin::video_layer_to_convert;
+pub(crate) use begin::{resolved_params, video_layer_to_convert};
 mod commit;
 mod draw;
 mod options_bar;
@@ -113,6 +113,8 @@ pub(crate) fn damage(
 /// full-resolution textures of those pixels.
 pub struct OpenPreview {
     pub session: u64,
+    // The native caches stay on the heap so opening a transform does not grow the app stack.
+    pub(crate) channel: Option<Box<crate::channel_transform_preview::Preview>>,
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
@@ -154,6 +156,7 @@ impl OpenPreview {
     fn new(session: u64, doc: Arc<Document>, textures: PreviewTextures, tool: Tool) -> Self {
         Self {
             session,
+            channel: None,
             doc,
             textures,
             opacity: 1.0,

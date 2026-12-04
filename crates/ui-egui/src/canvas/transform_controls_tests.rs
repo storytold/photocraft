@@ -351,3 +351,6 @@ fn move_transform_controls_follow_a_rotated_smart_object() {
     let t = app.ui.transform.as_ref().expect("the press starts Free Transform");
     assert_eq!((t.session.rect(), t.session.quad()), (start, state.quad), "the session opens on the box the controls showed");
 }
+
+#[path = "channel_merge_transform_controls_tests.rs"]
+mod channel_merge_tests;

@@ -118,7 +118,7 @@ fn shown_gray(s: &Session) -> Option<(Rect, Vec<[u8; 4]>)> {
         } else if let Some((mask, _)) = v.shown_layer_mask(doc) {
             &mask.surface
         } else {
-            &st.active_layer.and_then(|id| doc.layer(id))?.mask.as_ref()?.surface
+            &v.fallback_layer_mask(doc, st.active_layer)?.surface
         }
     } else {
         return None;

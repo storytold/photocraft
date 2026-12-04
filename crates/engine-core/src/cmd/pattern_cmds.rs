@@ -516,9 +516,7 @@ pub fn layer_mask_targeted(s: &Session) -> bool {
         crate::channel_cmds::ChannelTarget::LayerMask => true,
         crate::channel_cmds::ChannelTarget::Composite if st.doc.quick_mask.is_none() => {
             let view = &st.channel_view;
-            let colors_off = view.visible_colors(crate::channel_cmds::color_count(&st.doc)) == 0;
-            let alpha_on = (0..st.doc.channels.len()).any(|i| view.alpha_shown(i));
-            matches!(layer.content, LayerContent::Adjustment(_)) || (colors_off && !alpha_on)
+            matches!(layer.content, LayerContent::Adjustment(_)) || view.fallback_layer_mask(&st.doc, st.active_layer).is_some()
         }
         _ => false,
     }
