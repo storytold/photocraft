@@ -272,6 +272,12 @@ fn pixels_mode_changes_nothing_for_a_press_holding_shift() {
     assert_eq!(at_press, plain, "Pixels mode answers a Shift press as it answers a plain one");
 }
 
+/// A 100x100 triangle drag's geometry with no rounded corners: what a plain Triangle drag commits
+/// (#13350 keeps the box, main's corner radius stays 0).
+fn triangle_geometry() -> craft::draw::geometry::shape::ShapeGeometry {
+    craft::draw::geometry::shape::ShapeGeometry::Triangle { rect: craft::behavior::kurbo::Rect::new(450.0, 450.0, 550.0, 550.0), corner_radius: 0.0 }
+}
+
 #[test]
 fn a_press_also_holding_ctrl_or_cmd_keeps_the_options_bar_rule() {
     // The issue measures Shift, Alt and Shift+Alt only, so a press that also holds Ctrl or Cmd keeps
@@ -281,7 +287,7 @@ fn a_press_also_holding_ctrl_or_cmd_keeps_the_options_bar_rule() {
     let mut app = app();
     base_triangle(&mut app);
     let (before, layers) = (history_len(&app), shape_layers(&app));
-    let geometry = craft::draw::geometry::shape::ShapeGeometry::Triangle { rect: craft::behavior::kurbo::Rect::new(450.0, 450.0, 550.0, 550.0) };
+    let geometry = triangle_geometry();
     for press_mods in [Mods { shift: true, ctrl: true, ..Mods::NONE }, Mods { shift: true, cmd: true, ..Mods::NONE }] {
         super::shapes::finish_drag_with_press(&mut app, ShapeKind::Triangle, &geometry, Mods::default(), press_mods);
     }
@@ -303,7 +309,7 @@ fn the_press_modifiers_the_host_hands_over_decide_the_operation() {
         let mut app = app();
         base_triangle(&mut app);
         let (before, layers) = (history_len(&app), shape_layers(&app));
-        let geometry = craft::draw::geometry::shape::ShapeGeometry::Triangle { rect: craft::behavior::kurbo::Rect::new(450.0, 450.0, 550.0, 550.0) };
+        let geometry = triangle_geometry();
         super::shapes::finish_drag_with_press(&mut app, ShapeKind::Triangle, &geometry, Mods::default(), press_mods);
         assert_eq!(shape_layers(&app), layers, "{want:?}: no new layer");
         let path = shape_named(&app, "Triangle 1");
