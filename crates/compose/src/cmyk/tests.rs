@@ -851,7 +851,7 @@ fn posterize_in_divide_after_a_zero_opacity_adjustment_matches_the_reference() {
     posterize.blend = BlendMode::Divide;
 
     let mut d = doc(2, 3);
-    d.layers = vec![outer, posterize];
+    d.layers.extend([outer, posterize]);
     assert_matches_reference(&d);
 }
 
