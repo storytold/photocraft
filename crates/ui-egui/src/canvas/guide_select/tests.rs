@@ -9,6 +9,9 @@ use crate::canvas::{ToolEvent, testing, tool_event};
 use crate::canvas_tool_menu::GUIDE_CLEAR;
 use crate::state::Tool;
 
+#[path = "../guide_menu_selection_tests.rs"]
+mod guide_menu_selection_tests;
+
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// A 200 × 100 document with the Move tool, a vertical guide at 50 and a magenta horizontal one
@@ -117,11 +120,12 @@ fn centred_guide_app() -> Box<PhotocraftApp> {
 fn guide_menu_rows_clear_the_selected_guide_and_lock_guides() {
     let mut h = harness(centred_guide_app());
     h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 20})).unwrap();
+    click(h.state_mut(), 100.0, 70.0);
     let at = guide_on_screen(&h);
     right_click(&mut h, at);
     let ctx = h.ctx.clone();
     crate::canvas_tool_menu::choose(h.state_mut(), &ctx, GUIDE_CLEAR);
-    assert_eq!(guides(h.state()).0, vec![20.0], "only the right-clicked guide goes");
+    assert_eq!(guides(h.state()).0, vec![20.0], "only the selected guide goes");
     h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 100})).unwrap();
     h.run_steps(2);
     let at = guide_on_screen(&h);
