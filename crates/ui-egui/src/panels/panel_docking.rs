@@ -111,7 +111,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, actions: Vec<Action<String>>) -> Re
 /// [`apply`], for the actions of a dock pass whose divider drag or window move is still `dragging`: the steps of a
 /// drag change the workspace, and the layout is remembered once, when the drag commits ([`show`]).
 fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragging: bool) -> Result<Vec<String>, String> {
-    if let Some(width) = named_collapse(app, &actions) {
+    if let Some(width) = named_collapse(app, &actions).or_else(|| icon_rail_expand(app, &actions)) {
         actions.push(width);
     }
     let (next, closed) = planned(app, &actions)?;
@@ -155,6 +155,23 @@ fn named_collapse(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Act
             .fold(0.0_f32, f32::max);
         sizes.labels.max(sizes.cell + cx.tokens.space.gap.item + longest).ceil()
     });
+    Some(Action::resize_iconic(panel.clone(), Some(width)))
+}
+
+/// When the column arrow or iconic command expands an icon-only rail, such as a built-in workspace's, remember its
+/// icon-only width, so that collapsing it again keeps icons only instead of taking [`named_collapse`]'s width.
+fn icon_rail_expand(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Action<String>> {
+    use craft::ui::docking::IconicSizes;
+    use craft::ui::style::StyleCx;
+
+    let [Action::SetIconic { panel, iconic: false, .. }] = actions else { return None };
+    let layout = app.ui.docking.layout();
+    let place @ PanelPlace::Dock { .. } = layout.place(panel)? else { return None };
+    let column = layout.column(&place)?;
+    if !column.iconic || column.iconic_width.is_some() {
+        return None;
+    }
+    let width = StyleCx::with_root(app.ctx(), |cx| IconicSizes::style(cx).column.iconic_least);
     Some(Action::resize_iconic(panel.clone(), Some(width)))
 }
 
