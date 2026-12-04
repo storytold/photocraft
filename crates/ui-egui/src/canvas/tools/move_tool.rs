@@ -316,7 +316,7 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
 /// The same target set, view-scaled reach and suspend key as the ordinary Move drag apply.
 fn snap_moving_type(app: &PhotocraftApp, cx: &mut ToolContext<'_>, guides: &PointTypeGuides, delta: kurbo::Vec2, mods: Mods) -> kurbo::Vec2 {
     let (Some(idx), Some(space)) = (app.session.active_index(), cx.space()) else { return kurbo::Vec2::ZERO };
-    let options = snap_ui::options(app);
+    let options = snap_ui::snap(app, idx).options();
     if !(options.on || options.smart_guides) {
         return kurbo::Vec2::ZERO;
     }
