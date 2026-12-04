@@ -67,11 +67,7 @@ fn has_histogram(kind: &str) -> bool {
 /// history; for other adjustments, showing a different target or leaving Properties ends the group.
 fn layer_key(app: &PhotocraftApp, id: LayerId, kind: &str) -> String {
     let key = format!("properties-adjustment:layer-{}", id.0);
-    if kind == "colorBalance" {
-        key
-    } else {
-        format!("{key}:{}:{}", app.session.active_layer_changes(), app.properties_hidden)
-    }
+    if kind == "colorBalance" { key } else { format!("{key}:{}:{}", app.session.active_layer_changes(), app.properties_hidden) }
 }
 
 fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
