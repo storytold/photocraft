@@ -47,10 +47,9 @@ fn free_crop_records_the_pre_crop_center_and_replays_the_same_size() {
 
 #[test]
 fn recording_preserves_explicit_center_and_omits_it_for_fully_sized_crops() {
-    for (options, expected_center, expected_size) in [
-        (json!({"center": [400.0, 250.0]}), Some(json!([400.0, 250.0])), (732, 588)),
-        (json!({"width": 400, "height": 300}), None, (400, 300)),
-    ] {
+    for (options, expected_center, expected_size) in
+        [(json!({"center": [400.0, 250.0]}), Some(json!([400.0, 250.0])), (732, 588)), (json!({"width": 400, "height": 300}), None, (400, 300))]
+    {
         let mut session = crate::session();
         new_document(&mut session, 1600, 1000);
         let mut params = json!({"corners": SKEWED});
