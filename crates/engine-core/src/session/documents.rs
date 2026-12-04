@@ -27,6 +27,11 @@ impl Session {
         &self.docs
     }
 
+    /// IDs of the documents still open, in the order they opened. Moving tabs does not change this order.
+    pub fn document_opening_order(&self) -> &[photocraft_doc::DocId] {
+        &self.open_document_order
+    }
+
     /// Changes whenever a document is opened, closed, renamed or moved to another position.
     pub fn documents_generation(&self) -> u64 {
         self.documents_generation
@@ -134,6 +139,7 @@ impl Session {
             self.active = Some(index);
             self.note_active_change();
             self.sync_tools_mask_target();
+            self.sync_tools_quick_mask();
             true
         } else {
             false
@@ -166,12 +172,19 @@ impl Session {
         self.tools.target_mask(mask);
     }
 
+    /// Switch the swatches to the Quick Mask pair while the active document is in Quick Mask and
+    /// back otherwise ([`ToolState::quick_mask`](crate::ToolState::quick_mask)).
+    pub fn sync_tools_quick_mask(&mut self) {
+        let on = self.active().is_some_and(|st| st.doc.quick_mask.is_some());
+        self.tools.quick_mask(on);
+    }
+
     /// Move the document at `from` to tab position `to` (clamped to the last), keeping the active
     /// document active. Returns its new index; `None` when `from` is out of range.
     pub fn move_document(&mut self, from: usize, to: usize) -> Option<usize> {
         let active = self.active().map(|d| d.doc.id);
         let to = move_item(&mut self.docs, from, to)?;
-        // The Window menu lists the documents by position: a move changes what each entry opens (#16252).
+        // A move changes the tab indices the Window menu's document commands target (#16252).
         if to != from {
             self.documents_generation = self.documents_generation.wrapping_add(1);
         }
@@ -237,6 +250,8 @@ impl Session {
         let i = self.docs.len() - 1;
         self.active = Some(i);
         self.note_active_change();
+        // A new document opens outside Quick Mask (#17490).
+        self.sync_tools_quick_mask();
         i
     }
 
@@ -288,6 +303,8 @@ impl Session {
             })
         };
         self.note_active_change();
+        // The swatches follow the document now active, in or out of Quick Mask (#17490).
+        self.sync_tools_quick_mask();
         Some(d)
     }
 }
