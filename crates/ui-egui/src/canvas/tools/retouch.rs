@@ -375,7 +375,7 @@ impl CanvasTool for SourceTool<'_> {
     /// The painting tool's brush cursor with ⌥ held: the tip with its centre mark, or the Healing
     /// Brush's sample target (`cursor_policy::source_target`).
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        self.scope.with_app(|app| crate::brush_cursor::cursor(app, cx))
+        self.scope.with_app(|app| crate::brush_cursor::cursor(app, cx, false))
     }
 
     fn command_form(&self) -> ToolPath {
