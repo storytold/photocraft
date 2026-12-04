@@ -640,6 +640,7 @@ layer.copyToDocument
 prefs.get
 prefs.set
 prefs.reset
+prefs.resetWarningDialogs
 edit.preferences.general
 edit.preferences.interface
 edit.preferences.workspace
@@ -660,6 +661,7 @@ edit.preferences.rawDefaults
 edit.preferences.integrations
 edit.keyboardShortcuts
 edit.menus
+edit.customizeSaveFormats
 edit.toolbar
 edit.fade
 edit.purge.undo
@@ -816,6 +818,7 @@ layer.new.artboardFromLayers
 layer.artboard.set
 view.clearSelectedArtboardGuides
 layer.artboard.addBeside
+view.show.artboardNames
 file.export.artboardsToFiles
 file.export.artboardsToPdf
 filter.liquify
@@ -932,6 +935,7 @@ view.clearSlices
 file.export.saveForWebLegacy
 file.export.exportPreferences
 file.export.quickExport
+file.export.share
 file.generate.imageAssets
 file.automate.contactSheetII
 file.automate.createDroplet
@@ -948,6 +952,8 @@ file.package
 file.export.pathsToIllustrator
 edit.installedProfiles
 layer.selectInRect
+move.showPreviousLayerBoundary
+move.showNextLayerBoundary
 layer.pickAt
 layer.selectAbove
 layer.selectBelow
@@ -1019,3 +1025,7 @@ actions.delete
 actions.toggle
 actions.rename
 actions.setColor
+curves.presets.list
+curves.presets.save
+curves.presets.load
+curves.presets.delete
