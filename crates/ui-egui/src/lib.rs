@@ -380,6 +380,8 @@ pub struct PhotocraftApp {
     pub(crate) move_preview: Option<move_ui::MovePreview>,
     /// Move tool › Show Highlight on Rollover: the last hover answer (`move_hover`).
     pub(crate) move_hover: Option<move_hover::Hover>,
+    /// Move tool › Show Previous / Next Layer Boundary: where the keys left the outline (`move_hover`).
+    pub(crate) move_boundary: Option<move_hover::Cycle>,
     /// Smart Guides distances shown with ⌘ held over the canvas: the last answer (`move_distance`).
     pub(crate) move_distance: Option<move_distance::Cache>,
     /// Object Selection › Object Finder: the hover preview (`object_finder`).
@@ -565,6 +567,9 @@ pub struct PhotocraftApp {
     transform_area: Option<crate::transform_tool::OpenArea>,
     /// A large layer's Free Transform box being prepared in the background.
     transform_preparing: Option<crate::transform_tool::Preparing>,
+    /// The smart object box the Move tool's transform controls last showed, with what it was read at
+    /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
+    pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
     /// Move-tool ⇧/⌥ drag state (move_mods).
     pub(crate) move_mods: move_mods::MoveDrag,
     /// Cached document for a modal text Style Options color preview.

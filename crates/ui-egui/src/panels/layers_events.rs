@@ -21,6 +21,9 @@ type Action = (String, Value);
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(test)]
+mod frame_drop_filled_tests;
+
 fn egui_mods(m: Mods) -> egui::Modifiers {
     egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: false, command: m.cmd || m.ctrl }
 }
@@ -229,10 +232,17 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             match drop {
                 LayerDrop::Layers(mv) => {
                     if mv.position == LayerPosition::Into
-                        && layer(&mv.target).is_some_and(|l| l.frame.is_some())
+                        && let Some(frame) = layer(&mv.target).filter(|l| l.frame.is_some())
                         && let [content] = mv.layers.as_slice()
                     {
-                        actions.push(("layer.frame.setContent".into(), json!({"layer": mv.target.0, "content": content.0, "copy": mv.copy})));
+                        // A pixel layer dropped onto a frame that has content leaves both as they were
+                        // (#17321). The kinds not measured there (a smart object) replace it, as before.
+                        let filled = frame.children().is_some_and(|c| !c.is_empty());
+                        let pixels = layer(content).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
+                        if !(filled && pixels) {
+                            let p = json!({"layer": mv.target.0, "content": content.0, "copy": mv.copy, "replace": filled});
+                            actions.push(("layer.frame.setContent".into(), p));
+                        }
                     } else {
                         actions.push(("layer.moveTo".into(), move_params(&mv)));
                     }

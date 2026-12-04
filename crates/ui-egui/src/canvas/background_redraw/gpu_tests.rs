@@ -596,6 +596,20 @@ fn arrange(g: &mut Gpu, command: &str) {
     g.harness.run_steps(3);
 }
 
+/// Wait for both side-by-side documents without changing which document has focus.
+fn settle_shown_pages(g: &mut Gpu, shown: [DocId; 2]) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        g.harness.step();
+        let app = g.harness.state();
+        if shown.iter().all(|id| app.streams.get(id).is_some_and(|s| s.stats.wanted > 0 && s.settled())) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "the shown viewport pages didn't finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 /// #5332 review: the open documents share one texture budget rather than each having all of
 /// it. A document alone on screen keeps the whole budget; one in a background tab gives its
 /// textures up when the shown one needs the room; and documents shown side by side split it,
@@ -633,17 +647,25 @@ fn open_documents_share_one_texture_budget_with_the_shown_ones_first() {
     arrange(&mut g, "window.arrange.twoUpVertical");
     assert_eq!(gpu.canvas_fit(&a), Some((set, budget / 2)));
     assert_eq!(gpu.canvas_fit(&b), Some((set, budget - budget / 2)));
-    settle_pages(&mut g);
+    let shown = [a.id, b.id];
+    settle_shown_pages(&mut g, shown);
     assert!(on_gpu_canvas(&g), "{:?}", render_path_of(&g));
     let streams = &g.harness.state().streams;
     assert!(streams.contains_key(&a.id) && streams.contains_key(&b.id), "both on pages");
     assert!(gpu.texture_info(a.id.0).is_none() && gpu.texture_info(b.id.0).is_none());
-    // Switching between them re-splits nothing: no page set is dropped.
-    let held = gpu.pages(crate::canvas::viewport_pages::stream_key(a.id.0)).0;
+    // Once both documents have exact pages, focus alone must not replace or re-upload them.
+    let resident = |g: &Gpu| {
+        shown.map(|id| {
+            let key = crate::canvas::viewport_pages::stream_key(id.0);
+            (gpu.pages(key), g.harness.state().streams[&id].stats.uploads)
+        })
+    };
+    let held = resident(&g);
     g.harness.state_mut().session.set_active(1);
     g.harness.run_steps(3);
+    settle_shown_pages(&mut g, shown);
     assert_eq!(gpu.canvas_fit(&a), Some((set, budget / 2)));
-    assert_eq!(gpu.pages(crate::canvas::viewport_pages::stream_key(a.id.0)).0, held, "no churn on a switch");
+    assert_eq!(resident(&g), held, "no churn in either document on a switch");
     // Back to tabs: the shown document has the whole budget, and its texture set, again.
     arrange(&mut g, "window.arrange.consolidateAllToTabs");
     assert_eq!(gpu.canvas_fit(&b), Some((set, budget)));
