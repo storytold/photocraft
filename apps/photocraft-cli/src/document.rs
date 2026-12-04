@@ -149,6 +149,13 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
         if let Some(message) = failure {
             return Err(CliError::NestedFailure { id, message });
         }
+        if id == "file.automate.photomerge"
+            && let Some(failed) = r.get("failed").and_then(Value::as_array)
+        {
+            for source in failed.iter().filter_map(Value::as_str) {
+                let _ = writeln!(err, "warning: Photomerge could not align {source:?}");
+            }
+        }
         let new_warnings: Vec<String> =
             h.session.active().map(|st| missing_font_warnings(&st.doc)).unwrap_or_default().into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
         warn_all(err, &new_warnings);
