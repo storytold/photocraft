@@ -368,7 +368,7 @@ impl PhotocraftApp {
         if snap.active == active && snap.generation == generation {
             return;
         }
-        let inherited = if snap.active.is_some() { self.ui.extras.snap } else { snap.last_toggle };
+        let inherited = self.ui.extras.snap;
         if let Some(previous) = snap.active {
             snap.values.insert(previous, self.ui.extras.snap);
         }
@@ -384,7 +384,7 @@ impl PhotocraftApp {
 
     pub(crate) fn document_snap(&self, document: Option<DocId>) -> bool {
         let snap = &self.ui.document_snap;
-        let inherited = if snap.active.is_some() { self.ui.extras.snap } else { snap.last_toggle };
+        let inherited = self.ui.extras.snap;
         match document {
             Some(id) if snap.active == Some(id) => self.ui.extras.snap,
             Some(id) => snap.values.get(&id).copied().unwrap_or(inherited),
