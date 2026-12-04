@@ -260,47 +260,24 @@ pub fn quad_size(q: &[[f64; 2]; 4]) -> (f64, f64) {
     ((len(tl, tr) + len(bl, br)) / 2.0, (len(tl, bl) + len(tr, br)) / 2.0)
 }
 
-/// How much the depth must change across the quad, as a fraction, for a pair of sides to count as
-/// converging. Below this the recovered proportions are dominated by a pixel of click error.
-const MIN_FORESHORTENING: f64 = 0.005;
+/// Treat vanishingly small perspective terms as parallel. This keeps almost rectangular quads
+/// near their edge lengths without discarding the measured mildly foreshortened crops.
+const MIN_FORESHORTENING: f64 = 2e-5;
 /// How many times larger or smaller than the quad's longest edge an estimated side may be.
 const MAX_ESTIMATE_RATIO: f64 = 4.0;
-/// How far, as a fraction, one pixel of error on one corner may move the recovered proportions.
-/// Quads from a camera model move about 1 %; the issue's measured skewed quad moves 5.3 %.
-const MAX_ASPECT_SWING: f64 = 0.1;
 
 /// The free output size of a Perspective Crop of `q` (TL, TR, BR, BL) in an image centred on
-/// `center`: the rectangle the quad shows in perspective, or the quad's longest edges when its
-/// sides are too close to parallel to recover that, the estimate would not survive a pixel of
-/// click error, or it is implausible.
+/// `center`: the rectangle the quad shows in perspective, or its longest edges when the sides
+/// are effectively parallel or the estimate has no real, plausible solution.
 pub fn quad_free_size(q: &[[f64; 2]; 4], center: [f64; 2]) -> (f64, f64) {
     let len = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
     let [tl, tr, br, bl] = *q;
     let (edge_w, edge_h) = (len(tl, tr).max(len(bl, br)), len(tl, bl).max(len(tr, br)));
     let near = |v: f64, edge: f64| v.is_finite() && v >= edge / MAX_ESTIMATE_RATIO && v <= edge * MAX_ESTIMATE_RATIO;
-    match perspective_size(q, center) {
+    match perspective_estimate(q, center).map(|(width, aspect)| (width, width / aspect)) {
         Some((w, h)) if near(w, edge_w) && near(h, edge_h) => (w, h),
         _ => (edge_w, edge_h),
     }
-}
-
-/// The size [`perspective_estimate`] gives `q`, or `None` when moving any corner one pixel along
-/// either axis loses the estimate or swings its proportions by more than [`MAX_ASPECT_SWING`].
-fn perspective_size(q: &[[f64; 2]; 4], center: [f64; 2]) -> Option<(f64, f64)> {
-    let (width, aspect) = perspective_estimate(q, center)?;
-    for corner in 0..4 {
-        for axis in 0..2 {
-            for step in [-1.0, 1.0] {
-                let mut nudged = *q;
-                nudged[corner][axis] += step;
-                let (_, other) = perspective_estimate(&nudged, center)?;
-                if (other / aspect - 1.0).abs() > MAX_ASPECT_SWING {
-                    return None;
-                }
-            }
-        }
-    }
-    Some((width, width / aspect))
 }
 
 /// The width and the aspect ratio of the rectangle `q` shows. The width is the largest horizontal
@@ -876,3 +853,6 @@ mod tests;
 
 #[cfg(test)]
 mod perspective_bilinear_reduction_tests;
+
+#[cfg(test)]
+mod perspective_free_size_fallback_tests;
