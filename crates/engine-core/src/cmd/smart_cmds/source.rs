@@ -391,6 +391,99 @@ fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Opti
     Ok(img)
 }
 
+/// The page, frame and resolution `sm` placed `bytes` with, when they are a PDF: what
+/// [`placed_source_image`] draws, so whatever caches its result keys on them too.
+pub(super) fn placed_pdf(bytes: &[u8], sm: &SmartObject) -> Option<photocraft_io::smart_map::PlacedPdf> {
+    if !bytes.starts_with(b"%PDF-") {
+        return None;
+    }
+    photocraft_io::smart_map::placed_pdf(&photocraft_io::smart_map::sold_descriptor(sm.psd_raw.as_ref()?)?)
+}
+
+/// [`source_image`], except that a PDF another application placed in a frame of its own is
+/// drawn cropped to that frame ([`photocraft_io::pdf_placement`], #15650).
+pub(super) fn placed_source_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, sm: &SmartObject, svg: Option<bool>) -> Result<SourceImage> {
+    let own = || match svg {
+        Some(svg) => source_image_classified(file_name, bytes, fmt, svg),
+        None => source_image(file_name, bytes, fmt),
+    };
+    let Some(placed) = placed_pdf(bytes, sm) else { return own() };
+    let key = (placement_key(bytes, &placed), fmt, None);
+    if let Some(img) = cache_get(&key) {
+        return Ok(img);
+    }
+    let Some(doc) = placed_pdf_document(file_name, bytes, &placed)? else { return own() };
+    let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt)?), bounds: doc.bounds() };
+    cache_put(key, img.clone());
+    Ok(img)
+}
+
+/// The file, page and frame a placed PDF is drawn from.
+fn placement_key(bytes: &[u8], placed: &photocraft_io::smart_map::PlacedPdf) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"placed-pdf\0");
+    h.update(bytes);
+    h.update(&placed.page.to_le_bytes());
+    for v in [placed.frame.0, placed.frame.1, placed.dpi.unwrap_or(0.0)] {
+        h.update(&v.to_bits().to_le_bytes());
+    }
+    *h.finalize().as_bytes()
+}
+
+/// The placed page of a PDF drawn in its frame, or `None` when the frame is the PDF's own
+/// canvas, so the file opens as usual.
+pub(super) fn placed_pdf_document(file_name: &str, bytes: &[u8], placed: &photocraft_io::smart_map::PlacedPdf) -> Result<Option<Document>> {
+    let key = placement_key(bytes, placed);
+    match known_placement(&key) {
+        Some(Placement::Own) => return Ok(None),
+        Some(Placement::Failed(why)) => return Err(other(why)),
+        None => {}
+    }
+    if photocraft_io::pdf_default_canvas(bytes) == Some((placed.frame.0.round() as u64, placed.frame.1.round() as u64)) {
+        remember_placement(key, Placement::Own);
+        return Ok(None);
+    }
+    crate::memory_gate::ensure(
+        &format!("render the smart object \u{201c}{file_name}\u{201d}"),
+        crate::memory_gate::placed_pdf_render_need(bytes, placed.frame),
+    )?;
+    match photocraft_io::import_placed_pdf(file_name, bytes, placed, &photocraft_raster::Interrupt::NONE) {
+        Ok(doc) => Ok(Some(doc)),
+        Err(e) => {
+            let why = format!("can't read smart object contents \"{file_name}\": {e}");
+            if !matches!(e, photocraft_io::IoError::OutOfMemory(_)) {
+                remember_placement(key, Placement::Failed(why.clone()));
+            }
+            Err(other(why))
+        }
+    }
+}
+
+/// What [`placed_source_image`] found out about a placed PDF without drawing it in its frame.
+#[derive(Clone)]
+enum Placement {
+    /// The frame is the PDF's own canvas: PhotoCraft placed it, and it opens as usual.
+    Own,
+    /// It can't be drawn in its frame, and why. Each try renders the page up to three times; a
+    /// try that ran out of memory isn't remembered, so a later render tries again.
+    Failed(String),
+}
+
+/// [`Placement`]s by placed-source key, most recent last, so a refresh doesn't reopen the PDF.
+static PLACEMENTS: Mutex<Vec<([u8; 32], Placement)>> = Mutex::new(Vec::new());
+
+fn known_placement(key: &[u8; 32]) -> Option<Placement> {
+    PLACEMENTS.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(k, _)| k == key).map(|(_, p)| p.clone())
+}
+
+fn remember_placement(key: [u8; 32], placement: Placement) {
+    let mut known = PLACEMENTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if known.len() >= 32 {
+        known.remove(0);
+    }
+    known.push((key, placement));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

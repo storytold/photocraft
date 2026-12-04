@@ -241,6 +241,55 @@ fn a_smart_object_edit_under_low_memory_keeps_its_appearance() {
     assert_eq!(state(&s).2, before.2, "the layer is still there");
 }
 
+/// A 400 × 300 pt page with a 100 × 50 pt rectangle at (100, 50).
+fn one_page_pdf() -> Vec<u8> {
+    let content = "1 0 0 rg 100 200 100 50 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out
+}
+
+/// A placed PDF is drawn at its stored frame, which a small file can make as large as the
+/// rasterizer allows: the gate counts the frame, not only the file (#15650).
+#[test]
+fn a_placed_pdf_whose_frame_does_not_fit_is_refused_before_it_is_drawn() {
+    use photocraft_doc::{SmartObject, SmartSource};
+    use photocraft_io::smart_map::{PlacedSpec, sold_bytes};
+
+    let room = Room::new(None);
+    let transform = photocraft_geom::Affine::translate(20.0, 30.0);
+    let source = SmartSource::Embedded { file_name: "Frame.ai".into(), bytes: std::sync::Arc::new(one_page_pdf()) };
+    let mut sm = SmartObject::new(source, transform, None);
+    // The rectangle as a 1000 × 500 px frame: its 100 × 50 pt at 720 pixels per inch.
+    let spec = PlacedSpec { idnt: "frame", placed: "frame", transform, perspective: None, size: (1000.0, 500.0), dpi: 720.0, warp: None, filter_fx: None };
+    sm.psd_raw = Some(std::sync::Arc::new(sold_bytes(None, &spec, &mut vec![])));
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 200, "height": 150, "background": "transparent"})).unwrap();
+    let doc = &s.active().unwrap().doc;
+
+    room.set(Some(SMALL));
+    let err = photocraft_engine::smart_cmds::render(doc, &sm).unwrap_err().to_string();
+    assert!(err.contains("Not enough memory to render the smart object \u{201c}Frame.ai\u{201d}"), "{err}");
+    room.set(None);
+    assert!(photocraft_engine::smart_cmds::render(doc, &sm).unwrap().is_some(), "it draws once there is room");
+}
+
 #[test]
 fn everything_passes_without_a_simulation() {
     let _room = Room::new(None);
