@@ -247,9 +247,8 @@ fn a_moved_clipped_layer_leaves_a_base_that_stays_outside() {
     for depth in [8, 16, 32] {
         let mut d = document(depth);
         // "Clip" is clipped to Green, above the group. Only the group and "Clip" are selected.
-        let clip = d
-            .s
-            .edit("Clip", |doc, _| {
+        let clip =
+            d.s.edit("Clip", |doc, _| {
                 let mut l = square(doc, "Clip", GREEN, [1.0, 1.0, 0.0, 1.0]);
                 l.clipped = true;
                 Ok(doc.insert_above(None, l))
@@ -266,9 +265,8 @@ fn a_moved_clipped_layer_leaves_a_base_that_stays_outside() {
 #[test]
 fn a_clipped_layer_moved_in_with_its_base_stays_clipped() {
     let mut d = document(8);
-    let clip = d
-        .s
-        .edit("Clip", |doc, _| {
+    let clip =
+        d.s.edit("Clip", |doc, _| {
             let mut l = square(doc, "Clip", GREEN, [1.0, 1.0, 0.0, 1.0]);
             l.clipped = true;
             Ok(doc.insert_above(None, l))
@@ -284,9 +282,8 @@ fn a_clipped_layer_moved_in_with_its_base_stays_clipped() {
 fn a_refused_nested_group_leaves_a_floating_selection_floating() {
     let mut d = document(8);
     // "Inner" inside a fully locked "Group 1": Artboard from Group refuses it (#14559).
-    let inner = d
-        .s
-        .edit("Inner", |doc, _| {
+    let inner =
+        d.s.edit("Inner", |doc, _| {
             let inner = Layer::group("Inner", vec![]);
             let id = inner.id;
             let g = doc.layer_mut(d.group).unwrap();
