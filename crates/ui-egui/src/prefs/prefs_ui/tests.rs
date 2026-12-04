@@ -1911,6 +1911,36 @@ fn self_labelled_performance_rows_show_their_label_once() {
     assert_eq!(count(&|t| t == "memory usage percent"), 1, "Memory Usage Percent is labelled once: {texts:?}");
 }
 
+/// #18831: Performance shows the Graphics block, and its Advanced section the GPU Backend choice, on every system, not
+/// only on Linux where the adapter choice lives. The choice lists the backends the system can use; choosing one and
+/// pressing OK saves it.
+#[test]
+fn the_gpu_backend_choice_shows_on_every_system() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    // A backend this system lists, and one it doesn't (startup turns it into Automatic).
+    let (label, backend, unlisted) = if cfg!(windows) {
+        ("DirectX 12", prefs::GpuBackend::Dx12, "Metal")
+    } else if cfg!(target_os = "macos") {
+        ("Metal", prefs::GpuBackend::Metal, "DirectX 12")
+    } else {
+        ("Vulkan", prefs::GpuBackend::Vulkan, "DirectX 12")
+    };
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
+    assert!(painted_texts(&h).iter().any(|(text, _)| text == "Graphics"), "the Graphics block is shown");
+    h.get_by_role_and_label(Role::Button, "Advanced").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "GPU Backend").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(unlisted).is_none(), "{unlisted} is not offered on this system");
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.prefs().performance.gpu_backend, backend, "the chosen backend is saved");
+}
+
 // --- the window's frame (#17014) -----------------------------------------------------------------------------------
 
 /// The page the open Preferences window shows, as `ui.inspect` reads it.
