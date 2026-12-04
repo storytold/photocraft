@@ -158,3 +158,33 @@ fn remove_background_on_a_partly_transparent_object_keeps_refusing() {
     assert_eq!(steps(&s), before);
     assert!(layer(&s, id).mask.is_none());
 }
+
+#[test]
+fn remove_background_on_an_opaque_photo_on_a_transparent_layer_keeps_refusing() {
+    // A stand-in for a placed photo that fills its bounds (#20460): opaque, but grainy rather
+    // than one flat colour, so the whole-canvas search would find the photo and mask its rectangle.
+    let mut s = document(8, &[(([0, 0, 0, 0], CLEAR), CLEAR)]);
+    s.edit("paint", |doc, _| {
+        let Some(surf) = doc.layers.last_mut().and_then(Layer::surface_mut) else {
+            return Err(EngineError::Other("the new layer has no surface".into()));
+        };
+        let [x0, y0, x1, y1] = RED_RECT;
+        let mut data = Vec::new();
+        let mut rng = photocraft_algo::segment::Rng::new(7);
+        for _ in y0..y1 {
+            for _ in x0..x1 {
+                let grain = 0.02 * rng.normal();
+                data.extend_from_slice(&[0.6 + grain, 0.4 + grain, 0.3 + grain, 1.0]);
+            }
+        }
+        surf.write_region(Rect::new(x0, y0, x1, y1), &data);
+        Ok(())
+    })
+    .unwrap();
+    let id = active_id(&s);
+    let before = steps(&s);
+    let e = s.execute(CMD, json!({})).unwrap_err();
+    assert!(e.to_string().contains("no subject found"), "{e}");
+    assert_eq!(steps(&s), before);
+    assert!(layer(&s, id).mask.is_none());
+}

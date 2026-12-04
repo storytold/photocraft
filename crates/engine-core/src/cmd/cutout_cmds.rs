@@ -49,14 +49,15 @@ fn subject_area(l: &Layer, canvas: Rect, sample_all: bool) -> Rect {
     if empty_around && !b.is_empty() { b } else { canvas }
 }
 
-/// Select Subject over `area`. When that finds nothing and the layer's pixels are one opaque
-/// object that fills `area` (its content bounds) exactly, there is no background left in the
-/// area to tell the object from, while the transparency around it on the canvas is one (#19672):
+/// Select Subject over `area`. When that finds nothing and the layer's pixels are one flat,
+/// opaque object that fills `area` (its content bounds) exactly, there is no background left in
+/// the area to tell the object from, while the transparency around it on the canvas is one (#19672):
 /// Select Subject then searches the whole `canvas`, as `select.subject` does. When the subject it
 /// finds there touches the object, the region is the object: `area`, whose edge is the layer's
 /// own hard alpha edge (Select Subject's edge around it is a pixel soft on either side).
 /// Several objects, or soft or partly transparent ones, leave transparency inside `area` and
-/// keep the narrow search alone.
+/// keep the narrow search alone. So does an opaque photo that fills its bounds (#20460): the
+/// canvas search would find the photo itself, and its whole rectangle hides nothing (#8235).
 ///
 /// Returns the region and whether it is the object's own edge (which is then not refined).
 fn find_subject(
@@ -71,7 +72,7 @@ fn find_subject(
         return Ok(Some((region, false)));
     }
     let opaque = match doc.layer(id) {
-        Some(l) if area != canvas => fills_opaque(l, area, ctl)?,
+        Some(l) if area != canvas => fills_flat(l, area, ctl)?,
         _ => false,
     };
     if !opaque {
@@ -84,8 +85,12 @@ fn find_subject(
     Ok(len.filter(|_| touches).map(|len| (Region { bbox: area, mask: vec![255; len] }, true)))
 }
 
-/// Whether every pixel of `l` in `area` is fully opaque, read in strips of rows.
-fn fills_opaque(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<bool, Cancelled> {
+/// How far a colour channel may stray from the object's first pixel and still count as one flat
+/// colour: a little over one 8-bit level, for rounding at 16 and 32 bits.
+const FLAT_TOLERANCE: f32 = 1.5 / 255.0;
+
+/// Whether every pixel of `l` in `area` is fully opaque and of one colour, read in strips of rows.
+fn fills_flat(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<bool, Cancelled> {
     const ROWS: i32 = 64;
     let Some(s) = l.surface() else { return Ok(false) };
     let n = s.channels();
@@ -93,12 +98,15 @@ fn fills_opaque(l: &Layer, area: Rect, ctl: &Interrupt) -> std::result::Result<b
         return Ok(false);
     }
     let mut buf = Vec::new();
+    let mut first: Option<Vec<f32>> = None;
     let mut y = area.y0;
     while y < area.y1 {
         ctl.check()?;
         let y1 = y.saturating_add(ROWS).min(area.y1);
         s.read_region_into(Rect::new(area.x0, y, area.x1, y1), &mut buf);
-        if !buf.chunks_exact(n).all(|p| p.last().is_some_and(|a| *a >= 1.0)) {
+        let colour = first.get_or_insert_with(|| buf.iter().take(n - 1).copied().collect());
+        let flat = |p: &[f32]| p.iter().zip(colour.iter()).all(|(c, f)| (c - f).abs() <= FLAT_TOLERANCE);
+        if !buf.chunks_exact(n).all(|p| p.last().is_some_and(|a| *a >= 1.0) && flat(p)) {
             return Ok(false);
         }
         y = y1;
@@ -308,16 +316,16 @@ mod tests {
     }
 
     #[test]
-    fn fills_opaque_stops_between_strips_when_cancelled() {
-        let (s, _) = disc(8);
+    fn fills_flat_stops_between_strips_when_cancelled() {
+        let s = session_with(200, 160, 8, |_, _| [0.85, 0.2, 0.15]);
         let l = layer(&s, active_id(&s));
         let area = Rect::new(0, 0, 200, 160);
         let never = || false;
-        assert_eq!(fills_opaque(l, area, &Interrupt::cancel_only(&never)), Ok(true));
+        assert_eq!(fills_flat(l, area, &Interrupt::cancel_only(&never)), Ok(true));
         // Cancelled during the second strip: the remaining strips are not read.
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let second = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1;
-        assert_eq!(fills_opaque(l, area, &Interrupt::cancel_only(&second)), Err(Cancelled));
+        assert_eq!(fills_flat(l, area, &Interrupt::cancel_only(&second)), Err(Cancelled));
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 
