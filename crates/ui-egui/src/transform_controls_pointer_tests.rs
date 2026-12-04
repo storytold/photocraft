@@ -475,7 +475,7 @@ fn move_corner(app: &mut PhotocraftApp, index: usize, offset: [f64; 2], end: [f6
 }
 
 fn free_transform(app: &mut PhotocraftApp, reference_point: bool) {
-    app.ui.tool_options.transform.show_reference_point = reference_point;
+    app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": reference_point})).unwrap();
     let app_ctx = app.ctx().clone();
     crate::menus::invoke(app, &app_ctx, "edit.freeTransform", json!({})).unwrap();
 }

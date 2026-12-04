@@ -53,8 +53,9 @@ fn pixel(app: &PhotocraftApp, x: i32, y: i32) -> [u8; 3] {
 
 #[test]
 fn shift_click_on_the_pasteboard_sets_the_custom_colour_to_the_foreground() {
-    // Above-left of the image and past its bottom-right corner: both are pasteboard.
-    for p in [[-30.0, -30.0], [230.0, 170.0]] {
+    // Above-left of the image and right of it: both are pasteboard. (Below the image is the image layer's task bar,
+    // #16482.)
+    for p in [[-30.0, -30.0], [230.0, 75.0]] {
         let mut app = app();
         assert_eq!(pasteboard(&app).0, CanvasColor::Default);
         click(&mut app, p, Modifiers::SHIFT);
