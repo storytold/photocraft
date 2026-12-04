@@ -1189,11 +1189,11 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod global_light_background_only_tests;
 #[cfg(test)]
-#[path = "scale_effects_noop_tests.rs"]
-mod scale_effects_noop_tests;
-#[cfg(test)]
 #[path = "scale_effects_multi_select_tests.rs"]
 mod scale_effects_multi_select_tests;
+#[cfg(test)]
+#[path = "scale_effects_noop_tests.rs"]
+mod scale_effects_noop_tests;
 #[cfg(test)]
 mod stack_mode_history_tests;
 #[cfg(test)]
