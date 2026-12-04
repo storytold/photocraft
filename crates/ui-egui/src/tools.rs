@@ -83,6 +83,8 @@ mod object_selection_gear_tests;
 #[cfg(test)]
 mod object_selection_mode_tests;
 #[cfg(test)]
+mod object_selection_show_all_tests;
+#[cfg(test)]
 mod path_selection_ctrl_direct_tests;
 #[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
