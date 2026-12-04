@@ -1393,7 +1393,27 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             Ok(())
         })?;
     } else {
-        s.edit("Mode Change", |doc, _| convert_document_from(doc, &untagged, &dst, intent, bpc))?;
+        s.edit("Mode Change", |doc, active| {
+            let adjustment_command = match mode {
+                _ if mode == doc.mode => None,
+                ColorMode::Grayscale => Some("image.mode.grayscale"),
+                ColorMode::Cmyk => Some("image.mode.cmyk"),
+                ColorMode::Lab => Some("image.mode.lab"),
+                _ => None,
+            };
+            let affected = crate::image_cmds::ModeAdjustments::for_color_conversion(doc);
+            if let Some(command) = adjustment_command
+                && affected.present_in(&doc.layers)
+            {
+                let offers_flatten = mode == ColorMode::Grayscale || affected.grain_only().present_in(&doc.layers);
+                if offers_flatten && crate::image_cmds::mode_change_flatten(p, command)? {
+                    flatten_for_conversion(doc, active, command)?;
+                } else {
+                    crate::image_cmds::discard_mode_adjustments(doc, active, affected);
+                }
+            }
+            convert_document_from(doc, &untagged, &dst, intent, bpc)
+        })?;
     }
     Ok(json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc }))
 }
@@ -1485,7 +1505,7 @@ fn profile_option(p: &Value, key: &str) -> Result<bool> {
 }
 
 /// Prepare displayed Smart pixels, refreshing only absent caches before a destructive edit.
-fn prepare_profile_smart_layers(doc: &mut Document, rasterize: bool) -> Result<()> {
+pub(crate) fn prepare_profile_smart_layers(doc: &mut Document, rasterize: bool) -> Result<()> {
     let ids = {
         let mut pending = crate::allocation::capacity(doc.layers.len(), "preparing placed layers for profile conversion")?;
         pending.extend(doc.layers.iter().rev().map(|layer| (layer, true)));
@@ -1526,14 +1546,8 @@ fn prepare_profile_smart_layers(doc: &mut Document, rasterize: bool) -> Result<(
 }
 
 /// Flatten in the source space so conversion preserves the composited appearance.
-fn flatten_for_profile(doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>) -> Result<()> {
-    let bounds = doc.bounds();
-    if u64::from(bounds.width()) * u64::from(bounds.height()) > photocraft_compose::MAX_RENDER_PIXELS {
-        return Err(EngineError::BadParams {
-            cmd: "edit.convertToProfile".into(),
-            msg: format!("the document's {}×{} canvas is too large to flatten", bounds.width(), bounds.height()),
-        });
-    }
+pub(crate) fn flatten_for_conversion(doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, cmd: &str) -> Result<()> {
+    crate::file_cmds::check_flattenable(doc, cmd)?;
     prepare_profile_smart_layers(doc, false)?;
     let format = doc.pixel_format();
     let surface = photocraft_compose::flatten_to_surface(doc, format, Some([1.0, 1.0, 1.0]));
@@ -1583,7 +1597,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Convert to Profile", |doc, active| {
         if flatten {
             // Flatten consumes the displayed image; discarded hidden objects need no source read.
-            flatten_for_profile(doc, active)?;
+            flatten_for_conversion(doc, active, "edit.convertToProfile")?;
         } else if rasterize {
             prepare_profile_smart_layers(doc, true)?;
         }

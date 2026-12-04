@@ -15,7 +15,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-const ALL_KINDS: [&str; 16] = [
+const ALL_KINDS: [&str; 17] = [
     "brightnessContrast",
     "levels",
     "curves",
@@ -32,10 +32,11 @@ const ALL_KINDS: [&str; 16] = [
     "gradientMap",
     "selectiveColor",
     "colorLookup",
+    "grain",
 ];
 
 /// Kinds whose Properties editor has a slider the first drag of `every_adjustment_layer_edits_through_properties` moves.
-const SLIDER_KINDS: [&str; 11] = [
+const SLIDER_KINDS: [&str; 12] = [
     "brightnessContrast",
     "exposure",
     "vibrance",
@@ -47,6 +48,7 @@ const SLIDER_KINDS: [&str; 11] = [
     "posterize",
     "threshold",
     "selectiveColor",
+    "grain",
 ];
 
 fn app_harness(kind: &str, mode: &str, depth: u32) -> Harness<'static, Box<PhotocraftApp>> {
@@ -132,7 +134,7 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
     rects
 }
 
-/// Issue #12: every adjustment kind, on a new document at 8/16/32 bits and in RGB, Grayscale,
+/// Issue #12: every supported adjustment kind, on a new document at 8/16/32 bits and in RGB, Grayscale,
 /// CMYK and Lab, opens its Properties editor and takes an edit through real input without
 /// panicking; slider kinds commit exactly one history step per gesture and end the preview with it.
 ///
@@ -163,14 +165,23 @@ mod every_adjustment_layer_edits_through_properties {
     fn every_kind_edits_through_properties(mode: &str, depth: u32) {
         // One app per document setting, not one per kind: each kind deletes the previous kind's layer and adds its
         // own over the same two-tone background, so its editor opens on the stack a fresh app had (the Properties
-        // session is per layer, `PropertiesAdjust::new`). Every kind still runs in every mode and depth: the
-        // composite of each adjustment differs per mode and depth, and no other test runs all of them.
+        // session is per layer, `PropertiesAdjust::new`). Check refused creation before replacing the prior layer.
         let mut h = app_harness(ALL_KINDS[0], mode, depth);
         for (i, kind) in ALL_KINDS.into_iter().enumerate() {
+            let command = format!("layer.newAdjustmentLayer.{kind}");
+            if kind == "grain" && (mode != "rgb" || depth == 32) {
+                let prior_layer = layer(&h);
+                let steps = history_len(&h);
+                assert!(!crate::menus::is_enabled(h.state(), &command), "{kind} {mode}@{depth}: menu item is disabled");
+                assert!(h.state_mut().run(&command, json!({})).is_err(), "{kind} {mode}@{depth}: creation is refused");
+                assert_eq!(layer(&h), prior_layer);
+                assert_eq!(history_len(&h), steps);
+                continue;
+            }
             if i > 0 {
                 let (previous, _) = layer(&h);
                 h.state_mut().run("layer.delete", json!({"layer": previous.0})).unwrap();
-                h.state_mut().run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+                h.state_mut().run(&command, json!({})).unwrap();
                 // The Properties panel shows the new layer's editor on the next frame; the second leaves its widgets
                 // laid out for the queries below.
                 h.run_steps(2);
@@ -202,6 +213,22 @@ mod every_adjustment_layer_edits_through_properties {
             }
         }
     }
+}
+
+/// #1748: Grain's Monochrome checkbox in the Properties panel is one edit of the layer, one history step.
+#[test]
+fn grain_monochrome_toggles_in_one_step() {
+    let mut h = app_harness("grain", "rgb", 8);
+    let (_, before) = layer(&h);
+    assert!(matches!(before, Adjustment::Grain { monochrome: true, .. }), "{before:?}");
+    let steps = history_len(&h);
+    let r = label_rect(&h, "Monochrome").expect("Monochrome checkbox");
+    click(&mut h, r.center());
+    h.run_steps(4);
+    let (_, after) = layer(&h);
+    let Adjustment::Grain { monochrome: false, amount, .. } = after else { panic!("{after:?}") };
+    assert!(matches!(before, Adjustment::Grain { amount: a, .. } if a == amount), "the sliders are kept");
+    assert_eq!(history_len(&h), steps + 1, "one history step");
 }
 
 /// #8047: the framework Channel Mixer editor has red, green and blue outputs only, so a CMYK
