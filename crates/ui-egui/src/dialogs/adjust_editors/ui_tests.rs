@@ -18,6 +18,9 @@ use crate::PhotocraftApp;
 #[path = "history_merge_tests.rs"]
 mod history_merge_tests;
 
+#[path = "grain_history_tests.rs"]
+mod grain_history_tests;
+
 const ALL_KINDS: [&str; 17] = [
     "brightnessContrast",
     "levels",

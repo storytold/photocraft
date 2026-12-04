@@ -5,18 +5,58 @@ use craft::behavior::IconId;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Switch;
 use craft::ui::contract::{Bind, Props as _, Show as _, Sizing, clicked};
+use craft::ui::menu::PanelRow;
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::commands::{CommandRef, CommandState};
 
-use photocraft_doc::{Layer, LayerContent, LayerId};
+use photocraft_doc::{Adjustment, Layer, LayerContent, LayerId};
 use serde_json::json;
+use std::sync::Arc;
 
 use crate::PhotocraftApp;
+use crate::app::framework::{SourceStates, derived_states};
 
 pub(super) mod adjustments;
 
 #[cfg(test)]
 mod combine_shapes_tests;
+
+const RESET_GRAIN: &str = "layer.resetGrain";
+
+fn grain_target(app: &PhotocraftApp) -> Option<LayerId> {
+    let st = app.session.active()?;
+    let layer = st.doc.layer(st.active_layer?)?;
+    (matches!(layer.content, LayerContent::Adjustment(Adjustment::Grain { .. }))
+        && !crate::mask_props_ui::targeted(app, layer)
+        && !crate::mask_props_ui::vector_targeted(app, layer))
+    .then_some(layer.id)
+}
+
+pub(super) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    grain_target(app).map_or_else(Vec::new, |_| vec![PanelRow::Command(CommandRef::new(RESET_GRAIN))])
+}
+
+pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let enabled = grain_target(app).is_some() && app.session.is_enabled(RESET_GRAIN);
+    derived_states(app, name, &enabled, || vec![(CommandRef::new(RESET_GRAIN), CommandState::new().enabled(enabled))])
+}
+
+pub(super) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &CommandRef) -> bool {
+    if command.id != RESET_GRAIN {
+        return false;
+    }
+    if let Some(id) = grain_target(app) {
+        reset_grain(app, id);
+    }
+    true
+}
+
+fn reset_grain(app: &mut PhotocraftApp, id: LayerId) {
+    if grain_target(app) == Some(id) && app.session.is_enabled(RESET_GRAIN) && app.run(RESET_GRAIN, json!({"layer": id.0})).is_ok() {
+        app.live_adjust = None;
+    }
+}
 
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,7 +200,13 @@ fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, 
         let _ = app.run("layer.setProps", json!({"layer": id.0, "visible": on}));
     }
     ui.add_space(6.0);
-    if clicked(&Button::new(tl!("Reset to defaults")).sizing(Sizing::FillWidth).show(ui)) {
+    let grain = matches!(adj, Adjustment::Grain { .. });
+    let reset_enabled = !grain || grain_target(app) == Some(id) && app.session.is_enabled(RESET_GRAIN);
+    if clicked(&Button::new(tl!("Reset to defaults")).sizing(Sizing::FillWidth).enabled(reset_enabled).show(ui)) {
+        if grain {
+            reset_grain(app, id);
+            return;
+        }
         // Photoshop's two-step Reset where measured (Color Balance), else the defaults.
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         let _ = app.run("layer.setAdjustment", params);
