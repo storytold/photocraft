@@ -86,6 +86,13 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     {
         authorize(id, &params)?;
     }
+    // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
+    if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
+        && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
+        && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
+    {
+        return prompt.map(dialog_reply);
+    }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
     if !keeps_box_drag(id) {
