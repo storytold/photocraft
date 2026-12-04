@@ -353,6 +353,13 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     Ok(l)
 }
 
+/// The layer `gradient.fill.create` puts its new layer above when that isn't the active layer:
+/// the topmost of several selected layers (#17516). `None` for one selected layer, and for a
+/// selection with a group or a layer inside a group (not measured), which keep the active layer.
+pub fn create_anchor(st: &crate::DocState) -> Option<LayerId> {
+    crate::layer_place::topmost_ungrouped_selection(&st.doc, st.selected_layers())
+}
+
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = {
         let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -361,9 +368,10 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         }
         new_layer(s, &d.doc, p)?
     };
+    let top = s.active().and_then(create_anchor);
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         doc.selection = None;
-        let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);
+        let id = crate::layer_place::insert_new(doc, top.or(*active), layer, crate::layer_place::Place::AutoEditable);
         *active = Some(id);
         Ok(id)
     })?;
@@ -667,3 +675,7 @@ mod gradient_fill_selection_tests;
 #[cfg(test)]
 #[path = "gradient_fill_mode_refusal_tests.rs"]
 mod gradient_fill_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_multi_select_tests.rs"]
+mod gradient_fill_multi_select_tests;
