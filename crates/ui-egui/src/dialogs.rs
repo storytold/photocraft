@@ -494,6 +494,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     live_shape_prompt::answer,
     video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,
+    replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
     mode_change_vibrance::answer,
     preset_group_prompt::answer,
@@ -918,6 +919,7 @@ pub mod preset_group_prompt;
 pub mod rasterize_prompt;
 pub(crate) mod raw_options_ui;
 pub(crate) mod replace_layer_mask_prompt;
+pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;

@@ -106,6 +106,11 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
         "view.rotateView" | "view.actualSize" => doc,
+        // None has something to clear only while a Snap To target is checked (#19606).
+        "view.snapTo.none" => {
+            let s = app.ui.view.snap_to;
+            s.guides || s.grid || s.layers || s.slices || s.document_bounds
+        }
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
             command.arrangement().enabled(app.session.documents().len(), windows.docked.len(), windows.floating.len())
@@ -503,3 +508,7 @@ mod window_menu_preset_panels_tests;
 #[cfg(test)]
 #[path = "../view_snap_to_snap_off_tests.rs"]
 mod snap_off_tests;
+
+#[cfg(test)]
+#[path = "../view_snap_to_none_tests.rs"]
+mod snap_to_none_tests;
