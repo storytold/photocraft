@@ -159,8 +159,13 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 let mods = craft::ui::runtime::pointer::mods(app.ctx());
                 super::shapes::finish_drag(app, state.shapes.kind(), &after, mods);
             }
-            ShapeDragEvent::Click { at, kind, .. } => {
-                super::shapes::click(app, kind, [at.x, at.y]);
+            ShapeDragEvent::Click { at, kind, moved, .. } => {
+                if let Some(id) = super::shapes::click(app, kind, [at.x, at.y]) {
+                    // A short moved drag keeps the dialog's old defaults, just like a full drag.
+                    if !moved {
+                        super::options::prefill_star_click(app, kind, id);
+                    }
+                }
             }
             _ => {}
         }
