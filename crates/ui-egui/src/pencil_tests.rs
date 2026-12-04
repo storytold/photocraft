@@ -246,6 +246,32 @@ fn erase_to_history_in_pencil_mode_ignores_the_brush_modes_flow() {
     assert_eq!(crate::retouch_ui::history_brush_params(&app)["flow"], json!(100.0));
 }
 
+#[test]
+fn an_eraser_stroke_from_another_color_mode_opens_one_alert() {
+    for (mode, option, modifiers) in [("image.mode.cmyk", true, Modifiers::NONE), ("image.mode.indexedColor", false, Modifiers::ALT)] {
+        let mut app = app();
+        app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        app.run("history.setSource", json!({"state": 1})).unwrap();
+        app.run(mode, json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        app.ui.tool = Tool::Eraser;
+        app.ui.tool_options.erase_to_history = option;
+        let before = app.session.active().unwrap().doc.clone();
+        let steps = app.session.active().unwrap().history.past_len();
+        drag(&mut app, &[(55.0, 40.0), (65.0, 40.0)], modifiers);
+        let dialogs = app.framework.dialogs.open_dialogs();
+        assert_eq!(dialogs.len(), 1, "{mode}");
+        let dialog = &dialogs[0];
+        assert!(dialog.fields.as_ref().unwrap()["message"].as_str().unwrap().contains("current color mode"));
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+        assert!(app.session.active().unwrap().doc == before);
+        let id = dialog.id;
+        let ctx = app.ctx().clone();
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert!(app.framework.dialogs.is_empty());
+    }
+}
+
 /// ⌥ at the press reverses Erase to History for that stroke, and the option itself stays as it was.
 #[test]
 fn alt_at_the_press_reverses_erase_to_history_for_one_eraser_stroke() {
