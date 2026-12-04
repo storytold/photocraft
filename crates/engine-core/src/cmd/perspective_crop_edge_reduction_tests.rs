@@ -115,8 +115,8 @@ fn a_layer_reduced_two_times_by_the_canvas_stays_opaque_to_its_edges() {
     assert_all_grey_64(&layers, 1, w, h);
 }
 
-/// A quad that only TOUCHES the canvas edges (left, top, bottom) reduces the same way: the pixels
-/// along those edges keep grey 64 and stay opaque.
+/// A quad that only TOUCHES the canvas edges (left, top and right, its bottom edge lying inside)
+/// reduces the same way: the pixels along those edges keep grey 64 and stay opaque.
 #[test]
 fn a_quad_touching_three_canvas_edges_keeps_grey_64_on_the_background() {
     let q = [[0.0, 0.0], [256.0, 0.0], [256.0, 192.0], [0.0, 192.0]];
@@ -129,6 +129,7 @@ fn a_quad_touching_three_canvas_edges_keeps_grey_64_on_the_background() {
     }
     for y in 0..h as i32 {
         assert_eq!(byte8(surf, 0, y), [64, 64, 64, 255], "left edge at y = {y}");
+        assert_eq!(byte8(surf, w as i32 - 1, y), [64, 64, 64, 255], "right edge at y = {y}");
     }
     assert_eq!(byte8(surf, 63, 47), [64, 64, 64, 255], "the inner corner stays grey 64");
 }
@@ -184,4 +185,143 @@ fn a_quad_past_the_canvas_still_leaves_a_layer_transparent() {
     let surf = surface_of(&layers, 1);
     assert_eq!(byte8(surf, 0, 0), [0, 0, 0, 0], "outside the image the layer stays transparent");
     assert_eq!(byte8(surf, 16, 16), [64, 64, 64, 255], "inside the image grey 64 opaque");
+}
+
+/// The same grey 64 "Paint" layer, with a full-canvas reveal-all layer mask on it.
+fn grey_layer_with_full_mask(mut s: Session) -> Session {
+    let mut doc = Document::with_background("grey", Size::new(SIDE, SIDE), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let fmt = doc.pixel_format();
+    let mut paint = Layer::new("Paint", LayerContent::Raster(Surface::new(fmt)));
+    paint.surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, SIDE, SIDE), &[GREY, GREY, GREY, 1.0]);
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.fill_rect(Rect::from_xywh(0, 0, SIDE, SIDE), &[1.0]);
+    paint.mask = Some(mask);
+    doc.layers.push(paint);
+    s.add_document(doc, None);
+    s
+}
+
+/// A 256 x 256 document whose "Paint" layer (index 1) reaches PAST the canvas: its grey 64 covers
+/// -64..320 on both axes, so the layer's content bounds are larger than the canvas.
+fn grey_layer_past_canvas(mut s: Session) -> Session {
+    let mut doc = Document::with_background("grey", Size::new(SIDE, SIDE), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    doc.layers[0].surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, SIDE, SIDE), &[GREY, GREY, GREY, 1.0]);
+    let fmt = doc.pixel_format();
+    doc.layers.push(Layer::new("Paint", LayerContent::Raster(Surface::new(fmt))));
+    doc.layers[1].surface_mut().unwrap().fill_rect(Rect::from_xywh(-64, -64, 384, 384), &[GREY, GREY, GREY, 1.0]);
+    s.add_document(doc, None);
+    s
+}
+
+/// Review 1: a layer whose pixels stick out past the canvas keeps today's fill OUTSIDE the canvas:
+/// the backdrop on the Background and the layer's own faded (never repeated) edge. The canvas may
+/// only feed the pre-reduction where the layer lies inside or flush with it; feeding it to a larger
+/// layer repeats that layer's own off-canvas edge instead (alpha 255 where today reads 142/189).
+#[test]
+fn a_layer_reaching_past_the_canvas_keeps_todays_fill_outside_it() {
+    let q = [[-64.0, -64.0], [320.0, -64.0], [320.0, 320.0], [-64.0, 320.0]];
+    let mut s = grey_layer_past_canvas(crate::session());
+    let (layers, w, h) = crop(&mut s, &q, 64, 64);
+    assert_eq!((w, h), (64, 64));
+    let bg = surface_of(&layers, 0);
+    let paint = surface_of(&layers, 1);
+    for i in 0..w as i32 {
+        let last = h as i32 - 1;
+        assert_eq!(byte8(bg, i, 0), [255, 255, 255, 255], "Background outer column at x = {i}");
+        assert_eq!(byte8(bg, 0, i), [255, 255, 255, 255], "Background outer row at y = {i}");
+        assert_eq!(byte8(bg, i, last), [255, 255, 255, 255], "Background last row at y = {last}");
+        assert!(byte8(paint, i, 0)[3] < 255, "the layer's top edge stays faded, not repeated: {:?}", byte8(paint, i, 0));
+        assert!(byte8(paint, i, last)[3] < 255, "the layer's bottom edge stays faded, not repeated: {:?}", byte8(paint, i, last));
+        assert!(byte8(paint, 0, i)[3] < 255, "the layer's left edge stays faded, not repeated: {:?}", byte8(paint, 0, i));
+        assert!(byte8(paint, last, i)[3] < 255, "the layer's right edge stays faded, not repeated: {:?}", byte8(paint, last, i));
+    }
+    let top_row: Vec<[u32; 4]> = (0..w as i32).map(|i| byte8(paint, i, 0)).collect();
+    assert_eq!(&top_row[..4], &[[64, 64, 64, 142], [64, 64, 64, 196], [64, 64, 64, 189], [64, 64, 64, 189]], "the faded top edge of the over-canvas layer");
+    assert_eq!(&top_row[30..34], [[64, 64, 64, 189]; 4], "the middle of the top edge stays faded, not repeated");
+    assert_eq!(byte8(paint, 63, 0), [64, 64, 64, 152], "the other corner of the top edge");
+    assert_eq!(byte8(paint, 0, 63), [64, 64, 64, 156], "the bottom-left corner of the layer");
+    assert_eq!(byte8(paint, 32, 32), [64, 64, 64, 255], "the middle of the over-canvas layer stays grey 64");
+}
+
+/// `crop` naming the interpolation, for the paths the issue does not measure.
+fn crop_with_interpolation(session: &mut Session, q: &[[f64; 2]; 4], w: u32, h: u32, interp: &str) -> (Vec<Layer>, u32, u32) {
+    session.execute(CMD, json!({"corners": q, "width": w, "height": h, "interpolation": interp})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    (doc.layers.to_vec(), doc.size.width, doc.size.height)
+}
+
+/// Review 3 (guard test, passes before and after): Bilinear has no Bicubic pre-reduction, so a
+/// whole-canvas quad keeps the outer pixels it has today.
+#[test]
+fn bilinear_keeps_todays_outer_pixels_on_a_reducing_canvas_quad() {
+    let mut s = grey_background(crate::session());
+    let (layers, w, h) = crop_with_interpolation(&mut s, &WHOLE_CANVAS, 64, 64, "bilinear");
+    assert_eq!((w, h), (64, 64));
+    let surf = surface_of(&layers, 0);
+    assert_eq!(byte8(surf, 0, 0), [64, 64, 64, 255], "bilinear corner");
+    assert_eq!(byte8(surf, 32, 0), [64, 64, 64, 255], "bilinear outer column");
+    assert_eq!(byte8(surf, 32, 32), [64, 64, 64, 255], "bilinear interior");
+}
+
+/// Review 3 (guard test, passes before and after): Nearest keeps its outer pixel of today too.
+#[test]
+fn nearest_keeps_todays_outer_pixels_on_a_reducing_canvas_quad() {
+    let mut s = grey_background(crate::session());
+    let (layers, w, h) = crop_with_interpolation(&mut s, &WHOLE_CANVAS, 64, 64, "nearest");
+    assert_eq!((w, h), (64, 64));
+    let surf = surface_of(&layers, 0);
+    assert_eq!(byte8(surf, 0, 0), [64, 64, 64, 255], "nearest corner");
+    assert_eq!(byte8(surf, 32, 0), [64, 64, 64, 255], "nearest outer column");
+    assert_eq!(byte8(surf, 32, 32), [64, 64, 64, 255], "nearest interior");
+}
+
+/// Review 4: a DIAMOND quad whose corners sit on the mid-points of the canvas edges reduces to
+/// 64 x 64 with grey 64, fully opaque, at the four output corners (the canvas mid-edges) and inside.
+#[test]
+fn a_diamond_quad_on_the_canvas_edges_keeps_grey_64_at_its_corners() {
+    let q = [[0.0, 128.0], [128.0, 0.0], [256.0, 128.0], [128.0, 256.0]];
+    let mut s = grey_background(crate::session());
+    let (layers, w, h) = crop(&mut s, &q, 64, 64);
+    assert_eq!((w, h), (64, 64));
+    let surf = surface_of(&layers, 0);
+    for (x, y) in [(0, 0), (63, 0), (0, 63), (63, 63)] {
+        assert_eq!(byte8(surf, x, y), [64, 64, 64, 255], "diamond corner ({x}, {y})");
+    }
+    assert_eq!(byte8(surf, 32, 32), [64, 64, 64, 255], "diamond centre");
+}
+
+/// Review 4: a rotated quad whose whole source lies OUTSIDE the canvas still gives the backdrop on
+/// the Background and transparency on a layer.
+#[test]
+fn a_rotated_quad_outside_the_canvas_still_fills_with_the_backdrop() {
+    let q = [[300.0, -40.0], [360.0, 20.0], [320.0, 80.0], [260.0, 20.0]];
+    let mut s = grey_background(crate::session());
+    let (layers, w, h) = crop(&mut s, &q, 64, 64);
+    assert_eq!((w, h), (64, 64));
+    let surf = surface_of(&layers, 0);
+    for (x, y) in [(0, 0), (63, 0), (32, 32), (0, 63), (63, 63)] {
+        assert_eq!(byte8(surf, x, y), [255, 255, 255, 255], "rotated off-canvas Background ({x}, {y})");
+    }
+    let mut s = grey_layer(crate::session());
+    let (layers, w, h) = crop(&mut s, &q, 64, 64);
+    assert_eq!((w, h), (64, 64));
+    let paint = surface_of(&layers, 1);
+    for (x, y) in [(0, 0), (63, 0), (32, 32), (0, 63), (63, 63)] {
+        assert_eq!(byte8(paint, x, y), [0, 0, 0, 0], "rotated off-canvas layer ({x}, {y})");
+    }
+}
+
+/// Review 2 (guard test, passes before and after): a layer mask is warped WITHOUT the canvas, so a
+/// reducing whole-canvas quad leaves its outer value at 1.0 (the reveal-all default it blends into),
+/// where the pixel layer under the same crop repeats the canvas edge. Pinned so the divergence
+/// between the two paths stays visible.
+#[test]
+fn a_layer_mask_keeps_todays_fade_at_the_canvas_edge() {
+    let mut s = grey_layer_with_full_mask(crate::session());
+    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 64, 64);
+    assert_eq!((w, h), (64, 64));
+    let m = layers[1].mask.clone().unwrap();
+    assert_eq!(m.surface.sample_channel(32, 32, 0), 1.0, "the mask interior stays reveal");
+    assert_eq!(m.surface.sample_channel(32, 0, 0), 1.0, "mask outer value at (32, 0)");
+    assert_eq!(m.surface.sample_channel(0, 0, 0), 1.0, "mask corner value at (0, 0)");
 }

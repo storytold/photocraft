@@ -249,9 +249,10 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<
     Ok(out)
 }
 
-/// Maps every layer's pixels and masks through `h` into `clip`. The pixel layers are warped with the
-/// document's old `canvas`, so a reduction up to a canvas edge repeats that edge instead of losing
-/// colour and opacity there (#18072); masks and channels keep today's behaviour.
+/// Maps every layer's pixels and masks through `h` into `clip`. A pixel layer that lies inside (or
+/// flush with) the document's old `canvas` is warped with it, so a reduction up to a canvas edge
+/// repeats that edge instead of losing colour and opacity there (#18072); a layer whose pixels reach
+/// past the canvas, masks and channels keep today's behaviour.
 /// `background_id` is the id of the document's Background, if it has one.
 fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect, canvas: Rect, bg: &[f32], background_id: Option<LayerId>) -> Result<()> {
     for l in layers {
@@ -260,7 +261,12 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect,
         match &mut l.content {
             LayerContent::Group(g) => warp_layers(&mut g.children, h, interp, clip, canvas, bg, None)?,
             LayerContent::Raster(surf) => {
-                let warped = warp_surface_clipped_for_crop_in_canvas(surf, surf.content_bounds(), h, interp, clip, canvas)?;
+                let bounds = surf.content_bounds();
+                let warped = if canvas.contains_rect(&bounds) {
+                    warp_surface_clipped_for_crop_in_canvas(surf, bounds, h, interp, clip, canvas)?
+                } else {
+                    warp_surface_clipped_for_crop(surf, bounds, h, interp, clip)?
+                };
                 *surf = if background {
                     // The Background stays opaque: the mapped pixels over the background colour.
                     let mut base = Surface::new(surf.format());
