@@ -223,19 +223,41 @@ impl PcSelection {
     }
 }
 
-/// Whether `sel` looks like a hard-edged rectangle: the corners and edge midpoints of its bounds are fully selected.
-/// An ellipse leaves its corners out and a feather softens them.
+/// Whether `sel` is a solid hard-edged rectangle: every pixel of its bounds is fully selected. An ellipse leaves its
+/// corners out, a feather softens them and a hole leaves an inner pixel out.
+///
+/// The answer is kept per selection [generation](photocraft_raster::Surface::generation), so the bounds are scanned
+/// once per selection change, not on every pointer event.
 fn hard_rectangle(sel: &photocraft_raster::Surface) -> bool {
+    thread_local!(static LAST: std::cell::Cell<Option<(u64, bool)>> = const { std::cell::Cell::new(None) });
+    let generation = sel.generation();
+    if let Some((g, solid)) = LAST.get()
+        && g == generation
+    {
+        return solid;
+    }
+    let solid = solid_rectangle(sel);
+    LAST.set(Some((generation, solid)));
+    solid
+}
+
+/// [`hard_rectangle`] without the cache: the corners and edge midpoints first, which reject most other shapes at
+/// once, then every row of the bounds.
+fn solid_rectangle(sel: &photocraft_raster::Surface) -> bool {
     let b = sel.content_bounds();
     if b.is_empty() {
         return false;
     }
     let (x0, y0, x1, y1) = (b.x0, b.y0, b.x1 - 1, b.y1 - 1);
     let (mx, my) = (x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2);
-    [(x0, y0), (x1, y0), (x0, y1), (x1, y1), (mx, y0), (mx, y1), (x0, my), (x1, my)].into_iter().all(|(x, y)| {
-        let mut v = [0.0f32];
-        sel.read_pixel(x, y, &mut v);
-        v[0] >= 1.0
+    let probes = [(x0, y0), (x1, y0), (x0, y1), (x1, y1), (mx, y0), (mx, y1), (x0, my), (x1, my)];
+    if !probes.into_iter().all(|(x, y)| sel.sample_channel(x, y, 0) >= 1.0) {
+        return false;
+    }
+    let mut row = vec![0.0f32; b.width() as usize];
+    (b.y0..b.y1).all(|y| {
+        sel.sample_row_strided(y, b.x0, 1, 0, &mut row);
+        row.iter().all(|&v| v >= 1.0)
     })
 }
 

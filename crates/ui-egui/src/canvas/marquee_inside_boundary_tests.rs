@@ -46,16 +46,28 @@ fn other_zooms_and_shapes_keep_the_plain_hit() {
     let rect = json!({"x": 450, "y": 250, "width": 300, "height": 200});
     let ellipse = json!({"x": 450, "y": 250, "width": 300, "height": 200, "ellipse": true});
     let feathered = json!({"x": 450, "y": 250, "width": 300, "height": 200, "feather": 4});
-    for (what, select, zoom) in [("200% rectangle", rect.clone(), 2.0), ("50% rectangle", rect, 0.5), ("ellipse", ellipse, 1.0), ("feathered", feathered, 1.0)]
-    {
+    // A small hole away from the bounds' corners and edge midpoints.
+    let hole = json!({"x": 650, "y": 400, "width": 10, "height": 10, "mode": "subtract"});
+    let cases = [
+        ("200% rectangle", vec![rect.clone()], 2.0),
+        ("50% rectangle", vec![rect.clone()], 0.5),
+        ("ellipse", vec![ellipse], 1.0),
+        ("feathered", vec![feathered], 1.0),
+        ("holed rectangle", vec![rect, hole], 1.0),
+    ];
+    for (what, selects, zoom) in cases {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.run("file.new", json!({"width": 800, "height": 600})).unwrap();
-        app.run("select.rect", select).unwrap();
+        for select in selects {
+            app.run("select.rect", select).unwrap();
+        }
         set_zoom(&mut app, zoom);
         let probe = PcSelection::of(&app);
         let mask = app.session.active().unwrap().doc.selection.clone().unwrap();
-        // Across the selection's left and top edges the hit reads the pixel under the pointer, unshifted.
-        for at in [(446.5, 350.0), (449.5, 350.0), (450.5, 350.0), (451.5, 350.0), (600.0, 249.5), (600.0, 250.5), (600.0, 252.5)] {
+        // Across the selection's left and top edges, and the hole's, the hit reads the pixel under the pointer,
+        // unshifted.
+        let edges = [(446.5, 350.0), (449.5, 350.0), (450.5, 350.0), (451.5, 350.0), (600.0, 249.5), (600.0, 250.5), (600.0, 252.5)];
+        for at in edges.into_iter().chain([(649.5, 405.0), (655.5, 405.0), (660.5, 405.0), (655.0, 410.5)]) {
             let mut v = [0.0f32];
             mask.read_pixel(at.0 as i32, at.1 as i32, &mut v);
             assert_eq!(probe.inside_selection(Point::new(at.0, at.1)), v[0] > 0.0, "{what} at {at:?}");
