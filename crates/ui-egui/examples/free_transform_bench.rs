@@ -4,11 +4,12 @@
 //! cargo run --release -p photocraft-ui-egui --example free_transform_bench -- [--size 6000x4000] [--reps 9] [--steps 60]
 //! ```
 //!
+//! - Move controls: the first one-pixel drag frame on a visible handle, with no open transform.
 //! - begin: Ctrl+T (`transform_tool::begin`) and the first frame of the document area, then Esc.
 //! - drag update: one pointer move and the frame of the document area it runs. "scale" drags the
 //!   bottom-right handle towards the top-left corner, shrinking the box from 100 % to 20 % at 100 %
 //!   view zoom, so the scale crosses ½ and ¼ (new mip levels) mid-drag; "move" drags the box by its
-//!   middle.
+//!   interior, away from the pivot.
 //!
 //! CPU side only: the app's document area on the CPU canvas and the texture preparation it does,
 //! not GPU upload or presentation. A helper thread's work (a mip level built off the UI thread)
