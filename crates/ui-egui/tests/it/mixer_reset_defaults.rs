@@ -69,6 +69,7 @@ fn assert_chip(app: &mut PhotocraftApp, label: &str) {
         match shape {
             Shape::Text(text) => text.galley.text() == label && rect.contains(text.pos),
             Shape::Vec(shapes) => shapes.iter().any(|shape| has_text(shape, rect, label)),
+            Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).any(|shape| has_text(shape, rect, label)),
             _ => false,
         }
     }

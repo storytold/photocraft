@@ -1,6 +1,7 @@
 //! Behavioural checks for switching languages in a running shell.
 
 use super::*;
+use crate::paint_test_support::drawn_text;
 use crate::prefs_ui::{apply_window, open_preferences, set_draft, window_open};
 use crate::{PhotocraftApp, Services};
 use craft::settings::testing::MemoryFiles;
@@ -334,19 +335,4 @@ fn preferences_preview_does_not_commit_until_applied_and_survives_reload() {
         restored.load_prefs_json(&saved).expect("reload preferences");
         assert_eq!(restored.prefs().interface.language, "ko");
     });
-}
-
-fn drawn_text(h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>) -> Vec<String> {
-    fn collect(shape: &egui::Shape, text: &mut Vec<String>) {
-        match shape {
-            egui::Shape::Text(shape) => text.push(shape.galley.job.text.clone()),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, text)),
-            _ => {}
-        }
-    }
-    let mut text = Vec::new();
-    for shape in &h.output().shapes {
-        collect(&shape.shape, &mut text);
-    }
-    text
 }
