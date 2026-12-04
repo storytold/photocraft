@@ -7,12 +7,13 @@ use crate::control::{ControlRequest, Reply};
 use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
-const PRESET: &str = "Test crop preset";
+// The Brush: the default set has no Brush presets (#17812), so deleting this one empties the list.
+const PRESET: &str = "Test brush preset";
 const EMPTY: &str = "No tool presets are defined for the current tool.";
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn add_preset(app: &mut PhotocraftApp) {
-    app.run("tool.presets.new", json!({"name": PRESET, "tool": "crop", "options": {"toolOptions": {"crop_ratio": "1:1"}}})).unwrap();
+    app.run("tool.presets.new", json!({"name": PRESET, "tool": "brush", "options": {"brush": {"size": 20.0, "hardness": 1.0}}})).unwrap();
 }
 
 fn panel() -> H {
@@ -20,7 +21,7 @@ fn panel() -> H {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
         app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
-        app.ui.tool = Tool::Crop;
+        app.ui.tool = Tool::Brush;
         super::remember_current_tool_only(&mut app, true);
         add_preset(&mut app);
         crate::menus::invoke(&mut app, &cc.egui_ctx, "window.panel.toolPresets", json!({})).unwrap();
@@ -51,7 +52,7 @@ fn check_confirmation(h: &mut H) {
 }
 
 fn assert_preset_exists(app: &mut PhotocraftApp, expected: bool) {
-    let result = app.run("tool.presets.list", json!({"tool": "crop"})).unwrap();
+    let result = app.run("tool.presets.list", json!({"tool": "brush"})).unwrap();
     let presets = result["presets"].as_array().unwrap();
     assert_eq!(presets.iter().any(|preset| preset["name"] == PRESET), expected);
 }
