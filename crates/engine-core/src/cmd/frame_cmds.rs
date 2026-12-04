@@ -472,7 +472,10 @@ pub fn specs() -> Vec<CommandSpec> {
             set,
         ),
         CommandSpec { journal: false, ..spec("layer.frame.info", "Frame Info", r#"{"layer":id?}"#, has_doc, query) },
-        spec("layer.frame.convert", "Convert to Frame", r#"{"layer":id?,"name":str?,"width":px?,"height":px?}"#, has_doc, convert),
+        CommandSpec {
+            menu: &["Layer", "New"],
+            ..spec("layer.frame.convert", "Convert to Frame", r#"{"layer":id?,"name":str?,"width":px?,"height":px?}"#, has_doc, convert)
+        },
         spec(
             "layer.frame.setContent",
             "Replace Frame Content",
