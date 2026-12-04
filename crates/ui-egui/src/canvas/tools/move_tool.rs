@@ -14,7 +14,7 @@ use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKin
 use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
-use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft::ui::canvas::{CanvasTool, Snap, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::float_cmds::Floating;
@@ -92,6 +92,16 @@ impl MoveTool {
         self.run.is_some()
     }
 
+    /// A Move press is still being handled, including a Rotate View press waiting to become a drag.
+    pub(crate) fn has_active_press(&self) -> bool {
+        self.dragging() || self.pending_drag.is_some()
+    }
+
+    /// Whether an active drag carries selected pixels. A pending press has not chosen a target yet.
+    pub(crate) fn drag_moves_selection(&self) -> Option<bool> {
+        self.run.as_ref().map(|run| run.kind == Kind::Pixels)
+    }
+
     /// The moved layers' box at the press and the drag offset so far; `None` outside a layer drag.
     pub(crate) fn dragged_box(&self) -> Option<([f64; 4], [f64; 2])> {
         let r = self.run.as_ref().filter(|r| r.kind == Kind::Layers)?;
@@ -106,8 +116,8 @@ impl MoveTool {
 }
 
 /// The Move family's tool for a pass (`tools::run`), and the ⌘ stand-in of the families that refuse ⌘.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut MoveTool, drag_only: bool) -> FamilyTool<'a> {
-    Box::new(MoveRun { scope, state, drag_only })
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut MoveTool, drag_only: bool, pass_snap: Option<&'a Snap>) -> FamilyTool<'a> {
+    Box::new(MoveRun { scope, state, drag_only, pass_snap, refresh_snap: false })
 }
 
 /// The Move tool as the host runs it: the pass's scope over the app, and the tool's own state.
@@ -122,6 +132,9 @@ pub(crate) struct MoveRun<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut MoveTool,
     drag_only: bool,
+    pass_snap: Option<&'a Snap>,
+    /// A deferred press ran after the canvas already built this pass's targets.
+    refresh_snap: bool,
 }
 
 /// Auto-Select's pick moved the active layer: the Layers panel's reveal honours it (`layer_reveal`).
@@ -277,22 +290,31 @@ const EXACT: f64 = 1e-6;
 /// offset the drag commits) that line up exactly with another layer's, as in the reference application: nothing
 /// pulls, the line only marks the coincidence (#16857). Snap on draws its lines through `snap_rect`; Smart Guides off
 /// or the suspend key held draws none.
-fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods) {
+fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods, moving_pixels: bool) {
     let Some(idx) = app.session.active_index() else { return };
-    let options = crate::canvas::snap_ui::snap(app, idx).options();
+    let options = crate::canvas::snap_ui::options(app);
     if options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
         return;
     }
-    let targets = crate::canvas::snap_ui::targets(app, idx, &crate::canvas::snap_ui::moving_set(app));
+    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, moving_pixels);
     let (_, lines) = targets.snap_rect_of(moved, EXACT, SnapKinds::ALL);
     cx.add_snapped(lines);
+}
+
+/// Use the host's exact snap reach and modifiers with targets rebuilt after a deferred press.
+fn snap_after_pick(app: &PhotocraftApp, cx: &mut ToolContext<'_>, snap: &Snap, moved: kurbo::Rect, moving_pixels: bool) -> kurbo::Vec2 {
+    let (Some(idx), Some(reach)) = (app.session.active_index(), snap.reach(cx.mods, false)) else { return kurbo::Vec2::ZERO };
+    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, snap.options(), moving_pixels);
+    let (offset, lines) = targets.snap_rect_of(moved, reach, SnapKinds::ALL);
+    cx.add_snapped(lines);
+    offset
 }
 
 /// The drag to `pointer`: the ⇧ lock, the snap of the moving box, the ⌥ duplicate and, while the button is down
 /// (`readout`), the readout; the release applies its last sample without one.
 /// A pass applies only its own pointer sample, so a second pass of a frame moves the offset to
 /// the sample it is given and never re-applies an earlier one.
-fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>, readout: bool) {
+fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>, readout: bool, pre_pick_snap: Option<&Snap>) {
     let Some(space) = cx.space() else { return };
     let Some(gesture) = run.gesture.as_mut() else { return };
     let zoom = space.view.zoom;
@@ -303,7 +325,11 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     }
     let mut delta = gesture.value().delta;
     if let Some(b) = run.box_rect {
-        delta += cx.snap_rect(kurbo::Rect::new(b[0] + delta.x, b[1] + delta.y, b[2] + delta.x, b[3] + delta.y));
+        let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + delta;
+        delta += match pre_pick_snap {
+            Some(snap) => snap_after_pick(app, cx, snap, moved, run.kind == Kind::Pixels),
+            None => cx.snap_rect(moved),
+        };
     }
     if run.kind == Kind::Layers {
         // PLAN: assumed `move_mods::moved(app, screen_len)` (tools-w65) duplicates once past its threshold.
@@ -316,7 +342,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     run.moved = true;
     if let Some(b) = run.box_rect {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
-        exact_lines(app, cx, moved, pointer.mods);
+        exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
     }
     if readout {
         let x_arrow = if dx < 0 { "←" } else { "→" };
@@ -359,7 +385,9 @@ impl CanvasTool for MoveRun<'_> {
             let style = ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop));
             let (_, run) = self.scope.with_app(|app| press_at(app, at, mods, style));
             self.state.run = run;
+            self.refresh_snap = true;
         }
+        let pre_pick_snap = self.pass_snap.filter(|_| self.refresh_snap);
         let Some(run) = self.state.run.as_mut() else { return };
         let Some(space) = cx.space() else { return };
         let at = space.view.to_doc(pointer.pos);
@@ -375,7 +403,7 @@ impl CanvasTool for MoveRun<'_> {
                     self.scope.with_app(crate::move_lock::prompt);
                 }
             }
-            Kind::Layers | Kind::Pixels => self.scope.with_app(|app| follow(run, app, pointer, cx, true)),
+            Kind::Layers | Kind::Pixels => self.scope.with_app(|app| follow(run, app, pointer, cx, true, pre_pick_snap)),
         }
     }
 
@@ -392,6 +420,7 @@ impl CanvasTool for MoveRun<'_> {
             return;
         }
         let Some(mut run) = self.state.run.take() else { return };
+        let pre_pick_snap = self.pass_snap.filter(|_| self.refresh_snap);
         let Some(space) = cx.space() else { return };
         let at = space.view.to_doc(pointer.pos);
         self.scope.with_app(|app| match run.kind {
@@ -401,7 +430,7 @@ impl CanvasTool for MoveRun<'_> {
             Kind::Refused => {}
             Kind::Layers | Kind::Pixels => {
                 // A click (released without leaving its press) never moves: `follow` snaps nothing inside the press.
-                follow(&mut run, app, pointer, cx, false);
+                follow(&mut run, app, pointer, cx, false, pre_pick_snap);
                 let (dx, dy) = run.offset;
                 if run.kind == Kind::Layers {
                     if run.moved {

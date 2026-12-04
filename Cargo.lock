@@ -1410,6 +1410,7 @@ dependencies = [
  "craft-layers",
  "craft-menu",
  "craft-pages",
+ "craft-palette",
  "craft-platform",
  "craft-print",
  "craft-quit",
@@ -2073,6 +2074,11 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "craft-palette"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=26ea14b755616bd184fa65709db5017f8d9c4e75#26ea14b755616bd184fa65709db5017f8d9c4e75"
 
 [[package]]
 name = "craft-pcraft-bundle"
