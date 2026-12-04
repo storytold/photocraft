@@ -1,7 +1,6 @@
 import importlib.util
 import io
 from pathlib import Path
-import sys
 import unittest
 
 spec = importlib.util.spec_from_file_location('gpu_check', Path(__file__).with_name('ci-gpu-lavapipe.py'))
@@ -32,28 +31,20 @@ class LogChecks(unittest.TestCase):
             'SKIP the sum: this refresh still fit one command buffer']))
 
 
-class Wrapper(unittest.TestCase):
-    """The gate's GPU shard runs xtask through `run`: its output is shown and checked."""
+class StreamChecks(unittest.TestCase):
+    def test_forwards_successful_parity_output(self):
+        message = 'GPU parity backend: Vulkan (llvmpipe, Cpu)\n'
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(check.check_stream(iter([message]), out, err), 0)
+        self.assertEqual(out.getvalue(), message)
+        self.assertEqual(err.getvalue(), '')
 
-    def status(self, script, icds=('/icd/lvp_icd.x86_64.json',)):
-        out = io.StringIO()
-        return check.run([sys.executable, '-c', script], list(icds), out), out.getvalue()
-
-    def test_runs_on_the_given_vulkan_driver_and_shows_the_output(self):
-        status, out = self.status(
-            "import os; print('GPU parity backend: Vulkan', os.environ['WGPU_BACKEND'], os.environ['VK_ICD_FILENAMES'])")
-        self.assertEqual(status, 0)
-        self.assertIn('GPU parity backend: Vulkan vulkan /icd/lvp_icd.x86_64.json', out)
-
-    def test_a_passing_run_with_a_skip_fails(self):
-        status, _ = self.status("print('GPU parity backend: Vulkan'); print('skipping GPU parity tests: no device')")
-        self.assertEqual(status, 1)
-        status, _ = self.status("print('no parity test ran')")
-        self.assertEqual(status, 1)
-
-    def test_a_failing_run_keeps_its_status(self):
-        status, _ = self.status("print('GPU parity backend: Vulkan'); raise SystemExit(100)")
-        self.assertEqual(status, 100)
+    def test_forwards_skips_and_reports_failure(self):
+        messages = ['GPU parity backend: Vulkan\n', 'skipping GPU parity tests: no device\n']
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(check.check_stream(iter(messages), out, err), 1)
+        self.assertEqual(out.getvalue(), ''.join(messages))
+        self.assertIn('::error::skipping GPU parity tests: no device', err.getvalue())
 
 
 if __name__ == '__main__':

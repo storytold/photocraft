@@ -42,7 +42,7 @@ fn harness_tool(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
                 let env = craft::ui::runtime::env::Env::of(ui);
                 SECTION_GAP.with(|x| x.set(env.tokens.space.gap.section));
                 HANDLE_SIDE.with(|x| x.set(env.tokens.size.handle.md));
-                crate::canvas::document_area(app, ui);
+                crate::canvas::testing::document_area(app, ui);
             });
         },
         app,
@@ -178,7 +178,10 @@ fn transform_task_bar_done_and_cancel_match_the_keys() {
         let actual = pixels(&toolbar);
         assert!(actual == pixels(&keys), "{label} should produce the same pixels as the key");
         assert_eq!(actual != original, edits != 0, "{label}");
-        assert_eq!(bar(&mut toolbar)["visible"], false);
+        // The transform bar is gone; the image layer's bar may show in its place (#16482).
+        let _ = bar(&mut toolbar);
+        assert!(toolbar.query_by_label("Rotate 90° Clockwise").is_none(), "{label} closes the transform bar");
+        assert!(!matches!(toolbar.state().ui.task_bar_track.context, crate::state::TaskBarContext::Transform { .. }), "{label}");
     }
 }
 
