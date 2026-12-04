@@ -305,6 +305,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         .into_iter()
         // Optional parameters the generic dialog can't express keep their defaults.
         .filter(|p| {
+            // These optional profile sources belong to scripting and the batch chooser. The
+            // generic form cannot express an absent path/XML/boolean and would send invalid defaults.
+            if command == photocraft_engine::lens_cmds::LENS && matches!(p.key.as_str(), "profilePath" | "profileXml" | "matchBestProfile") {
+                return false;
+            }
             !(matches!(
                 command,
                 "edit.fade" | "edit.findAndReplaceText" | "edit.defineBrushPreset" | "edit.defineCustomShape" | "edit.autoAlignLayers" | "edit.autoBlendLayers"
@@ -326,6 +331,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 // Global Light's angle runs -360 to 360 in whole degrees; every other dial is one turn.
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
+            }
+            // Add Frame to Layer uses plain pixel fields without sliders (#17323).
+            if command == "layer.frame.convert" && matches!(p.key.as_str(), "width" | "height") {
+                p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
             }
             // Artboard from Layers' Width and Height take 4 to 32000 px; a value typed outside is
             // clamped when the field is left (#14577).
@@ -384,6 +393,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     }
     if command == "image.mode.colorTable" {
         list.extend(crate::color_table_ui::rows(app));
+    }
+    // Convert to Shape offers only Tolerance; the remaining options are for command callers.
+    if command == "select.convertToShape" {
+        list.retain(|p| p.key == "tolerance");
     }
     // Rotate Canvas: one row of its own, without the Interpolation row (#14462).
     if command == super::rotate_canvas_ui::COMMAND {
@@ -674,6 +687,9 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
+        if key == "edit.definePattern" {
+            dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
+        }
         if let Some(canvas) = canvas {
             dialog = dialog.canvas(canvas);
         }
@@ -697,6 +713,12 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    // Render's drawings on a locked layer: an alert explains the lock instead of opening the dialog. The error
+    // stays English for automation; the status bar translates it (`translated_refusal`).
+    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
+        crate::dialogs::alerts::alert(app, message);
+        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+    }
     open_as(app, command, previews(command))
 }
 
@@ -711,6 +733,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
     let params = params(app, command, spec.params);
     let fields = fields(app, command, &params);
+    let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let captured = if command == MATCH_COLOR {
         json!(app.session.active().map(|st| (st.doc.id, st.active_layer)))
     } else if command == rows::LENS_BLUR {
@@ -721,7 +744,13 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     };
     let reset = reset_values(&params, &fields);
     // Photoshop titles the Scale Effects… dialog with the longer name (#14996).
-    let title = if command == SCALE_EFFECTS { Label::from(tl!("Scale Layer Effects")) } else { dialog_title(command, spec.label) };
+    let title = if command == SCALE_EFFECTS {
+        Label::from(tl!("Scale Layer Effects"))
+    } else if command == "edit.definePattern" {
+        Label::from(tl!("Pattern Name"))
+    } else {
+        dialog_title(command, spec.label)
+    };
     let build = builder(app, command, title, params, reset, preview);
     let id = crate::dialogs::params::open_param(app, command, fields, captured, build);
     if command == MATCH_COLOR {
@@ -795,6 +824,10 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
             }
         }
     }
+    // An empty Convert to Frame name uses the command's existing layer-name default.
+    if command == "layer.frame.convert" && map.get("name").and_then(Value::as_str) == Some("") {
+        map.remove("name");
+    }
     // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy).
     if matches!(command, "file.export.layersToFiles" | "file.export.layerCompsToFiles") && map.get("format").and_then(Value::as_str) != Some("jpg") {
         map.remove("quality");
@@ -844,6 +877,9 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     if command == crate::dialogs::image_processor_ui::COMMAND {
         crate::dialogs::image_processor_ui::nest(&mut map);
+    }
+    if command == "file.automate.batch" {
+        crate::menus::view_cmds::dialogs::batch_error_params(&mut map);
     }
     if command == super::rotate_canvas_ui::COMMAND {
         super::rotate_canvas_ui::command_params(&mut map);
@@ -1217,6 +1253,7 @@ fn finish(
             return Err(error);
         }
     };
+    let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
         .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
@@ -1226,6 +1263,9 @@ fn finish(
         restore_convert_flatten_memory(app, before);
     }
     if let Ok(r) = &outcome {
+        if let Some(previous) = previous_brush {
+            crate::paint_mouse::select_defined_brush(app, previous);
+        }
         report_file_errors(app, command, r);
         if command == "file.openExrParts"
             && let Some(path) = params["path"].as_str()
