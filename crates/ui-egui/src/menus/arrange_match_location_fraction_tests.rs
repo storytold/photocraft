@@ -56,7 +56,9 @@ fn match_all_uses_the_fraction_for_a_second_window_too() {
     let mut app = app();
     app.session.set_active(1);
     invoke(&mut app, "window.arrange.newWindowForDocument");
-    let window = app.ui.document_windows.floating.last().unwrap().0.id;
+    // The new view is a tab in front (#16893); the document's first view is now its other one.
+    let first = crate::state::ViewKey::first(app.session.documents()[1].doc.id);
+    assert_ne!(crate::canvas::document_windows::front_key(&app, 1), Some(first));
     app.session.set_active(0);
     app.ui.views[0].center = [2202.0, 1380.0];
     app.ui.views[0].zoom = 1.5;
@@ -64,7 +66,7 @@ fn match_all_uses_the_fraction_for_a_second_window_too() {
 
     invoke(&mut app, "window.arrange.matchAll");
 
-    let second = &app.ui.window_views[&window];
+    let second = app.ui.extra_views.get(first).unwrap();
     assert_center(second, [1468.0, 1035.0]);
     assert_center(&app.ui.views[1], [1468.0, 1035.0]);
     assert_eq!((second.zoom, second.rotation), (1.5, 15.0));

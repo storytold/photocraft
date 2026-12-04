@@ -354,6 +354,7 @@ fn clone_cursor_from_an_inactive_document_cannot_replace_the_active_offset_refer
             app.sync_views();
             let ids: Vec<_> = app.session.documents().iter().map(|st| st.doc.id).collect();
             let group = |id: u64, doc| {
+                let doc = crate::state::ViewKey::first(doc);
                 let mut g = DocumentGroup::new(id, vec![doc]);
                 g.shown = Some(doc);
                 g
@@ -604,7 +605,7 @@ fn a_secondary_canvas_does_not_overwrite_the_main_canvas_scale() {
     frame(&mut app, 2.0, CanvasHost::main(0), true);
     assert_eq!(app.ppp, 2.0);
     // The secondary canvas is a document window's, a canvas of its own beside the main one.
-    frame(&mut app, 1.0, CanvasHost { idx: 0, window: Some(1) }, false);
+    frame(&mut app, 1.0, CanvasHost { window: Some(1), ..CanvasHost::main(0) }, false);
     assert_eq!(app.ppp, 2.0, "a secondary window's scale doesn't replace the main canvas's");
     // The main canvas mapping still uses its own scale: 100 % is 1 doc px per physical px.
     let shown = active_view(&app).unwrap();
@@ -636,7 +637,7 @@ fn a_secondary_canvas_hand_pans_while_a_transform_is_open() {
     view0.clear_pending();
     let center0 = view0.center;
     // The same document in a document window of its own, whose canvas is not the main window's.
-    let window = CanvasHost { idx: 0, window: Some(1) };
+    let window = CanvasHost { window: Some(1), ..CanvasHost::main(0) };
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
     let frame = |app: &mut PhotocraftApp, events: Vec<egui::Event>| -> View {
         let input = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
@@ -899,11 +900,6 @@ fn float_doc(app: &mut PhotocraftApp, ctx: &egui::Context, i: usize) -> Result<s
     crate::menus::invoke(app, ctx, "window.arrange.floatInWindow", json!({"document": document}))
 }
 
-/// The id of the first floating document window.
-fn first_window(app: &PhotocraftApp) -> u64 {
-    app.ui.document_windows.floating[0].0.id
-}
-
 #[test]
 fn torn_off_document_is_not_drawn_again_in_the_main_window() {
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -955,7 +951,8 @@ fn float_all_keeps_one_window_per_floating_document() {
         crate::menus::invoke(&mut app, &ctx, "window.arrange.floatAllInWindows", json!({})).unwrap();
         let window_of = |app: &PhotocraftApp, doc: usize| {
             let id = app.session.documents()[doc].doc.id;
-            let holding: Vec<u64> = app.ui.document_windows.floating.iter().filter(|(g, _)| g.documents.contains(&id)).map(|(g, _)| g.id).collect();
+            let holding: Vec<u64> =
+                app.ui.document_windows.floating.iter().filter(|(g, _)| g.documents.contains(&crate::state::ViewKey::first(id))).map(|(g, _)| g.id).collect();
             assert_eq!(holding.len(), 1, "document {doc}: one floating window");
             holding[0]
         };
@@ -979,8 +976,8 @@ fn consolidating_keeps_the_zoom_set_while_floating() {
     assert!((app.ui.views[0].zoom - 2.0).abs() < 1e-3, "the tab shows the floating zoom: {}", app.ui.views[0].zoom);
 }
 
-/// #11276: a New Window for Document (not floating) keeps a view of its own beside the main
-/// canvas: zooming either leaves the other as it was.
+/// #11276, #16893: a New Window for Document keeps a view of its own beside the document's first view (now a tab of
+/// its own): zooming either leaves the other as it was.
 #[test]
 fn a_new_window_for_document_keeps_its_own_view() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -999,19 +996,19 @@ fn a_new_window_for_document_keeps_its_own_view() {
     );
     h.state_mut().1 = true;
     h.run_steps(4);
-    assert!(!h.state().0.ui.document_windows.floating.is_empty(), "the extra window is open");
-    let window = first_window(&h.state().0);
-    let window_zoom = |h: &egui_kittest::Harness<'_, (Box<PhotocraftApp>, bool)>| h.state().0.ui.window_views[&window].zoom;
-    let before = window_zoom(&h);
+    assert!(h.state().0.ui.document_windows.floating.is_empty(), "the second view is a tab, not a window");
+    let first = crate::state::ViewKey::first(h.state().0.session.documents()[0].doc.id);
+    let other_zoom = |h: &egui_kittest::Harness<'_, (Box<PhotocraftApp>, bool)>| h.state().0.ui.extra_views.get(first).unwrap().zoom;
+    let before = other_zoom(&h);
     type_zoom(&mut h.state_mut().0.ui.views[0], 300.0);
     h.run_steps(3);
-    assert!((h.state().0.ui.views[0].zoom - 3.0).abs() < 1e-3, "the main canvas keeps its zoom");
-    assert!((window_zoom(&h) - before).abs() < 1e-3, "the extra window keeps its own: {}", window_zoom(&h));
+    assert!((h.state().0.ui.views[0].zoom - 3.0).abs() < 1e-3, "the front view keeps its zoom");
+    assert!((other_zoom(&h) - before).abs() < 1e-3, "the other view keeps its own: {}", other_zoom(&h));
     let main = h.state().0.ui.views[0].zoom;
-    type_zoom(h.state_mut().0.ui.window_views.get_mut(&window).unwrap(), 50.0);
+    type_zoom(h.state_mut().0.ui.extra_views.get_mut(first).unwrap(), 50.0);
     h.run_steps(3);
-    assert!((window_zoom(&h) - 0.5).abs() < 1e-3, "the extra window keeps its zoom");
-    assert!((h.state().0.ui.views[0].zoom - main).abs() < 1e-3, "the main canvas is not written over");
+    assert!((other_zoom(&h) - 0.5).abs() < 1e-3, "the other view keeps its zoom");
+    assert!((h.state().0.ui.views[0].zoom - main).abs() < 1e-3, "the front view is not written over");
 }
 
 /// #11276: in a tiled arrangement the active document's cell zooms from the Navigator and the
@@ -1119,7 +1116,7 @@ fn a_floating_document_follows_navigator_and_status_bar_zoom() {
         // The harness steps 1/4 s a frame, so 10 frames after Enter are 2.5 s: well past the 150 ms zoom ease, with
         // frames after it in which the window could write its view back (60 frames, 15 s, before #15652).
         h.run_steps(10);
-        assert!(h.state().ui.window_views.is_empty(), "the window keeps no copy of the view");
+        assert!(h.state().ui.extra_views.iter().next().is_none(), "the window keeps no copy of the view");
         assert!(
             (h.state().ui.views[0].zoom - want).abs() < 1e-3,
             "field {field}, typed {typed}: not written back over by the window: {}",
