@@ -262,7 +262,7 @@ fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
     // While the active document floats, a press on the main canvas activates the document it shows: the canvas
     // output reports the press, the app activates (as `SplitViews` reports `activated`).
     let host = CanvasHost::main(idx);
-    let scoped = idx != active && (sampling::plain_eyedropper(app, ui.ctx()) || tools::inactive_eyedropper_owns(app, host));
+    let scoped = idx != active && ((view.zoom >= 1.0 && sampling::plain_eyedropper(app, ui.ctx())) || tools::inactive_eyedropper_owns(app, host));
     let (_, output) = if scoped {
         let doc = app.session.documents()[idx].doc.id;
         sampling::in_inactive_document(app, doc, f64::from(view.zoom), |app| canvas_view(app, ui, host, rect, view, primary))

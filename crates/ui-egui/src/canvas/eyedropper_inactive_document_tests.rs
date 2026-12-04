@@ -175,3 +175,33 @@ fn modifier_presses_and_unmeasured_lower_zoom_keep_pane_activation() {
         assert_eq!(history(&app), before);
     }
 }
+
+#[test]
+fn lower_zoom_in_the_single_main_canvas_keeps_its_activation_route() {
+    for (zoom, active) in [(0.5, 1), (1.0, 0)] {
+        let mut app = scene(false, zoom);
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
+        let floating = app.session.documents()[0].doc.id;
+        crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": floating.0})).unwrap();
+        app.ui.views[1].zoom = zoom;
+        app.ui.views[1].pending.clear();
+        testing::shown(&mut app);
+        assert!(crate::view_cmds::document_is_floating(&app, floating));
+        assert!(app.ui.document_windows.arrangement.is_none());
+        assert_eq!(app.session.active_index(), Some(0));
+        assert_eq!(super::single_canvas_document(&app), Some(1));
+        assert!((app.ui.views[1].zoom - zoom).abs() < f32::EPSILON);
+        let colors = (app.session.tools.foreground, app.session.tools.background);
+        let before = history(&app);
+
+        click(&mut app, 150.0, Mods::NONE);
+        assert_eq!(app.session.active_index(), Some(active), "at zoom {zoom}");
+        if active == 1 {
+            assert_eq!((app.session.tools.foreground, app.session.tools.background), colors);
+        } else {
+            assert_color(app.session.tools.foreground, [250.0, 120.0, 0.0].map(|v| v / 255.0));
+        }
+        assert_eq!(history(&app), before);
+    }
+}
