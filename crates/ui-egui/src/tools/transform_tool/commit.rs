@@ -79,7 +79,11 @@ pub fn commit(app: &mut PhotocraftApp) {
     if let Some(target) = &t.path {
         let mut p = target.clone();
         match &warp {
-            Some(w) => p["warp"] = json!(w),
+            // The box's own frame, so a selection with no area (one anchor) still warps over the box.
+            Some(w) => {
+                p["warp"] = json!(w);
+                p["rect"] = json!(rect);
+            }
             // Distort and Perspective map the path through the box (#3027).
             None => match rect_to_quad_affine(rect, quad) {
                 Some(a) => p["matrix"] = json!(a.m),
