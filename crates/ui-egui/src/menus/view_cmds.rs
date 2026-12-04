@@ -228,6 +228,10 @@ mod fit_image_sticky_tests;
 mod save_a_copy_name_tests;
 
 #[cfg(test)]
+#[path = "view_cmds/arrange_enabled_tests.rs"]
+mod arrange_enabled_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/file_info_title_labels_tests.rs"]
 mod file_info_title_labels_tests;
 
