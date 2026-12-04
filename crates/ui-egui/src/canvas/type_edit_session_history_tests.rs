@@ -67,7 +67,7 @@ fn spell_change(h: &mut Editor) {
     let ctx = h.ctx.clone();
     h.run_steps(3);
     let dialog = h.state_mut().framework.dialogs.get_mut::<CheckSpellingDialog>().unwrap();
-    assert_eq!(dialog.items()[0].word, "Teh");
+    assert_eq!(dialog.current().unwrap().word, "Teh");
     dialog.set_json_field(&ctx, "changeTo", json!("The")).unwrap();
     h.run();
     h.get_by_label("Change").click();
@@ -121,6 +121,53 @@ fn context_formatting_paste_and_spelling_commit_or_cancel_as_one_edit() {
         }
         assert!(h.state().ui.text_edit.is_none());
         assert_eq!(appearance(&h, id), original, "one Undo or Cancel restores the text and styles");
+        assert_eq!(steps(&h), original_steps);
+    }
+}
+
+#[test]
+fn spelling_change_on_another_layer_joins_the_live_type_edit() {
+    for cancel in [false, true] {
+        let (mut h, edited) = editor();
+        let other = h.state_mut().run("type.create", json!({"x": 20, "y": 120, "text": "Teh dog", "size": 20})).unwrap()["layer"].as_u64().unwrap();
+        let other = LayerId(other);
+        h.state_mut().session.select_layer(edited).unwrap();
+        h.run_steps(3);
+        let original = (appearance(&h, edited), appearance(&h, other));
+        let original_steps = steps(&h);
+
+        begin(&mut h);
+        pick(&mut h, FAUX_BOLD);
+        assert!(text(&h, edited).char_runs().iter().all(|run| run.style.faux_bold));
+        pick(&mut h, "edit.checkSpelling");
+        let ctx = h.ctx.clone();
+        h.state_mut().framework.dialogs.get_mut::<CheckSpellingDialog>().unwrap().set_json_field(&ctx, "allLayers", json!(true)).unwrap();
+        h.run_steps(3);
+        let dialog = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap();
+        assert!(dialog.all_layers_checked());
+        assert_eq!(dialog.current().unwrap().object, edited.0);
+        h.get_by_label("Ignore").click();
+        h.run_steps(3);
+        let dialog = h.state().framework.dialogs.get::<CheckSpellingDialog>().unwrap();
+        assert_eq!(dialog.current().unwrap().object, other.0);
+        spell_change(&mut h);
+        assert_eq!(text(&h, other).text, "The dog");
+        assert_eq!(text(&h, edited).text, "Teh cat");
+        assert_edit_step(&h, original_steps);
+
+        pick(&mut h, "edit.checkSpelling");
+        spell_change(&mut h);
+        assert_eq!(text(&h, edited).text, "The cat");
+        assert_edit_step(&h, original_steps);
+        if cancel {
+            crate::type_tool::cancel(h.state_mut());
+        } else {
+            crate::type_tool::commit(h.state_mut());
+            assert_edit_step(&h, original_steps);
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+        }
+        assert!(h.state().ui.text_edit.is_none());
+        assert_eq!((appearance(&h, edited), appearance(&h, other)), original);
         assert_eq!(steps(&h), original_steps);
     }
 }

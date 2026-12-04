@@ -159,9 +159,8 @@ fn change(app: &mut PhotocraftApp, item: &SpellingItem, to: &str) {
     }
     let chars = char_range(&text_of(app, item.object), item.range.clone());
     let mut p = json!({ "action": "change", "layer": item.object, "start": chars.start, "end": chars.end, "word": item.word, "replace": to });
-    let session = opened_edit.and_then(|(_, session)| {
-        crate::type_tool::active_edit(app).filter(|ed| ed.layer == item.object && &ed.session == session).map(|ed| ed.session.as_str())
-    });
+    // Check All Layers can correct another layer. The live edit's history restores the whole document.
+    let session = opened_edit.and_then(|(_, session)| crate::type_tool::active_edit(app).filter(|ed| &ed.session == session).map(|ed| ed.session.as_str()));
     if let Some(session) = session {
         p["coalesce"] = json!(session);
     }
