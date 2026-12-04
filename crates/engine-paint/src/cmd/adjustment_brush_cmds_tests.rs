@@ -126,9 +126,11 @@ fn starting_values_are_read_back_from_the_new_layer() {
         s.execute(CMD, dab(e.kind)).unwrap();
         let LayerContent::Adjustment(adj) = &active(&s).content else { panic!("{}: an adjustment layer", e.kind) };
         // The entry id and the layer's own label differ for "colorVibrance" (the Vibrance layer),
-        // so this pins the starting VALUES the ticket measures, not the two labels.
+        // so that one entry pins the measured starting values instead of the two labels.
         assert_eq!(*adj, starting_adjustment(e.kind, ColorMode::Rgb).unwrap(), "{}", e.kind);
-        if e.kind == "colorVibrance" {
+        if e.kind != "colorVibrance" {
+            assert_eq!(adj.label(), e.label, "{}", e.kind);
+        } else {
             assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 }, "{}", e.kind);
         }
     }

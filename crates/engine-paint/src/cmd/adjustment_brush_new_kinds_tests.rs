@@ -37,6 +37,10 @@ fn past(s: &Session) -> usize {
     s.active().unwrap().history.past_len()
 }
 
+fn mask_at(s: &Session, x: i32, y: i32) -> f32 {
+    active(s).mask.as_ref().expect("a layer mask").surface.sample_channel(x, y, 0) * 255.0
+}
+
 /// A document in the mode and depth the reference application greys `colorVibrance` in.
 fn greyed_doc(cmd: &str) -> Session {
     mode_doc(cmd, json!({}))
@@ -183,8 +187,9 @@ fn the_three_kinds_that_do_not_exist_stay_greyed_and_refused() {
     }
 }
 
-/// Bitmap, Duotone and Multichannel were not measured: they grey nothing extra, so they refuse a
-/// colorVibrance stroke for no new reason.
+/// Bitmap, Duotone and Multichannel were not measured: they grey nothing extra. Measured here as
+/// today's outcome, which the run shows: the stroke is accepted in all three and creates a new
+/// layer (`created: true`, one more layer). Production behaviour for these modes is unchanged.
 #[test]
 fn unmeasured_modes_grey_nothing_extra() {
     for (cmd, params, want) in [
@@ -195,10 +200,12 @@ fn unmeasured_modes_grey_nothing_extra() {
         let mut s = mode_doc(cmd, params);
         assert_eq!(mode_and_depth(&s).0, want, "{cmd}");
         assert!(enabled_in("colorVibrance", mode_and_depth(&s).0, mode_and_depth(&s).1), "{want:?}: colorVibrance not greyed");
-        let e = s.execute(CMD, dab("colorVibrance")).err();
-        if let Some(e) = e {
-            assert!(!e.to_string().contains(GREY_MSG), "{want:?}: refused by the new rule: {e}");
-        }
+        let n = layer_count(&s);
+        let r = s.execute(CMD, dab("colorVibrance")).unwrap_or_else(|e| panic!("{want:?}: the stroke is not refused by the new rule: {e}"));
+        assert_eq!(r["created"], json!(true), "{want:?}: the layer is new");
+        assert_eq!(layer_count(&s), n + 1, "{want:?}: one more layer");
+        let LayerContent::Adjustment(adj) = &active(&s).content else { panic!("{want:?}: an adjustment layer") };
+        assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 }, "{want:?}");
     }
 }
 
@@ -240,25 +247,27 @@ fn indexed_color_still_refuses_a_color_vibrance_stroke_with_the_alert() {
     assert_eq!((layer_count(&s), past(&s)), (n, p), "nothing changes");
 }
 
-/// Neighbor case: an active Vibrance adjustment layer is not the brush's `colorVibrance` kind -
-/// `active_kind` names today's kinds by their command suffix - so the stroke makes a new layer.
+/// Neighbor case: a Vibrance layer made by `layer.newAdjustmentLayer.vibrance` IS the brush's
+/// `colorVibrance` kind, so the stroke paints its mask instead of stacking a second layer.
 #[test]
 fn an_active_vibrance_layer_still_gets_a_new_layer_from_the_brush() {
     let mut s = doc();
     s.execute("layer.newAdjustmentLayer.vibrance", json!({"vibrance": 20})).unwrap();
-    let (id, n) = (active(&s).id, layer_count(&s));
-    let r = s.execute(CMD, dab("colorVibrance")).unwrap();
-    assert_eq!(r["created"], json!(true), "not a mask stroke");
-    assert_eq!(layer_count(&s), n + 1);
-    assert_ne!(active(&s).id, id);
+    let (id, n, p) = (active(&s).id, layer_count(&s), past(&s));
+    assert_eq!(mask_at(&s, 600, 450), 255.0, "Layer > New Adjustment Layer reveals the whole layer");
+    let r = s.execute(CMD, json!({"kind": "colorVibrance", "subtract": true, "points": [[600, 450, 1.0]], "size": 100, "hardness": 1.0})).unwrap();
+    assert_eq!(r["created"], json!(false), "a mask stroke, not a new layer");
+    assert_eq!((layer_count(&s), past(&s)), (n, p + 1), "no new layer, one more state");
+    assert_eq!(active(&s).id, id, "the same layer stays active");
     let LayerContent::Adjustment(adj) = &active(&s).content else { panic!("an adjustment layer") };
-    assert_eq!(*adj, Adjustment::Vibrance { vibrance: 100.0, saturation: 0.0 }, "the new layer, not the active one");
+    assert_eq!(*adj, Adjustment::Vibrance { vibrance: 20.0, saturation: 0.0 }, "the active layer keeps its own values");
+    assert_eq!(mask_at(&s, 600, 450), 0.0, "the dab painted the mask of the ACTIVE layer");
+    assert_eq!(mask_at(&s, 900, 450), 255.0, "the rest of the mask stays");
 }
 
 /// Neighbor case: the kinds that exist keep their measured starting values next to the new entry.
 #[test]
 fn existing_entries_keep_their_starting_values() {
-    assert_eq!(starting_adjustment("levels", ColorMode::Rgb).unwrap(), starting_adjustment("levels", ColorMode::Rgb).unwrap());
     let Adjustment::Levels { .. } = starting_adjustment("levels", ColorMode::Rgb).unwrap() else { panic!("levels") };
     let Adjustment::Exposure { exposure, offset, gamma } = starting_adjustment("exposure", ColorMode::Rgb).unwrap() else { panic!("exposure") };
     assert_eq!((exposure, offset, gamma), (1.0, 0.0, 1.0));
