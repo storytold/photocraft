@@ -132,7 +132,7 @@ fn gradient_params(t: &Descriptor) -> Option<Map<String, Value>> {
     // layer's own interpolation.
     match g.get("Intr").map(num) {
         None => {}
-        Some(Some(i)) if i == 4096.0 => {
+        Some(Some(4096.0)) => {
             if p.get("style").is_some_and(|s| s == "linear") {
                 p.insert("method".into(), "classic".into());
                 p.insert("smoothness".into(), json!(100));
