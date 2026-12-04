@@ -567,5 +567,8 @@ mod move_drag_cursor_tests;
 #[path = "move_quick_mask_cursor_tests.rs"]
 mod move_quick_mask_cursor_tests;
 #[cfg(test)]
+#[path = "../snap_distance_tests.rs"]
+mod snap_distance_tests;
+#[cfg(test)]
 #[path = "../snap_off_lines_tests.rs"]
 mod snap_off_lines_tests;
