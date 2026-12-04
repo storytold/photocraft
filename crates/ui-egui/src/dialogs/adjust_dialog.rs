@@ -12,12 +12,18 @@
 //! [`take`] is the one entry the result pump calls each pass: it answers the editor's asks, follows a retarget, and
 //! turns the host's OK or Cancel into the command, the Actions step hooks and the remembered settings.
 
+use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
 use craft::imaging::ui::adjust::{AdjustDialogCx, CurvesPanel, HostedAdjustDialog as FrameworkDialog, ToneChannels, TonePicker};
 use craft::theme::Srgba;
-use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Sampler as _, Show as _, pressed};
+use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog};
+use craft::ui::patterns::form_dialogs::FormDialog;
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::Initial;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use photocraft_doc::ColorMode;
 use photocraft_engine::channel_cmds::ToneTarget;
@@ -31,8 +37,142 @@ use crate::tone::{self, HistSource};
 
 const PREFIX: &str = "image.adjustments.";
 
-/// The hosted adjustment dialog the app opens.
-pub(crate) type HostedAdjustDialog = FrameworkDialog<DialogValue, AdjustAsk>;
+/// The shared adjustment host, with a side-button form for Exposure.
+pub(crate) struct HostedAdjustDialog {
+    inner: FrameworkDialog<DialogValue, AdjustAsk>,
+    exposure: Option<ExposureForm>,
+}
+
+struct ExposureForm {
+    open: bool,
+    held: HeldAnswer<DialogValue>,
+    comparing: bool,
+    canvas: Option<egui::Id>,
+    setup: Arc<Mutex<EditorSetup>>,
+}
+
+impl Deref for HostedAdjustDialog {
+    type Target = FrameworkDialog<DialogValue, AdjustAsk>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl DerefMut for HostedAdjustDialog {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+impl HostedAdjustDialog {
+    pub(crate) fn is_comparing(&self) -> bool {
+        self.exposure.as_ref().map_or_else(|| self.inner.is_comparing(), |form| form.comparing)
+    }
+
+    fn take_ok(&mut self) -> Option<DialogValue> {
+        match &mut self.exposure {
+            Some(form) => form.held.take(),
+            None => self.inner.take_ok(),
+        }
+    }
+
+    fn answer_ok(&mut self, answer: Result<(), Label>) {
+        match &mut self.exposure {
+            Some(form) => {
+                form.held.answer(answer);
+            }
+            None => self.inner.answer_ok(answer),
+        }
+    }
+}
+
+impl StackDialog for HostedAdjustDialog {
+    type Result = DialogValue;
+
+    fn id(&self) -> DialogId {
+        self.inner.id()
+    }
+
+    fn key(&self) -> Option<&str> {
+        self.inner.key()
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
+        let Some(form) = &mut self.exposure else { return self.inner.confirm(ctx) };
+        if form.held.is_accepted() {
+            return form.held.finish();
+        }
+        if !form.held.is_waiting() {
+            form.held.file(self.inner.value().clone());
+        }
+        None
+    }
+
+    fn held_state(&self) -> Option<HeldOk> {
+        match &self.exposure {
+            Some(form) => form.held.state(),
+            None => self.inner.held_state(),
+        }
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        self.inner.json_fields()
+    }
+
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        self.inner.set_json_field(ctx, field, value)
+    }
+
+    fn cancelled(&mut self, ctx: &egui::Context) {
+        self.inner.cancelled(ctx);
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        let Some(form) = &mut self.exposure else { return self.inner.show(ui, stack) };
+        let mut preview = self.inner.is_previewing();
+        if stack.top() == Some(self.inner.id()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
+            preview = !preview;
+            let announcement = if preview { tl!("Preview on").to_string() } else { tl!("Preview off").to_string() };
+            announce(ui.ctx(), announcement, Politeness::Polite);
+        }
+
+        let before = self.inner.value();
+        let mut value = before.clone();
+        let mut comparing = false;
+        let reset = reset_target("exposure".into());
+        let stale = form.setup.lock().map_or(true, |setup| setup.stale);
+        let shown = FormDialog::new(tl!("Exposure").to_string(), Bind::bound(&mut value))
+            .opened(Bind::bound(&mut form.open))
+            .button_place(ButtonPlace::Side)
+            .shaped(|dialog| dialog.initial_focus(Initial::FirstField))
+            .reset_with(|current, opening, _| reset(opening, current))
+            .held(&mut form.held)
+            .footer_extra(|ui| {
+                let shown = Checkbox::new(Bind::bound(&mut preview)).label(tl!("Preview (Alt+P)").to_string()).show(ui);
+                comparing = preview && pressed(&shown.response);
+            })
+            .show(ui, |ui, cx, value| {
+                if let Some(canvas) = form.canvas {
+                    cx.keep_view_open(canvas);
+                }
+                if stale {
+                    ui.label(tl!("The adjustment target is missing or unavailable.").to_string());
+                } else if adjust_editors::exposure_dialog_rows(ui, &mut value.value) {
+                    cx.accept();
+                }
+                true
+            });
+        form.comparing = comparing;
+        if &value != before {
+            *self.inner.value_mut() = value;
+        }
+        if preview != self.inner.is_previewing() {
+            let _ = self.inner.set_json_field(ui.ctx(), "preview", Value::Bool(preview));
+        }
+        shown.accepted.map(DialogResult::Ok).or(shown.closed.map(|_| DialogResult::Cancel))
+    }
+}
 
 /// What the hosted dialog holds: the editor's value and the context it converts to the command's parameters in, so
 /// the dialog lists its own parameters. The context is not the user's to edit: an opening or a retarget seeds it.
@@ -372,7 +512,7 @@ fn last_confirmed(app: &PhotocraftApp, kind: &str) -> Option<Value> {
 /// Opens the dialog for `command` at the kind's neutral settings, except the [`KEEPS_LAST`] ones,
 /// which keep their last confirmed value.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    let id = open_neutral(app, command).ok_or_else(|| refusal(app, command))?;
+    let id = open_with_params_checked(app, command, &json!({})).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
     let kind = command.strip_prefix(PREFIX).unwrap_or_default();
     let last = last_confirmed(app, kind);
     let kept: Map<String, Value> = KEEPS_LAST
@@ -389,10 +529,15 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
     Ok(id)
 }
 
-/// Why `command` has no dialog to open: no document, or no adjustment of that name.
+/// Why `command` has no dialog to open when the editor gave no reason of its own: no document, or no adjustment of
+/// that name.
 fn refusal(app: &PhotocraftApp, command: &str) -> String {
     if app.session.active().is_none() { "no document".to_string() } else { format!("{command} has no dialog") }
 }
+
+/// Why a dialog did not open: `Some` is the editor's refusal of these parameters, to show the user (a CMYK Channel
+/// Mixer, #8047); `None` means there is no dialog for them.
+pub(crate) type Refused = Option<String>;
 
 /// Opens a neutral adjustment dialog using the current edit target.
 pub fn open_neutral(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> {
@@ -402,7 +547,12 @@ pub fn open_neutral(app: &mut PhotocraftApp, command: &str) -> Option<DialogId> 
 /// Seed an Action's dialog only after resolving its recorded target, so document-space
 /// defaults cannot overwrite the target's neutral grayscale values.
 pub(crate) fn open_with_params(app: &mut PhotocraftApp, command: &str, params: &Value) -> Option<DialogId> {
-    let params = if params.is_null() { json!({}) } else { Value::Object(params.as_object()?.clone()) };
+    open_with_params_checked(app, command, params).ok()
+}
+
+/// [`open_with_params`], with the reason it did not open.
+pub(crate) fn open_with_params_checked(app: &mut PhotocraftApp, command: &str, params: &Value) -> Result<DialogId, Refused> {
+    let params = if params.is_null() { json!({}) } else { Value::Object(params.as_object().ok_or(None)?.clone()) };
     let params = complete_params(app, command, &params).unwrap_or(params);
     let mut params = app.with_mask_target(command, params);
     if params.get("target").is_none()
@@ -414,13 +564,20 @@ pub(crate) fn open_with_params(app: &mut PhotocraftApp, command: &str, params: &
     open_hosted(app, command, params, None, None)
 }
 
-/// Reopen a captured Smart Filter with document-colour defaults, independent of channel targeting.
-/// Only the caller's validated snapshot may supply the Smart Filter target.
+/// [`open_smart_filter_checked`] without the reason (the tests' form).
+#[cfg(test)]
 pub(crate) fn open_smart_filter(app: &mut PhotocraftApp, command: &str, params: &Value, target: Value) -> Option<DialogId> {
+    open_smart_filter_checked(app, command, params, target).ok()
+}
+
+/// Reopen a captured Smart Filter with document-colour defaults, independent of channel targeting.
+/// Only the caller's validated snapshot may supply the Smart Filter target. When it does not open, the reason: the
+/// Layers panel shows an editor's refusal (#8047).
+pub(crate) fn open_smart_filter_checked(app: &mut PhotocraftApp, command: &str, params: &Value, target: Value) -> Result<DialogId, Refused> {
     let completed = complete_params(app, command, params);
     let mut recorded = completed.as_ref().unwrap_or(params).as_object().cloned().unwrap_or_default();
     recorded.retain(|key, _| !key.starts_with("__"));
-    let index = target.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok())?;
+    let index = target.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or(None)?;
     open_hosted(app, command, Value::Object(recorded), Some((index, target)), Some(params.clone()))
 }
 
@@ -439,12 +596,12 @@ struct Seeded {
 /// `colors` row kept. With `normalized` (a Smart Filter edit: the captured parameters) those then replace the parameters
 /// through the engine's own reading of them, so a Lab `lightness` default cannot be read over recorded `points`. An
 /// unresolved Levels/Curves target opens with defaults and seeds again in [`take`] once it resolves.
-fn seed(app: &PhotocraftApp, kind: &str, recorded: &Value, smart: Option<&(usize, Value)>, normalized: Option<&Value>) -> Option<Seeded> {
+fn seed(app: &PhotocraftApp, kind: &str, recorded: &Value, smart: Option<&(usize, Value)>, normalized: Option<&Value>) -> Result<Seeded, Refused> {
     let resolved = target_context(app, smart, recorded);
     let valid_target = !matches!(kind, "levels" | "curves") || resolved.is_ok();
     let target = resolved.unwrap_or_else(|_| ToneTarget { layer: app.session.active().and_then(|s| s.active_layer), channel: None });
     let mode = curve_mode(app, kind, &target);
-    let defaults = if valid_target { Some(photocraft_engine::adjust_params::default_for(kind, mode).ok()?) } else { None };
+    let defaults = if valid_target { Some(photocraft_engine::adjust_params::default_for(kind, mode).map_err(|_| None)?) } else { None };
     let tone_kind = matches!(kind, "levels" | "curves");
     let gray_target = tone_kind && target.channel.as_ref().is_some_and(|c| c.gray.is_some());
     let color_set = if tone_kind { target.channel.as_ref().and_then(|c| c.components) } else { None };
@@ -502,8 +659,19 @@ fn seed(app: &PhotocraftApp, kind: &str, recorded: &Value, smart: Option<&(usize
     }
     let base = Value::Object(params);
     let cx = value_cx(mode, target.channel.clone(), base.clone());
-    let value = values::from_params(kind, &base, &cx).or_else(|_| values::from_params(kind, &Value::Object(defaults_only), &cx)).unwrap_or_default();
-    Some(Seeded { value, cx, target, mode, unresolved: !valid_target })
+    // A CMYK Channel Mixer has no framework editor yet (#8047): no dialog, rather than RGB sliders over its inks. Checked
+    // before the defaults fallback too, which in an RGB or Lab document reads (RGB defaults) and would open the RGB
+    // editor over a Smart Filter's ink keys.
+    let value = match values::from_params(kind, &base, &cx) {
+        Err(err) if err == values::CMYK_MIXER_UNAVAILABLE => return Err(Some(err)),
+        read => read.or_else(|_| values::from_params(kind, &Value::Object(defaults_only), &cx)),
+    };
+    let value = match value {
+        Ok(value) => value,
+        Err(err) if err == values::CMYK_MIXER_UNAVAILABLE => return Err(Some(err)),
+        Err(_) => AdjustValue::default(),
+    };
+    Ok(Seeded { value, cx, target, mode, unresolved: !valid_target })
 }
 
 /// Whether the kind's editor shows a histogram.
@@ -554,7 +722,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         swatches: adjust_editors::swatches(app),
         tone: None,
         stale: false,
-        reported_clipping: Default::default(),
+        reported_clipping: Arc::new(Mutex::new(None)),
     }
 }
 
@@ -593,9 +761,9 @@ fn reset_target(kind: String) -> impl Fn(&DialogValue, &DialogValue) -> DialogVa
 }
 
 /// Opens the dialog for `command` over `recorded` parameters (and a captured Smart Filter's `smart` index and target).
-fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: Option<(usize, Value)>, normalized: Option<Value>) -> Option<DialogId> {
-    let kind = command.strip_prefix(PREFIX).filter(|k| adjust_editors::has_editor(k))?.to_owned();
-    let spec = photocraft_engine::commands::find(command)?;
+fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: Option<(usize, Value)>, normalized: Option<Value>) -> Result<DialogId, Refused> {
+    let kind = command.strip_prefix(PREFIX).filter(|k| adjust_editors::has_editor(k)).ok_or(None)?.to_owned();
+    let spec = photocraft_engine::commands::find(command).ok_or(None)?;
     let seeded = seed(app, &kind, &recorded, smart.as_ref(), normalized.as_ref())?;
     // A dialog this one replaces on the host ends its Actions step with it.
     if let Some(previous) = app.adjust_open.take()
@@ -608,7 +776,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
     let gray = gray_context(app, &kind, &seeded.target);
     let dynamic = app.session.prefs().interface.dynamic_color_sliders;
     let value = DialogValue { value: seeded.value, cx: seeded.cx };
-    let mut dialog = HostedAdjustDialog::new(
+    let mut dialog = FrameworkDialog::new(
         format!("photocraft.adjust.{kind}"),
         super::filter_dialog::title_of(spec.label),
         value,
@@ -618,13 +786,15 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
     .reset_with(reset_target(kind.clone()))
     .json_form(json_form)
     .held_ok();
-    if let Some(idx) = app.session.active_index() {
-        dialog = dialog.canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
+    let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
+    if let Some(canvas) = canvas {
+        dialog = dialog.canvas(canvas);
     }
     if kind == "curves" {
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
     }
-    let id = app.framework.dialogs.open(dialog);
+    let exposure = (kind == "exposure").then(|| ExposureForm { open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });
+    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure });
     app.adjust_open = Some(OpenAdjust {
         id,
         kind,
@@ -639,14 +809,14 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         recorded,
         normalized,
     });
-    Some(id)
+    Ok(id)
 }
 
 /// Opens the dialog for `command` at the settings last confirmed in it (Photoshop's ⌥ plus the
 /// adjustment's shortcut, ⌥⌘L / ⌥⌘M, #8900), or at the neutral ones when there are none or they
 /// don't fit the current colour mode.
 pub fn open_last(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    let id = open_neutral(app, command).ok_or_else(|| refusal(app, command))?;
+    let id = open_with_params_checked(app, command, &json!({})).map_err(|reason| reason.unwrap_or_else(|| refusal(app, command)))?;
     let kind = command.strip_prefix(PREFIX).unwrap_or_default();
     let Some(open) = app.adjust_open.as_ref().filter(|open| open.id == id) else { return Ok(id) };
     if matches!(kind, "levels" | "curves") && open.unresolved {
@@ -753,7 +923,7 @@ pub(crate) fn smart_filter_params(app: &PhotocraftApp, open: &OpenAdjust, value:
 /// dialog edits and writes the weights into the value; a colour well opens the Color Picker as the dialog's child; the
 /// colour it answers with goes into the value.
 fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
-    let Some(asks) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id).map(HostedAdjustDialog::take_asks) else { return };
+    let Some(asks) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id).map(|dialog| dialog.take_asks()) else { return };
     for ask in asks {
         match ask {
             AdjustAsk::Auto => {
@@ -802,7 +972,7 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
         if resolved.is_err() {
             return;
         }
-        let Some(seeded) = seed(app, &open.kind, &open.recorded, open.smart_filter.as_ref(), open.normalized.as_ref()) else { return };
+        let Ok(seeded) = seed(app, &open.kind, &open.recorded, open.smart_filter.as_ref(), open.normalized.as_ref()) else { return };
         let kind = open.kind.clone();
         let setup = build_setup(app, &kind, &seeded.target, seeded.mode, false);
         let Some(open) = app.adjust_open.as_mut() else { return };
@@ -833,15 +1003,23 @@ fn follow_target(app: &mut PhotocraftApp, id: DialogId) {
     (open.mode, open.target, open.picker_base, open.picked) = (smart_mode, target, None, None);
 }
 
-/// Authorizes and runs the confirmed command (one history step), then remembers the settings.
-fn run_confirmed(app: &mut PhotocraftApp, ctx: &egui::Context, open: &OpenAdjust, value: &DialogValue, edited: bool) -> Result<(), String> {
+/// What OK on the open dialog runs, `(command, its params, the dialog's params)`: the adjustment command on the dialog's
+/// value, or for a Smart Filter edit the command that replaces the captured filter. OK and the CPU proxy preview
+/// (`canvas::ensure_filter_preview`) both take it from here, so the preview is what OK commits.
+pub(crate) fn confirmed_command(app: &PhotocraftApp, open: &OpenAdjust, value: &DialogValue, edited: bool) -> Result<(String, Value, Value), String> {
     let params = match open.smart_filter {
         Some(_) => smart_filter_params(app, open, value, edited)?,
         None => value.params(edited),
     };
-    crate::actions::authorize_panel_preview(app, open.id, &open.command, &params)?;
     let captured = open.smart_filter.as_ref().map_or(Value::Null, |(_, target)| target.clone());
     let (command, run_params) = crate::smart_ui::confirm_command(app, &captured, open.command.clone(), params.clone())?;
+    Ok((command, run_params, params))
+}
+
+/// Authorizes and runs the confirmed command (one history step), then remembers the settings.
+fn run_confirmed(app: &mut PhotocraftApp, ctx: &egui::Context, open: &OpenAdjust, value: &DialogValue, edited: bool) -> Result<(), String> {
+    let (command, run_params, params) = confirmed_command(app, open, value, edited)?;
+    crate::actions::authorize_panel_preview(app, open.id, &open.command, &params)?;
     // The editor Record Again opened answers the step it was opened for, not a new run of the command.
     if crate::actions::record_again::owns_dialog(app, open.id) {
         crate::actions::record_again::confirm(app, open.id, &command, run_params)?;
@@ -907,3 +1085,6 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

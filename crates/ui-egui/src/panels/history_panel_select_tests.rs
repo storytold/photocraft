@@ -55,11 +55,11 @@ fn current_key(app: &PhotocraftApp) -> HistoryKey {
 }
 
 fn snapshots(app: &PhotocraftApp) -> usize {
-    app.session.active().unwrap().snapshots.len()
+    app.session.active().unwrap().snapshots().len()
 }
 
 fn last_snapshot(app: &PhotocraftApp) -> u64 {
-    app.session.active().unwrap().snapshots.last().unwrap().id
+    app.session.active().unwrap().snapshots().last().unwrap().id
 }
 
 fn top_pixel(app: &PhotocraftApp) -> [f32; 4] {
@@ -169,7 +169,7 @@ fn snapshot_rows_select_rename_and_delete() {
 
     apply(&mut app, HistoryEvent::rename(id, "Lesson start"));
     assert_eq!(app.perf.last_command, "history.renameSnapshot");
-    let names: Vec<String> = app.session.active().unwrap().snapshots.iter().skip(1).map(|s| s.name.clone()).collect();
+    let names: Vec<String> = app.session.active().unwrap().snapshots().iter().skip(1).map(|s| s.name.clone()).collect();
     assert_eq!(names, ["Lesson start"]);
 
     let kept = steps(&app);
@@ -338,7 +338,7 @@ fn a_new_state_at_the_history_limit_deselects_the_snapshot() {
     let mut app = app();
     app.run("history.newSnapshot", json!({})).unwrap();
     // What a click on the snapshot row does: the command, then the selection at the state it made.
-    let id = app.session.active().unwrap().snapshots[0].id;
+    let id = app.session.active().unwrap().snapshots()[0].id;
     app.run("history.selectSnapshot", json!({"snapshot": id})).unwrap();
     select_snapshot(&mut app, id);
     assert_eq!(selected_snapshot(&app), Some(id), "the snapshot is selected");
@@ -417,6 +417,43 @@ fn the_first_snapshot_row_follows_the_option() {
     }
 }
 
+/// #12845: the source column marks the open snapshot row by default, still when the states have
+/// filled up and fallen off, and nothing once that row is deleted.
+#[test]
+fn the_source_icon_starts_on_the_open_snapshot_row() {
+    let mut app = app();
+    assert!(matches!(history::source_key(app.session.active().unwrap()), Some(HistoryKey::Snapshot(0))), "the open snapshot row");
+    app.session.active_mut().unwrap().history.max_states = 2;
+    for _ in 0..4 {
+        app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    }
+    let st = app.session.active().unwrap();
+    assert!(st.history.entries().first().is_some_and(|label| label != "New"), "older states fell off: {:?}", st.history.entries());
+    assert!(matches!(history::source_key(st), Some(HistoryKey::Snapshot(0))), "still the open snapshot row");
+    assert!(rows(st).iter().any(|r| matches!(r.key, HistoryKey::Snapshot(0))), "the row is listed");
+    // Deleting that row leaves the panel with no source icon at all.
+    app.run("history.deleteSnapshot", json!({"snapshot": 0})).unwrap();
+    assert_eq!(history::source_key(app.session.active().unwrap()), None, "no source until one is set");
+    app.run("history.setSource", json!({"state": 0})).unwrap();
+    assert!(matches!(history::source_key(app.session.active().unwrap()), Some(HistoryKey::State(_))), "a state row again");
+}
+
+/// #12845: the source column answers a click. Clicking a snapshot row's source box sends
+/// `history.setSource {snapshot}` and the panel marks that row; a state row wins again when it is
+/// clicked.
+#[test]
+fn a_click_on_a_snapshot_source_box_makes_it_the_source() {
+    let mut app = app();
+    let state_row = state_key(&app, 1);
+    apply(&mut app, HistoryEvent::SetSource(state_row));
+    assert!(matches!(history::source_key(app.session.active().unwrap()), Some(HistoryKey::State(_))), "a state row first");
+    apply(&mut app, HistoryEvent::SetSource(HistoryKey::Snapshot(0)));
+    assert!(matches!(history::source_key(app.session.active().unwrap()), Some(HistoryKey::Snapshot(0))), "the open snapshot row");
+    let current_row = current_key(&app);
+    apply(&mut app, HistoryEvent::SetSource(current_row));
+    assert!(matches!(history::source_key(app.session.active().unwrap()), Some(HistoryKey::State(_))), "the current state row");
+}
+
 /// Snapshot thumbnails belong to the snapshot's document (#6087): a document reopened with the same id (a
 /// `.pcraft` keeps it) gets fresh ones rather than the closed document's, even before the views are synced.
 #[test]
@@ -433,7 +470,7 @@ fn snapshot_thumbnails_follow_their_document() {
     assert_eq!(first, revision(&app), "the same picture keeps its revision");
     // The revision follows the snapshot document's `Arc` address, so each closed document stays alive for the
     // test: a freed address handed to the next document would read as the same picture.
-    let mut closed = vec![app.session.active().unwrap().snapshots[0].doc.clone()];
+    let mut closed = vec![app.session.active().unwrap().snapshots()[0].doc.clone()];
     // Closed and reopened with the same id.
     app.session.close(0);
     app.sync_views();
@@ -442,7 +479,7 @@ fn snapshot_thumbnails_follow_their_document() {
     let reopened = revision(&app);
     assert_ne!(reopened, first);
     // Closed and reopened with no sync in between: still a fresh one.
-    closed.push(app.session.active().unwrap().snapshots[0].doc.clone());
+    closed.push(app.session.active().unwrap().snapshots()[0].doc.clone());
     app.session.close(0);
     app.session.add_document(doc, None);
     assert_ne!(revision(&app), reopened);

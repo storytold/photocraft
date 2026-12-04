@@ -6,7 +6,7 @@
 //! tracked by id, not tab index, so closing one elsewhere while the prompt is up can't retarget it.
 
 use craft::quit::{CloseAnswer, CloseScope};
-use craft::ui::dialog::{DialogResult, UnsavedAnswer, UnsavedChangesDialog};
+use craft::ui::dialog::{DialogResult, HostedUnsavedChangesDialog, UnsavedAnswer, UnsavedChangesDialog};
 use craft::ui::shell::embed::CloseDecision;
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
@@ -306,7 +306,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // The answer of the open question. The host reports `Cancel` only for a question it closed from
     // outside (a control client's cancel): the client wants the prompt dropped like Esc would.
-    let result = match app.framework.dialogs.take::<UnsavedChangesDialog>() {
+    let result = match app.framework.dialogs.take::<HostedUnsavedChangesDialog>() {
         Some(DialogResult::Ok(given)) => Some((answer_choice(given), given.apply_to_all)),
         Some(_) => Some((Answer::Cancel, false)),
         None => None,
@@ -328,11 +328,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    if !app.framework.dialogs.is_open::<UnsavedChangesDialog>() {
+    if !app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>() {
         let remaining = app.discard.as_ref().map_or(1, |p| p.docs.len());
         // Apply to All is offered only while several documents are left, and never for a revert:
         // the dialog decides from `remaining` and the scope.
-        app.framework.dialogs.open(UnsavedChangesDialog::new(scope, name).remaining(remaining));
+        app.framework.dialogs.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, name).remaining(remaining)));
         if let Some(p) = app.discard.as_mut() {
             p.asked = Some(doc);
         }
@@ -353,14 +353,14 @@ fn scope_of(id: &str) -> CloseScope {
 /// quitting replaced it, or its front document moved on. The result the host keeps for it is
 /// dropped here so it is not taken as an answer.
 fn close_stale_question(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if !app.framework.dialogs.is_open::<UnsavedChangesDialog>() {
+    if !app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>() {
         return;
     }
     let front = app.discard.as_ref().and_then(|p| p.docs.first().copied());
     let asked = app.discard.as_ref().and_then(|p| p.asked);
     if front.is_none() || front != asked {
-        app.framework.dialogs.cancel::<UnsavedChangesDialog>(ctx);
-        let _ = app.framework.dialogs.take::<UnsavedChangesDialog>();
+        app.framework.dialogs.cancel::<HostedUnsavedChangesDialog>(ctx);
+        let _ = app.framework.dialogs.take::<HostedUnsavedChangesDialog>();
     }
 }
 
@@ -415,6 +415,43 @@ pub(crate) fn authorize_save(app: &PhotocraftApp, from_control: bool) -> Result<
         Some(authorize) => authorize("file.save", &params),
         None if gate.is_some() => Ok(()),
         None => Err("automation command `file.save` is refused: no automation policy is available to judge it".into()),
+    }
+}
+
+/// The id the control channel knows the prompt by: `ui.inspect` lists it under this id, and `ui.dialog.confirm` and
+/// `ui.dialog.cancel` answer it by it (docs/control-protocol.md, #4920, #15544).
+pub const CONTROL_ID: &str = "discard";
+
+/// The host's id of the open question, for a control request naming [`CONTROL_ID`].
+pub(crate) fn host_id(app: &PhotocraftApp) -> Option<craft::ui::dialog::DialogId> {
+    app.framework.dialogs.get::<HostedUnsavedChangesDialog>().map(craft::ui::dialog::StackDialog::id)
+}
+
+/// Lists the open question in `dialogs` (the host's `ui.inspect` entries) under [`CONTROL_ID`], its fields adding the
+/// command it holds back, the document it asks about, how many are left to answer, the choices `ui.dialog.confirm`
+/// takes and the default one.
+pub(crate) fn describe(app: &PhotocraftApp, dialogs: &mut Value) {
+    let Some(key) = host_id(app).map(|id| id.value().to_string()) else { return };
+    let Some(entry) = dialogs.as_array_mut().and_then(|list| list.iter_mut().find(|d| d["id"] == key.as_str())) else { return };
+    entry["id"] = json!(CONTROL_ID);
+    let Some(p) = app.discard.as_ref() else { return };
+    let name = p.docs.first().and_then(|&doc| index_of(app, doc)).and_then(|i| app.session.documents().get(i)).map(|d| d.doc.name.clone());
+    let reverts = p.id == "file.revert";
+    let choices: &[&str] = match (reverts, p.docs.len() > 1) {
+        (true, _) => &["dontSave", "cancel"],
+        (false, false) => &["save", "dontSave", "cancel"],
+        (false, true) => &["save", "saveAll", "dontSave", "dontSaveAll", "cancel"],
+    };
+    let described = json!({
+        "command": p.id,
+        "document": name,
+        "remaining": p.docs.len(),
+        "choices": choices,
+        "default": if reverts { "dontSave" } else { "save" },
+    });
+    match entry.get_mut("fields").and_then(Value::as_object_mut) {
+        Some(fields) => fields.extend(described.as_object().cloned().unwrap_or_default()),
+        None => entry["fields"] = described,
     }
 }
 

@@ -1,6 +1,7 @@
 //! Background full CPU redraws (#4024) on a device: the GPU tests skip when there is no adapter.
 
 use super::*;
+use photocraft_engine::color_cmds::ColorExt;
 use serde_json::json;
 
 struct Gpu {
@@ -215,7 +216,7 @@ fn a_state_drawn_before_the_text_gamma_changed_is_composited_again() {
     settle(&mut g);
     g.harness.state_mut().run("layer.setProps", json!({"layer": layer.0, "visible": false})).expect("hide");
     settle(&mut g);
-    g.harness.state_mut().session.color.settings.blend_text_gamma = 1.0;
+    g.harness.state_mut().session.color_mut().settings.blend_text_gamma = 1.0;
     g.harness.state_mut().run("layer.setProps", json!({"layer": layer.0, "visible": true})).expect("show");
     g.harness.step();
     assert!(g.harness.state().redraws.contains_key(&doc), "served from blocks of the old gamma: {}", g.harness.state().perf.last_refresh);
@@ -231,7 +232,7 @@ fn a_redraw_across_a_text_gamma_change_is_not_kept() {
     let Some(mut g) = gpu_app() else { return };
     let doc = cpu_only_document(g.harness.state_mut(), 4096, 3072);
     let held = start_held_redraw(&mut g, doc);
-    g.harness.state_mut().session.color.settings.blend_text_gamma = 1.0;
+    g.harness.state_mut().session.color_mut().settings.blend_text_gamma = 1.0;
     drop(held);
     settle(&mut g);
     assert!(g.harness.state().kept.entries.is_empty(), "a composite of two gammas was kept");
@@ -243,11 +244,11 @@ fn a_redraw_across_a_text_gamma_change_and_back_is_not_kept() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = gpu_app() else { return };
     let doc = cpu_only_document(g.harness.state_mut(), 4096, 3072);
-    let gamma = g.harness.state().session.color.settings.blend_text_gamma;
+    let gamma = g.harness.state().session.color().settings.blend_text_gamma;
     let held = start_held_redraw(&mut g, doc);
-    g.harness.state_mut().session.color.settings.blend_text_gamma = 1.0;
+    g.harness.state_mut().session.color_mut().settings.blend_text_gamma = 1.0;
     g.harness.step();
-    g.harness.state_mut().session.color.settings.blend_text_gamma = gamma;
+    g.harness.state_mut().session.color_mut().settings.blend_text_gamma = gamma;
     assert!(g.harness.state().redraws.contains_key(&doc), "the redraw finished before the change back");
     drop(held);
     settle(&mut g);
@@ -261,13 +262,13 @@ fn a_hidden_documents_redraw_across_a_text_gamma_change_and_back_is_not_kept() {
     let _gpu = photocraft_testkit::gpu_lock();
     let Some(mut g) = gpu_app() else { return };
     let doc = cpu_only_document(g.harness.state_mut(), 4096, 3072);
-    let gamma = g.harness.state().session.color.settings.blend_text_gamma;
+    let gamma = g.harness.state().session.color().settings.blend_text_gamma;
     let held = start_held_redraw(&mut g, doc);
     g.harness.state_mut().run("file.new", json!({"width": 64, "height": 64})).expect("another document");
     g.harness.step();
-    g.harness.state_mut().session.color.settings.blend_text_gamma = 1.0;
+    g.harness.state_mut().session.color_mut().settings.blend_text_gamma = 1.0;
     g.harness.step();
-    g.harness.state_mut().session.color.settings.blend_text_gamma = gamma;
+    g.harness.state_mut().session.color_mut().settings.blend_text_gamma = gamma;
     g.harness.step();
     assert!(g.harness.state().redraws.contains_key(&doc), "the hidden document's redraw stopped");
     let i = g.harness.state().session.documents().iter().position(|st| st.doc.id == doc).expect("document");
@@ -499,14 +500,16 @@ fn a_canvas_over_the_texture_budget_records_its_reason() {
     assert_eq!(g.harness.state().render_path.history().filter(|c| c.doc == doc).count(), 1, "once, not every frame");
 }
 
-/// Frames until the active document's viewport pages are all rendered and uploaded.
+/// Frames until the active document's viewport pages are all rendered exactly and uploaded.
 fn settle_pages(g: &mut Gpu) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         g.harness.step();
         let app = g.harness.state();
         let id = app.session.active().expect("document").doc.id;
-        if app.streams.get(&id).is_some_and(|s| !s.busy() && s.stats.wanted > 0 && s.stats.ready == s.stats.wanted) {
+        // Exact and current, not only held: a quick preview held with no work outstanding is
+        // replaced by its exact page once a worker is free (runs 46638880944, 46939677017).
+        if app.streams.get(&id).is_some_and(|s| s.stats.wanted > 0 && s.settled()) {
             return;
         }
         assert!(std::time::Instant::now() < deadline, "the viewport pages didn't finish");

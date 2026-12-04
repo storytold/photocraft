@@ -7,6 +7,8 @@
 use serde_json::json;
 
 use craft::behavior::kurbo::{Point, Rect};
+use craft::imaging::ui::select::SelectWords;
+use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::Marquee;
 use craft::ui::contract::Show as _;
 
@@ -85,6 +87,15 @@ pub(crate) fn cancel(app: &mut PhotocraftApp) {
     app.layer_box = None;
 }
 
+/// The marquee's W and H beside the pointer while it is dragged, in the selection marquee's words and units
+/// (Show Transformation Values hides it, as it hides the drag readout).
+pub(crate) fn readout(app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
+    let Some(b) = app.layer_box else { return };
+    let rect = Rect::from_points(Point::new(b.start[0], b.start[1]), Point::new(b.end[0], b.end[1]));
+    let (words, units) = (cx.words::<SelectWords>(), cx.units());
+    cx.readout(vec![(words.width.clone(), units.pixels(rect.width())), (words.height.clone(), units.pixels(rect.height()))]);
+}
+
 /// The marquee being dragged, over the canvas `canvas`.
 pub(crate) fn show(app: &PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect) {
     let Some(b) = app.layer_box else { return };
@@ -130,7 +141,7 @@ mod tests {
         assert!(app.layer_box.is_none());
         // ⇧ adds the second square, dragged up and left from beyond the right edge.
         drag(&mut app, [70.0, 30.0], [50.0, 20.0], egui::Modifiers::SHIFT);
-        let mut sel = app.session.active().unwrap().selected_layers();
+        let mut sel = app.session.active().unwrap().selected_layers().to_vec();
         sel.sort_unstable_by_key(|l| l.0);
         assert_eq!(sel, ids);
     }
@@ -205,3 +216,7 @@ mod tests {
         assert_eq!(app.session.active().unwrap().selected_layers(), vec![paint]);
     }
 }
+
+#[cfg(test)]
+#[path = "move_marquee_readout_tests.rs"]
+mod move_marquee_readout_tests;

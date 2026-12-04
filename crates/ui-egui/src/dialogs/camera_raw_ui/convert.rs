@@ -1,3 +1,4 @@
+use photocraft_engine::color_cmds::ColorExt;
 use std::sync::Arc;
 
 use craft::behavior::PixelSize;
@@ -11,14 +12,7 @@ use serde_json::json;
 /// Camera Raw Defaults › Sharpen For: output sharpening, folded into the Camera Raw step `rest`
 /// as the workflow's Sharpen For is. Returns what it applied.
 pub(super) fn output_sharpening(d: &photocraft_engine::prefs::RawDefaults, rest: &mut CameraRaw) -> Vec<&'static str> {
-    match d.sharpen_for.preset() {
-        Some((amount, radius)) if rest.sharpen_amount == 0.0 => {
-            rest.sharpen_amount = amount;
-            rest.sharpen_radius = radius;
-            vec!["sharpenFor"]
-        }
-        _ => Vec::new(),
-    }
+    if d.apply_output_sharpening(rest) { vec!["sharpenFor"] } else { Vec::new() }
 }
 
 /// The Camera Raw Defaults [`apply_raw_conversions`] applies. Resolution is not among them: the
@@ -201,7 +195,7 @@ fn open_session(
         Coverage::None => None,
     };
     let source = photocraft_engine::color_cmds::composite_profile(&st.doc);
-    let display = app.session.color.canvas_display(&st.doc).map_err(|e| e.to_string())?;
+    let display = app.session.color().canvas_display(&st.doc).map_err(|e| e.to_string())?;
     let lab_transform = craft::cms::cached(&source, craft::cms::Builtin::LabD50.profile(), Default::default()).map_err(|e| e.to_string())?;
     let scope_transform = craft::cms::cached(&source, craft::cms::Builtin::Srgb.profile(), Default::default()).map_err(|e| e.to_string())?;
     let float = surf.format().sample == photocraft_color::SampleType::F32;
