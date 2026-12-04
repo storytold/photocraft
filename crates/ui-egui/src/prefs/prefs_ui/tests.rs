@@ -1756,6 +1756,64 @@ fn reset_section_on_type_keeps_the_favourite_fonts() {
     assert_eq!(stored(&store)["type"]["favoriteFonts"], json!(["Bebas Neue"]));
 }
 
+/// Artboard settings share the Preferences draft, including changes from the window's colour picker.
+#[test]
+fn artboard_guide_controls_gate_inactive_edits_and_keep_choices_on_reopen() {
+    use crate::color_picker_ui::{self, PickWindow};
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (_, store) = app_with_store();
+    let mut h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 900.0), |_| {});
+    let inactive = ["Inactive artboard guide color", "Inactive artboard guide style", "Choose inactive artboard guide color"];
+    for label in inactive {
+        assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+    }
+    h.get_by_label("Show Inactive Artboard Guides").click();
+    h.run_steps(3);
+    for label in inactive {
+        assert!(!h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+    }
+    h.get_by_role_and_label(Role::ComboBox, inactive[0]).click();
+    h.run_steps(2);
+    h.get_by_label("Green").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ComboBox, "Artboard guide style").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ListBoxOption, "Dashed Lines").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ComboBox, inactive[0]).click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ListBoxOption, "Custom…").click();
+    h.run_steps(3);
+    assert!(color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Show Inactive Artboard Guides").click();
+    h.run_steps(3);
+    assert!(h.get_by_label(inactive[0]).accesskit_node().is_disabled());
+    assert_eq!(h.get_by_label(inactive[0]).accesskit_node().value().as_deref(), Some("Green"));
+    h.get_by_label("Show Inactive Artboard Guides").click();
+    h.run_steps(3);
+    h.get_by_label("Choose artboard guide color").click();
+    h.run_steps(3);
+    assert!(color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
+    let dialog = h.state().top_dialog().expect("artboard colour picker");
+    color_picker_ui::testing::set_color(h.state_mut(), dialog, "#123456");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Artboard guide color").accesskit_node().value().as_deref(), Some("Custom…"));
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let reopened = app_on(&store);
+    let prefs = &reopened.session.prefs().guides_grid_and_slices;
+    assert_eq!(prefs.artboard_guide_color, "#123456");
+    assert_eq!(prefs.artboard_guide_style, prefs::GuideLineStyle::Dashed);
+    assert!(prefs.show_inactive_artboard_guides);
+    assert_eq!(prefs.inactive_artboard_guide_color, "#4aff4a");
+    assert_eq!(prefs.inactive_artboard_guide_style, prefs::GuideLineStyle::Dashed);
+}
+
 /// #13588: a scratch disk's Browse… asks for a folder and fills that disk's path in the window's draft only; a
 /// cancelled Browse keeps it, and the system's temporary folder has no Browse.
 #[test]

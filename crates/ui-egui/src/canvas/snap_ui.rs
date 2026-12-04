@@ -38,18 +38,28 @@ pub(crate) struct SnapCache {
     targets: Arc<SnapTargets>,
 }
 
-/// Whether a drag now would run as the Move tool: the Move tool is selected, or Cmd is held with a
-/// tool that hands its press to the Move stand-in. Read before the press so the targets do not
-/// change at it.
+/// Whether the Move tool owns the drag or would accept a press at the current modifiers.
 fn moves_as_move_tool(app: &PhotocraftApp) -> bool {
-    app.ui.tool == Tool::Move || (crate::canvas::tools::takes_command_stand_in(app.ui.tool) && craft::ui::runtime::pointer::mods(app.ctx()).cmd)
+    if app.ui.tool == Tool::Move {
+        return true;
+    }
+    let mods = craft::ui::runtime::pointer::mods(app.ctx());
+    if app.ui.tool == Tool::RotateView {
+        // The host latches a stand-in press, even after Command is released.
+        return app.canvas_tools.mover.has_active_press() || (mods.cmd && !mods.alt && app.ui.transform.is_none());
+    }
+    mods.cmd && crate::canvas::tools::takes_command_stand_in(app.ui.tool)
+}
+
+fn moving_pixels(app: &PhotocraftApp) -> Option<bool> {
+    moves_as_move_tool(app)
+        .then(|| app.canvas_tools.mover.drag_moves_selection().unwrap_or_else(|| crate::move_ui::moves_selected_pixels_with(app, Tool::Move)))
 }
 
 /// The selected pixels move with the drag, so the selection is not a place to snap to (#6290).
-fn selection_moves(app: &PhotocraftApp) -> bool {
-    let pixels = moves_as_move_tool(app) && crate::move_ui::moves_selected_pixels_with(app, Tool::Move);
+fn selection_moves(app: &PhotocraftApp, moving_pixels: bool) -> bool {
     let transform = app.ui.transform.as_ref().is_some_and(|t| crate::transform_tool::moves_selection(app, t));
-    pixels || transform
+    moving_pixels || transform
 }
 
 /// The layers a drag moves or resizes: they are not targets. The selected layers when the Move tool drags and,
@@ -58,8 +68,12 @@ fn selection_moves(app: &PhotocraftApp) -> bool {
 /// does not snap to the text it resizes, #6819), the layers of the open Free Transform and the shape layers the shape
 /// scale box or a corner widget is pressing.
 pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
+    moving_set_for(app, moving_pixels(app))
+}
+
+fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<LayerId> {
     let mut set = Vec::new();
-    if moves_as_move_tool(app)
+    if let Some(moving_pixels) = moving_pixels
         && let Some(st) = app.session.active()
     {
         let moving = app.doc_queries.moving(&app.session, st, || {
@@ -69,7 +83,7 @@ pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
         });
         // Selected pixels float off the selected layers alone (a floating piece never snaps to its own layer), so
         // the layers linked to them stay put and stay targets.
-        if !crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
+        if !moving_pixels {
             set.extend_from_slice(&moving.whole);
         }
         set.extend_from_slice(&moving.selected);
@@ -85,7 +99,7 @@ pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
 }
 
 /// View › Snap To and View › Show › Smart Guides.
-fn options(app: &PhotocraftApp) -> SnapOptions {
+pub(crate) fn options(app: &PhotocraftApp) -> SnapOptions {
     let st = &app.ui.view.snap_to;
     let e = &app.ui.extras;
     let mut o = SnapOptions::default();
@@ -94,7 +108,7 @@ fn options(app: &PhotocraftApp) -> SnapOptions {
     o.grid = st.grid && e.grid;
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
-    o.selection = !selection_moves(app);
+    o.selection = !selection_moves(app, moving_pixels(app).unwrap_or(false));
     o.smart_guides = app.ui.view.shows(app.ui.view.show.smart_guides);
     o
 }
@@ -137,11 +151,21 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
     t
 }
 
-/// The targets of document `idx` without the layers in `exclude`: the one target builder. The same
-/// `Arc` comes back while the document revision, the Snap To options, the grid and `exclude` stay.
-pub(crate) fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTargets> {
+#[cfg(test)]
+fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTargets> {
+    targets_with_options(app, idx, exclude, options(app))
+}
+
+/// Once a Move gesture owns the press, use its actual kind and selection to exclude targets.
+pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: SnapOptions, moving_pixels: bool) -> Arc<SnapTargets> {
+    options.selection = !selection_moves(app, moving_pixels);
+    let exclude = moving_set_for(app, Some(moving_pixels));
+    targets_with_options(app, idx, &exclude, options)
+}
+
+/// Build or reuse the snap targets for a document revision, options, grid and excluded layers.
+fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
-    let options = options(app);
     let grid = grid(app, st);
     let key = Key { doc: st.doc.id, revision: st.revision, options, exclude: exclude.to_vec(), grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]) };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -158,7 +182,8 @@ pub(crate) fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> A
 pub(crate) fn snap(app: &PhotocraftApp, idx: usize) -> Snap {
     let active = app.session.active_index() == Some(idx);
     let exclude = if active { moving_set(app) } else { Vec::new() };
-    Snap::new(targets(app, idx, &exclude), options(app)).whole_pixels(active && pixel_grid(app))
+    let options = options(app);
+    Snap::new(targets_with_options(app, idx, &exclude, options), options).whole_pixels(active && pixel_grid(app))
 }
 
 /// Whether the active document's points round to whole pixels: Preferences › Tools › Snap Vector Tools and

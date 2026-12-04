@@ -87,7 +87,10 @@ mod tests {
         let mut address = String::new();
         std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut address).unwrap();
         let server = zbus::blocking::connection::Builder::address(address.trim()).unwrap().name("org.freedesktop.portal.Desktop").unwrap().build().unwrap();
-        let client = zbus::blocking::connection::Builder::address(address.trim()).unwrap().method_timeout(Duration::from_secs(2)).build().unwrap();
+        // The timeout only bounds a broken test. The fake portal answers OpenFile after reading
+        // the shared file on its own thread; on a loaded CI pod that took over 2 s (run
+        // 46849499194), so a short timeout failed a working call.
+        let client = zbus::blocking::connection::Builder::address(address.trim()).unwrap().method_timeout(Duration::from_secs(60)).build().unwrap();
         (Bus(child), server, client)
     }
 
@@ -139,7 +142,8 @@ mod tests {
                 panic!("OpenFile was not called");
             });
             let (_stop, stopped) = mpsc::channel();
-            assert_eq!(open_on(&client, &owned, &stopped).is_ok(), code == 0);
+            let opened = open_on(&client, &owned, &stopped);
+            assert_eq!(opened.is_ok(), code == 0, "response {code}: {opened:?}");
             let _server = worker.join().unwrap();
             assert_eq!(std::fs::read(&owned.file).unwrap(), if code == 0 { b"<svg >" } else { b"<svg/>" });
         }

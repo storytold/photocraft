@@ -13,8 +13,9 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or("no document open".into())
 }
 /// The Frame tool makes no frame in Bitmap or Indexed Color documents (#13886): the reference
-/// application's drag does nothing there. Only `layer.new.frame` is refused; Frame from Layers,
-/// Convert to Frame and the other `layer.frame.*` commands keep today's behaviour.
+/// application's drag does nothing there. Only `layer.new.frame` uses this predicate; Frame from
+/// Layers has its own mode guard (`frame_from_layers_enabled`, #18163), while Convert to Frame
+/// and the other `layer.frame.*` commands keep today's behaviour.
 fn frames_enabled(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document open")?;
     match st.doc.mode {
@@ -25,6 +26,10 @@ fn frames_enabled(s: &Session) -> std::result::Result<(), String> {
 }
 fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or("select a layer".into())
+}
+fn frame_from_layers_enabled(s: &Session) -> std::result::Result<(), String> {
+    crate::edit_cmds::layer_new_mode_enabled(s)?;
+    has_layer(s)
 }
 /// The enclosing frame, including a frame's selected content.
 pub fn frame_of(doc: &Document, id: LayerId) -> Option<LayerId> {
@@ -457,7 +462,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         CommandSpec {
             menu: &["Layer", "New"],
-            ..spec("layer.new.frameFromLayers", "Frame from Layers", r#"{"layer":id?,"name":str?}"#, has_layer, frame_from_layers)
+            ..spec("layer.new.frameFromLayers", "Frame from Layers", r#"{"layer":id?,"name":str?}"#, frame_from_layers_enabled, frame_from_layers)
         },
         spec(
             "layer.frame.set",
@@ -467,7 +472,10 @@ pub fn specs() -> Vec<CommandSpec> {
             set,
         ),
         CommandSpec { journal: false, ..spec("layer.frame.info", "Frame Info", r#"{"layer":id?}"#, has_doc, query) },
-        spec("layer.frame.convert", "Convert to Frame", r#"{"layer":id?,"name":str?,"width":px?,"height":px?}"#, has_doc, convert),
+        CommandSpec {
+            menu: &["Layer", "New"],
+            ..spec("layer.frame.convert", "Convert to Frame", r#"{"layer":id?,"name":str?,"width":px?,"height":px?}"#, has_doc, convert)
+        },
         spec(
             "layer.frame.setContent",
             "Replace Frame Content",
