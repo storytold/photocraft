@@ -28,15 +28,16 @@ pub(crate) fn new_layer_selection_anchor(doc: &Document, selected: &[LayerId]) -
         return None;
     }
     let index = doc.layers.index();
-    let roots = index.roots(selected);
-    let mut groups =
-        roots.iter().filter_map(|&id| index.parent(id)).filter(|&id| doc.layer(id).is_some_and(|parent| parent.artboard().is_none() && parent.frame.is_none()));
+    let mut groups = selected
+        .iter()
+        .filter_map(|&id| index.parent(id))
+        .filter(|&id| doc.layer(id).is_some_and(|parent| parent.artboard().is_none() && parent.frame.is_none()));
     if let Some(first) = groups.next()
         && groups.any(|id| id != first)
     {
         return None;
     }
-    roots.last().copied()
+    index.roots(selected).last().copied()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -153,9 +153,16 @@ fn separate_ordinary_groups_and_explicit_footer_placements_keep_the_active_ancho
     let (a_id, b_id) = (a.id, b.id);
     let high = pixels("Root above both groups");
     let high_id = high.id;
-    let mut s = setup(vec![group("X", vec![a], true), group("Y", vec![b], true), high]);
+    let upper = group("Y", vec![b], true);
+    let upper_id = upper.id;
+    let mut s = setup(vec![group("X", vec![a], true), upper, high]);
 
     select(&mut s, &[b_id, a_id]);
+    create(&mut s, json!({}), &[0, 1]);
+    assert!(s.undo());
+
+    // Selecting the upper group's header must not erase its child's membership.
+    select(&mut s, &[upper_id, b_id, a_id]);
     create(&mut s, json!({}), &[0, 1]);
     assert!(s.undo());
 
