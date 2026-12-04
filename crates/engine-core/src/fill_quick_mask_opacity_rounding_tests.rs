@@ -31,7 +31,7 @@ fn fill(surf: &mut Surface, color: [f32; 4], mode: BlendMode, opacity: f32) {
 }
 
 fn fill_target(surf: &mut Surface, color: [f32; 4], mode: BlendMode, opacity: f32, mask_target: bool) {
-    blend_into(surf, AREA, &Source::Color(color), None, Blend { mode, opacity, keep_alpha: false, restore: false, mask_target }).unwrap();
+    blend_into(surf, AREA, &Source::Color(color), None, Blend { mode, opacity, keep_alpha: false, restore: false, threshold: false, mask_target }).unwrap();
 }
 
 /// Channel 0 at (`x`, `y`) as an 8-bit level.

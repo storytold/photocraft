@@ -135,6 +135,14 @@ pub fn block_mode(app: &PhotocraftApp, tool: Tool) -> bool {
     tool == Tool::Eraser && app.ui.tool_options.eraser_mode == "block"
 }
 
+/// Whether the fired command `id` is a brush size or hardness key (`[`, `]`, ⇧[, ⇧]) that the Eraser in Block mode
+/// ignores, as in Photoshop: the block is 16 screen pixels whatever the tip, so the keys change nothing and leave the
+/// stored tip for Brush and Pencil mode, with no journal or history entry (#17695).
+pub(crate) fn block_mode_ignores_key(app: &PhotocraftApp, id: &str) -> bool {
+    block_mode(app, app.ui.tool)
+        && matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
+}
+
 /// The Block's edge in document pixels at the current zoom (what the engine erases).
 pub fn block_size(app: &PhotocraftApp) -> f32 {
     photocraft_engine::brush_cmds::block_size(f64::from(app.point_zoom()))
@@ -341,3 +349,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "eraser_block_mode_keys_tests.rs"]
+mod eraser_block_mode_keys_tests;
