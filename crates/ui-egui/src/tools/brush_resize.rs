@@ -154,8 +154,8 @@ impl PaintResize {
 
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
-    /// The Background Eraser gets a third row, Opacity, which reads the tool's Tolerance (#18053); so does Color
-    /// Replacement, showing its Tolerance (#17760).
+    /// The Background Eraser shows its Tolerance on the third row labeled Opacity (#18053).
+    /// Art History Brush shows its Opacity (#18512), and Color Replacement shows its Tolerance (#17760).
     pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
         if !self.resize.active() {
             return;
@@ -165,10 +165,16 @@ impl PaintResize {
         let mut rows = self.resize.readout_rows(&cx.units(), &words);
         // The reference's third row is there beside a Hardness row; with "Vary Round Brush Hardness on HUD" off the
         // level row is already Opacity, and a second one would repeat it.
-        // The tool has no opacity: the row shows its Tolerance, at every value, 0 and 100 % included (#18053).
-        if app.ui.tool == Tool::BackgroundEraser && varies_hardness(app) {
-            let opacity = cx.units().percent(f64::from(app.ui.tool_options.bg_tolerance));
-            rows.push((words.opacity.clone(), opacity));
+        if varies_hardness(app) {
+            let opacity = match app.ui.tool {
+                // This tool has no opacity: the reference shows its Tolerance, including 0 and 100 % (#18053).
+                Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
+                Tool::ArtHistoryBrush => Some((f64::from(app.session.tools.brush.opacity) * 100.0).round()),
+                _ => None,
+            };
+            if let Some(opacity) = opacity {
+                rows.push((words.opacity.clone(), cx.units().percent(opacity)));
+            }
         }
         if levels_tolerance(app) && varies_hardness(app) {
             let tolerance = cx.units().text(UnitKind::Percent, f64::from(app.ui.tool_options.cr_tolerance), 0..=0);
@@ -235,6 +241,10 @@ mod tests;
 #[cfg(test)]
 #[path = "brush_resize_background_eraser_opacity_row_tests.rs"]
 mod background_eraser_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_art_history_opacity_row_tests.rs"]
+mod art_history_opacity_row_tests;
 
 #[cfg(test)]
 #[path = "brush_resize_color_replacement_tolerance_tests.rs"]

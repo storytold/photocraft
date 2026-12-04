@@ -331,9 +331,9 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
                 let result = app.run("brush.mixer.clean", json!({}));
                 report(app, result);
             }
-            // The Eraser and the Pencil alert (#11965); the Brush clamps silently (#11938).
+            // Eraser, Pencil and Brush alert when a typed value is outside the range.
             PaintEvent::OutOfRange(range) => {
-                if matches!(tool, Tool::Eraser | Tool::Pencil) {
+                if matches!(tool, Tool::Eraser | Tool::Pencil | Tool::Brush) {
                     open_range_alert(app, ui, &range);
                 }
             }
@@ -395,6 +395,10 @@ mod mixer_blend_combination_tests;
 #[cfg(test)]
 #[path = "../../mixer_load_solid_colors_tests.rs"]
 mod mixer_load_solid_colors_tests;
+
+#[cfg(test)]
+#[path = "../../brush_options_bar_range_alert_tests.rs"]
+mod brush_options_bar_range_alert_tests;
 
 #[cfg(test)]
 mod apply_values_tests {
