@@ -3,10 +3,14 @@
 //! the frame adds its last run again instead of running every control in it. The title bar, the options bar and the
 //! status bar are the shell's versioned slots ([`title_bar`], [`options_bar`], [`status_bar`]); each panel body and
 //! the document area is a `MemoView` whose key is its version. A version covers the app data its region shows that
-//! can change while no input reaches the region: what a command changes, the active document and layer and the tool in
-//! every version; what the region shows of the canvas view, a job or the brush and colours; and what an edit elsewhere
-//! changes without a command, such as a box or pin dragged on the canvas. Input inside a region runs it whatever its
-//! version, and so does a repaint it asks for itself.
+//! can change while no input reaches the region: the active document and layer, the targets, the tool and the
+//! preferences in every version (`chrome`); what a command changes (the commands run and the active document's
+//! revision) in the versions of the regions that show the document, which `version` builds on `chrome`; the
+//! `chrome` regions (the title bar, the toolbar, the toolbar footer and a hidden panel) hold neither, so they follow
+//! the narrower `chrome` set (the title bar adds both while one of its menus is open); what the region shows of the
+//! canvas view, a job or the brush and colours; and what an edit elsewhere changes without a command, such as a box or
+//! pin dragged on the canvas. Input inside a region runs it whatever its version, and so does a repaint it asks for
+//! itself.
 
 use std::hash::{Hash, Hasher};
 
@@ -90,14 +94,26 @@ pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
 /// its menu titles are in, whether the menus are in the bar (not in the macOS menu bar) and whether the bar takes the
 /// menu keys (F10, Alt, Alt+letter), which a dialog or the shortcut recorder holds back: a dialog closed with Escape
 /// runs no command, and the bar registers for the keys again only when it runs. An open menu is an overlay, so the
-/// view runs while one is shown. View › Zoom Out changes state at the document's minimum. A closed menu shows only its
-/// title, so a command that edits the document runs no title bar: the menus' rows follow it when one opens.
+/// view runs for pointer contact, a press or a key while one is shown, but not on every frame. View › Zoom Out changes
+/// state at the document's minimum. A closed menu shows only its title, so while none is open a command that edits the
+/// document runs no title bar: the menus' rows follow it when one opens. While a menu is open its rows (enabled states,
+/// labels) come from the menu model, which is built only when the bar runs, so the commands run and the active
+/// document's revision join the version then: a command that arrives with no input at the bar (the control channel,
+/// action playback, a finishing job) runs the bar and refreshes the rows.
 pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
     let (gate, _) = crate::menus::menu_gate(app);
     let keys = (gate.modal, gate.recording_shortcut);
+    let rows = craft::ui::menu::bar::is_open(app.ctx()).then(|| (app.commands_run, app.session.active().map(|st| st.revision)));
     chrome(
         app,
-        (super::title_bar::title_text(app), crate::i18n::current().code(), app.services.native_menu.is_none(), keys, crate::menus::zoom_out_at_minimum(app)),
+        (
+            super::title_bar::title_text(app),
+            crate::i18n::current().code(),
+            app.services.native_menu.is_none(),
+            keys,
+            crate::menus::zoom_out_at_minimum(app),
+            rows,
+        ),
     )
 }
 
