@@ -134,7 +134,7 @@ fn perspective_crop_atn_normalizes_sizes_and_resolution_without_relaxing_the_dir
 fn perspective_crop_atn_keeps_unsupported_descriptors_and_normal_crop_guards() {
     let absent_center = {
         let mut d = recorded(CENTER, RECT, D::Double);
-        let D::Descriptor(quad) = &mut d.items[0].1 else { unreachable!() };
+        let D::Descriptor(quad) = &mut d.items[0].1 else { panic!("the recorded fixture must contain a quadrilateral descriptor") };
         quad.items.remove(0);
         d
     };
