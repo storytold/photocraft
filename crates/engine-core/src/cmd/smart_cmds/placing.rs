@@ -82,6 +82,18 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(name) = stuck.first() {
         return Err(other(format!("the {name} smart filter is not supported, so the smart object's transform can't be reset")));
     }
+    // Already at 100 %, unrotated, unskewed, without Distort, Perspective or Warp (a whole-pixel move
+    // is no transform: the reset keeps the object where it sits): the reference application leaves
+    // the item enabled and changes nothing, adding no History state (#18286), so the document's
+    // changed flag stays as it was too. Checked after the refusals the step has always made (a filter
+    // it can't apply, a layer locked in place), which stay as they were.
+    if sm.warp.is_none() && sm.perspective.is_none() && sm.transform.m[..4] == [1.0, 0.0, 0.0, 1.0] {
+        if crate::transform_cmds::locked_for_transform(&st.doc, id) {
+            let name = st.doc.layer(id).map_or("", |l| l.name.as_str());
+            return Err(other(format!("layer \"{name}\" is locked")));
+        }
+        return Ok(json!({"layer": id.0, "transform": sm.transform.m}));
+    }
     // The contents' own box in source pixels: 100 % maps it one-to-one onto the document.
     let [x0, y0, x1, y1] = source_box(&st.doc, sm).ok_or_else(|| other("the smart object's contents are unavailable"))?;
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
@@ -103,7 +115,8 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     if ![dx, dy, cx, cy].iter().all(|v| v.is_finite()) || !rel.0.iter().all(|v| v.is_finite()) {
         return Err(other("the smart object's placement is not a usable transform"));
     }
-    s.edit("Reset Transform", |doc, _| {
+    // The History state is plural, the entry is not (#18285).
+    s.edit("Reset Transforms", |doc, _| {
         // The Warp is part of what the reference takes back, so the re-render below starts from the
         // unwarped contents. How far a painted Smart Filter mask should follow a cleared warp is
         // unmeasured: here it follows the placement, as it does under Free Transform.
@@ -190,6 +203,27 @@ fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
 /// blend mode, clipping and label stay on the smart layer. The cache is the exact composite, so
 /// the document looks the same before and after.
 pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
+    single_layer_to_smart(doc, l, |inner| layers_to_smart(doc, &l.name, vec![inner]))
+}
+
+/// The empty Smart Object used by Frame from Layers. With no ink to crop, keep the document size
+/// and a transparent cache, but split layer properties the same way as ordinary conversion.
+pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
+    single_layer_to_smart(doc, l, |inner| {
+        let mut source = Document::new(format!("{}.pcraft", l.name), doc.size, doc.mode, doc.depth);
+        source.resolution_dpi = doc.resolution_dpi;
+        source.icc_profile = doc.icc_profile.clone();
+        source.global_light = doc.global_light;
+        source.patterns = doc.patterns.clone();
+        source.layers.push(inner);
+        let bytes = Arc::new(encode_source(&source)?);
+        let source = SmartSource::Embedded { file_name: source.name, bytes };
+        let cache = Surface::new(doc.pixel_format());
+        Ok(Layer::new(&l.name, LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, Some(cache)))))
+    })
+}
+
+fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
     let background = doc.is_background(l.id);
     let mut inner = l.clone();
     inner.visible = true;
@@ -202,7 +236,7 @@ pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
     if background {
         inner.name = "Layer 0".into();
     }
-    let mut out = layers_to_smart(doc, &l.name, vec![inner])?;
+    let mut out = build(inner)?;
     if background {
         out.name = "Layer 0".into();
     }
@@ -342,3 +376,7 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(json!({"layer": new_id.0}))
     })
 }
+
+#[cfg(test)]
+#[path = "reset_transform_history_name_tests.rs"]
+mod reset_transform_history_name_tests;

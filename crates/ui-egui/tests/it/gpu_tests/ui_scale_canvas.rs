@@ -86,26 +86,20 @@ fn assert_document_size_is_physical(gpu: bool) {
     let Some(mut h) = harness(gpu) else { return };
     h.run_steps(4);
     const DOC: u32 = 60;
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": DOC, "height": DOC, "background": "white"})).expect("new");
+    app.run("edit.fill", json!({"color": "#000000"})).expect("fill");
+    app.sync_views();
     // A fractional and an integer UI scale: the canvas sees the scale only as `pixels_per_point` (device px per doc px
     // = zoom x ppp), and its sampling branches on that product being below 1, whole (or 2 and up) or fractional
     // (`gpu_canvas::callback::filter_mode`). 125% gives 1.25 and 2.5 at the two zooms, as 150% would; 200% gives 2 and
     // 4, covering 100%'s 1 and 2, where a dropped ppp could not show anyway (#15652).
     for ui_scale in ["125", "200"] {
-        {
-            let app = h.state_mut();
-            while app.session.active().is_some() {
-                app.run("file.close", json!({"discard": true})).expect("close");
-            }
-            app.run("prefs.set", json!({"values": {"interface.uiScale": ui_scale}})).expect("ui scale");
-            app.run("file.new", json!({"width": DOC, "height": DOC, "background": "white"})).expect("new");
-            app.run("edit.fill", json!({"color": "#000000"})).expect("fill");
-            app.sync_views();
-        }
+        h.state_mut().run("prefs.set", json!({"values": {"interface.uiScale": ui_scale}})).expect("ui scale");
         h.run_steps(6);
         assert_eq!(h.state().perf.gpu, gpu, "UI Scale {ui_scale}: expected the {} canvas", if gpu { "GPU" } else { "CPU" });
         for zoom in [1.0f32, 2.0] {
             control(&mut h, "ui.set", json!({"zoom": zoom, "center": [DOC as f32 / 2.0, DOC as f32 / 2.0]}));
-            h.run_steps(4);
             let (w, hgt) = document_physical_size(&mut h);
             let want = (DOC as f32 * zoom).round() as i64;
             assert!(

@@ -15,6 +15,9 @@ use crate::PhotocraftApp;
 
 pub(super) mod adjustments;
 
+#[cfg(test)]
+mod combine_shapes_tests;
+
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Body {
@@ -58,19 +61,20 @@ fn kind_label(layer: &Layer) -> String {
 /// mask targets, the layer the panel was opened for) keys the inspector, so a field's typing or
 /// scrub state stays with its layer.
 pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    // A run that shows no adjustment session ends the one kept (`PhotocraftApp::properties_hidden`).
-    app.properties_tracked = false;
-    body(app, ui);
-    if !app.properties_tracked {
+    // A run that shows no adjustment layer's controls ends the Reset session kept (`PhotocraftApp::properties_hidden`).
+    // What the run shows decides, not whether the controls' code ran: a pass that reuses the inspector's measurement
+    // runs none of its content.
+    if !body(app, ui) {
         app.properties_hidden = app.properties_hidden.saturating_add(2);
     }
 }
 
-fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+/// The panel's inspector; whether it shows an adjustment layer's controls.
+fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let inspector = Inspector::new(tl!("Properties")).empty(tl!("No properties"));
     let Some(st) = app.session.active() else {
         inspector.show(ui, |_, _| {});
-        return;
+        return false;
     };
     let doc = st.doc.clone();
     let active = st.active_layer;
@@ -85,6 +89,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         _ if crate::doc_props_ui::shows_document(&doc, active) => Body::Document,
         _ => Body::Layer,
     };
+    let adjustment = shown == Body::Layer && layer.is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_)));
     let mut inspector = inspector.target(target);
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
@@ -94,6 +99,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
     inspector.show(ui, |ui, _| {
+        if selected > 1 && matches!(shown, Body::Document | Body::Layer) {
+            crate::layer_props_ui::combine_shapes(app, ui);
+        }
         let Some(layer) = layer else {
             if shown == Body::Document {
                 document_body(app, ui, selected);
@@ -108,12 +116,13 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             Body::Layer => layer_body(app, ui, layer),
         }
     });
+    adjustment
 }
 
 /// The document's properties, with Align and Distribute above them while several layers are selected.
 fn document_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: usize) {
     if selected > 1 {
-        crate::layer_props_ui::selection_align(ui);
+        crate::layer_props_ui::selection_align(app, ui);
     }
     crate::doc_props_ui::properties(app, ui);
 }
@@ -156,11 +165,15 @@ fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, 
         let params = crate::adjust_editors::layer_reset(app, id, adj);
         let _ = app.run("layer.setAdjustment", params);
         app.live_adjust = None;
+        if matches!(adj, photocraft_doc::Adjustment::BlackWhite { .. }) {
+            crate::adjust_editors::black_white_presets::clear_custom(ui);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use photocraft_doc::LayerId;
@@ -195,7 +208,16 @@ mod tests {
         let st = h.state().session.active().unwrap();
         assert_eq!(st.active_layer, Some(LayerId(bg)));
         assert_eq!(st.selected_layers().len(), 2);
-        h.get_by_label("Align Horizontal Centers").click();
+        // Combine Shapes precedes Align in this scrolling pane. Give the click target
+        // visible room through the same workspace resize action as a user, rather than
+        // clicking a node whose unscrolled bounds can fall over the Layers pane.
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "ui.dock", json!({"action": {"ResizeGroup": {"panel": "properties", "height": 300.0}}})).unwrap();
+        h.run_steps(4);
+        let pane = h.get_by_role_and_label(Role::TabPanel, "Properties").rect();
+        let align = h.get_by_role_and_label(Role::Button, "Align Horizontal Centers");
+        assert!(pane.contains_rect(align.rect()), "the actual Align button {:?} must be inside the visible Properties pane {pane:?}", align.rect());
+        align.click();
         h.run_steps(4);
         let st = h.state().session.active().unwrap();
         let b = st.doc.layer(LayerId(block)).unwrap().surface().unwrap().content_bounds();

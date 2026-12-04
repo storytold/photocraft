@@ -225,7 +225,7 @@ fn roundtrips() {
     rt(Adjustment::ChannelMixer { matrix: [[0.4, 0.4, 0.2, 0.1], [0.0, 1.0, 0.0, 0.0], [-2.0, 0.0, 2.0, 0.0]], monochrome: true, cmyk: None });
     let id = craft_cms::lutfile::LutFile::identity(5).unwrap();
     let cube = craft_cms::lutfile::write_cube(&id).into_bytes();
-    let source = Some(LutSource { format: LutFormat::Cube, bytes: std::sync::Arc::new(cube) });
+    let source = Some(LutSource { format: LutFormat::Cube, bytes: std::sync::Arc::new(cube), data_order_bgr: false, table_order_rgb: false });
     rt(Adjustment::ColorLookup { name: "Look.cube".into(), lut: Some(std::sync::Arc::new(id.data)), size: 5, tetrahedral: false, dither: true, source });
 }
 
@@ -344,7 +344,12 @@ fn color_lookup_table_without_matching_file_is_saved_as_cube_named_to_match() {
         size: 2,
         tetrahedral: false,
         dither: false,
-        source: Some(LutSource { format: LutFormat::ThreeDl, bytes: std::sync::Arc::new(b"\xFF not a lut".to_vec()) }),
+        source: Some(LutSource {
+            format: LutFormat::ThreeDl,
+            bytes: std::sync::Arc::new(b"\xFF not a lut".to_vec()),
+            data_order_bgr: false,
+            table_order_rgb: false,
+        }),
     };
     assert_eq!(desc_text(&written_clrl(&junk), "LUT3DFileName").as_deref(), Some("Junk.cube"));
     assert_eq!(cube_file_name("a.b.3dl"), "a.b.cube");
