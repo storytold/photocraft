@@ -340,7 +340,7 @@ impl LayerTree for PhotoLayers {
         // An Indexed Color document's Background row reads "Index" in italics; the stored name stays (#16763).
         let index_row = doc.mode == ColorMode::Indexed && doc.is_background(l.id);
         let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
-        info.italic = index_row;
+        info.italic = doc.is_background(l.id);
         info.visible = l.visible;
         let index = doc.layers.index();
         info.dimmed = !l.visible || std::iter::successors(index.parent(*id), |p| index.parent(*p)).any(|p| self.layer(&p).is_some_and(|g| !g.visible));
@@ -998,6 +998,10 @@ mod layers_vector_mask_menu_tests;
 #[cfg(test)]
 #[path = "indexed_background_name_tests.rs"]
 mod indexed_background_name_tests;
+
+#[cfg(test)]
+#[path = "../layers_background_italic_tests.rs"]
+mod layers_background_italic_tests;
 
 #[cfg(test)]
 #[path = "layers_thumbnail_menu_tests.rs"]
