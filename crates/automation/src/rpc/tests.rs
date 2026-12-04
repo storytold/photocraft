@@ -18,6 +18,57 @@ fn document_activation_reply_survives_engine_rpc() {
 }
 
 #[test]
+fn serve_exports_measurement_log_csv_without_writing_a_file() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    let path = std::env::temp_dir().join(format!("pc-rpc-measurement-log-{:032x}", u128::from_ne_bytes(nonce)));
+    std::fs::create_dir(&path).unwrap();
+    let root = TempDir(path);
+    let workspace = crate::AuthorizedWorkspace::new(None, Some(&root.0)).unwrap();
+    let h = Mutex::new(Headless::with_workspace(workspace));
+    let input = concat!(
+        r#"{"method":"doc.new","params":{"width":16,"height":16}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"image.analysis.selectDataPoints","params":{"selection":["area"]}}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"select.all"}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"image.analysis.recordMeasurements","params":{"source":"selection"}}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"measurementLog.export"}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"measurementLog.export","params":{"rows":[]}}}"#,
+        "\n",
+    );
+    let mut out = Vec::new();
+    serve_lines(&h, input.as_bytes(), &mut out).unwrap();
+    let replies: Vec<Value> = std::str::from_utf8(&out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(replies.len(), 6);
+    assert!(replies.iter().all(|reply| reply["ok"] == true), "{replies:?}");
+    assert_eq!(replies[4]["result"], json!({"rows": 1, "csv": "Area\n256.0\n"}));
+    assert_eq!(replies[5]["result"], json!({"rows": 0, "csv": "\n"}));
+    let row = replies[3]["result"]["rows"][0]["id"].as_u64().unwrap();
+    let filtered = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"rows": [row]}}});
+    assert_eq!(respond(&h, &filtered.to_string())["result"], replies[4]["result"]);
+
+    let path = root.0.join("measurements.csv");
+    for path_arg in [json!(path), Value::Null, json!(42)] {
+        let input = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"path": path_arg}}});
+        let denied = respond(&h, &input.to_string());
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert!(denied["error"].as_str().unwrap().contains("ambient filesystem paths"), "{denied}");
+    }
+    assert!(!path.exists());
+}
+
+#[test]
 fn execute_reports_invalid_filter_parameters_without_changing_history() {
     let h = session();
     assert_eq!(respond(&h, r#"{"method":"doc.new","params":{"width":8,"height":8}}"#)["ok"], true);
@@ -433,11 +484,15 @@ fn doc_place_reads_through_the_read_root_and_never_outside_it() {
 
     let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
     h.handle("doc.new", json!({"width": 40, "height": 30})).unwrap();
-    let placed = h.handle("doc.place", json!({"path": "logo.png", "scale": 50})).unwrap();
+    let placed = h.handle("doc.place", json!({"path": "logo.png", "scale": 50, "center": [14.0, 11.5]})).unwrap();
     assert!(placed["layer"].as_u64().is_some(), "{placed}");
     assert_eq!(placed["scale"].as_f64(), Some(50.0), "the options reach the command: {placed}");
+    assert_eq!(placed["boundsLTRB"], json!([12.0, 10.0, 16.0, 13.0]));
+    assert_eq!(placed["bounds"], placed["boundsLTRB"], "the legacy field keeps its format");
     let inspected = h.handle("doc.inspect", json!({})).unwrap();
     assert_eq!(inspected["layers"].as_array().map(Vec::len), Some(2), "the placed layer is in the document: {inspected}");
+    let layer = inspected["layers"].as_array().unwrap().iter().find(|layer| layer["id"] == placed["layer"]).unwrap();
+    assert_eq!(layer["bounds"], json!([12, 10, 4, 3]), "inspection still reports x, y, width and height");
     // A path outside the read root is refused the way the ambient command is (#2810).
     for (path, reason) in [("../outside/logo.png", "parent traversal"), (absolute.as_str(), "must be inside an automation read root")] {
         let refused = h.handle("doc.place", json!({"path": path})).unwrap_err().to_string();

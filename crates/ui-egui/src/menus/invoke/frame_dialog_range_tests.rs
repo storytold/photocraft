@@ -1,4 +1,4 @@
-//! #17324: the New Frame dialog of Convert to Frame takes 4 to 32000 px for Width and Height (a
+//! #17324: the Add Frame to Layer dialog of Convert to Frame takes 4 to 32000 px for Width and Height (a
 //! value outside is clamped when the field is left) and reads `in`, `cm` and `%` (of the layer's
 //! own width or height) at the document's resolution.
 
