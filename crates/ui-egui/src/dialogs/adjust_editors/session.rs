@@ -227,10 +227,12 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         match &event {
             EditEvent::Update { value: proposed, .. } => app.live_adjust = Some((id, values::to_params(proposed, &vcx, true))),
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                // Choosing a named Black & White preset is a separate History action, just
-                // like its Auto button or accepting a colour picker.
+                // Choosing a named Black & White preset, or an editor's Auto button (the Levels
+                // panel sends it as a `Set` labelled "Auto"), is a separate History action, just
+                // like accepting a colour picker.
                 let preset = kind == "blackWhite" && matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == tl!("Preset"));
-                let key = (!preset).then(|| layer_key(app, id, kind));
+                let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
+                let key = (!(preset || auto)).then(|| layer_key(app, id, kind));
                 commit(app, id, &mut record, &committed, after, &vcx, key);
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,

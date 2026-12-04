@@ -92,6 +92,26 @@ fn a_history_action_between_properties_edits_starts_a_new_step() {
     assert_eq!(brightness_contrast(&h), before);
 }
 
+/// The Levels panel's Auto button is an edit of its own: one Undo takes back only Auto, not the typed value before it.
+#[test]
+fn levels_auto_in_properties_keeps_its_own_history_step() {
+    let mut h = app_harness("levels", "rgb", 8);
+    let history = history_len(&h);
+    let start = layer(&h).1;
+    type_value(&mut h, "Output black", "20");
+    let typed = layer(&h).1;
+    assert_ne!(typed, start, "typing changed the Levels");
+    assert_eq!(history_len(&h), history + 1);
+
+    let auto = h.query_all_by_label("Auto").last().map(|n| n.rect().center()).expect("an Auto button");
+    click(&mut h, auto);
+    assert_ne!(layer(&h).1, typed, "Auto changed the Levels");
+    assert_eq!(history_len(&h), history + 2, "Auto is a History step of its own");
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(layer(&h).1, typed, "one Undo took back only Auto");
+}
+
 #[test]
 fn returning_to_an_adjustment_layer_keeps_separate_history_steps() {
     let mut h = app_harness("brightnessContrast", "rgb", 8);
