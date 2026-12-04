@@ -566,6 +566,7 @@ fn sample_crop_bilinear(plan: CropBilinearPlan, at: &impl Fn(i32, i32, usize) ->
 }
 
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
+#[allow(clippy::too_many_arguments)] // one argument per warp mode; every entry point passes its own
 fn warp(
     src: &Surface,
     src_rect: Rect,

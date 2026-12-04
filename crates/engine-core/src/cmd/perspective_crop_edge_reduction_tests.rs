@@ -2,8 +2,9 @@
 //! edge pixels' colour and opacity. The measured case is a uniform grey 64 document of 256 x 256
 //! cropped with the whole canvas to 64 x 64 (4x) and to 128 x 128 (2x) with the default Bicubic
 //! interpolation: every pixel of the result must read grey 64, and a normal layer must stay fully
-//! opaque. On `upstream/main` the Background's outer rows and columns come out 77 and 65 (the
-//! background colour mixed in) and a layer loses opacity there (alpha 237 at 4x, 240 at 2x).
+//! opaque. On `upstream/main` the Background's outer rows and columns come out 77, and 90 at the
+//! corners (the background colour mixed in), and a layer loses opacity there (alpha 237 at 4x,
+//! 240 at 2x).
 //!
 //! The neighbours the issue names keep today's behaviour and are pinned here too: a quad strictly
 //! inside the canvas, the same quad at its own size or enlarged, a quad that genuinely lies past
@@ -54,7 +55,7 @@ fn grey_layer(mut s: Session) -> Session {
 
 /// Crops the grey document (Background or Paint layer) with `q` to `w` x `h` and hands back the
 /// warped surface.
-fn crop(session: &mut Session, q: &[[f64; 2]; 4], w: u32, h: u32, index: usize) -> (Vec<Layer>, u32, u32) {
+fn crop(session: &mut Session, q: &[[f64; 2]; 4], w: u32, h: u32) -> (Vec<Layer>, u32, u32) {
     session.execute(CMD, json!({"corners": q, "width": w, "height": h})).unwrap();
     let doc = session.active().unwrap().doc.clone();
     (doc.layers.to_vec(), doc.size.width, doc.size.height)
@@ -76,11 +77,11 @@ fn assert_all_grey_64(layers: &[Layer], index: usize, w: u32, h: u32) {
 }
 
 /// The Background reduced 4x by the whole canvas: its outer rows and columns keep grey 64
-/// (`upstream/main` reads 77 at the corner and 65 next to it).
+/// (`upstream/main` reads 90 at the corners and 77 along the rest of the outer edge).
 #[test]
 fn the_background_reduced_four_times_by_the_canvas_keeps_grey_64_to_its_edges() {
     let mut s = grey_background(crate::session());
-    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 64, 64, 0);
+    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 64, 64);
     assert_eq!((w, h), (64, 64));
     assert_all_grey_64(&layers, 0, w, h);
 }
@@ -89,7 +90,7 @@ fn the_background_reduced_four_times_by_the_canvas_keeps_grey_64_to_its_edges() 
 #[test]
 fn the_background_reduced_two_times_by_the_canvas_keeps_grey_64_to_its_edges() {
     let mut s = grey_background(crate::session());
-    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 128, 128, 0);
+    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 128, 128);
     assert_eq!((w, h), (128, 128));
     assert_all_grey_64(&layers, 0, w, h);
 }
@@ -99,7 +100,7 @@ fn the_background_reduced_two_times_by_the_canvas_keeps_grey_64_to_its_edges() {
 #[test]
 fn a_layer_reduced_four_times_by_the_canvas_stays_opaque_to_its_edges() {
     let mut s = grey_layer(crate::session());
-    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 64, 64, 1);
+    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 64, 64);
     assert_eq!((w, h), (64, 64));
     assert_all_grey_64(&layers, 1, w, h);
 }
@@ -109,7 +110,7 @@ fn a_layer_reduced_four_times_by_the_canvas_stays_opaque_to_its_edges() {
 #[test]
 fn a_layer_reduced_two_times_by_the_canvas_stays_opaque_to_its_edges() {
     let mut s = grey_layer(crate::session());
-    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 128, 128, 1);
+    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 128, 128);
     assert_eq!((w, h), (128, 128));
     assert_all_grey_64(&layers, 1, w, h);
 }
@@ -120,7 +121,7 @@ fn a_layer_reduced_two_times_by_the_canvas_stays_opaque_to_its_edges() {
 fn a_quad_touching_three_canvas_edges_keeps_grey_64_on_the_background() {
     let q = [[0.0, 0.0], [256.0, 0.0], [256.0, 192.0], [0.0, 192.0]];
     let mut s = grey_background(crate::session());
-    let (layers, w, h) = crop(&mut s, &q, 64, 48, 0);
+    let (layers, w, h) = crop(&mut s, &q, 64, 48);
     assert_eq!((w, h), (64, 48));
     let surf = surface_of(&layers, 0);
     for x in 0..w as i32 {
@@ -137,7 +138,7 @@ fn a_quad_touching_three_canvas_edges_keeps_grey_64_on_the_background() {
 fn a_quad_strictly_inside_the_canvas_keeps_grey_64_at_its_edges() {
     let q = [[8.0, 8.0], [248.0, 8.0], [248.0, 248.0], [8.0, 248.0]];
     let mut s = grey_background(crate::session());
-    let (layers, w, h) = crop(&mut s, &q, 64, 64, 0);
+    let (layers, w, h) = crop(&mut s, &q, 64, 64);
     assert_eq!((w, h), (64, 64));
     assert_all_grey_64(&layers, 0, w, h);
 }
@@ -146,7 +147,7 @@ fn a_quad_strictly_inside_the_canvas_keeps_grey_64_at_its_edges() {
 #[test]
 fn the_canvas_quad_at_its_own_size_keeps_grey_64() {
     let mut s = grey_background(crate::session());
-    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 256, 256, 0);
+    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 256, 256);
     assert_eq!((w, h), (256, 256));
     assert_all_grey_64(&layers, 0, w, h);
 }
@@ -155,7 +156,7 @@ fn the_canvas_quad_at_its_own_size_keeps_grey_64() {
 #[test]
 fn the_canvas_quad_enlarged_two_times_keeps_grey_64() {
     let mut s = grey_background(crate::session());
-    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 512, 512, 0);
+    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 512, 512);
     assert_eq!((w, h), (512, 512));
     assert_all_grey_64(&layers, 0, w, h);
 }
@@ -166,7 +167,7 @@ fn the_canvas_quad_enlarged_two_times_keeps_grey_64() {
 fn a_quad_past_the_canvas_still_shows_the_backdrop_on_the_background() {
     let q = [[-64.0, -64.0], [320.0, -64.0], [320.0, 320.0], [-64.0, 320.0]];
     let mut s = grey_background(crate::session());
-    let (layers, w, h) = crop(&mut s, &q, 64, 64, 0);
+    let (layers, w, h) = crop(&mut s, &q, 64, 64);
     assert_eq!((w, h), (64, 64));
     let surf = surface_of(&layers, 0);
     assert_eq!(byte8(surf, 0, 0), [255, 255, 255, 255], "outside the image the backdrop shows");
@@ -178,7 +179,7 @@ fn a_quad_past_the_canvas_still_shows_the_backdrop_on_the_background() {
 fn a_quad_past_the_canvas_still_leaves_a_layer_transparent() {
     let q = [[-64.0, -64.0], [320.0, -64.0], [320.0, 320.0], [-64.0, 320.0]];
     let mut s = grey_layer(crate::session());
-    let (layers, w, h) = crop(&mut s, &q, 64, 64, 1);
+    let (layers, w, h) = crop(&mut s, &q, 64, 64);
     assert_eq!((w, h), (64, 64));
     let surf = surface_of(&layers, 1);
     assert_eq!(byte8(surf, 0, 0), [0, 0, 0, 0], "outside the image the layer stays transparent");
