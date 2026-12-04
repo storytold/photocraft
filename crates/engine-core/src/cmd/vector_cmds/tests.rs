@@ -2,6 +2,9 @@ use serde_json::json;
 
 use super::*;
 
+#[path = "combine_shapes_hidden_top_layer_tests.rs"]
+mod combine_shapes_hidden_top_layer_tests;
+
 #[test]
 fn stroke_validation_rejects_hostile_values_without_editing_history() {
     let mut s = session(100, 80, 8);
@@ -88,7 +91,8 @@ fn gradient_stroke_round_trips_every_gradient_field() {
         "opacityStops": [[1.0, 0.25], [0.0, 1.0]], "midpoints": [0.25], "offset": [0.125, -0.25], "dither": true, "align": false,
     }});
     let r = s.execute("shape.edit", json!({"layer": id, "stroke": {"color": gradient}})).unwrap();
-    let Some(Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align }) = shape(&s, id).stroke.map(|st| st.paint)
+    let Some(Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation: _ }) =
+        shape(&s, id).stroke.map(|st| st.paint)
     else {
         panic!("a gradient stroke")
     };
@@ -650,6 +654,30 @@ fn selection_to_work_path_roundtrip_iou() {
     // Undo restores state
     assert!(s.undo());
     assert_eq!(s.active().unwrap().doc.layers.last().unwrap().name, "Fine Shape");
+}
+
+#[test]
+fn convert_to_shape_rejects_unknown_parameters_before_creating_a_layer() {
+    let mut s = session(100, 100, 8);
+    s.execute("select.rect", json!({"x": 12, "y": 14, "width": 24, "height": 26})).unwrap();
+    let selection = selection_mask(&s);
+    let st = s.active().unwrap();
+    let active = st.active_layer;
+    let layer_count = st.doc.layers.len();
+    let past = st.history.past_len();
+
+    let err = s.execute("select.convertToShape", json!({"tolerence": 1.5, "name": "My Shape"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `tolerence`"), "{err}");
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, active);
+    assert_eq!(st.doc.layers.len(), layer_count);
+    assert_eq!(st.history.past_len(), past);
+    assert_eq!(selection_mask(&s), selection);
+
+    let shape = s.execute("select.convertToShape", json!({"name": "My Shape", "stroke": {"width": 3, "color": "#ff0000"}})).unwrap();
+    assert_eq!(shape["name"], "My Shape");
+    assert_eq!(shape["stroke"]["width"].as_f64(), Some(3.0));
+    assert_eq!(s.active().unwrap().history.past_len(), past + 1);
 }
 
 #[test]
@@ -1296,12 +1324,11 @@ fn combine_shapes_fails_gracefully() {
         }
     }
     assert_eq!(s.active().unwrap().history.past_len(), history);
-    // Locked layers refuse the merge without touching the document.
+    // Locks do not block the merge (#18452).
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
     assert!(doc(&s).effective_locks(LayerId(a)).all);
-    let before = doc(&s).clone();
-    assert!(s.execute("layer.combineShapes.unite", json!({})).is_err());
-    assert_eq!(*doc(&s), before);
+    s.execute("layer.combineShapes.unite", json!({})).unwrap();
+    assert!(doc(&s).layer(LayerId(a)).is_none(), "the locked layers merge");
 }
 
 #[test]

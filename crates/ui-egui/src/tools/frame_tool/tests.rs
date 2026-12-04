@@ -220,6 +220,43 @@ fn frame_keyboard_nudges_change_only_the_selected_thumbnail() {
     assert!(!nudge(&mut app, 1., 0., Mods { alt: true, ..Mods::default() }, 11.0), "Alt arrows are not the tool's");
 }
 
+#[test]
+fn placing_frame_content_updates_the_tool_target_and_undo_restores_the_frame() {
+    let mut app = app();
+    drag(&mut app, [20., 30.], [120., 110.]);
+    let id = selected(&app).unwrap().id;
+    let frame = selected(&app).unwrap().frame.clone();
+    select(&mut app, id, Target::Frame);
+    assert_eq!(target(&app, selected(&app).unwrap()), Target::Frame);
+
+    let image = Document::with_background("Import", Size::new(60, 40), ColorMode::Rgb, SampleType::U8, Color::rgb(0.0, 0.0, 1.0));
+    let png = photocraft_io::export(&image, "png", &Default::default()).unwrap().bytes;
+    let placed = app.place_bytes("import.png", png, None).unwrap();
+    assert_eq!(placed["frame"], id.0);
+    assert_eq!(placed["scale"], 100.0);
+    let bounds: [f64; 4] = serde_json::from_value(placed["bounds"].clone()).unwrap();
+    assert!(bounds.into_iter().zip([40.0, 50.0, 100.0, 90.0]).all(|(got, expected)| (got - expected).abs() < 1e-9), "{bounds:?}");
+    let child = LayerId(placed["layer"].as_u64().unwrap());
+    assert_eq!(app.session.active().unwrap().active_layer, Some(child));
+    assert_eq!(target(&app, selected(&app).unwrap()), Target::Content);
+
+    let original_child = app.session.active().unwrap().doc.layer(child).unwrap().clone();
+    assert!(nudge(&mut app, 1.0, 0.0, Mods::default(), 0.0));
+    assert_eq!(selected(&app).unwrap().frame, frame);
+    assert_ne!(app.session.active().unwrap().doc.layer(child).unwrap(), &original_child);
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().active_layer, Some(id));
+    assert!(selected(&app).unwrap().children().unwrap().is_empty());
+    assert_eq!(target(&app, selected(&app).unwrap()), Target::Frame);
+
+    app.run("edit.redo", json!({})).unwrap();
+    assert_eq!(app.session.active().unwrap().active_layer, Some(child));
+    select(&mut app, id, Target::Both);
+    assert_eq!(app.session.active().unwrap().active_layer, Some(id));
+    assert_eq!(target(&app, selected(&app).unwrap()), Target::Both);
+}
+
 /// A frame under a hidden group is not found, and the canvas body builds no box for it.
 #[test]
 fn hidden_frame_ancestors_hide_placeholders_and_handles() {
