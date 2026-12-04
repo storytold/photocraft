@@ -2,16 +2,18 @@
 title: Customize the Layers panel
 description: Show or hide layer thumbnails, change their size, and choose what each preview displays in PhotoCraft.
 order: 25
-verified: 0.8.2
+verified: 0.23.1
 ---
+
+## Change the thumbnail display
 
 The **Layers** panel can show a compact list of layer names or larger previews. These are display settings: changing them does not change the image, layer contents, or document history.
 
 ## Hide or resize layer thumbnails
 
 1. Open the **Layers** panel using **Window › Layers** if it is not visible.
-2. Open the panel menu (**☰** in the Layers panel header), then choose **Panel Options…**.
-3. Under **Thumbnail Size**, select **None** to hide the previews, or **Small**, **Medium**, or **Large** to show them at the desired size.
+2. Open the **Layers** panel menu, then choose **Panel Options…**.
+3. Under **Thumbnail Size**, select **None** to hide the previews, or choose a preview for a different size. Hover over the previews to see **Small**, **Medium**, and **Large**.
 4. Click **OK**.
 
 **None** also makes layer rows more compact. To restore thumbnails, open **Panel Options…** again and choose a size. The choice is saved as a panel preference, not as a change to the document.
