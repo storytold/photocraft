@@ -614,6 +614,9 @@ const BATCH_FORM_KEYS: [&str; 10] = ["set", "action", "source", "input", "includ
 const BATCH_ERRORS: &str = "__batchErrors";
 const BATCH_LOG_PICK: &str = "batch.errorLog";
 const BATCH_RECORDED_ERRORS: &str = "__batchRecordedErrors";
+/// Recorded values a row of this form cannot hold (an action that is not loaded, an input list, a file type
+/// the File Type row does not offer), each `{key: {"recorded": value, "shown": the row's opening value}}`.
+const BATCH_KEPT: &str = "__batchKept";
 
 /// `carried` are recorded keys with no row of their own: this row holds them, untouched, beside its own.
 fn batch_errors_row(carried: &[String]) -> Param {
@@ -644,7 +647,7 @@ fn batch_errors_row(carried: &[String]) -> Param {
         .response
     })
     .opens_with(FieldValue::Text("stop".into()))
-    .companions(["errorLog", "stopOnError", "includeNonImages", BATCH_RECORDED_ERRORS])
+    .companions(["errorLog", "stopOnError", "includeNonImages", BATCH_RECORDED_ERRORS, BATCH_KEPT])
     .companions(carried.iter().cloned())
     .on_set(|fields, key, value| {
         if matches!(key, "stopOnError" | "includeNonImages") || key == BATCH_RECORDED_ERRORS {
@@ -652,6 +655,13 @@ fn batch_errors_row(carried: &[String]) -> Param {
                 return Err(format!("{key} must be true or false"));
             }
             fields.set(key, FieldValue::Json(value.clone()));
+            return Ok(());
+        }
+        if key == BATCH_KEPT {
+            if !value.is_object() {
+                return Err(format!("{key} must be an object"));
+            }
+            fields.set(key, FieldValue::Json(value));
             return Ok(());
         }
         if key == "errorLog" && value.is_null() {
@@ -704,8 +714,36 @@ pub(crate) fn batch_recorded_values(values: &mut Value) {
     values.insert(BATCH_RECORDED_ERRORS.into(), json!(true));
 }
 
+/// A recorded value its row refused (`refused`, from filling the recorded editor) must not be replaced by the
+/// row's default when the editor is confirmed unedited: remember it with the value the row opened on.
+pub(crate) fn batch_keep_refused(app: &mut PhotocraftApp, dialog: DialogId, refused: Vec<(String, Value)>) {
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    let Some(form) = app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog) else { return };
+    let shown = serde_json::to_value(form.fields()).unwrap_or(Value::Null);
+    let kept: serde_json::Map<String, Value> = refused
+        .into_iter()
+        .filter(|(key, _)| BATCH_FORM_KEYS.contains(&key.as_str()))
+        .map(|(key, recorded)| {
+            let shown = shown.get(&key).cloned().unwrap_or(Value::Null);
+            (key, json!({"recorded": recorded, "shown": shown}))
+        })
+        .collect();
+    if !kept.is_empty() {
+        let ctx = app.ctx().clone();
+        let _ = app.framework.dialogs.set_json_field(&ctx, dialog, BATCH_KEPT, Value::Object(kept));
+    }
+}
+
 /// Only the Batch form translates the Errors choice. Script defaults and recorded ATN policy stay engine-owned.
 pub(crate) fn batch_error_params(map: &mut serde_json::Map<String, Value>) {
+    if let Some(Value::Object(kept)) = map.remove(BATCH_KEPT) {
+        for (key, kept) in kept {
+            // A row still on the value it opened with was not edited: its recorded value stands.
+            if map.get(&key).unwrap_or(&Value::Null) == kept.get("shown").unwrap_or(&Value::Null) {
+                map.insert(key, kept.get("recorded").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
     let logging = map.remove(BATCH_ERRORS).and_then(|value| value.as_str().map(|s| s == "log")).unwrap_or(false);
     let recorded = map.remove(BATCH_RECORDED_ERRORS).and_then(|value| value.as_bool()).unwrap_or(false);
     let originally_logging = map.get("stopOnError").and_then(Value::as_bool) != Some(true);
