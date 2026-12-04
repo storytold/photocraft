@@ -52,11 +52,13 @@ struct Run {
     prompted: bool,
     /// The float at the press of a pixels drag (an ⌥-drag drops it and floats a copy).
     floating_before: Option<Floating>,
+    /// The drag moves a Background that moves in its colour mode (#19857): no snapping and no smart guides.
+    unsnapped: bool,
 }
 
 impl Run {
     fn plain(kind: Kind, start: [f64; 2]) -> Self {
-        Run { kind, gesture: None, start, box_rect: None, delta: [0.0; 2], offset: (0, 0), moved: false, prompted: false, floating_before: None }
+        Run { kind, gesture: None, start, box_rect: None, delta: [0.0; 2], offset: (0, 0), moved: false, prompted: false, floating_before: None, unsnapped: false }
     }
 }
 
@@ -266,6 +268,9 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     let mut run = Run::plain(Kind::Layers, p);
     run.gesture = Some(gesture);
     run.box_rect = moving_box(app, false);
+    run.unsnapped = app.session.active().is_some_and(|st| {
+        photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| crate::move_lock::background_moves_freely(&st.doc, *id))
+    });
     (ToolAction::Claimed, Some(run))
 }
 
@@ -301,7 +306,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         return;
     }
     let mut delta = gesture.value().delta;
-    if let Some(b) = run.box_rect {
+    if let Some(b) = run.box_rect.filter(|_| !run.unsnapped) {
         delta += cx.snap_rect(kurbo::Rect::new(b[0] + delta.x, b[1] + delta.y, b[2] + delta.x, b[3] + delta.y));
     }
     if run.kind == Kind::Layers {
@@ -313,7 +318,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     run.offset = (dx, dy);
     run.delta = [f64::from(dx), f64::from(dy)];
     run.moved = true;
-    if let Some(b) = run.box_rect {
+    if let Some(b) = run.box_rect.filter(|_| !run.unsnapped) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods);
     }
