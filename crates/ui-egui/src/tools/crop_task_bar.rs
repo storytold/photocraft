@@ -16,7 +16,7 @@
 use craft::behavior::IconId;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::canvas_controls::TaskBar;
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::env::Label;
 
 use crate::PhotocraftApp;
@@ -53,7 +53,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
         // Generative Expand (#41) goes here, before the preset list.
         crop_ui::bar::preset_list(app, ui);
         let armed = app.canvas_tools.crop.tool.straighten_armed();
-        let straighten = ToggleButton::new(label(tl!("Straighten")), Bind::given(armed)).icon(IconId::new("ruler")).icon_only().show(ui);
+        let straighten =
+            ToggleButton::new(label(tl!("Straighten")), Bind::given(armed)).enabled(!crop_ui::upright(app)).icon(IconId::new("ruler")).icon_only().show(ui);
         if straighten.events.committed().is_some() {
             crop_ui::toggle_straighten(app);
         }

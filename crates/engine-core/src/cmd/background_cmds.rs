@@ -58,6 +58,9 @@ fn can_convert(s: &Session) -> std::result::Result<(), String> {
 /// actions) is checked with this alone: it converts that layer whatever else is selected.
 pub(crate) fn can_convert_active(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
+    if d.doc.mode == ColorMode::Indexed {
+        return Err("Background from Layer is unavailable in Indexed Color mode".into());
+    }
     if background_id(&d.doc).is_some() {
         return Err("the document already has a Background layer".into());
     }
@@ -177,6 +180,10 @@ pub fn specs() -> Vec<CommandSpec> {
         run: background_from_layer,
     }]
 }
+
+#[cfg(test)]
+#[path = "../background_from_layer_indexed_tests.rs"]
+mod background_from_layer_indexed_tests;
 
 #[cfg(test)]
 mod tests {
