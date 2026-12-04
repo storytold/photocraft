@@ -384,7 +384,7 @@ def _traits():
                     src = mask(open(os.path.join(dp, f)).read())
                 except Exception:
                     continue
-                for t in re.finditer(r"\btrait\s+([A-Za-z0-9_]+)[^{;]*\{", src):
+                for t in re.finditer(r"\btrait\s+([A-Za-z0-9_]++)[^{;]*+\{", src):
                     out[t.group(1)] |= set(re.findall(r"\bfn\s+([A-Za-z0-9_]+)", src[t.end() : block_end(src, t.start())]))
     return out
 
@@ -423,7 +423,7 @@ def prune_tree(t, used, parent=""):
 
 
 def prune_use(text, used):
-    m = re.search(r"((?:#\[[^\]]*\]\s*)*)((?:pub(?:\([^)]*\))?\s+)?use\s+)([^;]*);", text, re.S)
+    m = re.search(r"((?:#\[[^\]]*+\]\s*+)*+)((?:pub(?:\([^)]*+\))?+\s++)?+use\s++)([^;]*+);", text, re.S)
     if not m:
         return text
     body = m.group(3).strip()
@@ -462,7 +462,7 @@ def parent_info(pf):
             continue
         if it.kind == "use":
             t = gs[it.hdr:it.end]
-            tree, _ = parse_use_tree(re.match(r"(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]*);", t, re.S).group(1).strip() + ";")
+            tree, _ = parse_use_tree(re.match(r"(?:pub(?:\([^)]*+\))?+\s++)?+use\s++([^;]*+);", t, re.S).group(1).strip() + ";")
             names = []
 
             def leaves(tr):
@@ -504,7 +504,7 @@ def resolve_super_use(t, node, ctx, used):
     if parent_unit(node):
         return ""
     visible, private = parent_info(parent_file(node))
-    m = re.search(r"((?:pub(?:\([^)]*\))?\s+)?use\s+)([^;]*);", t, re.S)
+    m = re.search(r"((?:pub(?:\([^)]*+\))?+\s++)?+use\s++)([^;]*+);", t, re.S)
     tree, _ = parse_use_tree(m.group(2).strip() + ";")
     parent = ctx["parent"]
     leaves = []
@@ -681,7 +681,7 @@ def top_names(text):
     out = set()
     for it in parse(text, mask(text), 0, len(text)):
         if it.kind == "use":
-            m = re.search(r"\buse\s+([^;]*);", text[it.hdr : it.end], re.S)
+            m = re.search(r"\buse\s++([^;]*+);", text[it.hdr : it.end], re.S)
             if m:
                 tree, _ = parse_use_tree(m.group(1).strip() + ";")
                 out |= use_leaves(tree)
@@ -751,7 +751,7 @@ def parent_uses(u, body):
     items = parse(gs, gm, 0, len(gs))
     local = {it.name for it in items if it.kind == "mod" and it.name}
     have = set()
-    for mm in re.finditer(r"\buse\s+([^;]*);", body):
+    for mm in re.finditer(r"\buse\s++([^;]*+);", body):
         for w in re.findall(r"[A-Za-z_]\w*(?!\w|\s*::)", re.sub(r"[A-Za-z_]\w*\s+as\s+", "", mm.group(1))):
             have.add(w)
     for mm in re.finditer(r"\b(?:fn|struct|enum|const|static|type|trait)\s+([A-Za-z_]\w*)", body):
@@ -764,7 +764,7 @@ def parent_uses(u, body):
         if it.kind != "use" or ("cfg(" in it.attrs and not it.cfg_test) or "pub" in gs[it.hdr:it.hdr + 4]:
             continue
         t = gs[it.hdr:it.end]
-        mm = re.match(r"use\s+([^;]*);", t, re.S)
+        mm = re.match(r"use\s++([^;]*+);", t, re.S)
         first = re.match(r"[A-Za-z_]\w*", mm.group(1).strip())
         if not first or first.group(0) in local or first.group(0) in ("self", "super"):
             continue
@@ -1010,7 +1010,7 @@ def crate_ids(crate):
             found = set(re.findall(r'(?:\b\w+!\(\s*|\bid:\s*)"([a-z][A-Za-z0-9_]*\.[A-Za-z0-9_.]+)"', src))
             consts = dict(re.findall(r'\bconst\s+([A-Z_][A-Z0-9_]*)\s*:\s*&(?:\'static\s+)?str\s*=\s*"([^"]*)"', src))
             suffixes = re.findall(r'concat!\(\s*\$\w+\s*,\s*"(\.[^"]*)"\s*\)', src)
-            for f in re.finditer(r"\bfn\s+\w*specs\w*\s*\(", m):
+            for f in re.finditer(r"\bfn\s++(?:(?!specs)\w)*+specs\w*+\s*+\(", m):
                 a, b = m.find("{", f.end()), block_end(m, f.start())
                 strings = string_literals(src, m, a, b) + [consts[w] for w in re.findall(r"\b[A-Z_][A-Z0-9_]*\b", m[a:b]) if w in consts]
                 found |= set(strings) | {x + sfx for x in strings for sfx in suffixes}

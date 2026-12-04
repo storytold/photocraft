@@ -34,7 +34,7 @@ JOBS = {
 # Colour codes; `gh run view --log` prints the escape character as the two characters `^[`.
 ANSI = re.compile(r'(?:\x1b|\^\[)\[[0-9;]*m')
 # nextest's final status line of a test: `PASS [   1.673s] (   1/4515) <binary-id> <test name>`.
-RESULT = re.compile(r'\b(?:PASS|FAIL|FLAKY|LEAK|LEAK-FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGBUS|SIGILL|ABORT) \[\s*([\d.]+)s\] (?:\(\s*\d+/\d+\) )?(\S+) (.+?)\s*$')
+RESULT = re.compile(r'\b(?:PASS|FAIL|FLAKY|LEAK|LEAK-FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGBUS|SIGILL|ABORT) \[\s*([\d.]+)s\] (?:\(\s*\d+/\d+\) )?(\S+) (.*\S|.)\s*$')
 BOUNDARY = re.compile(
     r'\b(?:Nextest run ID [a-f0-9-]{36} with nextest profile: (?P<profile>\S+)[ \t]*$'
     r'|Summary\s+\[\s*[\d.]+s\]\s+(?P<total>\d+) tests? run: (?P<passed>\d+) passed\b)', re.MULTILINE

@@ -433,6 +433,18 @@ def move_table_entries(crate, own, not_done):
 USE_STMT = re.compile(r"^([ \t]*)(?:pub(?:\([^)]*\))?\s+)?use\s+", re.M)
 
 
+def trailing_attrs(text):
+    """The run of `#[..]` attribute lines that ends `text`; empty when it does not end with a newline."""
+    pos = len(text)
+    while pos > 0 and text[pos - 1] == "\n":
+        start = text.rfind("\n", 0, pos - 1) + 1
+        line = text[start : pos - 1].strip(" \t")
+        if len(line) < 3 or not line.startswith("#[") or not line.endswith("]"):
+            break
+        pos = start
+    return text[pos:]
+
+
 def widen(text, pos, end):
     """`text` with the item named at `pos`..`end` made `pub`: its definition line, or for a name in
     a `use` list, its own `pub use` line beside the list."""
@@ -453,7 +465,7 @@ def widen(text, pos, end):
                 return None
             prefix = body[: body.index("{")]
             # The statement's own attributes (a `#[cfg(..)]` above the group) go with the name.
-            attrs = re.search(r"(?:^[ \t]*#\[[^\n]*\][ \t]*\n)*\Z", text[: stmt.start()], re.M).group(0)
+            attrs = trailing_attrs(text[: stmt.start()])
             # Edit only at and after `pos`, so the offsets of earlier names stay valid.
             after = re.match(r"\s*,\s*", text[end:semi])
             if after:
