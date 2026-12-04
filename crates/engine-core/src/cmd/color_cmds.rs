@@ -824,9 +824,29 @@ pub(crate) fn export_working_profile(s: &Session, mode: ColorMode) -> Result<Arc
     Ok(s.color().working(mode))
 }
 
+/// An explicit Artboards to Files profile request for a format that can carry these colours.
+pub(crate) fn artboard_export_embeds_working_icc(p: &Value) -> bool {
+    if p.get("iccProfile").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let format = p.get("format").and_then(Value::as_str).unwrap_or("png").trim_start_matches('.').to_ascii_lowercase();
+    match format.as_str() {
+        // The layered formats have their own writer. PNG-24 uses the ordinary PNG writer.
+        "psd" | "psb" => true,
+        "pdf" | "png8" | "png-8" => false,
+        "png24" | "png-24" => photocraft_codecs::Format::Png.caps().write,
+        // FileType::of allows a plain extension, not a filename or a path.
+        ext if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => photocraft_codecs::from_extension(ext).is_some_and(|format| {
+            let caps = format.caps();
+            caps.write && caps.icc
+        }),
+        _ => false,
+    }
+}
+
 /// Refuse an export's implicit profile read before dispatch drops a floating selection.
 pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if !matches!(id, "file.export.layersToFiles" | "file.export.saveForWebLegacy" | "file.export.quickExport") {
+    if !matches!(id, "file.export.layersToFiles" | "file.export.artboardsToFiles" | "file.export.saveForWebLegacy" | "file.export.quickExport") {
         return Ok(());
     }
     let Some(st) = s.active() else { return Ok(()) };
@@ -836,6 +856,7 @@ pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> 
     }
     let needed = match id {
         "file.export.layersToFiles" => p.get("iccProfile").and_then(Value::as_bool) == Some(true),
+        "file.export.artboardsToFiles" => artboard_export_embeds_working_icc(p),
         "file.export.saveForWebLegacy" if doc.mode == ColorMode::Rgb => {
             let settings = crate::web_cmds::WebSettings::from_params(p, id)?;
             settings.embed_icc && !settings.convert_to_srgb

@@ -47,8 +47,9 @@ pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
     let sessions =
         (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
     let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
-    // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry).
-    let gesture = crate::canvas::tools::in_gesture(app);
+    // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
+    // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar.
+    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app));
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
@@ -56,7 +57,7 @@ pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
     // a command).
     let set = &app.workspaces.set;
     let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
-    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end))
+    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar()))
 }
 
 /// The version of the status bar: the readout's item and the zoom of the active canvas, the status message, the
