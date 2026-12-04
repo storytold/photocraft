@@ -139,8 +139,13 @@ fn named_collapse(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Act
     if column.iconic || column.iconic_width.is_some() {
         return None;
     }
-    let width = StyleCx::with_root(app.ctx(), |cx| {
+    let ctx = app.ctx();
+    let width = StyleCx::with_root(ctx, |cx| {
         let sizes = IconicSizes::style(cx);
+        // Commands can collapse a column before the first window pass initializes egui's fonts.
+        if ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT) == 0 {
+            return sizes.labels.ceil();
+        }
         let longest = column
             .groups
             .iter()
