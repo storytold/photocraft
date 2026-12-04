@@ -4,6 +4,7 @@
 //! Which pick applies, and what each does, is `dialogs::canvas_input`'s; this file only maps the host's pointer
 //! calls onto those functions in document units.
 
+use craft::behavior::PointerButton;
 use craft::behavior::cursor::{Cursor, PaintedCursor};
 use craft::behavior::value::CancelReason;
 use craft::keymap::Mods;
@@ -43,7 +44,7 @@ pub(super) fn doc_point(pointer: &ToolPointer, cx: &ToolContext<'_>) -> [f64; 2]
 /// (the dialog edits the active document). `None` leaves the selected tool in charge.
 pub(crate) fn dialog_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut DialogTools, host: CanvasHost) -> Option<FamilyTool<'a>> {
     let pick = scope.with_app(|app| (app.session.active_index() == Some(host.idx)).then(|| canvas_input::armed(app)).flatten())?;
-    Some(Box::new(DialogTool { scope, state, pick }))
+    Some(Box::new(DialogTool { scope, state, pick, sample_pasteboard: pick == DialogPick::Color && host.window.is_none() }))
 }
 
 /// Ends the gesture of a dialog's pick when a pass of its press runs without that pick: a dialog opened above the one
@@ -65,11 +66,26 @@ struct DialogTool<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut DialogTools,
     pick: DialogPick,
+    sample_pasteboard: bool,
 }
 
 impl CanvasTool for DialogTool<'_> {
+    fn takes(&self, button: PointerButton, _mods: Mods) -> bool {
+        button == PointerButton::Primary || (button == PointerButton::Secondary && self.sample_pasteboard)
+    }
+
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let at = doc_point(pointer, cx);
+        if self.sample_pasteboard
+            && cx.rect.contains(pointer.pos)
+            && let Some(space) = cx.space()
+            && self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard()))
+        {
+            return ToolAction::Done;
+        }
+        if pointer.button == PointerButton::Secondary {
+            return ToolAction::Ignored;
+        }
         let (pick, mods) = (self.pick, pointer.mods);
         let state = &mut *self.state;
         // `(took the press, the press is the whole gesture)`
