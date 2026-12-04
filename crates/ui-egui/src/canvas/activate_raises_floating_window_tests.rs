@@ -76,6 +76,7 @@ fn window_list_restores_and_keyboard_cycles_visible_floating_documents() {
     let first = viewport("First");
     let second = viewport("Second");
     viewports.borrow_mut().get_mut(&first).unwrap().minimized = Some(true);
+    frame(&mut app, &viewports);
 
     // The shortcut wraps in opening order but leaves a minimized target minimized.
     invoke(&mut app, "window.nextDocument");

@@ -91,7 +91,12 @@ pub(crate) fn full_screen_shows_active(app: &PhotocraftApp) -> bool {
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
 pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let raise = ui.ctx().data_mut(|data| data.remove_temp::<RaiseRequest>(raise_request_key()));
+    let raise = ui.ctx().data_mut(|data| {
+        let key = raise_request_key();
+        let request = data.get_temp::<RaiseRequest>(key)?;
+        data.remove::<RaiseRequest>(key);
+        Some(request)
+    });
     if full_screen_shows_active(app) {
         return;
     }
