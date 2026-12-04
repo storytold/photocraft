@@ -405,6 +405,7 @@ pub struct PhotocraftApp {
     held_erase: bool,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
+    pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
     /// The layer a canvas click picked the Move tool way (its Auto-Select, or a ⌘-click from another

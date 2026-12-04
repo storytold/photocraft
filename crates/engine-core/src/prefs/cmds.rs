@@ -18,6 +18,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.layerMask.replace",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
+    "layer.vectorMask.replace",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
