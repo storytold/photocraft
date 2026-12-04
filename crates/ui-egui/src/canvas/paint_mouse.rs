@@ -66,6 +66,7 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 | Tool::Smudge
                 | Tool::AdjustmentBrush
                 | Tool::ArtHistoryBrush
+                | Tool::SelectionBrush
         ) =>
         {
             fresh_brush(tool, &current)
@@ -221,6 +222,11 @@ pub(crate) fn fresh_brush(tool: Tool, current: &BrushSettings) -> BrushSettings 
         }
         Tool::Burn | Tool::Dodge | Tool::Sponge => (brush.size, brush.hardness, brush.spacing) = TONING_TOOL_TIP,
         Tool::Smudge => (brush.size, brush.hardness, brush.spacing) = SMUDGE_TOOL_TIP,
+        // Its own starting tip, separate from the Brush tool's (#20339).
+        Tool::SelectionBrush => {
+            use photocraft_engine::selection_brush_cmds as sb;
+            (brush.size, brush.hardness) = (sb::DEFAULT_SIZE, sb::DEFAULT_HARDNESS / 100.0);
+        }
         Tool::ColorReplacement => {
             (brush.size, brush.hardness, brush.spacing) = COLOR_REPLACEMENT_TIP;
             // Its popup's "Size:" starts at Pen Pressure, so strokes thin with lighter pressure (#11931, #17785).
@@ -259,13 +265,14 @@ pub fn clears(app: &PhotocraftApp, tool: Tool) -> bool {
 
 /// Tools with the options-bar brush chip, which opens the Brush Preset picker.
 pub fn has_brush_picker(tool: Tool) -> bool {
-    tool.is_brushlike() || tool == Tool::QuickSelection
+    tool.is_brushlike() || matches!(tool, Tool::QuickSelection | Tool::SelectionBrush)
 }
 
 /// Tools whose canvas right-click opens the Brush Preset picker: the painting tools. The Quick
-/// Selection tool has the picker too, but its right-click opens the selection menu (#7268).
+/// Selection tool has the picker too, but its right-click opens the selection menu (#7268); the
+/// Selection Brush's right-click opens nothing (#20339).
 pub fn right_click_picker(tool: Tool) -> bool {
-    has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool)
+    has_brush_picker(tool) && !crate::canvas_tool_menu::applies(tool) && tool != Tool::SelectionBrush
 }
 
 /// Does a right-button drag with `tool` erase (rather than open the picker)?

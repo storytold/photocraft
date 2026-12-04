@@ -25,6 +25,7 @@ pub fn is_selection_tool(tool: Tool) -> bool {
             | Tool::MagneticLasso
             | Tool::MagicWand
             | Tool::QuickSelection
+            | Tool::SelectionBrush
             | Tool::ObjectSelection
     )
 }
@@ -35,8 +36,9 @@ pub fn is_selection_tool(tool: Tool) -> bool {
 /// Subtract or Intersect is kept (#1106).
 pub fn selection_op(tool: Tool, bar: u8, mods: Mods, has_selection: bool) -> SelectionOperation {
     match tool {
-        // Quick Selection always adds (⌥ subtracts), like Photoshop's after the first stroke.
-        Tool::QuickSelection => {
+        // Quick Selection always adds (⌥ subtracts), like Photoshop's after the first stroke; the
+        // Selection Brush has no New mode either (#20339).
+        Tool::QuickSelection | Tool::SelectionBrush => {
             if mods.alt {
                 SelectionOperation::Subtract
             } else {

@@ -359,6 +359,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         | Tool::DeleteAnchorPoint
         | Tool::ConvertPoint
         | Tool::Artboard
+        // Its tip resets with the brush; its options bar is #16848.
+        | Tool::SelectionBrush
         | Tool::Frame => &[],
     }
 }

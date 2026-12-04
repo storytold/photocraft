@@ -50,7 +50,7 @@ pub(crate) struct PaintResize {
 
 /// Tools the gesture resizes: every painting tool, and Quick Selection (it has a brush too).
 fn applies(tool: Tool) -> bool {
-    tool.is_brushlike() || tool == Tool::QuickSelection
+    tool.is_brushlike() || matches!(tool, Tool::QuickSelection | Tool::SelectionBrush)
 }
 
 /// Whether "Vary Round Brush Hardness on HUD" is on: the vertical movement takes the hardness, else the opacity.

@@ -336,6 +336,7 @@ impl PhotocraftApp {
                     | "select.magneticLasso"
                     | "select.magicWand"
                     | "select.quick"
+                    | "select.brush"
                     | "select.object"
                     | "select.loadSelection"
                     | "select.loadLuminosity"

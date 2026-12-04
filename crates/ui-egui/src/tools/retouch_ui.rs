@@ -288,6 +288,10 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             Some(cp) => cp,
             None => return false,
         },
+        Tool::SelectionBrush => {
+            selection_brush_stroke(app, points, mods.alt);
+            return true;
+        }
         Tool::QuickSelection => {
             // Indexed Color and Bitmap: the reference application's alert with OK (#12934), and nothing runs.
             if let Some(why) = app.session.active().and_then(|st| photocraft_engine::smartselect_cmds::quick_mode_refusal(st.doc.mode)) {
@@ -341,6 +345,30 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         }
     }
     true
+}
+
+/// A Selection Brush stroke (#20339): the drag's points painted into the selection with the tool's
+/// own brush, Alt held at the press subtracting. A Bitmap document answers with an alert and nothing
+/// is selected.
+fn selection_brush_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool) {
+    use photocraft_engine::selection_brush_cmds::BITMAP_REFUSAL;
+    if app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap) {
+        let _ = crate::dialogs::alerts::alert(app, tl!(BITMAP_REFUSAL));
+        return;
+    }
+    let brush = &app.session.tools.brush;
+    let xy: Vec<[f64; 2]> = points.iter().map(|q| [q[0], q[1]]).collect();
+    let p = json!({
+        "points": xy,
+        "size": brush.size.clamp(1.0, 5000.0),
+        "hardness": (brush.hardness * 100.0).clamp(0.0, 100.0),
+        "opacity": (brush.opacity * 100.0).clamp(1.0, 100.0),
+        "mode": if alt { "subtract" } else { "add" },
+    });
+    if let Err(e) = app.run("select.brush", p) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
 }
 
 /// `paint.remove` params from the options bar (without the strokes). A Smart Object is never
@@ -986,3 +1014,7 @@ mod remove_subtract_mode_tests;
 #[cfg(test)]
 #[path = "../spot_healing_alt_click_tests.rs"]
 mod spot_healing_alt_click_tests;
+
+#[cfg(test)]
+#[path = "../selection_brush_tool_tests.rs"]
+mod selection_brush_tool_tests;

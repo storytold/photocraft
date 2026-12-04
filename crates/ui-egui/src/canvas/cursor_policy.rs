@@ -26,7 +26,7 @@ pub(crate) fn pencil_tip_is_round(size: f32) -> bool {
 /// in Photoshop; the Background Eraser and the Color Replacement tool (#11934) always show their
 /// sampling hotspot, and the Remove tool its centre + (#12550).
 pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -> bool {
-    if tool == Tool::QuickSelection {
+    if matches!(tool, Tool::QuickSelection | Tool::SelectionBrush) {
         return false;
     }
     if matches!(tool, Tool::CloneStamp | Tool::Healing) {
@@ -38,8 +38,12 @@ pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -
 /// The mark at the centre of Quick Selection's ring with `mods` held: a "−" while ⌥ would subtract
 /// from a selection (#16822). ⇧ alone and no selection keep the plain ring, as in the reference;
 /// ⇧⌥, Control+⌥ (the brush-resize drag) and the options bar's mode were not measured and keep it
-/// too. `None` for any other tool.
+/// too. The Selection Brush's ring always has a mark: "+", or "−" while ⌥ subtracts, with or
+/// without a selection; ⇧ doesn't change it (#20339). `None` for any other tool.
 pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<CursorBadge> {
+    if app.ui.tool == Tool::SelectionBrush {
+        return Some(if mods.alt { CursorBadge::Subtract } else { CursorBadge::Add });
+    }
     (app.ui.tool == Tool::QuickSelection && mods.alt && !mods.shift && !mods.ctrl && super::tool_feedback::has_selection(app)).then_some(CursorBadge::Subtract)
 }
 

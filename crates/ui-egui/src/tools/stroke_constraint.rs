@@ -45,7 +45,7 @@ pub fn applies(tool: Tool) -> bool {
 /// Tools that ⇧-click connects to the previous stroke with a straight line.
 /// The Art History Brush paints a separate cluster at the new click instead (#12627).
 pub fn connects(tool: Tool) -> bool {
-    tool.is_brushlike() && tool != Tool::ArtHistoryBrush
+    tool.is_brushlike() && tool != Tool::ArtHistoryBrush || tool == Tool::SelectionBrush
 }
 
 /// How a ⇧-constrained drag locks its direction. One shared lock (`constrain`) serves every
