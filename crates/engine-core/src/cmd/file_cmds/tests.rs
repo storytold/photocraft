@@ -4050,7 +4050,7 @@ fn batch_save_and_close_refuses_g4_when_dropping_tiff_layers() {
     let dir = tmp("batch-save-close-g4-layers");
     let mut s = crate::session();
 
-    // 1. Bitmap TIFF where an action turns Background into a normal layer (so `would_write_layers` is true):
+    // 1. Bitmap TIFF where an action adds a layer (so `would_write_layers` is true):
     // without the G4 layer-loss guard, Save and Close would silently flatten and overwrite the file.
     let mut bmp = Session::new();
     bmp.execute("file.new", json!({"width": 16, "height": 8, "mode": "grayscale", "background": "white"})).unwrap();
@@ -4062,7 +4062,7 @@ fn batch_save_and_close_refuses_g4_when_dropping_tiff_layers() {
     let result = s
         .execute(
             "file.automate.batch",
-            json!({"input": [bmp_path], "destination": "saveAndClose", "tiffCompression": "g4", "steps": [["layer.new.layerFromBackground", {}]]}),
+            json!({"input": [bmp_path], "destination": "saveAndClose", "tiffCompression": "g4", "steps": [["layer.new.layer", {}]]}),
         )
         .unwrap();
     assert!(result["files"].as_array().unwrap().is_empty(), "{result}");
