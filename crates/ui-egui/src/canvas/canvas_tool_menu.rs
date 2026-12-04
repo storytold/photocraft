@@ -1657,8 +1657,12 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
 /// canvas's router (`paint_mouse::context_popup`) what opens, then opens it. `false` when nothing
 /// opens.
 pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) -> bool {
-    use crate::paint_mouse::ContextPopup; // PLAN: assumed `context_popup(app, tool, mods, doc) -> Option<ContextPopup>` with `Menu(MenuKind)` and `BrushPicker` (cw.P8)
-    match crate::paint_mouse::context_popup(app, tool, mods, doc) {
+    open_at_from(app, tool, mods, at, doc, point, ContextSource::Pointer)
+}
+
+fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, source: ContextSource) -> bool {
+    use crate::paint_mouse::ContextPopup;
+    match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
         Some(ContextPopup::Menu(kind)) => open(app, tool, kind, at, doc, point),
         Some(ContextPopup::BrushPicker) => {
             crate::brush_picker::open(app, [at.x, at.y]);
@@ -2145,7 +2149,7 @@ pub(crate) fn run(
             && let Some(view) = crate::canvas::document_display::active_view(app)
         {
             let doc = view.to_doc(request.at);
-            open_at(app, tool, request.mods, request.at, [doc.x, doc.y], None);
+            open_at_from(app, tool, request.mods, request.at, [doc.x, doc.y], None, request.source);
         }
     }
     if let Some((key, at)) = guides.and_then(|g| g.context)
