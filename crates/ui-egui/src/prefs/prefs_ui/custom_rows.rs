@@ -3,7 +3,7 @@
 //! (`craft::automation::ui::agents`), drawn whole on the desktop. Every row edits the window's draft; nothing is
 //! written before Apply or OK.
 
-use craft::behavior::NumberCodec;
+use craft::behavior::{IconId, NumberCodec, PaintedCursor};
 use craft::theme::variant::Tone;
 use craft::theme::{ModeChoice, Size, ThemeId};
 use craft::theme_store::ui::AppearancePage;
@@ -11,17 +11,20 @@ use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::Text;
+use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
+use craft::ui::primitives::painted_image;
+use craft::ui::runtime::cursor::CursorBitmap;
 use craft::ui::runtime::env::{Env, Label, Word, system_appearance};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use super::fields::{PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
@@ -664,6 +667,7 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
     Row::new().show(ui, |ui, _| {
         GroupBox::new(tl!("Painting Cursors"), None).fill(false).show(ui, |ui, _| {
             let mut painting: String = draft.get(CURSOR_PAINTING).unwrap_or_else(|| "normalTip".into());
+            cursor_preview(ui, painting_preview(draft), true);
             let before = painting.clone();
             RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
@@ -704,6 +708,7 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
         });
         GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
             let mut other: String = draft.get(CURSOR_OTHER).unwrap_or_else(|| "standard".into());
+            cursor_preview(ui, other_preview(draft), false);
             let before = other.clone();
             RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
@@ -731,6 +736,93 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
         });
     });
 }
+
+// These previews read only the radio choice and (for rings) the stored centre-mark choice.
+// Painting-time cursor suppression and leash settings do not describe a preset preview.
+fn painting_preview(draft: &SettingsDraft) -> PaintedCursor {
+    let painting: String = draft.get(CURSOR_PAINTING).unwrap_or_else(|| "normalTip".into());
+    let centre: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
+    match painting.as_str() {
+        "standard" => PaintedCursor::tool(crate::icons::tool_icon(crate::state::Tool::Brush), egui::vec2(12.0, 12.0), None),
+        "precise" => PaintedCursor::PreciseCrosshair,
+        "fullSizeTip" => PaintedCursor::circle(10.0).marked(centre, None),
+        _ => PaintedCursor::circle(5.0).marked(centre, None),
+    }
+}
+
+fn other_preview(draft: &SettingsDraft) -> PaintedCursor {
+    if draft.get::<String>(CURSOR_OTHER).as_deref() == Some("precise") {
+        PaintedCursor::Crosshair
+    } else {
+        // The shared canvas eyedropper uses this icon and hotspot, rather than the toolbar icon.
+        PaintedCursor::tool(IconId::new("eyedropper"), egui::vec2(2.0, 22.0), None)
+    }
+}
+
+fn preview_scale(scale: f32) -> f32 {
+    // Bound this tiny image independently of an unusually large display scale.
+    if scale.is_finite() { scale.clamp(0.5, 8.0) } else { 1.0 }
+}
+
+fn cursor_preview(ui: &mut egui::Ui, cursor: PaintedCursor, painting: bool) {
+    let scale = preview_scale(ui.ctx().pixels_per_point());
+    let bitmap = painted_image(&Env::of(ui), &cursor, scale);
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (painting, scale.to_bits()).hash(&mut hash);
+    if let Some(bitmap) = &bitmap {
+        bitmap.size.hash(&mut hash);
+        bitmap.hotspot.hash(&mut hash);
+        bitmap.rgba.hash(&mut hash);
+    }
+    // Picture caches the result by content, including theme/direction-dependent cursor art.
+    let image = || cursor_preview_image(bitmap.as_ref(), scale, painting);
+    // Decorative within its named group: Picture uses a nonempty label as a tooltip.
+    Picture::new("", hash.finish(), &image).id_salt(("cursor-preview", painting)).extent(PictureSize::DevicePixels).checker(false).show(ui);
+}
+
+/// Original procedural sample strokes, overlaid with the same rasterised PaintedCursor art as
+/// the canvas. Nothing is copied from a reference image. Stroke colours are sample artwork data;
+/// the cursor's colours and outline thickness belong to the shared theme/rasterizer.
+fn cursor_preview_image(bitmap: Option<&CursorBitmap>, scale: f32, painting: bool) -> egui::ColorImage {
+    let scale = preview_scale(scale);
+    let (width, height) = ((65.0 * scale).round() as usize, (38.0 * scale).round() as usize);
+    let mut image = egui::ColorImage::filled([width, height], egui::Color32::TRANSPARENT);
+    let end = if painting { egui::pos2(46.0, 19.0) } else { egui::pos2(42.0, 22.0) };
+    let points = [egui::pos2(7.0, 28.0), egui::pos2(25.0, 21.0), end];
+    let color = if painting { [255, 0, 0] } else { [0, 255, 255] };
+    for (i, pixel) in image.pixels.iter_mut().enumerate() {
+        let point = egui::pos2((i % width) as f32 / scale, (i / width) as f32 / scale);
+        let mut distance = f32::INFINITY;
+        for pair in points.windows(2) {
+            let [start, finish] = pair else { continue };
+            let line = *finish - *start;
+            let t = ((point - *start).dot(line) / line.length_sq()).clamp(0.0, 1.0);
+            distance = distance.min(point.distance(*start + line * t));
+        }
+        let alpha = ((2.5 + 0.5 / scale - distance) * scale).clamp(0.0, 1.0);
+        *pixel = egui::Color32::from_rgba_unmultiplied(color[0], color[1], color[2], (alpha * 255.0).round() as u8);
+    }
+    if let Some(bitmap) = bitmap.filter(|bitmap| bitmap.size[0] > 0 && bitmap.size[1] > 0) {
+        let bw = usize::from(bitmap.size[0]);
+        let count = bw * usize::from(bitmap.size[1]);
+        let origin = [(end.x * scale).round() as i32 - i32::from(bitmap.hotspot[0]), (end.y * scale).round() as i32 - i32::from(bitmap.hotspot[1])];
+        for (i, rgba) in bitmap.rgba.as_chunks::<4>().0.iter().take(count).enumerate() {
+            let (x, y) = (origin[0] + (i % bw) as i32, origin[1] + (i / bw) as i32);
+            let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else { continue };
+            if x >= width || y >= height {
+                continue;
+            }
+            if let Some(pixel) = image.pixels.get_mut(y * width + x) {
+                *pixel = pixel.blend(egui::Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]));
+            }
+        }
+    }
+    image
+}
+
+#[cfg(test)]
+#[path = "cursors_preview_tests.rs"]
+mod cursors_preview_tests;
 
 #[cfg(test)]
 #[path = "cursors_page_layout_tests.rs"]
