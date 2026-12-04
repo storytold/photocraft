@@ -77,9 +77,29 @@ fn screen_position(v: &Value, app: &PhotocraftApp) -> Option<[f32; 2]> {
 pub(super) fn space(app: &PhotocraftApp) -> ArrangeSpace<DocId> {
     // The framework places a new window on the desktop and cascades within this area, while the document area is a
     // rect of the app window's own points: move it across by where the app window stands.
-    let area = app.last_canvas_rect.translate(desktop_origin(app).to_vec2());
+    let area = app.document_arrange_area.unwrap_or(app.last_canvas_rect).translate(desktop_origin(app).to_vec2());
     let step = craft::ui::style::StyleCx::with_root(app.ctx(), |cx| cx.tokens.size.window.cascade);
     ArrangeSpace::new(area, area.size() * 0.5, step, app.session.active().map(|st| st.doc.id))
+}
+
+/// Use the actual document area for Arrange and place early floating windows before their viewports open.
+pub(crate) fn document_area_laid_out(app: &mut PhotocraftApp, area: egui::Rect) {
+    if !area.is_positive() {
+        return;
+    }
+    app.document_arrange_area = Some(area);
+    let pending = std::mem::take(&mut app.pending_float_placement);
+    if pending.is_empty() {
+        return;
+    }
+    let space = space(app);
+    let windows = &mut app.ui.document_windows.floating;
+    let slots = craft::behavior::placement::cascade_rects(space.area, space.size, windows.len(), space.step);
+    for ((group, rect), slot) in windows.iter_mut().zip(slots) {
+        if pending.contains(&group.id) {
+            *rect = slot;
+        }
+    }
 }
 
 /// The Window › Arrange items: the framework's layouts and window commands over `app.ui.document_windows`, and the
@@ -139,6 +159,11 @@ fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> 
             .map_or(space.area.min, |r| r.min),
     };
     let window = app.ui.document_windows.float(&doc, egui::Rect::from_min_size(min, space.size)).ok_or("the document is in no window")?;
+    if position.is_some() {
+        app.pending_float_placement.retain(|id| *id != window);
+    } else if kept.is_none() && app.document_arrange_area.is_none() {
+        app.pending_float_placement.push(window);
+    }
     if let Some(i) = app.session.documents().iter().position(|st| st.doc.id == doc) {
         app.session.set_active(i);
     }
