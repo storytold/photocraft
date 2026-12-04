@@ -1,6 +1,5 @@
 use craft::layers::ui::thumbs::{LayerThumb, ThumbContents};
 use craft::ui::primitives::textures::{ThumbRender, ThumbRequest, ThumbSource};
-use craft::ui::style::StyleCx;
 use egui::{Color32, ColorImage};
 use photocraft_color::{ColorMode, PixelFormat, SampleType, convert::srgb_to_linear};
 use photocraft_doc::{Document, Layer, LayerId};
@@ -81,12 +80,7 @@ fn gray_thumbnail_is_invalidated_when_the_canvas_working_gray_changes() {
 #[test]
 fn rgb32_thumbnail_matches_canvas_over_both_checker_colours() {
     let mut app = app();
-    let papers = StyleCx::with_root(app.ctx(), |cx| {
-        [cx.tokens.color.overlay.checker_light, cx.tokens.color.overlay.checker_dark].map(|colour| {
-            let [r, g, b, a] = colour.0;
-            Color32::from_rgba_unmultiplied(r, g, b, a)
-        })
-    });
+    let papers = craft::layers::ui::panel::LAYER_THUMB_CHECKER;
     let format = PixelFormat { mode: ColorMode::Rgb, sample: SampleType::F32, alpha: true };
     let mut doc = Document::new("Red on checker paper", Size::new(64, 64), format.mode, format.sample);
     let mut paper = Layer::raster("Light and dark paper", format);

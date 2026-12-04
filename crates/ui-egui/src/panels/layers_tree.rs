@@ -967,8 +967,9 @@ impl LayerThumbDisplay {
         }
         let (canvas, _) = crate::canvas::canvas_display(app, doc, None);
         let canvas = canvas?;
-        let (checker, checker_points) =
-            StyleCx::with_root(app.ctx(), |cx| ([cx.tokens.color.overlay.checker_light.0, cx.tokens.color.overlay.checker_dark.0], cx.tokens.size.checker));
+        // The Layers panel's own white and grey cells, which its other pictures sit on too (#20346).
+        let checker = craft::layers::ui::panel::LAYER_THUMB_CHECKER.map(|colour| colour.to_array());
+        let checker_points = StyleCx::with_root(app.ctx(), |cx| cx.tokens.size.checker);
         Some(Self { canvas, checker, checker_points })
     }
 
