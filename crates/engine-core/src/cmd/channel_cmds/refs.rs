@@ -1,6 +1,6 @@
 use super::planes::{color_count, edit_mode, luminosity, read_plane, tone};
 use super::view::{color_names, composite_name};
-use super::{BlendMode, Document, EngineError, LayerContent, LayerId, Result, Session, Value, blend_channel, from_rgba, sel, to_rgba};
+use super::{BlendMode, ColorMode, Document, EngineError, LayerContent, LayerId, Result, Session, Value, blend_channel, from_rgba, sel, to_rgba};
 
 // ---------------------------------------------------------------------------------------------
 // Channel references
@@ -23,6 +23,7 @@ pub enum ChanRef {
 /// Resolve channel references; a color-name object cannot fall back to a named alpha channel.
 pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
     let mode = edit_mode(doc);
+    let is_index = |name: &str| doc.mode == ColorMode::Indexed && name.eq_ignore_ascii_case(composite_name(doc.mode));
     match v {
         Value::Number(n) => n.as_u64().map(|i| ChanRef::Alpha(i as usize)),
         Value::Object(o) => {
@@ -32,6 +33,9 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
                 return doc.channels.iter().position(|c| c.name == name).map(ChanRef::Alpha);
             }
             if let Some(name) = o.get("color").and_then(Value::as_str) {
+                if is_index(name) {
+                    return Some(ChanRef::Composite);
+                }
                 let names = color_names(mode);
                 let k = names.iter().position(|n| n.eq_ignore_ascii_case(name))?;
                 Some(if names.len() == 1 { ChanRef::Composite } else { ChanRef::Color(k) })
@@ -58,7 +62,7 @@ pub fn parse_ref(v: &Value, doc: &Document) -> Option<ChanRef> {
             if let Some(k) = color_names(mode).iter().position(|n| n.eq_ignore_ascii_case(&l)) {
                 return Some(if color_names(mode).len() == 1 { ChanRef::Composite } else { ChanRef::Color(k) });
             }
-            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha)
+            doc.channels.iter().position(|c| c.name == *s).map(ChanRef::Alpha).or_else(|| is_index(s).then_some(ChanRef::Composite))
         }
         _ => None,
     }
@@ -225,7 +229,7 @@ fn ref_planes(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r
     })
 }
 
-/// One grayscale plane (composites reduce to luminosity, as in Calculations).
+/// One grayscale plane (composites reduce to Gray, as in Calculations).
 pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<LayerId>, r: ChanRef) -> Result<Vec<f32>> {
     let mut planes = ref_planes(doc, layer, active, r)?;
     if planes.len() == 1
@@ -234,6 +238,33 @@ pub(super) fn gray_plane(doc: &Document, layer: Option<LayerId>, active: Option<
         return Ok(only);
     }
     let fmt = doc.pixel_format();
+    // This CMS transform matches the measured default sRGB/RGB8 Gray values (#14512).
+    // Other profiles, depths and modes are unmeasured and must keep their existing conversion.
+    if fmt.mode == photocraft_color::ColorMode::Rgb
+        && fmt.sample == photocraft_color::SampleType::U8
+        && let [red, green, blue] = planes.as_slice()
+    {
+        use craft_cms::{Builtin, TransformOptions};
+        use rayon::prelude::*;
+
+        let profile = crate::color_cmds::document_profile(doc);
+        if profile.same_bytes(Builtin::Srgb.profile()) {
+            let error = |e| EngineError::Other(format!("RGB to Gray conversion failed: {e}"));
+            let transform = craft_cms::cached(&profile, Builtin::GrayGamma22.profile(), TransformOptions::default()).map_err(error)?;
+            return red
+                .par_iter()
+                .zip(green)
+                .zip(blue)
+                .map_init(
+                    || [0.0; 16],
+                    |out, ((&r, &g), &b)| {
+                        transform.eval(&[r, g, b], out).map_err(error)?;
+                        Ok(out[0])
+                    },
+                )
+                .collect();
+        }
+    }
     let n = planes.first().map_or(0, Vec::len);
     let mut px = vec![0.0f32; fmt.channels()];
     Ok((0..n)
@@ -257,6 +288,18 @@ pub(super) fn source(s: &Session, p: &Value, cmd: &str, gray: bool) -> Result<Ve
     let target = s.active().ok_or(EngineError::NoDocument)?;
     if st.doc.size != target.doc.size {
         return Err(bad(cmd, format!("source document \"{}\" is {}×{}; it must match the target size", st.doc.name, st.doc.size.width, st.doc.size.height)));
+    }
+    // Apply Image reads only a source of the target's bit depth (#14480); its dialog lists no other.
+    if cmd == "image.applyImage" && st.doc.depth != target.doc.depth {
+        return Err(bad(
+            cmd,
+            format!(
+                "source document \"{}\" is {} bit; it must match the target's bit depth ({} bit)",
+                st.doc.name,
+                st.doc.depth.bits(),
+                target.doc.depth.bits()
+            ),
+        ));
     }
     let r = if p.get("channel") == Some(&serde_json::json!({"targeted": true})) {
         // Resolve on replay, before the calculation creates a channel. A string selector would
@@ -379,3 +422,7 @@ pub(super) fn mask_plane(s: &Session, p: &Value, cmd: &str) -> Result<Option<Vec
         Some(m) => Ok(Some(source(s, &m, cmd, true)?.remove(0))),
     }
 }
+
+#[cfg(test)]
+#[path = "calculations_gray_channel_tests.rs"]
+mod calculations_gray_channel_tests;

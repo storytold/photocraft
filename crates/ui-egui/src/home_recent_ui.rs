@@ -33,9 +33,9 @@ const OPEN_DOC_REGEN_INTERVAL: std::time::Duration = std::time::Duration::from_m
 pub(crate) const STATS_PER_PASS: usize = 12;
 
 /// How long a stat of a file on disk stays valid: frames in between never touch the disk.
-#[cfg(all(not(target_arch = "wasm32"), not(test)))]
+#[cfg(not(test))]
 const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
-#[cfg(all(not(target_arch = "wasm32"), test))]
+#[cfg(test)]
 const RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -88,13 +88,13 @@ impl Stamp {
     }
 
     /// The revision of the file on disk, statted again only when the window gained focus or the last stat is older
-    /// than `RECHECK_INTERVAL`, and only while the pass's `budget` has stats left. Past them the last stat stands, a
-    /// file never statted has no picture yet and sets `new_waiting`, and a repaint picks the path up in the next pass.
-    /// While such a file waits, the next pass spends its stats on the files never statted, not on statting again the
-    /// ones that have a picture: a pass slower than `RECHECK_INTERVAL` cannot keep the first cards due for ever.
+    /// than the budget's `recheck`, and only while the pass's `budget` has stats left. Past them the last stat stands,
+    /// a file never statted has no picture yet and sets `new_waiting`, and a repaint picks the path up in the next
+    /// pass. While such a file waits, the next pass spends its stats on the files never statted, not on statting again
+    /// the ones that have a picture: a pass slower than the recheck interval cannot keep the first cards due for ever.
     #[cfg(not(target_arch = "wasm32"))]
     fn disk_revision(&mut self, path: &str, focus_gained: bool, budget: &StatBudget, new_waiting: &mut bool, ctx: &egui::Context) -> Revision {
-        let due = focus_gained || self.disk.as_ref().is_none_or(|d| d.checked.elapsed() >= RECHECK_INTERVAL);
+        let due = focus_gained || self.disk.as_ref().is_none_or(|d| d.checked.elapsed() >= budget.recheck);
         let fresh = self.disk.is_none();
         let deferred = budget.prefer_new && !fresh;
         if due && (deferred || budget.left.get() == 0) {
@@ -124,11 +124,18 @@ impl Stamp {
 
 /// The versions of the recent files' pictures. Shared with the app (`PhotocraftApp::thumbnail_cache`), which
 /// invalidates a path when its file is saved, removed from the list or pushed out of it.
-#[derive(Default)]
 pub(crate) struct ThumbnailCache {
     stamps: HashMap<String, Stamp>,
     /// A pass left a file never statted waiting for lack of stats ([`STATS_PER_PASS`]).
     new_waiting: bool,
+    /// How long a stat of a file on disk stays valid (`RECHECK_INTERVAL`; a test sets its own).
+    recheck: std::time::Duration,
+}
+
+impl Default for ThumbnailCache {
+    fn default() -> Self {
+        Self { stamps: HashMap::new(), new_waiting: false, recheck: RECHECK_INTERVAL }
+    }
 }
 
 impl ThumbnailCache {
@@ -174,6 +181,8 @@ pub(crate) struct StatBudget {
     left: Cell<usize>,
     /// The last pass left a file never statted waiting: this one stats only such files.
     prefer_new: bool,
+    /// How long a stat of a file on disk stays valid ([`ThumbnailCache`]'s `recheck`).
+    recheck: std::time::Duration,
 }
 
 /// The thumbnail source of this pass. The focus gain is the frame's own `WindowFocused(true)` event, which egui
@@ -181,8 +190,11 @@ pub(crate) struct StatBudget {
 /// path is statted at most once per `RECHECK_INTERVAL`, or once on a focus gain).
 pub(crate) fn source<'a>(app: &'a PhotocraftApp, ctx: &egui::Context) -> RecentThumbs<'a> {
     let focus_gained = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))));
-    let prefer_new = std::mem::take(&mut lock(&app.thumbnail_cache).new_waiting);
-    let budget = StatBudget { left: Cell::new(STATS_PER_PASS), prefer_new };
+    let (prefer_new, recheck) = {
+        let mut cache = lock(&app.thumbnail_cache);
+        (std::mem::take(&mut cache.new_waiting), cache.recheck)
+    };
+    let budget = StatBudget { left: Cell::new(STATS_PER_PASS), prefer_new, recheck };
     RecentThumbs { docs: app.session.documents(), cache: &app.thumbnail_cache, ctx: ctx.clone(), focus_gained, budget }
 }
 
@@ -204,7 +216,7 @@ impl ThumbSource<ThumbKey> for RecentThumbs<'_> {
         let ThumbKey::Recent(path) = key else { return Revision::new(0) };
         let path = path.to_string_lossy();
         let mut guard = lock(self.cache);
-        let ThumbnailCache { stamps, new_waiting } = &mut *guard;
+        let ThumbnailCache { stamps, new_waiting, .. } = &mut *guard;
         let stamp = stamps.entry(path.to_string()).or_default();
         // An open document's live picture wins over the file on disk.
         if let Some(st) = self.open_doc(&path) {
@@ -251,7 +263,7 @@ pub(crate) fn act(app: &mut PhotocraftApp, action: &StartAction) -> bool {
         StartAction::OpenRecent(path) => {
             let path = path.to_string_lossy();
             if let Err(e) = open_recent_gate(app, &path).and_then(|()| app.open_path(&path)) {
-                app.open_failed(&crate::file_open::display_name(&path), &e);
+                app.open_failed(&path, &e);
             }
             true
         }
@@ -600,6 +612,10 @@ mod tests {
         assert_ne!(before, revision_of(&app, &path_string), "invalidation must change the real source's revision");
         // Check invalidation with unchanged metadata first, then make stale and fresh decoder pixels distinct.
         std::fs::write(&path_string, flat_png([20, 100, 60, 255])).unwrap();
+        // The revision read above statted the old file. Let that stat expire and read the new file now, so no
+        // stat between the passes below changes the revision under the replacement decoder (#18011).
+        std::thread::sleep(RECHECK_INTERVAL);
+        revision_of(&app, &path_string);
 
         // The former picture may be a stand-in, but it cannot satisfy the invalidated revision as Ready.
         assert!(
@@ -728,6 +744,9 @@ mod tests {
 
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.push_recent(&path_str);
+        // An interval no test run outlasts: the passes below are inside it however slow the machine is (the
+        // 10 ms test interval ran out on a loaded CI runner, run 46983874718).
+        lock(&app.thumbnail_cache).recheck = std::time::Duration::from_secs(3600);
         let first = revision_of(&app, &path_str);
 
         // A stat would see the missing file and change the revision, so an unchanged one inside the interval
@@ -735,7 +754,8 @@ mod tests {
         std::fs::remove_file(&file_path).unwrap();
         assert_eq!(revision_of(&app, &path_str), first, "a pass within the recheck interval must not touch the disk");
 
-        std::thread::sleep(RECHECK_INTERVAL + std::time::Duration::from_millis(10));
+        // Once the interval is over, the next pass stats the file again.
+        lock(&app.thumbnail_cache).recheck = std::time::Duration::ZERO;
         assert_ne!(revision_of(&app, &path_str), first, "after the interval the missing file is seen");
 
         let _ = std::fs::remove_dir_all(&temp_dir);

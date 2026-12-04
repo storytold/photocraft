@@ -8,6 +8,11 @@ mod layers_to_files_index_tests;
 
 // ---------- Export ----------
 
+/// Layers to Files requires another layer when the document only contains a Background.
+pub fn layers_to_files_needs_more_layers(doc: &Document) -> bool {
+    doc.layers.len() == 1 && doc.background().is_some()
+}
+
 pub(super) fn layers_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.layersToFiles";
     let dir = str_param(p, "dir", cmd).or_else(|_| str_param(p, "output", cmd))?.to_string();
@@ -42,41 +47,83 @@ pub struct LayerExportReport {
     pub skipped: Vec<SkippedExportLayer>,
 }
 
-/// The same export as [`export_layers_with`], with an explanation for every omitted top-level
-/// layer. Groups export merged, so their children are not separate exports or skips. Encoding
-/// and write failures remain errors, never successful skips. Existing numbering is preserved.
+/// A batch exporter's `format` as the extension of every file it writes: leading dots dropped,
+/// lower case, and only ASCII letters and digits, so it stays inside the one filename component
+/// handed to `write` (a separator or `..` would place files outside the chosen folder). `None`
+/// when it is not a bare name.
+pub(crate) fn bare_format(raw: &str) -> Option<String> {
+    let name = raw.trim_start_matches('.').to_ascii_lowercase();
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric())).then_some(name)
+}
+
+/// The same export as [`export_layers_with`], with an explanation for every omitted layer.
+/// Groups are walked, as the reference walks them (#13957): a group gets no file, every layer in
+/// it does, named `<prefix>_<group index>s_<index in group>_<name>` (one `<index>s_` per level,
+/// so two groups deep is `<prefix>_0000s_0000s_0000_<name>`). Art layers and groups are counted
+/// separately at each level, top to bottom; a skipped layer keeps its number (#13959). With
+/// `visibleOnly`, the layers of a hidden group are skipped; without it they are exported. A
+/// layer's file keeps it inside its groups. Encoding and write failures remain errors, never
+/// successful skips.
 pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&str, &[u8]) -> Result<()>) -> Result<LayerExportReport> {
     let cmd = "file.export.layersToFiles";
-    let format = p.get("format").and_then(Value::as_str).unwrap_or("png").trim_start_matches('.').to_ascii_lowercase();
-    // The format becomes the file extension inside one filename component handed to `write`.
-    if format.is_empty() || !format.chars().all(|c| c.is_ascii_alphanumeric()) {
+    let Some(format) = bare_format(p.get("format").and_then(Value::as_str).unwrap_or("png")) else {
         return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`format` must be a file extension such as png".into() });
-    }
+    };
     let trim = p.get("trim").and_then(Value::as_bool).unwrap_or(false);
     let visible_only = p.get("visibleOnly").and_then(Value::as_bool).unwrap_or(true);
     // Callers outside `Session::execute` (headless workspace exports) carry the session's gate
     // into `encode`, so a PSD embeds no file a linked smart object names.
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
-    let save = SaveOpts::from_params(s, p, cmd)?;
+    let mut save = SaveOpts::from_params(s, p, cmd)?;
+    // Include ICC Profile (#13973); unset, each file embeds what it did before.
+    let icc = super::save::tiff_bool_param(p, "iccProfile", cmd)?;
+    save.embed_icc = icc;
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    if layers_to_files_needs_more_layers(&d.doc) {
+        return Err(EngineError::Other("Layers to Files needs a document with multiple layers.".into()));
+    }
     let prefix = p.get("prefix").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&d.doc.name));
-    let doc = d.doc.clone();
+    let mut doc = d.doc.clone();
+    if icc == Some(true) && doc.icc_profile.is_none() && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) {
+        // Only the exported copy gains a tag; the open document remains untagged.
+        let profile = crate::color_cmds::export_working_profile(s, doc.mode)?.to_bytes();
+        std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile);
+    }
     let mut report = LayerExportReport::default();
-    // Every layer takes its panel-order index, even one skipped as hidden or as an adjustment,
-    // so a file keeps the same number whether Visible Layers Only is on or off (#13959).
-    for (index, l) in doc.layers.iter().rev().enumerate() {
-        if !l.visible && visible_only {
-            report.skipped.push(SkippedExportLayer { layer: l.id.0, name: l.name.clone(), reason: "hidden by visibleOnly" });
-            continue;
+    let mut planned = Vec::new();
+    plan_layer_exports(&doc.layers, &mut Vec::new(), "", &format, visible_only, &mut planned, &mut report.skipped)?;
+    // PNG file names use dashes for spaces (measured); the other formats keep them.
+    let part = |text: &str| if format == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
+    // The prefix is optional; only the layer name needs the empty-name fallback.
+    let prefix_part = if prefix.is_empty() { String::new() } else { part(&prefix) };
+    let file_name = |l: &Layer, number: &str| format!("{prefix_part}_{number}_{}.{format}", part(&l.name));
+    // Every name is known before anything is encoded: one that no file system takes (each group level adds
+    // 6 bytes, so about 41 nested groups pass 255) fails the export before the first file is written.
+    for PlannedLayer { l, number, .. } in &planned {
+        let name = file_name(l, number);
+        if name.len() > MAX_FILE_NAME_BYTES {
+            return Err(EngineError::Other(format!(
+                "Layers to Files: the file name for layer \"{}\" is {} bytes, more than the {MAX_FILE_NAME_BYTES} a file name can hold; shorten the layer or prefix name or nest it in fewer groups",
+                l.name,
+                name.len()
+            )));
         }
-        if matches!(l.content, LayerContent::Adjustment(_)) {
-            report.skipped.push(SkippedExportLayer { layer: l.id.0, name: l.name.clone(), reason: "adjustment layer has no pixels of its own" });
-            continue;
-        }
+    }
+    for PlannedLayer { l, groups, number } in planned {
         let mut one = (*doc).clone();
         let mut only = l.clone();
         only.visible = true;
         only.clipped = false;
+        // The layer stays inside its groups (each shown, holding only the next one in).
+        for group in groups.iter().rev() {
+            let mut g = (*group).clone();
+            g.visible = true;
+            g.clipped = false;
+            if let Some(children) = g.children_mut() {
+                *children = vec![only];
+            }
+            only = g;
+        }
         one.layers = vec![only].into();
         if trim {
             let mut bounds = Rect::EMPTY;
@@ -96,16 +143,127 @@ pub fn export_layers_report_with(s: &Session, p: &Value, mut write: impl FnMut(&
             }
         }
 
-        // PNG file names use dashes for spaces (measured); the other formats keep them.
-        let part = |text: &str| if format == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
-        // The prefix is optional; only the layer name needs the empty-name fallback.
-        let prefix_part = if prefix.is_empty() { String::new() } else { part(&prefix) };
-        let name = format!("{prefix_part}_{:04}_{}.{format}", index, part(&l.name));
+        let name = file_name(l, &number);
+        let mut save = include_icc(&mut one, &format, icc, save);
+        // TIFF, BMP and Targa files are flattened on white, as the reference writes them (#13967):
+        // a white fill under the layer, and a TIFF without a transparency channel. PNG and PSD
+        // keep transparency; other modes and 32-bit documents keep today's output (not measured), and
+        // so do 16-bit BMP and Targa files (a 16-bit TIFF is measured).
+        let depth = one.depth;
+        let flattens = match format.as_str() {
+            // ZIP- (and JPEG-) compressed TIFF files are not measured and keep today's output.
+            "tif" | "tiff" => {
+                depth != photocraft_color::SampleType::F32
+                    && matches!(save.tiff_compression, None | Some(photocraft_codecs::TiffCompression::None | photocraft_codecs::TiffCompression::Lzw))
+            }
+            "bmp" | "tga" | "targa" => depth == photocraft_color::SampleType::U8,
+            _ => false,
+        };
+        if flattens && one.mode == ColorMode::Rgb {
+            one.layers.insert(0, Layer::new("Background", LayerContent::Fill(photocraft_doc::Fill::Solid(photocraft_color::Color::WHITE))));
+            save.tiff_transparency = Some(false);
+        }
         let (bytes, _warnings) = encode(&one, &name, save)?;
         write(&name, &bytes)?;
         report.files.push(name);
     }
     Ok(report)
+}
+
+/// How deep [`plan_layer_exports`] follows groups before refusing the document.
+const MAX_GROUP_DEPTH: usize = 128;
+
+/// The longest file name, in bytes, that common file systems (ext4, APFS, NTFS) take.
+const MAX_FILE_NAME_BYTES: usize = 255;
+
+/// One layer Layers to Files writes: the layer, its groups (outermost first) and its number
+/// (`0000s_0001` for the second art layer of the first group).
+struct PlannedLayer<'a> {
+    l: &'a Layer,
+    groups: Vec<&'a Layer>,
+    number: String,
+}
+
+/// The layers of `layers` (one level, bottom first as stored) to write, top to bottom, with
+/// their groups walked; skips go to `skipped`. `path` is the group part of the number so far.
+fn plan_layer_exports<'a>(
+    layers: &'a [Layer],
+    groups: &mut Vec<&'a Layer>,
+    path: &str,
+    format: &str,
+    visible_only: bool,
+    planned: &mut Vec<PlannedLayer<'a>>,
+    skipped: &mut Vec<SkippedExportLayer>,
+) -> Result<()> {
+    if groups.len() > MAX_GROUP_DEPTH {
+        return Err(EngineError::Other(format!("Layers to Files: groups nested more than {MAX_GROUP_DEPTH} deep")));
+    }
+    let (mut art, mut group) = (0usize, 0usize);
+    for l in layers.iter().rev() {
+        if let Some(children) = l.children() {
+            let number = group;
+            group += 1;
+            if !l.visible && visible_only {
+                skip_hidden_group(children, skipped);
+                continue;
+            }
+            groups.push(l);
+            let r = plan_layer_exports(children, groups, &format!("{path}{number:04}s_"), format, visible_only, planned, skipped);
+            groups.pop();
+            r?;
+            continue;
+        }
+        // Every layer takes its index, even one skipped as hidden or as an adjustment, so a file
+        // keeps the same number whether Visible Layers Only is on or off (#13959). An adjustment
+        // layer has no pixels of its own: for PNG and JPEG it exports like an empty layer under its
+        // own number, as measured (#13966); the other formats were not measured and still skip it,
+        // leaving its number unused.
+        let number = format!("{path}{art:04}");
+        art += 1;
+        if !l.visible && visible_only {
+            skipped.push(SkippedExportLayer { layer: l.id.0, name: l.name.clone(), reason: "hidden by visibleOnly" });
+            continue;
+        }
+        // Only a top-level adjustment whose mask hides nothing was measured: the white mask every
+        // new one gets. One whose mask hides something (painted, or made from a selection), that
+        // has a vector mask or that sits in a group was not, so it keeps today's skip in every format.
+        let masked = l.vector_mask.is_some()
+            || l.mask
+                .as_ref()
+                .is_some_and(|m| m.enabled && (m.surface.default_pixel().first().is_some_and(|v| *v < 1.0) || !m.surface.content_bounds().is_empty()));
+        let measured = !masked && groups.is_empty() && matches!(format, "png" | "jpg" | "jpeg");
+        if matches!(l.content, LayerContent::Adjustment(_)) && !measured {
+            skipped.push(SkippedExportLayer { layer: l.id.0, name: l.name.clone(), reason: "adjustment layer has no pixels of its own" });
+            continue;
+        }
+        planned.push(PlannedLayer { l, groups: groups.clone(), number });
+    }
+    Ok(())
+}
+
+/// Every layer under a group hidden while Visible Layers Only is on, top to bottom, as skipped.
+fn skip_hidden_group(layers: &[Layer], skipped: &mut Vec<SkippedExportLayer>) {
+    let mut stack: Vec<&Layer> = layers.iter().collect();
+    while let Some(l) = stack.pop() {
+        match l.children() {
+            Some(children) => stack.extend(children.iter()),
+            None => skipped.push(SkippedExportLayer { layer: l.id.0, name: l.name.clone(), reason: "hidden by visibleOnly" }),
+        }
+    }
+}
+
+/// Include ICC Profile for one layer file: off, no profile; on, the document's profile, or the one
+/// its colours are taken to be in when it has none (PSD included), except that a CMYK document's
+/// PNG (written as RGB) carries none, as measured. Unset changes nothing. Off only leaves the
+/// profile out of the file (`save.embed_icc`): the document keeps it, since its colours (a CMYK
+/// document's conversion to RGB) are read through it.
+fn include_icc(one: &mut Document, format: &str, icc: Option<bool>, mut save: SaveOpts) -> SaveOpts {
+    match icc {
+        Some(true) if format == "png" && one.mode == ColorMode::Cmyk => save.embed_icc = Some(false),
+        Some(true) if one.icc_profile.is_none() => one.icc_profile = Some(crate::color_cmds::working_profile(one.mode).to_bytes()),
+        _ => {}
+    }
+    save
 }
 
 /// Adjustment layers that can be represented as an RGB-only LUT, in document stack order.
@@ -431,6 +589,11 @@ pub(super) fn push_unique(v: &mut Vec<f64>, x: f64) {
 #[cfg(test)]
 #[path = "export_clut_stack_tests.rs"]
 mod export_clut_stack_tests;
+
 #[cfg(test)]
-#[path = "layers_to_files_prefix_tests.rs"]
-mod layers_to_files_prefix_tests;
+#[path = "layers_to_files_groups_tests.rs"]
+mod layers_to_files_groups_tests;
+
+#[cfg(test)]
+#[path = "layers_to_files_flatten_tests.rs"]
+mod layers_to_files_flatten_tests;
