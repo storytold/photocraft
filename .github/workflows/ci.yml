@@ -66,14 +66,19 @@ env:
   PHOTOCRAFT_NO_PRINT: "1"
   LPDEST: photocraft-no-such-printer
 
-# A newer push to a PR branch cancels its older run. Every push to main gets a run of its own that
-# is never cancelled, so each state of main is checked to the end. Adding any label but `full-ci`
-# gets a group of its own, so it neither runs anything nor cancels a run.
+# A newer push to a PR branch cancels its older run. Main runs are not cancelled at the workflow
+# level: their shared turns let work already started finish and skip superseded waiting work. Adding
+# any label but `full-ci` gets a group of its own, so it neither runs anything nor cancels a run.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # This turn covers PhotoCraft's cluster jobs outside the shared gate. It only waits on pushes
+  # to the default branch; on PRs, schedules and manual runs it leaves the jobs' conditions alone.
+  cluster-turn:
+    uses: storytold/craft-common-actions/.github/workflows/main-ci-turn.yml@main
+
   # Git dependencies come from github.com/storytold, and Cargo.lock is complete and up to date.
   git-sources:
     if: github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
@@ -337,7 +342,8 @@ jobs:
   # tight (#2688). Its sources keep their checkout mtimes, so the workspace crates it builds are
   # rebuilt.
   test-without-heif:
-    if: github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
+    needs: cluster-turn
+    if: ${{ !cancelled() && needs.cluster-turn.result != 'cancelled' && needs.cluster-turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') }}
     timeout-minutes: 60
     name: test (without heif)
     # The gate's runner: its cache entry is keyed on the OS.
@@ -398,8 +404,8 @@ jobs:
     timeout-minutes: 60
     name: web build and wasm size gate
     # PRs run it only when web-relevant files change (see `platforms`); main always does.
-    needs: platforms
-    if: needs.platforms.outputs.web == 'true'
+    needs: [platforms, cluster-turn]
+    if: ${{ !cancelled() && needs.cluster-turn.result != 'cancelled' && needs.cluster-turn.outputs.run != 'false' && needs.platforms.result == 'success' && needs.platforms.outputs.web == 'true' }}
     runs-on: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'artcraft-k8s-main' || 'ubuntu-latest' }}
     env:
       # Match release.yml so PR results reflect what would actually ship.

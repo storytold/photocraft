@@ -18,6 +18,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Wait on the shared main CI turn only for default-branch pushes.
+  cluster-turn:
+    uses: storytold/craft-common-actions/.github/workflows/main-ci-turn.yml@main
+
   lint:
     # Intentionally tracked at @main (not SHA-pinned) so org-wide CI improvements, security fixes, and build optimizations propagate without PR churn across all craftapp repos.
     uses: storytold/craft-common-actions/.github/workflows/packaging-lint.yml@main
@@ -25,6 +29,8 @@ jobs:
       extra-checks-script: packaging/linux/package-docs-test.sh
 
   verified-appimage-inputs:
+    needs: cluster-turn
+    if: ${{ !cancelled() && needs.cluster-turn.result != 'cancelled' && needs.cluster-turn.outputs.run != 'false' }}
     timeout-minutes: 10
     name: Verified AppImage inputs
     runs-on: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'artcraft-k8s-main' || 'ubuntu-latest' }}
