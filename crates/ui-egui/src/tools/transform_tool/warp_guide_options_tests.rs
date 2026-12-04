@@ -156,18 +156,21 @@ fn an_entry_past_the_whole_range_takes_the_closest_value_and_alerts_once() {
 }
 
 #[test]
-fn a_fraction_in_a_whole_field_alerts_and_keeps_the_previous_value() {
+fn a_fraction_in_a_whole_field_rounds_to_the_closest_whole() {
     // The field's reader takes the machine's decimal mark - a comma on a German box, a dot elsewhere
     // (the framework reads it from the system region; PhotoCraft's own helper answers None in tests
     // on purpose, so the test asks the framework directly). Typing it the other way commits nothing
     // and proves nothing, so the typed text follows the reader.
+    // main's rule for a whole cell that reports fractions (option_cells' `whole_alerting_fractions`,
+    // the shared rule of the Fill bar's Tolerance): the value commits and rounds to the closest whole
+    // in the same pass; it does not keep the previous value.
     let dec = craft::i18n::Region::system().decimal.filter(|c| matches!(c, '.' | ',')).unwrap_or('.');
     let mut h = guide_popup();
     type_into(&mut h, "Opacity", "40");
     assert_eq!(h.state().ui.tool_options.warp_guides.opacity, 40.0);
     type_into(&mut h, "Opacity", &format!("50{dec}6"));
-    assert_eq!(h.state().ui.tool_options.warp_guides.opacity, 40.0, "50{dec}6 keeps the previous value: the field holds whole percents");
-    assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 1, "and the same range alert answers it");
+    assert_eq!(h.state().ui.tool_options.warp_guides.opacity, 51.0, "50{dec}6 rounds to 51: the field holds whole percents");
+    assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 0, "and a fraction inside the range raises no range alert");
 }
 
 #[test]
