@@ -19,9 +19,8 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-/// The Brush tool with its Hard Round tip resized to 40 px (the issue's reset Brush), then the New
-/// Brush dialog, settled.
-fn open(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+/// The Brush tool with its Hard Round tip resized to 40 px (the issue's reset Brush), settled.
+fn hard_round(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     {
         let app = h.state_mut();
         // `tools.select.brush` is a UI alias, not a session command: the Brush tool is picked directly.
@@ -33,8 +32,24 @@ fn open(h: &mut Harness<'static, Box<PhotocraftApp>>) {
         app.sync_views();
     }
     h.run_steps(3);
-    brush_preset_dialog::open(h.state_mut(), None);
+}
+
+/// The New Brush dialog for the tool's brush, settled.
+fn open(h: &mut Harness<'static, Box<PhotocraftApp>>) {
+    hard_round(h);
+    open_for(h, None);
+}
+
+/// The New Brush dialog for `brush` when it is `Some`: the Brush Settings panel opens it with its
+/// own working copy. Settled.
+fn open_for(h: &mut Harness<'static, Box<PhotocraftApp>>, brush: Option<&photocraft_paint::BrushSettings>) {
+    brush_preset_dialog::open(h.state_mut(), brush);
     h.run_steps(6);
+}
+
+/// The name the open dialog's Name field shows, its suggestion until the user types.
+fn name_field(h: &Harness<'_, Box<PhotocraftApp>>) -> String {
+    h.get_by_role_and_label(Role::TextInput, "Name").accesskit_node().value().expect("a name is suggested").to_string()
 }
 
 fn checkbox(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) -> Toggled {
@@ -67,6 +82,27 @@ fn the_suggested_name_is_the_tip_the_size_and_a_free_number() {
     assert_eq!(tools.current_preset.as_deref(), Some("Hard Round"), "the tip is Hard Round again");
     let suggested = brush_preset_dialog::suggested_name(&tools.presets, tools.current_preset.as_deref(), tools.brush.size);
     assert_eq!(suggested, "Hard Round 40 2", "the first free number after the taken one");
+}
+
+#[test]
+fn the_size_in_the_name_is_the_shown_brush_s() {
+    // The Brush Settings panel opens the dialog with its own copy of the brush, which can be ahead
+    // of the tool's by a frame. The name takes the copy's size, the number under the thumbnail and
+    // the size the preset keeps, so the name matches what OK saves.
+    let mut h = harness();
+    hard_round(&mut h);
+    let (tool_size, ahead) = {
+        let tool_brush: &photocraft_paint::BrushSettings = &h.state().session.tools.brush;
+        (tool_brush.size, photocraft_paint::BrushSettings { size: 20.0, ..tool_brush.clone() })
+    };
+    assert!(ahead.size < tool_size, "the panel's copy is ahead of the tool's brush");
+    open_for(&mut h, Some(&ahead));
+    let name = name_field(&h);
+    assert_eq!(name, "Hard Round 20 1", "the size of the brush the dialog shows, not the tool's");
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    let saved = h.state().session.tools.presets.iter().find(|p| p.name == name).expect("saved under the suggested name");
+    assert_eq!(saved.brush.size, ahead.size, "the preset has the size its name says");
 }
 
 #[test]

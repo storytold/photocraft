@@ -53,8 +53,10 @@ fn preset_names(app: &PhotocraftApp) -> Vec<String> {
 pub fn open(app: &mut PhotocraftApp, brush: Option<&BrushSettings>) -> DialogId {
     let tools = &app.session.tools;
     let names = preset_names(app);
-    let suggested = suggested_name(&tools.presets, tools.current_preset.as_deref(), tools.brush.size);
     let shown: BrushSettings = brush.unwrap_or(&tools.brush).clone();
+    // The size in the name is the shown brush's, the number under the thumbnail and the size a
+    // preset keeps: the Brush Settings panel's copy can be ahead of the tool's brush by a frame.
+    let suggested = suggested_name(&tools.presets, tools.current_preset.as_deref(), shown.size);
     let captured = match brush.and_then(|b| serde_json::to_value(b).ok()) {
         Some(b) => json!({ "brush": b }),
         None => Value::Null,
