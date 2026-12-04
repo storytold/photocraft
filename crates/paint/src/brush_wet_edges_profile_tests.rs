@@ -107,14 +107,33 @@ fn soft_wet_stroke_has_the_measured_outer_ring_and_falloff() {
     assert!(grey(&surface, 100, 80) < grey(&surface, 100, 100), "outer ring darker than centre");
 }
 
+/// The profile is the same at every size, and one step of Hardness moves it by little, at the measured settings
+/// as anywhere else.
+#[test]
+fn the_wet_profile_does_not_jump_with_size_or_hardness() {
+    let gain = |size: f32, hardness: f32, depth: f32| {
+        let brush = BrushSettings { size, hardness, wet_edges: true, ..BrushSettings::default() };
+        BrushContext::new(&brush).stroke_mask_wet(0.4, Some(depth), None, 0, 0)
+    };
+    for depth in [0.0, 0.1, 0.3, 0.5, 0.8, 1.0] {
+        for hardness in [0.0, 0.5, 1.0] {
+            for size in [5.0, 29.0, 30.0, 31.0, 59.0, 61.0, 400.0] {
+                assert_eq!(gain(size, hardness, depth), gain(60.0, hardness, depth), "{size} px, hardness {hardness}, depth {depth}");
+            }
+        }
+        for step in 0..100 {
+            let (a, b) = (gain(60.0, step as f32 / 100.0, depth), gain(60.0, (step + 1) as f32 / 100.0, depth));
+            assert!((a - b).abs() < 0.01, "hardness step {step} at depth {depth}: {a} to {b}");
+        }
+        assert!((gain(60.0, 0.5, depth) - gain(60.0, 1.0, depth)).abs() <= (gain(60.0, 0.0, depth) - gain(60.0, 1.0, depth)).abs());
+    }
+}
+
 #[test]
 fn unmeasured_round_tip_settings_keep_the_legacy_wet_profile() {
     let measured = BrushSettings { size: 60.0, wet_edges: true, ..Default::default() };
     let points = [StrokePoint::new(100.0, 100.0, 1.0)];
     for brush in [
-        BrushSettings { size: 40.0, ..measured.clone() },
-        BrushSettings { size: 30.0, hardness: 0.0, ..measured.clone() },
-        BrushSettings { hardness: 0.5, ..measured.clone() },
         BrushSettings { flow: 0.5, ..measured.clone() },
         BrushSettings { smoothing: crate::brush::Smoothing { enabled: true, amount: 0.5, ..Default::default() }, ..measured.clone() },
         BrushSettings { roundness: 0.6, ..measured },

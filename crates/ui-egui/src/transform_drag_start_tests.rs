@@ -104,6 +104,32 @@ fn move_controls_follow_the_first_pixel_and_keep_the_grip_when_the_preview_arriv
 }
 
 #[test]
+fn the_first_drag_of_a_rotated_smart_object_keeps_its_placed_corners() {
+    let mut app = move_app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("edit.transform", json!({"rotate": 30})).unwrap();
+    app.session.set_cooperative_jobs(true);
+    let st = app.session.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    let (_, corners) = photocraft_engine::smart_cmds::placed_box(&st.doc, layer).unwrap();
+    let grip = corners[2];
+    let dx = grip[0] - corners[0][0];
+    let dy = grip[1] - corners[0][1];
+    let length = dx.hypot(dy);
+    let to = [grip[0] + 2.0 * dx / length, grip[1] + 2.0 * dy / length];
+    testing::press(&mut app, grip, Modifiers::NONE);
+    testing::move_to(&mut app, to, Modifiers::NONE);
+    let moved = quad(&app);
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    assert!(distance(moved[2], to) < 0.75, "the rotated grip follows the pointer");
+    assert!(distance(moved[0], corners[0]) < 0.75, "the opposite corner stays anchored");
+    testing::frame(&mut app);
+    assert!(crate::transform_tool::preview_ready(&app));
+    assert_eq!(quad(&app), moved, "installing the preview preserves the placed box");
+    testing::release(&mut app, to, Modifiers::NONE);
+}
+
+#[test]
 fn a_pending_controls_preview_keeps_the_source_visible_and_can_be_canceled_or_committed() {
     for commit in [false, true] {
         let mut app = move_app();
