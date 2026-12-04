@@ -6,7 +6,7 @@
 //! tracked by id, not tab index, so closing one elsewhere while the prompt is up can't retarget it.
 
 use craft::quit::{CloseAnswer, CloseScope};
-use craft::ui::dialog::{DialogResult, UnsavedAnswer, UnsavedChangesDialog};
+use craft::ui::dialog::{DialogResult, HostedUnsavedChangesDialog, UnsavedAnswer, UnsavedChangesDialog};
 use craft::ui::shell::embed::CloseDecision;
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
@@ -434,7 +434,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // The answer of the open question. The host reports `Cancel` only for a question it closed from
     // outside (a control client's cancel): the client wants the prompt dropped like Esc would.
-    let result = match app.framework.dialogs.take::<UnsavedChangesDialog>() {
+    let result = match app.framework.dialogs.take::<HostedUnsavedChangesDialog>() {
         Some(DialogResult::Ok(given)) => Some((answer_choice(given), given.apply_to_all)),
         Some(_) => Some((Answer::Cancel, false)),
         None => None,
@@ -460,11 +460,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 fn ensure_question(app: &mut PhotocraftApp, doc: DocId, scope: CloseScope, name: String) {
-    if !app.framework.dialogs.is_open::<UnsavedChangesDialog>() {
+    if !app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>() {
         let remaining = app.discard.as_ref().map_or(1, |p| p.docs.len());
         // Apply to All is offered only while several documents are left, and never for a revert:
         // the dialog decides from `remaining` and the scope.
-        app.framework.dialogs.open(UnsavedChangesDialog::new(scope, name).remaining(remaining));
+        app.framework.dialogs.open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, name).remaining(remaining)));
         if let Some(p) = app.discard.as_mut() {
             p.asked = Some(doc);
         }
@@ -493,10 +493,10 @@ fn close_stale_question(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 fn suspend_question(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if app.framework.dialogs.is_open::<UnsavedChangesDialog>() {
-        app.framework.dialogs.cancel::<UnsavedChangesDialog>(ctx);
+    if app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>() {
+        app.framework.dialogs.cancel::<HostedUnsavedChangesDialog>(ctx);
     }
-    let _ = app.framework.dialogs.take::<UnsavedChangesDialog>();
+    let _ = app.framework.dialogs.take::<HostedUnsavedChangesDialog>();
     if let Some(prompt) = app.discard.as_mut() {
         prompt.asked = None;
     }
@@ -562,7 +562,7 @@ pub const CONTROL_ID: &str = "discard";
 
 /// The host's id of the open question, for a control request naming [`CONTROL_ID`].
 pub(crate) fn host_id(app: &PhotocraftApp) -> Option<craft::ui::dialog::DialogId> {
-    app.framework.dialogs.get::<UnsavedChangesDialog>().map(craft::ui::dialog::StackDialog::id)
+    app.framework.dialogs.get::<HostedUnsavedChangesDialog>().map(craft::ui::dialog::StackDialog::id)
 }
 
 /// Lists the open question in `dialogs` (the host's `ui.inspect` entries) under [`CONTROL_ID`], its fields adding the
@@ -621,7 +621,7 @@ pub(crate) fn answer_control(app: &mut PhotocraftApp, ctx: &egui::Context, choic
         .dialogs
         .stack()
         .ids()
-        .find(|id| app.framework.dialogs.get_by_id::<UnsavedChangesDialog>(*id).is_some())
+        .find(|id| app.framework.dialogs.get_by_id::<HostedUnsavedChangesDialog>(*id).is_some())
         .ok_or("no unsaved-changes question is open")?;
     let (request, _reply) =
         crate::control::ControlRequest::new("ui.dialog.confirm", json!({"dialog": id.value().to_string(), "choice": choice, "wait": false}));
@@ -654,7 +654,7 @@ mod tests;
 
 #[cfg(test)]
 mod provider_question_tests {
-    use craft::ui::dialog::UnsavedChangesDialog;
+    use craft::ui::dialog::HostedUnsavedChangesDialog;
     use craft::ui::patterns::form_dialogs::{ExportOptionsKind, HostedFormatOptions};
     use serde_json::json;
 
@@ -684,12 +684,12 @@ mod provider_question_tests {
         let doc = app.session.active().unwrap().doc.id;
         assert!(intercept(&mut app, "file.close", &json!({})));
         take(&mut app, &ctx);
-        assert!(app.framework.dialogs.is_open::<UnsavedChangesDialog>());
+        assert!(app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>());
         provider_saved_document(&mut app, &ctx, &provider, doc, 7, false);
         assert!(app.discard.as_ref().unwrap().provider_save.is_some());
         assert_eq!(app.session.documents().len(), 1);
         finish_provider_save(&mut app, &ctx);
-        assert!(!app.framework.dialogs.is_open::<UnsavedChangesDialog>());
+        assert!(!app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>());
         assert!(app.session.documents().is_empty());
         assert!(app.discard.is_none());
     }
@@ -704,7 +704,7 @@ mod provider_question_tests {
         app.framework.dialogs.open(HostedFormatOptions::new(&ctx, ExportOptionsKind::Dds));
         provider_saved_document(&mut app, &ctx, &provider, doc, 7, false);
         finish_provider_save(&mut app, &ctx);
-        assert!(!app.framework.dialogs.is_open::<UnsavedChangesDialog>());
+        assert!(!app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>());
         assert!(app.framework.dialogs.is_open::<HostedFormatOptions>());
         assert!(app.discard.as_ref().unwrap().provider_save.is_some());
         assert_eq!(app.session.documents().len(), 1);
@@ -724,7 +724,7 @@ mod provider_question_tests {
         provider_saved_document(&mut app, &ctx, &provider, doc, 7, false);
         for choice in ["save", "dontSave", "saveAll"] {
             assert!(super::answer_control(&mut app, &ctx, choice).is_err());
-            assert!(!app.framework.dialogs.is_open::<UnsavedChangesDialog>());
+            assert!(!app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>());
             assert!(app.discard.as_ref().unwrap().provider_save.is_some());
             assert_eq!(app.session.documents().len(), 1);
         }
@@ -749,6 +749,6 @@ mod provider_question_tests {
         assert_eq!(app.session.active().unwrap().revision, 8);
         assert!(app.discard.as_ref().unwrap().provider_save.is_none());
         assert_eq!(app.discard.as_ref().unwrap().asked, Some(doc));
-        assert!(app.framework.dialogs.is_open::<UnsavedChangesDialog>());
+        assert!(app.framework.dialogs.is_open::<HostedUnsavedChangesDialog>());
     }
 }
