@@ -133,9 +133,8 @@ fn save_for_recovery(app: &mut PhotocraftApp) -> Result<(), String> {
     }
     // (document id, why) for each document not known to be saved.
     let mut failed: Vec<(u64, String)> = Vec::new();
-    let ctx = app.ctx().clone();
     for (state, update_file) in &jobs {
-        if let Err(e) = app.services.queue_autosave(state, &ctx, update_file.clone()) {
+        if let Err(e) = app.services.queue_autosave(state, update_file.clone()) {
             failed.push((state.doc.id.0, format!("{}: {e}", state.doc.name)));
         }
     }
