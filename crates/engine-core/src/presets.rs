@@ -33,6 +33,9 @@ pub mod tools;
 #[cfg(test)]
 mod curves_preset_file_tests;
 #[cfg(test)]
+#[path = "presets_pattern_selection_persist_tests.rs"]
+mod pattern_selection_persist_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
@@ -143,6 +146,8 @@ struct Persisted {
     shapes: Option<Vec<Group<shapes::ShapePreset>>>,
     #[serde(default)]
     pattern_groups: Option<Vec<Group<String>>>,
+    #[serde(default)]
+    pattern: Option<String>,
     // Read entry by entry (`tools::load`): a bad entry must not discard the rest.
     #[serde(default)]
     tool_presets: Option<Value>,
@@ -180,6 +185,7 @@ impl PresetState {
             styles: Some(self.styles.clone()),
             shapes: Some(self.shapes.clone()),
             pattern_groups: Some(self.pattern_groups.clone()),
+            pattern: self.pattern.clone(),
             tool_presets: Some(json!(self.tool_presets)),
             documents: Some(json!(self.documents)),
             recent_documents: Some(json!(self.recent_documents)),
@@ -227,6 +233,7 @@ impl PresetsExt for Session {
             styles: take(&mut m, "styles"),
             shapes: take(&mut m, "shapes"),
             pattern_groups: take(&mut m, "pattern_groups"),
+            pattern: take(&mut m, "pattern"),
             tool_presets: take(&mut m, "tool_presets"),
             documents: take(&mut m, "documents"),
             recent_documents: take(&mut m, "recent_documents"),
@@ -290,6 +297,9 @@ impl PresetsExt for Session {
         }
         if let Some(g) = p.pattern_groups {
             st.pattern_groups = g;
+        }
+        if let Some(id) = p.pattern {
+            st.pattern = Some(id);
         }
         if let Some(t) = p.tool_presets {
             st.tool_presets = tools::load(t);

@@ -57,7 +57,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "colorLookup",
             "Color Lookup…",
-            r##"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"interpolation":"trilinear|tetrahedral"="trilinear","dither":bool=false,"data":text,"dataEncoding":"text|base64"="text","fileName":text,"lutFormat":"auto|cube|3dl|look"="auto"} (file: LUT path; data: file text or encoded bytes; lutFormat overrides format detection, auto detects it)"##,
+            r##"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"dataOrder":"rgb|bgr"="rgb","tableOrder":"rgb|bgr"="bgr","interpolation":"trilinear|tetrahedral"="tetrahedral","dither":bool=true,"data":text,"dataEncoding":"text|base64"="text","fileName":text,"lutFormat":"auto|cube|3dl|look"="auto"} (file: LUT path; data: file text or encoded bytes; lutFormat overrides format detection, auto detects it; dataOrder/tableOrder: how a 3D .cube's lines and nodes are ordered, ignored for other files)"##,
         ),
     ];
     /// Composed layer options (`path`, `opacity`, `name`, `mode`, `clipToPrevious`) belong immediately
@@ -92,6 +92,13 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: has_doc,
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
+                let filled;
+                let p = if kind == "colorLookup" {
+                    filled = lookup_defaults(p);
+                    &filled
+                } else {
+                    p
+                };
                 let eyedropped = if matches!(kind.as_str(), "levels" | "curves") { crate::adjust_params::eyedropper_from_params(s, &kind, p)? } else { None };
                 let adj = match eyedropped {
                     Some(adj) => adj,
@@ -125,6 +132,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
                 }
+                let filled;
+                let p = if kind == "colorLookup" {
+                    filled = lookup_defaults(p);
+                    &filled
+                } else {
+                    p
+                };
                 if matches!(kind.as_str(), "levels" | "curves") {
                     crate::channel_cmds::resolve_tone_target(s, false, p)?;
                 }
@@ -171,4 +185,24 @@ pub fn specs() -> Vec<CommandSpec> {
         });
     }
     v
+}
+
+/// `p` with Color Lookup's defaults: tetrahedral interpolation and dither on, as the reference application applies
+/// Image › Adjustments › Color Lookup (#14419) and makes a new Color Lookup layer (#18364). A call that gives
+/// `interpolation` (or the `tetrahedral` flag) or `dither` keeps its value; a null counts as not given, as in
+/// `lookup_from_params`. The defaults go into the params rather than into `lookup_from_params`, so `layer.setAdjustment`
+/// edits and Color Lookup layers read from PSD files keep the interpolation and dither they hold, and a smart filter
+/// records the values it ran with.
+fn lookup_defaults(p: &Value) -> Value {
+    let mut p = p.clone();
+    if let Value::Object(map) = &mut p {
+        let given = |map: &serde_json::Map<String, Value>, key: &str| map.get(key).is_some_and(|v| !v.is_null());
+        if !given(map, "interpolation") && !given(map, "tetrahedral") {
+            map.insert("interpolation".into(), Value::from("tetrahedral"));
+        }
+        if !given(map, "dither") {
+            map.insert("dither".into(), Value::Bool(true));
+        }
+    }
+    p
 }

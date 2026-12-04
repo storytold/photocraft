@@ -248,7 +248,7 @@ fn pixel_layer_rows_match_tile_copy() {
                     l.fill_opacity = fill;
                     let mut doc = doc_white(40, 30);
                     doc.layers.push(l.clone());
-                    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_mode(doc.pixel_format().mode);
+                    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&doc);
                     let cx = Ctx::for_doc(&doc, &patterns);
                     let layer = &doc.layers[1];
                     let backdrop = Buffer {
@@ -3552,7 +3552,7 @@ fn shape_layer_gradients_match_fill_layers() {
         if unsorted {
             stops.reverse();
         }
-        Fill::Gradient { stops, angle: 30.0, scale: 1.7, style, reverse: false, opacity_stops, midpoints, offset, dither, align }
+        Fill::Gradient { stops, angle: 30.0, scale: 1.7, style, reverse: false, opacity_stops, midpoints, offset, dither, align, interpolation: None }
     };
     let styles = [GradientStyle::Linear, GradientStyle::Radial, GradientStyle::Angle, GradientStyle::Reflected, GradientStyle::Diamond];
     // (name, midpoints, opacity stops, centre offset, dither, unsorted stops) per case.
@@ -4406,6 +4406,29 @@ fn effect_cache_follows_a_group_childs_blend_if() {
     assert!(warm.px == cold.px, "stale group effect maps after a child's Blend If changed");
 }
 
+#[test]
+fn effect_cache_follows_a_group_child_being_rasterized() {
+    let mut doc = doc_white(32, 32);
+    let rect = Rect::new(4, 4, 16, 20);
+    let bottom = solid_layer("pale", rect, [1.0, 1.0, 1.0, 0.5]);
+    let mut text = solid_layer("text", rect, [0.0, 0.0, 0.0, 0.5]);
+    let raster = text.content.clone();
+    let text_id = text.id;
+    text.content = LayerContent::Text(photocraft_doc::TextLayer { cache: text.surface().cloned(), ..Default::default() });
+    let mut top = solid_layer("blend if", rect, [0.2, 0.6, 0.0, 1.0]);
+    top.blend_if.set(0, [FULL, range([0, 0], [100, 100])]);
+    let mut group = Layer::group("group", vec![bottom, text, top]);
+    group.effects.items = vec![Effect::DropShadow(Shadow { size: 2.0, spread: 0.0, ..shadow(3.0, 90.0) })];
+    doc.layers.push(group);
+    let before = render(&doc, doc.bounds());
+    doc.layer_mut(text_id).unwrap().content = raster;
+    let warm = render(&doc, doc.bounds());
+    purge_effect_cache();
+    let cold = render(&doc, doc.bounds());
+    assert!((0..32).any(|y| (0..32).any(|x| !rect.contains(x, y) && before.get(x, y) != cold.get(x, y))), "the group's shadow changes");
+    assert!(warm.px == cold.px, "rasterization must invalidate the group's shadow map");
+}
+
 /// A document whose one-colour areas are found: shared background tiles, a painted patch over
 /// tile edges, a uniform mask tile, an adjustment, a group, a 16-bit layer and a hidden one.
 fn sparse_doc(w: u32, h: u32) -> Document {
@@ -4458,6 +4481,78 @@ fn one_colour_areas_reduce_like_composited_ones() {
                 for x in part.rect.x0..part.rect.x1 {
                     assert_eq!(part.get(x, y), all.get(x, y), "{b:?} {w}x{h} band {band} {dmg:?} at {x},{y}");
                 }
+            }
+        }
+    }
+}
+
+/// Stored but disabled masks and effects have the same reduction eligibility as absent ones.
+fn reduction_decoration(layer: &mut Layer, kind: usize, enabled: bool) {
+    match kind {
+        0 | 1 => {
+            let mut mask = LayerMask::reveal_all();
+            mask.enabled = enabled;
+            mask.feather = if kind == 0 { 0.0 } else { 3.0 };
+            // Every tile has different values; a disabled mask must not enter uniformity scans.
+            for y in 0..512 {
+                mask.surface.fill_rect(Rect::new(0, y, 768, y + 1), &[if y % 2 == 0 { 0.0 } else { 1.0 }]);
+            }
+            layer.mask = Some(mask);
+        }
+        2 => {
+            use photocraft_doc::vector::{Path, Subpath, VectorMask};
+            let mut mask = VectorMask::new(Path::new(vec![Subpath::polygon(&[(200.0, 100.0), (500.0, 100.0), (500.0, 400.0)])]));
+            mask.enabled = enabled;
+            layer.vector_mask = Some(mask);
+        }
+        _ => {
+            let mut effect = stroke(2.0, StrokePosition::Outside);
+            effect.set_enabled(enabled);
+            layer.effects.items.push(effect);
+        }
+    }
+}
+
+/// Checks disabled-decoration reduction and damage pixels against the regular compositor.
+#[test]
+fn disabled_decorations_keep_sparse_reduction_and_damage_pixels() {
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        let mut base = Document::with_background("sparse", Size::new(768, 512), ColorMode::Rgb, depth, Color::WHITE);
+        let mut paint = Layer::raster("paint", PixelFormat::RGBA8.with_sample(depth));
+        paint.surface_mut().unwrap().fill_rect(Rect::new(260, 120, 276, 136), &[1.0, 0.0, 0.0, 1.0]);
+        base.layers.push(paint);
+        let mut absent_stats = ReducedStats::default();
+        let absent = render_reduced_with(&base, base.bounds(), 51, 37, None, 256, true, &mut absent_stats);
+        assert!(absent_stats.uniform);
+        assert!(absent_stats.composited < base.size.area() / 2);
+        for kind in 0..4 {
+            let mut decorated = base.clone();
+            reduction_decoration(&mut decorated.layers[1], kind, false);
+            let mut stats = ReducedStats::default();
+            let all = render_reduced_with(&decorated, decorated.bounds(), 51, 37, None, 256, true, &mut stats);
+            assert!(stats.uniform, "{depth:?}, decoration {kind}: {stats:?}");
+            assert_eq!(stats.composited, absent_stats.composited, "disabled data must not add source-resolution work");
+            assert_eq!(all.px, absent.px, "{depth:?}, decoration {kind}");
+            let reference = render_reduced_with(&decorated, decorated.bounds(), 51, 37, None, 256, false, &mut ReducedStats::default());
+            assert_eq!(all.to_rgba8().pixels, reference.to_rgba8().pixels, "production quantization: {depth:?}, decoration {kind}");
+            assert_eq!(all.rect, reference.rect);
+            assert_eq!(all.px.len(), reference.px.len());
+            assert!(
+                all.px.iter().zip(&reference.px).all(|(a, b)| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)),
+                "float shortcut vs per-pixel: {depth:?}, decoration {kind}"
+            );
+            let damage = Rect::new(250, 110, 288, 144);
+            let part = render_reduced_with(&decorated, decorated.bounds(), 51, 37, Some(damage), 256, true, &mut ReducedStats::default());
+            for y in part.rect.y0..part.rect.y1 {
+                for x in part.rect.x0..part.rect.x1 {
+                    assert_eq!(part.get(x, y), all.get(x, y), "partial reduction: {depth:?}, decoration {kind}");
+                }
+            }
+            // Re-enabled nonlocal decorations still disqualify the shortcut.
+            if kind != 0 {
+                let mut active = base.clone();
+                reduction_decoration(&mut active.layers[1], kind, true);
+                assert!(uniform::UniformAreas::new(&active).is_none(), "active decoration {kind}");
             }
         }
     }
