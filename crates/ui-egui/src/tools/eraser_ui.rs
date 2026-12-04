@@ -135,6 +135,14 @@ pub fn block_mode(app: &PhotocraftApp, tool: Tool) -> bool {
     tool == Tool::Eraser && app.ui.tool_options.eraser_mode == "block"
 }
 
+/// Whether the fired command `id` is a brush size or hardness key (`[`, `]`, ⇧[, ⇧]) that the Eraser in Block mode
+/// ignores, as in Photoshop: the block is 16 screen pixels whatever the tip, so the keys change nothing and leave the
+/// stored tip for Brush and Pencil mode, with no journal or history entry (#17695).
+pub(crate) fn block_mode_ignores_key(app: &PhotocraftApp, id: &str) -> bool {
+    block_mode(app, app.ui.tool)
+        && matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
+}
+
 /// The Block's edge in document pixels at the current zoom (what the engine erases).
 pub fn block_size(app: &PhotocraftApp) -> f32 {
     photocraft_engine::brush_cmds::block_size(f64::from(app.point_zoom()))
@@ -245,20 +253,28 @@ fn background_eraser_members(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
 
     check(ui, tl!("Protect Foreground Color"), bind_tracked!(app.ui.tool_options => bg_protect_fg), Some(tl!("Do not erase the foreground swatch color")));
 
-    let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
-        .icon(IconId::new("target"))
-        .icon_only()
-        .tooltip(tl!("Always use Pressure for Size. When off, Brush Preset controls pressure").to_owned())
-        .show(ui);
-    if let Some(on) = pressure.value().copied() {
+    let (picked, pressure_key) = pressure_size_toggle(ui, brush.pressure_size);
+    if let Some(on) = picked {
         brush.pressure_size = on;
-        key = pressure.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)).or(key);
+        key = pressure_key.or(key);
     }
     crate::brush_panel::commit_keyed(app, &before, &brush, key);
 
     for alert in &alerts {
         option_cells::range_alert(app, ui, alert);
     }
+}
+
+/// The options bar's "Pressure for Size" toggle button over a tool brush's `pressure_size` (the Background Eraser's,
+/// Smudge's and the Blur tool's, #12648).
+/// Returns the value picked this frame and the history key of its gesture.
+pub(crate) fn pressure_size_toggle(ui: &mut egui::Ui, on: bool) -> (Option<bool>, Option<String>) {
+    let out = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(on))
+        .icon(IconId::new("target"))
+        .icon_only()
+        .tooltip(tl!("Always use Pressure for Size. When off, Brush Preset controls pressure").to_owned())
+        .show(ui);
+    (out.value().copied(), out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)))
 }
 
 #[cfg(test)]
@@ -341,3 +357,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "eraser_block_mode_keys_tests.rs"]
+mod eraser_block_mode_keys_tests;

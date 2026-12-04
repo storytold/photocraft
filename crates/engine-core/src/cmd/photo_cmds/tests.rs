@@ -534,6 +534,35 @@ fn photomerge_rejects_over_budget_sources_before_flattening() {
     assert_eq!(s.active().unwrap().doc.name, "img1");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn photomerge_rejects_an_over_budget_jpeg_sweep_before_decoding() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (width, height) = (640, 480);
+    let rgb = [128, 91, 63].repeat(width as usize * height as usize);
+    let image = Image::from_u8(width, height, ChannelLayout::Rgb, rgb).unwrap();
+    let jpeg = photocraft_codecs::encode(&image, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    let paths = ["left.jpg", "right.jpg"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &jpeg).unwrap();
+        path.to_string_lossy().into_owned()
+    });
+    let minimum = 2 * surface_bytes(width as usize, height as usize, 4);
+    let budget = minimum - 1;
+    assert_eq!(jpeg_source_tile_bytes(&paths, budget), Some(minimum));
+    let mut session = crate::session();
+    let error = session.execute("file.automate.photomerge", json!({"paths": &paths, "memoryBudget": budget})).unwrap_err().to_string();
+    assert!(error.contains("2 JPEG sources") && error.contains("before decoding"), "{error}");
+    assert!(session.documents().is_empty());
+
+    let (sources, _, _) = load_sources(&session, &json!({"paths": &paths}), "file.automate.photomerge", Some(16 << 20)).unwrap();
+    assert_eq!(sources.len(), 2, "a sufficiently funded JPEG sweep still loads");
+    std::fs::write(&paths[1], b"not a JPEG").unwrap();
+    assert_eq!(jpeg_source_tile_bytes(&paths, budget), None, "inconclusive headers defer to the ordinary importer");
+}
+
 #[test]
 fn photomerge_rejects_a_panorama_over_budget_after_loading() {
     let (sw, sh) = (520, 220);
@@ -652,5 +681,23 @@ fn photomerge_open_documents_ignores_the_folder() {
     let mut s = open_two(&sc);
     for paths in [json!(7), json!(null), json!([1, 2])] {
         let _ = s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition", "paths": paths}));
+    }
+}
+
+/// Vignette Removal brightens a Lab colour as brighter light would, in the linear toe of L* too: its linear red, green
+/// and blue grow by one ratio, so the colour keeps its hue and saturation (#14197).
+#[test]
+fn a_brightened_lab_shadow_keeps_its_colour() {
+    use photocraft_color::convert::{lab_to_srgb, srgb_to_linear};
+    let linear = |q: &[f32]| lab_to_srgb([q[0] * 100.0, q[1] * 255.0 - 128.0, q[2] * 255.0 - 128.0]).map(srgb_to_linear);
+    let fmt = PixelFormat::new(ColorMode::Lab, SampleType::F32, true);
+    for lab in [[4.0f32, 3.0, -2.0], [40.0, 20.0, -15.0]] {
+        let mut q = [lab[0] / 100.0, (lab[1] + 128.0) / 255.0, (lab[2] + 128.0) / 255.0, 1.0];
+        let before = linear(&q);
+        brighten_lab(&mut q, 1.3, fmt);
+        let after = linear(&q);
+        let grow = after.iter().zip(&before).map(|(a, b)| a / b).collect::<Vec<_>>();
+        assert!(grow[0] > 1.0, "{lab:?} brightens: {grow:?}");
+        assert!(grow.iter().all(|g| (g / grow[0] - 1.0).abs() < 0.01), "{lab:?}: every channel grows alike: {before:?} → {after:?}");
     }
 }

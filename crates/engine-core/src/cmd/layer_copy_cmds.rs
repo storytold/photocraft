@@ -112,8 +112,12 @@ pub(crate) fn adapt_copies(s: &Session, copies: &mut Document, dest: &Document) 
         }
     }
     if (copies.mode, &copies.icc_profile) != (dest.mode, &dest.icc_profile) {
-        let profile = crate::color_cmds::document_profile(dest);
-        crate::color_cmds::convert_document(copies, &profile, s.color().settings.intent(), s.color().settings.bpc)?;
+        // Both sides are read as the session reads them: an untagged document, source or
+        // destination, is taken in its working space (#14224), so the copies keep their look on
+        // the destination's canvas instead of landing as raw numbers.
+        let untagged = s.color().untagged_profile(copies);
+        let profile = s.color().document_profile(dest);
+        crate::color_cmds::convert_document_from(copies, &untagged, &profile, s.color().settings.intent(), s.color().settings.bpc)?;
     }
     if copies.depth != dest.depth {
         crate::image_cmds::for_each_surface(&mut copies.layers, true, &mut |surf, _| {
@@ -316,7 +320,8 @@ fn copy_to_document(s: &mut Session, p: &Value) -> Result<Value> {
     let patterns: Vec<_> = sdoc.patterns.iter().filter(|pat| !ddoc.patterns.iter().any(|d| d.id == pat.id)).cloned().collect();
     let styles = std::mem::take(&mut copies.text_styles);
     s.set_active(dest);
-    let label = if ids.len() == 1 { "Duplicate Layer" } else { "Duplicate Layers" };
+    // One layer or several, the step is "Duplicate Layer" (#14611).
+    let label = "Duplicate Layer";
     let edited = s.edit(label, |doc, active| {
         doc.patterns.extend(patterns);
         land_text_styles(doc, styles);

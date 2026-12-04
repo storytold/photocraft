@@ -75,7 +75,7 @@ impl Kind {
 pub fn paints_pixels(app: &PhotocraftApp, tool: Tool) -> bool {
     tool.is_brushlike()
         || matches!(tool, Tool::PaintBucket | Tool::MagicEraser | Tool::RedEye)
-        || (tool == Tool::Gradient && app.ui.tool_options.gradient_classic)
+        || (tool == Tool::Gradient && app.ui.tool_options.gradient_classic && !crate::gradient_ui::live_mode(app))
 }
 
 /// The active layer's kind when painting its pixels needs rasterizing first: the tool targets

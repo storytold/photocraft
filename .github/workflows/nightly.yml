@@ -1,8 +1,9 @@
 name: PhotoCraft unsigned nightly
 
-# Enabled for supervised manual runs by the reviewed manual actor only; no schedule yet.
-# A later explicit opt-in may add a cadence (and turn on nightly-dispatch.yml with it).
+# Automated scheduled nightly builds at 05:00 UTC plus manual runs by the reviewed manual actors.
 on:
+  schedule:
+    - cron: '0 5 * * *'
   workflow_dispatch:
 
 permissions:
@@ -26,7 +27,7 @@ jobs:
     with:
       tooling-revision: main
       app-name: photocraft
-      manual-actors: '["bflatastic","dylanmtaylor","echelon","FredApps","skylartaylor"]'
+      manual-actors: '["aiongg","bflatastic","dylanmtaylor","echelon","FredApps","skylartaylor"]'
       craft-fonts-ref: cc9269cd8d8258785dac603fba3122e5d2556795
       # One producer run builds every listed platform for one all-or-nothing release. The pin is the
       # craft-common-actions main commit that merged #371 (built-commit Sonar admission), on #370.
