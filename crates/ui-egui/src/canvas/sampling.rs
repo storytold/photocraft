@@ -136,6 +136,7 @@ pub(crate) fn multichannel_ink_gray(app: &PhotocraftApp, at: [f64; 2], size: Sam
     use craft::cms::{Builtin, TransformOptions, cached};
     use photocraft_doc::ColorMode;
     use photocraft_engine::channel_cmds::ChannelTarget;
+    use photocraft_engine::color_cmds::ColorExt;
     use photocraft_engine::sample_cmds::sample_rect_at;
 
     let state = app.session.active()?;
