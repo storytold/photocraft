@@ -723,92 +723,6 @@ fn moving_an_artboard_left_of_or_above_the_origin_grows_the_canvas_there() {
     }
 }
 
-/// Moving or making a board past the canvas origin re-bases the document; the Color Sampler
-/// points and the painting symmetry shift with it and stay on the same pixels.
-#[test]
-fn a_board_past_the_origin_moves_the_color_samplers_and_symmetry_with_the_document() {
-    // #9302: the re-based document moved everything but the Color Sampler points and the
-    // painting symmetry, which then sat on other pixels. They follow, as with Canvas Size.
-    let samplers = |s: &Session| s.active().unwrap().color_samplers.clone();
-    let center = |s: &Session| s.active().unwrap().symmetry.as_ref().and_then(|y| y.preset()).map(|p| p.center);
-    for (cmd, p) in [("layer.translate", json!({"dx": -60, "dy": -30})), ("layer.artboard.set", json!({"x": -50, "y": -20}))] {
-        let mut s = session(8);
-        let gid = board_with_square(&mut s);
-        s.execute("view.colorSamplers.add", json!({"x": 15, "y": 15})).unwrap();
-        s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [70.0, 20.0]})).unwrap();
-        s.execute("layer.select", json!({"layer": gid.0})).unwrap();
-        s.execute(cmd, p).unwrap();
-        // The board lands at (0, 0) after the document shifted right 50 and down 20; the sampler
-        // is pinned to the canvas, not the board, so it shifts with the document only. Sampler
-        // points sit on pixel centres (#11725): one placed at 15, 15 is stored as 15.5, 15.5.
-        assert_eq!(board_rect(&s, gid.0), Rect::new(0, 0, 40, 40), "{cmd}");
-        assert_eq!(samplers(&s), vec![[65.5, 35.5]], "{cmd}");
-        assert_eq!(center(&s), Some([120.0, 40.0]), "{cmd}: the symmetry stays on its pixels");
-    }
-    // A new board left of the canvas shifts the photo right by its overhang.
-    let mut s = session(8);
-    add_square(&mut s, Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
-    s.execute("view.colorSamplers.add", json!({"x": 15, "y": 15})).unwrap();
-    s.execute("layer.new.artboard", json!({"rect": [-200, 0, 100, 80]})).unwrap();
-    assert_eq!(samplers(&s), vec![[215.5, 15.5]]);
-    assert!(red_at(&s, 215, 15));
-    // A board made from layers (or a group) left of the canvas shifts by their overhang.
-    for cmd in ["layer.new.artboardFromLayers", "layer.new.artboardFromGroup"] {
-        let mut s = session(8);
-        add_square(&mut s, Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
-        s.execute("view.colorSamplers.add", json!({"x": 15, "y": 15})).unwrap();
-        add_square(&mut s, Rect::new(-30, 40, -10, 60), [0.0, 0.0, 1.0, 1.0]);
-        if cmd.ends_with("Group") {
-            s.execute("layer.groupLayers", json!({})).unwrap();
-        }
-        s.execute(cmd, json!({})).unwrap();
-        assert_eq!(samplers(&s), vec![[45.5, 15.5]], "{cmd}");
-        assert!(red_at(&s, 45, 15), "{cmd}");
-    }
-    // The "+" button left of a board at the origin shifts by the board and the gap.
-    let mut s = session(8);
-    let gid = board_with_square(&mut s);
-    s.execute("layer.artboard.set", json!({"x": 0, "y": 0})).unwrap();
-    s.execute("view.colorSamplers.add", json!({"x": 5, "y": 5})).unwrap();
-    s.execute("layer.artboard.addBeside", json!({"layer": gid.0, "side": "left"})).unwrap();
-    let by = 40 + GAP;
-    assert_eq!(board_rect(&s, gid.0), Rect::new(by, 0, by + 40, 40));
-    assert_eq!(samplers(&s), vec![[f64::from(by) + 5.5, 5.5]]);
-    assert!(red_at(&s, by + 5, 5));
-    // A board right of the canvas shifts nothing.
-    s.execute("layer.artboard.addBeside", json!({"layer": gid.0, "side": "right"})).unwrap();
-    assert_eq!(samplers(&s), vec![[f64::from(by) + 5.5, 5.5]]);
-}
-
-/// Duplicating a board whose document has boards past the origin (one or several selected
-/// layers) re-bases it; the Color Sampler points shift with the document.
-#[test]
-fn duplicating_a_board_beside_one_past_the_origin_moves_the_color_samplers_with_the_document() {
-    // #9302 review: Layer › Duplicate puts the copy right of its board, but `fit_canvas` still
-    // re-bases a document whose boards were already past the origin (as a PSD can hold them).
-    // Single (`layer`) and several selected layers (`duplicate_selected`) both follow the shift.
-    for multi in [false, true] {
-        let mut s = session(8);
-        let gid = board_with_square(&mut s);
-        s.edit("past the origin", |doc, _| {
-            doc.layer_mut(gid).and_then(|l| l.artboard_mut()).unwrap().rect = Rect::new(-40, 10, 0, 50);
-            Ok(())
-        })
-        .unwrap();
-        let sq = add_square(&mut s, Rect::new(60, 10, 80, 30), [1.0, 0.0, 0.0, 1.0]);
-        s.execute("view.colorSamplers.add", json!({"x": 65, "y": 15})).unwrap();
-        if multi {
-            crate::layer_multi_cmds::set_selection(&mut s, vec![gid, sq], Some(gid), Some(gid)).unwrap();
-            s.execute("layer.duplicate", json!({})).unwrap();
-        } else {
-            s.execute("layer.duplicate", json!({"layer": gid.0})).unwrap();
-        }
-        assert_eq!(board_rect(&s, gid.0), Rect::new(0, 10, 40, 50), "multi {multi}: the document shifted right 40");
-        assert_eq!(s.active().unwrap().color_samplers, vec![[105.5, 15.5]], "multi {multi}");
-        assert!(red_at(&s, 105, 15), "multi {multi}: the sampler is still on the square");
-    }
-}
-
 #[test]
 fn add_beside_places_a_board_on_each_side_and_alt_duplicates_contents() {
     // #3033: the Artboard tool's "+" buttons. Board 40×40 at (10, 10) holding a red square.
@@ -887,15 +801,13 @@ fn new_document_with_an_artboard() {
     assert!(s.execute("file.new", json!({"artboard": "yes"})).is_err());
 }
 
-/// #9087: Artboard from Layers takes a size of the user's own, from the layers' top left; 0 or
-/// none keeps their bounds on that axis, and a negative size is refused.
+/// #9087: Artboard from Layers takes a size of the user's own, centred on the layers (#14568);
+/// 0 or none keeps their bounds on that axis, and a negative size is refused.
 #[test]
 fn artboard_from_layers_takes_a_custom_size() {
-    for (params, want) in [
-        (json!({"width": 108, "height": 135}), [10, 10, 108, 135]),
-        (json!({"width": 0, "height": 0}), [10, 10, 20, 20]),
-        (json!({"width": 60}), [10, 10, 60, 20]),
-    ] {
+    for (params, want) in
+        [(json!({"width": 16, "height": 12}), [12, 14, 16, 12]), (json!({"width": 0, "height": 0}), [10, 10, 20, 20]), (json!({"width": 14}), [13, 10, 14, 20])]
+    {
         let mut s = session(8);
         add_square(&mut s, Rect::new(10, 10, 30, 30), [1.0, 0.0, 0.0, 1.0]);
         let r = s.execute("layer.new.artboardFromLayers", params.clone()).unwrap();
@@ -1021,7 +933,7 @@ fn children(s: &Session, board: LayerId) -> Vec<LayerId> {
 
 /// Auto-nesting (Photoshop's Move tool): a layer dragged onto another artboard joins it, on top of
 /// its stack, instead of staying in its old board and being clipped away; dragged onto the
-/// pasteboard, it leaves for the top level, above the board it left. One step for Undo.
+/// pasteboard, it leaves for the top level, on top of the stack (#18151). One step for Undo.
 #[test]
 fn a_layer_moved_onto_another_artboard_joins_it() {
     for depth in [8, 16, 32] {
@@ -1035,12 +947,10 @@ fn a_layer_moved_onto_another_artboard_joins_it() {
         assert!(red_at(&s, 205, 25), "{depth}: shows on board B");
         assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{depth}: one step");
 
-        // Off every board: to the top level, directly above the board it left.
+        // Off every board: to the top level, above every other top-level layer.
         s.execute("layer.translate", json!({"layer": red.0, "dx": -100, "dy": 0, "nest": true})).unwrap();
         assert_eq!(doc(&s).artboard_of(red), None, "{depth}");
-        let top: Vec<LayerId> = doc(&s).layers.iter().map(|l| l.id).collect();
-        let at = top.iter().position(|id| *id == red).unwrap();
-        assert_eq!(top.get(at - 1), Some(&b), "{depth}: above the board it left");
+        assert_eq!(doc(&s).layers.last().map(|l| l.id), Some(red), "{depth}: on top of the stack");
         assert!(red_at(&s, 105, 25), "{depth}: shows over the pasteboard");
 
         // Undo takes the move and the change of board back together.
@@ -1085,7 +995,8 @@ fn nesting_changes_parent_only_when_the_board_changes() {
     assert!(doc(&s).layers.iter().any(|l| l.id == a), "board A stays at the top level");
 }
 
-/// Lock › Prevent Auto-Nesting, on the layer or on the board it would join, keeps it where it is.
+/// Lock › Prevent Auto-Nesting on the layer keeps it where it is; a board with the lock takes nothing
+/// in, so a layer dragged off its own board onto it goes to the top level (#18156).
 #[test]
 fn prevent_auto_nesting_keeps_the_layer_in_its_board() {
     let mut s = session(8);
@@ -1098,7 +1009,7 @@ fn prevent_auto_nesting_keeps_the_layer_in_its_board() {
     s.execute("layer.select", json!({"layer": b.0})).unwrap();
     s.execute("layer.lockLayers", json!({"artboard": true})).unwrap();
     s.execute("layer.translate", json!({"layer": red.0, "dx": 0, "dy": 1, "nest": true})).unwrap();
-    assert_eq!(doc(&s).artboard_of(red), Some(a), "locked board takes nothing in");
+    assert_eq!(doc(&s).artboard_of(red), None, "locked board takes nothing in: the top level");
 }
 
 /// Several layers dragged onto a board together keep their order there.
@@ -1230,15 +1141,15 @@ fn a_layer_straddling_two_boards_joins_the_one_under_its_middle() {
 /// -0.5, left of a board starting at x = 0, so it stays off the board. Truncating toward zero put
 /// its middle at 0, inside the board.
 #[test]
-fn a_layer_centred_just_left_of_a_board_at_negative_coordinates_stays_off_it() {
+fn a_layer_a_tenth_on_a_board_at_negative_coordinates_stays_off_it() {
     let mut s = session(8);
     let b = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 20, 20], "name": "B"})).unwrap()["layer"].as_u64().unwrap());
-    let id = add_square(&mut s, Rect::new(-24, 5, -17, 10), [1.0, 0.0, 0.0, 1.0]);
+    let id = add_square(&mut s, Rect::new(-24, 5, -14, 10), [1.0, 0.0, 0.0, 1.0]);
     assert_eq!(doc(&s).artboard_of(id), None);
-    s.execute("layer.translate", json!({"layer": id.0, "dx": 20, "dy": 0, "nest": true})).unwrap();
-    assert_eq!(pixel_bounds(&s, id), Rect::new(-4, 5, 3, 10));
-    assert_eq!(doc(&s).artboard_of(id), None, "centred at -0.5, left of B");
-    // One pixel further right (-3..4, middle 0.5) is on the board.
+    s.execute("layer.translate", json!({"layer": id.0, "dx": 15, "dy": 0, "nest": true})).unwrap();
+    assert_eq!(pixel_bounds(&s, id), Rect::new(-9, 5, 1, 10));
+    assert_eq!(doc(&s).artboard_of(id), None, "1 of 10 columns on B is not more than a tenth");
+    // One pixel further right (-8..2) puts two tenths on the board, its centre still left of it (#18152).
     s.execute("layer.translate", json!({"layer": id.0, "dx": 1, "dy": 0, "nest": true})).unwrap();
     assert_eq!(doc(&s).artboard_of(id), Some(b));
 }

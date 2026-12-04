@@ -1,6 +1,6 @@
 use super::assets::{asset_output_path, asset_path_components};
 use super::optimizer::{optimize, web_document, web_exif, web_warnings, web_xmp};
-use super::settings::{WebSettings, rgb_hex};
+use super::settings::{WebFormat, WebSettings, rgb_hex};
 use super::{EngineError, Rect, ResolvedSlice, Result, Session, SliceKind, Value, bad, join, json, other, portable_device_name, slices, stem, write_file};
 
 /// A file-name-safe slice name.
@@ -218,6 +218,8 @@ fn slice_pick(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> Result<Sl
     Ok(SlicePick::Numbers(numbers))
 }
 
+/// Export the whole image or the requested slices. Validate every selected image slice's
+/// scaled, clipped dimensions against the codec limit before writing the first slice.
 fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u8]) -> Result<()>, native_paths: bool) -> Result<Value> {
     let cmd = "file.export.saveForWebLegacy";
     if let Some(authorize) = s.authorize {
@@ -227,16 +229,28 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let st = WebSettings::from_params(p, cmd)?;
     // So are the slices: committing a floating move doesn't change them.
     let pick = slice_pick(p, cmd, &s.active().ok_or(EngineError::NoDocument)?.doc)?;
+    // A refused implicit profile read must also leave a directly called platform export's move floating.
+    let working_profile = {
+        let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        if st.embed_icc && !st.convert_to_srgb && doc.icc_profile.is_none() && doc.mode == photocraft_doc::ColorMode::Rgb {
+            Some(crate::color_cmds::export_working_profile(s, doc.mode)?)
+        } else {
+            None
+        }
+    };
     // Direct platform calls must export the moved selection as it appears on the canvas,
     // just as Session::execute does before dispatching the native command.
     crate::float_cmds::before_command(s, cmd)?;
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let doc = d.doc.clone();
+    let mut doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    if let Some(profile) = working_profile {
+        // Tag the post-move copy, never the open document.
+        std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile.to_bytes());
+    }
     let (wdoc, sx, sy) = web_document(&doc, p, &st)?;
     let buf = photocraft_compose::flatten(&wdoc);
     let bw = wdoc.size.width as usize;
-    // An untagged document is treated as sRGB (see [`web_document`]); with Embed Color Profile
-    // on, the file says so, as Photoshop's does (#9325).
+    // Copies that retain the working space are tagged above. Keep the default sRGB tag for
+    // the remaining untagged web output (#9325).
     let srgb = (st.embed_icc && wdoc.icc_profile.is_none()).then(|| craft_cms::Builtin::Srgb.profile().to_bytes().to_vec());
     let icc = wdoc.icc_profile.as_deref().map(|v| v.as_slice()).or(srgb.as_deref());
     let xmp = web_xmp(&doc, st.metadata);
@@ -294,6 +308,26 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     let images = web_images_folder(p.get("imagesFolder").and_then(Value::as_str).unwrap_or("images"), cmd)?;
     let trusted_slice_html = p.get("trustedSliceHtml").and_then(Value::as_bool).unwrap_or(false);
     let base = portable_generated_stem(single.map(stem).unwrap_or_else(|| slices::base_name(&doc)));
+    let piece_for = |r: &ResolvedSlice| scale_rect(r.rect, sx, sy).intersect(&wdoc.bounds());
+    let limit = match st.format {
+        WebFormat::Gif => photocraft_codecs::Format::Gif.max_dimensions(),
+        WebFormat::Jpeg => photocraft_codecs::Format::Jpeg.max_dimensions(),
+        WebFormat::Webp if st.lossless => photocraft_codecs::Format::WebP.max_dimensions(),
+        WebFormat::Webp => {
+            let max = craft::webp::MAX_VP8_DIMENSION;
+            Some((max, max))
+        }
+        _ => None,
+    };
+    // Reject a known codec failure before an earlier slice reaches the writer.
+    if let Some((w, h)) = limit {
+        for r in chosen.iter().copied().filter(|r| r.kind != SliceKind::NoImage) {
+            let piece = piece_for(r);
+            if !piece.is_empty() && (i64::from(piece.width()) > i64::from(w) || i64::from(piece.height()) > i64::from(h)) {
+                return Err(other(format!("Image slice {} exceeds the {w}x{h} limit for {}", r.number, st.format.ext())));
+            }
+        }
+    }
     let mut files = Vec::new();
     let mut cells: Vec<(Rect, String, String)> = Vec::new();
     let mut total = 0usize;
@@ -319,7 +353,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     // empty cell, so the exported ones keep their place in the table.
     let mut texted = std::collections::HashSet::new();
     for r in &all {
-        let piece = scale_rect(r.rect, sx, sy).intersect(&wdoc.bounds());
+        let piece = piece_for(r);
         if piece.is_empty() {
             continue;
         }

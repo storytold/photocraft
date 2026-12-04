@@ -30,9 +30,13 @@ pub(crate) mod tool;
 pub(crate) use bar::bar;
 
 #[cfg(test)]
+mod canvas_stop_picker_title_tests;
+#[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
 mod live_overlay_tests;
+#[cfg(test)]
+mod right_click_during_drag_tests;
 #[cfg(test)]
 mod tests;
 
@@ -114,7 +118,7 @@ fn edited_fill(app: &PhotocraftApp, layer: &Layer, canvas: Rect32, cmd: &str, p:
     }?;
     // As the command commits it: colours in the document's mode.
     Some(match app.session.active() {
-        Some(st) => edited.in_mode(st.doc.mode),
+        Some(st) => cmds::fill_in_mode(edited, st.doc.mode),
         None => edited,
     })
 }
@@ -130,20 +134,31 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-/// Opens the Color Picker on colour stop `i`; OK runs `gradient.fill.stop` (one history step).
+/// Opens the Color Picker on colour stop `i` from the Properties panel, titled "Color Picker (Stop Color)"; OK runs
+/// `gradient.fill.stop` (one history step).
 pub(crate) fn edit_stop_color(app: &mut PhotocraftApp, layer: LayerId, i: usize) {
+    open_stop_picker(app, layer, i, &stop_color_picker_title());
+}
+
+/// Opens the Color Picker on colour stop `i` from a double click on the canvas: Photoshop titles it plain
+/// "Color Picker" (#17505). OK runs `gradient.fill.stop` (one history step).
+pub(crate) fn edit_canvas_stop_color(app: &mut PhotocraftApp, layer: LayerId, i: usize) {
+    open_stop_picker(app, layer, i, tl!("Color Picker"));
+}
+
+fn stop_color_picker_title() -> String {
+    crate::color_picker_ui::title_for(tl!("Stop Color"))
+}
+
+/// The Color Picker on colour stop `i`, titled `title`.
+fn open_stop_picker(app: &mut PhotocraftApp, layer: LayerId, i: usize, title: &str) {
     let Some(st) = app.session.active() else { return };
-    let Some(Fill::Gradient { stops, .. }) = st.doc.layer(layer).and_then(fill_of) else { return };
+    // Photoshop's own stops when the fill keeps them (#13557).
+    let Some(Fill::Gradient { stops, .. }) = st.doc.layer(layer).and_then(fill_of).map(cmds::source_view) else { return };
     let mut sorted = stops.clone();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let Some((_, c)) = sorted.get(i) else { return };
-    crate::color_picker_ui::open_for_command(
-        app,
-        "Color Picker (Stop Color)",
-        c.to_rgb(),
-        cmds::STOP,
-        json!({"layer": layer.0, "action": "color", "index": i}),
-    );
+    crate::color_picker_ui::open_for_command(app, title, c.to_rgb(), cmds::STOP, json!({"layer": layer.0, "action": "color", "index": i}));
 }
 
 fn preview_key(revision: u64, what: &str) -> u64 {
