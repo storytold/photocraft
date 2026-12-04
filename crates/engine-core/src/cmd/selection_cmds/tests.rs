@@ -831,7 +831,7 @@ fn windowed_tool_feather_matches_full_canvas() {
     for (case, r) in shapes.into_iter().enumerate() {
         for tool in ["rect", "ellipse", "lasso"] {
             for aa in [false, true] {
-                for radius in [0.05, 2.5, 7.0] {
+                for radius in [0.05, 0.2, 0.5, 2.5, 7.0] {
                     let pts = [
                         (r.x0 as f32 + 0.125, r.y0 as f32 + 0.375),
                         (r.x1 as f32, r.y0 as f32),
