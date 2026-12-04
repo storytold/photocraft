@@ -84,6 +84,8 @@ mod gallery_colours;
 mod gauss_small_sigma;
 mod gaussian_edge_profile;
 mod gradient_overlay_strokes;
+#[path = "../../src/guide_history_names_tests.rs"]
+mod guide_history_names_tests;
 mod guide_layout_limit;
 mod guide_layout_preview;
 mod hdr_gamma_direction;
