@@ -179,24 +179,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             let name = opts.name.clone().unwrap_or_else(|| st.doc.next_layer_name("Frame"));
             let gid = s.edit("Add Frame to Layers", |doc, active| {
                 let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-                let mut image = if background {
-                    crate::smart_cmds::layer_to_smart(doc, layer)?
-                } else {
-                    // An empty cache has no tiles but the embedded source remains editable.
-                    let mut source = Document::new(format!("{}.pcraft", layer.name), doc.size, doc.mode, doc.depth);
-                    source.resolution_dpi = doc.resolution_dpi;
-                    source.icc_profile = doc.icc_profile.clone();
-                    source.global_light = doc.global_light;
-                    source.patterns = doc.patterns.clone();
-                    let mut content = layer.clone();
-                    content.visible = true;
-                    source.layers.push(content);
-                    let bytes = std::sync::Arc::new(crate::smart_cmds::encode_source(&source)?);
-                    let source = photocraft_doc::SmartSource::Embedded { file_name: source.name, bytes };
-                    let cache = photocraft_raster::Surface::new(doc.pixel_format());
-                    let smart = photocraft_doc::SmartObject::new(source, Affine::IDENTITY, Some(cache));
-                    Layer::new(layer.name.clone(), LayerContent::Smart(smart))
-                };
+                let mut image = if background { crate::smart_cmds::layer_to_smart(doc, layer)? } else { crate::smart_cmds::empty_layer_to_smart(doc, layer)? };
                 image.visible = true;
                 let mut frame = Layer::group(name, vec![image]);
                 opts.apply(&mut frame, false);
@@ -358,15 +341,30 @@ pub fn put_content(doc: &mut Document, id: LayerId, layer: Layer) -> Result<()> 
     *children = vec![layer];
     Ok(())
 }
+/// Refuse an occupied frame before command dispatch can settle a floating selection.
+pub(crate) fn precheck_set_content(s: &Session, p: &Value) -> Result<()> {
+    let id = frame_id(s, p)?;
+    let replace = p.get("replace").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("replace must be a boolean"))?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if !replace && doc.layer(id).and_then(Layer::children).is_some_and(|children| !children.is_empty()) {
+        return Err(bad("the frame already has content; pass replace: true to replace it"));
+    }
+    Ok(())
+}
 fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
     let id = frame_id(s, p)?;
     let source = LayerId(p.get("content").and_then(Value::as_u64).ok_or_else(|| bad("content must name an image layer"))?);
     let copy = p.get("copy").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("copy must be a boolean"))?;
+    let replace = p.get("replace").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("replace must be a boolean"))?;
     let child_id = s.edit("Replace Frame Content", |doc, active| {
         check_lock(doc, source)?;
         let src = doc.layer(source).ok_or(EngineError::NoLayer(source))?;
         if !matches!(src.content, LayerContent::Raster(_) | LayerContent::Smart(_)) || frame_of(doc, source) == Some(source) {
             return Err(bad("content must be a pixel or smart object layer"));
+        }
+        // A frame's content is thrown away only when the caller asks (#17321).
+        if !replace && doc.layer(id).and_then(Layer::children).is_some_and(|c| !c.is_empty()) {
+            return Err(bad("the frame already has content; pass replace: true to replace it"));
         }
         let mut child = if matches!(src.content, LayerContent::Smart(_)) { src.clone() } else { crate::smart_cmds::layer_to_smart(doc, src)? };
         if copy {
@@ -479,7 +477,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "layer.frame.setContent",
             "Replace Frame Content",
-            r#"{"layer":id?,"content":id,"copy":bool=false}: a layer dragged into a frame keeps its original size"#,
+            r#"{"layer":id?,"content":id,"copy":bool=false,"replace":bool=false}: a layer dragged into a frame keeps its original size; a frame that has content keeps it unless replace is true"#,
             has_doc,
             set_content,
         ),
