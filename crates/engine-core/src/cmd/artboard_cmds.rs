@@ -1,5 +1,5 @@
 //! Artboards: Layer › New › Artboard (from scratch, a group or the selected layers), artboard
-//! properties (board rect, background, preset), View › Clear Selected Artboard Guides, and
+//! properties (board rect, background, preset), artboard names and guides in the View menu, and
 //! File › Export › Artboards to Files / to PDF.
 //!
 //! An artboard is a top-level group with [`photocraft_doc::Artboard`] set; the compositor clips
@@ -37,17 +37,25 @@ pub const PRESETS: &[(&str, u32, u32)] = &[
 /// Gap Photoshop leaves between a new artboard and the rightmost existing one.
 const GAP: i32 = 100;
 
+/// Toggles the labels above artboards on the canvas.
+pub const SHOW_NAMES_COMMAND: &str = "view.show.artboardNames";
+
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
-}
-
-fn has_doc(s: &Session) -> std::result::Result<(), String> {
-    s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
 fn has_artboards(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if d.doc.has_artboards() { Ok(()) } else { Err("the document has no artboards".into()) }
+}
+
+fn show_names(s: &mut Session, p: &Value) -> Result<Value> {
+    let on = match p.get("on") {
+        None | Some(Value::Null) => s.prefs().artboard_names_hidden,
+        Some(value) => value.as_bool().ok_or_else(|| bad(SHOW_NAMES_COMMAND, "on must be a boolean"))?,
+    };
+    s.prefs.edit(|prefs| prefs.artboard_names_hidden = !on);
+    Ok(json!(on))
 }
 
 fn export_artboards(s: &Session) -> std::result::Result<(), String> {
@@ -68,14 +76,25 @@ fn has_active_artboard(s: &Session) -> std::result::Result<(), String> {
 fn has_plain_group(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
-    let l = d.doc.layer(id).ok_or("no active layer")?;
+    group_source(&d.doc, id).map(|_| ()).map_err(str::to_string)
+}
+
+/// Where Artboard from Group takes group `id` from: `None` for a top-level group, or the index of
+/// the top-level layer a nested group moves out above (#14559); otherwise why it can't.
+fn group_source(doc: &Document, id: LayerId) -> std::result::Result<Option<usize>, &'static str> {
+    let l = doc.layer(id).ok_or("no active layer")?;
     if !l.is_group() || l.artboard().is_some() {
-        return Err("select a layer group".into());
+        return Err("select a layer group");
     }
-    if !d.doc.layers.iter().any(|t| t.id == id) {
-        return Err("artboards must be top-level: select a group that is not nested".into());
+    let path = doc.path_of(id).ok_or("no active layer")?;
+    if path.len() == 1 {
+        return Ok(None);
     }
-    Ok(())
+    // Not measured in the reference: a hidden or fully locked nested group stays refused.
+    if !doc.shown_at(&path) || doc.locks_at(&path).all {
+        return Err("a hidden or fully locked group inside another group can't become an artboard");
+    }
+    Ok(path.first().copied())
 }
 
 fn has_free_layers(s: &Session) -> std::result::Result<(), String> {
@@ -372,8 +391,16 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
     let canvas = d.doc.bounds();
     let background = if apply_background { background_param(p, cmd)?.unwrap_or_default() } else { ArtboardBackground::White };
     let (rect, shift) = s.edit("Artboard From Layer Group", |doc, active| {
-        if !doc.layers.iter().any(|t| t.id == id && t.is_group() && t.artboard().is_none()) {
-            return Err(EngineError::Other("artboards are made from a top-level layer group".into()));
+        // A nested group moves out to the top level, directly above its top-level ancestor. Clip
+        // groups follow it as they follow `layer.moveTo`: layers clipped to the group stay behind,
+        // released. It lands above the layers clipped to its ancestor, so that clip group stays
+        // whole (not measured in the reference).
+        if let Some(top) = group_source(doc, id).map_err(|e| EngineError::Other(e.into()))? {
+            let before = crate::clip_group::Before::read(doc, &[id]);
+            let g = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+            let clipped = doc.layers.get(top).map_or(0, |t| crate::clip_group::clipped_above(doc, t.id).len());
+            doc.layers.insert((top + 1 + clipped).min(doc.layers.len()), g);
+            crate::clip_group::settle(doc, &[id], &before, false);
         }
         let topmost = doc.artboards().last().map(|b| b.2.rect);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
@@ -1456,19 +1483,29 @@ pub fn specs() -> Vec<CommandSpec> {
         };
     }
     vec![
+        CommandSpec {
+            id: SHOW_NAMES_COMMAND,
+            label: "Artboard Names",
+            menu: &["View", "Show"],
+            shortcut: None,
+            params: r##"{"on":bool?} (omitted: toggle)"##,
+            enabled: has_artboards,
+            journal: false,
+            run: show_names,
+        },
         spec!(
             "layer.new.artboard",
             "Artboard…",
             &["Layer", "New"],
             r##"{"rect":[x,y,w,h]? | "x","y","width","height"? (default: canvas size, right of the last board),"preset":"iPhone 14|Web 1920|A4|…"?,"name":str?,"background":"white|black|transparent|custom"="white","color":[r,g,b]|"#rrggbb"? (custom),"takeBackground":bool=false (the first board in the document also takes in the Background as a normal layer "Layer 0"; the Artboard tool's drag sets it)} → {layer, rect}"##,
-            has_doc,
+            crate::edit_cmds::layer_new_mode_enabled,
             new_artboard
         ),
         spec!(
             "layer.new.artboardFromGroup",
             "Artboard from Group",
             &["Layer", "New"],
-            r##"{"layer":id? (a top-level group; default active),"background":…?,"color":[r,g,b]|"#rrggbb"?,"preset":str? (tag only; does not resize),"guideIDs":[int]? (ignored recording metadata),"changeBackground":int? (1 or absent applies background/color; other integers give white; legacy true = 1),"recordedColor"? (ATN round-trip of the recorded color),"backgroundTypeOmitted":bool? (ATN: the descriptor omitted the background type)} → {layer, rect}"##,
+            r##"{"layer":id? (a group; a nested one moves to the top level above its top-level ancestor; default active),"background":…?,"color":[r,g,b]|"#rrggbb"?,"preset":str? (tag only; does not resize),"guideIDs":[int]? (ignored recording metadata),"changeBackground":int? (1 or absent applies background/color; other integers give white; legacy true = 1),"recordedColor"? (ATN round-trip of the recorded color),"backgroundTypeOmitted":bool? (ATN: the descriptor omitted the background type)} → {layer, rect}"##,
             has_plain_group,
             artboard_from_group
         ),
@@ -1562,6 +1599,10 @@ mod from_layers_size_range_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/from_group_hidden_bounds_tests.rs"]
 mod from_group_hidden_bounds_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/from_group_nested_tests.rs"]
+mod from_group_nested_tests;
 
 #[cfg(test)]
 #[path = "artboard_cmds/from_group_empty_placement_tests.rs"]

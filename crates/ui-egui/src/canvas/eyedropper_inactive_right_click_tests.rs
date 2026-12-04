@@ -99,18 +99,25 @@ fn inactive_tile_picks_native_inks_and_masks_without_changing_focus() {
     use photocraft_geom::Rect;
 
     let area = Rect::new(0, 0, 400, 300);
-    for case in ["cmyk", "grayscale", "layer mask", "quick mask", "color channel", "transparent"] {
+    for case in ["cmyk", "cmyk same profile", "grayscale", "layer mask", "quick mask", "color channel", "transparent"] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
         app.background_jobs = false;
-        app.run("file.new", json!({"width": 800, "height": 600, "name": "A", "background": "white"})).unwrap();
-        let mode = if matches!(case, "cmyk" | "grayscale") { case } else { "rgb" };
+        let active_mode = if case == "cmyk same profile" { "cmyk" } else { "rgb" };
+        app.run("file.new", json!({"width": 800, "height": 600, "name": "A", "mode": active_mode, "background": "white"})).unwrap();
+        let mode = if case == "cmyk same profile" {
+            "cmyk"
+        } else if matches!(case, "cmyk" | "grayscale") {
+            case
+        } else {
+            "rgb"
+        };
         app.run("file.new", json!({"width": 400, "height": 300, "name": "B", "mode": mode, "background": "transparent"})).unwrap();
         let layer = app.session.active().unwrap().active_layer.unwrap();
         app.session
             .edit("Tile sample", |doc, _| {
                 let surface = doc.layer_mut(layer).unwrap().surface_mut().unwrap();
                 match case {
-                    "cmyk" => surface.fill_rect(area, &[0.75, 0.25, 0.0, 0.0, 1.0]),
+                    "cmyk" | "cmyk same profile" => surface.fill_rect(area, &[0.75, 0.25, 0.0, 0.0, 1.0]),
                     "grayscale" => surface.fill_rect(area, &[0.5, 1.0]),
                     "transparent" => (),
                     _ => surface.fill_rect(area, &[1.0, 0.0, 0.0, 1.0]),
@@ -162,6 +169,9 @@ fn inactive_tile_picks_native_inks_and_masks_without_changing_focus() {
         click(&mut app, tile(1).to_screen(Point::new(200.0, 150.0)), PointerButton::Secondary);
 
         if case == "cmyk" {
+            assert!(app.session.tools.picked_role_cmyk(0).is_none(), "RGB target must not retain unqualified CMYK inks");
+            assert_ne!(app.session.tools.foreground, previous, "the converted color is still sampled");
+        } else if case == "cmyk same profile" {
             let inks = app.session.tools.picked_role_cmyk(0).expect("inactive CMYK ink association");
             assert!(inks.iter().zip([0.75, 0.25, 0.0, 0.0]).all(|(actual, expected)| (actual - expected).abs() <= 1.0 / 255.0));
         } else if case == "transparent" {
