@@ -156,7 +156,9 @@ pub(crate) fn allowed_on_layer_mask(item: Item) -> bool {
     )
 }
 
-/// Is a row available for the current target? Behind and Clear also need a non-Background layer.
+/// Is a row available? A Brush on a layer mask loses the modes that need colour or transparency. Behind and Clear
+/// need transparency: greyed on the Background layer. The Brush's and Pencil's modes also follow the document
+/// ([`painting_enabled`]).
 pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     if app.ui.tool == Tool::HistoryBrush
         && let Item::Blend(mode) = item
@@ -167,14 +169,96 @@ pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
     if !allowed_on_layer_mask(item) && limits_layer_mask_modes(app, app.ui.tool) {
         return false;
     }
+    let painting = matches!(app.ui.tool, Tool::Brush | Tool::Pencil);
     match item {
         Item::Separator => false,
-        Item::Behind | Item::Clear => !app
-            .session
-            .active()
-            .is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l))),
+        Item::Behind | Item::Clear | Item::Blend(_) if painting => painting_enabled(app, item),
+        Item::Behind | Item::Clear => !on_background(app),
         _ => true,
     }
+}
+
+fn on_background(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l)))
+}
+
+/// The modes a 32-bit RGB document can't paint with (#11815, measured in the reference).
+const NOT_IN_RGB32: [BlendMode; 12] = [
+    BlendMode::ColorBurn,
+    BlendMode::LinearBurn,
+    BlendMode::Screen,
+    BlendMode::ColorDodge,
+    BlendMode::Overlay,
+    BlendMode::SoftLight,
+    BlendMode::HardLight,
+    BlendMode::VividLight,
+    BlendMode::LinearLight,
+    BlendMode::PinLight,
+    BlendMode::HardMix,
+    BlendMode::Exclusion,
+];
+
+/// Can the Brush or Pencil paint in this Mode row on the active layer and document (#11815)?
+/// Behind and Clear need an open document with transparency (not the Background). Indexed documents paint only in
+/// Threshold (the Normal row) and Dissolve, Bitmap ones also in Darken and Lighten, and 32-bit
+/// RGB loses Behind, Clear and the [`NOT_IN_RGB32`] modes. Other documents keep every row.
+pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    let Some(st) = app.session.active() else { return !matches!(item, Item::Behind | Item::Clear) };
+    let (mode, depth) = (st.doc.mode, st.doc.depth);
+    let blend = match item {
+        Item::Blend(m) => Some(m),
+        Item::Behind | Item::Clear => None,
+        _ => return true,
+    };
+    match (mode, blend) {
+        (ColorMode::Indexed, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve)),
+        (ColorMode::Bitmap, b) => matches!(b, Some(BlendMode::Normal | BlendMode::Dissolve | BlendMode::Darken | BlendMode::Lighten)),
+        (ColorMode::Rgb, Some(m)) if depth == SampleType::F32 => !NOT_IN_RGB32.contains(&m),
+        (ColorMode::Rgb, None) if depth == SampleType::F32 => false,
+        (_, None) => !on_background(app),
+        _ => true,
+    }
+}
+
+/// [`painting_enabled`] for an options-bar Mode choice: `(mode, behind)`, `(None, false)` Clear.
+pub(crate) fn choice_enabled(app: &PhotocraftApp, choice: (Option<BlendMode>, bool)) -> bool {
+    painting_enabled(
+        app,
+        match choice {
+            (Some(m), _) => Item::Blend(m),
+            (None, true) => Item::Behind,
+            (None, false) => Item::Clear,
+        },
+    )
+}
+
+/// The Brush's or Pencil's options-bar Mode list for the active document, worked out before the
+/// dropdown borrows the tool options: the choices it greys, and whether Normal reads Threshold.
+pub(crate) struct PaintModes {
+    pub(crate) disabled: Vec<(Option<BlendMode>, bool)>,
+    pub(crate) threshold: bool,
+}
+
+impl PaintModes {
+    pub(crate) fn of(app: &PhotocraftApp) -> Self {
+        let disabled = choices().into_iter().map(|(c, _)| c).filter(|c| !choice_enabled(app, *c)).collect();
+        Self { disabled, threshold: threshold_label(app) }
+    }
+}
+
+/// Indexed and Bitmap documents call the first painting mode Threshold, not Normal (#11815).
+pub(crate) fn threshold_label(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
+}
+
+/// A row's label as the menu shows it: Normal reads Threshold for the Brush and Pencil in an
+/// Indexed or Bitmap document.
+fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
+    if item == Item::Blend(BlendMode::Normal) && matches!(app.ui.tool, Tool::Brush | Tool::Pencil) && threshold_label(app) {
+        return Some("Threshold");
+    }
+    item.label()
 }
 
 /// The checked row: `tool`'s current mode, as its options bar shows it.
@@ -334,7 +418,12 @@ pub(crate) fn entries(app: &PhotocraftApp, tool: Tool, plain: bool) -> Vec<Entry
     items(tool)
         .into_iter()
         .map(|item| match item.label() {
-            Some(label) => Entry::new(label.to_string(), tl!(label).to_string()).enabled(enabled(app, item)).checked(Some(item) == current),
+            Some(label) => {
+                // The id stays the English label; the Brush and Pencil show Normal as Threshold in
+                // an Indexed or Bitmap document (#11815).
+                let shown = shown_label(app, item).unwrap_or(label);
+                Entry::new(label.to_string(), tl!(shown).to_string()).enabled(enabled(app, item)).checked(Some(item) == current)
+            }
             None => Entry::separator(),
         })
         .collect()
@@ -351,3 +440,7 @@ mod pattern_stamp_behind_tests;
 #[cfg(test)]
 #[path = "paint_bucket_right_click_menu_tests.rs"]
 mod paint_bucket_right_click_menu_tests;
+
+#[cfg(test)]
+#[path = "brush_mode_no_document_tests.rs"]
+mod brush_mode_no_document_tests;
