@@ -887,6 +887,8 @@ mod color_replacement_size_pressure_default_tests;
 #[cfg(test)]
 mod color_replacement_tests;
 #[cfg(test)]
+mod customize_toolbar_show_toggles_tests;
+#[cfg(test)]
 mod eyedropper_shift_sampler_tests;
 #[cfg(test)]
 mod home_recent_gate_tests;
@@ -1121,6 +1123,8 @@ mod artboards_to_pdf_reverse_tests;
 #[cfg(test)]
 mod browse_field_tests;
 #[cfg(test)]
+mod eraser_history_mask_missing_layer_tests;
+#[cfg(test)]
 mod export_data_sets_missing_image_tests;
 #[cfg(test)]
 mod export_quality_tests;
@@ -1196,3 +1200,6 @@ mod quick_mask_exit_alert_tests;
 
 #[cfg(test)]
 mod brush_transfer_control_entries_tests;
+
+#[cfg(test)]
+mod shape_stroke_width_alert_title_tests;

@@ -163,6 +163,12 @@ struct Plan {
 }
 
 fn plan(s: &Session, p: &Value) -> Result<Plan> {
+    // Normal Diffusion defaults to 5. All accepted levels use the existing solve until their effects are measured.
+    if let Some(diffusion) = p.get("diffusion")
+        && !diffusion.as_f64().is_some_and(|level| (1.0..=7.0).contains(&level) && level.fract() == 0.0)
+    {
+        return Err(bad(CMD, "`diffusion` must be a whole number from 1 to 7"));
+    }
     let mode = match string(p, "mode", "source") {
         "source" => PatchMode::Source,
         "destination" => PatchMode::Destination,
