@@ -135,7 +135,7 @@ impl DropTarget<Move> for Destination {
     }
 }
 
-fn show_list(ui: &mut Ui, side: Side, formats: &[String], selected: &mut Selection<String>) -> (Id, Option<Landing>, bool) {
+fn show_list(ui: &mut Ui, side: Side, formats: &[String], selected: &mut Selection<String>, reveal: Option<String>) -> (Id, Option<Landing>, bool) {
     let heading = side.label();
     Text::new(heading.clone()).show(ui);
     let lead = selected.items.first().cloned();
@@ -146,6 +146,7 @@ fn show_list(ui: &mut Ui, side: Side, formats: &[String], selected: &mut Selecti
         .max_rows(13)
         .selection(Bind::bound(selected))
         .drag_payload(move |drag| Some(Move { id: drag.grabbed.clone(), from: side }));
+    let list = if let Some(key) = reveal { list.reveal(key) } else { list };
     // In a content-sized dialog, an empty list has no row from which to measure its width.
     // Keep its named list and drop area as wide as the column without adding a row or visible header.
     let list = if formats.is_empty() {
@@ -186,11 +187,13 @@ struct Customize {
     enabled: Selection<String>,
     disabled: Selection<String>,
     active: Side,
+    /// The row a move just put down, scrolled into view once by the list it landed in.
+    reveal: Option<(Side, String)>,
 }
 
 impl Customize {
     fn new(draft: SaveFormats) -> Self {
-        Self { draft, enabled: Selection::default(), disabled: Selection::default(), active: Side::Enabled }
+        Self { draft, enabled: Selection::default(), disabled: Selection::default(), active: Side::Enabled, reveal: None }
     }
 }
 
@@ -202,7 +205,8 @@ impl StackDialog for Customize {
     }
 
     fn show(&mut self, ui: &mut Ui, _stack: &DialogStack) -> Option<DialogResult<SaveFormats>> {
-        let Self { draft, enabled, disabled, active } = self;
+        let Self { draft, enabled, disabled, active, reveal } = self;
+        let revealed = reveal.take();
         let out = FormDialog::new(tl!("Customize Save Dialog File Formats").to_string(), Bind::bound(draft))
             .ok_label(tl!("Done").to_string())
             .button_place(ButtonPlace::Side)
@@ -227,13 +231,25 @@ impl StackDialog for Customize {
                         let left = ui
                             .vertical(|ui| {
                                 ui.set_width(column_width);
-                                show_list(ui, Side::Enabled, &draft.enabled, enabled)
+                                show_list(
+                                    ui,
+                                    Side::Enabled,
+                                    &draft.enabled,
+                                    enabled,
+                                    revealed.clone().filter(|(side, _)| *side == Side::Enabled).map(|(_, id)| id),
+                                )
                             })
                             .inner;
                         let right = ui
                             .vertical(|ui| {
                                 ui.set_width(column_width);
-                                show_list(ui, Side::Disabled, &draft.disabled, disabled)
+                                show_list(
+                                    ui,
+                                    Side::Disabled,
+                                    &draft.disabled,
+                                    disabled,
+                                    revealed.clone().filter(|(side, _)| *side == Side::Disabled).map(|(_, id)| id),
+                                )
                             })
                             .inner;
                         (left, right)
@@ -254,6 +270,7 @@ impl StackDialog for Customize {
                     && let Some(at) = move_format(draft, &row, to, before.as_deref())
                 {
                     *active = to;
+                    *reveal = Some((to, row.id.clone()));
                     let destination = match to {
                         Side::Enabled => {
                             *enabled = Selection::single(row.id.clone());
