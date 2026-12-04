@@ -399,6 +399,12 @@ pub(crate) fn live_stroke(app: &PhotocraftApp, idx: usize) -> Option<&LiveStroke
 pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<f64>]) -> serde_json::Value {
     let tool = d.tool;
     let mut p = json!({ "points": points, "erase": d.erase, "zoom": app.point_zoom(), "target": paint_target(app) });
+    // Project opt-in stylus eraser tip geometry into both live preview and commit params.
+    if tool == Tool::Eraser
+        && let Some(tip) = crate::stylus::Stylus::eraser_tip_params(app)
+    {
+        p["brush"] = tip;
+    }
     unsmoothed_line(&mut p, d.line);
     if d.clear {
         p["mode"] = json!("clear");
@@ -706,6 +712,17 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         || crate::retouch_ui::finish_stroke_with(app, d.tool, &d.points, d.modifiers, d.line, d.history_params.clone());
     app.session.clear_live_stroke();
     if finished {
+        if d.tool == Tool::HistoryBrush
+            && d.history_params.as_ref().and_then(|params| params.get("eraseToHistory")).and_then(serde_json::Value::as_bool) == Some(true)
+            && app.ui.status_error
+            && app.ui.status == "Cannot erase to history because the source history state has no matching layer."
+        {
+            // Only the missing-layer mask refusal is an alert. A source without the mask itself,
+            // channels, and the History Brush keep their existing status-bar handling.
+            app.ui.status.clear();
+            app.ui.status_error = false;
+            let _ = crate::dialogs::alerts::alert(app, tl!("Cannot erase to history because the source history state has no matching layer."));
+        }
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
@@ -867,3 +884,15 @@ pub(crate) fn multiple_color_target(app: &PhotocraftApp) -> bool {
         && photocraft_engine::mask_view_cmds::current(st).is_none()
         && photocraft_engine::color_channels::selected(&app.session).is_some_and(|colors| colors.len() > 1)
 }
+
+/// A real Eraser mode change starts a new sequence of Shift-click strokes.
+pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
+    if app.ui.tool_options.eraser_mode != mode {
+        app.ui.tool_options.eraser_mode = mode.into();
+        app.last_stroke_end = None;
+    }
+}
+
+#[cfg(test)]
+#[path = "eraser_shift_click_mode_change_tests.rs"]
+mod eraser_shift_click_mode_change_tests;
