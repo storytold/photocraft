@@ -41,7 +41,8 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
         }
         // An artboard clips its layers to the board (#1531): pixels past its edge aren't shown,
         // so they can't be picked. The board itself is hit anywhere on it, below its layers
-        // (the walk lists them first), as a Photoshop click on an empty spot selects the board.
+        // (the walk lists them first), so the right-click list names it; Auto-Select stops there
+        // and picks nothing (`pick_target`, #18150).
         let board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|t| t.artboard());
         if board.is_some_and(|a| !a.rect.contains(x, y)) {
             continue;
@@ -56,8 +57,8 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
         let alpha = match &l.content {
             // Fill layers cover the canvas (their mask limits them).
             LayerContent::Fill(_) => 1.0,
-            // The text's pixel bounds (in document space, so they follow the layer's transform).
-            LayerContent::Text(t) if type_bounds && t.cache.as_ref().is_some_and(|c| c.content_bounds().contains(x, y)) => 1.0,
+            // Reuse the compositor's tile-identity cache for text bounds: pointer movement must not rescan unchanged glyph pixels.
+            LayerContent::Text(t) if type_bounds && t.cache.as_ref().is_some_and(|c| photocraft_compose::bounds::content_bounds(c).contains(x, y)) => 1.0,
             _ => match l.surface() {
                 Some(s) => {
                     let mut px = [[0.0f32; 4]; 1];
@@ -97,13 +98,70 @@ pub fn move_auto_select_target(doc: &Document, x: i32, y: i32, group: bool) -> O
 }
 
 /// Choose the topmost hit eligible for selection before resolving its group. An effective Lock
-/// All excludes a layer from selection here. Move Auto-Select also skips effective Position locks.
+/// All excludes a layer from selection here. Move Auto-Select also skips effective Position locks,
+/// a board's own Lock position aside: it pins only the board, not the layers on it (#18157).
+/// A board is never picked: a press on a spot of a board where no selectable layer has pixels
+/// picks nothing, so the Move tool deselects every layer and moves nothing (#18150).
 fn pick_target(doc: &Document, x: i32, y: i32, group: bool, move_auto_select: bool) -> Option<LayerId> {
+    let is_board = |id: LayerId| doc.layer(id).is_some_and(|l| l.artboard().is_some());
     let hit = layers_hit(doc, x, y, true).into_iter().find(|id| {
-        let locks = doc.effective_locks(*id);
-        !locks.all && (!move_auto_select || !locks.position)
+        let locks = crate::layer_multi_cmds::move_locks(doc, *id);
+        is_board(*id) || (!locks.all && (!move_auto_select || !locks.position))
     })?;
+    if is_board(hit) {
+        return None;
+    }
     Some(if group { top_group(doc, hit) } else { hit })
+}
+
+/// The layers the Move tool's Show Previous / Next Layer Boundary keys step through at (x, y),
+/// topmost first: the visible layers with pixels there that Auto-Select could pick (the same hit
+/// test, the same locks skipped), never the Background or an artboard.
+pub fn boundary_candidates(doc: &Document, x: i32, y: i32) -> Vec<LayerId> {
+    layers_hit(doc, x, y, true)
+        .into_iter()
+        .filter(|id| {
+            let locks = crate::layer_multi_cmds::move_locks(doc, *id);
+            !locks.all && !locks.position && !doc.is_background(*id) && doc.layer(*id).is_some_and(|l| l.artboard().is_none())
+        })
+        .collect()
+}
+
+/// The layer the boundary box goes to from `from` among `candidates` (topmost first): `up` is one
+/// layer up the stack, wrapping from the top to the bottom, else one down, wrapping from the bottom
+/// to the top. A `from` that is not a candidate counts as the topmost. `None` when the next layer
+/// is `active`: the active layer ends the cycle, it is never skipped.
+pub fn next_boundary(candidates: &[LayerId], from: Option<LayerId>, up: bool, active: Option<LayerId>) -> Option<LayerId> {
+    let n = candidates.len();
+    if n == 0 {
+        return None;
+    }
+    let at = from.and_then(|f| candidates.iter().position(|c| *c == f)).unwrap_or(0);
+    let next = if up { (at + n - 1) % n } else { (at + 1) % n };
+    let id = candidates[next];
+    (Some(id) != active).then_some(id)
+}
+
+/// `move.showPreviousLayerBoundary` / `move.showNextLayerBoundary`: where the boundary box goes
+/// from `from` at (x, y). Changes nothing; the shell shows the box and a click picks its layer.
+fn boundary(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
+    let cmd = if up { "move.showPreviousLayerBoundary" } else { "move.showNextLayerBoundary" };
+    let coord = |k: &str| {
+        p.get(k)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: format!("missing or invalid `{k}`") })
+    };
+    let px = |v: f64| v.floor().clamp(f64::from(i32::MIN / 2), f64::from(i32::MAX / 2)) as i32;
+    let (x, y) = (px(coord("x")?), px(coord("y")?));
+    let from = match p.get("from") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "`from` must be a layer id".into() })?)),
+    };
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let candidates = boundary_candidates(&st.doc, x, y);
+    let layer = next_boundary(&candidates, from, up, st.active_layer);
+    Ok(json!({ "layer": layer.map(|l| l.0), "layers": candidates.iter().map(|l| l.0).collect::<Vec<_>>() }))
 }
 
 /// List the hits for a context menu or pick one layer or group. A probe leaves the selection
@@ -152,7 +210,7 @@ fn layers_in_rect_with_locks(doc: &Document, r: Rect, group: bool, skip_position
         if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_))
             || doc.is_background(l.id)
             || {
-                let locks = doc.effective_locks(l.id);
+                let locks = crate::layer_multi_cmds::move_locks(doc, l.id);
                 locks.all || (skip_position_locked && locks.position)
             }
             || !(1..=path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|a| a.visible))
@@ -217,6 +275,26 @@ pub fn specs() -> Vec<CommandSpec> {
             run: select_in_rect,
         },
         CommandSpec {
+            id: "move.showPreviousLayerBoundary",
+            label: "Show Previous Layer Boundary",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"x":px,"y":px,"from":layer id|null (the layer the box shows now; none = the topmost)} → {layer (one layer up the stack from `from`, wrapping to the bottom; null when that is the active layer), layers (the candidates, topmost first)}"##,
+            enabled: has_doc,
+            journal: false,
+            run: |s, p| boundary(s, p, true),
+        },
+        CommandSpec {
+            id: "move.showNextLayerBoundary",
+            label: "Show Next Layer Boundary",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"x":px,"y":px,"from":layer id|null (the layer the box shows now; none = the topmost)} → {layer (one layer down the stack from `from`, wrapping to the top; null when that is the active layer), layers (the candidates, topmost first)}"##,
+            enabled: has_doc,
+            journal: false,
+            run: |s, p| boundary(s, p, false),
+        },
+        CommandSpec {
             id: "layer.pickAt",
             label: "Auto-Select Layer",
             menu: &[],
@@ -228,6 +306,14 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "pick_artboard_empty_spot_tests.rs"]
+mod pick_artboard_empty_spot_tests;
+
+#[cfg(test)]
+#[path = "pick_board_position_lock_tests.rs"]
+mod pick_board_position_lock_tests;
 
 #[cfg(test)]
 mod tests {
@@ -309,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_an_artboard_picks_the_board_or_the_layers_on_it() {
+    fn a_click_on_an_artboard_picks_the_layers_on_it_not_the_board() {
         // #1531: an empty spot on a board picked the Background under it, so a Move-tool drag
         // there never moved the board.
         let mut s = crate::session();
@@ -332,8 +418,8 @@ mod tests {
             |s: &mut Session, x: i32, y: i32, target: &str| s.execute("layer.pickAt", json!({"x": x, "y": y, "target": target})).unwrap()["layer"].clone();
         assert_eq!(pick(&mut s, 5, 5, "layer"), a.0, "the layer on the board");
         assert_eq!(pick(&mut s, 5, 5, "group"), a.0, "Group mode stops inside the board");
-        assert_eq!(pick(&mut s, 20, 20, "layer"), board, "an empty spot on the board picks the board");
-        assert_eq!(s.active().unwrap().active_layer, Some(LayerId(board)));
+        // #18150: an empty spot on the board picks nothing, neither the board nor the layer under it.
+        assert_eq!(pick(&mut s, 20, 20, "layer"), Value::Null, "an empty spot on the board picks nothing");
         assert_eq!(pick(&mut s, 33, 33, "layer"), bg.0, "off the board: the Background, not A's clipped pixels");
         let list = s.execute("layer.pickAt", json!({"x": 5, "y": 5, "list": true})).unwrap();
         let ids: Vec<u64> = list["layers"].as_array().unwrap().iter().map(|l| l["layer"].as_u64().unwrap()).collect();
@@ -416,6 +502,17 @@ mod tests {
         let list = s.execute("layer.pickAt", json!({"x": 17, "y": 15, "list": true})).unwrap();
         assert_eq!(list["layers"][0]["layer"], t.0);
         assert_eq!(list["layers"][1]["layer"], bg.0);
+        // A new text rendering changes tile identity; undo restores the old cached bounds.
+        assert_eq!(pick(&mut s, 28, 15), bg.0, "outside the original text");
+        s.edit("extend type", |doc, _| {
+            let LayerContent::Text(text) = &mut doc.layer_mut(t).unwrap().content else { panic!("text layer") };
+            text.cache.as_mut().unwrap().fill_rect(Rect::new(30, 10, 34, 20), &[0.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pick(&mut s, 28, 15), t.0, "inside the expanded glyph bounds");
+        assert!(s.undo());
+        assert_eq!(pick(&mut s, 28, 15), bg.0, "undo restores the original bounds");
     }
 
     #[test]
