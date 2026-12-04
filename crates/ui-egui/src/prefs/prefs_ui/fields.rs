@@ -179,6 +179,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
+    // The web build picks its backends from the page's query string and never reads the backend preference, so it has no
+    // Graphics block to show.
+    if cfg!(target_arch = "wasm32") {
+        tweak(&mut rules, "performance.gpuBackend", |r| r.hidden());
+    }
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
@@ -234,6 +239,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
+        // The Graphics block draws its own heading, the backend and the adapter; the label is what the search reads.
+        "gpuBackend" => "Graphics: GPU Backend and GPU Adapter",
         _ => return None,
     })
 }
