@@ -6,7 +6,7 @@
 //! [`cursor`] builds it per call.
 
 use craft::behavior::kurbo::Rect;
-use craft::behavior::{Cursor, CursorIcon, PointerSample};
+use craft::behavior::{Cursor, CursorIcon, PaintedCursor, PointerSample};
 use craft::keymap::Mods;
 use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
@@ -86,8 +86,14 @@ fn build(brush: &BrushSettings) -> BrushTip {
     {
         return BrushTip::new(size, BrushTipOutline::traced(TipRings::new(normal), TipRings::new(full)));
     }
-    let normal = photocraft_paint::half_coverage_radius(brush.size / 2.0, brush.hardness).max(1.0);
-    BrushTip::round(size, f64::from(normal))
+    // The reference application's rings for a round tip of radius r and hardness h, fitted to its measured widths
+    // (#16831): Normal at r (0.68 + 0.30 h), a little inside the nominal edge; Full Size at r (1 + 0.5 (1 - h)),
+    // out to most of the soft falloff. Full Size may cut through the dab's faint outer tail.
+    let radius = size / 2.0;
+    let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
+    let normal = (radius * (0.68 + 0.30 * hardness)).max(1.0);
+    let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
+    BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
 
 /// The tip's axes for the pen's pose, in document space before the view: the brush angle from the shape dynamics
@@ -130,7 +136,7 @@ fn painting_cursor(pref: PaintingPref) -> PaintingCursor {
 
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
 /// tip it is the system arrow.
-pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
+pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>, painting: bool) -> Cursor {
     let arrow = Cursor::System(CursorIcon::Default);
     let Some(space) = cx.space() else { return arrow };
     let tool = app.ui.tool;
@@ -142,8 +148,10 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
     if crate::canvas::cursor_policy::source_target(tool, option, prefs.painting, cx.caps_lock) {
         return crate::canvas::cursor_policy::sample_target();
     }
+    if painting && prefs.no_cursor_while_painting && !prefs.show_only_crosshair_while_painting && !cx.caps_lock {
+        return Cursor::Painted(PaintedCursor::Hidden);
+    }
     let centre = crate::canvas::cursor_policy::brush_tip_centre(tool, option, prefs.show_crosshair_in_brush_tip);
-    let painting = crate::canvas::paint_tool::stroking(app).is_some();
     // The framework's Standard cursor is the tool's icon.
     let icon = crate::icons::tool_icon(tool);
     let brush = &app.session.tools.brush;
@@ -178,3 +186,11 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
 #[cfg(test)]
 #[path = "../canvas/eraser_block_caps_lock_cursor_tests.rs"]
 mod eraser_block_caps_lock_cursor_tests;
+
+#[cfg(test)]
+#[path = "../canvas/no_cursor_while_painting_tests.rs"]
+mod no_cursor_while_painting_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_soft_size_tests.rs"]
+mod brush_cursor_soft_size_tests;

@@ -80,6 +80,22 @@ fn a_layer_mask_refuses_the_press_and_the_drag() {
 }
 
 #[test]
+fn a_missing_raster_mask_is_reported_before_erasing() {
+    for (depth, mode) in [(8, "rgb"), (16, "lab"), (32, "rgb"), (8, "cmyk")] {
+        let mut s = session(depth);
+        if mode != "rgb" {
+            s.execute(&format!("image.mode.{mode}"), json!({})).unwrap();
+        }
+        assert!(target(&s).mask.is_none());
+        assert_refused(&mut s, stroke(&DRAG, json!("mask")), "the target layer has no layer mask", &format!("{mode} {depth}-bit"));
+    }
+
+    let mut s = session(8);
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    assert_refused(&mut s, stroke(&DRAG, json!("mask")), "the target layer has no layer mask", "a vector mask is not a raster mask");
+}
+
+#[test]
 fn an_alpha_channel_refuses_the_press_and_the_drag() {
     for depth in [8, 16] {
         let mut s = session(depth);

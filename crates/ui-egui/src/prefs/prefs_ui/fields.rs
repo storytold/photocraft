@@ -45,6 +45,7 @@ struct GeneralPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 
 impl PrefPages {
     /// The pages of `prefs`.
@@ -188,6 +189,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
+        r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
+            .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
+    });
     // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
     if cfg!(target_os = "windows") {
         tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
@@ -202,6 +207,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
     // whole-number row does not.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
+    tweak(&mut rules, RECENT_FONTS, |r| r.custom());
     for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
         tweak(&mut rules, path, |r| r.custom());
     }
