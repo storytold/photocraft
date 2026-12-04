@@ -544,6 +544,19 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         }
         // Select › Find Layers: the Layers panel's Name filter (#10884).
         "select.findLayers" => crate::layer_filter_ui::find::invoke(app, params),
+        "select.sky" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            let result = app.run(id, params)?;
+            let no_sky = tl!("No sky was detected");
+            match result.get("changed").and_then(Value::as_bool) {
+                Some(false) => {
+                    app.ui.status = no_sky.into();
+                    app.ui.status_error = false;
+                }
+                Some(true) if app.ui.status == no_sky => app.ui.status.clear(),
+                _ => {}
+            }
+            Ok(result)
+        }
         // Photoshop's "Select and Mask…" is the engine's select.refineEdge.
         // Select › Color Range… from the menu: the dialog (with params: the engine directly).
         "select.colorRange" if params.as_object().is_none_or(|o| o.is_empty()) => crate::color_range_ui::open(app).map(dialog_reply),
@@ -959,6 +972,9 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
     Ok(picked)
 }
 
+#[cfg(test)]
+#[path = "select_sky_status_tests.rs"]
+mod select_sky_status_tests;
 #[cfg(test)]
 #[path = "view_show_grid_extras_off_tests.rs"]
 mod view_show_grid_extras_off_tests;
