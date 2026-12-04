@@ -123,6 +123,12 @@ pub(crate) fn model(
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
 ) -> Arc<Model> {
+    let fonts = photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation());
+    // The font scan ends on its own thread and wakes nobody: look again soon, so an idle window shows the
+    // missing-font warnings once it can tell (#18326).
+    if fonts.is_none() && photocraft_engine::type_extra_cmds::has_type_layers(&st.doc) {
+        app.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
     let facts = LayersFacts {
         doc: st,
         filter,
@@ -133,7 +139,7 @@ pub(crate) fn model(
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
         missing: app.session.missing_links_revision(),
-        fonts: photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation()),
+        fonts,
         foreign_drag,
         picked,
     };
