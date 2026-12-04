@@ -291,6 +291,10 @@ mod healing_alt_cursor_tests;
 mod paint_bucket_cursor_tests;
 
 #[cfg(test)]
+#[path = "marquee_outline_drag_cursor_tests.rs"]
+mod marquee_outline_drag_cursor_tests;
+
+#[cfg(test)]
 #[path = "quick_selection_cursor_tests.rs"]
 mod quick_selection_cursor_tests;
 
@@ -345,10 +349,6 @@ mod art_history_mode_cursor_tests;
 #[cfg(test)]
 #[path = "background_eraser_target_cursor_tests.rs"]
 mod background_eraser_target_cursor_tests;
-
-#[cfg(test)]
-#[path = "marquee_outline_drag_cursor_tests.rs"]
-mod marquee_outline_drag_cursor_tests;
 
 #[cfg(test)]
 #[path = "colour_tool_channel_target_cursor_tests.rs"]
