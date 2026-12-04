@@ -2,6 +2,26 @@ use super::*;
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
 
+#[test]
+fn convolution_rows_match_explicit_zero_padding() {
+    let out = Rect::new(-5, 2, 8, 11);
+    let inner = Rect::new(-3, 4, 6, 9);
+    let k = gaussian_kernel(1.0);
+    for ch in [1, 4, 6] {
+        let mut image = Image::new(inner, ch);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = (i % 13) as f32 / 8.0;
+        }
+        let padded_rect = out.inflate((k.len() / 2) as i32);
+        let padded = Image { rect: padded_rect, ch, data: image.crop(padded_rect) };
+        for alpha in [false, true] {
+            let expected = conv_sep(&padded, out, &k, &k, alpha);
+            let actual = conv_sep(&image, out, &k, &k, alpha);
+            assert_eq!(actual, expected, "channels={ch}, alpha={alpha}");
+        }
+    }
+}
+
 /// #8544, rendered: Gaussian Blur at 0.1–0.3 px through the filter itself (the direct-kernel
 /// path) visibly softens a hard edge, more with each step, as the kernel predicts.
 #[test]
