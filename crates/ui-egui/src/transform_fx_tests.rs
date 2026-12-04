@@ -11,7 +11,7 @@ use crate::PhotocraftApp;
 use craft::imaging::ui::transform_preview::StylePlan;
 
 /// A 200 × 160 document with a 40 × 20 blue block at (60, 60) on its own layer, wearing a 4 px
-/// red outside Stroke.
+/// yellow outside Stroke (yellow stays apart from the blue in every mode, also as a Grayscale grey).
 fn app(mode: &str, depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 160, "mode": mode, "depth": depth})).unwrap();
@@ -19,7 +19,7 @@ fn app(mode: &str, depth: u32) -> Box<PhotocraftApp> {
     app.run("select.rect", json!({"x": 60, "y": 60, "width": 40, "height": 20})).unwrap();
     app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
-    app.run("layer.layerStyle.stroke", json!({"size": 4, "color": "#ff0000", "position": "outside"})).unwrap();
+    app.run("layer.layerStyle.stroke", json!({"size": 4, "color": "#ffff00", "position": "outside"})).unwrap();
     app.sync_views();
     app
 }
