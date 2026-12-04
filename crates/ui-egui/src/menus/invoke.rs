@@ -111,20 +111,55 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     Ok(r)
 }
 
+/// The Width and Height Add Frame to Layer opens with: the whole pixels of the outline the engine
+/// sizes the frame from, not the layer's content bounds (#19453), which a selection or stroke widens.
+fn frame_convert_size(doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> (i64, i64) {
+    let (w, h) = photocraft_engine::frame_cmds::convert_size(doc, layer).unwrap_or_else(|| {
+        let b = photocraft_engine::transform_cmds::transform_frame(doc, layer);
+        (f64::from(b.width()), f64::from(b.height()))
+    });
+    // The fields take whole pixels from 1 to 300000; a float would not seed them.
+    let whole = |v: f64| v.round().clamp(1.0, 300_000.0) as i64;
+    (whole(w), whole(h))
+}
+
+/// The key of the per-open state holding the size Add Frame to Layer opened with, when Layer › New ›
+/// Convert to Frame opened it without params. A dialog opened on recorded params has no such state.
+const FRAME_OPENED_SIZE: &str = "frameOpenedSize";
+
+/// OK in Add Frame to Layer, opened from the menu without params, sends a Width or Height only when
+/// it differs from the one the dialog opened with, so OK with the defaults converts exactly as no
+/// size would (#19453): the fields hold whole pixels, and the outline need not. A dialog opened
+/// with recorded params keeps its values as they are.
+pub(crate) fn drop_unchanged_frame_size(command: &str, captured: &Value, params: &mut Value) {
+    if command != "layer.frame.convert" {
+        return;
+    }
+    let Some(opened) = captured.get(FRAME_OPENED_SIZE) else { return };
+    let Some(map) = params.as_object_mut() else { return };
+    for (at, key) in ["width", "height"].into_iter().enumerate() {
+        let default = opened.get(at).and_then(Value::as_f64);
+        if default.is_some() && map.get(key).and_then(Value::as_f64) == default {
+            map.remove(key);
+        }
+    }
+}
+
 /// Layer › New › Convert to Frame without params: asks for the frame's name and size first.
 fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, String> {
     let st = app.session.active().ok_or("no document")?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("select a shape or type layer")?;
-    let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
+    let (width, height) = frame_convert_size(&st.doc, layer);
     let mut fixed = serde_json::Map::new();
     fixed.insert("layer".into(), json!(layer.id.0));
     fixed.insert("name".into(), json!(layer.name));
-    fixed.insert("width".into(), json!(b.width().max(1)));
-    fixed.insert("height".into(), json!(b.height().max(1)));
+    fixed.insert("width".into(), json!(width));
+    fixed.insert("height".into(), json!(height));
     // This command has no preview row. Seed the supported fields before opening so a
     // failed write to a shell-only field cannot leave the visible defaults in place.
     let dialog =
         crate::filter_dialog::open_with_spec(app, id, tl!("Add Frame to Layer"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
+    app.framework.captured.insert(id.to_owned(), json!({ FRAME_OPENED_SIZE: [width, height] }));
     Ok(dialog_reply(dialog))
 }
 
