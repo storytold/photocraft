@@ -130,3 +130,39 @@ fn recorded_step_editor_takes_the_menu_dialogs_range_and_units() {
         assert!((got - kept).abs() < 1e-6 && got != before, "{name} {typed}: {got}, not {kept}");
     }
 }
+
+/// #20578: a recorded step that names a layer other than the active one reads Height's `%` of the
+/// layer it converts (60 px high), not of the taller active layer.
+#[test]
+fn recorded_step_reads_percent_of_its_own_layer() {
+    let recorded = |app: &mut PhotocraftApp, layer: u64| {
+        app.run("shape.create", json!({"kind": "rect", "rect": [0, 0, 200, 200], "fill": "#2070e0"})).unwrap();
+        let step = json!({"layer": layer, "name": "Frame", "width": 80, "height": 60});
+        let id = crate::panels::actions::open_recorded_editor(app, CMD, &step).unwrap();
+        json!(id.value().to_string())
+    };
+    let (mut h, id, _) = opened_by(recorded);
+    type_and_tab(&mut h, "Height", "50%");
+    assert_eq!(number(&h, id, "height"), Some(30.0), "half of the recorded layer's 60 px");
+}
+
+/// With no active layer, the size fields still read `in` at the document's resolution rather
+/// than at 72 ppi.
+#[test]
+fn without_an_active_layer_inches_read_the_documents_resolution() {
+    let recorded = |app: &mut PhotocraftApp, _| {
+        app.session
+            .edit("ppi", |doc, _| {
+                doc.resolution_dpi = 300.0;
+                Ok(())
+            })
+            .unwrap();
+        app.run("select.deselectLayers", json!({})).unwrap();
+        let step = json!({"name": "Frame", "width": 80, "height": 60});
+        let id = crate::panels::actions::open_recorded_editor(app, CMD, &step).unwrap();
+        json!(id.value().to_string())
+    };
+    let (mut h, id, _) = opened_by(recorded);
+    type_and_tab(&mut h, "Width", "2 in");
+    assert_eq!(number(&h, id, "width"), Some(600.0), "2 in at 300 ppi");
+}

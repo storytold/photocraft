@@ -167,6 +167,10 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         || (command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app))
     {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))
+    } else if command == "layer.frame.convert" {
+        // The step converts the layer it names, so its Height's `%` reads that layer (#20578).
+        let layer = photocraft_engine::cmd::explicit_layer(&app.session, values).ok().flatten();
+        crate::filter_dialog::open_for_layer(app, command, layer)
     } else {
         crate::filter_dialog::open(app, command)
     }
