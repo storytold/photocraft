@@ -1,18 +1,22 @@
 //! The Retouch options bar's selection family: Quick Selection and Object Selection.
 
 use craft::behavior::IconId;
+use craft::behavior::geometry::SelectionOperation;
+use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Entry, Props as _, Show as _, Trigger, bind_tracked, clicked};
+use craft::ui::choice::Segmented;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, Trigger, bind_tracked, clicked};
 use craft::ui::display::Divider;
 use craft::ui::menu::Menu;
 use craft::ui::runtime::access::PopupKind;
+use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use serde_json::json;
 
 use super::heal::check;
 use crate::PhotocraftApp;
 use crate::option_cells::hint;
-use crate::state::ObjectFinderMode;
+use crate::state::{ObjectFinderMode, QuickSelectionMode};
 
 /// The Select Subject button both selection tools carry; `empty` is the message when nothing is found.
 fn select_subject(ui: &mut egui::Ui, app: &mut PhotocraftApp, empty: &str) {
@@ -22,8 +26,32 @@ fn select_subject(ui: &mut egui::Ui, app: &mut PhotocraftApp, empty: &str) {
     }
 }
 
-/// Quick Selection's options.
+/// Quick Selection's New / Add / Subtract segments (#12925), after the preset picker: its own
+/// mode in the tool options, without Intersect, so it never shares or moves the mode the other
+/// selection tools' bars keep in `app.ui.selection_mode`.
+fn quick_mode(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let words = Env::of(ui).words::<SelectionOpWords>();
+    let entries: Vec<Entry<SelectionOperation>> = selection_operations(&words).into_iter().take(3).collect();
+    let current = match app.ui.tool_options.quick_selection_mode {
+        QuickSelectionMode::New => SelectionOperation::New,
+        QuickSelectionMode::Add => SelectionOperation::Add,
+        QuickSelectionMode::Subtract => SelectionOperation::Subtract,
+    };
+    let picked = Segmented::new(tl!("Selection mode").to_owned(), Bind::given(current), &entries).show(ui).value().copied();
+    if let Some(op) = picked {
+        app.ui.tool_options.quick_selection_mode = match op {
+            SelectionOperation::Add => QuickSelectionMode::Add,
+            SelectionOperation::Subtract => QuickSelectionMode::Subtract,
+            _ => QuickSelectionMode::New,
+        };
+    }
+}
+
+/// Quick Selection's options: the New / Add / Subtract mode (#12925), Sample All Layers,
+/// Enhance Edge and Select Subject.
 pub(super) fn quick_selection(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
+    quick_mode(app, ui);
+    Divider::vertical().show(ui);
     let (sample_all, enhance_edge) = bind_tracked!(app.ui.tool_options => sample_all.quick_selection, enhance_edge);
     check(ui, tl!("Sample All Layers"), sample_all, true, None);
     check(ui, tl!("Enhance Edge"), enhance_edge, true, None);

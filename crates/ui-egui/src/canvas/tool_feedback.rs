@@ -35,12 +35,26 @@ pub fn is_selection_tool(tool: Tool) -> bool {
 /// Subtract or Intersect is kept (#1106).
 pub fn selection_op(tool: Tool, bar: u8, mods: Mods, has_selection: bool) -> SelectionOperation {
     match tool {
-        // Quick Selection always adds (⌥ subtracts), like Photoshop's after the first stroke.
+        // Quick Selection's own bar modes (#12925): 0 New, 1 Add, 2 Subtract, no Intersect.
+        // ⇧ adds and ⌥ and ⇧⌥ subtract whatever the bar says; with nothing selected, ⌥ has
+        // nothing to subtract from and a Subtract bar has nothing to subtract from either, so
+        // they select like New.
         Tool::QuickSelection => {
-            if mods.alt {
+            let bar = if bar >= 2 {
                 SelectionOperation::Subtract
-            } else {
+            } else if bar == 1 {
                 SelectionOperation::Add
+            } else {
+                SelectionOperation::New
+            };
+            if mods.alt {
+                if has_selection { SelectionOperation::Subtract } else { SelectionOperation::New }
+            } else if mods.shift {
+                SelectionOperation::Add
+            } else if bar == SelectionOperation::Subtract && !has_selection {
+                SelectionOperation::New
+            } else {
+                bar
             }
         }
         // Every other selection tool, Object Selection included (#12853): the options bar's mode, with ⇧ adding, ⌥
@@ -134,8 +148,9 @@ mod tests {
             (Tool::Lasso, 2, shift, true, Add),
             (Tool::RectMarquee, 3, Mods::NONE, false, Intersect),
             (Tool::RectMarquee, 200, Mods::NONE, true, Intersect),
-            // Smart selection tools ignore the bar.
-            (Tool::QuickSelection, 2, Mods::NONE, false, Add),
+            // Quick Selection has its own bar modes and no Intersect (#12925): a bar Subtract
+            // with nothing selected selects like New, and ⌥ over a selection subtracts.
+            (Tool::QuickSelection, 2, Mods::NONE, false, New),
             (Tool::QuickSelection, 0, ALT, true, Subtract),
             // Object Selection follows the options bar and the keys like the other selection tools (#12853).
             (Tool::ObjectSelection, 3, Mods::NONE, true, Intersect),
