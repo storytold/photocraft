@@ -163,8 +163,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         .interactive(takes && tool == Tool::Move)
         // PLAN: the sheet makes the selection tools `interactive`; they take guides only with ⌘ held, as
         // `command_guide_at` had it, so a plain marquee drag over a guide still draws a marquee.
-        .moves_with_command(takes && tool != Tool::Move && moves_with_command(app, tool))
-        .bounds(page);
+        // No bounds: a guide released on the pasteboard stays there (#19582); only a release off the canvas body,
+        // over a ruler, removes it.
+        .moves_with_command(takes && tool != Tool::Move && moves_with_command(app, tool));
     if let Some(key) = &selected {
         guides = guides.selected_guides(std::slice::from_ref(key));
     }
