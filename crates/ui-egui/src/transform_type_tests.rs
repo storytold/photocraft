@@ -58,11 +58,18 @@ fn type_layers_offer_free_transform_but_not_distort_or_perspective() {
 fn free_transform_with_a_selection_frames_and_moves_the_whole_type_layer() {
     let mut app = app();
     let whole = type_bounds(&app);
+    // A point type layer's frame is its text box (#20036), which holds the whole ink.
+    let text_box = {
+        let st = app.session.active().unwrap();
+        photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(st.active_layer.unwrap()).unwrap())
+    };
+    assert!(text_box.contains_rect(&whole), "{text_box:?} holds {whole:?}");
     select_left_half(&mut app);
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
     let r = app.ui.transform.as_ref().unwrap().session.rect();
-    assert_eq!([r.x0, r.y0, r.x1, r.y1], [whole.x0 as f64, whole.y0 as f64, whole.x1 as f64, whole.y1 as f64], "the box frames the whole text");
+    let b = text_box;
+    assert_eq!([r.x0, r.y0, r.x1, r.y1], [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64], "the box frames the whole text");
     // The preview moves the whole layer (it is hidden under the box), not half of its pixels.
     let pv = app.transform_preview.as_ref().unwrap();
     let id = app.session.active().unwrap().active_layer.unwrap();

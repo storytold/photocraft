@@ -61,7 +61,8 @@ fn content_frame(doc: &Document, layer: &Layer) -> Rect {
 /// the layer's matrix. `None` (the content's frame) for what was not measured: several lines,
 /// vertical, warped, rotated or skewed type, and a layer with a frame.
 fn point_type_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
-    let LayerContent::Text(t) = &layer.content else { return None };    let [a, b, c, d, e, f] = t.transform.m;
+    let LayerContent::Text(t) = &layer.content else { return None };
+    let [a, b, c, d, e, f] = t.transform.m;
     let plain = matches!(t.shape, photocraft_doc::text::TextShape::Point)
         && t.orientation == photocraft_doc::text::Orientation::Horizontal
         && t.warp.is_none()
