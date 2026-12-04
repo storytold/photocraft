@@ -47,8 +47,9 @@ pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
     let sessions =
         (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
     let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
-    // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry).
-    let gesture = crate::canvas::tools::in_gesture(app);
+    // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
+    // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar.
+    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app));
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
@@ -56,7 +57,7 @@ pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
     // a command).
     let set = &app.workspaces.set;
     let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
-    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end))
+    version(app, (bar_view(app), sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar()))
 }
 
 /// The version of the status bar: the readout's item and the zoom of the active canvas, the status message, the
@@ -72,10 +73,14 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
 }
 
 /// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
-/// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a view reads.
+/// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a
+/// view reads. The footer's "Add or generate images" flyout greys its entry exactly while File > Place Embedded... is
+/// greyed, which the active document and the file service decide (#16880): a document closed or a service released
+/// runs no command, so those two inputs are in the version and not only in the footer's own read.
 pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
     let quick_mask = super::toolbar::QuickMaskState::of(app);
-    version(app, (colours(app), quick_mask, app.ui.view.screen_mode))
+    let place = (app.session.active().is_some(), app.services.files.is_some(), crate::menus::is_enabled(app, super::toolbar::PLACE_IMAGE));
+    version(app, (colours(app), quick_mask, app.ui.view.screen_mode, place))
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
@@ -102,7 +107,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// The version of panel `id`'s body. The Navigator shows the active view and the adjustment preview its picture
 /// shows, the Layers panel the layer the Move tool's
 /// rollover outlines on the canvas, which effects lists and groups are open (view state off the document's revision,
-/// the active document's `Tracked` revision, #15709), the Smart Filter row picked on its own and what it is asked to do in its next
+/// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
 /// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
 /// Size it samples at and the Crop tool's frame size, the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
@@ -120,7 +125,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
             let requests = (app.layers_rename, app.find_layers_focus, app.pending_reveal.as_ref().map(|(layer, _)| *layer), app.move_pick, filter_pick);
-            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests))
+            // A pending crop's rows, and the background colour its Background row shows (#17661).
+            let crop = crate::layer_row_ui::CropRows::of(app).map(|rows| (rows, app.session.tools.background.map(f32::to_bits)));
+            version(app, (app.canvas_hover_layer, app.session.active_tracked().map(|st| st.revision().count), requests, crop))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
@@ -314,6 +321,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         crate::canvas::filter_preview::canvas_key(app),
         crate::levels_clipping::canvas_key(app),
         crate::color_range_ui::canvas_key(app),
+        crate::prefs_ui::overlay_preview_key(app),
+        crate::filter_dialog::convert_profile_previewing(app),
     );
     let opening: Vec<_> = crate::jobs_ui::open_tabs(app).into_iter().map(|(job, _, fraction)| (job, fraction.map(f32::to_bits))).collect();
     let display = crate::monitor_status::view_display(app, app.ctx());
@@ -325,7 +334,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (
             documents,
             views,
-            (windows, ui.tool_options.revision(), tools, picker),
+            (windows, ui.tool_options.revision(), tools, picker, app.session.prefs().artboard_names_hidden),
             sessions,
             editing,
             previews,

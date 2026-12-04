@@ -24,6 +24,7 @@ mod layout;
 mod options_bar;
 mod panel;
 mod pointer;
+pub mod task_bar;
 mod values;
 mod vertical_cursor;
 
@@ -37,7 +38,7 @@ use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, target, target_text};
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
-pub(crate) use editing::{commit_before_selecting, focus_editor};
+pub(crate) use editing::{commit_before_selecting, focus_editor, step_bare_caret_size};
 #[cfg(test)]
 pub(crate) use editing::{step_char_metric, toggle_char_style, toggle_hyphenate};
 pub(crate) use fonts::families_key;
@@ -56,6 +57,7 @@ pub use panel::{character_panel, type_properties};
 #[cfg(test)]
 pub(crate) use pointer::{PathClick, path_target};
 pub(crate) use pointer::{TypeSnapshot, TypeState, box_shape, create_layer, create_params, drain, tool};
+pub use task_bar::show as show_task_bar;
 pub(crate) use values::doc_unit;
 
 pub const PLACEHOLDER: &str = "Lorem Ipsum";
@@ -119,6 +121,8 @@ mod font_commit_tests;
 mod font_picker_tests;
 #[cfg(test)]
 mod panels_toggle_tests;
+#[cfg(test)]
+mod paragraph_mixed_alignment_tests;
 
 #[cfg(test)]
 mod tests;
