@@ -11,7 +11,7 @@ use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
 use crate::canvas::snap_ui;
 use crate::state::Tool;
-use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds, SnapLine};
+use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds, SnapLine, SnapTargets};
 use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
@@ -342,8 +342,18 @@ fn snap_moving_type(
         for (along, at, extent, component) in [(Axis::Y, center.x, (rect.y0, rect.y1), &mut offset.x), (Axis::X, center.y, (rect.x0, rect.x1), &mut offset.y)] {
             if let Some(target) = targets.nearest_within(along, at, Some(extent), reach, SnapKinds::ALL) {
                 *component = target.position - at;
-                let span = target.span.map(|(lo, hi)| (lo.min(extent.0), hi.max(extent.1)));
-                lines.push(SnapLine { along, position: target.position, kind: target.kind, span });
+                // The SDK constructs guide lines. Keep the selected target and extend its line across the old box.
+                let mut selected = SnapTargets::new().reach_past_spans();
+                selected.add(target);
+                let point = match along {
+                    Axis::Y => Point::new(target.position, center.y),
+                    Axis::X => Point::new(center.x, target.position),
+                };
+                let (_, mut guide_lines) = selected.snap_point(point, 0.0);
+                if let Some(mut line) = guide_lines.pop() {
+                    line.span = target.span.map(|(lo, hi)| (lo.min(extent.0), hi.max(extent.1)));
+                    lines.push(line);
+                }
             }
         }
         (offset, lines)
