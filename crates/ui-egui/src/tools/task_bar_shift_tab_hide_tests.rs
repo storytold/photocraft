@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
+use craft::behavior::geometry::CropBox;
+use craft::behavior::kurbo::Rect as DocRect;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, Rect, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
+use crate::control::{ControlRequest, Reply, handle};
 use crate::input::shortcut_dispatch::tests::app_harness;
 use crate::{PhotocraftApp, Services};
 
@@ -107,5 +110,33 @@ fn restoring_the_dock_respects_both_explicit_ways_to_hide_the_task_bar() {
         shift_tab(&mut h);
         assert!(dock_shown(&h) && !task_bar_shown(&h));
         assert!(h.state().ui.transform.is_some());
+    }
+}
+
+fn crop_bar_shown(h: &AppHarness) -> bool {
+    let mut bars = h.query_all_by_role_and_label(Role::Group, "Contextual Task Bar");
+    bars.any(|bar| bar.query_by_role_and_label(Role::Button, "Straighten").is_some())
+}
+
+#[test]
+fn shift_tab_hides_and_restores_the_crop_task_bar_with_the_dock() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let mut h = app_harness(app);
+    invoke(&mut h, "view.screenMode.standard");
+    let ctx = h.ctx.clone();
+    let (request, _reply) = ControlRequest::new("ui.set", json!({"tool": "crop"}));
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("ui.set: expected an immediate reply") };
+    assert_eq!(reply["ok"], true, "ui.set tool crop: {reply}");
+    h.state_mut().canvas_tools.crop.tool.crop_to(CropBox::new(DocRect::new(100.0, 100.0, 300.0, 200.0), 0.0));
+    h.run_steps(4);
+    assert!(dock_shown(&h) && crop_bar_shown(&h), "the fixture shows the dock and the crop task bar");
+
+    for shown in [false, true] {
+        shift_tab(&mut h);
+        assert_eq!(dock_shown(&h), shown);
+        assert_eq!(crop_bar_shown(&h), shown, "the crop task bar follows the dock");
+        assert_eq!(crate::crop_task_bar::eligible(h.state()), shown);
+        assert!(h.state().canvas_tools.crop.tool.frame().is_some(), "Shift+Tab keeps the crop frame");
     }
 }

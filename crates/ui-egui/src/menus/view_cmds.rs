@@ -165,11 +165,20 @@ impl ViewOptions {
     }
 }
 
-/// Whether the user hid the editor's chrome with Tab while in Standard Screen Mode (#16841): the shell keeps that
-/// state, hides its own bars by it, and hides the panel dock and its toolbar through `ShellCx`. The contextual task
-/// bars, which the canvas body draws, gate on it here.
+/// Whether the contextual task bars, which the canvas body draws, hide with the shell: the user hid the editor's
+/// chrome with Tab in Standard Screen Mode (#16841) or only the dock with Shift+Tab (#19903). The shell keeps that
+/// state, hides its own bars by it, and hides the panel dock and its toolbar through `ShellCx`.
 pub(crate) fn chrome_hiding(app: &crate::PhotocraftApp) -> bool {
-    craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT).chrome_hidden
+    let chrome = craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT);
+    chrome.chrome_hidden || chrome.panels_hidden
+}
+
+/// [`chrome_hiding`] while drawing in `ui`: the shell publishes its stored state after the body, so a bar drawn in
+/// the body reads the same pass as the dock.
+pub(crate) fn chrome_hiding_in(app: &crate::PhotocraftApp, ui: &egui::Ui) -> bool {
+    use craft::ui::runtime::env::{Env, ShellEntry};
+    let shell = Env::of(ui).get::<ShellEntry>().0;
+    shell.map_or_else(|| chrome_hiding(app), |shell| shell.chrome_hidden() || shell.panels_hidden())
 }
 
 /// The saved and command names of the screen modes, in [`ScreenMode`]'s cycle order.

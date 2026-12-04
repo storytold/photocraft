@@ -24,15 +24,15 @@ use crate::crop_ui;
 use crate::state::{TaskBarContext, Tool};
 
 /// The bar shows: the Crop tool with a frame, the Window toggle on, no dialog over the canvas, and the
-/// editor's chrome not hidden by Tab in Standard Screen Mode (#16841).
-fn wanted(app: &PhotocraftApp) -> bool {
-    app.ui.tool == Tool::Crop && app.ui.panels.context_task_bar && !app.dialog_open() && app.session.active().is_some() && !crate::view_cmds::chrome_hiding(app)
+/// editor's chrome not hidden by Tab in Standard Screen Mode (#16841) nor the dock by Shift+Tab (`chrome_hiding`).
+fn wanted(app: &PhotocraftApp, chrome_hiding: bool) -> bool {
+    app.ui.tool == Tool::Crop && app.ui.panels.context_task_bar && !app.dialog_open() && app.session.active().is_some() && !chrome_hiding
 }
 
 /// Whether the bar can show now: [`wanted`] and a crop frame. `ui.inspect` checks it, so a bar
 /// hidden by `ui.set` before the next draw no longer reports last frame's rect.
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    wanted(app) && app.canvas_tools.crop.tool.frame().is_some()
+    wanted(app, crate::view_cmds::chrome_hiding(app)) && app.canvas_tools.crop.tool.frame().is_some()
 }
 
 /// Shows the bar under the active document's crop frame, inside `area` (the canvas body's rect).
@@ -41,7 +41,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     app.ui.task_bar_shown = None;
     // A crop applied or discarded while the bar is hidden still ends that frame's context.
     track_crop_frame(app);
-    if !wanted(app) {
+    if !wanted(app, crate::view_cmds::chrome_hiding_in(app, ui)) {
         return;
     }
     let Some(frame) = app.canvas_tools.crop.tool.frame() else { return };

@@ -8,7 +8,6 @@ use craft::theme::Variant;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas_controls::TaskBar;
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use craft::ui::runtime::env::{Env, ShellEntry};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -28,11 +27,6 @@ struct ShownRect {
 
 fn shown_id() -> egui::Id {
     egui::Id::unique("free-transform-task-bar-rect")
-}
-
-fn chrome_hides_bar(app: &PhotocraftApp) -> bool {
-    let chrome = craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT);
-    chrome.chrome_hidden || chrome.panels_hidden
 }
 
 fn open_box(app: &PhotocraftApp, chrome_hides_bar: bool) -> Option<&FreeTransform> {
@@ -58,20 +52,18 @@ fn open_box(app: &PhotocraftApp, chrome_hides_bar: bool) -> Option<&FreeTransfor
 }
 
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    open_box(app, chrome_hides_bar(app)).is_some()
+    open_box(app, crate::view_cmds::chrome_hiding(app)).is_some()
 }
 
 pub(crate) fn shown_rect(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f32; 4]> {
-    let session = open_box(app, chrome_hides_bar(app))?.id;
+    let session = open_box(app, crate::view_cmds::chrome_hiding(app))?.id;
     let shown = ctx.data(|data| data.get_temp::<ShownRect>(shown_id()))?;
     (shown.session == session).then_some(shown.rect)
 }
 
 /// Called on the document's primary canvas, where the framework shows its transform.
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
-    // The shell publishes its stored state after the body. While drawing, read the same pass as the dock.
-    let shell = Env::of(ui).get::<ShellEntry>().0;
-    let hidden = shell.map_or_else(|| chrome_hides_bar(app), |shell| shell.chrome_hidden() || shell.panels_hidden());
+    let hidden = crate::view_cmds::chrome_hiding_in(app, ui);
     // The canvas run that shows the bar records where; a replay of that run shows it there still.
     let Some(transform) = open_box(app, hidden) else {
         ui.ctx().data_mut(|data| data.remove::<ShownRect>(shown_id()));
