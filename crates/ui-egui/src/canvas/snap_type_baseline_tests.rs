@@ -3,6 +3,7 @@
 use super::{Axis, PhotocraftApp, SnapKind, targets};
 use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use crate::state::Tool;
+use craft::behavior::kurbo::Rect;
 use egui::Modifiers;
 use photocraft_doc::LayerId;
 use photocraft_engine::snap::{point_type_guides, target_rect_of};
@@ -39,9 +40,9 @@ fn upright_point_type_offers_its_baseline_origin_and_rounded_glyph_edges() {
 fn moving_point_type_can_snap_its_baseline_to_another_layers_edge() {
     for suspended in [false, true] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 900, "height": 700})).expect("open a document");
+        app.run("file.new", json!({"width": 900, "height": 700, "resolution": 72, "background": "transparent"})).expect("open a document");
         app.run("layer.new.layer", json!({"name": "Alignment target"})).expect("add the target layer");
-        app.run("select.rect", json!({"x": 500, "y": 400, "width": 100, "height": 100})).expect("select the alignment area");
+        app.run("select.rect", json!({"x": 650, "y": 400, "width": 100, "height": 200})).expect("select the alignment area");
         app.run("edit.fill", json!({"color": "#ff0000"})).expect("make the target");
         app.run("select.deselect", json!({})).expect("clear the selection before moving a layer");
         let created = app.run("type.create", json!({"x": 400, "y": 300, "text": "Hxg", "font": "Inter", "size": 60})).expect("make the moving text");
@@ -53,13 +54,30 @@ fn moving_point_type_can_snap_its_baseline_to_another_layers_edge() {
         app.ui.tool_options.move_auto_select = false;
         app.ui.view.show.smart_guides = true;
         app.ui.view.snap_to.layers = true;
+        app.ui.view.snap_to.guides = false;
+        app.ui.view.snap_to.grid = false;
+        app.ui.view.snap_to.document_bounds = false;
         app.ui.extras.snap = true;
+
+        // Only the moving baseline comes within 3 px of the target, so a glyph anchor can't
+        // provide the same positive result. The target is far enough right to leave x unchanged.
+        let st = app.session.active().expect("the active document");
+        assert_eq!(st.selected_layers(), &[id], "only the point type moves");
+        let guides = point_type_guides(&st.doc, st.doc.layer(id).expect("the moving type")).expect("the original point type geometry");
+        assert_eq!(guides.origin, [400.0, 300.0]);
+        let current = targets(&app, 0, &[id]);
+        let target = current.nearest(Axis::X, 400.0, 0.01).expect("the target layer has an edge at y=400");
+        assert_eq!((target.kind, target.position), (SnapKind::LayerEdge, 400.0));
+        let [left, top, right, bottom] = guides.glyphs;
+        let (_, glyph_lines) = current.snap_rect(Rect::new(left, top + 103.0, right, bottom + 103.0), 3.0);
+        assert!(glyph_lines.is_empty(), "the moved glyph box must not supply the nearest alignment: {glyph_lines:?}");
 
         tool_event(&mut app, ToolEvent::Down { x: 421.0, y: 280.0, pressure: 1.0 }, Modifiers::NONE);
         let mods = Modifiers { ctrl: suspended, ..Default::default() };
         let response = tool_event_response(&mut app, ToolEvent::Move { x: 421.0, y: 383.0, pressure: 1.0 }, mods);
+        assert!(response.readout.is_some(), "the real Move gesture reports its offset");
         let baseline = response.snapped.iter().any(|line| line.along == Axis::X && line.kind == SnapKind::LayerEdge && line.position == 400.0);
-        assert_eq!(baseline, !suspended, "only a real snap draws the baseline guide");
+        assert_eq!(baseline, !suspended, "only a real snap draws the baseline guide, got {:?}", response.snapped);
         tool_event(&mut app, ToolEvent::Up { x: 421.0, y: 383.0 }, mods);
         let st = app.session.active().expect("the active document");
         let geometry = point_type_guides(&st.doc, st.doc.layer(id).expect("the moved type")).expect("the moved text geometry");
