@@ -906,7 +906,9 @@ fn update_all(s: &mut Session) -> Result<Value> {
     Ok(json!({"updated": count}))
 }
 
-fn style_font_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
+/// Whether the font database cannot supply `style`'s font: the rule of the missing-font warnings,
+/// which the type controls' bracketed font names follow too.
+pub fn style_font_missing(fonts: &mut photocraft_text::FontDb, style: &photocraft_doc::text::CharStyle) -> bool {
     if style.font_family.is_empty() || fonts.has_family(&style.font_family) {
         return false;
     }
