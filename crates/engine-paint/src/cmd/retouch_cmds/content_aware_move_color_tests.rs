@@ -158,11 +158,12 @@ fn color_ten_on_green_leaves_the_middle_and_blends_the_edge() {
 
 #[test]
 fn color_ten_on_green_extend_leaves_the_middle_as_move_does() {
-    // Extend uses the same landing, so the middle stays too.
-    let fitted = green_moved(10, "move");
+    // Extend uses the same landing, so the middle stays too: it is held to the same checker
+    // levels, with the same ±5, as Move in `color_ten_on_green_leaves_the_middle_and_blends_the_edge`.
+    // Reading the reference instead of a second Move solve keeps the green Move to one fill (#19837).
     let extended = green_moved(10, "extend");
-    for x in [590, 600, 610] {
-        assert_near(levels(&extended, x, 420), levels(&fitted, x, 420), 5, "extend matches move");
+    for (x, v) in GREEN_MIDDLE {
+        assert_near(levels(&extended, x, 420), [v, v, v], 5, "extend middle as move's");
     }
 }
 
