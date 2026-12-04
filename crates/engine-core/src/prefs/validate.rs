@@ -247,6 +247,12 @@ pub(super) fn set_path(root: &mut Value, path: &str, value: Value) -> std::resul
 
 /// Validate one value for `path` before it is stored (choices, ranges, colours).
 pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
+    if path == "tools"
+        && let Some(timing) = v.get("springLoadedTimingMs")
+    {
+        // Use the edit rules before deserialization can normalize the timing as saved data.
+        check_value("tools.springLoadedTimingMs", timing)?;
+    }
     if matches!(path, "interface.darkTheme" | "interface.lightTheme") && v.as_str().and_then(super::theme_ids::parse).is_none() {
         return Err(format!("`{path}` must be a theme id"));
     }
