@@ -292,7 +292,14 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    s.edit_prefs(|pr| *pr = next);
+    if preset.is_some() {
+        out["letters"] = toolbar_presets::letters(&next);
+    }
+    // `apply: false` previews: the reply (and a preset written) say what the call would leave, and
+    // nothing is kept. The Customize Toolbar dialog shows a loaded preset this way until Done.
+    if p.get("apply").and_then(Value::as_bool) != Some(false) {
+        s.edit_prefs(|pr| *pr = next);
+    }
     Ok(out)
 }
 
@@ -399,7 +406,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Toolbar…",
             ["Edit"],
             None,
-            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false,"loadPreset":{"path":".tbr"}|{"data":base64}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`)"##,
+            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded `letters` gives each tool's letter; `apply: false` only reports, and keeps nothing)"##,
             toolbar,
             true
         ),

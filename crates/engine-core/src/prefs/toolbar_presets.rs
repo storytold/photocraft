@@ -204,6 +204,19 @@ pub(super) fn read(bytes: &[u8]) -> Result<Preset, String> {
     Ok(preset)
 }
 
+/// Each tool's letter in effect in `prefs`, by canonical name (`""`: none), for showing a preset
+/// before it is kept.
+pub(super) fn letters(prefs: &Preferences) -> serde_json::Value {
+    let letters: serde_json::Map<String, serde_json::Value> = TOOL_KEYS
+        .iter()
+        .map(|(tool, _)| {
+            let id = command_id(tool);
+            ((*tool).to_string(), serde_json::Value::from(prefs.shortcut(&id, default_letter(&id)).unwrap_or_default()))
+        })
+        .collect();
+    serde_json::Value::Object(letters)
+}
+
 /// Take a preset's letters as they are, with no conflict check: a letter equal to the tool's default
 /// drops the override, any other is stored, and no letter removes the tool's shortcut.
 pub(super) fn apply_letters(prefs: &mut Preferences, letters: &[(String, Option<char>)]) {

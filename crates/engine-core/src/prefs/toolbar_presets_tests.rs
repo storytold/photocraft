@@ -211,3 +211,22 @@ fn a_preset_round_trips_the_show_flags_and_a_given_flag_still_wins() {
     assert!(u.prefs().toolbar.show_colors, "a flag given with the preset applies after it");
     assert!(!u.prefs().toolbar.show_more);
 }
+
+#[test]
+fn a_preview_reports_a_preset_and_keeps_nothing() {
+    let mut s = crate::session();
+    s.execute("edit.toolbar", json!({"toolbar": [["Zoom"], ["Move", "Artboard"]], "showColors": false})).unwrap();
+    s.execute("edit.keyboardShortcuts", json!({"set": {MOVE: "Q"}, "removeConflicts": false})).unwrap();
+    let bytes = save(&mut s);
+
+    let mut t = crate::session();
+    let before = t.prefs().clone();
+    let r = t.execute("edit.toolbar", json!({"loadPreset": {"data": b64_encode(&bytes)}, "apply": false, "savePreset": true})).unwrap();
+    assert_eq!(*t.prefs(), before, "a preview changes no setting");
+    assert_eq!(r["toolbar"], json!(s.prefs().toolbar.layout().toolbar));
+    assert_eq!(r["showColors"], json!(false));
+    assert_eq!(r["letters"]["Move"], json!("Q"));
+    assert_eq!(r["letters"]["Artboard"], json!("V"));
+    let previewed = tbr::read(&b64_decode(r["preset"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(previewed, tbr::read(&bytes).unwrap(), "a preview still writes what the call would leave");
+}
