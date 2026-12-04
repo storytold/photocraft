@@ -5,7 +5,7 @@
 //! `app.ui.docking` is the live [`Workspace`]; the registry (`panels::registry`) names every panel it may hold.
 //! The lock is `app.workspaces.set.locked`.
 
-use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, PanelPlace, PanelState, Permissions, SplitSize, Target};
+use craft::behavior::dock::{Action, DockEdge, DockPlacement, Layout, Node, PanelPlace, PanelState, Permissions, SplitSize, Target, node_at};
 use craft::behavior::{DockSide, EditEvent, EditEvents, IconId};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -336,12 +336,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let flyout = app.ui.flyout.clone();
     let specs = dock_specs(app);
     let keeps_toolbar = Arc::clone(&app.dock_model.keeps_toolbar);
+    let layout = workspace.layout();
     let hide_toolbar = panels_hidden
         && app.ui.view.screen_mode == ScreenMode::Standard
-        && workspace.layout().place(&TOOLBAR.to_owned()).is_some_and(|place| {
-            matches!(place, PanelPlace::Dock { column: 0, .. })
-                && matches!(workspace.layout().node_of(&place), Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2)
-        });
+        && matches!(layout.place(&TOOLBAR.to_owned()), Some(PanelPlace::Dock { ref path, column: 0, .. })
+            if matches!(layout.root.as_ref().and_then(|root| node_at(root, path)),
+                Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     let config = DockConfig::default().group_order_items(true).native_windows(cfg!(not(target_arch = "wasm32")));
     let output: DockAreaOutput<String> = {
         let mut panels = Panels { app: &mut *app };
