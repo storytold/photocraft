@@ -1,7 +1,7 @@
 //! #12866: the Object Selection tool's canvas menu lists the reference application's rows: with a
 //! selection, no Distort or Perspective and Delete and Fill Selection after the fills; with none,
 //! the layer menu, its rows greyed as measured over the Background, a type and a shape layer. The
-//! marquees', lassos' and Magic Wand's menus are unchanged.
+//! marquees', lassos' (measured in #19566) and Magic Wand's menus are their own.
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -9,7 +9,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use super::tests::{app, harness, labels, open_here, right_click};
-use super::{COUNT_MENU, NO_SELECTION_MENU, SELECTION_MENU, available, rows};
+use super::{COUNT_MENU, MEASURED_SELECTION_MENU, NO_SELECTION_MENU, SELECTION_MENU, available, rows};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -178,7 +178,9 @@ fn the_other_selection_tools_keep_their_menus() {
         Tool::MagicWand,
     ];
     for tool in tools {
-        for (selection, menu) in [(true, SELECTION_MENU), (false, NO_SELECTION_MENU)] {
+        // The marquees and lassos show the measured selection table since #19566; the wand keeps its own.
+        let selected = if tool == Tool::MagicWand { SELECTION_MENU } else { MEASURED_SELECTION_MENU };
+        for (selection, menu) in [(true, selected), (false, NO_SELECTION_MENU)] {
             let mut app = app();
             if selection {
                 app.run("select.all", json!({})).unwrap();

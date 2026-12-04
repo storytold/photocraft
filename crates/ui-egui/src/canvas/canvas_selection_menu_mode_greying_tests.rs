@@ -5,7 +5,7 @@ use photocraft_doc::ColorMode;
 use serde_json::{Value, json};
 
 use super::count_tests::{call, right_click};
-use super::{MenuKind, SELECTION_MENU, Tool, rows};
+use super::{MEASURED_SELECTION_MENU, MenuKind, Tool, rows};
 use crate::PhotocraftApp;
 
 const GREY_IN_BOTH: [&str; 6] =
@@ -62,7 +62,7 @@ fn marquee_and_lasso_grey_the_measured_rows_in_indexed_and_bitmap() {
             let entries = inspected_entries(&mut app, &ctx);
             assert_eq!(
                 entries.iter().map(|entry| entry["id"].as_str()).collect::<Vec<_>>(),
-                SELECTION_MENU.iter().map(|row| row.map(|(_, id)| id)).collect::<Vec<_>>()
+                MEASURED_SELECTION_MENU.iter().map(|row| row.map(|(_, id)| id)).collect::<Vec<_>>()
             );
             assert_eq!(
                 crate::menus::is_enabled(&app, "filter.lastFilter"),
@@ -76,7 +76,7 @@ fn marquee_and_lasso_grey_the_measured_rows_in_indexed_and_bitmap() {
             for command in ["edit.fill", "edit.stroke", "edit.deleteAndFillSelection"] {
                 assert!(enabled(&entries, command), "{mode:?} {tool:?}: {command} stays available");
             }
-            for command in ["select.deselect", "edit.transform.distort"] {
+            for command in ["select.deselect", "select.transformSelection"] {
                 assert_eq!(enabled(&entries, command), crate::menus::is_enabled(&app, command), "{mode:?} {tool:?}: {command}");
             }
             assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id": "filter.lastFilter"}))["ok"], false);

@@ -98,13 +98,13 @@ fn the_selection_menu_is_the_table_the_measured_tools_share() {
     }
     assert!(available(&app, &mask, "select.deselect") && available(&app, &mask, "select.transformSelection"), "the selection rows are live with a selection");
     assert!(!available(&app, &mask, "filter.lastFilter") && !available(&app, &mask, "edit.fade"), "no filter has run, so Last Filter and Fade… are greyed");
-    // The marquee keeps its own menu: Distort and Perspective are its rows, and this menu has none.
+    // The marquee shows the same measured table since #19566: neither menu has Distort or Perspective.
     let (mut marquee_app, _ctx) = selected_mask_app(Tool::RectMarquee);
     right_click(&mut marquee_app, 42.0, 32.0);
     let marquee = open_menu(&marquee_app);
-    assert_eq!(labels(rows(&marquee)), labels(SELECTION_MENU), "the marquee keeps the selection tools' own table");
+    assert_eq!(labels(rows(&marquee)), labels(MEASURED_SELECTION_MENU), "the marquee shows the measured table");
     for id in ["edit.transform.distort", "edit.transform.perspective"] {
-        assert!(rows(&marquee).iter().flatten().any(|(_, row)| *row == id), "Distort and Perspective belong to the marquee's menu");
+        assert!(!rows(&marquee).iter().flatten().any(|(_, row)| *row == id), "the marquee menu offers no {id}");
         assert!(!rows(&mask).iter().flatten().any(|(_, row)| *row == id), "the mask menu offers no {id}");
     }
 }
