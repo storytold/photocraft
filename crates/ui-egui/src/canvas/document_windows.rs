@@ -420,7 +420,14 @@ fn deferred_activation_key() -> egui::Id {
 /// While a framework modal is open in the main viewport, the framework drops presses, keys, wheel
 /// and text in this viewport (`drop_under_modal`) and keeps moves and releases, so the canvas is as
 /// inert as the main one's; no layer of its own is needed here.
-pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost, key: ViewKey, view: View, focused: bool) -> (View, Rect, bool) {
+pub(super) fn document_window_canvas(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    host: CanvasHost,
+    key: ViewKey,
+    view: View,
+    focused: bool,
+) -> (View, Rect, bool) {
     let mut out = (view.clone(), Rect::NOTHING, false);
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).canvas)).show(ui, |ui| {
         let rect = ui.available_rect_before_wrap();
