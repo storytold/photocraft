@@ -74,13 +74,14 @@ fn secondary_pasteboard_press_samples_the_custom_fill_and_image_press_opens_the_
 }
 
 #[test]
-fn panel_presses_do_not_sample_the_canvas_surround() {
+fn document_tab_strip_presses_do_not_sample_the_canvas_surround() {
     let mut app = open_picker(json!({"interface.canvasColor": "custom", "interface.canvasCustomColor": "#526474"}));
     let view = testing::view(&app).unwrap();
-    let panel_pos = egui::pos2(view.rect.right() + 10.0, view.rect.center().y);
-    assert!(app.ctx().content_rect().contains(panel_pos));
-    assert!(!view.rect.contains(panel_pos));
-    let at = view.to_doc(panel_pos);
+    let strip = app.dock_drop_rect.expect("the document tab strip has been laid out");
+    let pos = strip.center();
+    assert!(app.ctx().content_rect().contains(pos));
+    assert!(!view.rect.contains(pos));
+    let at = view.to_doc(pos);
     testing::secondary_click(&mut app, [at.x, at.y], Modifiers::NONE);
     assert!(app.ui.canvas_tool_menu.is_none());
     assert_eq!(picker_color(&mut app), "#123456");
