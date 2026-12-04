@@ -29,6 +29,12 @@ gpu = { max-threads = 4 }
 # Run these alone: the group caps them at one, and threads-required keeps the
 # rest of the shard off the machine while they run.
 heavy-filter = { max-threads = 1 }
+# The agent link tests start the link for real, and on Windows its token file is created and
+# checked by whoami and PowerShell (craft-platform `owner_only`), each run ended after 10 s. On a
+# Windows runner busy with the rest of the shard PowerShell sometimes takes longer, the link
+# reports the token file and has no port, and the tests fail after about 11 s each (#20447).
+# Run them alone so PowerShell gets the machine.
+agent-link = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'package(photocraft-gpu) | test(/(^|::|_)gpu_tests::/)'
@@ -50,6 +56,11 @@ test-group = 'gpu'
 [[profile.default.overrides]]
 filter = 'package(photocraft-automation) & test(/^mcp_wait::/)'
 test-group = 'heavy-filter'
+threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = 'package(photocraft-ui-egui) & test(/^prefs::prefs_ui::agents_tests::/)'
+test-group = 'agent-link'
 threads-required = "num-test-threads"
 
 # CI (`--profile ci`, .github/workflows/ci.yml). Collect all failures in one integration run
