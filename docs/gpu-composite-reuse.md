@@ -15,10 +15,30 @@ placed inside a group, clipping unit or adjustment program.
 
 Blend If runs on the GPU (#4395) within this rule: like channel restrictions, it reads only the
 backdrop from before its own unit (retained across the unit, released at its end), so nothing
-else is live at the boundary. Advanced Blending (on main since b0680fd) returns `Unsupported`
-from the GPU planner and uses the CPU path: it must keep falling back to the CPU, or keep the
-checkpoint boundary rule — a later GPU implementation of advanced blending preserves the
-boundary invariant either way.
+else is live at the boundary. Advanced Blending knockout (shallow and deep, also of clipped
+layers), Blend Clipped Layers as Group off and Transparency Shapes Layer off run on the GPU
+within the same rule (the last changes only how one layer's own passes blend and shape its
+effects, and adds no live slot across a unit): a shallow
+knockout's floor (the starting backdrop of a non-root stack) lives only inside that stack, the
+floor of individually clipped layers (the backdrop beneath the base) lives only inside that
+clipping group's planning, and a deep knockout builds its target (a cleared slot with the
+Background composited onto it, even when occlusion left the Background out of the plan) fresh at
+each use, so only the root stack's accumulated backdrop is live between units. The other options
+still return `Unsupported` from the GPU planner and use the CPU path: Blend Interior Effects as
+Group with effects, Layer / Vector Mask Hides Effects, and Transparency Shapes Layer off with
+effects or a special-eight blend mode on a layer drawn atop its clipping base (Blend Clipped
+Layers as Group on). Color Burn, Color Dodge, Vivid Light and Hard Mix with Transparency Shapes
+Layer off also use the CPU in a 16/32-bit document, or without effects on an adapter with
+half-float accumulation. Their Fill formula divides by a quantity that reaches 0 at full Fill,
+where the loss of alpha precision matters.
+
+In a 32-bit float document, Blend Clipped Layers as Group off uses the CPU when the base takes
+more than one pass (a group or an uncached pattern fill), uses an uncached gradient fill, or has a
+16-bit, vector or feathered mask. Multi-pass coverage and those masks can round through half
+floats. The interpolated gradient ramp can make an opaque stop appear partly transparent. A
+32-bit raster or cached fill base has its coverage read from a full-precision copy of its pixels
+(16 bytes a pixel on the GPU). The coverage pass rounds fractional mask density like the CPU
+before classifying full coverage.
 
 ## Invalidation
 
