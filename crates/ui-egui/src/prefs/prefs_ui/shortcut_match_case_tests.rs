@@ -36,10 +36,12 @@ fn match_case_starts_off_and_ticking_it_needs_the_exact_case() {
     assert_eq!(match_case(&h), Some(Toggled::False), "Match Case is off when the dialog opens");
 
     search(&mut h, "COPY");
-    assert!(h.query_all_by_label(NO_MATCHES).next().is_none(), "off, \"COPY\" finds Copy and the other copy commands");
+    assert!(h.query_all_by_label_contains("Copy Merged").next().is_some(), "off, \"COPY\" finds Copy Merged");
+    assert!(h.query_all_by_label(NO_MATCHES).next().is_none());
 
     h.get_by_role_and_label(Role::CheckBox, "Match Case").click();
     h.run_steps(3);
     assert_eq!(match_case(&h), Some(Toggled::True));
-    assert!(h.query_all_by_label(NO_MATCHES).next().is_some(), "ticked, no command name is written \"COPY\"");
+    assert!(h.query_all_by_label_contains("Copy Merged").next().is_none(), "ticked, no command name is written \"COPY\"");
+    assert!(h.query_all_by_label(NO_MATCHES).next().is_some());
 }
