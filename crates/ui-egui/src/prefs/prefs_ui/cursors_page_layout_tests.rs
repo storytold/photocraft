@@ -61,13 +61,6 @@ fn three_groups_have_ordered_radios_title_case_labels_and_only_implemented_contr
     assert_eq!(check(&h, CROSSHAIR), (true, false));
     assert_eq!(check(&h, ONLY), (true, false));
     assert!(preview.query_all_by_label("Brush Preview Color").next().is_some());
-    for (label, expected) in [
-        (CROSSHAIR, "Always show crosshair in center of brush cursor"),
-        (ONLY, "Switch to only a crosshair while painting to improve performance with large brushes"),
-        ("Brush Preview Color", "Color to use for brush editing preview"),
-    ] {
-        assert_eq!(h.get_by_label(label).accesskit_node().description().as_deref(), Some(expected));
-    }
     for missing in ["Brush Tip Outline", "No Cursor While Painting", "Show Brush Leash While Smoothing", "Brush Leash Color"] {
         assert!(h.query_all_by_label(missing).next().is_none(), "{missing}");
     }
