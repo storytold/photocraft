@@ -1,0 +1,31 @@
+name: Windows agent startup diagnostic
+on:
+  push:
+    branches: [diagnostic/photo-17162-agent]
+permissions:
+  contents: read
+jobs:
+  agent-start:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["windows-latest"]'
+      targets: ""
+      craft-fonts-ref: cc9269cd8d8258785dac603fba3122e5d2556795
+      dev-debug: "0"
+      lint-cache: false
+      cache-version: v2
+      timeout-minutes: 100
+      env: |
+        PHOTOCRAFT_FULL_SWEEP=0
+        PHOTOCRAFT_NO_PRINT=1
+        LPDEST=photocraft-no-such-printer
+        CARGO_TARGET_DIR=D:\t
+        CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld
+        CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Clink-arg=/OPT:NOICF -Clink-arg=/DEBUG:NONE
+        PHOTOCRAFT_CI_EXCLUDE=photocraft-web photocraft-web-boot photocraft-algo photocraft-color photocraft-doc photocraft-geom photocraft-ops photocraft-raw photocraft-vector
+      lint-command: cargo xtask-gate clippy
+      archive-command: cargo xtask-gate archive
+      after-archive-command: cargo xtask-gate doctest
+      test-shards: 6
+      shard-archives: true
+      shard-command: bash scripts/ci-test-shard.sh
