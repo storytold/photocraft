@@ -3,6 +3,8 @@
 
 use craft::behavior::IconId;
 use craft::ui::contract::Bind;
+#[cfg(windows)]
+use craft::ui::contract::Show as _;
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::{StartAction, StartLink, StartScreen};
 
@@ -19,6 +21,10 @@ const HOME_CARD_ZOOM: f32 = 1.65;
 /// Show Home Recent Files off.
 pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    #[cfg(windows)]
+    if let Some(label) = app.routed_new_documents_label() {
+        craft::ui::display::Text::new(label).show(ui);
+    }
     let show_recent = !cfg!(target_arch = "wasm32") && app.session.prefs().interface.show_home_recent_files;
     let recent = if show_recent { crate::home_recent_ui::recent_files(app, HOME_RECENT) } else { Vec::new() };
     let thumbs = crate::home_recent_ui::thumbnails(&ctx);
@@ -49,8 +55,10 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if crate::home_recent_ui::act(app, &action) {
             continue;
         }
-        if action == StartAction::New {
-            crate::new_doc_ui::open(app);
+        if action == StartAction::New
+            && let Err(error) = crate::new_doc_ui::request(app)
+        {
+            crate::notices::error(app, error);
         }
     }
 }

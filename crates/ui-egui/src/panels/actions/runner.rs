@@ -968,6 +968,11 @@ pub(crate) struct PausedPlaybacks {
 }
 
 impl PausedPlaybacks {
+    #[cfg(windows)]
+    pub(crate) fn handoff_quiescent(&self) -> bool {
+        self.paused.is_empty() && self.timer.is_none()
+    }
+
     /// Allocate an opaque token retaining the action, resume position and captured authorization gate.
     pub(super) fn pause(&mut self, action: String, from: usize, gate: Option<Gate>) -> u64 {
         self.last = self.last.wrapping_add(1);

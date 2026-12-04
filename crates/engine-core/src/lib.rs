@@ -26,6 +26,7 @@ pub mod filters;
 pub mod filters_ext;
 mod group_options;
 pub mod guide_layout;
+pub mod handoff;
 pub mod hidden_target;
 pub mod hooks;
 pub mod inspect;
@@ -160,7 +161,7 @@ pub use cmd::vp_cmds;
 pub use cmd::warp_cmds;
 pub use cmd::web_cmds;
 pub use cmd::wia_cmds;
-pub use doc_state::{CopiedStyle, DocState, DocStateInputs, PRECHECKED, ToolState, selected_in};
+pub use doc_state::{CopiedStyle, DocState, DocStateInputs, OpenTabId, PRECHECKED, ToolState, selected_in};
 pub use error::{EngineError, Result};
 pub use install::{command_tables, install, register, session};
 pub use session::fix_selection;
@@ -204,6 +205,9 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
 
 #[derive(Default)]
 pub struct Session {
+    /// Opt-in bounded operation recording for verified session migration.
+    handoff_recording: Option<handoff::Recording>,
+    automatic_handoff_recording: handoff::AutomaticRecording,
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
     docs: Vec<craft_tracked::Tracked<DocState>>,
     /// Each open document's native save cache, shared with its save workers; dropped when the document closes.
@@ -261,6 +265,8 @@ pub struct Session {
     pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
+    #[cfg(windows)]
+    shared_update_files: bool,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
     pub type_defaults: Option<(photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle)>,
     /// Quick Mask Options (colour, opacity, colour indicates) used when entering Quick Mask.
@@ -319,9 +325,8 @@ pub struct Session {
     /// (`photocraft_engine_paint::brush_cmds::LiveStrokeExt` and `retouch_cmds::LiveRetouchExt` offer it).
     pub live_commit: Option<state::LiveCommit>,
     /// Documents a background open decoded but held back until the user answers the profile
-    /// prompt ([`ColorState::open_question`](color_cmds::ColorState::open_question)): `(id,
-    /// document, source read-only)`. The shell takes them with [`Session::take_held_open`].
-    held_opens: Vec<(u64, Document, bool)>,
+    /// prompt ([`ColorState::open_question`](color_cmds::ColorState::open_question)).
+    held_opens: Vec<(u64, jobs::HeldOpen)>,
     next_held_open: u64,
     pub(crate) pending_preflights: Vec<jobs::PendingPsdPreflight>,
     next_pending_preflight: u64,

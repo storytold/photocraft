@@ -13,10 +13,15 @@ pub(crate) use commands::{refusal_status, translated_refusal};
 mod control;
 pub(crate) mod doc_queries;
 mod files;
+pub(crate) use files::SavedFile;
+#[cfg(windows)]
+pub(crate) use files::SavedFilePublication;
 pub(crate) use files::ensure_memory_to_save;
 mod frame;
 pub(crate) mod framework;
 mod gpu;
+#[cfg(windows)]
+pub(crate) mod handoff;
 mod prefs;
 mod targets;
 pub(crate) mod thumbs;
@@ -40,14 +45,48 @@ impl PhotocraftApp {
     /// [`Self::setup_window`] on `ctx`. The app keeps `ctx` for its whole life. The
     /// session keeps the services' automation policy as the gate actions automation wrote play
     /// under.
-    pub fn with_context(ctx: egui::Context, mut session: Session, services: Services) -> Box<Self> {
+    pub fn with_context(ctx: egui::Context, session: Session, services: Services) -> Box<Self> {
+        let mut app = Self::build(ctx, session, services);
+        app.finish_initialization(true);
+        app
+    }
+
+    /// Configure the Windows update writer before loading preferences and running startup work.
+    #[cfg(windows)]
+    pub fn with_update_context<T>(
+        ctx: egui::Context,
+        session: Session,
+        services: Services,
+        configure: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<(Box<Self>, T), String> {
+        let mut app = Self::build(ctx, session, services);
+        let update = configure(&mut app)?;
+        app.finish_initialization(true);
+        Ok((app, update))
+    }
+
+    /// Load the old editor's ordinary settings before attaching its exact frozen session.
+    #[cfg(windows)]
+    pub fn with_source_recovery_context(
+        ctx: egui::Context,
+        session: Session,
+        services: Services,
+        restore: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Box<Self>, String> {
+        let mut app = Self::build(ctx, session, services);
+        app.finish_initialization(false);
+        restore(&mut app)?;
+        Ok(app)
+    }
+
+    fn build(ctx: egui::Context, mut session: Session, services: Services) -> Box<Self> {
         // Actions automation wrote keep this gate when the user plays them. Batch and droplets
         // copy steps instead of the action, so they do not keep the gate yet.
         session.automation_gate = session.automation_gate.or(services.automation_authorize);
         // PLAN: dialogs-w59 adds `Services::files` (assumed `Option<Arc<dyn craft::host::Files>>`).
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);
-        let mut app = Self {
+        Box::new(Self {
             session,
             ui: UiState::default(),
             services,
@@ -92,6 +131,8 @@ impl PhotocraftApp {
             opacity_keys: craft::behavior::DigitKeys::default(),
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
+            #[cfg(windows)]
+            control_dispatching: false,
             live_adjust: None,
             #[cfg(test)]
             preview_test_area_multiplier: 1,
@@ -219,6 +260,34 @@ impl PhotocraftApp {
             disk_stamps: HashMap::new(),
             held_opens: Default::default(),
             held_memory_prompts: Default::default(),
+            #[cfg(windows)]
+            update_document_claims: Default::default(),
+            #[cfg(windows)]
+            unconfirmed_update_saves: Default::default(),
+            #[cfg(windows)]
+            recovered_update_copies: Default::default(),
+            #[cfg(windows)]
+            receiver_drafts: Default::default(),
+            #[cfg(windows)]
+            update_draft_destination: None,
+            #[cfg(windows)]
+            update_save_as_destination: None,
+            #[cfg(windows)]
+            update_file_ownership: None,
+            #[cfg(windows)]
+            retained_update_writers: None,
+            #[cfg(windows)]
+            update_close: None,
+            #[cfg(windows)]
+            update_receiver: None,
+            #[cfg(windows)]
+            update_session_requests: None,
+            #[cfg(windows)]
+            active_session_recovery: None,
+            #[cfg(windows)]
+            source_handoff_fence: None,
+            #[cfg(windows)]
+            update_open_completion: None,
             prompt_order: Default::default(),
             held_record_again: None,
             held_insert_menu: None,
@@ -240,23 +309,31 @@ impl PhotocraftApp {
             jobs: Default::default(),
             #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
             live_tokens: theme::live::LiveTokens::from_env(),
-        };
+        })
+    }
+
+    fn finish_initialization(&mut self, start_application: bool) {
         #[cfg(all(test, not(target_arch = "wasm32")))]
         photocraft_raster::spill::use_test_volume_space();
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
-        prefs_ui::load(&mut app);
+        prefs_ui::load(self);
         // The workspace set reads the loaded preferences (and moves the earlier saves into it).
-        crate::workspace_ui::load(&mut app);
-        layers_panel_ui::restore_options(&mut app);
-        histogram_panel::restore_options(&mut app);
+        crate::workspace_ui::load(self);
+        layers_panel_ui::restore_options(self);
+        histogram_panel::restore_options(self);
         // The dialogs' last-used values the preferences still hold move to the framework's saved
         // memory before the first frame.
-        app.framework.move_memories(&mut app.session);
+        self.framework.move_memories(&mut self.session);
         // After the saved preferences, which say whether the set was already offered.
-        kys_import::offer(&mut app);
+        kys_import::offer(self);
         // File › Scripts › Script Events Manager: "Start Application".
-        photocraft_engine::automate_cmds::fire_event(&mut app.session, "startApplication");
-        Box::new(app)
+        #[cfg(windows)]
+        if self.update_file_ownership.is_some() || self.update_receiver_is_parked() {
+            return;
+        }
+        if start_application {
+            photocraft_engine::automate_cmds::fire_event(&mut self.session, "startApplication");
+        }
     }
 
     /// The window's egui context: the one every pass of the app runs on. SAVED-tier reads and
@@ -276,6 +353,8 @@ impl eframe::App for PhotocraftApp {
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();
         }
+        #[cfg(windows)]
+        self.complete_update_close();
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -284,6 +363,28 @@ impl eframe::App for PhotocraftApp {
 
     /// Drain the platform's optional WinTab queue before the frame's input is processed.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(windows)]
+        if self.update_input_refusal().is_some() {
+            if self.source_handoff_can_cancel() {
+                // The fenced frame only renders the handoff status and its
+                // Cancel button. No document shortcuts or input hooks run.
+                raw_input.events.retain(|event| {
+                    matches!(
+                        event,
+                        egui::Event::PointerMoved(_)
+                            | egui::Event::PointerGone
+                            | egui::Event::PointerButton { button: egui::PointerButton::Primary, .. }
+                            | egui::Event::Key { key: egui::Key::Tab | egui::Key::Enter | egui::Key::Space, .. }
+                            | egui::Event::AccessKitActionRequest(_)
+                    )
+                });
+            } else {
+                raw_input.events.clear();
+            }
+            raw_input.hovered_files.clear();
+            raw_input.dropped_files.clear();
+            return;
+        }
         let frame_start = gpu_canvas::now_ms();
         self.framework_before_input(ctx);
         #[cfg(not(target_arch = "wasm32"))]

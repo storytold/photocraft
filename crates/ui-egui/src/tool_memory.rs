@@ -390,6 +390,10 @@ fn restore_brushes(app: &mut PhotocraftApp) {
 /// Flush the final tool state on normal exit, even if no further frame ran after a change.
 /// The brush first, as in a frame, so the saved brush owner matches the saved brush.
 pub(crate) fn save_on_exit(app: &mut PhotocraftApp) -> Result<(), String> {
+    #[cfg(windows)]
+    if app.source_handoff_is_fenced() || app.staged_session_handoff_revision().is_some() {
+        return Ok(());
+    }
     let ctx = app.ctx().clone();
     crate::last_brush::persist(app, &ctx);
     persist(app, &ctx);

@@ -90,6 +90,23 @@ fn notices(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
 /// Snapshot of everything on screen, addressable by id.
 pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     let screen = ctx.content_rect();
+    let updates = json!({
+        "supported": cfg!(not(target_arch = "wasm32")),
+        "currentVersion": photocraft_engine::build_info::VERSION,
+        "status": crate::updates_ui::status_message(app),
+    });
+    #[cfg(windows)]
+    let updates = {
+        let mut updates = updates;
+        let versions = app.editor_versions(app.session.active().is_some());
+        updates["versions"] = json!({
+            "editing": versions.editing,
+            "newDocuments": versions.new_documents,
+            "unavailableNewDocuments": versions.unavailable_new_documents,
+            "availableVersion": versions.available.map(ToString::to_string),
+        });
+        updates
+    };
     // The framework host's dialogs in their one stack order (top last).
     let mut dialogs = craft::automation::dialogs::inspect(&app.framework.dialogs);
     crate::layer_style::describe_params(app, &mut dialogs);
@@ -193,11 +210,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "statusError": app.ui.status_error,
         "notices": notices(app, ctx),
         "updatesOpen": app.ui.updates_open,
-        "updates": {
-            "supported": cfg!(not(target_arch = "wasm32")),
-            "currentVersion": photocraft_engine::build_info::VERSION,
-            "status": crate::updates_ui::status_message(app),
-        },
+        "updates": updates,
         "gpuFallbackNotice": app.ui.gpu_fallback_notice,
         "frame": app.frame,
         "session": photocraft_engine::inspect::session(&app.session),

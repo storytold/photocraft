@@ -285,12 +285,18 @@ pub type ExportFn = Box<dyn Fn(&Document, &str, &ExportSettings) -> Result<(Vec<
 
 pub type WriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<(), String>>;
 
+/// Native document save that can report the identity observed by the actual Windows writer.
+#[cfg(windows)]
+pub type IdentifyWriteFn = Box<dyn FnMut(&str, &[u8]) -> Result<Option<photocraft_io::FileIdentity>, String>>;
+
 /// What a file on disk looked like when a document last read or wrote it: File › Save asks
 /// before replacing a file another app changed since (#6596).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStamp {
     pub len: u64,
     pub modified: Option<std::time::SystemTime>,
+    #[cfg(windows)]
+    pub windows_file_id: Option<(u64, u64)>,
 }
 
 /// The [`FileStamp`] of the file at a path, `None` when it can't be read.
@@ -445,8 +451,9 @@ pub type SaveTextFn = Box<dyn FnMut(&str) -> Result<(), String>>;
 /// Platform appearance when egui cannot detect it (for example, Wayland without a theme event).
 pub type SystemThemeFn = Box<dyn Fn(&egui::Context) -> Option<egui::Theme>>;
 
-/// Autosave a document snapshot for crash recovery: (snapshot, revision, original path).
-pub type AutosaveFn = Box<dyn FnMut(&std::sync::Arc<Document>, u64, Option<&str>) -> Result<(), String>>;
+/// Autosave a document snapshot with its revision, saved path and optional update file claim.
+pub type AutosaveFn =
+    Box<dyn FnMut(&std::sync::Arc<Document>, u64, Option<&str>, Option<photocraft_format::autosave::UpdateRecoveryFile>) -> Result<(), String>>;
 
 /// Poll successful or failed background writes: (document id, revision, result).
 pub type AutosaveResultsFn = Box<dyn FnMut() -> Vec<(u64, u64, Result<(), String>)>>;
@@ -473,7 +480,29 @@ pub struct Recoverable {
     pub name: String,
     /// Where the user last saved it, if anywhere.
     pub path: Option<String>,
-    pub load: Box<dyn FnOnce() -> Result<Document, String> + Send + 'static>,
+    pub update_file: Option<photocraft_format::autosave::UpdateRecoveryFile>,
+    pub load: Box<dyn FnOnce() -> Result<RecoveredDocument, String> + Send + 'static>,
+}
+
+/// Result of the existing background startup-recovery job.
+pub enum RecoveredDocument {
+    Snapshot(Box<Document>),
+    Editing(photocraft_engine::handoff::editing_session::EditingDocument),
+    SnapshotOffer(SnapshotRecoveryOffer),
+}
+
+impl RecoveredDocument {
+    pub fn snapshot(document: Document) -> Self {
+        Self::Snapshot(Box::new(document))
+    }
+}
+
+/// A readable native snapshot whose history could not be restored.
+pub struct SnapshotRecoveryOffer {
+    pub copy: photocraft_engine::handoff::editing_session::EditingSnapshotCopy,
+    pub reason: String,
+    /// Hold the original recovery stream until the editor answers the offer.
+    pub lease: Box<dyn Send>,
 }
 
 /// Append text to a file (History Log).
@@ -540,6 +569,9 @@ pub struct Services {
     pub file_dialog: Option<FileDialogFn>,
     /// Write bytes to a path (native) or trigger a download (web).
     pub write: Option<WriteFn>,
+    /// The inline Windows document writer, with an optional confirmed publication identity.
+    #[cfg(windows)]
+    pub write_document: Option<IdentifyWriteFn>,
     /// Publish a new file on the desktop, leaving any occupied destination intact.
     pub write_new: Option<WriteFn>,
     /// Size and modification time of a file (native); `None` on the web, where Save never
@@ -677,6 +709,15 @@ pub struct Services {
 }
 
 impl Services {
+    pub(crate) fn queue_autosave(
+        &mut self,
+        state: &photocraft_engine::DocState,
+        update_file: Option<photocraft_format::autosave::UpdateRecoveryFile>,
+    ) -> Result<(), String> {
+        let save = self.autosave.as_mut().ok_or("No crash recovery writer is available")?;
+        save(&state.doc, state.revision, state.path.as_deref(), update_file)
+    }
+
     /// Install the automation services (see [`AutomationServices`]).
     pub fn set_automation(&mut self, a: AutomationServices) {
         self.automation_read = a.read;

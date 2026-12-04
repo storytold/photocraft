@@ -21,6 +21,7 @@
 
 pub mod clone_source;
 pub mod gradients;
+pub(crate) mod handoff;
 pub mod patterns;
 pub mod shapes;
 pub mod styles;
@@ -71,7 +72,7 @@ impl Named for String {
 }
 
 /// All preset sets plus the panel state the engine needs.
-#[derive(Clone, Debug, craft_ui_macros::PlainData)]
+#[derive(Clone, Debug, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct PresetState {
     pub gradients: Vec<Group<gradients::GradientPreset>>,
     /// The Gradient tool's current gradient (Gradients panel selection / gradient picker).

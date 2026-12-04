@@ -146,6 +146,18 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     if id == "help.checkForUpdates" {
         return Some(crate::updates_ui::check(app, ctx, params.clone()));
     }
+    #[cfg(windows)]
+    if id == crate::updates_ui::OPEN_IN_UPDATED_EDITOR {
+        return Some(crate::updates_ui::pick_explicit_open(app, params));
+    }
+    #[cfg(windows)]
+    if id == crate::updates_ui::SAVE_AS_IN_UPDATED_EDITOR {
+        return Some(crate::updates_ui::pick_explicit_save_as(app, params));
+    }
+    #[cfg(windows)]
+    if id == crate::updates_ui::REOPEN_UPDATED_EDITOR {
+        return Some(crate::updates_ui::reopen_updated_editor(app, params));
+    }
     // Layer › Copy CSS: the engine writes the CSS, the clipboard is the shell's (#9372).
     if id == photocraft_engine::layer_css_cmds::ID {
         return Some(app.run(id, params.clone()).inspect(|r| {
@@ -299,7 +311,11 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             Ok(Value::Null)
         }
         "layer.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) => crate::duplicate_layer_ui::open(app).map(dialog_reply),
-        "file.new" if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::new_doc_ui::open(app))),
+        "file.new" if params.as_object().is_none_or(|o| o.is_empty()) => crate::new_doc_ui::request(app).map(|dialog| dialog.map_or(Value::Null, dialog_reply)),
+        #[cfg(windows)]
+        crate::standalone_session::OPEN => crate::standalone_session::open(app),
+        #[cfg(windows)]
+        crate::standalone_session::SAVE => crate::standalone_session::save(app),
         "file.open" => {
             if let Some(path) = params.get("path").and_then(Value::as_str) {
                 open_path(app, path)
@@ -335,6 +351,20 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             // Writes back only to a layered file that holds the whole document; anything else
             // goes through Save As, so the original is never overwritten with less (#3806).
             let choices = crate::FormatChoices::from_params(params, id)?;
+            #[cfg(windows)]
+            if params.get("path").and_then(Value::as_str).is_none()
+                && app.update_file_ownership.is_some()
+                && !app.automation_input
+                && app.session.authorize.is_none()
+                && !app.programmatic_playback
+            {
+                if let Some(pending) = app.pending_update_save() {
+                    return app.retry_pending_update_save(pending).map(Some);
+                }
+                if app.session.active().is_some_and(|state| state.path.is_some()) {
+                    return app.save_as_with(None, choices).map(Some);
+                }
+            }
             match params.get("path").and_then(Value::as_str) {
                 Some(path) => app.save_as_with(Some(path.to_string()), choices),
                 None => {

@@ -1,11 +1,12 @@
 use super::planes::color_count;
 use super::{ColorMode, DocState, Document, Serialize, Session};
+use serde::Deserialize;
 
 // ---------------------------------------------------------------------------------------------
 // View state
 
 /// What pixel commands edit (Channels panel click / ⌘2…⌘9).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "index")]
 pub enum ChannelTarget {
     /// The layers (all colour channels). In Quick Mask mode this edits the Quick Mask.
@@ -22,7 +23,7 @@ pub enum ChannelTarget {
 }
 
 /// Per-document Channels panel state: the target and the eye toggles. Not part of history.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, craft_ui_macros::PlainData)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelView {
     pub target: ChannelTarget,

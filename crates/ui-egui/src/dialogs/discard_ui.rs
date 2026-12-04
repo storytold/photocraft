@@ -132,6 +132,14 @@ impl PhotocraftApp {
 /// Quit, the close button, the OS's quit event, `app.quit`) ends up here as a close request. On
 /// `Close` the runtime leaves through the platform's own quit where there is one (macOS).
 pub fn close_decision(app: &mut PhotocraftApp) -> CloseDecision {
+    #[cfg(windows)]
+    if app.source_handoff_is_fenced() {
+        return if app.source_handoff_may_close() { CloseDecision::Close } else { CloseDecision::Hold };
+    }
+    #[cfg(windows)]
+    if app.staged_session_handoff_revision().is_some() {
+        return CloseDecision::Hold;
+    }
     if !app.allow_close && intercept(app, EXIT, &Value::Null) {
         return CloseDecision::Hold;
     }
@@ -140,6 +148,14 @@ pub fn close_decision(app: &mut PhotocraftApp) -> CloseDecision {
     if app.saving() || app.printing() {
         app.jobs.close_after_saves = true;
         return CloseDecision::Hold;
+    }
+    #[cfg(windows)]
+    {
+        if app.update_close_waits_for_work() {
+            app.jobs.close_after_saves = true;
+            return CloseDecision::Hold;
+        }
+        app.approve_update_close();
     }
     CloseDecision::Close
 }

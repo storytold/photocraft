@@ -66,6 +66,40 @@ fn second_launch_hands_its_paths_to_the_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
+#[test]
+fn update_forwarding_requires_a_live_confirmed_listener() {
+    let folder = tempfile::tempdir().unwrap();
+    let route = folder.path().join("private-updated-editor");
+    let paths = vec![r"E:\Fixture\queued.pcraft".to_owned()];
+    assert!(forward_active(&route, &paths, || Ok(())).is_err());
+    assert!(!route.exists());
+
+    let primary = primary(&route);
+    let ctx = egui::Context::default();
+    let mut ui = primary.connect_update(&ctx);
+    assert!(forward_active(&route, &paths, || Err("wrong process".into())).is_err());
+    assert!(ui().is_empty());
+
+    let client = std::thread::spawn({
+        let route = route.clone();
+        let paths = paths.clone();
+        move || forward_active(&route, &paths, || Ok(()))
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let event = loop {
+        if let Some(event) = ui().into_iter().next() {
+            break event;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(event, OsEvent::Open(paths.clone()));
+    client.join().unwrap().unwrap();
+    primary.shutdown();
+    assert!(forward_active(&route, &paths, || Ok(())).is_err());
+}
+
 #[test]
 fn simultaneous_launches_all_land_in_one_instance() {
     let dir = temp_dir("race");
@@ -330,6 +364,67 @@ fn a_lost_receipt_stops_the_launch_after_the_other_instance_received_the_paths()
     let token = generate_token().unwrap();
     write_info(&dir, &Endpoint::Port(listener.local_addr().unwrap().port()), &token).unwrap();
     let waiting = launch(&dir, &["a.psd"], TIMING);
+    accept_open_without_receipt(&listener, &token, &["a.psd"]);
+    drop(listener);
+    assert!(matches!(waiting.join().unwrap(), Launch::Unconfirmed(_)));
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_updated_editor_can_take_files_without_confirming_the_launch() {
+    let folder = tempfile::tempdir().unwrap();
+    let held = File::create(folder.path().join(LOCK_FILE)).unwrap();
+    held.lock().unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let token = generate_token().unwrap();
+    write_info(folder.path(), &Endpoint::Port(listener.local_addr().unwrap().port()), &token).unwrap();
+    let client_dir = folder.path().to_owned();
+    let file = r"E:\Fixture\once.pcraft";
+    let client = std::thread::spawn(move || forward_active(&client_dir, &[file.into()], || Ok(())));
+    accept_open_without_receipt(&listener, &token, &[file]);
+    assert!(matches!(client.join().unwrap(), Err(SendError::Unconfirmed(_))));
+    assert!(matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_reconnected_editor_only_accepts_new_document_for_its_live_listener() {
+    let folder = tempfile::tempdir().unwrap();
+    let (requests, editor) = sync_channel(1);
+    let broker = bind_update_new_document(folder.path(), requests, &egui::Context::default(), None).unwrap();
+    let pid = std::process::id();
+    assert!(matches!(forward_new_document(folder.path(), pid.saturating_add(1), || panic!("incorrect listener PID")), NewDocumentOutcome::Unavailable(_)));
+    assert!(matches!(forward_new_document(folder.path(), pid, || Err("stale writer".into())), NewDocumentOutcome::Unavailable(_)));
+
+    let contact = read_info(folder.path()).unwrap();
+    let send_unaccepted = |message| {
+        let deadline = Instant::now() + FAST.handoff;
+        let mut stream = Stream::connect(&contact.endpoint, FAST.handoff).unwrap();
+        write_message(&mut stream, &message, deadline).unwrap();
+        assert!(read_request(&stream, deadline).is_none(), "the private listener must drop this request");
+    };
+    send_unaccepted(json!({"token": generate_token().unwrap(), "new_document": true, "wait_ms": 200}));
+    send_unaccepted(json!({"token": contact.token, "new_document": true, "open": ["unexpected.pcraft"], "wait_ms": 200}));
+    assert!(editor.try_recv().is_err());
+
+    let route = folder.path().to_owned();
+    let fresh_source = std::thread::spawn(move || forward_new_document(&route, pid, || Ok(())));
+    editor.recv_timeout(FAST.handoff).unwrap().complete(NewDocumentOutcome::Shown);
+    assert_eq!(fresh_source.join().unwrap(), NewDocumentOutcome::Shown);
+
+    let route = folder.path().to_owned();
+    let fresh_source = std::thread::spawn(move || forward_new_document(&route, pid, || Ok(())));
+    drop(editor.recv_timeout(FAST.handoff).unwrap());
+    assert!(matches!(fresh_source.join().unwrap(), NewDocumentOutcome::Unavailable(_)));
+    assert!(editor.try_recv().is_err(), "a lost receipt must not send the same request again");
+    broker.shutdown();
+    assert!(matches!(forward_new_document(folder.path(), pid, || Ok(())), NewDocumentOutcome::Unavailable(_)));
+}
+
+fn accept_open_without_receipt(listener: &TcpListener, token: &str, expected: &[&str]) {
     let deadline = Instant::now() + TIMING.request;
     let mut stream = loop {
         match listener.accept() {
@@ -348,13 +443,8 @@ fn a_lost_receipt_stops_the_launch_after_the_other_instance_received_the_paths()
     assert!(serde_json::from_str::<Value>(&probe).unwrap().get("open").is_none(), "files were sent before the receiver was ready");
     write_message(&mut stream, &json!({"ready": true}), deadline).unwrap();
     let request = read_request(&stream, deadline).unwrap();
-    assert_eq!(parse_request(&request, &token).unwrap().0, ["a.psd"]);
+    assert_eq!(parse_request(&request, token).unwrap().0, expected);
     // The receiver got the paths, but the connection disappears before its receipt.
-    drop(stream);
-    drop(listener);
-    assert!(matches!(waiting.join().unwrap(), Launch::Unconfirmed(_)));
-    drop(held);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Review of #3755, point 2 and the smaller points: who takes part in single-instance.

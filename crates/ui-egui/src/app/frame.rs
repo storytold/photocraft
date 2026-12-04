@@ -53,6 +53,16 @@ impl PhotocraftApp {
 
     /// Shared logic body. A wrapping host owns the final reset tail after its own work.
     pub fn logic_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if self.update_close_is_drained() {
+            return;
+        }
+        #[cfg(windows)]
+        if self.source_handoff_is_fenced() {
+            self.poll_update_observer();
+            craft::ui::shell::embed::logic(ctx, || discard_ui::close_decision(self));
+            return;
+        }
         self.cap_frame_rate();
         // Shortcuts run in this phase: a pass whose input carries an injected step acts for the
         // automation client here too.
@@ -70,6 +80,17 @@ impl PhotocraftApp {
             self.fps = self.fps * 0.9 + (1.0 / dt).min(240.0) * 0.1;
         }
         self.last_frame_time = now;
+        #[cfg(windows)]
+        if self.update_receiver_is_parked() {
+            if self.staged_session_handoff_revision().is_none() && !ctx.input(|input| input.viewport().close_requested()) && !self.window_lost() {
+                self.check_gpu(ctx);
+            }
+            self.poll_update_receiver(ctx);
+            craft::ui::shell::embed::logic(ctx, || discard_ui::close_decision(self));
+            return;
+        }
+        #[cfg(windows)]
+        self.poll_update_session(ctx);
         self.sync_views();
         crate::brush_picker::note_recent(self);
         crate::memory_warning::tick(self, now);
@@ -91,6 +112,10 @@ impl PhotocraftApp {
         transform_tool::end_if_left(self);
         prefs_ui::tick(self, ctx, std::time::Instant::now());
         updates_ui::tick(self);
+        #[cfg(windows)]
+        if self.source_handoff_is_fenced() {
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         crate::text::installed_fonts::tick(self, ctx);
         monitor_status::poll_frame(self, ctx, frame);
@@ -98,6 +123,10 @@ impl PhotocraftApp {
         i18n::sync_context(ctx, &self.session.prefs().interface.language);
         // The runtime's close path, which asks PhotoCraft when the window was asked to close.
         craft::ui::shell::embed::logic(ctx, || discard_ui::close_decision(self));
+        #[cfg(windows)]
+        if self.update_close_is_drained() {
+            return;
+        }
         // A component refused its input (a zoom field turning a Tab or Alt away, a dialog field):
         // the alert plays once per frame, whatever the number of refusals.
         if std::mem::take(&mut self.framework.refused)
@@ -132,6 +161,14 @@ impl PhotocraftApp {
         // while files hover.
         crate::file_open::log_drag_over(ctx, ctx.input(|i| i.raw.hovered_files.len()));
         self.place_next_dropped(ctx);
+        #[cfg(windows)]
+        {
+            self.trim_update_file_claims();
+            if let Some(mut recovery) = self.active_session_recovery.take() {
+                recovery.tick(self, std::time::Instant::now());
+                self.active_session_recovery = Some(recovery);
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let capture_unissued = self.poll_captures(ctx);
         #[cfg(target_arch = "wasm32")]
@@ -148,6 +185,19 @@ impl PhotocraftApp {
     /// Shared UI body.
     pub fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(windows)]
+        if self.update_close_is_drained() {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(reason) = self.update_input_refusal() {
+            ui.label(reason);
+            self.show_source_handoff_status(ui);
+            if self.update_receiver_is_parked() && self.staged_session_handoff_revision().is_none() {
+                gpu_status::check_window(self, &ctx);
+            }
+            return;
+        }
         // A real UI pass, not a hidden `run_logic` tick, which leaves these input values stale:
         // only this phase counts toward settling.
         #[cfg(not(target_arch = "wasm32"))]

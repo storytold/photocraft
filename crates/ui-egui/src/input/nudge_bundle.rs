@@ -56,6 +56,24 @@ pub struct NudgeBundle {
 }
 
 impl NudgeBundle {
+    #[cfg(windows)]
+    pub(crate) fn from_handoff_serial(started: u64) -> Self {
+        Self { started, ..Self::default() }
+    }
+
+    /// An active bundle refers to this process's clock. After reset, carry only
+    /// the serial so that the new editor cannot reuse an earlier coalescing key.
+    #[cfg(windows)]
+    pub(crate) fn handoff_serial(&self) -> Result<u64, String> {
+        if self.last.is_some() {
+            return Err("A previous nudge run is unsupported by this handoff version".into());
+        }
+        if self.started == u64::MAX {
+            return Err("The nudge history serial is exhausted".into());
+        }
+        Ok(self.started)
+    }
+
     /// The run a nudge of `what` now joins: the latest one when it was `what` too, came at most
     /// `pause` seconds ago and left the document as `seen`; else a new run.
     pub(crate) fn join(&mut self, what: &str, seen: Seen, pause: f64) -> u64 {

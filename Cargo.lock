@@ -7021,6 +7021,7 @@ dependencies = [
  "craft-tracked",
  "craft-ui-macros",
  "photocraft-doc",
+ "serde",
 ]
 
 [[package]]

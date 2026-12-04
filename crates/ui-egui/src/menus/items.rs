@@ -21,6 +21,10 @@ use super::{DOCUMENT_ITEM, PhotocraftApp, TOP_MENUS, UI_COMMANDS};
 /// resolves, framework commands included, so the hash lookups and prefix tests come first and
 /// the scans of the bridged rows and the workspace commands last.
 pub fn is_live(id: &str) -> bool {
+    #[cfg(windows)]
+    if matches!(id, crate::updates_ui::OPEN_IN_UPDATED_EDITOR | crate::updates_ui::SAVE_AS_IN_UPDATED_EDITOR | crate::updates_ui::REOPEN_UPDATED_EDITOR) {
+        return true;
+    }
     static UI_IDS: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
     photocraft_engine::commands::find(id).is_some()
         || UI_IDS.get_or_init(|| UI_COMMANDS.iter().map(|c| c.0).collect()).contains(id)
@@ -179,6 +183,32 @@ fn decorate(row: &mut Row) {
     }
 }
 
+#[cfg(windows)]
+fn insert_update_rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
+    if app.has_explicit_update_open()
+        && let Some(at) = rows.iter().position(|row| row.command.id == "help.checkForUpdates")
+    {
+        rows.insert(
+            at + 1,
+            Row::new(&["Help"], crate::updates_ui::OPEN_IN_UPDATED_EDITOR, "Open in Updated PhotoCraft…").enabled(app.can_open_in_updated_editor()),
+        );
+    }
+    if app.has_explicit_update_open()
+        && let Some(at) = rows.iter().position(|row| row.command.id == crate::updates_ui::OPEN_IN_UPDATED_EDITOR)
+    {
+        rows.insert(
+            at + 1,
+            Row::new(&["Help"], crate::updates_ui::SAVE_AS_IN_UPDATED_EDITOR, "Save As and Open in Updated PhotoCraft…")
+                .enabled(app.can_open_in_updated_editor() && app.session.active().is_some()),
+        );
+    }
+    if let Some(enabled) = app.update_reopen_enabled()
+        && let Some(at) = rows.iter().position(|row| row.command.id == "help.checkForUpdates")
+    {
+        rows.insert(at + 1, Row::new(&["Help"], crate::updates_ui::REOPEN_UPDATED_EDITOR, "Reopen Updated PhotoCraft").enabled(enabled));
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -325,6 +355,8 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         let before = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about").unwrap_or(rows.len());
         rows.insert(before, update);
     }
+    #[cfg(windows)]
+    insert_update_rows(app, &mut rows);
     // Help: the link items and update check, a separator, then System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about") {
         rows.insert(at, Row::separator(&["Help"]));

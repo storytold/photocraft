@@ -7,7 +7,7 @@
 //! change them with `prefs.get` / `prefs.set`); this module only edits a working copy in a dialog
 //! and commits it with those commands on Apply or OK.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use egui::Color32;
 use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome, Started};
@@ -22,7 +22,10 @@ pub struct Runtime {
     loaded: bool,
     recovery_started: bool,
     recovery_queue: VecDeque<crate::Recoverable>,
-    recovery_pending: Option<(JobId, String)>,
+    recovery_pending: Option<(JobId, startup::RecoveryAdmission)>,
+    recovery_snapshot: Option<crate::SnapshotRecoveryOffer>,
+    autosave_outstanding: HashSet<(u64, u64)>,
+    autosave_discards: HashSet<u64>,
     log_len: usize,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
@@ -43,6 +46,59 @@ pub struct Runtime {
     pub(crate) group_tools: Option<Vec<crate::state::Tool>>,
     /// The tool owning the session brush and the other tools' brushes, as last remembered.
     pub(crate) tool_brushes: Option<crate::tool_memory::ToolBrushes>,
+}
+
+impl Runtime {
+    pub(crate) fn record_autosave_completion(&mut self, id: u64, revision: u64) {
+        // The native writers report each document's outcomes in enqueue order.
+        // A coalesced result may also acknowledge earlier revisions.
+        self.autosave_outstanding.retain(|(pending_id, pending_revision)| *pending_id != id || *pending_revision > revision);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn autosave_drained(&self) -> bool {
+        self.autosave_outstanding.is_empty() && self.autosave_discards.is_empty()
+    }
+}
+
+#[cfg(windows)]
+impl Runtime {
+    pub(crate) fn validate_handoff_receiver(&self) -> Result<(), String> {
+        if self.handoff_quiescent(false) {
+            Ok(())
+        } else {
+            Err("receiver preferences, recovery, or autosave work is pending".into())
+        }
+    }
+
+    pub(crate) fn handoff_rebind(&mut self, rulers: bool, journal_len: usize) {
+        self.show_rulers = Some(rulers);
+        self.log_len = journal_len;
+        self.saved_rev = 0;
+        self.gpu_style = None;
+        self.tool_options = None;
+        self.selected_tool = None;
+        self.tool_colors = None;
+        self.tool_cmyk_picks.clear();
+        self.tool_cmyk_roles = None;
+        self.group_tools = None;
+        self.tool_brushes = None;
+    }
+
+    pub(crate) fn defer_other_recovery_for_restored_session(&mut self) {
+        self.recovery_started = true;
+    }
+
+    pub(crate) fn handoff_quiescent(&self, can_recover: bool) -> bool {
+        self.loaded && self.update_recovery_idle(can_recover) && self.autosave_drained() && self.shortcuts.is_none()
+    }
+
+    pub(crate) fn update_recovery_idle(&self, can_recover: bool) -> bool {
+        (!can_recover || self.recovery_started)
+            && self.recovery_queue.is_empty()
+            && self.recovery_pending.is_none()
+            && self.recovery_snapshot.is_none()
+    }
 }
 
 // ------------------------------------------------------------------ shortcuts
@@ -72,7 +128,9 @@ pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};
 pub use startup::load;
-pub(crate) use startup::{on_recovery_event, remember_rulers};
+pub(crate) use startup::{answer_recovery_snapshot, on_recovery_event, recovery_snapshot_prompt, remember_rulers};
+#[cfg(windows)]
+pub(crate) use startup::enqueue_editing_session;
 
 // Test modules stay after the production code: the prefs_usage test reads each file up to
 // its first `#[cfg(test)] mod`.

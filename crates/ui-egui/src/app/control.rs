@@ -13,6 +13,11 @@ use craft::ui::runtime::windows::WindowHost;
 use super::PhotocraftApp;
 
 impl PhotocraftApp {
+    #[cfg(windows)]
+    pub(super) fn handoff_control_quiescent(&self) -> bool {
+        !self.control_dispatching && self.control.as_ref().is_none_or(|channel| channel.waiting() == 0) && WindowHost::of(&self.ctx).injected_idle()
+    }
+
     /// Attach a control channel (requests arrive from a transport thread: TCP, stdin, tests).
     pub fn with_control(mut self: Box<Self>, rx: Receiver<ControlRequest>) -> Box<Self> {
         self.control = Some(ControlChannel::new(rx));
@@ -30,11 +35,19 @@ impl PhotocraftApp {
         let finished = channel.captures.drain(motion::now(), document);
         self.finish_captures(&mut channel, finished);
         let settle = settle_ms(ctx.global_style().animation_time);
+        #[cfg(windows)]
+        {
+            self.control_dispatching = true;
+        }
         while let Some(req) = channel.next_request() {
             let reply = crate::control::handle(self, ctx, &req);
             channel.settle(req, reply, self.document_identity(), settle);
             // `ui.set` may have changed the edit target: the next request sees its colours.
             self.sync_mask_targets();
+        }
+        #[cfg(windows)]
+        {
+            self.control_dispatching = false;
         }
         self.control = Some(channel);
     }

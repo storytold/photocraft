@@ -67,6 +67,8 @@ mod startup_report;
 // Tablet support (macOS AppKit monitor, Linux X11/Wayland, Windows barrel button).
 mod tablet;
 mod ui_state;
+#[cfg(windows)]
+mod update_launch;
 mod window_frame;
 
 use photocraft_engine::Session;
@@ -449,6 +451,61 @@ fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, maco
     build_flavor::needs_native_error(flavor, desktop_session) && !macos
 }
 
+#[cfg(windows)]
+fn report_update_recovery(message: &str, level: rfd::MessageLevel) {
+    eprintln!("PhotoCraft update recovery: {message}");
+    let _ = rfd::MessageDialog::new().set_title("PhotoCraft update recovery").set_description(message).set_level(level).show();
+}
+
+#[cfg(windows)]
+fn exit_after_update_startup_error(root: &std::path::Path, error: &str, report: impl FnOnce(&str)) -> ! {
+    if !update_launch::offer_startup_recovery_copies(root, error) {
+        report(error);
+    }
+    std::process::exit(2)
+}
+
+#[cfg(windows)]
+fn recover_committed_startup(root: &std::path::Path, files: &[String], unreadable_paths: bool) -> bool {
+    match update_launch::SourceStartup::recover_committed_session(root, files) {
+        Ok(Some(accepted)) => {
+            if accepted < files.len() || unreadable_paths {
+                report_update_recovery("Some requested files could not be opened. Check the updated editor for details.", rfd::MessageLevel::Warning);
+            }
+            true
+        }
+        Ok(None) => false,
+        Err(error) => exit_after_update_startup_error(root, &error, |message| report_update_recovery(message, rfd::MessageLevel::Error)),
+    }
+}
+
+#[cfg(windows)]
+fn prepare_update_receiver() -> Option<update_launch::Bootstrap> {
+    if update_launch::requested(std::env::args_os().skip(1)) {
+        Some(update_launch::Bootstrap::receive().unwrap_or_else(|error| {
+            eprintln!("PhotoCraft update receiver: {error}");
+            std::process::exit(2)
+        }))
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn reconcile_update_after_broker(
+    root: Option<&std::path::Path>,
+    primary: bool,
+    files: &[String],
+    unreadable_paths: bool,
+) -> Option<update_launch::SourceStartup> {
+    let Some(root) = root else {
+        return Some(update_launch::SourceStartup::default());
+    };
+    // Only definite fallthrough reaches this check. The broker already resolved forwarded or uncertain deliveries.
+    update_launch::SourceStartup::check_after_broker(root, primary, || recover_committed_startup(root, files, unreadable_paths))
+        .unwrap_or_else(|error| exit_after_update_startup_error(root, &error, report_launch_profile_error))
+}
+
 fn report_launch_profile_error(error: &str) {
     eprintln!("PhotoCraft launch profile: {error}");
     let desktop_session = cfg!(windows)
@@ -513,7 +570,26 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> eframe::Result {
-    let Some(arguments) = prepare_launch() else { return Ok(()) };
+    #[cfg(windows)]
+    let update_receiver = prepare_update_receiver();
+    #[cfg(windows)]
+    let isolated_update = update_receiver.is_some();
+    #[cfg(not(windows))]
+    let isolated_update = false;
+    let Some(arguments) = (if isolated_update { Some(Vec::new()) } else { prepare_launch() }) else { return Ok(()) };
+    #[cfg(windows)]
+    let update_root = if !isolated_update && os_window::identity() == os_window::LaunchIdentity::Stable {
+        craft_update::Paths::per_user(photocraft_ui_egui::UPDATE_APP.name).ok().map(|paths| paths.data.join("explicit-update"))
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let recovered_update = update_root.as_deref().is_some_and(|root| {
+        update_launch::SourceStartup::prepare_stable_startup(root)
+            .unwrap_or_else(|error| exit_after_update_startup_error(root, &error, report_launch_profile_error))
+    });
+    #[cfg(not(windows))]
+    let recovered_update = false;
 
     // Before anything starts a thread: may re-execute this process with glibc tuned to return
     // the memory of closed documents (#8743).
@@ -524,7 +600,9 @@ fn main() -> eframe::Result {
     let logger = logging::install();
     crash_guard::install_hook();
     #[cfg(not(target_arch = "wasm32"))]
-    if !launch_profile::current().is_nightly()
+    if !isolated_update
+        && !recovered_update
+        && !launch_profile::current().is_nightly()
         && let Some(done) = craft_update::self_update::finish(&photocraft_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>())
     {
         if let Err(e) = done {
@@ -556,6 +634,13 @@ fn main() -> eframe::Result {
         mut launch_options,
     } = launch;
 
+    #[cfg(windows)]
+    if let Some(root) = update_root.as_deref()
+        && recover_committed_startup(root, &files, !unreadable_paths.is_empty())
+    {
+        return Ok(());
+    }
+
     attach_log_file(logger);
 
     // The saved preferences the launch needs before the window opens, read once without opening
@@ -571,17 +656,27 @@ fn main() -> eframe::Result {
     // become tabs in its window. Lives until the event loop returns, then `shutdown` lets the next
     // launch become the primary.
     #[cfg(not(target_os = "macos"))]
-    let single_instance = match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
-        std::ops::ControlFlow::Break(()) => return Ok(()),
-        std::ops::ControlFlow::Continue(primary) => primary,
+    let single_instance = if isolated_update {
+        None
+    } else {
+        match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
+            std::ops::ControlFlow::Break(()) => return Ok(()),
+            std::ops::ControlFlow::Continue(primary) => primary,
+        }
     };
     #[cfg(not(target_os = "macos"))]
     let single_instance = &single_instance;
+    #[cfg(windows)]
+    let Some(update_launch::SourceStartup { activity: source_activity, recovered: retained_update, precommit: source_resume }) =
+        reconcile_update_after_broker(update_root.as_deref(), single_instance.is_some(), &files, !unreadable_paths.is_empty())
+    else {
+        return Ok(());
+    };
     #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
 
     // Bind and authenticate the authorized control listener before display/GPU initialization.
-    let ControlSetup { control, warning: control_warning } = if launch_profile::current().is_nightly() {
+    let ControlSetup { control, warning: control_warning } = if isolated_update || launch_profile::current().is_nightly() {
         // No inherited stable token file/Launcher agent switch is consulted by this first protocol.
         ControlSetup { control: None, warning: None }
     } else {
@@ -711,6 +806,17 @@ fn main() -> eframe::Result {
         let shown = unclean_notice_shown.clone();
         move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))
     };
+    // Keep the recovered installer hold through native teardown, including the final settings write.
+    #[cfg(windows)]
+    let recovery_hold = std::rc::Rc::new(std::cell::RefCell::new(None));
+    #[cfg(windows)]
+    let hold_in_callback = recovery_hold.clone();
+    #[cfg(windows)]
+    let update_close = std::sync::Arc::new(std::sync::OnceLock::new());
+    #[cfg(windows)]
+    let close_in_callback = update_close.clone();
+    #[cfg(windows)]
+    let activity_in_callback = source_activity.clone();
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
@@ -745,7 +851,39 @@ fn main() -> eframe::Result {
             // Before the first pass: the one install of the craft runtime must see every pass from
             // the first (R71); the app then runs on that context.
             PhotocraftApp::setup_window(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref());
+            #[cfg(not(windows))]
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
+            #[cfg(windows)]
+            let (mut app, waiting_update) = match (retained_update, update_receiver, source_resume) {
+                (Some((recovery, source_lease)), None, None) => {
+                    let (mut app, (hold, close)) = PhotocraftApp::with_update_context(cc.egui_ctx.clone(), session, services, |app| recovery.attach(app))
+                        .map_err(std::io::Error::other)?;
+                    *hold_in_callback.borrow_mut() = Some((hold, source_lease));
+                    update_launch::observe_recovered_close(&mut app, close, hold_in_callback);
+                    (app, None)
+                }
+                (None, Some(receiver), None) => {
+                    use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+                    if !cc.window_handle().is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Win32(_))) {
+                        return Err(std::io::Error::other("the update receiver has no native Windows window").into());
+                    }
+                    let (app, (waiting, close)) = PhotocraftApp::with_update_context(cc.egui_ctx.clone(), session, services, |app| receiver.attach(app))
+                        .map_err(std::io::Error::other)?;
+                    close_in_callback.set(close).map_err(|_| std::io::Error::other("an updated editor already has a close witness"))?;
+                    (app, Some(waiting))
+                }
+                (None, None, Some(recovery)) => {
+                    let app = PhotocraftApp::with_source_recovery_context(cc.egui_ctx.clone(), session, services, |app| recovery.restore(app))
+                        .map_err(std::io::Error::other)?;
+                    (app, None)
+                }
+                (None, None, None) => (PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services), None),
+                _ => return Err(std::io::Error::other("one editor cannot use two application update recovery routes").into()),
+            };
+            #[cfg(windows)]
+            if let Some(activity) = activity_in_callback {
+                update_launch::register_source_open(&mut app, activity);
+            }
             app.open_suite(&cc.egui_ctx);
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
             // Only the title bar's free gap drags the window, never the menus (mac_window.rs).
@@ -832,18 +970,26 @@ fn main() -> eframe::Result {
                 if let Some(s) = started_sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
                     s.finish();
                 }
-                if let Some(b) = remember
+                if !isolated_update
+                    && let Some(b) = remember
                     && app.session.prefs().performance.gpu_backend != b
                     && let Err(e) = app.run("prefs.set", serde_json::json!({"path": "performance.gpuBackend", "value": b.name()}))
                 {
                     log::warn!("couldn't remember GPU backend {}: {e}", b.name());
+                }
+                #[cfg(windows)]
+                if let Some(waiting) = waiting_update
+                    && let Err(error) = waiting.announce(app)
+                {
+                    log::warn!("PhotoCraft update receiver: {error}");
+                    app.ctx().request_repaint();
                 }
             });
             // Agents in the open window. Behind the suite's AI-MCP flag the ArtCraft Launcher's
             // switch (Settings › AI agents) is the one consent; without it, as before, a Control
             // Port saved in the preferences. The launch flags (`--control`) manage the connection
             // for the whole run instead.
-            if !launch_profile::current().is_nightly() {
+            if !isolated_update && !launch_profile::current().is_nightly() {
                 app.services.agent_switch = Some(craft::automation::agents::AgentSwitch::watch(photocraft_automation::agent_link::LAUNCHER_APP_ID, {
                     let ctx = cc.egui_ctx.clone();
                     move || ctx.request_repaint()
@@ -953,6 +1099,13 @@ fn main() -> eframe::Result {
             Ok(app)
         }),
     );
+    #[cfg(windows)]
+    if result.is_ok()
+        && let Some(close) = update_close.get()
+        && let Err(error) = close.record()
+    {
+        log::warn!("The updated editor closed without recording its writer release: {error}");
+    }
     // This is a controlled return, even for a handled startup error or CPU relaunch. Release
     // health ownership BEFORE primary IPC, so a successor never observes a stale busy owner.
     // A renderer failure before the window (and so before the CPU retry) has not shown an
@@ -988,12 +1141,14 @@ fn main() -> eframe::Result {
     }
     // Retry in a fresh process: winit event loops cannot be recreated reliably in-process.
     // Only renderer initialization failures qualify; never restart after editing has begun.
-    if retry_cpu && !app_created.load(std::sync::atomic::Ordering::Relaxed) && matches!(&result, Err(eframe::Error::Wgpu(_))) {
+    if !isolated_update && retry_cpu && !app_created.load(std::sync::atomic::Ordering::Relaxed) && matches!(&result, Err(eframe::Error::Wgpu(_))) {
         let reason = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
         if let Some(s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             s.finish();
         }
         if let Ok(exe) = std::env::current_exe() {
+            #[cfg(windows)]
+            drop(source_activity);
             // `--safe-gpu` first: after a `--`, it would be a file name.
             let launched = std::process::Command::new(exe)
                 .arg("--safe-gpu")
@@ -1013,7 +1168,7 @@ fn main() -> eframe::Result {
     // exit status instead, so it keeps the silent exit.
     if let Err(error) = &result {
         log::error!("PhotoCraft could not start: {error}");
-        if startup_report::needs_dialog(control_port.is_some()) {
+        if !isolated_update && startup_report::needs_dialog(control_port.is_some()) {
             startup_report::show(&error.to_string(), &started_renderer, started_note.as_deref(), logger.and_then(logging::AppLogger::path).as_deref());
         }
     }

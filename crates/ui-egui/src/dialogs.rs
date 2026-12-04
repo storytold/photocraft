@@ -495,6 +495,9 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     assign_profile_layers_alert::answer,
     preset_group_prompt::answer,
     open_prompt::answer_prompt,
+    crate::prefs_ui::answer_recovery_snapshot,
+    #[cfg(windows)]
+    crate::updates_ui::answer_saved_update_open,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
     contact_sheet_ui::answer,
@@ -591,7 +594,9 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     alerts::feed_restored_warning(app, ui.ctx());
-    app.framework.dialogs.run(ui);
+    if !(app.automation_input && crate::prefs_ui::recovery_snapshot_prompt(app).is_some()) {
+        app.framework.dialogs.run(ui);
+    }
     take_results(app, &ui.ctx().clone());
 }
 
@@ -601,6 +606,13 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Result<(), String> {
     if app.framework.dialogs.get_dyn(id).is_none() {
         return Err(format!("no dialog {}", id.value()));
+    }
+    #[cfg(windows)]
+    if alerts::prompt_tagged::<crate::updates_ui::UpdateFileConsent>(app) == Some(id) {
+        return Err(tl!("Confirm this open in PhotoCraft.").into());
+    }
+    if app.automation_input && crate::prefs_ui::recovery_snapshot_prompt(app) == Some(id) {
+        return Err(tl!("Choose whether to open the recovery copy in PhotoCraft.").into());
     }
     // Automation confirming a dialog that stands for a command is judged as that command, whichever way the answer
     // arrives (a control request or synthetic input).

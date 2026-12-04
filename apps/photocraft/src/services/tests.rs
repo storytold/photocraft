@@ -40,6 +40,107 @@ fn a_psd_save_streams_the_exported_bytes_and_keeps_the_old_file_on_error() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
+#[test]
+fn the_native_write_keeps_metadata_and_observes_only_the_written_file() {
+    use std::ffi::OsString;
+
+    let directory = tempfile::tempdir().unwrap();
+    let doc = Document::with_background(
+        "Saved",
+        photocraft_geom::Size::new(8, 8),
+        photocraft_doc::ColorMode::Rgb,
+        photocraft_color::SampleType::U8,
+        photocraft_color::Color::WHITE,
+    );
+    for name in ["saved.pcraft", "saved.psd"] {
+        let path = directory.path().join(name);
+        let mut stream = OsString::from(path.as_os_str());
+        stream.push(":OriginalMetadata");
+        let stream = PathBuf::from(stream);
+        std::fs::write(&path, b"older file").unwrap();
+        std::fs::write(&stream, b"keep this stream").unwrap();
+        let old = photocraft_io::FileIdentity::of_path(&path).unwrap();
+        let encoded = photocraft_io::encode_with(&doc, name, &Default::default(), &photocraft_raster::Interrupt::NONE).unwrap();
+        let publication = write_encoded_observed(&path, &encoded.encoded, &|_| {}).unwrap().unwrap();
+        let written = publication.verify(&path).unwrap();
+        assert_ne!(written.windows_file_id, old.windows_file_id);
+        assert_eq!(written, photocraft_io::FileIdentity::of_path(&path).unwrap());
+        assert_eq!(std::fs::read(&stream).unwrap(), b"keep this stream");
+
+        let publication = write_encoded_observed(&path, &encoded.encoded, &|_| {}).unwrap().unwrap();
+        let renamed = directory.path().join(format!("{name}.earlier"));
+        std::fs::rename(&path, &renamed).unwrap();
+        let other = vec![b'x'; written.len as usize];
+        std::fs::write(&path, &other).unwrap();
+        assert!(publication.verify(&path).is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), other);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn an_ordinary_native_save_keeps_the_tab_eligible_for_the_update() {
+    use photocraft_ui_egui::update_file_ownership::{UpdateDocumentOffer, UpdateFileOwnership};
+
+    let drain = |app: &mut PhotocraftApp| {
+        let ctx = app.ctx().clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.session.has_jobs() {
+            assert!(std::time::Instant::now() < deadline, "a native file job did not finish");
+            photocraft_ui_egui::jobs_ui::tick(app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+
+    for background in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let coordination = tempfile::tempdir().unwrap();
+        let source = directory.path().join("edited.pcraft");
+        let selected = directory.path().join("open-in-update.pcraft");
+        let doc = Document::with_background(
+            "Saved",
+            photocraft_geom::Size::new(8, 8),
+            photocraft_doc::ColorMode::Rgb,
+            photocraft_color::SampleType::U8,
+            photocraft_color::Color::WHITE,
+        );
+        let original = photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap();
+        std::fs::write(&source, &original).unwrap();
+        std::fs::write(&selected, &original).unwrap();
+        let old = photocraft_io::FileIdentity::of_path(&source).unwrap();
+        let services = Services {
+            export: Some(Box::new(|doc, path, settings| {
+                photocraft_io::export(doc, path, &export_options(settings)).map(|result| (result.bytes, result.warnings)).map_err(|error| error.to_string())
+            })),
+            write_document: Some(Box::new(write_document_inline)),
+            save_file: Some(Arc::new(save_file)),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(Session::new(), services);
+        app.background_jobs = true;
+        let path = source.to_str().unwrap();
+        app.open_path(path).unwrap();
+        drain(&mut app);
+        app.background_jobs = background;
+        app.session.execute("layer.new.layer", json!({})).unwrap();
+        let ctx = app.ctx().clone();
+        photocraft_ui_egui::menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        drain(&mut app);
+
+        let saved = app.session.active().unwrap();
+        assert!(!saved.is_dirty());
+        assert_eq!(saved.path.as_deref(), Some(path));
+        let published = photocraft_io::FileIdentity::of_path(&source).unwrap();
+        assert_ne!(published.windows_file_id, old.windows_file_id);
+        assert_eq!(saved.opened_file.as_ref().unwrap().identity, published);
+        assert!(app.saved_update_document(saved.doc.id).is_ok());
+        let owner = UpdateFileOwnership::new(coordination.path()).unwrap();
+        let offer = UpdateDocumentOffer::Unclaimed(selected.to_str().unwrap());
+        assert!(app.admit_update_document(owner, offer, |_| Ok(())).is_ok(), "a saved live tab must not block an unrelated offer");
+    }
+}
+
 /// Regression using the real clipboard on an isolated Windows CI runner.
 #[cfg(target_os = "windows")]
 #[test]

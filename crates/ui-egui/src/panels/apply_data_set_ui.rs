@@ -54,6 +54,21 @@ pub(crate) struct PreviewState {
     remembered: bool,
 }
 
+impl PreviewState {
+    #[cfg(windows)]
+    pub(crate) fn export_handoff(&self) -> Result<bool, String> {
+        if self.shown.is_some() {
+            return Err("Finish the Apply Data Set preview before handoff".into());
+        }
+        Ok(self.remembered)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn from_handoff(remembered: bool) -> Self {
+        Self { remembered, ..Default::default() }
+    }
+}
+
 /// The data set names as the list's display order, keyed by position (names may repeat).
 struct Names<'a>(&'a [String]);
 

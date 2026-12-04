@@ -327,6 +327,35 @@ fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn F
 }
 
 impl Framework {
+    #[cfg(windows)]
+    /// A transfer must not discard commands already fired, dialog answers or
+    /// preference-section writes waiting for the frame's synchronization pass.
+    pub(crate) fn handoff_quiescent(&self) -> bool {
+        self.fired.is_empty()
+            && self.delivered.is_empty()
+            && self.captured.is_empty()
+            && !self.refused
+            && self.sections.0.lock().is_ok_and(|tables| tables.written.is_empty())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn handoff_rebind(&mut self) -> Result<(), String> {
+        if !self.handoff_quiescent() {
+            return Err("framework has pending commands or settings writes".into());
+        }
+        *self.sections.0.lock().map_err(|_| "framework settings lock is poisoned".to_string())? = Tables::default();
+        self.overrides_key = None;
+        self.catalog = None;
+        self.catalog_rows.clear();
+        self.catalog_actions.clear();
+        self.catalog_rows_rev = None;
+        self.held_states = HeldStates::default();
+        self.synced = None;
+        self.synced_rev = None;
+        self.started = true;
+        Ok(())
+    }
+
     /// The host the framework's components read services from. A window that previews another language
     /// takes a copy with `Host::with_lang`.
     pub(crate) fn host(&self) -> &Arc<Host> {

@@ -26,10 +26,28 @@ pub use photocraft_automation::app_dirs::{DataDir, Mode, resolve};
 #[allow(unused_imports)]
 use photocraft_automation::app_dirs::{PORTABLE_DATA_DIR, PORTABLE_MARKERS, WRITE_PROBE_ATTEMPTS, ensure_writable, platform_dir, portable_marker};
 
+#[cfg(windows)]
+struct UpdateProfile {
+    settings: PathBuf,
+    recovery_root: PathBuf,
+}
+
+#[cfg(windows)]
+static UPDATE_PROFILE: OnceLock<UpdateProfile> = OnceLock::new();
+
+#[cfg(windows)]
+pub(crate) fn install_update_profile(settings: PathBuf, recovery_root: PathBuf) -> Result<(), String> {
+    UPDATE_PROFILE.set(UpdateProfile { settings, recovery_root }).map_err(|_| "the update profile was already selected".into())
+}
+
 /// The data directory for this process, resolved once (the portable check probes the disk).
 pub fn current() -> &'static DataDir {
     static DIR: OnceLock<DataDir> = OnceLock::new();
     DIR.get_or_init(|| {
+        #[cfg(windows)]
+        if let Some(profile) = UPDATE_PROFILE.get() {
+            return DataDir { dir: Some(profile.settings.clone()), mode: Mode::Override, warning: None };
+        }
         let exe = std::env::current_exe().ok();
         let d = match crate::launch_profile::current().root() {
             Some(root) => DataDir { dir: Some(root.to_path_buf()), mode: Mode::Override, warning: None },
@@ -55,6 +73,12 @@ const RECOVERY: &str = "Recovery";
 /// Where crash-recovery autosaves live, with any left in the settings directory by an earlier
 /// version moved there first ([`adopt_legacy_recovery`]). Call it once, at startup.
 pub fn recovery_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(profile) = UPDATE_PROFILE.get() {
+        // A clean draft relaunch keeps settings in the original private directory.
+        // Its explicitly selected recovery timeline must not adopt closed autosaves.
+        return Some(profile.recovery_root.join(RECOVERY));
+    }
     let data = current();
     let dir = resolve_recovery(data, |k| std::env::var_os(k))?;
     Some(match data.dir.as_ref().map(|d| d.join(RECOVERY)) {

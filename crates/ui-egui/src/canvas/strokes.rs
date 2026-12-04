@@ -779,6 +779,14 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
     let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
     if let Some(seed) = live.as_ref().and_then(|l| l.seed) {
         p["seed"] = json!(seed);
+    } else if app.session.handoff_needs_stroke_seed() {
+        // Without a preview the command resolves its seed from the final points. Capture that
+        // same native choice explicitly for replay; do not invent a different random seed or
+        // change the normal unrecorded commit. A resolver failure still follows the original
+        // command/error path, and the missing seed makes this recording unknown.
+        if let Ok(brush) = photocraft_engine::brush_cmds::resolve_brush(&app.session, &p, stroke_command(app, d.tool)) {
+            p["seed"] = json!(brush.seed);
+        }
     }
     let Some(l) = live else {
         let _ = app.run(stroke_command(app, d.tool), p);
@@ -896,3 +904,41 @@ pub(crate) fn set_eraser_mode(app: &mut PhotocraftApp, mode: &str) {
 #[cfg(test)]
 #[path = "eraser_shift_click_mode_change_tests.rs"]
 mod eraser_shift_click_mode_change_tests;
+
+#[cfg(test)]
+mod handoff_seed_tests {
+    use super::*;
+    use crate::canvas::{ToolEvent, tool_event};
+
+    #[test]
+    fn brush_without_a_live_preview_records_its_native_seed_only_when_enabled() {
+        for recording in [false, true] {
+            let mut session = photocraft_engine::Session::new();
+            session.execute("file.new", json!({"name":"Brush fixture","width":16,"height":16,"background":"transparent"})).unwrap();
+            let mut app = PhotocraftApp::new(session, crate::Services::default());
+            app.sync_views();
+            let ctx = app.ctx().clone();
+            crate::prefs_ui::tick(&mut app, &ctx, std::time::Instant::now());
+            app.ui.tool = crate::Tool::Brush;
+            app.run("tools.setBrush", json!({"size":3,"hardness":1.0,"opacity":1.0,"flow":1.0,"smoothing":{"enabled":false,"amount":0.0}})).unwrap();
+            crate::canvas::testing::shown(&mut app);
+            crate::canvas::testing::still_clock(&mut app);
+            if recording {
+                app.session.begin_handoff_recording().unwrap();
+            }
+
+            tool_event(&mut app, ToolEvent::Down { x: 3.0, y: 4.0, pressure: 1.0 }, egui::Modifiers::NONE);
+            assert!(app.live_stroke.take().is_some());
+            tool_event(&mut app, ToolEvent::Up { x: 3.0, y: 4.0 }, egui::Modifiers::NONE);
+            let mut params = app.session.journal.iter().rev().find(|(id, _)| id == "paint.stroke").unwrap().1.clone();
+            let chosen = params.as_object_mut().unwrap().remove("seed");
+            if recording {
+                let resolved = photocraft_engine::brush_cmds::resolve_brush(&app.session, &params, "paint.stroke").unwrap();
+                assert_eq!(chosen.and_then(|seed| seed.as_u64()), Some(resolved.seed));
+                assert_eq!(app.session.handoff_recorded_operations(), Some(1));
+            } else {
+                assert!(chosen.is_none());
+            }
+        }
+    }
+}

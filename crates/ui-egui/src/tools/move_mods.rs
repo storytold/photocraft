@@ -41,6 +41,14 @@ pub struct MoveDrag {
     dup_from: Option<usize>,
 }
 
+#[cfg(windows)]
+impl MoveDrag {
+    /// A live move retains duplication and history state until the gesture finishes.
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
+    }
+}
+
 fn past_len(app: &PhotocraftApp) -> Option<usize> {
     app.session.active().map(|st| st.history.past_len())
 }

@@ -1630,6 +1630,51 @@ fn a_failed_job_keeps_its_typed_error_for_wait_and_events() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn claimed_native_open_admits_only_the_claimed_supported_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = session(4, 3);
+    let original = &fixture.active().unwrap().doc;
+    let bytes = photocraft_format::save_to_bytes(original, &Default::default()).unwrap();
+    let claimed_path = dir.path().join("claimed.pcraft");
+    let separate_path = dir.path().join("separate.pcraft");
+    std::fs::write(&claimed_path, &bytes).unwrap();
+    std::fs::write(&separate_path, &bytes).unwrap();
+    let identity = photocraft_io::FileIdentity::of_path(&claimed_path).unwrap();
+    let open = |session: &mut Session, path: &std::path::Path, claim| {
+        session.start_claimed_native_open(path.file_name().unwrap().to_str().unwrap(), path.to_str().unwrap().into(), claim, false)
+    };
+
+    let mut editor = crate::session();
+    assert!(matches!(open(&mut editor, &separate_path, identity.clone()), Err(EngineError::SourceChanged { .. })));
+    assert!(editor.documents().is_empty());
+
+    let ordinary_image = dir.path().join("image.png");
+    let png = photocraft_io::export(original, "image.png", &Default::default()).unwrap();
+    std::fs::write(&ordinary_image, png.bytes).unwrap();
+    assert!(open(&mut editor, &ordinary_image, photocraft_io::FileIdentity::of_path(&ordinary_image).unwrap()).is_err());
+    assert!(editor.documents().is_empty());
+
+    let linked_path = dir.path().join("linked.pcraft");
+    let mut linked = (**original).clone();
+    linked.layers.push(photocraft_doc::Layer::new(
+        "Linked image",
+        photocraft_doc::LayerContent::Smart(photocraft_doc::SmartObject::new(
+            photocraft_doc::SmartSource::Linked { path: "image.png".into() },
+            photocraft_geom::Affine::IDENTITY,
+            None,
+        )),
+    ));
+    std::fs::write(&linked_path, photocraft_format::save_to_bytes(&linked, &Default::default()).unwrap()).unwrap();
+    let refusal = open(&mut editor, &linked_path, photocraft_io::FileIdentity::of_path(&linked_path).unwrap()).unwrap_err();
+    assert!(refusal.to_string().contains("linked smart objects"));
+    assert!(editor.documents().is_empty());
+
+    assert!(matches!(open(&mut editor, &claimed_path, identity), Ok(Started::Done(_))));
+    assert_eq!(editor.active().unwrap().doc.size, original.size);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_replaced_path_is_refused_with_the_source_identity_reason() {

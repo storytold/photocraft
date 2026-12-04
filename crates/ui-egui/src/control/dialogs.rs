@@ -375,6 +375,9 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
             Err(e) => return Some(err(e)),
         }
     };
+    if crate::prefs_ui::recovery_snapshot_prompt(app) == Some(id) {
+        return Some(err("Choose whether to open the recovery copy in PhotoCraft."));
+    }
     Some(match req.method.as_str() {
         "ui.dialog.set" => set(app, ctx, id, p),
         "ui.dialog.confirm" => confirm(app, ctx, id, p),

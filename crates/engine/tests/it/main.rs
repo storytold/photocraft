@@ -86,6 +86,7 @@ mod gaussian_edge_profile;
 mod gradient_overlay_strokes;
 mod guide_layout_limit;
 mod guide_layout_preview;
+mod handoff;
 mod hdr_gamma_direction;
 mod huge_doc_flatten;
 mod image_size_scale_styles;

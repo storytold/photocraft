@@ -12,7 +12,7 @@
 //! mask thumbnail on its Smart Filters row), and painting while it's shown paints that mask.
 
 use photocraft_doc::LayerId;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -24,7 +24,7 @@ pub const ID: &str = "view.layerMask";
 pub const OVERLAY_ID: &str = "layer.toggleMaskOverlay";
 
 /// How a shown layer mask is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
 pub enum MaskViewMode {
     /// The mask alone, as a grayscale image (⌥-click).
@@ -34,7 +34,7 @@ pub enum MaskViewMode {
 }
 
 /// Which layer's mask is shown, and how.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct LayerMaskView {
     pub layer: LayerId,
     pub mode: MaskViewMode,

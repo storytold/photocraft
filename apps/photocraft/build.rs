@@ -67,9 +67,19 @@ fn main() {
         .set("LegalCopyright", "Copyright (c) the PhotoCraft authors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "photocraft.exe")
         .set("InternalName", "photocraft");
-    if nightly {
-        // Launcher verifies the PE ProductVersion against the exact feed identity, not FileVersion.
-        res.set("ProductVersion", &built_version);
+    // The launcher and update provider verify the PE ProductVersion against the release.
+    res.set("ProductVersion", &built_version);
+    if !nightly {
+        res.set("PhotoCraftExplicitUpdateProtocol", "1");
+        res.set("PhotoCraftUpdateNewDocumentProtocol", "1");
+        res.set("PhotoCraftUpdateRecoveryNewDocumentProtocol", "1");
+        res.set("PhotoCraftUpdateNewDocumentsOnlyProtocol", "1");
+        res.set("PhotoCraftUpdateDraftReopenProtocol", "1");
+        res.set("PhotoCraftUpdateLiveFileProtocol", "1");
+        res.set("PhotoCraftUpdateSessionRehearsalProtocol", "1");
+        res.set("PhotoCraftUpdateRehearsalRefusalProtocol", "1");
+        res.set("PhotoCraftUpdateSessionStartupProtocol", "1");
+        res.set("PhotoCraftUpdateInstalledRecoveryProtocol", "1");
     }
     if let Err(e) = res.compile() {
         if std::env::var_os("PHOTOCRAFT_REQUIRE_WINRES").is_some() {

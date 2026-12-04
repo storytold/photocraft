@@ -37,6 +37,15 @@ const MODES: [(ColorMode, DialogMode); 5] = [
     (ColorMode::Lab, DialogMode::Lab),
 ];
 
+/// Use the same editor choice for the File menu, shortcut and Home button.
+pub(crate) fn request(app: &mut PhotocraftApp) -> Result<Option<DialogId>, String> {
+    #[cfg(windows)]
+    if app.route_new_document()? {
+        return Ok(None);
+    }
+    Ok(Some(open(app)))
+}
+
 /// Opens File › New on the last created settings and returns the dialog's id.
 pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     let options = app.new_document_options();

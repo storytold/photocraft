@@ -26,7 +26,7 @@ use crate::Session;
 /// Action recording and playback state ([`Session::recording`]): what the pipeline reads to
 /// journal steps into a recording, and the depth and step counters that bound playback, batches
 /// and scripts.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActionRecording {
     /// Journal length when recording started, and the action index being recorded into.
     pub target: Option<(usize, usize)>,

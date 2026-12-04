@@ -39,7 +39,13 @@ pub mod frame_stages;
 pub mod gpu_memo;
 pub mod gpu_status;
 #[cfg(windows)]
+mod handoff;
+#[cfg(windows)]
 pub mod update_file_claims;
+#[cfg(windows)]
+pub mod update_file_ownership;
+#[cfg(windows)]
+pub mod update_receiver;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod gpu_tests {
     mod full_res_preview;
@@ -65,6 +71,8 @@ pub mod preset_files_ui;
 pub mod proxy;
 pub mod render_path;
 pub(crate) mod scratch_reads;
+#[cfg(windows)]
+mod standalone_session;
 pub mod state;
 pub mod texel_guard;
 pub mod theme;
@@ -78,6 +86,11 @@ use photocraft_doc::{DocId, Document};
 use photocraft_engine::Session;
 use serde_json::{Value, json};
 
+#[cfg(windows)]
+pub use app::handoff::{
+    MAX_SESSION_HANDOFF_BYTES, PreparedSessionHandoff, SessionHandoffVerification, prepare_session_handoff, session_recovery_document_copies,
+    verify_session_handoff,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use control::{ControlRequest, ControlResponse};
 pub use craft::window::{
@@ -252,8 +265,8 @@ pub use services::{
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
     FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
-    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, Services, SystemThemeFn, TabletPollFn, WindowFrameFn,
-    WriteFn,
+    PrimaryDownFn, RecoverFn, Recoverable, RecoveredDocument, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, Services, SnapshotRecoveryOffer,
+    SystemThemeFn, TabletPollFn, WindowFrameFn, WriteFn,
 };
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
 pub use text::cjk_fonts;
@@ -417,6 +430,8 @@ pub struct PhotocraftApp {
     /// screenshots, and the screenshot queue (`app/control.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     control: Option<craft::automation::ControlChannel>,
+    #[cfg(windows)]
+    control_dispatching: bool,
     /// Live (uncommitted) adjustment edit shown on canvas while a slider is dragged.
     pub live_adjust: Option<(photocraft_doc::LayerId, Value)>,
     /// Lets GPU tests use small fixtures while exercising large-document preview decisions.
@@ -709,6 +724,34 @@ pub struct PhotocraftApp {
     pub(crate) held_opens: std::collections::VecDeque<open_prompt::Held>,
     /// PSD files whose memory preflight requires user approval before pixel decoding (see `open_prompt`).
     pub(crate) held_memory_prompts: std::collections::VecDeque<open_prompt::MemoryPrompt>,
+    #[cfg(windows)]
+    update_document_claims: HashMap<String, update_file_ownership::UpdateDocumentClaim>,
+    #[cfg(windows)]
+    unconfirmed_update_saves: HashMap<DocId, update_file_ownership::UnconfirmedTabSave>,
+    #[cfg(windows)]
+    recovered_update_copies: std::collections::HashSet<DocId>,
+    #[cfg(windows)]
+    receiver_drafts: HashMap<DocId, photocraft_engine::OpenTabId>,
+    #[cfg(windows)]
+    update_draft_destination: Option<(photocraft_engine::OpenTabId, String)>,
+    #[cfg(windows)]
+    update_save_as_destination: Option<(DocId, String)>,
+    #[cfg(windows)]
+    update_file_ownership: Option<update_file_ownership::UpdateFileOwnership>,
+    #[cfg(windows)]
+    retained_update_writers: Option<update_file_ownership::OriginalWriters>,
+    #[cfg(windows)]
+    update_close: Option<update_receiver::CloseApproval>,
+    #[cfg(windows)]
+    update_receiver: Option<update_receiver::ReceiverState>,
+    #[cfg(windows)]
+    update_session_requests: Option<std::sync::mpsc::Receiver<update_receiver::UpdateSessionRequest>>,
+    #[cfg(windows)]
+    active_session_recovery: Option<update_receiver::recovery::ActiveSessionRecovery>,
+    #[cfg(windows)]
+    source_handoff_fence: Option<app::handoff::SourceFence>,
+    #[cfg(windows)]
+    update_open_completion: Option<update_receiver::UpdateOpenCompletion>,
     pub(crate) prompt_order: std::collections::VecDeque<open_prompt::PromptKind>,
     pub(crate) held_record_again: Option<actions::record_again::Held>,
     pub(crate) held_insert_menu: Option<actions::menu_item::Held>,

@@ -35,6 +35,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use photocraft_automation::security::{LineRead, generate_token, read_bounded_line, token_matches};
+#[cfg(windows)]
+use photocraft_ui_egui::update_receiver::{NewDocumentOutcome, UpdateNewDocumentRequest};
 use photocraft_ui_egui::{OsEvent, OsEventsFn};
 use serde_json::{Value, json};
 
@@ -46,7 +48,7 @@ const INFO_FILE: &str = "instance.json";
 #[cfg(unix)]
 const SOCKET_FILE: &str = "instance.sock";
 /// More paths than this in one request is not a file manager.
-const MAX_PATHS: usize = 4096;
+pub(crate) const MAX_PATHS: usize = 4096;
 /// Launches served at once; a stalled client holds only its own slot, never the next launch.
 const MAX_CLIENTS: usize = 8;
 /// Kept out of the hand-off's budget, so the primary answers before the launch gives up on it.
@@ -109,6 +111,8 @@ struct Contact {
     endpoint: Endpoint,
     token: String,
     prepares_open: bool,
+    #[cfg(windows)]
+    pid: Option<u64>,
 }
 
 /// Outcome of [`claim`].
@@ -239,7 +243,19 @@ struct Shared {
     inbox: Mutex<Inbox>,
     /// Set by [`Primary::shutdown`]: new connections are dropped, waiting ones refused.
     closed: AtomicBool,
+    #[cfg(windows)]
+    new_document: std::sync::OnceLock<NewDocumentInbox>,
 }
+
+#[cfg(windows)]
+struct NewDocumentInbox {
+    editor: SyncSender<UpdateNewDocumentRequest>,
+    context: egui::Context,
+    file: Option<UpdateRequestHandler>,
+}
+
+#[cfg(windows)]
+pub(crate) type UpdateRequestHandler = Box<dyn Fn(TcpStream) + Send + Sync>;
 
 #[derive(Default)]
 struct Inbox {
@@ -258,6 +274,10 @@ struct Pending {
 impl Primary {
     /// The queue the UI drains (see `Services::os_events`); a later launch wakes `ctx`.
     pub fn connect(&self, ctx: &egui::Context) -> OsEventsFn {
+        self.connect_queue(ctx)
+    }
+
+    fn connect_queue(&self, ctx: &egui::Context) -> Box<dyn FnMut() -> Vec<OsEvent> + Send> {
         let mut inbox = self.shared.inbox.lock().unwrap_or_else(PoisonError::into_inner);
         if !inbox.pending.is_empty() {
             ctx.request_repaint();
@@ -266,6 +286,11 @@ impl Primary {
         drop(inbox);
         let shared = Arc::clone(&self.shared);
         Box::new(move || shared.take())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn connect_update(&self, ctx: &egui::Context) -> photocraft_ui_egui::update_receiver::UpdateOsEvents {
+        self.connect_queue(ctx)
     }
 
     /// Stop taking files and release the lock: launches waiting on this one are refused and take
@@ -339,6 +364,96 @@ impl Shared {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn forward_active(dir: &Path, paths: &[String], confirm: impl FnOnce() -> Result<(), String>) -> Result<(), SendError> {
+    let contact = active_contact(dir)?;
+    if !paths.is_empty() && !contact.prepares_open {
+        return Err(SendError::Retry("the updated editor cannot confirm file handoff".into()));
+    }
+    confirm().map_err(SendError::Retry)?;
+    // A lost receipt after sending files is ambiguous and must not fall back to the source.
+    send(&contact, paths, Instant::now() + TIMING.handoff)
+}
+
+#[cfg(windows)]
+fn active_contact(dir: &Path) -> Result<Contact, SendError> {
+    let retry = |error: std::io::Error| SendError::Retry(error.to_string());
+    let lock = OpenOptions::new().read(true).write(true).open(dir.join(LOCK_FILE)).map_err(retry)?;
+    match lock.try_lock() {
+        Ok(()) => return Err(SendError::Retry("the updated editor is no longer receiving files".into())),
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Err(std::fs::TryLockError::Error(error)) => return Err(SendError::Retry(error.to_string())),
+    }
+    read_info(dir).ok_or_else(|| SendError::Retry("the updated editor is not accepting requests".into()))
+}
+
+#[cfg(windows)]
+pub(crate) fn bind_update_new_document(
+    dir: &Path,
+    editor: SyncSender<UpdateNewDocumentRequest>,
+    context: &egui::Context,
+    file: Option<UpdateRequestHandler>,
+) -> Result<Primary, String> {
+    let lock = open_lock(&dir.join(LOCK_FILE)).map_err(|error| error.to_string())?;
+    lock.try_lock().map_err(|error| error.to_string())?;
+    let primary = serve(dir, lock, TIMING, &Transport::Loopback)?;
+    primary
+        .shared
+        .new_document
+        .set(NewDocumentInbox { editor, context: context.clone(), file })
+        .map_err(|_| "the private update listener already has a New Document route")?;
+    Ok(primary)
+}
+
+#[cfg(windows)]
+pub(crate) fn forward_new_document(dir: &Path, pid: u32, confirm: impl FnOnce() -> Result<(), String>) -> NewDocumentOutcome {
+    fn exchange(dir: &Path, pid: u32, confirm: impl FnOnce() -> Result<(), String>) -> Result<NewDocumentOutcome, String> {
+        let (mut stream, token, deadline) = connect_update_listener(dir, pid, confirm)?;
+        let wait_ms = u64::try_from(TIMING.handoff.saturating_sub(REPLY_MARGIN).as_millis()).unwrap_or(u64::MAX);
+        let message = json!({"token": token, "new_document": true, "wait_ms": wait_ms});
+        let lost = || photocraft_ui_egui::i18n::t("PhotoCraft could not confirm that the updated editor opened New Document.").to_owned();
+        write_message(&mut stream, &message, deadline).map_err(|_| lost())?;
+        let line = read_request(&stream, deadline).ok_or_else(lost)?;
+        let reply: Value = serde_json::from_str(&line).map_err(|_| lost())?;
+        match reply.get("shown").and_then(Value::as_bool) {
+            Some(true) => Ok(NewDocumentOutcome::Shown),
+            Some(false) => {
+                let reason = reply.get("reason").and_then(Value::as_str).ok_or_else(lost)?;
+                Ok(NewDocumentOutcome::Refused(reason.to_owned()))
+            }
+            None => Err(lost()),
+        }
+    }
+    exchange(dir, pid, confirm).unwrap_or_else(NewDocumentOutcome::Unavailable)
+}
+
+#[cfg(windows)]
+fn connect_update_listener(dir: &Path, pid: u32, confirm: impl FnOnce() -> Result<(), String>) -> Result<(Stream, String, Instant), String> {
+    let contact = active_contact(dir).map_err(|error| match error {
+        SendError::Retry(reason) | SendError::Unconfirmed(reason) => reason,
+    })?;
+    if contact.pid != Some(u64::from(pid)) {
+        return Err("the private listener belongs to another editor".into());
+    }
+    confirm()?;
+    let deadline = Instant::now() + TIMING.handoff;
+    let stream = Stream::connect(&contact.endpoint, TIMING.handoff).map_err(|error| error.to_string())?;
+    Ok((stream, contact.token, deadline))
+}
+
+#[cfg(windows)]
+pub(crate) fn connect_update_file(dir: &Path, pid: u32, confirm: impl FnOnce() -> Result<(), String>) -> Result<TcpStream, String> {
+    let (mut stream, token, deadline) = connect_update_listener(dir, pid, confirm)?;
+    let mut request = json!({"token": token});
+    request["offer_file"] = Value::Bool(true);
+    write_message(&mut stream, &request, deadline).map_err(|error| error.to_string())?;
+    if read_flag(&stream, deadline, "ready") != Some(true) {
+        return Err("the running editor is not accepting the selected request".into());
+    }
+    let Stream::Tcp(stream) = stream;
+    Ok(stream)
+}
+
 /// Become the running instance under `dir` or hand `paths` (absolute) to the one that is.
 pub fn claim(dir: &Path, paths: &[String]) -> Launch {
     claim_with(dir, paths, TIMING)
@@ -397,7 +512,12 @@ fn serve(dir: &Path, lock: File, timing: Timing, transport: &Transport) -> Resul
         Endpoint::Socket(path) => Some(path.clone()),
         Endpoint::Port(_) => None,
     };
-    let shared = Arc::new(Shared { inbox: Mutex::default(), closed: AtomicBool::new(false) });
+    let shared = Arc::new(Shared {
+        inbox: Mutex::default(),
+        closed: AtomicBool::new(false),
+        #[cfg(windows)]
+        new_document: std::sync::OnceLock::new(),
+    });
     let listening = Arc::clone(&shared);
     let spawned = std::thread::Builder::new().name("single-instance".into()).spawn(move || {
         let token = Arc::new(token);
@@ -575,6 +695,30 @@ impl Write for Stream {
 fn serve_client(mut stream: Stream, token: &str, shared: &Shared, timing: Timing) {
     let deadline = Instant::now() + timing.request;
     let Some(mut line) = read_request(&stream, deadline) else { return };
+    #[cfg(windows)]
+    if let Some(inbox) = shared.new_document.get() {
+        let Ok(request) = serde_json::from_str::<Value>(&line) else { return };
+        if !request.get("token").and_then(Value::as_str).is_some_and(|given| token_matches(token, given))
+            || request.get("open").is_some()
+            || shared.closed.load(Ordering::Acquire)
+        {
+            return;
+        }
+        if request.get("offer_file").and_then(Value::as_bool) == Some(true) {
+            if request.get("new_document").is_none()
+                && let Some(handler) = &inbox.file
+                && write_message(&mut stream, &json!({"ready": true}), deadline).is_ok()
+            {
+                let Stream::Tcp(stream) = stream;
+                handler(stream);
+            }
+            return;
+        }
+        if let Some(reply) = serve_new_document(&request, inbox, timing) {
+            let _ = write_message(&mut stream, &reply, Instant::now() + timing.request);
+        }
+        return;
+    }
     if let Ok(probe) = serde_json::from_str::<Value>(&line)
         && probe.get("prepare_open").and_then(Value::as_bool) == Some(true)
     {
@@ -591,6 +735,27 @@ fn serve_client(mut stream: Stream, token: &str, shared: &Shared, timing: Timing
     let taken = parse_request(&line, token).is_some_and(|(paths, wait)| shared.hand_over(paths, wait.min(timing.ack)));
     let reply = if taken { json!({"ok": true}) } else { json!({"ok": false, "error": "not taken"}) };
     let _ = write_message(&mut stream, &reply, Instant::now() + timing.request);
+}
+
+#[cfg(windows)]
+fn serve_new_document(request: &Value, inbox: &NewDocumentInbox, timing: Timing) -> Option<Value> {
+    if !request.get("new_document")?.as_bool()? {
+        return None;
+    }
+    let wait = Duration::from_millis(request.get("wait_ms")?.as_u64()?).min(timing.ack);
+    if wait.is_zero() {
+        return None;
+    }
+    let (request, reply) = UpdateNewDocumentRequest::new(Instant::now() + wait);
+    if inbox.editor.try_send(request).is_err() {
+        return Some(json!({"shown": false, "reason": photocraft_ui_egui::i18n::t("The updated editor is not accepting New Document right now.")}));
+    }
+    inbox.context.request_repaint();
+    match reply.recv_timeout(wait).ok()? {
+        NewDocumentOutcome::Shown => Some(json!({"shown": true})),
+        NewDocumentOutcome::Refused(reason) => Some(json!({"shown": false, "reason": reason})),
+        NewDocumentOutcome::Unavailable(_) => None,
+    }
 }
 
 /// A reader that fails once `until` passes, however slowly the bytes trickle in.
@@ -667,7 +832,13 @@ fn read_info(dir: &Path) -> Option<Contact> {
         return Some(Contact { endpoint: Endpoint::Socket(PathBuf::from(socket)), token, prepares_open });
     }
     let port = u16::try_from(v.get("port")?.as_u64()?).ok()?;
-    Some(Contact { endpoint: Endpoint::Port(port), token, prepares_open })
+    Some(Contact {
+        endpoint: Endpoint::Port(port),
+        token,
+        prepares_open,
+        #[cfg(windows)]
+        pid: v.get("pid").and_then(Value::as_u64),
+    })
 }
 
 /// `{"token":…,"open":[…],"wait_ms":…}`: the paths, and how long the sender will wait for the UI.
@@ -686,7 +857,7 @@ fn parse_request(line: &str, token: &str) -> Option<(Vec<String>, Duration)> {
 }
 
 #[derive(Debug)]
-enum SendError {
+pub(crate) enum SendError {
     Retry(String),
     Unconfirmed(String),
 }

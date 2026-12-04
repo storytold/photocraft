@@ -47,6 +47,18 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::perspective_crop_ui::blocks_menu(app, id) {
         return false;
     }
+    #[cfg(windows)]
+    if id == crate::updates_ui::OPEN_IN_UPDATED_EDITOR {
+        return app.can_open_in_updated_editor();
+    }
+    #[cfg(windows)]
+    if id == crate::updates_ui::SAVE_AS_IN_UPDATED_EDITOR {
+        return app.can_open_in_updated_editor() && app.session.active().is_some();
+    }
+    #[cfg(windows)]
+    if id == crate::updates_ui::REOPEN_UPDATED_EDITOR {
+        return app.update_reopen_enabled() == Some(true);
+    }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
         return app.session.active().is_some() && !app.brush_resize.active();
@@ -123,6 +135,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         | "window.panel.closeOthers"
         | "window.panel.minimize"
         | "window.panel.iconic" => !app.workspaces.set.locked,
+        #[cfg(windows)]
+        crate::standalone_session::OPEN => !app.file_dialog_open(),
+        #[cfg(windows)]
+        crate::standalone_session::SAVE => app.session.documents().len() == 1 && !app.file_dialog_open(),
         "file.open" | "file.exit" | "file.clearRecent" | "file.removeRecent" | "help.about" | "help.systemInfo" | "edit.search" => true,
         i if i.starts_with("file.openRecent.") => true,
         i if i.starts_with(DOCUMENT_ITEM) => true,

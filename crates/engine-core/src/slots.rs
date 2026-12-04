@@ -36,6 +36,13 @@ impl SlotInit {
 /// A session's slot values, one per [`SlotInit`] of the process's install.
 pub(crate) struct Slots(Vec<Box<dyn Any + Send>>);
 
+impl Slots {
+    pub(crate) fn handoff_known_slots(&self) -> bool {
+        let known = crate::install::handoff_slot_types();
+        self.0.len() == known.len() && self.0.iter().all(|slot| known.contains(&(**slot).type_id()))
+    }
+}
+
 impl Default for Slots {
     /// The installed slots' defaults; none before an install.
     fn default() -> Self {

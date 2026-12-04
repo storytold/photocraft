@@ -1,4 +1,4 @@
-use crate::{EngineError, Result};
+use crate::{EngineError, Result, jobs::HeldOpen};
 
 use super::history::fix_selection;
 use super::{DocState, Document, LayerId, Session, channel_cmds};
@@ -225,11 +225,18 @@ impl Session {
     /// Add a document (from File → New, an import, etc.) and make it active.
     /// Preserve its identity unless an open document or a picked clone source reserves it.
     /// Identity-dependent callers must read the admitted document at the returned index.
-    pub fn add_document(&mut self, mut doc: Document, path: Option<String>) -> usize {
+    pub fn add_document(&mut self, doc: Document, path: Option<String>) -> usize {
+        self.add_document_avoiding_id(doc, path, None)
+    }
+
+    pub(crate) fn add_document_avoiding_id(&mut self, mut doc: Document, path: Option<String>, excluded: Option<photocraft_doc::DocId>) -> usize {
         // A saved copy can reuse a closed source's persisted ID. Give the new tab another ID so
         // a closed clone source stays invalid until the user explicitly picks a new source.
         // Persisted IDs can overlap the allocator, so check every replacement too.
-        while self.docs.iter().any(|st| st.doc.id == doc.id) || crate::registry::hooks().doc_id_reserved.iter().any(|reserved| reserved(self, doc.id)) {
+        while Some(doc.id) == excluded
+            || self.docs.iter().any(|st| st.doc.id == doc.id)
+            || crate::registry::hooks().doc_id_reserved.iter().any(|reserved| reserved(self, doc.id))
+        {
             doc.id = photocraft_doc::DocId::fresh();
         }
         self.open_document_order.push(doc.id);
@@ -257,22 +264,31 @@ impl Session {
 
     /// Holds a decoded document back from opening (see `held_opens`); returns its id.
     pub(crate) fn hold_open(&mut self, doc: Document, source_read_only: bool) -> u64 {
+        self.hold_open_with_source(HeldOpen { document: doc, read_only: source_read_only, opened_file: None })
+    }
+
+    pub(crate) fn hold_open_with_source(&mut self, open: HeldOpen) -> u64 {
         self.next_held_open = self.next_held_open.wrapping_add(1);
-        self.held_opens.push((self.next_held_open, doc, source_read_only));
+        self.held_opens.push((self.next_held_open, open));
         self.next_held_open
     }
 
     /// Whether a document held back for its prompt already has `name`.
     pub(crate) fn held_open_named(&self, name: &str) -> bool {
-        self.held_opens.iter().any(|(_, d, _)| d.name == name)
+        self.held_opens.iter().any(|(_, held)| held.document.name == name)
     }
 
     /// Takes a document a background open held back for the profile prompt: the document and
     /// whether its source is read-only. `None` when there is no such document (already taken).
     pub fn take_held_open(&mut self, id: u64) -> Option<(Document, bool)> {
-        let i = self.held_opens.iter().position(|(h, _, _)| *h == id)?;
-        let (_, doc, read_only) = self.held_opens.remove(i);
-        Some((doc, read_only))
+        let held = self.take_held_open_with_source(id)?;
+        Some((held.document, held.read_only))
+    }
+
+    /// Takes a held document together with the identity of its opened source, when available.
+    pub fn take_held_open_with_source(&mut self, id: u64) -> Option<HeldOpen> {
+        let i = self.held_opens.iter().position(|(h, _)| *h == id)?;
+        Some(self.held_opens.remove(i).1)
     }
 
     pub fn close(&mut self, index: usize) -> Option<DocState> {
@@ -305,6 +321,7 @@ impl Session {
         self.note_active_change();
         // The swatches follow the document now active, in or out of Quick Mask (#17490).
         self.sync_tools_quick_mask();
+        self.reset_automatic_recording_at_empty();
         Some(d)
     }
 }

@@ -223,6 +223,22 @@ impl PhotocraftApp {
         self.pick_save_in(suggested, false, None, then)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn pick_update_draft_file(&mut self, doc: DocId, tab: photocraft_engine::OpenTabId, name: &str, recovered: bool) -> Result<Value, String> {
+        let extension = photocraft_format::EXTENSION;
+        let name = Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or(tl!("Untitled"));
+        let title = if recovered { tl!("Save Recovered Copy with a New Name") } else { tl!("Save New PhotoCraft Document") };
+        let request = PickRequest::save("document")
+            .title(title)
+            .file_name(format!("{name}.{extension}"))
+            .suggested_extension(extension)
+            .filter("PhotoCraft", &[extension]);
+        self.ask_file(request, move |app, picked| {
+            let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
+            app.save_update_draft_file(doc, tab, path)
+        })
+    }
+
     /// Save a Copy filters the picker by the copied document's mode and depth.
     pub(crate) fn pick_save_copy(
         &mut self,
@@ -361,6 +377,39 @@ impl PhotocraftApp {
         self.ask_file(request, move |app, picked| {
             let files = picked_files(picked)?;
             then(app, files)
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn pick_update_document(&mut self) -> Result<Value, String> {
+        let request = self.open_file_request(PickKind::Open, Some(tl!("Open in Updated PhotoCraft").into()), &[photocraft_format::EXTENSION]);
+        self.ask_file(request, |app, picked| {
+            let paths = path_strings(&picked);
+            let [path] = paths.as_slice() else { return Err(tl!("Choose one PhotoCraft document to open in the updated editor.").into()) };
+            crate::updates_ui::start_explicit_open(app, path.clone())
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn pick_update_save_as(
+        &mut self,
+        suggested: &Path,
+        then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static,
+    ) -> Result<Value, String> {
+        let extension = photocraft_format::EXTENSION;
+        let name = suggested.file_stem().and_then(|stem| stem.to_str()).filter(|name| !name.is_empty()).unwrap_or(tl!("Untitled"));
+        let mut request = PickRequest::save("document")
+            .title(tl!("Choose a New PhotoCraft File"))
+            .file_name(format!("{name}.{extension}"))
+            .suggested_extension(extension)
+            .filter("PhotoCraft", &[extension]);
+        let initial = suggested.parent().filter(|dir| !dir.as_os_str().is_empty()).map(path_string).or_else(|| last_used_dir(&self.ui.recent_files));
+        if let Some(dir) = initial {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, picked| {
+            let Some(path) = path_strings(&picked).into_iter().next() else { return Err(UNEXPECTED.into()) };
+            then(app, path)
         })
     }
 

@@ -68,7 +68,10 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     let zoom = crate::canvas::active_view(app).map(|view| view.zoom.to_bits());
     let message = (&app.ui.status, app.ui.status_error);
     let progress = MemoKey::of(&(crate::background_redraw::progress(app), crate::jobs_ui::status_job(app).map(|(_, progress)| progress)));
-    version(app, (item, zoom, message, super::chrome_ui::render_path_label(app), progress))
+    let content = (item, zoom, message, super::chrome_ui::render_path_label(app), progress);
+    #[cfg(windows)]
+    let content = (content, app.editor_versions(app.session.active().is_some()), app.session_update_can_cancel());
+    version(app, content)
 }
 
 /// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.

@@ -6,6 +6,10 @@ use super::{
 impl PhotocraftApp {
     /// Run an engine command, reporting errors in the status bar.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        #[cfg(windows)]
+        if let Some(reason) = self.update_input_refusal() {
+            return Err(reason.into());
+        }
         let params = if id == "select.findLayers" { crate::layer_filter_ui::find::params_for_run(self, params) } else { params };
         let library_change = matches!(id, "actions.clearAll" | "actions.reset" | "actions.replace" | "actions.undoLibrary");
         if library_change && let Err(error) = actions::library::idle(self, id) {
@@ -57,6 +61,10 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        #[cfg(windows)]
+        if let Some(reason) = self.update_input_refusal() {
+            return Err(reason.into());
+        }
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
@@ -196,6 +204,8 @@ impl PhotocraftApp {
             id,
             "layer.vectorMask.add" | "layer.vectorMask.fromPath" | "layer.vectorMask.revealAll" | "layer.vectorMask.hideAll" | "layer.vectorMask.currentPath"
         ) && on_active_layer;
+        #[cfg(windows)]
+        let previous_new_tab = (id == "file.new").then(|| self.session.active().map(|state| state.open_tab_id()));
         let r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
@@ -203,6 +213,12 @@ impl PhotocraftApp {
         } else {
             jobs_ui::run(self, id, params)
         };
+        #[cfg(windows)]
+        if let Some(previous) = previous_new_tab
+            && r.is_ok()
+        {
+            self.remember_receiver_draft(previous);
+        }
         let creates_adjustment_or_fill = id.starts_with("layer.newAdjustmentLayer.") || id.starts_with("layer.newFillLayer.");
         self.sync_command_side_effects(id, &r, creates_active_mask, creates_active_vector_mask, creates_adjustment_or_fill, path_mask);
         self.perf.last_command = id.to_string();

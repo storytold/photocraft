@@ -54,8 +54,10 @@ fn deferred_recovery_preserves_pixels_and_metadata_until_the_adopted_entry_is_di
     assert_eq!(pending.path, entry.info.original_path);
 
     // The loader can move to a worker without taking the main thread's recovery store with it.
-    let restored = std::thread::spawn(pending.load).join().unwrap().unwrap();
-    assert_eq!(restored, doc);
+    let RecoveredDocument::Snapshot(restored) = std::thread::spawn(pending.load).join().unwrap().unwrap() else {
+        panic!("the legacy writer should load a native snapshot");
+    };
+    assert_eq!(*restored, doc);
     assert_eq!(restored.layers[0].surface().unwrap().pixel(1, 2), vec![1.0, 0.0, 0.0, 1.0]);
     services.adopt_autosave.as_mut().unwrap()(restored.id.0, &pending.key);
     assert_eq!(list_recovery(&dir), vec![entry.clone()], "loading and adopting retain the recovery files");

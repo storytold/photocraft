@@ -72,7 +72,7 @@ pub struct SmartLink {
 // Quick Mask (`channel_cmds`)
 
 /// Session-wide Quick Mask Options (double-click the Quick Mask button in Photoshop).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickMaskOptions {
     pub color: Color,
@@ -90,7 +90,7 @@ impl Default for QuickMaskOptions {
 // Edit menu (`edit_menu_cmds`)
 
 /// What Edit › Fade would fade: the result of the last filter, adjustment or paint command.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FadeSource {
     pub doc: DocId,
     /// Document revision right after the command, or after a later step that only showed or hid
@@ -104,7 +104,7 @@ pub struct FadeSource {
 }
 
 /// What the faded command changed, and so what Fade blends back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FadeTarget {
     /// A layer's pixels.
     Pixels(LayerId),
@@ -125,7 +125,7 @@ pub struct CustomShape {
 
 /// Remembered Find and Replace Text match (or collapsed cursor after a replacement) and the
 /// search query it belongs to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindCursor {
     pub layer: LayerId,
     pub start: usize,
@@ -138,7 +138,7 @@ pub struct FindCursor {
 }
 
 /// Edit-menu state kept by the session.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct EditState {
     pub fade: Option<FadeSource>,
     /// Custom shape library (the vector tools read it).
@@ -218,7 +218,7 @@ pub struct LogRow {
 }
 
 /// Session-wide analysis state (`Session::analysis`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AnalysisState {
     pub log: Vec<LogRow>,
     pub(crate) next_row: u64,
@@ -231,7 +231,7 @@ pub struct AnalysisState {
 // File menu (`automate_cmds`)
 
 /// Session state of the File-menu commands (not saved, not history).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FileMenuState {
     /// View › Lock Slices.
     pub slices_locked: bool,

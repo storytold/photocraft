@@ -30,6 +30,7 @@ pub(crate) struct MemoryTag {
 /// A file read and decoded, waiting to open.
 pub struct Held {
     pub doc: Document,
+    pub opened_file: Option<photocraft_engine::jobs::OpenedFile>,
     /// The source is read-only (an Affinity file): Save doesn't write back to it.
     pub read_only: bool,
     /// Ask whether to continue before adding a damaged PSD or showing its profile prompt.
@@ -262,6 +263,8 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         return Err("answer the damaged PSD confirmation first".into());
     }
     let Some(action) = action else {
+        #[cfg(windows)]
+        let update_order = app.update_open_completion.as_ref().map(|completion| completion.order);
         let dropped = app.held_opens.len() + app.held_memory_prompts.len();
         let name = app.held_opens.front().map(|h| h.name.clone()).or_else(|| app.held_memory_prompts.front().map(|m| m.name.clone())).unwrap_or_default();
         for m in app.held_memory_prompts.drain(..) {
@@ -275,6 +278,8 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
         }
         app.jobs.opens.clear();
         app.jobs.batches.clear();
+        #[cfg(windows)]
+        app.refuse_update_open(update_order, tl!("Opening the document was canceled.").into());
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
         app.ui.status_error = false;
         return Ok(json!({"cancelled": dropped}));
@@ -364,7 +369,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     if held.damage_pending {
         return Err("damaged PSD cannot be opened before confirmation".into());
     }
-    let Held { mut doc, read_only, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object } = held;
+    let Held { mut doc, read_only, opened_file, damage_pending: _, name, path, warnings, bytes, slot, order, question, policy_applied, smart_object } = held;
     let index = if question.is_some() || policy_applied {
         if let Some(action) = action
             && let Err(e) = app.session.color().resolve_open(&mut doc, action)
@@ -386,6 +391,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     let document = app.session.documents().get(index).map(|st| st.doc.id).ok_or("the opened document is missing")?;
     if let Some(st) = app.session.active_mut() {
         st.source_read_only = read_only;
+        st.opened_file = opened_file;
     }
     let slot = crate::jobs_ui::tab_slot(app, slot, order);
     let index = match slot {
@@ -398,6 +404,8 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     };
     app.session.set_active(index);
     crate::jobs_ui::after_open(app, document, &name, path.as_deref(), &warnings, bytes.as_ref())?;
+    #[cfg(windows)]
+    app.confirm_update_open(order, document);
     Ok(json!({"document": index, "action": action}))
 }
 
