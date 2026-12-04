@@ -887,15 +887,18 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     let missing = action.is_some_and(|name| !app.session.actions().list.actions().iter().any(|a| a.name == name));
     let outcome = if missing || !crate::menus::is_enabled(app, command_id) {
         let why = if missing { "The Action no longer exists".into() } else { disabled_reason(app, command_id) };
-        let template = "{label} is not available: {reason}";
-        app.ui.status = crate::i18n::fmt(
-            tl!(template),
-            &[
-                ("label", crate::i18n::tr_id(crate::i18n::current(), id, &label(id))),
-                ("reason", &crate::app::translated_refusal(&why).unwrap_or_else(|| tl!(&why).to_string())),
-            ],
-        );
-        app.ui.status_error = true;
+        // With no document, Paste is quiet. A focused text editor handles its own Paste.
+        if command_id != "edit.paste" || app.session.active().is_some() {
+            let template = "{label} is not available: {reason}";
+            app.ui.status = crate::i18n::fmt(
+                tl!(template),
+                &[
+                    ("label", crate::i18n::tr_id(crate::i18n::current(), id, &label(id))),
+                    ("reason", &crate::app::translated_refusal(&why).unwrap_or_else(|| tl!(&why).to_string())),
+                ],
+            );
+            app.ui.status_error = true;
+        }
         Outcome::Disabled(why)
     } else if ctx.data(|d| d.get_temp::<bool>(dry_run_id())).unwrap_or(false) {
         Outcome::Ran
