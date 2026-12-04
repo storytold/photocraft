@@ -13,7 +13,7 @@ use super::*;
 use crate::control::{ControlRequest, Reply, handle};
 use crate::dialogs::testing::{cancel, confirm};
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
 }
 
@@ -147,7 +147,7 @@ fn the_dialog_is_read_and_set_over_the_control_channel() {
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn harness() -> H {
-    let app = Box::new(app());
+    let app = app();
     let h = Harness::builder()
         .with_size(egui::vec2(1200.0, 900.0))
         .with_max_steps(64)
@@ -162,11 +162,26 @@ fn open_drawn(h: &mut H) {
     h.run_steps(4);
 }
 
+/// The reference frames each group, with a gap between groups: one group's last row and the next group's first row
+/// are further apart than two rows of one group.
+#[test]
+fn groups_are_set_apart() {
+    let mut h = harness();
+    open_drawn(&mut h);
+    let top = |h: &H, name: &str| h.get_by_label(name).rect().top();
+    let in_group = top(&h, "Artboard Tool") - top(&h, "Move Tool");
+    let across = top(&h, "Rectangular Marquee Tool") - top(&h, "Artboard Tool");
+    assert!(in_group > 0.0, "Artboard Tool follows Move Tool");
+    assert!(across > in_group + 4.0, "the next group starts after a gap: {across} vs {in_group} within a group");
+}
+
 #[test]
 fn the_dialog_shows_its_lists_and_buttons_and_its_buttons_and_keys_work() {
     let mut h = harness();
     open_drawn(&mut h);
-    for label in ["Customize Toolbar", HELP, "Toolbar", "Extra Tools", "Done", "Cancel", "Restore Defaults", "Clear Tools", "Move", "Rectangular Marquee"] {
+    for label in
+        ["Customize Toolbar", HELP, "Toolbar", "Extra Tools", "Done", "Cancel", "Restore Defaults", "Clear Tools", "Move Tool", "Rectangular Marquee Tool"]
+    {
         assert!(h.query_by_label_contains(label).is_some(), "{label} is shown");
     }
     h.get_by_label("Clear Tools").click();

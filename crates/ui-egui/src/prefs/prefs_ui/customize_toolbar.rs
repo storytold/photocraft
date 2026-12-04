@@ -1,8 +1,9 @@
 //! Edit › Toolbar…: the Customize Toolbar dialog (#14616), hosted on the framework's dialog host. It shows the stored
-//! group layout (#14459) as two lists, Toolbar and Extra Tools, each a column of tool groups with a rule between them,
-//! whose rows are the tool's icon, name and current letter; Extra Tools rows are dimmed. Restore Defaults puts the
+//! group layout (#14459) as two lists side by side, Toolbar and Extra Tools: each a scrolling well of framed groups
+//! with a gap between them, a group's rows the tool's icon, name and current letter at the end. Extra Tools rows are
+//! dimmed. Done, Cancel, Restore Defaults and Clear Tools stand in a column beside the lists. Restore Defaults puts the
 //! default groups back and empties Extra Tools; Clear Tools moves every group, in order, to Extra Tools. Both only
-//! change the dialog: Done (the default button, Enter) commits the two lists with `edit.toolbar`, Cancel (Esc, the
+//! change the dialog: Done (the default button, Enter) commits the two lists with `edit.toolbar`, Cancel (Escape, the
 //! title bar's close button) leaves the toolbar as it was. No history state.
 //!
 //! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names), so `ui.inspect` reads it,
@@ -25,6 +26,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
+use crate::theme::Tokens;
 
 /// The reference application's help text above the lists.
 pub(super) const HELP: &str = "Drag and drop tools or their groupings in the toolbar list view. Move excess, unused, or low priority tools into the extra list. When enabled, extra tools will appear in their own slot at the bottom of the toolbar.";
@@ -33,8 +35,14 @@ pub(super) const HELP: &str = "Drag and drop tools or their groupings in the too
 const RESTORE_DEFAULTS: usize = 2;
 const CLEAR_TOOLS: usize = 3;
 
-/// The rows each list is tall: both lists stand the same height, and scroll past it.
-const LIST_ROWS: u16 = 18;
+/// A list's well, in points: the reference's lists are about 310 wide and show five groups' worth of rows.
+const WELL: egui::Vec2 = egui::vec2(310.0, 470.0);
+/// The room between the two lists, between a well's edge and its groups, and between two groups.
+const GAP: f32 = 12.0;
+const WELL_MARGIN: f32 = 8.0;
+const GROUP_GAP: f32 = 10.0;
+/// The room inside a group's frame around its rows.
+const GROUP_MARGIN: f32 = 4.0;
 
 fn label(text: &str) -> Label {
     Label::from(text.to_string())
@@ -66,34 +74,10 @@ impl Lists {
     }
 }
 
-/// One entry of a list: a tool row, or the rule between two groups.
-#[derive(Clone, Copy)]
-enum Entry {
-    Tool(Tool),
-    Rule,
-}
+/// One group's tools as a list's rows, keyed by position.
+struct Group(Vec<Tool>);
 
-/// A list's groups as rows, keyed by position, with a rule between groups. Names that are no tool are left out.
-struct Rows(Vec<Entry>);
-
-impl Rows {
-    fn of(groups: &[Vec<String>]) -> Self {
-        let mut rows = Vec::new();
-        for group in groups {
-            let tools: Vec<Tool> = group.iter().filter_map(|name| Tool::from_name(name)).collect();
-            if tools.is_empty() {
-                continue;
-            }
-            if !rows.is_empty() {
-                rows.push(Entry::Rule);
-            }
-            rows.extend(tools.into_iter().map(Entry::Tool));
-        }
-        Rows(rows)
-    }
-}
-
-impl DisplayOrder<usize> for Rows {
+impl DisplayOrder<usize> for Group {
     fn len(&self) -> usize {
         self.0.len()
     }
@@ -106,38 +90,52 @@ impl DisplayOrder<usize> for Rows {
         (*key < self.0.len()).then_some(*key)
     }
 
-    fn is_section(&self, at: usize) -> bool {
-        matches!(self.0.get(at), Some(Entry::Rule))
-    }
-
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        match self.0.get(at)? {
-            Entry::Tool(tool) => Some(Cow::Borrowed(name(*tool))),
-            Entry::Rule => None,
-        }
+        self.0.get(at).map(|tool| Cow::Borrowed(tl!(tool.label())))
     }
 }
 
-impl ItemSource<usize> for Rows {}
+impl ItemSource<usize> for Group {}
 
-/// The tool's name as the dialog lists it: its label without " Tool" ("Rectangular Marquee").
-fn name(tool: Tool) -> &'static str {
-    tool.label().trim_end_matches(" Tool")
+/// One list: its title over a scrolling well of framed groups. Names that are no tool are left out, and a group left
+/// with no tool shows no frame.
+fn list(ui: &mut egui::Ui, title: &str, groups: &[Vec<String>], dimmed: bool, letters: &HashMap<Tool, String>) {
+    let t = Tokens::get(ui.ctx());
+    ui.vertical(|ui| {
+        ui.set_width(WELL.x);
+        Text::new(label(title)).show(ui);
+        egui::Frame::new().fill(t.field).stroke(egui::Stroke::new(1.0, t.field_border)).inner_margin(WELL_MARGIN).show(ui, |ui| {
+            let inner = WELL - egui::Vec2::splat(2.0 * WELL_MARGIN);
+            egui::ScrollArea::vertical().id_salt(title).min_scrolled_height(inner.y).max_height(inner.y).auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = GROUP_GAP;
+                let groups = groups.iter().map(|g| Group(g.iter().filter_map(|name| Tool::from_name(name)).collect())).filter(|g| !g.0.is_empty());
+                for (n, group) in groups.enumerate() {
+                    egui::Frame::new()
+                        .fill(t.card)
+                        .stroke(egui::Stroke::new(1.0, t.card_border))
+                        .corner_radius(t.radius_sm)
+                        .inner_margin(GROUP_MARGIN)
+                        .show(ui, |ui| group_rows(ui, title, n + 1, &group, dimmed, letters));
+                }
+            });
+        });
+    });
 }
 
-/// One list: its title over its rows, each the tool's icon, name and letter.
-fn list(ui: &mut egui::Ui, title: &str, groups: &[Vec<String>], dimmed: bool, letters: &HashMap<Tool, String>) {
-    Text::new(label(title)).show(ui);
-    let rows = Rows::of(groups);
-    List::<usize>::new(label(title)).min_rows(LIST_ROWS).max_rows(LIST_ROWS).show_items(ui, &rows, &mut |key, _| match rows.0.get(*key) {
-        Some(Entry::Tool(tool)) => {
-            let mut row = ListRow::new(label(tl!(name(*tool)))).icon(IconSpec::svg(crate::icons::tool_icon(*tool)));
-            if let Some(letter) = letters.get(tool) {
-                row = row.trailing(label(letter));
-            }
-            if dimmed { row.ink(RowInk::Dimmed) } else { row }
+/// A group's rows: each the tool's icon, its name and its letter at the end.
+fn group_rows(ui: &mut egui::Ui, title: &str, n: usize, group: &Group, dimmed: bool, letters: &HashMap<Tool, String>) {
+    ui.set_width(ui.available_width());
+    let rows = u16::try_from(group.0.len()).unwrap_or(u16::MAX);
+    let n = n.to_string();
+    let name = crate::i18n::fmt(tl!("{list}, group {n}"), &[("list", title), ("n", &n)]);
+    List::<usize>::new(label(&name)).min_rows(rows).max_rows(rows).show_items(ui, group, &mut |key, _| {
+        let Some(tool) = group.0.get(*key) else { return ListRow::spacer() };
+        let mut row = ListRow::new(label(tl!(tool.label()))).icon(IconSpec::svg(crate::icons::tool_icon(*tool)));
+        if let Some(letter) = letters.get(tool) {
+            row = row.trailing(label(letter));
         }
-        _ => ListRow::separator(),
+        if dimmed { row.ink(RowInk::Dimmed) } else { row }
     });
 }
 
@@ -167,11 +165,13 @@ impl StackDialog for CustomizeToolbarDialog {
                 FooterButton::new(label(tl!("Clear Tools")), DialogRole::Other).stays_open(true),
             ])
             .show(ui, |ui, _form, lists| {
+                ui.set_width(2.0 * WELL.x + GAP);
                 Text::new(label(tl!(HELP))).show(ui);
-                ui.add_space(8.0);
-                ui.columns(2, |columns| {
-                    list(&mut columns[0], tl!("Toolbar"), &lists.toolbar, false, letters);
-                    list(&mut columns[1], tl!("Extra Tools"), &lists.extras, true, letters);
+                ui.add_space(GAP);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    list(ui, tl!("Toolbar"), &lists.toolbar, false, letters);
+                    list(ui, tl!("Extra Tools"), &lists.extras, true, letters);
                 });
                 // Done with an empty Toolbar list is allowed.
                 true
