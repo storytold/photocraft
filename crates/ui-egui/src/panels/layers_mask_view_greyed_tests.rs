@@ -146,3 +146,47 @@ fn a_group_mask_in_the_black_and_white_view_leaves_the_fields_live() {
     assert!(shown.is_some(), "the group's mask is shown alone");
     assert_all(&h, false, "while a group's mask is shown alone in black and white");
 }
+
+/// The active layer, the pixel layer with the mask.
+fn masked_layer(h: &Harness<'_, Box<PhotocraftApp>>) -> u64 {
+    h.state().session.active().unwrap().active_layer.unwrap().0
+}
+
+/// Enable or disable the active layer's mask.
+fn set_mask_enabled(h: &mut Harness<'_, Box<PhotocraftApp>>, enabled: bool) {
+    let layer = masked_layer(h);
+    h.state_mut().run("layer.layerMask.enabled", json!({"layer": layer, "enabled": enabled})).unwrap();
+    h.run_steps(3);
+}
+
+#[test]
+fn a_disabled_mask_in_the_black_and_white_view_leaves_the_fields_live() {
+    // Not measured (#19801): a disabled mask shown alone keeps today's behaviour, the blend mode,
+    // Opacity and Fill stay editable. The view takes a disabled mask, so the fields follow it.
+    let mut h = harness();
+    set_mask_enabled(&mut h, false);
+    view(&mut h, "gray");
+    let shown = h.state().session.active().and_then(photocraft_engine::mask_view_cmds::current);
+    assert!(shown.is_some(), "the disabled mask is shown alone");
+    assert_all(&h, false, "while a disabled mask is shown alone in black and white");
+    // Live means editable: the Down arrow steps the Opacity field.
+    let before = opacity_and_steps(&h);
+    step_opacity_up(&mut h);
+    let after = opacity_and_steps(&h);
+    assert!(after.0 < before.0, "the live Opacity takes the step: {} then {}", before.0, after.0);
+}
+
+#[test]
+fn the_fields_follow_the_mask_s_enabled_state_while_it_is_shown_alone() {
+    // Disabling the mask while it is shown alone makes the fields live, as a disabled mask was not
+    // measured to grey them; enabling it again greys them, as the measured mask does.
+    let mut h = harness();
+    view(&mut h, "gray");
+    assert_all(&h, true, "with the mask shown alone in black and white");
+    set_mask_enabled(&mut h, false);
+    let shown = h.state().session.active().and_then(photocraft_engine::mask_view_cmds::current);
+    assert!(shown.is_some(), "the mask is still shown alone");
+    assert_all(&h, false, "once the shown mask is disabled");
+    set_mask_enabled(&mut h, true);
+    assert_all(&h, true, "once it is enabled again");
+}

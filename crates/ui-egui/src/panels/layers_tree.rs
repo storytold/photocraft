@@ -180,8 +180,8 @@ pub(crate) struct PhotoLayers {
     vector_mask_target: bool,
     /// The active pixel layer's mask is shown alone in black and white (`view.layerMask
     /// {mode:"gray"}`) in an RGB document: the panel's blend mode, Opacity and Fill are greyed, as
-    /// in Photoshop (#19801). Groups, other layer kinds and other colour modes were not measured and
-    /// keep their fields live.
+    /// in Photoshop (#19801). Groups, other layer kinds, a disabled mask and other colour modes were
+    /// not measured and keep their fields live.
     mask_shown_alone: bool,
     link_enabled: bool,
     hovered: Option<LayerId>,
@@ -220,7 +220,7 @@ impl PhotoLayers {
                 && photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| {
                     !v.filter
                         && v.mode == photocraft_engine::mask_view_cmds::MaskViewMode::Gray
-                        && st.doc.layer(v.layer).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)))
+                        && st.doc.layer(v.layer).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && l.mask.as_ref().is_some_and(|m| m.enabled))
                 }),
             link_enabled: app.session.is_enabled("layer.linkLayers"),
             hovered: app.canvas_hover_layer,
