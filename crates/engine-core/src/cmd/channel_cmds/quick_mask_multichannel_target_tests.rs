@@ -119,3 +119,16 @@ fn undoing_the_enter_targets_the_ink_again() {
     assert_eq!(view(&s).target, ink);
     assert_eq!(view(&s).before_quick_mask, None);
 }
+
+#[test]
+fn undoing_a_delete_or_move_in_quick_mask_keeps_the_saved_ink() {
+    for (cmd, params) in [("channel.delete", json!({"channel": "Cyan"})), ("channel.move", json!({"channel": "Magenta", "to": 2}))] {
+        let mut s = multichannel();
+        s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        s.execute(cmd, params).unwrap();
+        assert!(s.undo());
+        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        assert_eq!(targeted_name(&s).as_deref(), Some("Magenta"), "{cmd}");
+    }
+}

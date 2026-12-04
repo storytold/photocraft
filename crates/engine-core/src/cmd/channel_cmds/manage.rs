@@ -168,6 +168,7 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     // `edit` validates the view against the shorter channel list before we can remap it.
     // Keep the original indices and eyes so a surviving final channel is not discarded.
     let view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
+    let before = view_before_step(s);
     s.edit("Delete Channel", |doc, _| {
         doc.channels.remove(i);
         Ok(())
@@ -193,6 +194,7 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
         };
         fix_view_now(st);
     }
+    keep_view_for_undo(s, before);
     Ok(Value::Null)
 }
 
@@ -222,6 +224,7 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
     if to == i {
         return Ok(json!({ "channel": i }));
     }
+    let before = view_before_step(s);
     s.edit("Channel Order", |doc, _| {
         let c = doc.channels.remove(i);
         doc.channels.insert(to, c);
@@ -251,6 +254,7 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         }
         touch(st);
     }
+    keep_view_for_undo(s, before);
     Ok(json!({ "channel": to }))
 }
 
