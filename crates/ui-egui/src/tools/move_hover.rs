@@ -1,9 +1,9 @@
-//! Move tool › Show Highlight on Rollover (Preferences › Tools, on by default): with Auto-Select
-//! on, or ⌘ held while it is off, hovering the canvas outlines the layer (or group, per the
-//! Auto-Select target) that a click there would pick. The hit test is the click's own
+//! Move tool › Show Highlight on Rollover (Preferences › Tools, on by default): hovering the canvas
+//! outlines the layer or group the Auto-Select hit test finds. Show Transform Controls also allows
+//! the outline while Auto-Select is off and no modifier is held. The hit test is the click's own
 //! (`pick_cmds::move_auto_select_target`), so a type layer is outlined anywhere inside its text, as it
 //! is picked there (#2591). The answer is cached per document revision and pointer pixel: a
-//! pointer resting on the canvas costs nothing per frame.
+//! pointer resting on the canvas costs nothing per frame. The active layer itself is never outlined.
 
 use craft::behavior::kurbo;
 use craft::ui::canvas_controls::{HoverOutline, HoverShape};
@@ -14,7 +14,7 @@ use photocraft_geom::Rect;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// The last answer: what a click at `at` on that revision of the document would outline.
+/// The cached rollover target at `at` on this document revision.
 pub(crate) struct Hover {
     doc: DocId,
     revision: u64,
@@ -25,16 +25,17 @@ pub(crate) struct Hover {
 }
 
 /// The document-space bounds to outline with the pointer at `at` (document px), or `None` when
-/// nothing is highlighted: the preference is off, another tool is current, a click wouldn't
-/// Auto-Select (it's off without ⌘, or the selected pixels move instead), a button is down (which
-/// covers every drag), or a transform is under way.
+/// nothing is highlighted: the preference is off, another tool is current, the hover mode is
+/// inactive, the selected pixels move instead, a button is down, or a transform is under way.
 pub(crate) fn target(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: bool, pressed: bool) -> Option<Rect> {
+    let options = &app.ui.tool_options;
+    let hover_enabled = if options.move_auto_select { !command } else { command || options.move_show_transform };
     if !app.session.prefs().tools.show_highlight_on_rollover
         || app.ui.tool != Tool::Move
-        || !app.ui.tool_options.move_show_hover_bounds
+        || !options.move_show_hover_bounds
         || pressed
         || app.ui.transform.is_some()
-        || app.ui.tool_options.move_auto_select == command
+        || !hover_enabled
         || crate::move_ui::moves_selected_pixels_with(app, Tool::Move)
     {
         app.canvas_hover_layer = None;
@@ -47,15 +48,23 @@ pub(crate) fn target(app: &mut PhotocraftApp, at: Option<[f64; 2]>, command: boo
     let at = [at[0].floor() as i32, at[1].floor() as i32];
     let group = app.ui.tool_options.move_target == "group";
     let st = app.session.active()?;
-    let (doc, revision) = (st.doc.id, st.revision);
-    if let Some(h) = app.move_hover.as_ref().filter(|h| h.doc == doc && h.revision == revision && h.at == at && h.group == group) {
-        app.canvas_hover_layer = h.target_layer;
-        return h.bounds;
+    let (doc, revision, active) = (st.doc.id, st.revision, st.active_layer);
+    let (target_layer, bounds) = match app.move_hover.as_ref().filter(|h| h.doc == doc && h.revision == revision && h.at == at && h.group == group) {
+        Some(h) => (h.target_layer, h.bounds),
+        None => {
+            let target_layer = photocraft_engine::pick_cmds::move_auto_select_target(&st.doc, at[0], at[1], group);
+            let bounds = target_layer.and_then(|id| outline(&st.doc, id));
+            let target_layer = if bounds.is_some() { target_layer } else { None };
+            app.move_hover = Some(Hover { doc, revision, at, group, target_layer, bounds });
+            (target_layer, bounds)
+        }
+    };
+    // The active layer is never outlined (#18433). Checked after the cache: picking another layer
+    // doesn't change the document revision.
+    if target_layer.is_some() && target_layer == active {
+        app.canvas_hover_layer = None;
+        return None;
     }
-    let target_layer = photocraft_engine::pick_cmds::move_auto_select_target(&st.doc, at[0], at[1], group);
-    let bounds = target_layer.and_then(|id| outline(&st.doc, id));
-    let target_layer = if bounds.is_some() { target_layer } else { None };
-    app.move_hover = Some(Hover { doc, revision, at, group, target_layer, bounds });
     app.canvas_hover_layer = target_layer;
     bounds
 }
@@ -111,7 +120,7 @@ pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, comm
 /// position. The Layers panel reads `canvas_hover_layer`, so a change of it asks for a repaint.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, pointer: Option<egui::Pos2>) {
     let prev_canvas_hover = app.canvas_hover_layer;
-    let command = craft::ui::runtime::pointer::frame(ui.ctx()).mods.cmd;
+    let command = craft::ui::runtime::pointer::mods(ui.ctx()).cmd;
     let pressed = crate::canvas::tools::in_gesture(app);
     let at = pointer.and_then(|p| crate::canvas::document_display::doc_point_at(app, p)).map(|p| [p.x, p.y]);
     let outline = active_outline(app, at, command, pressed);
@@ -121,6 +130,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let shape = outline.map(|b| HoverShape::Rect(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))));
     HoverOutline::new(tl!("Layer rollover"), shape).show_at(ui, canvas);
 }
+
+#[cfg(test)]
+#[path = "../move_hover_auto_select_off_tests.rs"]
+mod move_hover_auto_select_off_tests;
+
+#[cfg(test)]
+#[path = "../move_hover_active_layer_tests.rs"]
+mod move_hover_active_layer_tests;
 
 #[cfg(test)]
 mod tests {
@@ -205,6 +222,8 @@ mod tests {
             })
             .unwrap();
         let target_layer = app.session.active().unwrap().active_layer.unwrap();
+        // An empty layer on top takes the active layer: the active layer isn't outlined.
+        app.session.execute("layer.new.layer", json!({})).unwrap();
         app.ui.tool = Tool::Move;
 
         // Hovering over painted layer sets canvas_hover_layer:
