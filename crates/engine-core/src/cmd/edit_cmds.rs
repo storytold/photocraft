@@ -1200,7 +1200,8 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
 const MAX_RULER_ORIGIN: f64 = 1.0e7;
 
 /// Move the rulers' zero point (`view.setRulerOrigin`), or put it back at the image's top-left
-/// (`view.resetRulerOrigin`, `p` = None). Undoable like the guides.
+/// (`view.resetRulerOrigin`, `p` = None). A view change: no history step (#19589), though the
+/// document still counts as modified.
 fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
     let origin = match p {
         None => [0.0, 0.0],
@@ -1215,7 +1216,7 @@ fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
         }
     };
     let label = if p.is_some() { "Set Ruler Origin" } else { "Reset Ruler Origin" };
-    s.edit(label, |doc, _| {
+    s.edit_with(label, false, |doc, _| {
         doc.ruler_origin = origin;
         Ok(())
     })?;
