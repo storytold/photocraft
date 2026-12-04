@@ -249,8 +249,12 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     // colour names ("Red", "Cyan", "Lightness") or the alpha channel's own name. Two colour
     // channels together, and the Background active, are not measured: they keep the mode's name.
     let alone = |k: usize| st.channel_view.selected_colors.iter().all(|&c| c == k);
+    // A Multichannel document is its inks on a Background: the composite target means every ink
+    // is active, and the tab names the first one, "(Cyan/8)" (#19854).
+    let multichannel = st.doc.mode == photocraft_doc::ColorMode::Multichannel;
     let channel = match st.channel_view.target {
-        _ if active_layer.is_none() => None,
+        ChannelTarget::Composite if multichannel => st.doc.channels.iter().find(|c| c.spot.is_some()).map(|c| c.name.clone()),
+        _ if active_layer.is_none() && !multichannel => None,
         ChannelTarget::Alpha(k) => st.doc.channels.get(k).map(|c| c.name.clone()),
         ChannelTarget::Color(k) if alone(k) => channel_cmds::color_names(st.doc.mode).get(k).map(|name| (*name).to_string()),
         _ => None,
@@ -264,14 +268,24 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     } else {
         mode_label(&st.doc).to_string()
     };
-    let layer = active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default();
+    // A pending crop in default mode names the Crop Preview layer at depth 8 whatever the document's depth, as
+    // Photoshop does (#17662). Measured on RGB and Lab documents with the composite targeted; the other modes and
+    // targets keep the active layer.
+    let crop_preview = app.session.active_index() == Some(i)
+        && crate::crop_ui::previews_layer(app)
+        && !mask
+        && !quick_mask
+        && st.channel_view.target == ChannelTarget::Composite
+        && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
+    let layer = if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.map(|l| format!("{}, ", l.name)).unwrap_or_default() };
+    let bits = if crop_preview { 8 } else { st.doc.depth.bits() };
     // An Indexed or Bitmap document names only its mode, with no bit depth: "(Index)",
     // "(Bitmap)" (#17607). Indexed Quick Mask also omits the bit depth (#19009).
     let mode = match (mask, quick_mask, st.doc.mode) {
         (_, true, photocraft_doc::ColorMode::Indexed) => model,
         (false, false, photocraft_doc::ColorMode::Indexed) => "Index".to_string(),
         (false, false, photocraft_doc::ColorMode::Bitmap) => "Bitmap".to_string(),
-        _ => format!("{model}/{}", st.doc.depth.bits()),
+        _ => format!("{model}/{bits}"),
     };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
@@ -321,6 +335,10 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
 mod file_info_copyright_title_tests;
 
 #[cfg(test)]
+#[path = "crop_preview_title_tests.rs"]
+mod crop_preview_title_tests;
+
+#[cfg(test)]
 #[path = "../quick_mask_indexed_tab_title_tests.rs"]
 mod quick_mask_indexed_tab_title_tests;
 
@@ -339,3 +357,7 @@ mod tab_title_channel_target_tests;
 #[cfg(test)]
 #[path = "convert_profile_preview_title_tests.rs"]
 mod convert_profile_preview_title_tests;
+
+#[cfg(test)]
+#[path = "tab_title_multichannel_tests.rs"]
+mod tab_title_multichannel_tests;
