@@ -16,10 +16,15 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// A 600 x 400 px, 72 ppi document with an 80 x 60 shape layer at (200, 60), and the dialog open.
 fn dialog() -> (H, craft::ui::dialog::DialogId, u64) {
+    opened_by(|app, _| super::frame_convert_dialog(app, CMD).unwrap()["dialog"].clone())
+}
+
+/// The same document with the dialog `open` opens for its layer, which replies the dialog's id.
+fn opened_by(open: impl FnOnce(&mut PhotocraftApp, u64) -> serde_json::Value) -> (H, craft::ui::dialog::DialogId, u64) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 600, "height": 400})).unwrap();
     let layer = app.run("shape.create", json!({"kind": "rect", "rect": [200, 60, 80, 60], "fill": "#e07020"})).unwrap()["layer"].as_u64().unwrap();
-    let reply = super::frame_convert_dialog(&mut app, CMD).unwrap();
+    let reply = json!({"dialog": open(&mut app, layer)});
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(1200.0, 900.0))
@@ -104,4 +109,24 @@ fn ok_converts_the_layer_at_the_typed_size() {
     let st = h.state().session.active().unwrap();
     let frame = st.doc.layer(photocraft_doc::LayerId(layer)).unwrap().frame.as_ref().unwrap().transform.m;
     assert_eq!((frame[0], frame[3]), (144.0, 60.0));
+}
+
+/// #20578: a recorded step's editor (action playback and Record Again) opens the same Width and
+/// Height as the menu: they clamp to 4 to 32000 px and read `in` and `%` of the layer.
+#[test]
+fn recorded_step_editor_takes_the_menu_dialogs_range_and_units() {
+    let recorded = |app: &mut PhotocraftApp, layer: u64| {
+        let step = json!({"layer": layer, "name": "Frame", "width": 80, "height": 60});
+        let id = crate::panels::actions::open_recorded_editor(app, CMD, &step).unwrap();
+        json!(id.value().to_string())
+    };
+    for (name, key, typed, kept) in
+        [("Width", "width", "999999", 32_000.0), ("Height", "height", "1", 4.0), ("Width", "width", "2 in", 144.0), ("Height", "height", "50%", 30.0)]
+    {
+        let (mut h, id, _) = opened_by(recorded);
+        let before = number(&h, id, key).unwrap();
+        type_and_tab(&mut h, name, typed);
+        let got = number(&h, id, key).unwrap();
+        assert!((got - kept).abs() < 1e-6 && got != before, "{name} {typed}: {got}, not {kept}");
+    }
 }
