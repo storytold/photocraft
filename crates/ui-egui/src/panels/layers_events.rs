@@ -263,6 +263,14 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                         }
                     }
                 }
+                LayerDrop::Mask(mv) if mv.part == LayerPart::VectorMask => {
+                    use crate::dialogs::replace_vector_mask_prompt as replace;
+                    use photocraft_engine::vector_cmds::vector_mask_drop_target;
+
+                    if let Some(target) = vector_mask_drop_target(&doc, mv.layer, mv.to) {
+                        actions.extend(replace::action_or_prompt(app, mv.layer, mv.to, mv.copy, target));
+                    }
+                }
                 LayerDrop::Mask(mv) if mv.part == LayerPart::LayerMask => {
                     use crate::dialogs::replace_layer_mask_prompt as replace;
                     let target = doc.layer(mv.to);
