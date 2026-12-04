@@ -81,7 +81,8 @@ impl Transfer {
     }
 
     /// The near-black linear segment of the Gray Gamma 2.2 Exposure output curve.
-    /// Threshold and slope are shared with the GPU kernel.
+    /// Use the document transfer before converting it for Exposure. Threshold and slope are
+    /// shared with the GPU kernel.
     pub fn gray_exposure_toe(self, mode: ColorMode) -> Option<[f32; 2]> {
         (mode == ColorMode::Grayscale && self == Self::Gamma(2.2)).then_some([2.44e-4, 93.4])
     }
@@ -184,9 +185,9 @@ fn apply_depth_mode(adj: &Adjustment, buf: &mut Buffer, transfer: Transfer, dept
             // through the document tone curve (fitted on the corpus).
             let m = 2f32.powf(*exposure);
             let g = gamma.max(0.01);
+            let toe = transfer.gray_exposure_toe(mode);
             let transfer = transfer.for_exposure();
             let hdr = depth == Some(SampleType::F32);
-            let toe = transfer.gray_exposure_toe(mode);
             if toe.is_some() && *exposure == 0.0 && *offset == 0.0 && g == 1.0 {
                 return;
             }

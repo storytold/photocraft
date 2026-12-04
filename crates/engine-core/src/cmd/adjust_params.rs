@@ -184,4 +184,35 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn exposure_keeps_the_existing_curve_on_lab_channels() {
+        check_channel_exposure("lab", |tone| tone);
+    }
+
+    #[test]
+    fn exposure_keeps_the_existing_curve_on_cmyk_channels() {
+        check_channel_exposure("cmyk", |tone| 1.0 - tone);
+    }
+
+    fn check_channel_exposure(mode: &str, stored_from_tone: impl Fn(f32) -> f32) {
+        // A near-black tone distinguishes the existing pure power curve from the grayscale toe.
+        let tone = 2.0 / 255.0;
+        let expected = stored_from_tone(tone * 2.0_f32.powf(1.0 / 2.2));
+        for (depth, quantum) in [(8, 255.0), (16, 65535.0)] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 1, "height": 1, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+            s.edit("Channel sample", |doc, id| {
+                let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+                let mut pixel = surface.pixel(0, 0);
+                pixel[0] = stored_from_tone(tone);
+                surface.write_pixel(0, 0, &pixel);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("image.adjustments.exposure", json!({"exposure": 1.0, "target": {"color": 0}})).unwrap();
+            let actual = s.active().unwrap().doc.layers[0].surface().unwrap().sample_channel(0, 0, 0);
+            assert!((actual - expected).abs() <= 0.5 / quantum + f32::EPSILON, "{mode} {depth}-bit channel: expected {expected}, got {actual}");
+        }
+    }
 }
