@@ -977,7 +977,7 @@ mod ci_tests {
     #[test]
     fn shard_archive_args_use_fast_zstd_and_shard_filter() {
         let o = ci_from_args(&[], vec!["photocraft-web".into()]).unwrap().1;
-        let shard = shards::Shard { binaries: ["photocraft-geom".into()].into_iter().collect(), parts: Default::default(), seconds: 0.1 };
+        let shard = shards::Shard { binaries: ["photocraft-geom".into()].into_iter().collect(), seconds: 0.1, ..Default::default() };
         let args: Vec<String> = shard_archive_args(&o, &shard, Path::new("/tmp/1/a.tar.zst")).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.windows(2).any(|w| w == ["--zstd-level", "1"]));
         assert!(args.windows(2).any(|w| w == ["--archive-file", "/tmp/1/a.tar.zst"]));
