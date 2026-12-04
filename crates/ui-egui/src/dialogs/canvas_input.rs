@@ -294,7 +294,8 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     true
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "color_picker_pasteboard_sample_tests.rs"]
 mod color_picker_pasteboard_sample_tests;
 
