@@ -621,8 +621,10 @@ fn a_marquee_drag_ends_when_its_tool_or_pane_changes() {
     pass(&mut app, vec![Event::PointerMoved(a)]);
     pass(&mut app, vec![button(a, true)]);
     pass(&mut app, vec![Event::PointerMoved(a + vec2(30.0, 30.0))]);
+    assert!(crate::canvas::view360_select::holds_camera(app.ctx()), "the drag is live and holds the camera");
     app.ui.tool = Tool::EllipseMarquee;
     pass(&mut app, vec![Event::PointerMoved(b)]);
+    assert!(!crate::canvas::view360_select::holds_camera(app.ctx()), "a tool switch lets the camera go at once");
     pass(&mut app, vec![button(b, false)]);
     pass(&mut app, vec![]);
     assert!(!selected(&app, latlong_at(pos2(200.0, 150.0))), "a tool switch made no selection");
@@ -631,7 +633,9 @@ fn a_marquee_drag_ends_when_its_tool_or_pane_changes() {
     pass(&mut app, vec![Event::PointerMoved(a)]);
     pass(&mut app, vec![button(a, true)]);
     pass(&mut app, vec![Event::PointerMoved(a + vec2(30.0, 30.0))]);
+    assert!(crate::canvas::view360_select::holds_camera(app.ctx()), "the drag is live before the resize");
     pass_in(&mut app, Rect::from_min_max(Pos2::ZERO, pos2(300.0, 300.0)), vec![Event::PointerMoved(mid)]);
+    assert!(!crate::canvas::view360_select::holds_camera(app.ctx()), "the resize ended it before the release");
     pass(&mut app, vec![button(mid, false)]);
     pass(&mut app, vec![]);
     assert!(app.session.documents()[0].doc.selection.is_none(), "a resize made no selection");
@@ -703,4 +707,22 @@ fn a_selection_drag_holds_the_camera() {
     pass(&mut app, vec![]);
     command(&mut app, &json!({"yaw": before.yaw + 20.0})).unwrap();
     assert_ne!(look(&app).yaw, before.yaw, "after the release it turns");
+}
+
+/// Turning the 360° View off ends a selection drag: it was drawn in a camera the next view won't have.
+#[test]
+fn turning_the_view_off_ends_a_selection_drag() {
+    let mut app = app(800, 400, Tool::RectMarquee);
+    let (a, b) = (pos2(150.0, 100.0), pos2(250.0, 200.0));
+    pass(&mut app, vec![Event::PointerMoved(a)]);
+    pass(&mut app, vec![button(a, true)]);
+    pass(&mut app, vec![Event::PointerMoved(a + vec2(30.0, 30.0))]);
+    assert!(crate::canvas::view360_select::holds_camera(app.ctx()));
+    command(&mut app, &json!({"on": false})).unwrap();
+    assert!(!crate::canvas::view360_select::holds_camera(app.ctx()), "the drag went with the view");
+    command(&mut app, &json!({"on": true})).unwrap();
+    pass(&mut app, vec![Event::PointerMoved(b)]);
+    pass(&mut app, vec![button(b, false)]);
+    pass(&mut app, vec![]);
+    assert!(app.session.documents()[0].doc.selection.is_none(), "nothing was selected at another camera");
 }

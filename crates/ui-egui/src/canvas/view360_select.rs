@@ -162,7 +162,19 @@ pub(crate) fn cancel(ctx: &egui::Context, canvas: egui::Id) {
     ctx.data_mut(|d| {
         d.remove::<Drag>(drag_id(canvas));
         d.remove::<egui::Vec2>(shift_id(canvas));
+        // Its hold on the camera goes with it, but another view's drag keeps its own.
+        if d.get_temp::<egui::Id>(owner_id()) == Some(canvas) {
+            d.remove::<egui::Id>(owner_id());
+        }
     });
+}
+
+/// Drops whichever selection drag is live (the 360° View was turned off under it): its points are in the camera it
+/// began in.
+pub(crate) fn cancel_live(ctx: &egui::Context) {
+    if let Some(canvas) = ctx.data(|d| d.get_temp::<egui::Id>(owner_id())) {
+        cancel(ctx, canvas);
+    }
 }
 
 /// What the primary button went down with on the view of `canvas`: a gesture combines by the modifiers and the options
@@ -374,7 +386,12 @@ pub(crate) struct Ants {
     bbox: [u32; 4],
     texture: Option<egui::TextureHandle>,
     phase: u32,
+    /// The pass this view last drew them in: a view that stops drawing (its window closed) is let go.
+    seen: u64,
 }
+
+/// Passes a view may go without drawing its ants before they are dropped.
+const ANTS_KEEP: u64 = 600;
 
 #[cfg(test)]
 impl Ants {
@@ -389,6 +406,8 @@ const ANTS_SCALE: f32 = 2.0;
 
 /// Draws the marching ants of document `idx`'s selection over the view.
 pub(crate) fn ants(app: &mut PhotocraftApp, ctx: &egui::Context, painter: &egui::Painter, canvas: egui::Id, idx: usize, pass: &Pass<'_>) {
+    let now = ctx.cumulative_pass_nr();
+    app.view360_ants.retain(|_, a| now.saturating_sub(a.seen) < ANTS_KEEP);
     let Some(st) = app.session.documents().get(idx) else { return };
     if st.doc.selection.is_none() {
         app.view360_ants.remove(&canvas);
@@ -404,10 +423,11 @@ pub(crate) fn ants(app: &mut PhotocraftApp, ctx: &egui::Context, painter: &egui:
         };
         let (edges, bbox) = edges(&m, w, h);
         let texture = app.view360_ants.remove(&canvas).and_then(|a| a.texture);
-        app.view360_ants.insert(canvas, Ants { key, edges, bbox, texture, phase: u32::MAX });
+        app.view360_ants.insert(canvas, Ants { key, edges, bbox, texture, phase: u32::MAX, seen: now });
     }
     let colors = super::view360::colors(ctx);
     let Some(a) = app.view360_ants.get_mut(&canvas) else { return };
+    a.seen = now;
     if a.edges.is_empty() {
         return;
     }

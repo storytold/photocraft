@@ -220,6 +220,10 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
     if !on && app.view360_stroke.as_ref().is_some_and(|s| Some(s.doc) == doc) {
         app.view360_stroke = None;
     }
+    // So does a selection drag: it was drawn in the view's camera, which a later view won't have.
+    if !on && was_on {
+        super::view360_select::cancel_live(app.ctx());
+    }
     if on && !was_on {
         // The Navigator outlines what the view sees on the flat image.
         if let Some(Err(e)) = crate::panel_docking::command(app, "window.panel.navigator", &json!({"show": true})) {
