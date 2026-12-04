@@ -62,6 +62,9 @@ impl Session {
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
             crate::group_options::GroupOptions::parse(id, params)?;
         }
+        if id == "layer.new.layerFromBackground" {
+            crate::extra_cmds::precheck_layer_from_background(self, params)?;
+        }
         // A command that takes `"layer"` (an id or a name, as it resolves it) fails on one the
         // document doesn't have.
         if spec.params.contains("\"layer\":id")

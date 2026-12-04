@@ -86,8 +86,14 @@ fn build(brush: &BrushSettings) -> BrushTip {
     {
         return BrushTip::new(size, BrushTipOutline::traced(TipRings::new(normal), TipRings::new(full)));
     }
-    let normal = photocraft_paint::half_coverage_radius(brush.size / 2.0, brush.hardness).max(1.0);
-    BrushTip::round(size, f64::from(normal))
+    // The reference application's rings for a round tip of radius r and hardness h, fitted to its measured widths
+    // (#16831): Normal at r (0.68 + 0.30 h), a little inside the nominal edge; Full Size at r (1 + 0.5 (1 - h)),
+    // out to most of the soft falloff. Full Size may cut through the dab's faint outer tail.
+    let radius = size / 2.0;
+    let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
+    let normal = (radius * (0.68 + 0.30 * hardness)).max(1.0);
+    let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
+    BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
 
 /// The tip's axes for the pen's pose, in document space before the view: the brush angle from the shape dynamics
@@ -178,3 +184,7 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>) -> Cursor {
 #[cfg(test)]
 #[path = "../canvas/eraser_block_caps_lock_cursor_tests.rs"]
 mod eraser_block_caps_lock_cursor_tests;
+
+#[cfg(test)]
+#[path = "brush_cursor_soft_size_tests.rs"]
+mod brush_cursor_soft_size_tests;
