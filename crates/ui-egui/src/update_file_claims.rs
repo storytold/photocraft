@@ -162,7 +162,7 @@ pub struct UpdateDestinationClaim {
     path: String,
     resolved: PathBuf,
     parent: (u64, u64),
-    _directory: Arc<File>,
+    directory: Mutex<Option<Arc<File>>>,
     _parents: Vec<CloseHandleGuard<HFILE>>,
     name: Arc<File>,
     original: Option<UpdateDocumentClaim>,
@@ -342,7 +342,11 @@ impl UpdateFileOwnership {
         Ok(())
     }
 
-    pub fn publish_with_reservation<T>(&self, claim: &UpdateDocumentClaim, publish: impl FnOnce(&UpdateDocumentClaim) -> Result<T, String>) -> Result<T, String> {
+    pub fn publish_with_reservation<T>(
+        &self,
+        claim: &UpdateDocumentClaim,
+        publish: impl FnOnce(&UpdateDocumentClaim) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.reserve_for_updated_editor(claim.handoff_reservation().clone()).map_err(|error| error.to_string())?;
         let result = publish(claim);
         if result.is_err() {
@@ -520,13 +524,16 @@ impl UpdateFileOwnership {
             path: path.to_owned(),
             resolved,
             parent,
-            _directory: directory,
+            directory: Mutex::new(Some(directory)),
             _parents: parents,
             name,
             original,
             mode,
         };
         claim.check()?;
+        if claim.has_existing_file() {
+            return Err(io::Error::new(ErrorKind::AlreadyExists, tl!("Choose an unused filename with Save As while the update is active.")));
+        }
         Ok(claim)
     }
 
@@ -645,21 +652,35 @@ impl UpdateDestinationClaim {
         Ok(())
     }
 
+    fn with_directory<T>(&self, operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let directory = self.directory.lock().map_err(|_| io::Error::other("the update save reservation stopped"))?;
+        if directory.is_none() {
+            return Err(invalid("the reserved save was already published"));
+        }
+        operation()
+    }
+
     pub fn write_bytes(&self, bytes: &[u8], progress: &dyn Fn(f32)) -> io::Result<GuardedPublication> {
-        photocraft_format::atomic::atomic_write_guarded(&self.resolved, bytes, progress, &|| self.check(), self.mode != UpdateSaveMode::Ordinary)
+        let restricted = self.mode != UpdateSaveMode::Ordinary;
+        if restricted && !photocraft_format::is_pcraft(bytes) {
+            return Err(invalid("the new file must use PhotoCraft format"));
+        }
+        self.with_directory(|| photocraft_format::atomic::atomic_write_guarded(&self.resolved, bytes, progress, &|| self.check(), restricted))
     }
 
     pub fn write_encoded(&self, encoded: &photocraft_io::Encoded, progress: &dyn Fn(f32)) -> io::Result<GuardedPublication> {
         match encoded {
             photocraft_io::Encoded::Bytes(bytes) => self.write_bytes(bytes, progress),
             photocraft_io::Encoded::Psd(_) if self.mode != UpdateSaveMode::Ordinary => Err(invalid("the new file must use PhotoCraft format")),
-            photocraft_io::Encoded::Psd(_) => photocraft_format::atomic::atomic_write_stream_guarded(
-                &self.resolved,
-                encoded.encoded_len().unwrap_or(0),
-                progress,
-                &mut |file| encoded.write_to(file),
-                &|| self.check(),
-            ),
+            photocraft_io::Encoded::Psd(_) => self.with_directory(|| {
+                photocraft_format::atomic::atomic_write_stream_guarded(
+                    &self.resolved,
+                    encoded.encoded_len().unwrap_or(0),
+                    progress,
+                    &mut |file| encoded.write_to(file),
+                    &|| self.check(),
+                )
+            }),
         }
     }
 
@@ -667,6 +688,10 @@ impl UpdateDestinationClaim {
         let report = |error: io::Error| {
             crate::i18n::fmt(tl!("The file was written. PhotoCraft could not renew its update claim: {error}"), &[("error", &error.to_string())])
         };
+        let mut directory = self.directory.lock().map_err(|_| report(io::Error::other("the update save reservation stopped")))?;
+        if directory.is_none() {
+            return Err(report(invalid("the reserved save was already published")));
+        }
         let GuardedPublication { file: writer, durability } = publication;
         let written = photocraft_io::FileIdentity::of_handle(&writer).map_err(report)?;
         self.check_mapping().map_err(report)?;
@@ -682,6 +707,8 @@ impl UpdateDestinationClaim {
         let identity = photocraft_io::FileIdentity::of_handle(&file).map_err(report)?;
         let mut claim = self.owner.pin_document(&self.path, &self.resolved, self.parent, Arc::clone(&self.name), file, identity).map_err(report)?;
         claim.receiver_draft = self.mode.creates_receiver_file() || self.original.as_ref().is_some_and(|original| original.receiver_draft);
+        // Keep the document's claim, but allow a durability retry to take the directory lease.
+        drop(directory.take());
         Ok(match (durability, digest) {
             (Ok(()), _) => VerifiedUpdateSave::Durable(claim),
             (Err(error), Some(digest)) => {
@@ -902,25 +929,33 @@ mod tests {
 
         assert!(receiver.reserve_save(&path(&original), None, UpdateSaveMode::RecoveredCopy).is_err());
         assert!(receiver.reserve_save(&path(&existing), None, UpdateSaveMode::RecoveredCopy).is_err());
+        let document =
+            photocraft_doc::Document::new("recovered draft", photocraft_geom::Size::new(4, 4), photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8);
+        let bytes = photocraft_format::save_to_bytes(&document, &Default::default()).map_err(io::Error::other)?;
         let destination = receiver.reserve_save(&path(&arrived), None, UpdateSaveMode::RecoveredCopy)?;
         fs::write(&arrived, b"separate file arrived")?;
-        assert!(destination.write_bytes(b"must not replace", &|_| {}).is_err());
+        assert!(destination.write_bytes(&bytes, &|_| {}).is_err());
         assert_eq!(fs::read(arrived)?, b"separate file arrived");
         drop(destination);
 
         let destination = receiver.reserve_save(&path(&copy), None, UpdateSaveMode::RecoveredCopy)?;
-        let publication = destination.write_bytes(b"recovered draft", &|_| {})?;
-        let VerifiedUpdateSave::Durable(claim) = destination.published(publication).map_err(io::Error::other)? else {
-            panic!("the expected fixture save was not durable");
+        let wrong_format = photocraft_io::Encoded::Bytes(b"not a PhotoCraft document".to_vec());
+        assert_eq!(destination.write_encoded(&wrong_format, &|_| {}).unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert!(!copy.exists());
+        let mut publication = destination.write_bytes(&bytes, &|_| {})?;
+        publication.durability = Err(io::Error::other("injected directory flush failure"));
+        let VerifiedUpdateSave::Unconfirmed { file, .. } = destination.published(publication).map_err(io::Error::other)? else {
+            panic!("the save should require durability confirmation");
         };
-        drop(destination);
+        let claim = file.confirm_file()?;
+        assert_eq!(destination.write_bytes(&bytes, &|_| {}).unwrap_err().kind(), ErrorKind::InvalidInput);
         assert!(receiver.reserve_destination(&path(&existing), Some(&claim)).is_err());
         let peer = UpdateFileOwnership::new(directory.path())?;
         assert!(peer.claim_document(&path(&copy)).is_err());
 
-        let destination = receiver.reserve_destination(&path(&copy), Some(&claim))?;
-        assert_eq!(destination.write_bytes(b"continued edits", &|_| {}).unwrap_err().kind(), ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(copy)?, b"recovered draft");
+        let error = receiver.reserve_destination(&path(&copy), Some(&claim)).err().expect("the occupied name must be refused at reservation");
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(copy)?, bytes);
         assert_eq!(fs::read(original)?, b"current original");
         assert_eq!(fs::read(existing)?, b"other file");
         Ok(())
@@ -970,7 +1005,7 @@ mod tests {
             assert!(matches!(retained.reserve_destination(&path(file), None), Err(error) if error.kind() == ErrorKind::WouldBlock));
         }
         assert!(retained.claim_document(&path(&separate)).is_ok());
-        assert!(retained.reserve_destination(&path(&separate), None).is_ok());
+        assert!(retained.reserve_destination(&path(&directory.path().join("unused.pcraft")), None).is_ok());
         let recovery_writer = UpdateFileOwnership::new(directory.path())?;
         assert!(recovery_writer.claim_document(&path(&original)).is_ok());
         Ok(())
