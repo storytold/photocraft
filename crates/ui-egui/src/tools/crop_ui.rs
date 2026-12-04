@@ -318,7 +318,7 @@ pub(super) fn default_trim_frame(app: &PhotocraftApp) -> Option<CropBox> {
     let tool = &app.canvas_tools.crop.tool;
     let session = tool.session();
     if app.ui.tool != Tool::Crop
-        || !settings.delete_pixels
+        || !(settings.delete_pixels || delete_forced(app))
         || settings.ratio != CropRatio::Free
         || !session.is_default()
         || session.from_selection()
