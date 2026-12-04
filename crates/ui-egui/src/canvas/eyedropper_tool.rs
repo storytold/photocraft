@@ -27,6 +27,10 @@ use crate::PhotocraftApp;
 mod cmyk_tests;
 
 #[cfg(test)]
+#[path = "../eyedropper_32bit_tests.rs"]
+mod eyedropper_32bit_tests;
+
+#[cfg(test)]
 #[path = "other_precise_cursor_tests.rs"]
 mod other_precise_cursor_tests;
 
