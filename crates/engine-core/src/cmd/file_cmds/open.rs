@@ -2,6 +2,14 @@ use super::paths::{file_name, read_file, stem, template_name};
 use super::{Arc, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
 use crate::color_cmds::ColorExt;
 
+#[cfg(test)]
+#[path = "place_locked_frame_tests.rs"]
+mod place_locked_frame_tests;
+
+#[cfg(test)]
+#[path = "place_into_frame_tests.rs"]
+mod place_into_frame_tests;
+
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
     let binding = s.batch_open.as_ref()?;
@@ -396,10 +404,24 @@ impl PlaceInput {
     fn with_file(s: &Session, name: &str, file: PlaceFile, linked: Option<String>, p: &Value) -> Result<Self> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let prefs = s.prefs();
+        let mut params = p.clone();
         let frame_id = match p.get("frame") {
             Some(Value::Bool(false)) => None,
             Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
-            _ => d.active_layer.and_then(|id| crate::frame_cmds::frame_of(&d.doc, id)),
+            _ => d.active_layer.and_then(|id| {
+                // Import Image uses implicit Place Embedded. With Lock All on the selected
+                // frame, place beside it at the canvas centre so the place transform can open.
+                let locked_frame = linked.is_none() && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all);
+                if locked_frame {
+                    if let Some(fields) = params.as_object_mut() {
+                        fields.remove("center");
+                        fields.remove("centerOnSelection");
+                    }
+                    None
+                } else {
+                    crate::frame_cmds::frame_of(&d.doc, id)
+                }
+            }),
         };
         let frame = frame_id
             .map(|id| {
@@ -414,8 +436,9 @@ impl PlaceInput {
             let [a, b, c, d, _, _] = f.transform.m;
             (a.hypot(b), c.hypot(d))
         });
-        // Not into a frame, whose image fills the frame.
-        let on_selection = if frame.is_none() && p.get("centerOnSelection").and_then(Value::as_bool) == Some(true) { selection_centre(&d.doc) } else { None };
+        // A frame placement is centred in the frame, rather than on the canvas selection.
+        let on_selection =
+            if frame.is_none() && params.get("centerOnSelection").and_then(Value::as_bool) == Some(true) { selection_centre(&d.doc) } else { None };
         let approve = match p.get("approveHighMemory") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(b)) => *b,
@@ -443,7 +466,7 @@ impl PlaceInput {
                 PlaceFile::Path(_) => Some(Arc::clone(&d.doc)),
             },
             frame,
-            params: p.clone(),
+            params,
             file,
             linked,
         })
@@ -495,12 +518,26 @@ pub(crate) struct Prepared {
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
     let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, deselect } = p;
+    let embedded_frame =
+        frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
+    let label = if let Some(frame_id) = embedded_frame {
+        let filled = s.active().and_then(|st| st.doc.layer(frame_id)).and_then(Layer::children).is_some_and(|children| !children.is_empty());
+        if filled { "Replace Frame Content" } else { "Place Embedded Smart Object" }
+    } else {
+        label
+    };
+    let frame_name = embedded_frame.map(|_| format!("{layer_name} Frame"));
     let layer = Layer::new(layer_name, content);
     let id = layer.id;
     s.edit(label, move |doc, active| {
         if let Some(frame_id) = frame {
             crate::frame_cmds::put_content(doc, frame_id, layer)?;
-            *active = Some(frame_id);
+            if let Some(name) = frame_name {
+                doc.layer_mut(frame_id).ok_or(EngineError::NoLayer(frame_id))?.name = name;
+                *active = Some(id);
+            } else {
+                *active = Some(frame_id);
+            }
         } else {
             crate::layer_place::insert_new(doc, *active, layer, place_slot(doc, *active));
             *active = Some(id);

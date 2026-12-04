@@ -41,7 +41,8 @@ fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId>
         }
         // An artboard clips its layers to the board (#1531): pixels past its edge aren't shown,
         // so they can't be picked. The board itself is hit anywhere on it, below its layers
-        // (the walk lists them first), as a Photoshop click on an empty spot selects the board.
+        // (the walk lists them first), so the right-click list names it; Auto-Select stops there
+        // and picks nothing (`pick_target`, #18150).
         let board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|t| t.artboard());
         if board.is_some_and(|a| !a.rect.contains(x, y)) {
             continue;
@@ -98,11 +99,17 @@ pub fn move_auto_select_target(doc: &Document, x: i32, y: i32, group: bool) -> O
 
 /// Choose the topmost hit eligible for selection before resolving its group. An effective Lock
 /// All excludes a layer from selection here. Move Auto-Select also skips effective Position locks.
+/// A board is never picked: a press on a spot of a board where no selectable layer has pixels
+/// picks nothing, so the Move tool deselects every layer and moves nothing (#18150).
 fn pick_target(doc: &Document, x: i32, y: i32, group: bool, move_auto_select: bool) -> Option<LayerId> {
+    let is_board = |id: LayerId| doc.layer(id).is_some_and(|l| l.artboard().is_some());
     let hit = layers_hit(doc, x, y, true).into_iter().find(|id| {
         let locks = doc.effective_locks(*id);
-        !locks.all && (!move_auto_select || !locks.position)
+        is_board(*id) || (!locks.all && (!move_auto_select || !locks.position))
     })?;
+    if is_board(hit) {
+        return None;
+    }
     Some(if group { top_group(doc, hit) } else { hit })
 }
 
@@ -230,6 +237,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "pick_artboard_empty_spot_tests.rs"]
+mod pick_artboard_empty_spot_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -309,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_an_artboard_picks_the_board_or_the_layers_on_it() {
+    fn a_click_on_an_artboard_picks_the_layers_on_it_not_the_board() {
         // #1531: an empty spot on a board picked the Background under it, so a Move-tool drag
         // there never moved the board.
         let mut s = crate::session();
@@ -332,8 +343,8 @@ mod tests {
             |s: &mut Session, x: i32, y: i32, target: &str| s.execute("layer.pickAt", json!({"x": x, "y": y, "target": target})).unwrap()["layer"].clone();
         assert_eq!(pick(&mut s, 5, 5, "layer"), a.0, "the layer on the board");
         assert_eq!(pick(&mut s, 5, 5, "group"), a.0, "Group mode stops inside the board");
-        assert_eq!(pick(&mut s, 20, 20, "layer"), board, "an empty spot on the board picks the board");
-        assert_eq!(s.active().unwrap().active_layer, Some(LayerId(board)));
+        // #18150: an empty spot on the board picks nothing, neither the board nor the layer under it.
+        assert_eq!(pick(&mut s, 20, 20, "layer"), Value::Null, "an empty spot on the board picks nothing");
         assert_eq!(pick(&mut s, 33, 33, "layer"), bg.0, "off the board: the Background, not A's clipped pixels");
         let list = s.execute("layer.pickAt", json!({"x": 5, "y": 5, "list": true})).unwrap();
         let ids: Vec<u64> = list["layers"].as_array().unwrap().iter().map(|l| l["layer"].as_u64().unwrap()).collect();
