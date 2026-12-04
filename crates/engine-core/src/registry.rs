@@ -135,6 +135,13 @@ pub fn list_entry(s: &Session, c: &CommandSpec, reason: Option<String>) -> Value
 /// say "RAW Develop" (#12403).
 pub(crate) const SEARCH_KEYWORDS: &[(&str, &str)] = &[
     ("select.rect", "Rectangular Marquee, Elliptical Marquee (\"ellipse\":true), ellipse, oval, circle, Single Row/Column Marquee (\"line\")"),
+    ("image.imageRotation.180", "Rotate Canvas, Image Rotation"),
+    ("image.imageRotation.90cw", "Rotate Canvas, Image Rotation"),
+    ("image.imageRotation.90ccw", "Rotate Canvas, Image Rotation"),
+    ("edit.transform.rotate180", "Layer Rotation"),
+    ("edit.transform.rotate90Cw", "Layer Rotation"),
+    ("edit.transform.rotate90Ccw", "Layer Rotation"),
+    ("image.rotation.arbitrary", "Rotate Canvas, Image Rotation"),
     ("filter.cameraRaw", "Camera Raw Filter"),
     ("edit.preferences.rawDefaults", "Camera Raw Defaults"),
 ];
