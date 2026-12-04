@@ -425,12 +425,11 @@ jobs:
           toolchain: ${{ steps.rust.outputs.toolchain }}
           targets: ${{ steps.rust.outputs.targets }}
           components: ${{ steps.rust.outputs.components }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: storytold/craft-common-actions/actions/rust-cache@main
         with:
-          prefix-key: v1-rust
-          key: ci-web
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
+          cache-version: v2
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+          align-environment: "true"
       # Checksum-verified, as in release.yml's web build.
       - name: Install trunk
         uses: storytold/craft-common-actions/actions/install-trunk@main
