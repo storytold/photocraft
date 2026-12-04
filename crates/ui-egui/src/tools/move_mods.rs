@@ -197,6 +197,10 @@ pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
         return;
     }
     let from = if duplicate_first { duplicate(app) } else { None };
+    // The copy failed (its alert is in the status line): the originals stay where they are.
+    if duplicate_first && from.is_none() {
+        return;
+    }
     let revision = app.session.active().map(|st| st.revision);
     // `nest`: after every press a layer moved onto or off an artboard changes board, as after a
     // drag (#18153).

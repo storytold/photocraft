@@ -593,7 +593,7 @@ pub use shortcuts::{
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
-pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, is_color, is_hidden, parse_hex, range};
+pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, parse_hex, range};
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
 use validate::{check_value, get_path, keyed, set_path};
@@ -1440,9 +1440,10 @@ impl MenuCustomization {
     }
 }
 
-/// Edit › Toolbar: the toolbar's group layout (tool names as in `ui.set {tool}`), plus the older
-/// flat `hidden` list.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Edit › Toolbar: the toolbar's group layout (tool names as in `ui.set {tool}`), the older flat
+/// `hidden` list, and the four Show flags that say which of the toolbar's further items it draws
+/// (#14622).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToolbarCustomization {
     /// Tools taken off the toolbar one by one (the Keyboard Shortcuts dialog's Toolbar tab). The
@@ -1454,6 +1455,24 @@ pub struct ToolbarCustomization {
     /// Extra Tools: groups that get no slot of their own. Like `toolbar`, `null` is the default
     /// (stored as such, so `prefs.reset` of one path finds its default).
     pub extras: Option<Vec<Vec<String>>>,
+    /// Draw the "…" (Edit Toolbar…) slot after the last tool slot, which opens the drawer listing
+    /// the tools that get no slot of their own.
+    pub show_more: bool,
+    /// Draw the foreground/background colour chips in the toolbar's footer.
+    pub show_colors: bool,
+    /// Draw the Quick Mask button in the toolbar's footer.
+    pub show_quick_mask: bool,
+    /// Draw the Screen Mode button in the toolbar's footer.
+    pub show_screen_mode: bool,
+}
+
+impl Default for ToolbarCustomization {
+    /// The default layout with every item shown. The Show flags are on here, so a settings file
+    /// written before they existed loads all-on and `edit.toolbar {"reset": true}` turns them all
+    /// on again (#14622).
+    fn default() -> Self {
+        Self { hidden: Vec::new(), toolbar: None, extras: None, show_more: true, show_colors: true, show_quick_mask: true, show_screen_mode: true }
+    }
 }
 
 /// The default toolbar layout: one group per slot, in toolbar order (the same as the toolbar's
@@ -1764,6 +1783,11 @@ impl Preferences {
 
     /// Set a value by dotted path, validating it. Unknown paths and wrong types are errors.
     pub fn set(&mut self, path: &str, value: Value) -> std::result::Result<(), String> {
+        self.set_inner(path, value, false)
+    }
+
+    /// The preferences command validates grid spacing after applying the whole batch.
+    fn set_inner(&mut self, path: &str, value: Value, defer_gridline_range: bool) -> std::result::Result<(), String> {
         // `set_path` skips empty segments, so `.alternateShortcuts.x` would reach the typed state
         // below the per-path validators above; refuse such paths instead.
         if path.split('.').any(str::is_empty) {
@@ -1816,6 +1840,12 @@ impl Preferences {
         if let Some(theme) = legacy_theme {
             next.interface.set_legacy_theme(&theme)?;
         }
+        if !defer_gridline_range
+            && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")
+                || self.guides_grid_and_slices.grid_unit != next.guides_grid_and_slices.grid_unit)
+        {
+            validate::check_gridline_range(&next.guides_grid_and_slices)?;
+        }
         *self = next;
         Ok(())
     }
@@ -1858,6 +1888,12 @@ impl Preferences {
         let mut root = self.to_json();
         set_path(&mut root, path, def)?;
         *self = serde_json::from_value(root).map_err(|e| e.to_string())?;
+        if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {
+            // Resetting just one field can pair its default with a unit or spacing outside that unit's range.
+            let grid = &mut self.guides_grid_and_slices;
+            let (lo, hi) = gridline_range(grid.grid_unit);
+            grid.gridline_every = grid.gridline_every.clamp(lo, hi);
+        }
         if let Some(favorites) = favorites {
             self.type_.favorite_fonts = favorites;
         }

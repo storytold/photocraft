@@ -100,6 +100,7 @@ fn alt_drag_of_a_linked_layer_copies_its_partners_and_moves_only_the_copies() {
     assert_eq!(st.history.undo_label(), Some("Move"));
     let groups = |id| st.doc.layer(id).unwrap().link_group;
     assert!(copies.iter().all(|c| groups(*c).is_none() || groups(*c) != groups(l1)), "no copy is linked with the originals");
+    assert!(groups(copies[0]).is_some() && groups(copies[0]) == groups(copies[1]), "the copies are linked with each other");
 
     assert!(app.session.undo());
     assert_eq!(stack(&app), before, "one undo takes the copies back");
@@ -136,4 +137,13 @@ fn alt_nudge_of_a_linked_layer_leaves_the_originals_too() {
     assert_eq!((bounds(&app, ids[0]), bounds(&app, ids[1])), (r1, r2), "the originals stay");
     let copies: Vec<LayerId> = stack(&app).into_iter().filter(|id| !before.contains(id)).collect();
     assert_eq!(copies.iter().map(|c| bounds(&app, *c)).collect::<Vec<_>>(), [moved(r1, 1, 0), moved(r2, 1, 0)]);
+}
+
+/// `withLinks` on one layer without partners is the plain copy: it takes the typed name.
+#[test]
+fn with_links_on_a_lone_layer_keeps_the_typed_name() {
+    let (mut app, ids) = app_with(&[Rect::new(8, 8, 24, 24)]);
+    select(&mut app, &ids);
+    let copy = app.run("layer.duplicate", json!({"withLinks": true, "name": "Copy A"})).unwrap()["layer"].as_u64().unwrap();
+    assert_eq!(name(&app, LayerId(copy)), "Copy A");
 }

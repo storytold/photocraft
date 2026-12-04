@@ -657,6 +657,14 @@ mod blend_viewport_gpu_tests;
 mod pixel_alignment_tests;
 
 #[cfg(test)]
+#[path = "canvas/crop_overlay_line_look_tests.rs"]
+mod crop_overlay_line_look_tests;
+
+#[cfg(test)]
+#[path = "canvas/crop_orientation_shared_tests.rs"]
+mod crop_orientation_shared_tests;
+
+#[cfg(test)]
 mod multi_channel_ui_tests {
     use super::*;
     fn app() -> Box<PhotocraftApp> {
