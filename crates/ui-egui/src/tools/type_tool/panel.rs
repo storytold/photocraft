@@ -58,17 +58,17 @@ pub fn character_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bo
 }
 
 /// The Character and/or Paragraph sections.
-fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, paragraph: bool, show_defaults: bool) {
-    if !show_defaults && target(app).is_none() {
+fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, paragraph: bool, standalone_panel: bool) {
+    if !standalone_panel && target(app).is_none() {
         return;
     }
     let unit = values::doc_unit(app);
     if character {
         // Only the Character panel has the anti-aliasing select; Properties has it in Type Options.
-        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, show_defaults));
+        Section::new(tl!("Character")).show(ui, |ui, _| character_controls(app, ui, unit, standalone_panel));
     }
     if paragraph {
-        Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit));
+        Section::new(tl!("Paragraph")).show(ui, |ui, _| paragraph_controls(app, ui, unit, standalone_panel));
     }
 }
 
@@ -120,8 +120,8 @@ fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     values::apply_bar_events(app, &edits);
 }
 
-fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit) {
-    let shown = values::paragraph_values(app);
+fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
+    let shown = if standalone_panel { values::paragraph_panel_values(app) } else { values::paragraph_values(app) };
     let vertical = values::orientation(app) == TextOrientation::Vertical;
     // PhotoCraft's layout does not hyphenate (#6710): the check box stays hidden.
     let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).hyphenate(false).show(ui);

@@ -115,6 +115,10 @@ pub struct CanvasToolMenu {
     /// Opened with the Content-Aware Move tool inside the active selection (#12194).
     #[serde(default)]
     pub inside_selection: bool,
+    /// The active layer is a pixel layer other than the Background (the case measured for the Quick
+    /// Selection menu without a selection, #12935).
+    #[serde(default)]
+    pub pixel_layer: bool,
     /// Opened with the Delete Anchor Point or Convert Point tool, or the Pen (#12771, #12744,
     /// #12915), over an anchor or a segment of the targeted path: the engine command that entry
     /// runs and its params. It heads the path menu, above a separator. The third part is the
@@ -668,6 +672,67 @@ pub const NO_SELECTION_MENU: &[Row] = &[
     Some(("Load Selection…", "select.loadSelection")),
 ];
 
+/// The Magic Wand's rows that set the options bar's selection mode (#11783).
+pub const WAND_ADD: &str = "canvasMenu.wand.addToSelection";
+pub const WAND_SUBTRACT: &str = "canvasMenu.wand.subtractFromSelection";
+pub const WAND_INTERSECT: &str = "canvasMenu.wand.intersectSelection";
+
+/// The Magic Wand's menus: its Sample Sizes (the current one checked) head both (#11783).
+macro_rules! wand_menu {
+    ($($row:expr),* $(,)?) => {
+        &[
+            Some(("Point Sample", "canvasMenu.wand.size.1")),
+            Some(("3 by 3 Average", "canvasMenu.wand.size.3")),
+            Some(("5 by 5 Average", "canvasMenu.wand.size.5")),
+            Some(("11 by 11 Average", "canvasMenu.wand.size.11")),
+            Some(("31 by 31 Average", "canvasMenu.wand.size.31")),
+            Some(("51 by 51 Average", "canvasMenu.wand.size.51")),
+            Some(("101 by 101 Average", "canvasMenu.wand.size.101")),
+            None,
+            $($row),*
+        ]
+    };
+}
+
+/// The Magic Wand's context menu with a selection, in the reference application's order (#11783).
+pub const WAND_SELECTION_MENU: &[Row] = wand_menu![
+    Some(("Add To Selection", WAND_ADD)),
+    Some(("Subtract From Selection", WAND_SUBTRACT)),
+    Some(("Intersect Selection", WAND_INTERSECT)),
+    None,
+    Some(("Grow", "select.grow")),
+    Some(("Similar", "select.similar")),
+    None,
+    Some(("Deselect", "select.deselect")),
+    Some(("Select Inverse", "select.inverse")),
+    Some(("Feather…", "select.modify.feather")),
+    Some(("Select and Mask…", "select.selectAndMask")),
+    None,
+    Some(("Save Selection…", "select.saveSelection")),
+    Some(("Make Work Path…", "select.toWorkPath")),
+    None,
+    Some(("Layer Via Copy", "layer.new.layerViaCopy")),
+    Some(("Layer Via Cut", "layer.new.layerViaCut")),
+    None,
+    Some(("Last Filter", "filter.lastFilter")),
+    None,
+    Some(("Fade…", "edit.fade")),
+];
+
+/// The Magic Wand's context menu with nothing selected (#11783).
+pub const WAND_NO_SELECTION_MENU: &[Row] =
+    wand_menu![Some(("Select All", "select.all")), None, Some(("Color Range…", "select.colorRange")), Some(("Load Selection…", "select.loadSelection"))];
+
+/// The Sample Size a Magic Wand menu row sets, in pixels.
+fn wand_size(command: &str) -> Option<u32> {
+    command.strip_prefix("canvasMenu.wand.size.")?.parse().ok().filter(|n| photocraft_engine::sample_cmds::SAMPLE_SIZES.contains(n))
+}
+
+/// Is `menu` the Magic Wand's own menu (not the pasteboard or guide menu it can also open)?
+fn is_wand(menu: &CanvasToolMenu) -> bool {
+    menu.tool == Tool::MagicWand && menu.kind == MenuKind::Tool
+}
+
 /// Photoshop's generic layer menu, in its order for a pixel layer without a selection: the Count
 /// tool's canvas menu on a marker or off one (#11772), the Red Eye and Object Selection (#12866)
 /// tools' without a selection, and the Horizontal Type tool's away from text (#12042). Each row is
@@ -723,8 +788,9 @@ fn patch_mode(command: &str) -> Option<&'static str> {
 }
 
 /// The selection menu as measured in the reference application with the Red Eye tool (#12577),
-/// the Object Selection tool (#12866) and the Horizontal Type tool away from text (#12042): no
-/// Distort or Perspective, and Delete and Fill Selection after the fills.
+/// the Object Selection tool (#12866), the Quick Selection tool (#12935) and the Horizontal Type
+/// tool away from text (#12042): no Distort or Perspective, and Delete and Fill Selection after
+/// the fills.
 pub const MEASURED_SELECTION_MENU: &[Row] = selection_menu![
     None,
     Some(("Fill…", "edit.fill")),
@@ -1266,6 +1332,8 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 if menu.has_path { SHAPE_MENU } else { SHAPE_MENU_NO_PATH }
             } else if sampler_menu(menu) {
                 SAMPLER_MENU
+            } else if menu.tool == Tool::MagicWand {
+                if menu.has_selection { WAND_SELECTION_MENU } else { WAND_NO_SELECTION_MENU }
             } else if menu.tool == Tool::Count {
                 COUNT_MENU
             } else if menu.tool == Tool::VerticalTypeMask {
@@ -1276,6 +1344,11 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 // menu bar's.
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
             } else if matches!(menu.tool, Tool::RedEye | Tool::ObjectSelection | Tool::Type) {
+                if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
+            } else if menu.tool == Tool::QuickSelection && (menu.has_selection || menu.pixel_layer) {
+                // #12935: the same rows as Object Selection, but without a selection measured over
+                // a pixel layer only; over the Background, type or shape layers it keeps the
+                // selection tools' menu.
                 if menu.has_selection { MEASURED_SELECTION_MENU } else { COUNT_MENU }
             } else if menu.tool == Tool::Eyedropper {
                 EYEDROPPER_MENU
@@ -1308,6 +1381,7 @@ pub(crate) fn mode_checked(app: &PhotocraftApp, menu: &CanvasToolMenu, command: 
         MenuKind::Pasteboard => pasteboard_choice(command) == Some(app.session.prefs().interface.canvas_color),
         MenuKind::TypeEdit { .. } | MenuKind::TypeLayer { .. } => type_checked(app, command),
         _ if is_eyedropper(menu) => eyedropper_size(command).is_some_and(|n| app.ui.tool_options.eyedropper.size.pixels() == n),
+        _ if is_wand(menu) => wand_size(command).is_some_and(|n| app.ui.tool_options.magic_wand_sample_size == n),
         _ => false,
     }
 }
@@ -1584,6 +1658,10 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     if sampler_menu(menu) {
         return command == SAMPLER_DELETE && menu.sampler.is_some() && sampler_current(app, menu);
     }
+    // The Magic Wand's size and selection-mode rows set the options bar: always enabled (#11783).
+    if is_wand(menu) && (wand_size(command).is_some() || matches!(command, WAND_ADD | WAND_SUBTRACT | WAND_INTERSECT)) {
+        return true;
+    }
     // The Patch mode rows set the options bar's mode; Use Pattern waits for a pattern patch (#12122).
     if menu.tool == Tool::Patch && (patch_mode(command).is_some() || command == PATCH_USE_PATTERN) {
         return inside_selection(menu) && patch_mode(command).is_some();
@@ -1701,6 +1779,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
         sampler_at: None,
         color: None,
         inside_selection: false,
+        pixel_layer: false,
         point: None,
     };
     match kind {
@@ -1813,6 +1892,9 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
         menu.point = point.filter(|(target, hit)| pen_point_allowed(app, *target, hit)).and_then(|(target, hit)| point_at(app, target, hit));
     }
     menu.inside_selection = splits_at_selection(menu.tool) && selected_at(app, doc);
+    menu.pixel_layer = app.session.active().is_some_and(|st| {
+        st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)) && !st.doc.is_background(l.id))
+    });
     if menu.tool == Tool::ColorSampler {
         menu.sampler = crate::analysis::sampler_at(app, doc); // PLAN: assumed name `analysis::sampler_at` (tools-w53)
         menu.sampler_at = menu.sampler.and_then(|i| Some((app.session.active_index()?, *app.session.active()?.color_samplers.get(i)?)));
@@ -1868,6 +1950,7 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
                 app.run(&id, params).map(|_| ())
             }
             MenuKind::Tool if is_eyedropper(&menu) => choose_eyedropper(app, ctx, &menu, command),
+            MenuKind::Tool if is_wand(&menu) && is_wand_row(command) => choose_wand(app, command),
             // A Patch mode row sets the options bar's Source / Destination choice (#12122).
             MenuKind::Tool if patch_mode(command).is_some() => {
                 app.ui.tool_options.patch_mode = patch_mode(command).unwrap_or("source").into();
@@ -1885,6 +1968,32 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
+}
+
+/// The Magic Wand's own rows (#11783): the sizes, the selection-mode rows and Grow / Similar.
+fn is_wand_row(command: &str) -> bool {
+    wand_size(command).is_some() || matches!(command, WAND_ADD | WAND_SUBTRACT | WAND_INTERSECT | "select.grow" | "select.similar")
+}
+
+/// A Magic Wand row of [`is_wand_row`]: a size sets the Sample Size and a selection-mode row the
+/// mode, both shared with the options bar; Grow / Similar run with the wand's Tolerance and Sample
+/// All Layers.
+fn choose_wand(app: &mut PhotocraftApp, command: &str) -> Result<(), String> {
+    if let Some(size) = wand_size(command) {
+        app.ui.tool_options.magic_wand_sample_size = size;
+        return Ok(());
+    }
+    app.ui.selection_mode = match command {
+        WAND_ADD => 1,
+        WAND_SUBTRACT => 2,
+        WAND_INTERSECT => 3,
+        _ => {
+            let o = &app.ui.tool_options;
+            let p = json!({"tolerance": o.tolerance, "sampleAllLayers": o.sample_all.magic_wand});
+            return app.run(command, p).map(|_| ());
+        }
+    };
+    Ok(())
 }
 
 /// An Eyedropper row (#11747): a size sets the Sample Size (shared with the options bar); a Copy
@@ -2078,11 +2187,8 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
     out
 }
 
-/// Takes an ordinary Eyedropper right-click in an inactive tile and samples supported RGB content.
+/// Takes an ordinary Eyedropper right-click in an inactive tile without changing the active document.
 fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, request: ContextRequest) -> bool {
-    use photocraft_engine::channel_cmds::ChannelTarget;
-    use photocraft_engine::sample_cmds::{SampleLayers, sample_color_at};
-
     if request.source != ContextSource::Pointer
         || request.mods != Mods::NONE
         || !matches!(canvas.press.phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Secondary)
@@ -2092,23 +2198,21 @@ fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, requ
     let Some(idx) = crate::canvas::document_area::inactive_tiled_document(app, canvas.response.id) else { return false };
     // Once the inactive tile owns the click, an unavailable sample must not open a menu for the active document.
     let Some(space) = canvas.space.as_ref().filter(|space| space.view.rect.contains(request.at)) else { return true };
-    let st = &app.session.documents()[idx];
     let point = space.view.to_doc(request.at);
-    if st.doc.mode != ColorMode::Rgb
-        || st.channel_view.target != ChannelTarget::Composite
-        || st.doc.quick_mask.is_some()
-        || photocraft_engine::mask_view_cmds::current(st).is_some()
-    {
+    let size = app.session.documents()[idx].doc.size;
+    if !(0.0..f64::from(size.width)).contains(&point.x) || !(0.0..f64::from(size.height)).contains(&point.y) {
         return true;
     }
-    let options = app.ui.tool_options.eyedropper;
-    let Some(source) = SampleLayers::parse(options.source.id()) else { return true };
-    // Like document.sampleColor, use the document's active layer and device-pixel zoom for the sample box.
-    let zoom = app.ui.views.get(idx).map_or(1.0, |view| f64::from(view.zoom));
-    let [r, g, b, a] = sample_color_at(&st.doc, st.active_layer, point.x, point.y, options.size.pixels(), Some(zoom), source);
-    if a > 0.0 {
-        let _ = app.run("tools.setColors", json!({"foreground": [r, g, b, 1.0]}));
+    let Some(([r, g, b], inks)) = super::sampling::inactive_pick(app, idx, [point.x, point.y]) else {
+        app.ui.status = tl!("There is no color to sample at this point in this tile.").into();
+        app.ui.status_error = true;
+        return true;
+    };
+    let mut params = json!({"foreground": [r, g, b, 1.0]});
+    if let Some(inks) = inks {
+        params["foregroundCmyk"] = json!(inks);
     }
+    let _ = app.run("tools.setColors", params);
     true
 }
 
@@ -2248,7 +2352,13 @@ mod rectangle_menu_tests;
 mod triangle_menu_tests;
 
 #[cfg(test)]
+mod wand_menu_tests;
+
+#[cfg(test)]
 mod line_menu_tests;
+
+#[cfg(test)]
+mod quick_selection_menu_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
