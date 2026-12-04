@@ -495,6 +495,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,
     assign_profile_layers_alert::answer,
+    mode_change_vibrance::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
     open_prompt::answer_prompt,
@@ -900,6 +901,7 @@ pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub mod mask_trash_prompt;
 pub mod merge_channels_ui;
+pub(crate) mod mode_change_vibrance;
 pub mod new_doc_ui;
 pub mod new_group_ui;
 pub mod new_guide_ui;
