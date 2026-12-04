@@ -312,8 +312,7 @@ fn adjustment_of(s: &Session, id: photocraft_doc::LayerId) -> Adjustment {
     }
 }
 
-/// A Grain layer (#1748) is made, edited and undone by command at every depth and mode; there is no
-/// destructive Image › Adjustments › Grain.
+/// Grain creation, editing and undo in supported RGB documents, and atomic refusal elsewhere.
 #[test]
 fn grain_layer_by_command_at_every_depth_and_mode() {
     let flat = |s: &Session| photocraft_compose::flatten(doc(s)).px.clone();
@@ -321,15 +320,22 @@ fn grain_layer_by_command_at_every_depth_and_mode() {
         for mode in MODES {
             let what = format!("{depth} {mode}");
             let mut s = session(depth, mode);
+            let command = "layer.newAdjustmentLayer.grain";
+            if mode != "rgb" || depth == 32 {
+                let before = doc(&s).clone();
+                assert!(!s.is_enabled(command), "{what}: menu item is disabled");
+                assert!(matches!(s.execute(command, json!({"amount": 80, "size": 10})), Err(EngineError::Disabled(_, _))), "{what}: command is refused");
+                assert_eq!(doc(&s), &before, "{what}: document is unchanged");
+                continue;
+            }
             let plain = flat(&s);
-            let made = s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80, "size": 10})).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let made = s.execute(command, json!({"amount": 80, "size": 10})).unwrap_or_else(|e| panic!("{what}: {e}"));
             let id = photocraft_doc::LayerId(made["layer"].as_u64().unwrap());
             assert!(matches!(adjustment_of(&s, id), Adjustment::Grain { monochrome: true, .. }), "{what}: defaults fill the rest");
             let grainy = flat(&s);
             assert!(plain.iter().zip(&grainy).any(|(a, b)| changed(*a, *b) > 1e-3), "{what}: the grain shows");
             s.execute("layer.setAdjustment", json!({"layer": id.0, "amount": 0})).unwrap();
-            // Within half an 8-bit level: an adjustment layer's result is rounded to the document's depth (in CMYK
-            // and Lab after the trip through screen RGB), with or without grain.
+            // Allow the same half-level tolerance used for rounded adjustment results.
             let worst = plain.iter().zip(&flat(&s)).map(|(a, b)| changed(*a, *b)).fold(0.0, f32::max);
             assert!(worst <= 0.5 / 255.0 + 1e-6, "{what}: Amount 0 adds no grain ({worst})");
 

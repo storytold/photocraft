@@ -1278,34 +1278,65 @@ fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value> {
     crate::color_cmds::convert_mode(s, mode, p)
 }
 
-fn is_vibrance(layer: &Layer) -> bool {
-    matches!(layer.content, LayerContent::Adjustment(Adjustment::Vibrance { .. }))
+#[derive(Clone, Copy)]
+pub(crate) struct ModeAdjustments {
+    grain: bool,
+    vibrance: bool,
 }
 
-fn has_vibrance(layers: &[Layer]) -> bool {
-    layers.iter().any(|layer| is_vibrance(layer) || layer.children().is_some_and(has_vibrance))
+impl ModeAdjustments {
+    pub(crate) fn for_color_conversion(doc: &Document) -> Self {
+        // The separate Multichannel conversion already replaces the layer tree.
+        Self { grain: doc.mode != ColorMode::Multichannel, vibrance: doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 }
+    }
+
+    fn for_float_conversion(doc: &Document) -> Self {
+        Self { grain: doc.mode == ColorMode::Rgb && matches!(doc.depth, SampleType::U8 | SampleType::U16), ..Self::for_color_conversion(doc) }
+    }
+
+    fn includes(self, layer: &Layer) -> bool {
+        match layer.content {
+            LayerContent::Adjustment(Adjustment::Grain { .. }) => self.grain,
+            LayerContent::Adjustment(Adjustment::Vibrance { .. }) => self.vibrance,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn present_in(self, layers: &[Layer]) -> bool {
+        (self.grain || self.vibrance) && layers.iter().any(|layer| self.includes(layer) || layer.children().is_some_and(|children| self.present_in(children)))
+    }
+
+    pub(crate) fn grain_only(self) -> Self {
+        Self { vibrance: false, ..self }
+    }
+
+    fn visible_in(self, layer: &Layer) -> bool {
+        layer.visible && (self.includes(layer) || layer.children().is_some_and(|children| children.iter().any(|child| self.visible_in(child))))
+    }
 }
 
-pub(crate) fn has_rgb8_vibrance(doc: &Document) -> bool {
-    doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && has_vibrance(&doc.layers)
+/// Whether the Image › Mode menu should ask about existing adjustment layers.
+pub fn mode_change_warns_about_adjustments(doc: &Document, command: &str) -> bool {
+    match command {
+        "image.mode.grayscale" if doc.mode != ColorMode::Grayscale => ModeAdjustments::for_color_conversion(doc).present_in(&doc.layers),
+        "image.mode.cmyk" if doc.mode != ColorMode::Cmyk => ModeAdjustments::for_color_conversion(doc).grain_only().present_in(&doc.layers),
+        "image.mode.lab" if doc.mode != ColorMode::Lab => ModeAdjustments::for_color_conversion(doc).grain_only().present_in(&doc.layers),
+        "image.mode.bits32" => ModeAdjustments::for_float_conversion(doc).present_in(&doc.layers),
+        _ => false,
+    }
 }
 
-/// The two measured Image › Mode menu routes that ask about existing Vibrance layers.
-pub fn mode_change_warns_about_vibrance(doc: &Document, command: &str) -> bool {
-    matches!(command, "image.mode.grayscale" | "image.mode.bits32") && has_rgb8_vibrance(doc)
-}
-
-pub(crate) fn discard_mode_vibrance(doc: &mut Document, active: &mut Option<LayerId>) {
-    fn discard(layers: &mut Vec<Layer>) {
+pub(crate) fn discard_mode_adjustments(doc: &mut Document, active: &mut Option<LayerId>, affected: ModeAdjustments) {
+    fn discard(layers: &mut Vec<Layer>, affected: ModeAdjustments) {
         layers.retain_mut(|layer| {
             if let Some(children) = layer.children_mut() {
-                discard(children);
+                discard(children, affected);
             }
-            !is_vibrance(layer)
+            !affected.includes(layer)
         });
     }
     let parent = active.and_then(|id| doc.path_of(id)).and_then(|path| doc.layer_at(path.split_last()?.1)).map(|layer| layer.id);
-    discard(&mut doc.layers);
+    discard(&mut doc.layers, affected);
     if active.is_some_and(|id| doc.layer(id).is_none()) {
         *active = parent.or_else(|| doc.layers.last().map(|layer| layer.id));
     }
@@ -1316,16 +1347,12 @@ pub(crate) fn mode_change_flatten(p: &Value, command: &str) -> Result<bool> {
         .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| EngineError::BadParams { cmd: command.into(), msg: "`flatten` must be true or false".into() }))
 }
 
-fn visible_vibrance(layer: &Layer) -> bool {
-    layer.visible && (is_vibrance(layer) || layer.children().is_some_and(|children| children.iter().any(visible_vibrance)))
-}
-
-fn isolated_vibrance_scope(layer: &Layer) -> bool {
+fn isolated_adjustment_scope(layer: &Layer) -> bool {
     layer.blend != BlendMode::PassThrough && layer.frame.is_none() && matches!(&layer.content, LayerContent::Group(group) if group.artboard.is_none())
 }
 
 /// Include a whole clipping chain with its base, as the compositor does.
-fn vibrance_backdrop_end(layers: &[Layer]) -> usize {
+fn adjustment_backdrop_end(layers: &[Layer], affected: ModeAdjustments) -> usize {
     let mut end = 0;
     let mut start = 0;
     while let Some(base) = layers.get(start) {
@@ -1333,7 +1360,7 @@ fn vibrance_backdrop_end(layers: &[Layer]) -> usize {
         while !base.clipped && layers.get(next).is_some_and(|layer| layer.clipped) {
             next += 1;
         }
-        if base.visible && layers[start..next].iter().any(|layer| !isolated_vibrance_scope(layer) && visible_vibrance(layer)) {
+        if base.visible && layers[start..next].iter().any(|layer| !isolated_adjustment_scope(layer) && affected.visible_in(layer)) {
             end = next;
         }
         start = next;
@@ -1359,7 +1386,7 @@ fn contains_layer(layer: &Layer, id: LayerId) -> bool {
     layer.id == id || layer.children().is_some_and(|children| children.iter().any(|child| contains_layer(child, id)))
 }
 
-fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) -> Result<Surface> {
+fn render_adjustment_backdrop(doc: &Document, layers: &[Layer], isolated: bool, affected: ModeAdjustments) -> Result<Surface> {
     let mut source = doc.clone();
     source.layers = if isolated {
         let mut group = Layer::group("", layers.to_vec());
@@ -1370,8 +1397,9 @@ fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) ->
     };
     crate::color_cmds::prepare_profile_smart_layers(&mut source, false)?;
     let area = crate::pixels::layer_composite_bounds_uncropped(&source);
+    let adjustment = if affected.grain_only().present_in(layers) { "adjustment" } else { "Vibrance" };
     if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
-        return Err(EngineError::BadParams { cmd: "image.mode.bits32".into(), msg: "the Vibrance backdrop is too large to merge".into() });
+        return Err(EngineError::BadParams { cmd: "image.mode.bits32".into(), msg: format!("the {adjustment} backdrop is too large to merge") });
     }
 
     // Avoid a second 8-bit quantization. change_depth still decodes the original encoded
@@ -1379,7 +1407,7 @@ fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) ->
     let mut pixels = Surface::new(PixelFormat::RGBA32F);
     photocraft_compose::try_render_bands(&source, area, 0, |band| pixels.try_write_region(band.rect, band.px.as_flattened())).map_err(|error| {
         let (photocraft_compose::RenderBandsError::Allocation(error) | photocraft_compose::RenderBandsError::Sink(error)) = error;
-        EngineError::Other(format!("could not merge the Vibrance backdrop: {error}"))
+        EngineError::Other(format!("could not merge the {adjustment} backdrop: {error}"))
     })?;
     pixels.prune();
     Ok(pixels)
@@ -1387,10 +1415,10 @@ fn render_vibrance_backdrop(doc: &Document, layers: &[Layer], isolated: bool) ->
 
 /// Bake the affected backdrop in the original compositing scope. Pass-through groups can
 /// change layers below them. An isolated group can be merged inside its own children instead.
-fn merge_mode_vibrance(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<LayerId>, isolated: bool) -> Result<()> {
-    let end = vibrance_backdrop_end(layers);
+fn merge_mode_adjustments(doc: &Document, layers: &mut Vec<Layer>, active: &mut Option<LayerId>, isolated: bool, affected: ModeAdjustments) -> Result<()> {
+    let end = adjustment_backdrop_end(layers, affected);
     if end > 0 {
-        let pixels = render_vibrance_backdrop(doc, &layers[..end], isolated)?;
+        let pixels = render_adjustment_backdrop(doc, &layers[..end], isolated, affected)?;
         if !pixels.content_bounds().is_empty() {
             let replaces_active = active.is_some_and(|id| layers[..end].iter().any(|layer| contains_layer(layer, id)));
             let mut merged = Layer::new("Merged", LayerContent::Raster(pixels));
@@ -1415,9 +1443,9 @@ fn merge_mode_vibrance(doc: &Document, layers: &mut Vec<Layer>, active: &mut Opt
         }
     }
 
-    for layer in layers.iter_mut().filter(|layer| isolated_vibrance_scope(layer) && visible_vibrance(layer)) {
+    for layer in layers.iter_mut().filter(|layer| isolated_adjustment_scope(layer) && affected.visible_in(layer)) {
         if let Some(children) = layer.children_mut() {
-            merge_mode_vibrance(doc, children, active, true)?;
+            merge_mode_adjustments(doc, children, active, true, affected)?;
         }
     }
     Ok(())
@@ -1431,14 +1459,15 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
         return Ok(Value::Null);
     }
     s.edit("Bit Depth", |doc, active| {
-        if depth == SampleType::F32 && has_rgb8_vibrance(doc) {
+        let affected = ModeAdjustments::for_float_conversion(doc);
+        if depth == SampleType::F32 && affected.present_in(&doc.layers) {
             if mode_change_flatten(p, "image.mode.bits32")? {
                 crate::color_cmds::flatten_for_conversion(doc, active, "image.mode.bits32")?;
             } else {
                 let mut layers = doc.layers.to_vec();
-                merge_mode_vibrance(doc, &mut layers, active, false)?;
+                merge_mode_adjustments(doc, &mut layers, active, false, affected)?;
                 doc.layers = layers.into();
-                discard_mode_vibrance(doc, active);
+                discard_mode_adjustments(doc, active, affected);
             }
         }
         change_depth(doc, depth);
@@ -1699,7 +1728,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.grayscale",
             "Grayscale",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten before converting RGB 8-bit documents with a Vibrance layer)}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten before converting documents with a Grain or supported Vibrance layer)}"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Grayscale, p)
         ),
@@ -1707,7 +1736,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.cmyk",
             "CMYK Color",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten before converting documents with a Grain layer)}"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Cmyk, p)
         ),
@@ -1715,7 +1744,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.lab",
             "Lab Color",
             ["Image", "Mode"],
-            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true}"##,
+            r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten before converting documents with a Grain layer)}"##,
             has_doc,
             |s, p| convert_mode(s, ColorMode::Lab, p)
         ),
@@ -1725,7 +1754,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.mode.bits32",
             "32 Bits/Channel",
             ["Image", "Mode"],
-            r##"{"flatten":bool=false (flatten before converting RGB 8-bit documents with a Vibrance layer)}"##,
+            r##"{"flatten":bool=false (flatten before converting RGB documents with a Grain or supported Vibrance layer)}"##,
             has_doc,
             |s, p| convert_depth(s, SampleType::F32, p)
         ),
@@ -1740,6 +1769,10 @@ mod duplicate_selection_tests;
 #[cfg(test)]
 #[path = "mode_change_vibrance_layer_tests.rs"]
 mod mode_change_vibrance_layer_tests;
+
+#[cfg(test)]
+#[path = "adjust_grain_modes_tests.rs"]
+mod adjust_grain_modes_tests;
 
 #[cfg(test)]
 mod tests;

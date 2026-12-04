@@ -1,9 +1,9 @@
-//! Image › Mode confirmation for conversions that cannot keep a Vibrance layer.
+//! Image › Mode confirmation for conversions that cannot keep an adjustment layer.
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{DialogId, PromptAnswer, PromptChoice, StandardPrompt};
 use photocraft_doc::DocId;
-use photocraft_engine::image_cmds::mode_change_warns_about_vibrance;
+use photocraft_engine::image_cmds::mode_change_warns_about_adjustments;
 use serde_json::json;
 
 use super::alerts;
@@ -17,7 +17,7 @@ struct ModeChange {
 
 pub(crate) fn ask(app: &mut PhotocraftApp, command: &str) -> Option<Result<DialogId, String>> {
     let state = app.session.active()?;
-    if !mode_change_warns_about_vibrance(&state.doc, command) {
+    if !mode_change_warns_about_adjustments(&state.doc, command) {
         return None;
     }
     let prompt = StandardPrompt::custom(tl!("Changing modes will discard an adjustment layer; change mode anyway?"))
@@ -132,5 +132,48 @@ mod tests {
         assert_eq!(active.doc.depth, SampleType::F32);
         assert_eq!(active.doc.layer_count(), 1);
         assert_eq!(active.history.past_len(), before + 1);
+    }
+
+    #[test]
+    fn grain_mode_warning_routes_cancel_discard_and_flatten() {
+        let mut session = Session::new();
+        let source = Document::with_background("Grain", Size::new(12, 8), ColorMode::Rgb, SampleType::U16, Color::rgb(0.3, 0.6, 0.8));
+        session.add_document(source, None);
+        let created = session.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80})).unwrap();
+        let grain = photocraft_doc::LayerId(created["layer"].as_u64().unwrap());
+        let before = session.active().unwrap().doc.clone();
+        let steps = session.active().unwrap().history.past_len();
+        let app = PhotocraftApp::new(session, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1200.0, 800.0))
+            .with_max_steps(64)
+            .with_context(app.ctx().clone())
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, Default::default());
+
+        choose_mode(&mut h, "image.mode.cmyk");
+        h.get_by_role_and_label(Role::Button, "Cancel").click();
+        h.run_steps(4);
+        assert!(h.query_by_label_contains(QUESTION).is_none());
+        let active = h.state().session.active().unwrap();
+        assert_eq!(active.doc, before);
+        assert_eq!(active.history.past_len(), steps);
+
+        choose_mode(&mut h, "image.mode.cmyk");
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        let active = h.state().session.active().unwrap();
+        assert_eq!(active.doc.mode, ColorMode::Cmyk);
+        assert!(active.doc.layer(grain).is_none());
+        assert_eq!(active.history.past_len(), steps + 1);
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        choose_mode(&mut h, "image.mode.lab");
+        h.get_by_role_and_label(Role::Button, "Flatten").click();
+        h.run_steps(4);
+        let active = h.state().session.active().unwrap();
+        assert_eq!(active.doc.mode, ColorMode::Lab);
+        assert_eq!(active.doc.layer_count(), 1);
+        assert_eq!(active.history.past_len(), steps + 1);
     }
 }

@@ -87,7 +87,7 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
         authorize(id, &params)?;
     }
     // Ask before committing a pending Type box so cancelling the warning cannot add a history step.
-    if matches!(id, "image.mode.grayscale" | "image.mode.bits32")
+    if id.starts_with("image.mode.")
         && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty()))
         && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
     {

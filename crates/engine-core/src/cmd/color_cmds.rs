@@ -1394,11 +1394,22 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         })?;
     } else {
         s.edit("Mode Change", |doc, active| {
-            if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
-                if mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")? {
-                    flatten_for_conversion(doc, active, "image.mode.grayscale")?;
+            let adjustment_command = match mode {
+                _ if mode == doc.mode => None,
+                ColorMode::Grayscale => Some("image.mode.grayscale"),
+                ColorMode::Cmyk => Some("image.mode.cmyk"),
+                ColorMode::Lab => Some("image.mode.lab"),
+                _ => None,
+            };
+            let affected = crate::image_cmds::ModeAdjustments::for_color_conversion(doc);
+            if let Some(command) = adjustment_command
+                && affected.present_in(&doc.layers)
+            {
+                let offers_flatten = mode == ColorMode::Grayscale || affected.grain_only().present_in(&doc.layers);
+                if offers_flatten && crate::image_cmds::mode_change_flatten(p, command)? {
+                    flatten_for_conversion(doc, active, command)?;
                 } else {
-                    crate::image_cmds::discard_mode_vibrance(doc, active);
+                    crate::image_cmds::discard_mode_adjustments(doc, active, affected);
                 }
             }
             convert_document_from(doc, &untagged, &dst, intent, bpc)

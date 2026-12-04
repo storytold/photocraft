@@ -101,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Layer", "New Adjustment Layer"],
             shortcut: None,
             params: with_new_layer_options(params),
-            enabled: has_doc,
+            enabled: if kind == "grain" { crate::cmd::adjust_params::new_grain_enabled } else { has_doc },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
                 let filled;
