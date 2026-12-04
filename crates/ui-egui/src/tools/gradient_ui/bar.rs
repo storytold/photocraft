@@ -1,8 +1,8 @@
 //! The Gradient tool's options-bar cells: Mode (live Gradient or Classic gradient), the gradient swatch and the arrow
-//! that opens the gradient presets, the style, and for the Classic gradient the blend mode and Opacity, then Reverse
-//! and Dither.
+//! that opens the gradient presets, the style, then Mode and Opacity when painting a layer mask or using Classic
+//! gradient, followed by Reverse and Dither.
 
-use craft::behavior::IconId;
+use craft::behavior::{IconId, NumberCodec};
 use craft::color_ui::ui::gradient::GradientStops;
 use craft::draw::ui::gradient::{GradientFillWords, GradientStyle, GradientSwatch};
 use craft::ui::buttons::IconButton;
@@ -16,18 +16,25 @@ use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::text::NumberField;
 use photocraft_doc::BlendMode;
+use photocraft_engine::channel_cmds::ChannelTarget;
 use photocraft_engine::presets::PresetsExt;
 
 use super::{fill_layer_active, options_changed, stops};
 use crate::state::Tool;
 use crate::{PhotocraftApp, panel_docking};
 
+/// The modes a layer mask has no use for: they need colour (#18634). The reference greys them, with Behind, while a
+/// layer mask is the target.
+const COLOUR_MODES: [BlendMode; 6] =
+    [BlendMode::DarkerColor, BlendMode::LighterColor, BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity];
+
 /// The modes the Classic gradient lists, with a rule above each group: `None` is Behind, third
 /// after Normal and Dissolve, and greyed where `behind_enabled` is false (the Background, as the
-/// Paint Bucket's). The list has no Clear (#12011).
-fn blend_modes(behind_enabled: bool) -> Vec<Entry<Option<BlendMode>>> {
-    static CACHE: crate::i18n::LangCache<bool, Vec<Entry<Option<BlendMode>>>> = crate::i18n::LangCache::new();
-    CACHE.get_or_build(behind_enabled, || {
+/// Paint Bucket's). The list has no Clear (#12011). With `on_mask` (a layer mask targeted) the
+/// [`COLOUR_MODES`] are greyed too.
+fn blend_modes(behind_enabled: bool, on_mask: bool) -> Vec<Entry<Option<BlendMode>>> {
+    static CACHE: crate::i18n::LangCache<(bool, bool), Vec<Entry<Option<BlendMode>>>> = crate::i18n::LangCache::new();
+    CACHE.get_or_build((behind_enabled, on_mask), || {
         let mut keys: Vec<BlendKeyEntry<Option<BlendMode>>> = crate::blend_keys::tool_modes(Tool::Gradient)
             .unwrap_or_default()
             .into_iter()
@@ -38,9 +45,21 @@ fn blend_modes(behind_enabled: bool) -> Vec<Entry<Option<BlendMode>>> {
         keys.insert(at, BlendKeyEntry::behind(None));
         blend_entries(&keys, |entry| Label::from(tl!(entry.key.map_or("Behind", BlendMode::label)).to_string()))
             .into_iter()
-            .map(|entry| if entry.value() == Some(&None) { entry.enabled(behind_enabled) } else { entry })
+            .map(|entry| match entry.value().copied() {
+                Some(None) => entry.enabled(behind_enabled),
+                Some(Some(mode)) if on_mask && COLOUR_MODES.contains(&mode) => entry.enabled(false),
+                _ => entry,
+            })
             .collect()
     })
+}
+
+/// The Classic gradient's Mode list for the current target.
+pub(crate) fn mode_entries(app: &PhotocraftApp) -> Vec<Entry<Option<BlendMode>>> {
+    // Behind paints under a layer's pixels: greyed on a mask, a channel or Quick Mask, as the engine refuses it there.
+    let target = crate::canvas::paint_target(app);
+    let pixels = target == serde_json::json!("pixels");
+    blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), target == serde_json::json!("mask"))
 }
 
 /// `add` captioned `label` as a field of the bar.
@@ -60,9 +79,15 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let words = Env::of(ui).words::<GradientFillWords>();
     let styles: Vec<Entry<GradientStyle>> = GradientStyle::ALL.iter().map(|style| Entry::new(*style, style.label(&words)).icon(style.icon())).collect();
     let modes = [Entry::new(false, tl!("Gradient").to_owned()), Entry::new(true, tl!("Classic gradient").to_owned())];
-    // Behind paints under a layer's pixels: greyed on a mask, a channel or Quick Mask, as the engine refuses it there.
-    let pixels = crate::canvas::paint_target(app) == serde_json::json!("pixels");
-    let blends = blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind));
+    let target = crate::canvas::paint_target(app);
+    let pixels = target.as_str() == Some("pixels");
+    // A hidden Gradient Fill still has a targetable mask, but keeps its Gradient-mode layout.
+    let mask_controls = target.as_str() == Some("mask")
+        && app.session.active().is_some_and(|st| {
+            !matches!(st.channel_view.target, ChannelTarget::VectorMask)
+                && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| super::fill_of(layer).is_none())
+        });
+    let blends = mode_entries(app);
     let open_editor;
     let presets;
     {
@@ -86,7 +111,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some(next) = Segmented::new(Label::from(tl!("Gradient style").to_string()), Bind::given(style), &styles).show(ui).value().copied() {
             app.ui.tool_options.gradient_style = stops::style_name(next).to_owned();
         }
-        if classic {
+        if classic || mask_controls {
             let fill_opacity = app.ui.tool_options.fill_opacity;
             {
                 let o = &app.ui.tool_options;
@@ -103,8 +128,15 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
             }
             labelled(ui, tl!("Opacity"), |ui| {
-                let field =
-                    NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity)))).range(1.0..=100.0).unit("%").scrub_by_label();
+                let reader = Env::of(ui).units().reader(None);
+                let decimal = reader.decimal_separator();
+                // Three decimals, as the field writes without a codec.
+                let codec = NumberCodec::new(reader, 3).parse_with(move |text| opacity_typed(text, decimal));
+                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
+                    .range(1.0..=100.0)
+                    .unit("%")
+                    .scrub_by_label()
+                    .codec(codec);
                 if let Some(next) = field.show(ui).value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
                 }
@@ -184,4 +216,27 @@ fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
     if !open && let Some(popup) = ui.data(|data| data.get_temp::<PresetPopup>(preset_popup_id())) {
         keep_popup(ui, PresetPopup { open: false, ..popup });
     }
+}
+
+#[cfg(test)]
+#[path = "../../gradient_mask_target_greyed_modes_tests.rs"]
+mod gradient_mask_target_greyed_modes_tests;
+
+#[cfg(test)]
+#[path = "../gradient_bar_mask_target_tests.rs"]
+mod gradient_bar_mask_target_tests;
+
+#[cfg(test)]
+#[path = "../../gradient_opacity_text_filter_tests.rs"]
+mod gradient_opacity_text_filter_tests;
+
+/// The Classic Opacity field's reading of typed text (#18642): every character but the ASCII digits, `-` and the
+/// locale's decimal separator `decimal` is dropped first, so "a7" is 7, "1e2" is 12 and, with a decimal comma, "33.6"
+/// is 336. `None` when no digit is typed or what is left is not one number.
+pub(crate) fn opacity_typed(text: &str, decimal: char) -> Option<f64> {
+    if !text.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let kept: String = text.chars().filter(|&c| c.is_ascii_digit() || c == '-' || c == decimal).map(|c| if c == decimal { '.' } else { c }).collect();
+    kept.parse::<f64>().ok().filter(|v| v.is_finite())
 }

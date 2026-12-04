@@ -1,4 +1,4 @@
-//! A caret's pending font is view state; inserted runs still travel through `type.edit`.
+//! A caret's pending style is view state; inserted runs still travel through `type.edit`.
 use craft::text::ui::editor::EditKind;
 
 use super::options_bar::styles_at;
@@ -27,12 +27,20 @@ fn pending_across_deletion(app: &PhotocraftApp, start: usize, end: usize, kind: 
 
 pub(super) fn shown(app: &PhotocraftApp, c: &mut photocraft_doc::text::CharStyle) {
     if let Some(p) = pending(app) {
+        // The caret may now inherit from a different run, for example after Backspace.
+        let (size, shift) = (c.size_pt, c.baseline_shift_pt);
         c.clone_from(&p.style);
+        if !p.size_explicit {
+            c.size_pt = size;
+        }
+        if !p.baseline_shift_explicit {
+            c.baseline_shift_pt = shift;
+        }
     }
 }
 
-pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bool {
-    if app.ui.text_edit.as_ref().is_none_or(|ed| ed.caret != ed.anchor) || (props.get("font").is_none() && props.get("fontStyle").is_none()) {
+fn update_caret_style(app: &mut PhotocraftApp, update: impl FnOnce(&mut TypeInsertionStyle, &photocraft_doc::TextLayer)) -> bool {
+    if app.ui.text_edit.as_ref().is_none_or(|ed| ed.caret != ed.anchor) {
         return false;
     }
     crate::type_transform::finish(app);
@@ -41,12 +49,93 @@ pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bo
     if app.session.active().and_then(|st| text_layer(&st.doc, LayerId(ed.layer))).is_some_and(|t| t.text.is_empty()) {
         return false;
     }
-    let Some((mut style, _)) = styles_at(app) else { return false };
+    let Some((style, _)) = styles_at(app) else { return false };
     let Some(st) = app.session.active() else { return false };
-    photocraft_engine::type_cmds::apply_char_props(&mut style, props);
-    app.ui.type_insertion_style =
-        Some(TypeInsertionStyle { document: st.doc.id.0, layer: ed.layer, session: ed.session.clone(), revision: st.revision, caret: ed.caret, style });
+    let Some(t) = text_layer(&st.doc, LayerId(ed.layer)) else { return false };
+    let (size_explicit, baseline_shift_explicit) = pending(app).map(|p| (p.size_explicit, p.baseline_shift_explicit)).unwrap_or_default();
+    let mut next = TypeInsertionStyle {
+        document: st.doc.id.0,
+        layer: ed.layer,
+        session: ed.session.clone(),
+        revision: st.revision,
+        caret: ed.caret,
+        style,
+        size_explicit,
+        baseline_shift_explicit,
+    };
+    update(&mut next, t);
+    app.ui.type_insertion_style = Some(next);
     true
+}
+
+pub(super) fn set_font(app: &mut PhotocraftApp, props: &serde_json::Value) -> bool {
+    if props.get("font").is_none() && props.get("fontStyle").is_none() {
+        return false;
+    }
+    update_caret_style(app, |next, _| {
+        photocraft_engine::type_cmds::apply_char_props(&mut next.style, props);
+        next.size_explicit |= props.get("size").is_some_and(serde_json::Value::is_number);
+        next.baseline_shift_explicit |= props.get("baselineShift").is_some_and(serde_json::Value::is_number);
+    })
+}
+
+/// ⇧⌘> / ⇧⌘< (with or without ⌥) at a bare caret in non-empty text (#17903): steps only the pending
+/// typing size in layer-shown points, leaving existing characters untouched.
+pub(super) fn step_size(app: &mut PhotocraftApp, by: f32) -> bool {
+    update_caret_style(app, |next, t| {
+        let m = t.transform.m;
+        let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
+        let scale = if scale.is_finite() && scale > 1e-3 { scale } else { 1.0 };
+        next.style.size_pt = (next.style.size_pt + by / scale)
+            .clamp(photocraft_engine::type_cmds::TYPE_SIZE_MIN_PT as f32, photocraft_engine::type_cmds::TYPE_SIZE_MAX_PT as f32);
+        next.size_explicit = true;
+    })
+}
+
+/// ⇧⌥↑ / ⇧⌥↓ at a bare caret in non-empty text (#17903): steps only the pending baseline shift.
+pub(super) fn step_baseline_shift(app: &mut PhotocraftApp, by: f32) -> bool {
+    update_caret_style(app, |next, _| {
+        let base = if next.style.baseline_shift_pt.is_finite() { next.style.baseline_shift_pt } else { 0.0 };
+        next.style.baseline_shift_pt =
+            (base + by).clamp(-photocraft_engine::type_cmds::BASELINE_SHIFT_MAX_PT, photocraft_engine::type_cmds::BASELINE_SHIFT_MAX_PT);
+        next.baseline_shift_explicit = true;
+    })
+}
+
+/// Keeps pending choices after a character change at the same caret. Metrics just written to the
+/// document are inherited from it, and pending overrides for other metrics stay in the layer's own units.
+pub(super) fn rebase(app: &mut PhotocraftApp, mut kept: TypeInsertionStyle, props: &serde_json::Value) {
+    let Some((mut style, _)) = styles_at(app) else { return };
+    let Some(st) = app.session.active() else { return };
+    let chosen = &kept.style;
+    style.font_family.clone_from(&chosen.font_family);
+    style.weight = chosen.weight;
+    style.italic = chosen.italic;
+    style.postscript_name.clone_from(&chosen.postscript_name);
+    style.variations.clone_from(&chosen.variations);
+    if props.get("size").is_some() {
+        kept.size_explicit = false;
+    } else if kept.size_explicit {
+        style.size_pt = chosen.size_pt;
+    }
+    if props.get("baselineShift").is_some() || props.get("baselineShiftBy").is_some() {
+        kept.baseline_shift_explicit = false;
+    } else if kept.baseline_shift_explicit {
+        style.baseline_shift_pt = chosen.baseline_shift_pt;
+    }
+    // An axis the change set itself wins over the chosen font's saved value; the others stay as chosen.
+    if let Some(axes) = props.get("variations").and_then(serde_json::Value::as_object) {
+        for (axis, value) in axes {
+            let Some(value) = value.as_f64() else { continue };
+            match style.variations.iter_mut().find(|v| v.axis == *axis) {
+                Some(v) => v.value = value as f32,
+                None => style.variations.push(photocraft_doc::text::FontVariation { axis: axis.clone(), value: value as f32 }),
+            }
+        }
+    }
+    kept.style = style;
+    kept.revision = st.revision;
+    app.ui.type_insertion_style = Some(kept);
 }
 
 /// How many characters `text` adds once the engine stores it: a CRLF pair becomes one `\n` (a lone CR is one
@@ -64,7 +153,21 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
     if let Some(p) = &pending
         && !text.is_empty()
     {
-        let mut run = json!({"start": start, "end": caret, "font": p.style.font_family, "weight": p.style.weight, "italic": p.style.italic});
+        let mut run = json!({
+            "start": start,
+            "end": caret,
+            "font": p.style.font_family,
+            "weight": p.style.weight,
+            "italic": p.style.italic,
+        });
+        // Inherited metrics are already copied by the text edit, including imported values
+        // outside the command's limits for authored metrics.
+        if p.size_explicit {
+            run["size"] = json!(p.style.size_pt);
+        }
+        if p.baseline_shift_explicit {
+            run["baselineShift"] = json!(p.style.baseline_shift_pt);
+        }
         // Setting weight clears an inherited wght axis; restore the chosen font's axes last.
         run["variations"] = p.style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
         if let Some(face) = &p.style.postscript_name {
