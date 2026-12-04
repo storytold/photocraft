@@ -347,5 +347,9 @@ mod art_history_mode_cursor_tests;
 mod background_eraser_target_cursor_tests;
 
 #[cfg(test)]
+#[path = "marquee_ctrl_shift_inside_cursor_tests.rs"]
+mod marquee_ctrl_shift_inside_cursor_tests;
+
+#[cfg(test)]
 #[path = "colour_tool_channel_target_cursor_tests.rs"]
 mod colour_tool_channel_target_cursor_tests;
