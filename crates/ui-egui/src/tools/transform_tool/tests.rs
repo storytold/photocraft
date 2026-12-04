@@ -472,6 +472,26 @@ fn save_for_web_is_off_under_a_pending_transform() {
     assert!(crate::menus::is_enabled(&app, SAVE_FOR_WEB), "back after the box closes");
 }
 
+/// Share exports the committed document, so, like Save for Web (#6737), it is refused while a box
+/// is pending: the picture would leave out the move. Neither the menu id nor the engine command writes.
+/// `menus::is_enabled` also needs an export service, which this test app has none of, so the
+/// refusal is checked where it happens: `intercept`.
+#[test]
+fn share_is_refused_under_a_pending_transform() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused with no box");
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(matches!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg"), Some(Err(_))), "refused under the box");
+    assert!(crate::menus::invoke(&mut app, &ctx, "file.export.shareJpg", json!({})).is_err(), "Share doesn't run");
+    let path = std::env::temp_dir().join(format!("pc-share-{}.jpg", std::process::id())).to_string_lossy().into_owned();
+    let r = app.run("file.export.share", json!({"path": path}));
+    assert!(r.is_err() && !std::path::Path::new(&path).exists(), "nor does the engine command write");
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    cancel(&mut app);
+    assert!(crate::transform_tool::intercept(&mut app, "file.export.shareJpg").is_none(), "not refused after the box closes");
+}
+
 /// Layer › Copy CSS reads the committed document, so, as Save for Web (#6737), it is off while a
 /// box is pending: the clipboard never gets the bounds from before the move. After Cancel it
 /// copies the old place, after a commit the new one.
@@ -2246,9 +2266,9 @@ fn turned_smart_object() -> Box<PhotocraftApp> {
 
 /// The Free Transform of a smart object that was rotated and committed reopens on the object: its box is
 /// turned with it, its fields (read off the frame and the box) are relative to the original placement, and
-/// closing it untouched changes nothing.
+/// committing it untouched records the identity step without changing the placement.
 #[test]
-fn a_turned_smart_object_reopens_aligned_and_closes_untouched_without_a_step() {
+fn a_turned_smart_object_reopens_aligned_and_records_an_untouched_step() {
     let mut app = turned_smart_object();
     let (before, steps) = (active_smart(&app), app.session.active().unwrap().history.past_len());
     let ctx = app.ctx().clone();
@@ -2265,7 +2285,9 @@ fn a_turned_smart_object_reopens_aligned_and_closes_untouched_without_a_step() {
     commit(&mut app);
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(app.ui.transform.is_none(), "the box closed");
-    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "no history step");
+    let history = &app.session.active().unwrap().history;
+    assert_eq!(history.past_len(), steps + 1, "the identity transform is recorded");
+    assert_eq!(history.undo_label(), Some("Free Transform"));
     assert_eq!(active_smart(&app).transform, before.transform, "the placement is as it was");
 }
 
@@ -2289,6 +2311,34 @@ fn scaling_a_reopened_smart_object_box_keeps_its_rotation() {
     for (corner, want) in [(s[0], s[1]), (s[2], s[1]), (s[2], s[3]), (s[0], s[3])].into_iter().zip(want) {
         let got = h.apply(corner.0, corner.1);
         assert!((got.0 - want[0]).abs() < 1e-6 && (got.1 - want[1]).abs() < 1e-6, "{corner:?} lands on {got:?}, not {want:?}");
+    }
+}
+
+/// A placed object can be moved back to its source rectangle. The framework regards that quad
+/// as its own identity, but it is a real change from the object's opened placement.
+#[test]
+fn a_placed_smart_object_can_transform_back_to_its_source_rectangle() {
+    let mut app = turned_smart_object();
+    let ctx = app.ctx().clone();
+    let before = active_smart(&app);
+    let steps = app.session.active().unwrap().history.past_len();
+    begin(&mut app, &ctx).unwrap();
+    let rect = open(&app).session.rect();
+    let target = BoxState::from_rect(rect);
+    box_events(&mut app, 1, &[target]);
+    settle(&mut app);
+    assert!(!open(&app).untouched());
+    assert!(open(&app).session.is_untouched(), "the framework sees its source rectangle");
+    commit(&mut app);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    assert!(app.ui.transform.is_none());
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+    let after = active_smart(&app);
+    assert_ne!(after.transform, before.transform);
+    let h = photocraft_engine::smart_cmds::placement(&after);
+    for p in BoxState::from_rect(rect).quad {
+        let got = h.apply(p.x, p.y);
+        assert!((got.0 - p.x).abs() < 1e-6 && (got.1 - p.y).abs() < 1e-6, "source point {p:?} maps to {got:?}");
     }
 }
 

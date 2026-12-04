@@ -106,7 +106,23 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn edit_contents(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    fn holds_smart(l: &photocraft_doc::Layer) -> bool {
+        l.children().is_some_and(|c| c.iter().any(|l| matches!(l.content, LayerContent::Smart(_)) || holds_smart(l)))
+    }
+    // Without `layer`, the top-most selected smart object is the one opened, whichever layer is active (#18464). A
+    // selected group that holds a smart object was not measured: the active layer still decides there.
+    let top_selected = s.active().filter(|_| p.get("layer").is_none_or(Value::is_null)).and_then(|st| {
+        let selected = st.selected_layers();
+        let layers = st.doc.walk();
+        if layers.iter().any(|(_, _, l)| selected.contains(&l.id) && holds_smart(l)) {
+            return None;
+        }
+        layers.iter().rev().find(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id)
+    });
+    let id = match top_selected {
+        Some(id) => id,
+        None => layer_param(s, p)?,
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let parent = st.doc.id;
     let contents_id = smart(&st.doc, id)?.contents_id;
@@ -143,7 +159,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     let prev = s.active;
     s.active = Some(parent);
     s.note_active_change();
-    let r = s.edit("Edit Contents", |doc, _| {
+    let r = s.edit("Update Smart Objects", |doc, _| {
         let ids = instances(doc, link.contents_id);
         if ids.is_empty() {
             return Err(other("the smart object's instances were removed"));
@@ -170,13 +186,12 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     Ok(true)
 }
 
-/// Called before a document closes: an edited Edit Contents document updates its parent.
+/// Called before a document closes: drops its Edit Contents links. Closing an Edit Contents
+/// document discards its unsaved edits, as `file.close` does for any document (#17250); saving it
+/// ([`commit_child`]) is what updates the smart object.
 pub(crate) fn on_close(s: &mut Session, index: usize) {
     let Some(st) = s.docs.get(index) else { return };
     let id = st.doc.id;
-    if st.is_dirty() && s.smart_links.iter().any(|l| l.child == id) {
-        let _ = commit_child(s, index);
-    }
     s.smart_links.retain(|l| l.child != id && l.parent != id);
     // Decoded sources are shared by content hash across documents, so the closing document's
     // can't be told apart: drop them all. Other documents decode again on their next re-render.
@@ -211,3 +226,7 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
     })?;
     Ok(json!({"updated": updated}))
 }
+
+#[cfg(test)]
+#[path = "edit_contents_topmost_tests.rs"]
+mod edit_contents_topmost_tests;
