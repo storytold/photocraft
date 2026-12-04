@@ -223,6 +223,24 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     }
 }
 
+/// A single video layer whose content the Edit transform command would put in the box.
+pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64, LayerId)> {
+    if app.ui.transform.is_some() || app.transform_preparing.is_some() {
+        return None;
+    }
+    let state = app.session.active()?;
+    let layer = state.active_layer?;
+    if state.doc.layer(layer)?.video.is_none()
+        || photocraft_engine::transform_cmds::locked_for_transform(&state.doc, layer)
+        || crate::canvas::paint_target(app).as_str() != Some("pixels")
+        || crate::vector_ui::free_transform_path(app).is_some()
+    {
+        return None;
+    }
+    let targets = photocraft_engine::transform_cmds::selection_targets(state);
+    (photocraft_engine::transform_cmds::box_targets(&state.doc, &targets) == [layer]).then_some((state.doc.id, state.revision, layer))
+}
+
 /// A layer box whose moving and covering pixels add up to this many prepares in the background
 /// (16 MP: about a 4096 × 4096 layer, a few tenths of a second to read and composite).
 const PREPARE_IN_BACKGROUND_PX: u64 = 16 << 20;
@@ -619,8 +637,12 @@ fn begin_lone(
 
 /// Edit › Free Transform Path: the box frames the path's anchors and handles and draws the
 /// path through it; OK commits one `path.transform` step.
+///
+/// Free Transform Points (#13209): the params can name anchors, in which case the box frames those
+/// anchors and OK transforms only them.
 fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocraft_doc::vector::Path) -> Result<(), String> {
-    let (x0, y0, x1, y1) = path.control_bounds().ok_or("the path has no points to transform")?;
+    let (x0, y0, x1, y1) =
+        crate::vector_ui::free_transform_point_bounds(&params, &path).or_else(|| path.control_bounds()).ok_or("the path has no points to transform")?;
     let st = app.session.active().ok_or("no document")?;
     let doc = st.doc.clone();
     let layer = st.active_layer.or_else(|| doc.layers.first().map(|l| l.id)).ok_or("no layer")?;
@@ -633,7 +655,11 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
         format!("transform-{session}"),
         PreviewPixels::new(egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]),
     );
-    app.transform_preview = Some(OpenPreview { path: Some(path), ..OpenPreview::new(session, doc, textures, app.ui.tool) });
+    app.transform_preview = Some(OpenPreview {
+        path: Some(path),
+        path_points: crate::vector_ui::free_transform_point_anchors(&params),
+        ..OpenPreview::new(session, doc, textures, app.ui.tool)
+    });
     app.ui.transform = Some(FreeTransform {
         session: open_session(app, rect, BoxAllow::default(), true),
         id: session,
@@ -886,15 +912,16 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let (image, uv) = preview_image(&plain, id, None, b, max_side, pv.styled.is_some());
         pv.textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
     }
-    let warp =
-        current.as_ref().and_then(|w| WarpStyle::parse(&w.style).filter(|s| s.is_preset()).map(|s| (w, s))).map_or(Warp::none(rect), |(w, style)| Warp {
-            style,
-            bend: f64::from(w.value),
-            h_distort: f64::from(w.horizontal_distortion),
-            v_distort: f64::from(w.vertical_distortion),
-            vertical: !w.horizontal,
-            ..Warp::none(rect)
-        });
+    // Unwarped type opens as Arc at Bend 0, H 0, V 0, as the reference does (#12499).
+    let unwarped = Warp { style: WarpStyle::Arc, ..Warp::none(rect) };
+    let warp = current.as_ref().and_then(|w| WarpStyle::parse(&w.style).filter(|s| s.is_preset()).map(|s| (w, s))).map_or(unwarped, |(w, style)| Warp {
+        style,
+        bend: f64::from(w.value),
+        h_distort: f64::from(w.horizontal_distortion),
+        v_distort: f64::from(w.vertical_distortion),
+        vertical: !w.horizontal,
+        ..Warp::none(rect)
+    });
     // PLAN: the session's frame stays the box's; the warp's bounds carry the frame without the old Warp Text, and
     // the preview and the commit read `warp.bounds`.
     report_warp(app, warp, true, false);
@@ -917,3 +944,7 @@ pub fn leave_warp(app: &mut PhotocraftApp) {
         pv.split = None;
     }
 }
+
+#[cfg(test)]
+#[path = "warp_smart_style_tests.rs"]
+mod warp_smart_style_tests;

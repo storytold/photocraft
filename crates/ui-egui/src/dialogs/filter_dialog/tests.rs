@@ -255,6 +255,26 @@ fn layer_id_params_stay_out_of_the_dialog() {
     assert!(!fields_of(&app, id).contains("reference"), "no reference field");
 }
 
+#[test]
+fn convert_to_shape_dialog_only_offers_tolerance() {
+    const CMD: &str = "select.convertToShape";
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 40, "height": 40})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 10, "width": 18, "height": 20})).unwrap();
+    let spec = photocraft_engine::commands::find(CMD).unwrap().params;
+    let rows = params(&mut app, CMD, spec);
+    assert_eq!(rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["tolerance"]);
+
+    let layers = app.session.active().unwrap().doc.layers.len();
+    let id = open(&mut app, CMD).expect("Convert to Shape opens with a selection");
+    set(&mut app, id, "tolerance", json!(1.5));
+    assert!(ok(&mut app, id));
+    let state = app.session.active().unwrap();
+    assert_eq!(state.doc.layers.len(), layers + 1);
+    let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Shape(_)));
+}
+
 /// Layer › Layer Style › Global Light (#3054): the dialog opens with the active document's
 /// shared lighting, keeps it on an unchanged OK, never takes a stale remembered value, tracks
 /// document switching, applies edits and leaves the document alone on Cancel.
@@ -263,6 +283,8 @@ fn global_light_dialog_reflects_active_document_light() {
     const CMD: &str = "layer.layerStyle.globalLight";
     let mut app = new_app();
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    // A document holding only the Background greys Global Light (#14681).
+    app.run("layer.new.layer", json!({})).unwrap();
     let doc1_id = app.session.active().unwrap().doc.id;
     let light = |app: &PhotocraftApp| {
         let gl = app.session.active().unwrap().doc.global_light;
@@ -304,6 +326,8 @@ fn global_light_dialog_reflects_active_document_light() {
 
     // 5. Each document opens the dialog at its own light.
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    // A document holding only the Background greys Global Light (#14681).
+    app.run("layer.new.layer", json!({})).unwrap();
     let doc2_id = app.session.active().unwrap().doc.id;
     assert_ne!(doc1_id, doc2_id);
     app.run(CMD, json!({"angle": -45.0, "altitude": 15.0})).unwrap();
@@ -1919,3 +1943,6 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     assert_eq!(app.session.documents()[0].history.past_len(), steps[0] + 1, "Lens Blur ran on the first document");
     assert_eq!(app.session.documents()[1].history.past_len(), steps[1], "the second document is untouched");
 }
+
+#[path = "lens_correction_defaults_tests.rs"]
+mod lens_correction_defaults_tests;

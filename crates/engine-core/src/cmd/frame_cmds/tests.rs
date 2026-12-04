@@ -37,7 +37,7 @@ fn frames_selected_layers_into_a_masked_group() {
     assert!(matches!(g.content, LayerContent::Group(_)), "it's a group");
     assert!(g.frame.is_some() && g.vector_mask.is_some(), "the group has a clip mask");
     // Undoable (last step is the frame).
-    assert_eq!(st.history.entries().last().map(|e| e.as_str()), Some("Frame from Layers"));
+    assert_eq!(st.history.entries().last().map(|e| e.as_str()), Some("Add Frame to Layers"));
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn frame_from_layers_is_one_history_step() {
     s.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
     let gid = LayerId(s.execute("layer.new.frameFromLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
     let mut framed = entries.clone();
-    framed.push("Frame from Layers".into());
+    framed.push("Add Frame to Layers".into());
     assert_eq!(s.active().unwrap().history.entries(), framed);
     assert!(s.undo());
     assert_eq!(s.active().unwrap().history.entries(), entries);
@@ -160,19 +160,19 @@ fn frame_and_smart_image_transform_independently_at_every_depth() {
 fn frame_placement_covers_and_replaces_with_one_undo() {
     let (mut s, _, _) = session();
     let id = LayerId(s.execute("layer.new.frame", json!({"x":10,"y":10,"width":40,"height":30})).unwrap()["layer"].as_u64().unwrap());
-    let mut image = Document::new("Image", photocraft_geom::Size::new(20, 10), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let mut image = Document::new("Image", photocraft_geom::Size::new(80, 40), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
     let mut l = Layer::raster("Photo", image.pixel_format());
     l.surface_mut().unwrap().fill_rect(image.bounds(), &[0., 0., 1., 1.]);
     image.layers.push(l);
     let png = photocraft_io::export(&image, "png", &Default::default()).unwrap().bytes;
     let result = crate::file_cmds::place_bytes(&mut s, "blue.png", png.clone(), None, &json!({"smartObject":false})).unwrap();
     assert_eq!(result["frame"], id.0);
-    assert_eq!(result["scale"], 300.0);
+    assert_eq!(result["scale"], 75.0);
     let frame = s.active().unwrap().doc.layer(id).unwrap();
     let child = frame.children().unwrap().first().unwrap();
     let first = child.id;
     let LayerContent::Smart(sm) = &child.content else { panic!("a placed frame image must remain smart") };
-    assert_eq!(sm.transform.m, [3., 0., 0., 3., 0., 10.]);
+    assert_eq!(sm.transform.m, [0.75, 0., 0., 0.75, 0., 10.]);
     crate::file_cmds::place_bytes(&mut s, "again.png", png, None, &json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.layer(id).unwrap().children().unwrap().len(), 1);
     assert_ne!(s.active().unwrap().doc.layer(id).unwrap().children().unwrap()[0].id, first);
@@ -247,7 +247,8 @@ fn converting_a_shape_uses_its_outline_and_leaves_an_empty_frame() {
     let l = s.active().unwrap().doc.layer(LayerId(id)).unwrap();
     assert_eq!(l.name, "Portrait");
     assert!(l.children().unwrap().is_empty());
-    assert_eq!(l.frame.as_ref().unwrap().transform.m, [20., 0., 0., 25., 10., 15.]);
+    // The ellipse's 40 × 30 box at (10, 15) resized to 20 × 25 around its centre (30, 30) (#17325).
+    assert_eq!(l.frame.as_ref().unwrap().transform.m, [20., 0., 0., 25., 20., 17.5]);
     assert_eq!(TestMask(l.vector_mask.as_ref().unwrap().path.clone()).value(10, 15), 0.0);
     assert!(s.undo());
     assert!(matches!(s.active().unwrap().doc.layer(LayerId(id)).unwrap().content, LayerContent::Shape(_)));
@@ -262,7 +263,7 @@ fn fitting_transparent_images_uses_their_canvas_and_is_idempotent() {
     l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 4, 4), &[0., 0., 1., 1.]);
     image.layers.push(l);
     let bytes = photocraft_io::export(&image, "png", &Default::default()).unwrap().bytes;
-    crate::file_cmds::place_bytes(&mut s, "transparent.png", bytes, None, &json!({})).unwrap();
+    crate::file_cmds::place_bytes(&mut s, "transparent.png", bytes, None, &json!({"scale": 300})).unwrap();
     let child = s.active().unwrap().doc.layer(LayerId(frame)).unwrap().children().unwrap()[0].id;
     let pose = |s: &Session| {
         let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(child).unwrap().content else { panic!("smart") };
@@ -370,8 +371,8 @@ fn blue_png(w: u32, h: u32) -> Vec<u8> {
 fn frame_placement_reports_document_bounds() {
     let (mut s, _, _) = session();
     s.execute("layer.new.frame", json!({"x":10,"y":10,"width":40,"height":30})).unwrap();
-    // 20×10 covers 40×30 at 3×: 60×30, centred on the frame, so 10 px overhangs each side.
-    let r = crate::file_cmds::place_bytes(&mut s, "blue.png", blue_png(20, 10), None, &json!({})).unwrap();
+    // 80×40 covers 40×30 at 75%: 60×30, centred on the frame, so 10 px overhangs each side.
+    let r = crate::file_cmds::place_bytes(&mut s, "blue.png", blue_png(80, 40), None, &json!({})).unwrap();
     assert_eq!(r["bounds"], json!([0.0, 10.0, 60.0, 40.0]), "{r}");
 }
 
@@ -383,7 +384,7 @@ fn placing_into_a_huge_frame_does_not_resample_to_the_frame_size() {
     let (mut s, _, _) = session();
     let id = LayerId(s.execute("layer.new.frame", json!({"x":0,"y":0,"width":200_000,"height":150_000})).unwrap()["layer"].as_u64().unwrap());
     let before = s.active().unwrap().history.entries();
-    let err = crate::file_cmds::place_bytes(&mut s, "blue.png", blue_png(20, 10), None, &json!({})).unwrap_err();
+    let err = crate::file_cmds::place_bytes(&mut s, "blue.png", blue_png(20, 10), None, &json!({"scale": 1_500_000})).unwrap_err();
     assert!(err.to_string().contains("too large"), "{err}");
     let st = s.active().unwrap();
     assert_eq!(st.history.entries(), before, "a failed place leaves no history");
