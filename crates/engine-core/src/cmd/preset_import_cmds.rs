@@ -271,7 +271,7 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
         builtin: false,
         group: String::new(),
         folder: Vec::new(),
-        captures: Default::default(),
+        captures: photocraft_paint::PresetCaptures { tool_settings: false, ..Default::default() },
     });
     s.brush_presets_changed();
     if p.get("select").and_then(Value::as_bool).unwrap_or(true) {
@@ -750,6 +750,21 @@ mod tests {
         assert!(r["name"].as_str().unwrap().starts_with("pc-brush-tip-"), "{r}");
         let (w, h) = (r["width"].as_u64().unwrap(), r["height"].as_u64().unwrap());
         assert!((8..=10).contains(&w) && (16..=18).contains(&h), "JPEG ringing aside, the bar: {r}");
+    }
+
+    #[test]
+    fn picking_an_image_imported_brush_keeps_tool_options() {
+        // photocraft#20095: an image import has no capture boxes, so picking its preset keeps the
+        // options bar's Opacity and Flow while the sampled tip applies.
+        let mut s = crate::session();
+        let data = photocraft_paint::tile::b64_encode(&stamp_png16());
+        s.execute("brush.presets.importImage", json!({"data": data, "fileName": "Stamp.png", "select": false})).unwrap();
+        let pr = s.tools.presets.iter().find(|p| p.name == "Stamp").unwrap();
+        let current = photocraft_paint::BrushSettings { opacity: 0.5, flow: 0.6, ..Default::default() };
+        assert!((pr.brush.opacity, pr.brush.flow) != (current.opacity, current.flow), "the sampled brush's own options differ");
+        let picked = pr.picked_over(&current);
+        assert_eq!((picked.opacity, picked.flow), (0.5, 0.6));
+        assert!(matches!(&*picked.tip, photocraft_paint::TipShape::Sampled(_)), "the imported tip still applies");
     }
 
     #[test]
