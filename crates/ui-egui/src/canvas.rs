@@ -56,6 +56,7 @@ mod pasteboard_menu_tools_tests;
 pub mod patch_preview;
 pub mod quick_pick;
 mod raster_source;
+pub(crate) mod rectangle_classifier;
 pub mod rulers;
 pub mod sampling;
 pub mod scroll_all_windows;
@@ -658,6 +659,10 @@ mod blend_viewport_gpu_tests;
 #[cfg(test)]
 #[path = "canvas/pixel_alignment_tests.rs"]
 mod pixel_alignment_tests;
+
+#[cfg(test)]
+#[path = "canvas/marquee_inside_boundary_tests.rs"]
+mod marquee_inside_boundary_tests;
 
 #[cfg(test)]
 #[path = "canvas/crop_overlay_line_look_tests.rs"]
