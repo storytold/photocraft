@@ -238,29 +238,9 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Define a pattern with a bound on its pixel count.
 fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Value> {
-    let cmd = "edit.definePattern";
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
-    let r = match p.get("rect").and_then(Value::as_array) {
-        Some(a) if a.len() == 4 => {
-            let v: Vec<i32> = a.iter().map(|x| x.as_f64().unwrap_or(0.0).round() as i32).collect();
-            Rect::new(v[0], v[1], v[2], v[3])
-        }
-        _ => doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()),
-    }
-    .intersect(&doc.bounds());
-    if r.is_empty() {
-        return Err(bad(cmd, "the area is empty"));
-    }
-    if r.width() > MAX_DEFINE_EDGE || r.height() > MAX_DEFINE_EDGE {
-        return Err(bad(cmd, "patterns are limited to 8000 × 8000 px"));
-    }
-    // A pattern the compositor could not hold would define but paint nothing: 8 bits go to the
-    // edge limit, 16-bit documents to 33,554,432 px in all, float to 16,777,216 (4096 × 4096).
-    let sample = doc.pixel_format().sample;
-    if u64::from(r.width()) * u64::from(r.height()) > max_px {
-        return Err(bad(cmd, format!("patterns in a {}-bit document are limited to {max_px} px in all", sample.bytes() * 8)));
-    }
+    let r = capture_bounds(doc, p, max_px)?;
     let (mut surf, opaque) = composite_surface(doc, r);
     // Opaque patterns drop their alpha channel (as Photoshop does).
     if opaque {
@@ -281,6 +261,38 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
         s.patterns.items.push(pat);
     }
     Ok(json!({"pattern": id, "info": out}))
+}
+
+/// The default Define Pattern capture, with the same empty-area and size checks as the command.
+/// Dialog previews use this before rendering so an invalid capture never allocates a full tile.
+pub fn default_capture_bounds(s: &Session) -> Result<Rect> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    capture_bounds(doc, &Value::Null, photocraft_doc::pattern::max_paint_pixels(doc.pixel_format().sample))
+}
+
+fn capture_bounds(doc: &Document, p: &Value, max_px: u64) -> Result<Rect> {
+    let cmd = "edit.definePattern";
+    let r = match p.get("rect").and_then(Value::as_array) {
+        Some(a) if a.len() == 4 => {
+            let v: Vec<i32> = a.iter().map(|x| x.as_f64().unwrap_or(0.0).round() as i32).collect();
+            Rect::new(v[0], v[1], v[2], v[3])
+        }
+        _ => doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()),
+    }
+    .intersect(&doc.bounds());
+    if r.is_empty() {
+        return Err(bad(cmd, "the area is empty"));
+    }
+    if r.width() > MAX_DEFINE_EDGE || r.height() > MAX_DEFINE_EDGE {
+        return Err(bad(cmd, "patterns are limited to 8000 × 8000 px"));
+    }
+    // A pattern the compositor could not hold would define but paint nothing: 8 bits go to the
+    // edge limit, 16-bit documents to 33,554,432 px in all, float to 16,777,216 (4096 × 4096).
+    let sample = doc.pixel_format().sample;
+    if u64::from(r.width()) * u64::from(r.height()) > max_px {
+        return Err(bad(cmd, format!("patterns in a {}-bit document are limited to {max_px} px in all", sample.bytes() * 8)));
+    }
+    Ok(r)
 }
 
 fn library_index(s: &Session, cmd: &str, p: &Value) -> Result<usize> {
@@ -586,6 +598,22 @@ mod tests {
     fn pixel(s: &Session, x: i32, y: i32) -> [f32; 4] {
         let b = photocraft_compose::render(&s.active().unwrap().doc, Rect::new(x, y, x + 1, y + 1));
         b.px[0]
+    }
+
+    #[test]
+    fn preview_bounds_keep_command_selection_clipping_and_script_rect_rules() {
+        let mut s = session(8);
+        assert_eq!(default_capture_bounds(&s).unwrap(), s.active().unwrap().doc.bounds());
+        let mut selection = Surface::new(PixelFormat::GRAY8);
+        selection.fill_rect(Rect::new(-2, 3, 7, 9), &[1.0]);
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(selection);
+        assert_eq!(default_capture_bounds(&s).unwrap(), Rect::new(0, 3, 7, 9));
+        let result = define(&mut s, &json!({"rect": [10.2, 11.8, 15.4, 17.1]})).unwrap();
+        assert_eq!(result["info"]["width"], 5);
+        assert_eq!(result["info"]["height"], 5);
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(Surface::new(PixelFormat::GRAY8));
+        assert!(default_capture_bounds(&s).unwrap_err().to_string().contains("the area is empty"));
+        assert!(define(&mut s, &Value::Null).unwrap_err().to_string().contains("the area is empty"));
     }
 
     #[test]

@@ -764,6 +764,8 @@ mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
 #[cfg(test)]
+mod layer_style_submenu_separator_tests;
+#[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
@@ -884,6 +886,8 @@ mod color_replacement_digit_keys_tests;
 mod color_replacement_size_pressure_default_tests;
 #[cfg(test)]
 mod color_replacement_tests;
+#[cfg(test)]
+mod customize_toolbar_show_toggles_tests;
 #[cfg(test)]
 mod eyedropper_shift_sampler_tests;
 #[cfg(test)]
@@ -1194,3 +1198,6 @@ mod quick_mask_exit_alert_tests;
 
 #[cfg(test)]
 mod brush_transfer_control_entries_tests;
+
+#[cfg(test)]
+mod shape_stroke_width_alert_title_tests;
