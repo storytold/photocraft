@@ -8,20 +8,33 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Colors",
             [],
             None,
-            r##"{"foreground":"#rrggbb"|[r,g,b,a?]?,"background":same?,"foregroundCmyk":[c,m,y,k]? (inks 0..1 the foreground was picked as: a CMYK document is filled with exactly these),"backgroundCmyk":same?}"##,
+            r##"{"foreground":"#rrggbb"|[r,g,b,a?]?,"background":same?,"foregroundCmyk":[c,m,y,k]? (inks 0..1 the foreground was picked as: a CMYK document is filled with exactly these),"backgroundCmyk":same?,"foregroundHsb":[h,s,b]? (H 0..360, S and B 0..100 the foreground was picked as: the Color Picker reopens on them while the colour is unchanged, so black keeps its hue),"backgroundHsb":same?}"##,
             always,
             |s, p| {
                 let cmyk = |key: &str| cmyk_param("tools.setColors", p, key);
                 let (fg_cmyk, bg_cmyk) = (cmyk("foregroundCmyk")?, cmyk("backgroundCmyk")?);
+                let (fg_hsb, bg_hsb) = (hsb_param(p, "foregroundHsb")?, hsb_param(p, "backgroundHsb")?);
                 let foreground = color_param("tools.setColors", p, "foreground", s.tools.foreground)?;
                 let background = color_param("tools.setColors", p, "background", s.tools.background)?;
                 s.tools.foreground = foreground;
                 s.tools.background = background;
+                if p.get("foreground").is_some_and(|v| !v.is_null()) || fg_cmyk.is_some() || fg_hsb.is_some() {
+                    s.tools.hsb_roles[0] = None;
+                    if let Some(hsb) = fg_hsb {
+                        s.tools.remember_role_hsb(0, hsb);
+                    }
+                }
                 if p.get("foreground").is_some_and(|v| !v.is_null()) || fg_cmyk.is_some() {
                     s.tools.clear_role_cmyk(0);
                     if let Some(inks) = fg_cmyk {
                         s.tools.remember_role_cmyk(0, inks);
                         s.tools.remember_cmyk([foreground[0], foreground[1], foreground[2]], inks);
+                    }
+                }
+                if p.get("background").is_some_and(|v| !v.is_null()) || bg_cmyk.is_some() || bg_hsb.is_some() {
+                    s.tools.hsb_roles[1] = None;
+                    if let Some(hsb) = bg_hsb {
+                        s.tools.remember_role_hsb(1, hsb);
                     }
                 }
                 if p.get("background").is_some_and(|v| !v.is_null()) || bg_cmyk.is_some() {
@@ -37,6 +50,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("tools.swapColors", "Switch Foreground and Background Colors", [], Some("X"), "{}", always, |s, _| {
             std::mem::swap(&mut s.tools.foreground, &mut s.tools.background);
             s.tools.cmyk_roles[0].swap(0, 1);
+            s.tools.hsb_roles.swap(0, 1);
             Ok(Value::Null)
         }),
         cmd!("tools.defaultColors", "Default Foreground and Background Colors", [], Some("D"), "{}", always, |s, _| {
@@ -49,7 +63,18 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             s.tools.clear_role_cmyk(0);
             s.tools.clear_role_cmyk(1);
+            s.tools.hsb_roles = [None; 2];
             Ok(Value::Null)
         }),
     ]
+}
+
+/// `key` as HSB values `[h, s, b]` (H 0..360, S and B 0..100), clamped; `None` when absent.
+fn hsb_param(p: &Value, key: &str) -> crate::Result<Option<[f32; 3]>> {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    let values: Option<Vec<f32>> = v.as_array().filter(|a| a.len() == 3).and_then(|a| a.iter().map(|x| x.as_f64().filter(|x| x.is_finite()).map(|x| x as f32)).collect());
+    match values.as_deref() {
+        Some(&[h, s, b]) => Ok(Some([h.clamp(0.0, 360.0), s.clamp(0.0, 100.0), b.clamp(0.0, 100.0)])),
+        _ => Err(crate::EngineError::BadParams { cmd: "tools.setColors".into(), msg: format!("`{key}` must be [h, s, b] numbers: H 0..360, S and B 0..100") }),
+    }
 }
