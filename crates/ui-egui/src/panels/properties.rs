@@ -1,6 +1,8 @@
 //! The Properties panel: an `Inspector` over the active layer (or the document), whose body is the
 //! controls of what is targeted: a mask, the document, an adjustment, an artboard, a frame or a layer.
 
+use std::sync::Arc;
+
 use craft::behavior::IconId;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Switch;
@@ -12,7 +14,6 @@ use craft::ui::runtime::commands::{CommandRef, CommandState};
 
 use photocraft_doc::{Adjustment, Layer, LayerContent, LayerId};
 use serde_json::json;
-use std::sync::Arc;
 
 use crate::PhotocraftApp;
 use crate::app::framework::{SourceStates, derived_states};
