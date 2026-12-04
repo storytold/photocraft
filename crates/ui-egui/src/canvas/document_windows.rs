@@ -7,7 +7,7 @@ use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::ToolHost;
 use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
-use craft::ui::runtime::windows::{WindowHost, WindowLevel};
+use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
 use craft::window::policy::Frame;
 use egui::{Rect, Vec2, vec2};
@@ -110,46 +110,43 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut bar_rect = None;
         let mut sampling_press = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
-        let inner = DocumentWindow::new(title).level(WindowLevel::Palette).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(
-            ui,
-            |ui, cx| {
-                if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
-                    if bar.close {
-                        cx.request_close();
-                    }
-                    dock |= dropped_on_main(ui, id, bar.rect, dock_target);
-                    bar_rect = Some(bar.rect);
+        let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
+            if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
+                if bar.close {
+                    cx.request_close();
                 }
-                // The window's status bar along its bottom, before the canvas takes the rest; a zoom typed into it applies
-                // to the view the canvas draws this pass.
-                let host = CanvasHost { idx: doc, window: Some(id) };
-                let shown = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view);
-                let edited = egui::Panel::bottom(egui::IdSalt::new(("floating document status", id)))
-                    .resizable(false)
-                    .frame(egui::Frame::NONE)
-                    .show(ui, |ui| crate::panels::document_window_status(app, ui, doc, shown))
-                    .inner;
-                if let Some(edited) = edited {
-                    // The window's own scale, which its canvas builds its view with: it may sit on another display.
-                    let ppp = ui.ctx().pixels_per_point();
-                    view.set_from(&edited, ppp);
-                }
-                // A second run of the body in one pass continues from the first run's view; the wrap rule
-                // compares with the view the window started the pass with, so both runs file the same ask.
-                let (after, canvas, sampled) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
-                sampling_press |= sampled;
-                if sampled {
-                    sampling_viewport = ui.ctx().viewport_id();
-                }
-                // The view the window's canvas showed this pass, kept by the tool host that ran in it.
-                if wants_wrap(preference, &start, &after)
-                    && let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)
-                {
-                    DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
-                }
-                view = after;
-            },
-        );
+                dock |= dropped_on_main(ui, id, bar.rect, dock_target);
+                bar_rect = Some(bar.rect);
+            }
+            // The window's status bar along its bottom, before the canvas takes the rest; a zoom typed into it applies
+            // to the view the canvas draws this pass.
+            let host = CanvasHost { idx: doc, window: Some(id) };
+            let shown = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view);
+            let edited = egui::Panel::bottom(egui::IdSalt::new(("floating document status", id)))
+                .resizable(false)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| crate::panels::document_window_status(app, ui, doc, shown))
+                .inner;
+            if let Some(edited) = edited {
+                // The window's own scale, which its canvas builds its view with: it may sit on another display.
+                let ppp = ui.ctx().pixels_per_point();
+                view.set_from(&edited, ppp);
+            }
+            // A second run of the body in one pass continues from the first run's view; the wrap rule
+            // compares with the view the window started the pass with, so both runs file the same ask.
+            let (after, canvas, sampled) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
+            sampling_press |= sampled;
+            if sampled {
+                sampling_viewport = ui.ctx().viewport_id();
+            }
+            // The view the window's canvas showed this pass, kept by the tool host that ran in it.
+            if wants_wrap(preference, &start, &after)
+                && let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)
+            {
+                DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
+            }
+            view = after;
+        });
         let output = inner.output;
         dock |= os_move_dropped(app, ui.ctx(), id, output.response.id, bar_rect, dock_target);
         if dock {
@@ -181,14 +178,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
         if output.focus_gained {
-            // Keep `floating` back-to-front order aligned with native OS window stacking even when a
-            // drag or layer transfer defers switching the active document.
-            if let Some(pos) = app.ui.document_windows.floating.iter().position(|(g, _)| g.id == id)
-                && pos + 1 < app.ui.document_windows.floating.len()
-            {
-                let entry = app.ui.document_windows.floating.remove(pos);
-                app.ui.document_windows.floating.push(entry);
-            }
+            raise_in_stacking(ui.ctx(), Some(id));
             if !app.canvas_tools.mover.dragging() && crate::layer_transfer::pointer_if_armed(app, ui.ctx()).is_none() && app.session.active_index() != Some(doc)
             {
                 if sampling_press {
@@ -328,7 +318,7 @@ fn stacking_key() -> egui::Id {
 }
 
 /// Puts `window` (`None` for the main window) at the front of the stacking order.
-fn raise_in_stacking(ctx: &egui::Context, window: Option<u64>) {
+pub(crate) fn raise_in_stacking(ctx: &egui::Context, window: Option<u64>) {
     ctx.data_mut(|d| {
         let stacking = d.get_temp_mut_or_default::<Vec<Option<u64>>>(stacking_key());
         stacking.retain(|stacked| *stacked != window);
@@ -380,6 +370,27 @@ fn frontmost_visible(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) -
             if main_minimized { None } else { super::tabs::main_canvas_document(app).filter(|&doc| app.session.active_index() != Some(doc)) }
         }
     })
+}
+
+/// Indices into `app.ui.document_windows.floating` ordered front-to-back by focus stacking
+/// (most recently focused first, then never-focused windows in reverse creation order).
+pub(crate) fn floating_front_to_back(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<usize> {
+    let floating = &app.ui.document_windows.floating;
+    let stacking = ctx.data(|d| d.get_temp::<Vec<Option<u64>>>(stacking_key())).unwrap_or_default();
+    let mut indices = Vec::with_capacity(floating.len());
+    for window_id in stacking.iter().rev().flatten() {
+        if let Some(pos) = floating.iter().position(|(g, _)| g.id == *window_id)
+            && !indices.contains(&pos)
+        {
+            indices.push(pos);
+        }
+    }
+    for pos in (0..floating.len()).rev() {
+        if !indices.contains(&pos) {
+            indices.push(pos);
+        }
+    }
+    indices
 }
 
 /// The viewport facts for the floating window `window`, if it is rendered in an OS window.

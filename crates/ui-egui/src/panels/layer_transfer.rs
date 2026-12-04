@@ -379,10 +379,10 @@ fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 
     let desktop_p = WindowHost::of(app.ctx()).facts(egui::ViewportId::ROOT).map_or(p, |main| p + main.inner.min.to_vec2());
     // Full-screen modes put floating document windows away and show the active document in the main canvas.
     if !crate::canvas::document_windows::full_screen_shows_active(app) {
-        // Floating windows stay above the main window (enforced via WindowLevel::Palette in window setup)
-        // and are ordered back-to-front in `app.ui.document_windows.floating`, so reverse iteration hits
-        // the topmost floating window under the pointer before checking the main canvas underneath.
-        for (group, window_rect) in app.ui.document_windows.floating.iter().rev() {
+        // Floating windows are checked front-to-back by focus stacking order (most recently
+        // focused first, falling back to reverse creation order) without mutating `floating`.
+        for idx in crate::canvas::document_windows::floating_front_to_back(app, app.ctx()) {
+            let (group, window_rect) = &app.ui.document_windows.floating[idx];
             if crate::canvas::document_windows::is_minimized(app.ctx(), group.id) {
                 continue;
             }
