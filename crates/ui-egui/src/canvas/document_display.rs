@@ -403,6 +403,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                 gpu_picture(app, &GpuRequest { ctx, idx, doc, output, view: xf, target, zoom: view.zoom, render_zoom: view.zoom, live: live.as_ref() })
             })
             .flatten();
+        // The GPU filter previews draw from the canvas's own view of the document (`filter_gpu_preview::pane_overlay`): the
+        // main canvas's, as an Arrange tile or a floating window may be on another display.
+        if primary && let Some(picture) = &picture {
+            app.canvas_gpu.insert(doc.id, picture.params(&given));
+        }
         match &picture {
             Some(picture) if picture.shows_document() && app.navigator_plain.contains(&doc.id) => {
                 app.navigator_gpu.insert(doc.id, picture.params(&given));
