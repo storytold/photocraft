@@ -6,7 +6,7 @@ use craft::ui::docking::IconicSizes;
 use craft::ui::style::StyleCx;
 use egui::{Modifiers, Vec2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
