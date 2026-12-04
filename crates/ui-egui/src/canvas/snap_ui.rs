@@ -87,7 +87,7 @@ pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
 }
 
 /// View › Snap To and View › Show › Smart Guides.
-fn options(app: &PhotocraftApp) -> SnapOptions {
+pub(super) fn options(app: &PhotocraftApp) -> SnapOptions {
     let st = &app.ui.view.snap_to;
     let e = &app.ui.extras;
     let mut o = SnapOptions::default();

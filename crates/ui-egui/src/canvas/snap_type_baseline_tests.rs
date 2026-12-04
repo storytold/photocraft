@@ -1,6 +1,9 @@
 //! Point-type origins and unpadded glyph edges as Smart Guides targets (#19858).
 
 use super::{Axis, PhotocraftApp, SnapKind, targets};
+use crate::canvas::{ToolEvent, tool_event, tool_event_response};
+use crate::state::Tool;
+use egui::Modifiers;
 use photocraft_doc::LayerId;
 use photocraft_engine::snap::{point_type_guides, target_rect_of};
 use serde_json::json;
@@ -29,5 +32,56 @@ fn upright_point_type_offers_its_baseline_origin_and_rounded_glyph_edges() {
     for (along, edge) in [(Axis::Y, glyphs[0]), (Axis::Y, glyphs[2]), (Axis::X, glyphs[1]), (Axis::X, glyphs[3])] {
         let target = current.nearest(along, edge, 0.01).expect("a rounded glyph edge is a target");
         assert_eq!((target.kind, target.position), (SnapKind::LayerEdge, edge));
+    }
+}
+
+#[test]
+fn moving_point_type_can_snap_its_baseline_to_another_layers_edge() {
+    for suspended in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 900, "height": 700})).expect("open a document");
+        app.run("layer.new.layer", json!({"name": "Alignment target"})).expect("add the target layer");
+        app.run("select.rect", json!({"x": 500, "y": 400, "width": 100, "height": 100})).expect("select the alignment area");
+        app.run("edit.fill", json!({"color": "#ff0000"})).expect("make the target");
+        app.run("select.deselect", json!({})).expect("clear the selection before moving a layer");
+        let created = app.run("type.create", json!({"x": 400, "y": 300, "text": "Hxg", "font": "Inter", "size": 60})).expect("make the moving text");
+        let id = LayerId(created["layer"].as_u64().expect("the moving layer id"));
+        app.sync_views();
+        app.ui.views[0].zoom = 1.0;
+        app.ui.views[0].clear_pending();
+        app.ui.tool = Tool::Move;
+        app.ui.tool_options.move_auto_select = false;
+        app.ui.view.show.smart_guides = true;
+        app.ui.view.snap_to.layers = true;
+        app.ui.extras.snap = true;
+
+        tool_event(&mut app, ToolEvent::Down { x: 421.0, y: 280.0, pressure: 1.0 }, Modifiers::NONE);
+        let mods = Modifiers { ctrl: suspended, ..Default::default() };
+        let response = tool_event_response(&mut app, ToolEvent::Move { x: 421.0, y: 383.0, pressure: 1.0 }, mods);
+        let baseline = response.snapped.iter().any(|line| line.along == Axis::X && line.kind == SnapKind::LayerEdge && line.position == 400.0);
+        assert_eq!(baseline, !suspended, "only a real snap draws the baseline guide");
+        tool_event(&mut app, ToolEvent::Up { x: 421.0, y: 383.0 }, mods);
+        let st = app.session.active().expect("the active document");
+        let geometry = point_type_guides(&st.doc, st.doc.layer(id).expect("the moved type")).expect("the moved text geometry");
+        assert_eq!(geometry.origin, [400.0, if suspended { 403.0 } else { 400.0 }]);
+    }
+}
+
+#[test]
+fn paragraph_and_vertical_type_keep_the_existing_target_geometry() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 900, "height": 700})).expect("open the document");
+    for params in [
+        json!({"box": [440, 440, 200, 120], "font": "Inter", "size": 30, "text": "Paragraph"}),
+        json!({"x": 220, "y": 280, "orientation": "vertical", "font": "Inter", "size": 30, "text": "Vertical"}),
+    ] {
+        let created = app.run("type.create", params).expect("create an unaffected text layer");
+        let id = LayerId(created["layer"].as_u64().expect("the created layer id"));
+        let st = app.session.active().expect("the active document");
+        let layer = st.doc.layer(id).expect("the created layer");
+        assert!(point_type_guides(&st.doc, layer).is_none());
+        let previous = target_rect_of(&st.doc, layer).expect("the previous target bounds");
+        let edge = targets(&app, 0, &[]).nearest(Axis::Y, previous[0], 0.01).expect("the existing edge target");
+        assert_eq!((edge.kind, edge.position), (SnapKind::LayerEdge, previous[0]));
     }
 }

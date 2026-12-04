@@ -9,15 +9,17 @@
 
 use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
+use crate::canvas::snap_ui;
 use crate::state::Tool;
 use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds};
 use craft::behavior::kurbo::{self, Point};
-use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
+use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::float_cmds::Floating;
+use photocraft_engine::snap::{PointTypeGuides, point_type_guides};
 use serde_json::json;
 
 /// What a press of the Move tool started.
@@ -42,6 +44,8 @@ struct Run {
     start: [f64; 2],
     /// The moved layers' (or selected pixels') box at the press, in document units.
     box_rect: Option<[f64; 4]>,
+    /// The baseline origin and fractional glyph edges for a single moving point-type layer.
+    type_guides: Option<PointTypeGuides>,
     /// The whole-pixel offset so far, as a vector.
     delta: [f64; 2],
     /// The same offset as the release commits it.
@@ -59,7 +63,19 @@ struct Run {
 
 impl Run {
     fn plain(kind: Kind, start: [f64; 2]) -> Self {
-        Run { kind, gesture: None, start, box_rect: None, delta: [0.0; 2], offset: (0, 0), moved: false, prompted: false, floating_before: None, picked: false }
+        Run {
+            kind,
+            gesture: None,
+            start,
+            box_rect: None,
+            type_guides: None,
+            delta: [0.0; 2],
+            offset: (0, 0),
+            moved: false,
+            prompted: false,
+            floating_before: None,
+            picked: false,
+        }
     }
 }
 
@@ -165,6 +181,13 @@ fn moving_box(app: &PhotocraftApp, pixels: bool) -> Option<[f64; 4]> {
         .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
 }
 
+fn moving_type_guides(app: &PhotocraftApp) -> Option<PointTypeGuides> {
+    let st = app.session.active()?;
+    let movers = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers());
+    let [id] = movers.as_slice() else { return None };
+    point_type_guides(&st.doc, st.doc.layer(*id)?)
+}
+
 /// The press: Auto-Select's pick, the refusals, then the kind of drag it starts.
 fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainStyle) -> (ToolAction, Option<Run>) {
     // The Cmd stand-in for a painting tool, or the Move tool itself.
@@ -266,6 +289,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     let mut run = Run::plain(Kind::Layers, p);
     run.gesture = Some(gesture);
     run.box_rect = moving_box(app, false);
+    run.type_guides = moving_type_guides(app);
     run.picked = picked;
     (ToolAction::Claimed, Some(run))
 }
@@ -288,6 +312,38 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
     cx.add_snapped(lines);
 }
 
+/// Each axis takes its nearest alignment from the glyph box or the baseline origin.
+/// The same target set, view-scaled reach and suspend key as the ordinary Move drag apply.
+fn snap_moving_type(app: &PhotocraftApp, cx: &mut ToolContext<'_>, guides: &PointTypeGuides, delta: kurbo::Vec2, mods: Mods) -> kurbo::Vec2 {
+    let (Some(idx), Some(space)) = (app.session.active_index(), cx.space()) else { return kurbo::Vec2::ZERO };
+    let options = snap_ui::options(app);
+    if !(options.on || options.smart_guides) {
+        return kurbo::Vec2::ZERO;
+    }
+    let Some(reach) = craft::ui::canvas::snap_tolerance(&space.view, mods, craft::keymap::Platform::current(), options.suspend, false) else {
+        return kurbo::Vec2::ZERO;
+    };
+    let (delta, reach) = if options.on { (delta, reach) } else { (kurbo::Vec2::new(delta.x.round(), delta.y.round()), EXACT) };
+    let targets = snap_ui::targets(app, idx, &snap_ui::moving_set(app));
+    let [x0, y0, x1, y1] = guides.glyphs;
+    let (edge_delta, edge_lines) = targets.snap_rect(kurbo::Rect::new(x0, y0, x1, y1) + delta, reach);
+    let [x, y] = guides.origin;
+    let origin = Point::new(x, y) + delta;
+    let (snapped, origin_lines) = targets.snap_point(origin, reach);
+    let origin_delta = snapped - origin;
+    let wins = |along, point: f64, edge: f64| {
+        origin_lines.iter().any(|line| line.along == along) && (point.abs() < edge.abs() || !edge_lines.iter().any(|line| line.along == along))
+    };
+    let (origin_x, origin_y) = (wins(Axis::Y, origin_delta.x, edge_delta.x), wins(Axis::X, origin_delta.y, edge_delta.y));
+    let use_origin = |along| if along == Axis::Y { origin_x } else { origin_y };
+    cx.add_snapped(edge_lines.iter().filter(|line| !use_origin(line.along)).copied());
+    cx.add_snapped(origin_lines.iter().filter(|line| use_origin(line.along)).copied());
+    if !options.on {
+        return kurbo::Vec2::ZERO;
+    }
+    kurbo::Vec2::new(if origin_x { origin_delta.x } else { edge_delta.x }, if origin_y { origin_delta.y } else { edge_delta.y })
+}
+
 /// The drag to `pointer`: the ⇧ lock, the snap of the moving box, the ⌥ duplicate and, while the button is down
 /// (`readout`), the readout; the release applies its last sample without one.
 /// A pass applies only its own pointer sample, so a second pass of a frame moves the offset to
@@ -302,7 +358,9 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         return;
     }
     let mut delta = gesture.value().delta;
-    if let Some(b) = run.box_rect {
+    if let Some(guides) = &run.type_guides {
+        delta += snap_moving_type(app, cx, guides, delta, pointer.mods);
+    } else if let Some(b) = run.box_rect {
         delta += cx.snap_rect(kurbo::Rect::new(b[0] + delta.x, b[1] + delta.y, b[2] + delta.x, b[3] + delta.y));
     }
     if run.kind == Kind::Layers {
@@ -314,7 +372,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     run.offset = (dx, dy);
     run.delta = [f64::from(dx), f64::from(dy)];
     run.moved = true;
-    if let Some(b) = run.box_rect {
+    if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_none()) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods);
     }
