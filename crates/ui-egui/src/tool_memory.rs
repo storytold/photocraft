@@ -47,8 +47,8 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
         crate::move_hover::tool_switched(app);
     }
     app.ui.tool = tool;
-    ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);
+    ended_by_tool(app);
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
