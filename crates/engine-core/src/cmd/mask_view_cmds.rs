@@ -146,7 +146,7 @@ fn set_view(s: &mut Session, p: &Value) -> Result<Value> {
         // to the normal composite first, a second `\` shows the overlay (#19800). `toggleOverlay`,
         // the ⇧⌥-click on a mask thumbnail, keeps switching the black and white view to the overlay.
         "backslash" => shown.is_none().then_some(MaskViewMode::Overlay),
-        other => return Err(bad(format!("unknown mode `{other}` (off|gray|overlay|toggleGray|toggleOverlay)"))),
+        other => return Err(bad(format!("unknown mode `{other}` (off|gray|overlay|toggleGray|toggleOverlay|backslash)"))),
     };
     if want.is_some() && !has_mask {
         return Err(bad(format!("layer \"{name}\" has no {}", if filter { "filter mask" } else { "layer mask" })));
