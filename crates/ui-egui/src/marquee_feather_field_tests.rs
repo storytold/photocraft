@@ -105,16 +105,14 @@ fn arrows_take_tenths_and_shift_arrows_take_whole_pixels_in_both_formats() {
 }
 
 #[test]
-fn out_of_range_commits_raise_a_localized_range_alert_and_keep_the_nearest_value() {
-    for (locale, mark) in [("de-DE", ','), ("en-US", '.')] {
+fn out_of_range_commits_keep_the_nearest_value_without_an_alert() {
+    // #19768: the current reference application clamps silently.
+    for locale in ["de-DE", "en-US"] {
         let (mut f, app) = rig(locale, Tool::RectMarquee);
         for (text, expected) in [("-3", 0.0), ("1001", 1000.0)] {
             type_value(&mut f, text, Key::Enter);
             near(&app, expected);
-            let message = alert(&app);
-            assert!(message.contains(&format!("0{mark}0")), "{message}");
-            assert!(message.contains("1000") || message.contains("1.000") || message.contains("1,000"), "{message}");
-            dismiss(&mut f, &app);
+            assert!(app.borrow().framework.dialogs.get::<HostedAlert>().is_none(), "{locale}: `{text}`");
         }
     }
 }
@@ -124,7 +122,8 @@ fn invalid_pixels_restore_the_previous_value_on_enter_or_focus_loss() {
     for commit in [Key::Enter, Key::Tab] {
         let (mut f, app) = rig("de-DE", Tool::Lasso);
         type_value(&mut f, "7,5", Key::Enter);
-        for text in ["2.5", "abc", "50%", "1 cm", "10 mm"] {
+        // `2.5` (0 px) and `50%` (50 px) read since #19768.
+        for text in ["abc", "1 cm", "10 mm"] {
             type_value(&mut f, text, commit);
             near(&app, 7.5);
             let message = alert(&app);
