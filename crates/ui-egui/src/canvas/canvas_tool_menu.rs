@@ -647,8 +647,8 @@ macro_rules! selection_menu {
 }
 
 /// Photoshop's selection-tool context menu with an active selection, in its order. Its Generative
-/// Fill row has no PhotoCraft command and is left out. Rows stay visible and grey out exactly like
-/// their menu-bar twins.
+/// Fill row has no PhotoCraft command and is left out. Rows stay visible and normally follow
+/// their menu-bar twins, with additional mode restrictions for the marquee and lasso menus.
 pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Distort", "edit.transform.distort")),
     Some(("Perspective", "edit.transform.perspective")),
@@ -1545,6 +1545,38 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => return true,
         MenuKind::Tool => {}
     }
+    // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
+    if menu.has_selection
+        && matches!(
+            menu.tool,
+            Tool::RectMarquee
+                | Tool::EllipseMarquee
+                | Tool::SingleRowMarquee
+                | Tool::SingleColumnMarquee
+                | Tool::Lasso
+                | Tool::PolygonLasso
+                | Tool::MagneticLasso
+        )
+        && app.session.active().is_some_and(|st| {
+            st.doc.selection.is_some()
+                && match st.doc.mode {
+                    ColorMode::Indexed | ColorMode::Bitmap => {
+                        matches!(
+                            command,
+                            "select.selectAndMask"
+                                | "layer.new.layerViaCopy"
+                                | "layer.new.layerViaCut"
+                                | "layer.new.layer"
+                                | "edit.contentAwareFill"
+                                | "filter.lastFilter"
+                        ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
+                    }
+                    _ => false,
+                }
+        })
+    {
+        return false;
+    }
     if is_eyedropper(menu) {
         return eyedropper_size(command).is_some() || (matches!(command, EYEDROPPER_COPY_HTML | EYEDROPPER_COPY_HEX) && menu.color.is_some());
     }
@@ -2152,6 +2184,10 @@ pub(crate) fn run(
 mod cam_menu_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "canvas_selection_menu_mode_greying_tests.rs"]
+mod canvas_selection_menu_mode_greying_tests;
 
 #[cfg(test)]
 mod patch_menu_tests;
