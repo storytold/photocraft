@@ -392,7 +392,8 @@ fn turning_off_another_documents_view_keeps_the_stroke() {
 fn actual_pixels_and_zoom_out_in_one_pass_match_separate_passes() {
     // A canvas so short that one image pixel per device pixel is far below the narrowest field of view.
     let small = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 40.0));
-    assert!(SphereView::actual_pixels_fov(16384.0, 40.0) < MIN_FOV as f32, "the request is below the limit");
+    // 100% here would need about 0.9°; the view's limit holds it at MIN_FOV, which is what the passes must agree on.
+    assert!(SphereView::actual_pixels_fov(16384.0, 40.0) <= MIN_FOV as f32 + 1e-3, "the request is at the limit");
     let mut app = app(16384, 150, Tool::Hand);
     app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ActualPixels));
     app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ZoomOut));
