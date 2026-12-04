@@ -51,7 +51,7 @@ fn hides_during_a_real_stroke_and_restores_the_tip_on_release() {
     h.state_mut().session.tools.brush.size = 40.0;
     WindowHost::of(&h.ctx).set_caps_lock(Some(false));
     let hidden = Cursor::Painted(PaintedCursor::Hidden);
-    let crosshair = Cursor::Painted(PaintedCursor::Crosshair);
+    let crosshair = Cursor::Painted(PaintedCursor::PreciseCrosshair);
     for (hide, only_crosshair) in [(false, false), (true, false), (true, true)] {
         paint_prefs(&mut h, hide, only_crosshair);
         hover(&mut h, 100.0, 150.0, Modifiers::NONE);
@@ -90,7 +90,7 @@ fn hides_during_a_real_stroke_and_restores_the_tip_on_release() {
 
 #[test]
 fn caps_lock_keeps_the_brush_crosshair_and_the_block_eraser_icon_during_strokes() {
-    let crosshair = Cursor::Painted(PaintedCursor::Crosshair);
+    let crosshair = Cursor::Painted(PaintedCursor::PreciseCrosshair);
     let hidden = Cursor::Painted(PaintedCursor::Hidden);
     for tool in [Tool::Brush, Tool::Eraser] {
         let mut h = harness(tool);
