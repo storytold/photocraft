@@ -647,3 +647,39 @@ fn imported_images_keep_their_samples_and_independent_layers() {
         assert_eq!(second.to_interleaved(rect), expected.repeat(17 * 9), "editing one imported layer changed another");
     }
 }
+
+/// Distinct rows and columns exercise source strides across positive and negative tile boundaries.
+#[test]
+fn imported_images_preserve_distinct_samples_across_tile_boundaries() {
+    let side = photocraft_geom::TILE_SIZE as u32 + 8;
+    for layout in [ChannelLayout::Rgba, ChannelLayout::Rgb] {
+        let mut source = Vec::new();
+        let mut expected = Vec::new();
+        for y in 0..side {
+            for x in 0..side {
+                let rgb = [(x % 251) as u8, (y % 251) as u8, ((x * 3 + y * 7) % 251) as u8];
+                source.extend_from_slice(&rgb);
+                if layout == ChannelLayout::Rgba {
+                    source.push(255);
+                }
+                expected.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+        }
+        let image = Image::from_raw(side, side, layout, CSample::U8, source).unwrap();
+        let png = codecs::encode(&image, Format::Png, &Default::default()).unwrap();
+        let xml = format!(
+            "<image w='{side}' h='{side}'><stack><layer name='First' src='a.png' x='-3' y='-2'/><layer name='Second' src='a.png' x='-3' y='-2'/></stack></image>"
+        );
+        let mut result = crate::import("tiles.ora", &archive(&xml, &[("a.png", png)])).unwrap();
+        let rect = Rect::from_xywh(-3, -2, side, side);
+        for name in ["First", "Second"] {
+            let surface = result.document.layers.iter().find(|layer| layer.name == name).unwrap().surface().unwrap();
+            assert_eq!(surface.to_interleaved(rect), expected, "{layout:?} {name}");
+        }
+        let fmt = result.document.pixel_format();
+        let first = result.document.layers.iter_mut().find(|layer| layer.name == "First").unwrap().surface_mut().unwrap();
+        first.write_interleaved(Rect::from_xywh(photocraft_geom::TILE_SIZE, photocraft_geom::TILE_SIZE, 1, 1), &px(fmt, [1.0, 0.0, 0.0, 1.0]));
+        let second = result.document.layers.iter().find(|layer| layer.name == "Second").unwrap().surface().unwrap();
+        assert_eq!(second.to_interleaved(rect), expected, "{layout:?}: independent tiles");
+    }
+}
