@@ -15,8 +15,12 @@ const MATCH_ALL: &str = "window.arrange.matchAll";
 const ACTIONS: [&str; 2] = [MATCH_LOCATION, MATCH_ALL];
 
 fn harness(height: u32) -> H {
+    harness_of(2, height)
+}
+
+fn harness_of(documents: usize, height: u32) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
-    for _ in 0..2 {
+    for _ in 0..documents {
         app.run("file.new", json!({"width": 2000, "height": height, "background": "transparent"})).unwrap();
     }
     app.session.prefs.edit(|prefs| {
@@ -89,6 +93,76 @@ fn match_location_and_all_stop_at_both_large_image_edges_on_a_hidden_tab() {
             }
         }
         assert!(h.state().session.documents().iter().map(|doc| (doc.revision, doc.history.past_len())).eq(before));
+    }
+}
+
+#[test]
+fn match_location_and_all_clamp_a_docked_destination_to_the_main_body_while_the_active_document_floats() {
+    for action in ACTIONS {
+        let mut h = harness(1500);
+        menu(&mut h, "window.arrange.floatInWindow");
+        h.run_steps(8);
+        let floating = h.state().session.documents()[0].doc.id;
+        assert!(super::document_is_floating(h.state(), floating), "the active document floats");
+        assert_eq!(h.state().session.active_index(), Some(0));
+        let main = CanvasHost::main(1).canvas_id();
+        set_camera(&mut h, 0, [497.0, 352.0], 1.0);
+        set_camera(&mut h, 1, [1000.0, 750.0], if action == MATCH_ALL { 0.6 } else { 1.0 });
+        h.run_steps(4);
+        let room = ToolHost::shown_space(&h.ctx, main).expect("the main body shows the docked document").view.rect;
+        assert!(room.width() / 2.0 > 497.0 && room.height() / 2.0 > 352.0, "an unclamped match would show pasteboard");
+
+        menu(&mut h, action);
+        assert_eq!(h.state().session.active_index(), Some(0), "{action}: the floating document stays active");
+        h.run_steps(4);
+
+        let shown = ToolHost::shown_space(&h.ctx, main).expect("the main body still shows the docked document").view;
+        assert_eq!(shown.rect, room);
+        let image = picture(shown, 1500.0);
+        near(image.left(), room.left());
+        near(image.top(), room.top());
+    }
+}
+
+#[test]
+fn match_location_and_all_clamp_to_the_tab_body_when_two_up_keeps_one_docked_group() {
+    for action in ACTIONS {
+        let mut h = harness_of(3, 1500);
+        menu(&mut h, "window.arrange.twoUpVertical");
+        h.run_steps(4);
+        let windows = &h.state().ui.document_windows;
+        let lone = windows.docked.iter().find(|group| group.documents.len() == 1).expect("2-up splits three documents into a lone pane").documents[0];
+        let lone = h.state().session.documents().iter().position(|doc| doc.doc.id == lone).unwrap();
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({"document": lone})).unwrap();
+        h.run_steps(8);
+        let windows = &h.state().ui.document_windows;
+        assert!(windows.arrangement.is_some() && windows.docked.len() == 1, "2-up Vertical stays chosen with one docked group");
+        assert_eq!(h.state().session.documents().len(), 2);
+
+        for (requested, high) in [([497.0, 352.0], false), ([1519.0, 1161.0], true)] {
+            menu(&mut h, "window.document.0");
+            set_camera(&mut h, 0, requested, 1.0);
+            set_camera(&mut h, 1, [1000.0, 750.0], if action == MATCH_ALL { 0.6 } else { 1.0 });
+            h.run_steps(4);
+            let room = active_view(h.state()).unwrap().rect;
+            assert!(room.width() / 2.0 > 497.0 && room.height() / 2.0 > 352.0, "an unclamped match would show pasteboard");
+
+            menu(&mut h, action);
+            menu(&mut h, "window.document.1");
+            h.run_steps(4);
+
+            let shown = active_view(h.state()).unwrap();
+            assert_eq!(shown.rect, room, "the hidden tab takes over the tab body");
+            let image = picture(shown, 1500.0);
+            if high {
+                near(image.right(), room.right());
+                near(image.bottom(), room.bottom());
+            } else {
+                near(image.left(), room.left());
+                near(image.top(), room.top());
+            }
+        }
     }
 }
 
