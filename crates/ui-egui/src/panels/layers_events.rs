@@ -21,6 +21,9 @@ type Action = (String, Value);
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(test)]
+mod frame_drop_filled_tests;
+
 fn egui_mods(m: Mods) -> egui::Modifiers {
     egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: false, command: m.cmd || m.ctrl }
 }
@@ -140,7 +143,9 @@ fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerP
         let params = match part {
             LayerPart::LayerMask | LayerPart::VectorMask => mask_kind(part).map(|k| crate::mask_thumbs_ui::load_params(l, k, mods)),
             LayerPart::FrameShape if l.frame.is_some() => Some(crate::mask_thumbs_ui::load_params(l, MaskKind::Vector, mods)),
-            LayerPart::Pixels | LayerPart::FrameShape if !doc.is_background(id) => {
+            // A group's folder icon has no pixels of its own to load (#16785); its masks load above. (An artboard row
+            // shows no such thumbnail.)
+            LayerPart::Pixels | LayerPart::FrameShape if !doc.is_background(id) && !l.is_group() => {
                 Some(json!({"channel": "transparency", "layer": id.0, "operation": craft::behavior::geometry::SelectionOperation::from_mods(mods).name()}))
             }
             _ => None,
@@ -227,10 +232,17 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             match drop {
                 LayerDrop::Layers(mv) => {
                     if mv.position == LayerPosition::Into
-                        && layer(&mv.target).is_some_and(|l| l.frame.is_some())
+                        && let Some(frame) = layer(&mv.target).filter(|l| l.frame.is_some())
                         && let [content] = mv.layers.as_slice()
                     {
-                        actions.push(("layer.frame.setContent".into(), json!({"layer": mv.target.0, "content": content.0, "copy": mv.copy})));
+                        // A pixel layer dropped onto a frame that has content leaves both as they were
+                        // (#17321). The kinds not measured there (a smart object) replace it, as before.
+                        let filled = frame.children().is_some_and(|c| !c.is_empty());
+                        let pixels = layer(content).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
+                        if !(filled && pixels) {
+                            let p = json!({"layer": mv.target.0, "content": content.0, "copy": mv.copy, "replace": filled});
+                            actions.push(("layer.frame.setContent".into(), p));
+                        }
                     } else {
                         actions.push(("layer.moveTo".into(), move_params(&mv)));
                     }
@@ -262,7 +274,14 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                     }
                 }
                 LayerDrop::Mask(mv) if mv.part == LayerPart::LayerMask => {
-                    actions.push(("layer.layerMask.moveTo".into(), json!({"layer": mv.layer.0, "to": mv.to.0, "copy": mv.copy})));
+                    use crate::dialogs::replace_layer_mask_prompt as replace;
+                    let target = doc.layer(mv.to);
+                    if target.is_some_and(replace::asks_before_replacing) {
+                        // Asks "Replace Layer Mask?" first, unless "Don't show again" was ticked (#16787).
+                        actions.extend(replace::ask(app, mv.layer, mv.to, mv.copy));
+                    } else if target.is_some_and(|l| l.mask.is_none()) {
+                        actions.push(replace::move_action(mv.layer, mv.to, mv.copy, false));
+                    }
                 }
                 _ => {}
             }
@@ -324,6 +343,14 @@ fn target_on_click(app: &mut PhotocraftApp, l: &Layer, was_active: bool, part: O
         return;
     }
     match part {
+        // A second click on the targeted vector mask un-targets it: the pixels take the target and
+        // Paths drops the mask's path (#16783). The layer mask stays targeted instead.
+        Some(LayerPart::VectorMask) if was_active && app.ui.vector_mask_target => {
+            if app.ui.selected_path.as_deref() == Some("layer") {
+                app.ui.selected_path = None;
+            }
+            actions.push(("ui.vectorMaskTarget".into(), json!(false)));
+        }
         Some(LayerPart::VectorMask) => {
             app.ui.selected_path = Some("layer".into());
             actions.push(("ui.vectorMaskTarget".into(), json!(true)));
@@ -365,13 +392,20 @@ fn activate(
         LayerRowKey::Layer(id) => {
             let Some(l) = doc.layer(id) else { return };
             if doc.is_background(id) {
-                actions.push(("layer.new.layerFromBackground".into(), json!({})));
+                // A plain double-click asks with the New Layer dialog, as the menu entry does (null params); ⌥ converts
+                // at once with the defaults (#14819). The event carries no modifiers, so they are read here.
+                let at_once = ctx.input(|i| i.modifiers.alt);
+                actions.push(("layer.new.layerFromBackground".into(), if at_once { json!({}) } else { Value::Null }));
                 return;
             }
             let command = match on {
                 ActivateOn::Thumbnail(LayerPart::LayerMask | LayerPart::VectorMask) => {
                     let kind = if on == ActivateOn::Thumbnail(LayerPart::VectorMask) { MaskKind::Vector } else { MaskKind::Pixel };
-                    actions.push((if kind == MaskKind::Vector { "ui.vectorMaskTarget" } else { "ui.maskTarget" }.into(), json!(true)));
+                    // A plain double click's first click has already targeted the vector mask, or un-targeted the
+                    // targeted one, which this leaves as it is (#16783).
+                    if kind == MaskKind::Pixel || !ctx.input(|i| i.modifiers.is_none()) {
+                        actions.push((if kind == MaskKind::Vector { "ui.vectorMaskTarget" } else { "ui.maskTarget" }.into(), json!(true)));
+                    }
                     match crate::mask_thumbs_ui::double_click_command(app, kind) {
                         Some((cmd, val)) => actions.push((cmd.into(), val)),
                         None => actions.push(("ui.properties".into(), json!(true))),
@@ -469,6 +503,12 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             let mut p = p;
             p["locks"] = json!({ key: on });
             actions.push(("layer.setProps".into(), p));
+            // Locking an artboard from the panel makes the Artboard tool current, as in the reference application
+            // (#18158). A lock set by a command or an action step keeps the tool.
+            let board = app.session.active().is_some_and(|st| targets.iter().any(|id| st.doc.layer(*id).is_some_and(|l| l.artboard().is_some())));
+            if on && board {
+                crate::tool_memory::select(app, crate::state::Tool::Artboard);
+            }
         }
         _ => {}
     }
@@ -483,7 +523,7 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
         LayersFooterAction::Link => actions.push(("layer.linkLayers".into(), json!({}))),
         LayersFooterAction::NewLayer { ask, below, .. } => {
             let params = if ask {
-                Value::Null
+                json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true})
             } else if below {
                 json!({"position": "below"})
             } else {
@@ -494,8 +534,12 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
         LayersFooterAction::NewGroup { from_selection, ask, below, .. } => {
             let groups = from_selection && active.is_some();
             if ask {
-                // Null params go through the menu path, which opens the dialog.
-                let cmd = if groups { crate::new_group_ui::FROM_LAYERS } else { crate::new_group_ui::NEW_GROUP };
+                // Null params go through the menu path, which opens the dialog. Like Photoshop,
+                // ⌥-click asks for New Group from Layers also with one non-Background layer
+                // active, and OK puts that layer in the group (#14717). An artboard can't go into
+                // a group, so a lone artboard keeps New Group.
+                let one = active.is_some_and(|l| !doc.is_background(l.id) && l.artboard().is_none());
+                let cmd = if groups || one { crate::new_group_ui::FROM_LAYERS } else { crate::new_group_ui::NEW_GROUP };
                 actions.push((cmd.into(), Value::Null));
             } else if below {
                 actions.push(("layer.new.group".into(), json!({"position": "below"})));
@@ -560,8 +604,21 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
         return;
     }
     let Some(id) = layer else { return };
+    // A vector mask thumbnail's entry acts on the clicked layer; the toggle says its direction so the
+    // history step is named Enable or Disable Vector Mask (#16781).
+    if let Some(command) = command.strip_prefix(layers_tree::VECTOR_MASK) {
+        let mut params = json!({"layer": id.0});
+        if command == "layer.vectorMask.enabled" {
+            let Some(enabled) = app.session.active().and_then(|st| st.doc.layer(id)).and_then(|l| l.vector_mask.as_ref()).map(|m| m.enabled) else { return };
+            params["enabled"] = json!(!enabled);
+        }
+        actions.push((command.to_string(), params));
+        return;
+    }
     if command == layers_tree::SELECT_PIXELS {
         actions.push(("select.loadSelection".into(), layers_tree::select_pixels(id)));
+    } else if let Some(operation) = command.strip_prefix(layers_tree::LOAD_PIXELS) {
+        actions.push(("select.loadSelection".into(), json!({"channel": "transparency", "layer": id.0, "operation": operation})));
     } else if let Some(operation) = command.strip_prefix(layers_tree::LOAD_MASK) {
         actions.push(("select.loadSelection".into(), json!({"channel": "mask", "layer": id.0, "operation": operation})));
     } else if command == layers_tree::MASK_REFINE {
@@ -570,6 +627,9 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
     } else if command == layers_tree::MASK_OPTIONS {
         actions.push(("ui.maskTarget".into(), json!(true)));
         actions.push(("channel.options".into(), Value::Null));
+    } else if command == layers_tree::MASK_ENHANCE {
+        actions.push(("ui.maskTarget".into(), json!(true)));
+        actions.push(("select.selectAndMask".into(), Value::Null));
     } else {
         let _ = ctx;
         actions.push((command.to_string(), Value::Null));
@@ -647,7 +707,11 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
         if crate::shortcut_dispatch::fire_bridged(ctx, &id).is_some() {
             continue;
         }
-        if p.is_null() || id == "layer.newFillLayer.solidColor" || id == photocraft_engine::pattern_fill_cmds::CREATE {
+        if p.is_null()
+            || (id == crate::new_layer_ui::COMMAND && crate::new_layer_ui::from_footer_request(&p))
+            || id == "layer.newFillLayer.solidColor"
+            || id == photocraft_engine::pattern_fill_cmds::CREATE
+        {
             let params = if p.is_null() { json!({}) } else { p };
             if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
                 app.ui.status = e;
@@ -665,3 +729,15 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
         let _ = app.run(&id, p);
     }
 }
+
+#[cfg(test)]
+#[path = "layers_vector_mask_click_tests.rs"]
+mod layers_vector_mask_click_tests;
+
+#[cfg(test)]
+#[path = "layers_mask_menu_tests.rs"]
+mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_lock_board_tool_tests.rs"]
+mod layers_lock_board_tool_tests;

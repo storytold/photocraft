@@ -59,9 +59,10 @@ pub(super) fn shown_scale(app: &PhotocraftApp) -> f32 {
 
 /// The styles a new Type-tool layer will receive. Use the same command parameters for the
 /// panels and creation so defaults also survive action recording/replay. The older options-bar
-/// fields remain authoritative, and text colour continues to follow the foreground colour.
-pub(super) fn default_style_params(app: &PhotocraftApp) -> serde_json::Value {
-    let o = &app.ui.tool_options;
+/// fields remain authoritative, and text colour continues to follow the foreground colour. `o` is
+/// the options-bar state to read: today's live one for a panel or a plain gesture, a snapshot taken
+/// when the Paragraph Text Size dialog opened for its OK (#12044).
+pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOptions) -> serde_json::Value {
     let mut p = json!({});
     // Settings are editable JSON: only recognized formatting keys may reach type.create.
     // In particular a stray `text`, `box`, or `coalesce` key must not become a create parameter.
@@ -131,6 +132,16 @@ pub(super) fn mask_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
     Some(p)
 }
 
+/// The same keys for new text the Type tool starts with a click (#17913): measured only with a
+/// horizontal point text layer active outside any group, so a paragraph or path text layer, or
+/// one inside a group, gives `None` and the tool's options apply.
+pub(super) fn type_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_json::Value> {
+    let st = app.session.active()?;
+    let id = st.active_layer?;
+    let point = matches!(text_layer(&st.doc, id)?.shape, photocraft_doc::text::TextShape::Point);
+    (point && st.doc.layers.index().parent(id).is_none()).then(|| mask_style_from_active_layer(app)).flatten()
+}
+
 /// Style numbers become f32 in the engine. JSON itself permits finite f64 values too large
 /// for that conversion; a hand-edited setting must not inject infinity into a new layer.
 /// Style collections (features, axes, colour) contain only scalar values, so no recursion.
@@ -149,7 +160,7 @@ fn finite_style_value(value: &serde_json::Value) -> bool {
 
 pub(super) fn default_styles(app: &PhotocraftApp) -> (photocraft_doc::text::CharStyle, photocraft_doc::text::ParagraphStyle) {
     let (mut c, mut para) = app.session.type_defaults.clone().unwrap_or_default();
-    let mut p = default_style_params(app);
+    let mut p = default_style_params(app, &app.ui.tool_options);
     // The saved panels can appear on the very first frame. Style parsing resolves the named
     // font through shared(), which waits for the font scan; display the saved names meanwhile,
     // and let fonts_ready/axis_sliders expose the font controls when try_shared is ready.
@@ -229,6 +240,8 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if insertion_style::set_font(app, &props) {
         return;
     }
+    // A font chosen at the caret and not yet typed outlives another character change there (#10996).
+    let kept = insertion_style::pending(app).cloned();
     app.ui.type_insertion_style = None;
     let Some(mut p) = formatting_params(app) else {
         apply_defaults(app, &props);
@@ -242,7 +255,11 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    let _ = app.run("type.setStyle", p);
+    if app.run("type.setStyle", p).is_ok()
+        && let Some(kept) = kept
+    {
+        insertion_style::rebase(app, kept, &props);
+    }
 }
 
 /// Open the shared Color Picker with a snapshot of the text target. Sampling or cancelling
