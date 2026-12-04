@@ -6,6 +6,8 @@ use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
 
 use photocraft_doc::{Layer, LayerContent, LayerId};
+#[cfg(test)]
+use serde_json::json;
 
 use crate::PhotocraftApp;
 
@@ -151,7 +153,6 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use photocraft_doc::LayerId;
-    use serde_json::json;
 
     use super::*;
 

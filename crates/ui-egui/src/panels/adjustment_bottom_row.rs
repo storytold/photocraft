@@ -64,7 +64,7 @@ fn follow(app: &mut PhotocraftApp, id: LayerId) -> bool {
 pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &Adjustment) {
     let changed = follow(app, id);
     let Some((clipped, visible)) = app.session.active().and_then(|s| s.doc.layer(id).map(|l| (l.clipped, l.visible))) else { return };
-    ui.horizontal(|ui| {
+    let reset = ui.horizontal(|ui| {
         let clip_tip = if clipped {
             tl!("Changes only the layer below. Click to change all layers below.")
         } else {
@@ -89,15 +89,6 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
             .tooltip(tl!("Return this adjustment to its default settings."))
             .enabled(changed)
             .show(ui);
-        if reset.clicked() {
-            // Photoshop's two-step Reset where measured (Color Balance), else the defaults.
-            let params = crate::adjust_editors::layer_reset(app, id, adj);
-            let _ = app.run("layer.setAdjustment", params);
-            app.live_adjust = None;
-            if matches!(adj, Adjustment::BlackWhite { .. }) {
-                crate::adjust_editors::black_white_presets::clear_custom(ui);
-            }
-        }
 
         let eye = IconId::new(if visible { "eye" } else { "eye_off" });
         let visibility = IconButton::new(eye).label(tl!("Layer visibility")).tooltip(tl!("Show or hide this adjustment layer.")).selected(visible).show(ui);
@@ -109,7 +100,18 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
         if delete.clicked() {
             let _ = app.run("layer.delete", json!({"layer": id.0}));
         }
+        reset.clicked()
     });
+    // Outside the row: Black & White keeps its Custom mark under the panel's id.
+    if reset.inner {
+        // Photoshop's two-step Reset where measured (Color Balance), else the defaults.
+        let params = crate::adjust_editors::layer_reset(app, id, adj);
+        let _ = app.run("layer.setAdjustment", params);
+        app.live_adjust = None;
+        if matches!(adj, Adjustment::BlackWhite { .. }) {
+            crate::adjust_editors::black_white_presets::clear_custom(ui);
+        }
+    }
 }
 
 /// Starts or ends showing the previous state.
