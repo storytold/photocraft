@@ -800,6 +800,9 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 return Err(crate::transform_tool::CAS_ONLY_SCALES.into());
             }
             if app.ui.transform.is_none() {
+                if let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)? {
+                    return Ok(dialog_reply(prompt));
+                }
                 crate::transform_tool::begin(app, ctx)?;
             }
             let now = ctx.input(|input| input.time);
@@ -810,9 +813,15 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             Ok(transform_reply(app))
         })()),
         "edit.freeTransformCopy" => Some(crate::transform_tool::begin_copy(app, ctx).map(|_| transform_reply(app))),
-        "edit.transform.warp" | "layer.smartObjects.warp" if params.as_object().is_none_or(|object| object.is_empty()) => {
-            Some(crate::transform_tool::begin_warp(app, ctx).map(|_| transform_reply(app)))
-        }
+        "edit.transform.warp" | "layer.smartObjects.warp" if params.as_object().is_none_or(|object| object.is_empty()) => Some((|| {
+            if id == "edit.transform.warp"
+                && let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)?
+            {
+                return Ok(dialog_reply(prompt));
+            }
+            crate::transform_tool::begin_warp(app, ctx)?;
+            Ok(transform_reply(app))
+        })()),
         "edit.transform.splitWarpCrosswise"
         | "edit.transform.splitWarpHorizontally"
         | "edit.transform.splitWarpVertically"

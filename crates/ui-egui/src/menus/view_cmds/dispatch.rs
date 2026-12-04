@@ -177,7 +177,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(app.ui.panels.options_bar);
     }
     if PANEL_IDS.contains(&id) {
-        return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::is_checked(app, panel)));
+        return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::window_menu_checked(app, panel)));
     }
     if let Some(c) = type_checked(app, id) {
         return Some(c);
@@ -372,11 +372,23 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         if k == "all" || k == "none" {
             let on = k == "all";
             o.snap_to = SnapTo { guides: on, grid: on, layers: on, slices: on, document_bounds: on };
+            if on {
+                app.ui.extras.snap = true;
+            }
             return Ok(json!(on));
         }
-        let slot = snap_slot(&mut o.snap_to, k).ok_or("unknown Snap To item")?;
-        *slot = flag_param(p, *slot);
-        return Ok(json!(*slot));
+        // A menu toggle while the master is off chooses just this target. Explicit
+        // setters still change only their own flag, even while snapping is off.
+        let choose_only = !app.ui.extras.snap && p.get("on").is_none();
+        let mut targets = if choose_only { SnapTo { guides: false, grid: false, layers: false, slices: false, document_bounds: false } } else { o.snap_to };
+        let slot = snap_slot(&mut targets, k).ok_or("unknown Snap To item")?;
+        let on = choose_only || flag_param(p, *slot);
+        *slot = on;
+        o.snap_to = targets;
+        if choose_only {
+            app.ui.extras.snap = true;
+        }
+        return Ok(json!(on));
     }
     if let Some(k) = id.strip_prefix("view.pixelAspectRatio.") {
         o.pixel_aspect = k.to_string();
@@ -487,3 +499,7 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
 #[cfg(test)]
 #[path = "../window_menu_preset_panels_tests.rs"]
 mod window_menu_preset_panels_tests;
+
+#[cfg(test)]
+#[path = "../view_snap_to_snap_off_tests.rs"]
+mod snap_off_tests;

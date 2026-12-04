@@ -95,6 +95,8 @@ mod layer_params;
 mod layer_references;
 pub mod lens_cmds;
 pub mod magnetic_cmds;
+#[cfg(test)]
+mod mask_view_backslash_from_gray_tests;
 pub mod mask_view_cmds;
 pub mod migrate_cmds;
 pub mod mode_cmds;

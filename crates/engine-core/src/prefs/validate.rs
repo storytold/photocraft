@@ -153,7 +153,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "rawDefaults.resolution" => (f64::from(*super::RawDefaults::RESOLUTION.start()), f64::from(*super::RawDefaults::RESOLUTION.end())),
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
         "layerMaskOverlay.opacity" => (0.0, 100.0),
-        "type.recentFonts" => (0.0, 50.0),
+        "type.recentFonts" => (0.0, 100.0),
         "integrations.controlPort" => (0.0, 65535.0),
         _ => return None,
     })
