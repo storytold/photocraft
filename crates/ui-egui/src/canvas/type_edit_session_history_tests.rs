@@ -100,7 +100,8 @@ fn context_formatting_paste_and_spelling_commit_or_cancel_as_one_edit() {
         let edit = h.state_mut().ui.text_edit.as_mut().unwrap();
         (edit.anchor, edit.caret) = (7, 7);
         pick(&mut h, "edit.paste");
-        h.run();
+        // Read the one-shot clipboard request before a settling frame replaces the output.
+        h.step();
         assert!(h.output().viewport_output.values().any(|out| out.commands.contains(&ViewportCommand::RequestPaste)));
         h.event(Event::Paste(" again".into()));
         h.run_steps(3);
