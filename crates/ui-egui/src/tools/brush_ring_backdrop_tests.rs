@@ -50,8 +50,22 @@ fn fill(h: &mut H, rect: Option<[i32; 4]>, color: &str) {
 /// The ring's look with the hotspot on document pixel (`x`, `y`), after a move so it is read fresh.
 fn tone(h: &mut H, x: f32, y: f32) -> RingTone {
     hover(h, x + 7.5, y + 0.5, Modifiers::NONE);
+    settle(h);
     hover(h, x + 0.5, y + 0.5, Modifiers::NONE);
+    settle(h);
     shown(h)
+}
+
+/// Runs passes until the worker thread that reads the backdrop has delivered, so the cursor shown is the read one.
+fn settle(h: &mut H) {
+    for _ in 0..4000 {
+        h.run_steps(1);
+        if !h.state().ring_backdrop.is_reading() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the backdrop read did not finish");
 }
 
 fn shown(h: &H) -> RingTone {
@@ -142,8 +156,28 @@ fn a_hotspot_past_the_integer_range_reads_pasteboard() {
         h.run_steps(2);
         h.event(egui::Event::PointerMoved(at + vec2(7.0, 0.0)));
         h.run_steps(2);
+        settle(&mut h);
         h.event(egui::Event::PointerMoved(at));
         h.run_steps(2);
+        settle(&mut h);
         assert_eq!(shown(&h), RingTone::Light, "the view centred on {center:?}");
+    }
+}
+
+/// A layer with effects reads the backdrop after each stroke too, without the pointer waiting for it: the ring keeps the
+/// look it had while the read runs, then follows the new pixels.
+#[test]
+fn a_layer_with_effects_follows_the_pixels_after_a_stroke() {
+    let mut h = harness(json!({}), 40.0);
+    fill(&mut h, None, "#ffffff");
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.state_mut().run("layer.layerStyle.dropShadow", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(tone(&mut h, 200.0, 150.0), RingTone::Dark, "white under the pointer");
+    for (color, want) in [("#000000", RingTone::Light), ("#ffffff", RingTone::Dark), ("#000000", RingTone::Light)] {
+        fill(&mut h, Some([100, 50, 200, 200]), color);
+        hover(&mut h, 200.5, 150.5, Modifiers::NONE);
+        settle(&mut h);
+        assert_eq!(shown(&h), want, "after {color} over the pointer");
     }
 }

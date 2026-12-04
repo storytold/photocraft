@@ -156,9 +156,44 @@ pub(crate) struct BackdropKey {
     clear: u32,
 }
 
+/// What [`ring_tone`] keeps between passes: the last answer with the key it was read for, and the read still
+/// running on a worker thread (at most one).
+#[derive(Default)]
+pub(crate) struct RingBackdrop {
+    seen: Option<(BackdropKey, RingTone)>,
+    pending: Option<(BackdropKey, std::sync::Arc<std::sync::Mutex<Option<RingTone>>>)>,
+}
+
+impl RingBackdrop {
+    /// Whether a read is still running (or its answer not yet taken).
+    #[cfg(test)]
+    pub(crate) fn is_reading(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
 /// Rec.601 luma of straight sRGB `rgb`.
 fn luma([r, g, b]: [f32; 3]) -> f32 {
     0.299 * r + 0.587 * g + 0.114 * b
+}
+
+/// The ring's look for the `side` by `side` pixel square at `shown` of `doc`: black when more than half of its
+/// pixels are light. Composites the square, which on a layer with effects can take seconds (their maps are built over
+/// the whole layer), so it never runs on the UI thread.
+fn read_tone(doc: &photocraft_doc::Document, shown: photocraft_geom::Rect, side: i64, clear: f32) -> RingTone {
+    let light = if shown.is_empty() {
+        0
+    } else {
+        photocraft_compose::render(doc, shown)
+            .px
+            .iter()
+            .filter(|[r, g, b, a]| {
+                let alpha = a.clamp(0.0, 1.0);
+                luma([*r, *g, *b]) * alpha + clear * (1.0 - alpha) >= DARK_RING_LUMA
+            })
+            .count()
+    };
+    if (light as i64) * 2 > side * side { RingTone::Dark } else { RingTone::Light }
 }
 
 /// The ring's look at the pointer: black ([`RingTone::Dark`]) when at least half of the square around the hotspot's
@@ -166,9 +201,11 @@ fn luma([r, g, b]: [f32; 3]) -> f32 {
 /// off the canvas count as the dark pasteboard; transparency counts as the checkerboard it shows. A stroke in progress
 /// (`stroking`: the tool's own stroke state, which is out of the app while the tool runs) keeps the look it started
 /// with. The answer is kept until the pointer reaches another pixel or the document changes,
-/// so a move within one pixel composites nothing.
+/// so a move within one pixel composites nothing. The composite runs on a worker thread (a layer with effects can
+/// take seconds to build its maps after each stroke): until it arrives the ring keeps the look it had, and the
+/// arrival repaints.
 pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking: bool) -> RingTone {
-    let held = app.ring_backdrop.map_or(RingTone::Light, |(_, tone)| tone);
+    let held = app.ring_backdrop.seen.map_or(RingTone::Light, |(_, tone)| tone);
     if stroking || crate::canvas::paint_tool::stroking(app).is_some() {
         return held;
     }
@@ -190,7 +227,19 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     // Saturating float-to-int casts: a point far off the canvas still names a pixel, which then reads only pasteboard.
     let pixel = [at.x.floor() as i64, at.y.floor() as i64];
     let key = BackdropKey { doc: st.doc.id.0, revision: st.revision, pixel, reach, clear: clear.to_bits() };
-    if let Some((seen, tone)) = app.ring_backdrop
+    // A finished read is taken whichever pixel it was for: it is the newest answer there is.
+    if let Some((asked, result)) = &app.ring_backdrop.pending {
+        let done = *result.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match done {
+            Some(tone) => {
+                app.ring_backdrop.seen = Some((*asked, tone));
+                app.ring_backdrop.pending = None;
+            }
+            // One read at a time: the look stays as it was until this one arrives, which repaints.
+            None => return held,
+        }
+    }
+    if let Some((seen, tone)) = app.ring_backdrop.seen
         && seen == key
     {
         return tone;
@@ -204,21 +253,23 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
         clamp(pixel[1].saturating_add(i64::from(reach) + 1)),
     );
     let shown = area.intersect(&st.doc.bounds());
-    let light = if shown.is_empty() {
-        0
-    } else {
-        photocraft_compose::render(&st.doc, shown)
-            .px
-            .iter()
-            .filter(|[r, g, b, a]| {
-                let alpha = a.clamp(0.0, 1.0);
-                luma([*r, *g, *b]) * alpha + clear * (1.0 - alpha) >= DARK_RING_LUMA
-            })
-            .count()
-    };
-    let tone = if (light as i64) * 2 > side * side { RingTone::Dark } else { RingTone::Light };
-    app.ring_backdrop = Some((key, tone));
-    tone
+    let doc = st.doc.clone();
+    let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let shared = result.clone();
+    let repaint = app.ctx().clone();
+    let started = std::thread::Builder::new().name("brush-ring-backdrop".into()).spawn(move || {
+        let tone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_tone(&doc, shown, side, clear))).unwrap_or(RingTone::Light);
+        *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tone);
+        repaint.request_repaint();
+    });
+    if started.is_err() {
+        // No thread to read on (the web build): read here.
+        let tone = read_tone(&st.doc, shown, side, clear);
+        app.ring_backdrop.seen = Some((key, tone));
+        return tone;
+    }
+    app.ring_backdrop.pending = Some((key, result));
+    held
 }
 
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
