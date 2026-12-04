@@ -747,6 +747,9 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                         continue;
                     }
                     let enabled = !(on_set && crate::layer_menu_ui::single_layer_only(id)) && crate::menus::is_enabled(app, id);
+                    if !enabled && crate::layer_menu_ui::hidden_while_off(id) {
+                        continue;
+                    }
                     let label = if short_background && matches!(id, "layer.quickExportAsPng" | "layer.exportAs") {
                         crate::shortcuts::command_label(app, label, id)
                     } else {
