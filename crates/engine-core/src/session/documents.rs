@@ -233,6 +233,11 @@ impl Session {
             doc.id = photocraft_doc::DocId::fresh();
         }
         self.open_document_order.push(doc.id);
+        // A new document, or a file without its own, takes the Layer Mask Display Options last
+        // confirmed in any document.
+        if doc.mask_overlay.is_none() {
+            doc.mask_overlay = Some(self.prefs.get().layer_mask_overlay.overlay());
+        }
         let mut st = DocState::new(doc, path);
         st.history.max_states = self.prefs.get().performance.history_states.max(1) as usize;
         st.history.max_bytes = self.prefs.get().performance.history_cap_bytes();
@@ -253,6 +258,18 @@ impl Session {
         // A new document opens outside Quick Mask (#17490).
         self.sync_tools_quick_mask();
         i
+    }
+
+    /// Writes each document's Layer Mask Display Options into its current document where undo or a
+    /// history step brought back an older value, so a save keeps the live one. Runs before and after
+    /// every command; a comparison per document when nothing changed.
+    pub(crate) fn sync_mask_overlays(&mut self) {
+        for st in &mut self.docs {
+            let o = st.mask_overlay;
+            if st.doc.mask_overlay != Some(o) {
+                std::sync::Arc::make_mut(st.doc_mut()).mask_overlay = Some(o);
+            }
+        }
     }
 
     /// Holds a decoded document back from opening (see `held_opens`); returns its id.

@@ -1733,6 +1733,7 @@ impl Session {
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
+        self.sync_mask_overlays();
         // A refused Exact conversion must also undo its automatic floating-selection drop.
         let checkpoint = if id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact") {
             self.active.and_then(|index| {
@@ -1752,6 +1753,7 @@ impl Session {
             self.docs[index] = state;
             self.action_history = action_history;
         }
+        self.sync_mask_overlays();
         result
     }
 

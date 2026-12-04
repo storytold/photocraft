@@ -55,6 +55,10 @@ pub struct DocState {
     /// pixel coordinates. Per-document view state: discarded when the document closes, never saved
     /// to `.pcraft` or PSD, and not a history step.
     pub color_samplers: Vec<[f64; 2]>,
+    /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
+    /// colour and opacity, for all its layer masks. Not history: undo leaves it, and
+    /// `Session::sync_mask_overlays` writes it into the document so a save keeps it.
+    pub mask_overlay: photocraft_doc::MaskOverlay,
     /// History panel snapshots, oldest first (`history.newSnapshot`, #2966): the first (id 0) is
     /// the document as opened (unless History Options › Automatically Create First Snapshot is
     /// off). Kept for the session only, as in Photoshop: not history states,
@@ -142,6 +146,7 @@ impl DocState {
             alpha_visible: (0..doc.channels.len()).map(|i| photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
             ..Default::default()
         };
+        let mask_overlay = doc.mask_overlay.unwrap_or_default();
         let doc = Arc::new(doc);
         // Photoshop's first snapshot: the document as opened, named after it, so the History
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
@@ -170,6 +175,7 @@ impl DocState {
             show_only: None,
             floating: None,
             color_samplers: Vec::new(),
+            mask_overlay,
             snapshots: vec![first],
             snapshots_generation: next_snapshots_generation(),
             next_snapshot: 1,
