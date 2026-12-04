@@ -415,10 +415,29 @@ fn selected_slice_format_limits_are_checked_before_any_write() {
         save_for_web_with_writer(&mut s, &params, &mut |_, bytes| {
             if format == "webp" && lossless {
                 // image-webp 0.2.4 misreads valid 16,384-pixel VP8L dimensions as zero.
-                assert_eq!(&bytes[12..16], b"VP8L");
-                assert_eq!(bytes[20], 0x2f);
-                let header = u32::from_le_bytes(bytes[21..25].try_into().unwrap());
-                sizes.push(((header & 0x3fff) + 1, ((header >> 14) & 0x3fff) + 1));
+                // Extended WebP puts VP8X and optional metadata before the VP8L image chunk.
+                assert_eq!(bytes.get(..4), Some(b"RIFF".as_slice()));
+                assert_eq!(bytes.get(8..12), Some(b"WEBP".as_slice()));
+                let riff_size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+                assert_eq!(riff_size + 8, bytes.len());
+                let mut at = 12usize;
+                let mut dimensions = None;
+                while at + 8 <= bytes.len() {
+                    let tag = &bytes[at..at + 4];
+                    let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+                    let start = at + 8;
+                    let end = start.checked_add(size).expect("chunk size");
+                    let body = bytes.get(start..end).expect("complete WebP chunk");
+                    if tag == b"VP8L" {
+                        assert_eq!(body.first(), Some(&0x2f));
+                        let header = u32::from_le_bytes(body[1..5].try_into().unwrap());
+                        assert!(dimensions.replace(((header & 0x3fff) + 1, ((header >> 14) & 0x3fff) + 1)).is_none());
+                    }
+                    at = end.checked_add(size & 1).expect("chunk padding");
+                    assert!(at <= bytes.len(), "truncated WebP padding");
+                }
+                assert_eq!(at, bytes.len(), "trailing partial WebP chunk");
+                sizes.push(dimensions.expect("lossless VP8L image chunk"));
             } else {
                 sizes.push(photocraft_codecs::decode(bytes).unwrap().dimensions());
             }
