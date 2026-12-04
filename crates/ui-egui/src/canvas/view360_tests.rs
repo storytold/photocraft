@@ -873,3 +873,32 @@ fn a_failed_paste_leaves_the_clipboard_flag_alone() {
     assert!(format!("{r:?}").contains("the clipboard is empty"), "the empty clipboard is what failed: {r:?}");
     assert!(!app.clip_read_for_paste, "nothing was pasted");
 }
+
+/// A scripted camera change waits out an open Free Transform, turning the view off ends it, and an edit under it
+/// cancels the commit.
+#[test]
+fn free_transform_is_tied_to_its_view_and_document() {
+    let mut app = app(800, 400, Tool::Hand);
+    let at = latlong_at(RECT.center());
+    spot(&mut app, at, "#ff0000");
+    app.run("select.rect", json!({"x": at[0] - 12.0, "y": at[1] - 12.0, "width": 24, "height": 24})).unwrap();
+    pass(&mut app, vec![]);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    let before = look(&app);
+    assert!(command(&mut app, &json!({"yaw": before.yaw + 15.0})).is_err(), "the camera waits for the transform");
+    assert_eq!(look(&app), before);
+    command(&mut app, &json!({"on": false})).unwrap();
+    assert!(app.view360_xform.is_none(), "the transform went with the view");
+
+    command(&mut app, &json!({"on": true})).unwrap();
+    pass(&mut app, vec![]);
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    pass(&mut app, vec![]);
+    let steps = app.session.documents()[0].history.past_len();
+    app.run("select.deselect", json!({})).unwrap();
+    pass(&mut app, vec![key(egui::Key::ArrowRight), key(egui::Key::Enter)]);
+    pass(&mut app, vec![]);
+    assert!(app.view360_xform.is_none(), "it ended");
+    assert_eq!(app.session.documents()[0].history.past_len(), steps + 1, "only the deselect is in History");
+}

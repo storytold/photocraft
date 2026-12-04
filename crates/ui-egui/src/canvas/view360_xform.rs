@@ -26,6 +26,9 @@ pub(crate) struct Xform {
     /// The pane (canvas) that draws and drives it: the first one to show it claims it, and no other pane of the
     /// document is held or cancelled by it.
     pane: Option<egui::Id>,
+    /// The document as it was when it began: the preview is of that, so an edit since (a selection change, say) means
+    /// the commit would differ from what was shown.
+    doc_at: usize,
     /// The layer the preview shows, which the commit edits whatever is picked meanwhile.
     layer: Option<photocraft_doc::LayerId>,
     pub(crate) kind: Kind,
@@ -129,6 +132,7 @@ fn begin_transform(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize) -> 
     let layer = active_layer(app);
     app.view360_xform = Some(Xform {
         doc: idx,
+        doc_at: doc_at(app, idx),
         pane: None,
         layer,
         kind: Kind::Transform { rect, quad, drag: None },
@@ -216,6 +220,7 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
                 let layer = active_layer(app);
                 app.view360_xform = Some(Xform {
                     doc: idx,
+                    doc_at: doc_at(app, idx),
                     pane: Some(pass.canvas),
                     layer,
                     kind: Kind::Move { start: vp.view_to_dir(x, y), q: photocraft_engine::equirect::IDENTITY },
@@ -261,6 +266,10 @@ pub(crate) fn move_tool(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
         let Some(x) = app.view360_xform.take() else { return };
         // A release this pane never saw (the button came up elsewhere) ends the drag without turning anything.
         if !released {
+            return;
+        }
+        if !current_doc(app, &x) {
+            app.ui.status = tl!("The move was cancelled because the document changed under it").to_string();
             return;
         }
         if let Kind::Move { q, .. } = x.kind
@@ -323,36 +332,37 @@ fn inside_quad(q: &[[f64; 2]; 4], p: [f64; 2]) -> bool {
     true
 }
 
-/// The new quad for dragging `d.handle` from `d.from` to `p`.
-fn dragged(rect: [f64; 4], d: &Drag, p: [f64; 2], shift: bool, ctrl: bool) -> [[f64; 2]; 4] {
+/// The new quad for dragging `d.handle` from `d.from` to `p`, or none where the pointer can't be mapped or a corner
+/// can't be placed: the box then stays as the last good drag left it.
+fn dragged(rect: [f64; 4], d: &Drag, p: [f64; 2], shift: bool, ctrl: bool) -> Option<[[f64; 2]; 4]> {
     let q = d.quad;
     if !p.iter().all(|v| v.is_finite()) {
-        return q;
+        return None;
     }
     let centre = [q.iter().map(|c| c[0]).sum::<f64>() / 4.0, q.iter().map(|c| c[1]).sum::<f64>() / 4.0];
     match d.handle {
-        Handle::Inside => q.map(|c| [c[0] + p[0] - d.from[0], c[1] + p[1] - d.from[1]]),
+        Handle::Inside => Some(q.map(|c| [c[0] + p[0] - d.from[0], c[1] + p[1] - d.from[1]])),
         Handle::Rotate => {
             let a = (p[1] - centre[1]).atan2(p[0] - centre[0]) - (d.from[1] - centre[1]).atan2(d.from[0] - centre[0]);
             let (s, c) = a.sin_cos();
-            q.map(|v| {
+            Some(q.map(|v| {
                 let (x, y) = (v[0] - centre[0], v[1] - centre[1]);
                 [centre[0] + x * c - y * s, centre[1] + x * s + y * c]
-            })
+            }))
         }
         Handle::Corner(i) if ctrl => {
             let mut n = q;
             n[i] = [q[i][0] + p[0] - d.from[0], q[i][1] + p[1] - d.from[1]];
-            n
+            Some(n)
         }
         Handle::Corner(_) | Handle::Edge(_) => {
             // In the source rect's own space, so rotated or perspective quads scale along their sides.
             let src = corners(rect);
-            let Some(h) = homography(src, q) else { return q };
-            let Some(hi) = homography(q, src) else { return q };
+            let Some(h) = homography(src, q) else { return None };
+            let Some(hi) = homography(q, src) else { return None };
             // The handle moves as far as the pointer does from where it was pressed, so a press beside the handle
             // keeps its offset.
-            let (Some(now), Some(was)) = (apply_h(&hi, p[0], p[1]), apply_h(&hi, d.from[0], d.from[1])) else { return q };
+            let (Some(now), Some(was)) = (apply_h(&hi, p[0], p[1]), apply_h(&hi, d.from[0], d.from[1])) else { return None };
             let handle = match d.handle {
                 Handle::Corner(i) => src[i],
                 Handle::Edge(i) => {
@@ -387,9 +397,24 @@ fn dragged(rect: [f64; 4], d: &Drag, p: [f64; 2], shift: bool, ctrl: bool) -> [[
             }
             // A corner that can't be placed rejects the whole candidate: the last good quad stays.
             let placed: Vec<[f64; 2]> = corners(r).iter().filter_map(|c| apply_h(&h, c[0], c[1])).filter(|c| c.iter().all(|v| v.is_finite())).collect();
-            <[[f64; 2]; 4]>::try_from(placed).unwrap_or(q)
+            <[[f64; 2]; 4]>::try_from(placed).ok()
         }
     }
+}
+
+/// Which state of document `idx` this is (it changes with every edit), for telling a draft that its picture is stale.
+fn doc_at(app: &PhotocraftApp, idx: usize) -> usize {
+    app.session.documents().get(idx).map_or(0, |st| std::sync::Arc::as_ptr(&st.doc) as usize)
+}
+
+/// Whether the document of `x` is still the one it was drawn from.
+fn current_doc(app: &PhotocraftApp, x: &Xform) -> bool {
+    x.doc_at == doc_at(app, x.doc)
+}
+
+/// Whether a transform or Move is open on document `idx` (a camera change would leave it on the old projection).
+pub(crate) fn open_on(app: &PhotocraftApp, idx: usize) -> bool {
+    app.view360_xform.as_ref().is_some_and(|x| x.doc == idx)
 }
 
 /// Free Transform in the view: handles, drags, Enter / Esc. Returns whether it took the pointer this frame.
@@ -426,6 +451,10 @@ pub(crate) fn transform(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
     }
     if enter {
         let Some(x) = app.view360_xform.take() else { return true };
+        if !current_doc(app, &x) {
+            app.ui.status = tl!("Free Transform cancelled because the document changed under it").to_string();
+            return true;
+        }
         if let Kind::Transform { rect: r, quad, .. } = x.kind
             && quad != corners(r)
         {
@@ -477,9 +506,11 @@ pub(crate) fn transform(app: &mut PhotocraftApp, ctx: &egui::Context, response: 
     if let (Some(d), Some(p)) = (*drag, response.interact_pointer_pos())
         && (response.dragged() || response.drag_stopped())
     {
-        let n = dragged(*r, &d, to_view(p), m.shift, m.command || m.ctrl);
         // Only a quad the commit takes: convex (a flip is fine) and not collapsed. Otherwise the last good one stays.
-        if n != *quad && photocraft_engine::projected_transform::Warp::new(*r, n).is_some() {
+        if let Some(n) = dragged(*r, &d, to_view(p), m.shift, m.command || m.ctrl)
+            && n != *quad
+            && photocraft_engine::projected_transform::Warp::new(*r, n).is_some()
+        {
             *quad = n;
             x.dirty = true;
         }
@@ -525,8 +556,7 @@ mod tests {
     fn a_scale_that_cannot_be_placed_keeps_the_box() {
         let rect = [0.0, 0.0, 100.0, 100.0];
         let d = Drag { handle: Handle::Corner(2), from: [100.0, 100.0], quad: corners(rect) };
-        let q = dragged(rect, &d, [f64::NAN, 50.0], false, false);
-        assert_eq!(q, corners(rect));
+        assert!(dragged(rect, &d, [f64::NAN, 50.0], false, false).is_none());
     }
 
     /// An edge pressed beside its handle moves as far as the pointer does, not to where the pointer is.
@@ -534,7 +564,7 @@ mod tests {
     fn a_scale_drag_keeps_the_grab_offset() {
         let rect = [0.0, 0.0, 100.0, 100.0];
         let d = Drag { handle: Handle::Edge(1), from: [95.0, 50.0], quad: corners(rect) };
-        let q = dragged(rect, &d, [85.0, 50.0], false, false);
+        let q = dragged(rect, &d, [85.0, 50.0], false, false).unwrap();
         assert!((q[1][0] - 90.0).abs() < 1e-9, "the right edge moved 10 px: {q:?}");
     }
 }
