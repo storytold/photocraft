@@ -95,6 +95,28 @@ fn active_smart(s: &Session) -> std::result::Result<&SmartObject, String> {
 fn has_smart(s: &Session) -> std::result::Result<(), String> {
     active_smart(s).map(|_| ())
 }
+/// New Smart Object via Copy, Edit Contents, Convert to Layers and Rasterize: greyed with
+/// Lock All on the targeted smart object, and refused by the same check. Measured in the
+/// reference application (#18460). The partial locks (pixels, position, artboard) were not
+/// measured and keep today's behaviour.
+fn has_smart_unlocked(s: &Session) -> std::result::Result<(), String> {
+    has_smart(s)?;
+    let d = s.active().ok_or("no document open")?;
+    let id = d.active_layer.ok_or("no active layer")?;
+    if d.doc.layer(id).is_some_and(|l| l.locks.all) {
+        return Err("the smart object is locked (Lock All)".into());
+    }
+    Ok(())
+}
+/// The run-side twin of [`has_smart_unlocked`] for a resolved layer: the same refusal, checked
+/// before anything changes, so a locked smart object is left as it was (#18460).
+pub(crate) fn lock_all(s: &Session, id: LayerId) -> Result<()> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if st.doc.layer(id).ok_or(EngineError::NoLayer(id))?.locks.all {
+        return Err(other("the smart object is locked (Lock All)"));
+    }
+    Ok(())
+}
 /// Layer ▸ Smart Objects ▸ Reset Transform: one smart object on its own, not fully locked. Measured
 /// in the reference application (#18287): greyed with Lock All on the object and with two or more
 /// layers selected, whatever their kinds. Lock Position or Lock Image Pixels alone, and a smart
@@ -259,15 +281,21 @@ pub fn specs() -> Vec<CommandSpec> {
             not_smart,
             convert
         ),
-        spec!("layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", SO, r##"{"layer":id?}"##, has_smart, via_copy),
-        spec!("layer.smartObjects.rasterize", "Rasterize", SO, r##"{"layer":id?}"##, has_smart, |s, p| s.execute("layer.rasterize.smartObject", p.clone())),
+        spec!("layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", SO, r##"{"layer":id?}"##, has_smart_unlocked, |s, p| {
+            lock_all(s, layer_param(s, p)?)?;
+            via_copy(s, p)
+        }),
+        spec!("layer.smartObjects.rasterize", "Rasterize", SO, r##"{"layer":id?}"##, has_smart_unlocked, |s, p| s.execute("layer.rasterize.smartObject", p.clone())),
         spec!(
             "layer.smartObjects.editContents",
             "Edit Contents",
             SO,
             r##"{"layer":id?} → opens the contents as a new document; saving (layer.smartObjects.saveContents) or closing it updates the smart object"##,
-            has_smart,
-            edit_contents
+            has_smart_unlocked,
+            |s, p| {
+                lock_all(s, layer_param(s, p)?)?;
+                edit_contents(s, p)
+            }
         ),
         spec!(
             "layer.smartObjects.resetTransform",
@@ -313,7 +341,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert to Layers",
             SO,
             r##"{"layer":id?} (contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded)"##,
-            has_smart,
+            has_smart_unlocked,
             unpack::convert_to_layers
         ),
         spec!("layer.smartObjects.convertToEmbedded", "Embed Linked", SO, r##"{"layer":id?}"##, has_linked, |s, p| {
@@ -442,6 +470,8 @@ mod unpack;
 
 #[cfg(test)]
 mod indexed_bitmap_tests;
+#[cfg(test)]
+mod menu_lock_all_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
 #[cfg(test)]
