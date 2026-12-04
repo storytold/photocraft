@@ -6,7 +6,7 @@ use craft::behavior::canvas::zoom::wrapped_canvas;
 use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::ToolHost;
-use craft::ui::contract::{ShowContainer as _, SizeLimits};
+use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
 use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
 use craft::window::policy::Frame;
@@ -278,7 +278,7 @@ fn follow_os_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, c
 }
 
 /// The title bar of a floating document window with the app-drawn frame (`Frame::Integrated`, the default on Windows
-/// and Linux): the document's title, a move band and the caption buttons. `DocumentWindow` leaves that bar to its
+/// and Linux): the app mark, document title, move band and caption buttons. `DocumentWindow` leaves that bar to its
 /// body there (#16415); without it the window could not be moved, minimized, maximized or closed. With the system's
 /// frame the OS draws the bar, and where OS windows are unavailable the fallback layer has its own title row, so
 /// nothing is drawn then. Returns the bar's rect and whether its Close was clicked, or `None` with no bar.
@@ -287,9 +287,20 @@ fn window_title_bar(ui: &mut egui::Ui, title: Title) -> Option<ShownBar> {
     if !host.viewports_available() || matches!(host.frame(), Frame::Native) {
         return None;
     }
-    let out = TitleBar::new().show_titled(ui, title, |_, _| {}, |_, _| {});
+    let out = TitleBar::new().show_titled(
+        ui,
+        title,
+        |ui, _| {
+            crate::panels::brand::mark().show(ui);
+        },
+        |_, _| {},
+    );
     Some(ShownBar { rect: out.response.rect, close: out.close_requested })
 }
+
+#[cfg(test)]
+#[path = "floating_title_bar_icon_tests.rs"]
+mod floating_title_bar_icon_tests;
 
 /// A floating document window's title bar as this pass showed it.
 struct ShownBar {
