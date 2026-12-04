@@ -199,12 +199,12 @@ const NOT_IN_RGB32: [BlendMode; 12] = [
 ];
 
 /// Can the Brush or Pencil paint in this Mode row on the active layer and document (#11815)?
-/// Behind and Clear need transparency (not the Background). Indexed documents paint only in
+/// Behind and Clear need an open document with transparency (not the Background). Indexed documents paint only in
 /// Threshold (the Normal row) and Dissolve, Bitmap ones also in Darken and Lighten, and 32-bit
 /// RGB loses Behind, Clear and the [`NOT_IN_RGB32`] modes. Other documents keep every row.
 pub(crate) fn painting_enabled(app: &PhotocraftApp, item: Item) -> bool {
     use photocraft_color::{ColorMode, SampleType};
-    let Some(st) = app.session.active() else { return true };
+    let Some(st) = app.session.active() else { return !matches!(item, Item::Behind | Item::Clear) };
     let (mode, depth) = (st.doc.mode, st.doc.depth);
     let blend = match item {
         Item::Blend(m) => Some(m),
@@ -440,3 +440,7 @@ mod pattern_stamp_behind_tests;
 #[cfg(test)]
 #[path = "paint_bucket_right_click_menu_tests.rs"]
 mod paint_bucket_right_click_menu_tests;
+
+#[cfg(test)]
+#[path = "brush_mode_no_document_tests.rs"]
+mod brush_mode_no_document_tests;
