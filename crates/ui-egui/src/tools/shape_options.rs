@@ -4,13 +4,14 @@ use craft::behavior::{EditEvent, Mixed};
 use craft::color_ui::ui::{Paint, PaintChip};
 use craft::draw::stroke::StrokeStyle;
 use craft::draw::ui::RADIUS_RANGE;
-use craft::draw::ui::shape::{ShapeAppearance, ShapeBar, ShapeChange, ShapePaint, ShapeToolSettings, ShapeWords};
+use craft::draw::ui::shape::{LINE_WEIGHT_RANGE, ShapeAppearance, ShapeBar, ShapeChange, ShapePaint, ShapeToolSettings, ShapeWords};
 use craft::draw::ui::shape_drag::ShapeKind;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, bind_tracked};
 use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::runtime::env::{Env, Label};
+use craft::ui::text::RangeAlert;
 use photocraft_doc::{Fill, LayerContent};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
@@ -223,7 +224,18 @@ fn star_points_range_alert(title: String, env: &Env) -> Alert<'static> {
     Alert::new(title, words.range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]))
 }
 
-/// The title of the alert for a number typed outside its range.
+/// The shared bar reports the clamped range, even if the value was already at the limit.
+fn bar_range_alert(kind: ShapeKind, range: RangeAlert, env: &Env) -> Alert<'static> {
+    let is_geometry = match kind {
+        ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Triangle => range.range == RADIUS_RANGE,
+        ShapeKind::Line => range.range == LINE_WEIGHT_RANGE,
+        ShapeKind::Polygon | ShapeKind::Star => range.whole,
+        _ => false,
+    };
+    if is_geometry { Alert::range(range_title(kind), &star_range(kind, range), env) } else { Alert::range(tl!("PhotoCraft"), &range, env) }
+}
+
+/// The title of the alert for a geometry field typed outside its range.
 fn range_title(kind: ShapeKind) -> String {
     match kind {
         ShapeKind::Polygon | ShapeKind::Star => tl!("Sides"),
@@ -469,7 +481,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         crate::screen_picker::hold(app, ui.ctx(), ("shape-bar", which), gesture);
     }
     let alert = match out.out_of_range {
-        Some(range) => Some(Alert::range(range_title(kind), &star_range(kind, range), &Env::of(ui))),
+        Some(range) => Some(bar_range_alert(kind, range, &Env::of(ui))),
         None => star_points_alert.then(|| star_points_range_alert(range_title(kind), &Env::of(ui))),
     };
     if let Some(alert) = alert {

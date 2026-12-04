@@ -107,6 +107,8 @@ fn set_tool_mode(app: &mut PhotocraftApp, mode: Option<BlendMode>) {
             return;
         }
         Tool::PaintBucket => {
+            // Like the Brush's, any other mode (Clear too) leaves Behind (#12531).
+            app.ui.tool_options.bucket_behind = false;
             app.ui.tool_options.bucket_clear = mode.is_none();
             if let Some(m) = mode {
                 app.ui.tool_options.bucket_blend_mode = m;
@@ -157,6 +159,8 @@ fn set_behind(app: &mut PhotocraftApp) {
 pub(crate) fn set_gradient_mode(app: &mut PhotocraftApp, mode: BlendMode) {
     let before = app.ui.tool_options.clone();
     app.ui.tool_options.gradient_blend_mode = mode;
+    // Any blend mode leaves Behind (#12011), as the Paint Bucket's does.
+    app.ui.tool_options.gradient_behind = false;
     // Live mode: a selected gradient fill layer follows, as with the dropdown.
     crate::gradient_ui::options_changed(app, &before);
 }
