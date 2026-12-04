@@ -21,6 +21,20 @@
 //! after it; the black point follows the frame's darkest tones ([`crate::tone`]). Median
 //! luminance difference to Camera Raw: 0.04 stop (0.29 with the camera-JPEG curve).
 //!
+//! **Canon EOS 800D** (76 CR2s from one body fitted, 2026-04, ISO 100–3200, flash and available
+//! light): the sensor data is 6288 × 4056; Canon's own MakerNote tag (0x00E0) already gives the
+//! image area (276, 48, 6000, 4000) and the as-shot white balance per file, and the black level
+//! is measured on the masked border per file (around 2048) — none of that needs measuring here.
+//! Only the clipping level and the colour are camera-specific: a plateau at 16301 shows up
+//! whenever a frame clips, against the sensor's full 16383, so one level of 16301 makes clipped
+//! highlights white. Matrix and curve were fitted to the camera's own JPEGs (76 of 92 frames; the
+//! rest were rejected by [`crate::fit_look`]'s own checks, mostly night shots lit by hotspots the
+//! JPEG's local tone mapping follows but one matrix cannot) and combined by medians across frames,
+//! to not overfit to one scene: on 15 held-out frames the development is 7.9/255 per channel off
+//! the camera's JPEG on average, against 34.0 without a profile. `color` is set to the identity:
+//! with one calibration and no CameraCalibration, [`ColorInfo::balanced_to_xyz_d50`] uses only the
+//! forward matrix.
+//!
 //! Bodies whose full profile is not measured yet can still get their measured image area — the
 //! same alignment method, see [`IMAGE_AREAS`] — so their frames crop like the camera's JPEG.
 
@@ -87,6 +101,43 @@ const D4_TONE: [[f32; 2]; 53] = [
     [1.0, 1.0],
 ];
 
+// The entrywise median of 76 per-file fits, rescaled so white maps to Y = 1 exactly (medians of
+// matrices already normalized per file drift slightly off the exact normalization).
+const CANON_800D_FORWARD: Mat3 = [[0.42286, 0.360073, 0.188493], [0.172687, 0.839812, -0.012497], [-0.041604, -0.166856, 1.044671]];
+const CANON_800D_TONE: [[f32; 2]; 31] = [
+    [0.0, 0.0],
+    [0.0011111, 0.000926],
+    [0.0044444, 0.0037391],
+    [0.01, 0.0094412],
+    [0.0177778, 0.0224684],
+    [0.0277778, 0.0459973],
+    [0.04, 0.0859669],
+    [0.0544444, 0.1364331],
+    [0.0711111, 0.1906056],
+    [0.09, 0.2513462],
+    [0.1111111, 0.3093021],
+    [0.1344444, 0.3660597],
+    [0.16, 0.4177213],
+    [0.1877778, 0.4732629],
+    [0.2177778, 0.5262638],
+    [0.25, 0.5749831],
+    [0.2844444, 0.6224673],
+    [0.3211111, 0.6685194],
+    [0.36, 0.713143],
+    [0.4011111, 0.7550399],
+    [0.4444444, 0.7894907],
+    [0.49, 0.8196333],
+    [0.5377778, 0.8394759],
+    [0.5877778, 0.8575178],
+    [0.64, 0.8772492],
+    [0.6944444, 0.8963363],
+    [0.7511111, 0.9166154],
+    [0.81, 0.9371213],
+    [0.8711111, 0.957854],
+    [0.9344444, 0.9788136],
+    [1.0, 1.0],
+];
+
 struct Profile {
     make: &'static str,
     model: &'static str,
@@ -119,19 +170,37 @@ impl Profile {
     }
 }
 
-const PROFILES: &[Profile] = &[Profile {
-    make: "NIKON CORPORATION",
-    model: "NIKON D4",
-    size: (4992, 3292),
-    crop: (8, 6, 4928, 3280),
-    white: 15520.0,
-    white_bits: 14,
-    black_zero: true,
-    forward: D4_FORWARD,
-    color: D4_COLOR,
-    tone: &D4_TONE,
-    black_point: D4_BLACK_POINT,
-}];
+const PROFILES: &[Profile] = &[
+    Profile {
+        make: "NIKON CORPORATION",
+        model: "NIKON D4",
+        size: (4992, 3292),
+        crop: (8, 6, 4928, 3280),
+        white: 15520.0,
+        white_bits: 14,
+        black_zero: true,
+        forward: D4_FORWARD,
+        color: D4_COLOR,
+        tone: &D4_TONE,
+        black_point: D4_BLACK_POINT,
+    },
+    Profile {
+        make: "Canon",
+        model: "Canon EOS 800D",
+        size: (6288, 4056),
+        crop: (276, 48, 6000, 4000),
+        white: 16301.0,
+        white_bits: 14,
+        black_zero: false,
+        forward: CANON_800D_FORWARD,
+        // Unused: with one calibration and an identity CameraCalibration, `balanced_to_xyz_d50`
+        // only consults the forward matrix (see the module doc).
+        color: IDENTITY,
+        tone: &CANON_800D_TONE,
+        // Fitted against the camera's own JPEG with no adaptive black point: keep it off.
+        black_point: 0.0,
+    },
+];
 
 /// A measured image area of a body whose remaining profile has not been
 /// measured yet. Measured the same way as the profiles: by aligning the decoded
@@ -382,5 +451,35 @@ mod tests {
         assert!((n[0] - 0.9642).abs() < 1e-3 && (n[1] - 1.0).abs() < 1e-3 && (n[2] - 0.8252).abs() < 1e-3, "{n:?}");
         assert!(D4_TONE.windows(2).all(|w| w[1][0] > w[0][0] && w[1][1] >= w[0][1]), "increasing");
         assert_eq!(D4_TONE.last().map(|p| (p[0], p[1])), Some((1.0, 1.0)));
+    }
+
+    fn canon_800d() -> Sensor {
+        let mut s = sensor("Canon", "Canon EOS 800D", 6288, 4056);
+        s.format = RawFormat::Cr2;
+        s.warnings.clear(); // CR2's black level is measured per file, never "not recorded"
+        s
+    }
+
+    #[test]
+    fn a_canon_800d_cr2_gets_its_crop_level_matrix_and_curve() {
+        let mut s = canon_800d();
+        apply(&mut s, 14);
+        assert_eq!(s.crop, Rect::new(276, 48, 6000, 4000));
+        assert_eq!(s.white, [16301.0; 3]);
+        assert_eq!(s.color.calibrations.len(), 1);
+        assert_eq!(s.color.calibrations[0].forward_matrix, Some(CANON_800D_FORWARD));
+        assert_eq!(s.tone_curve.len(), CANON_800D_TONE.len());
+        assert_eq!(s.black_point, 0.0);
+        assert!(s.warnings.is_empty());
+        assert!(s.color.balanced_to_xyz_d50([0.5, 1.0, 0.7]).is_some());
+    }
+
+    #[test]
+    fn canon_800d_forward_matrix_maps_neutral_near_d50_white_and_curve_reaches_white() {
+        let n = mat_apply(&CANON_800D_FORWARD, [1.0; 3]);
+        assert!((n[1] - 1.0).abs() < 1e-3, "white's Y should be normalized to 1: {n:?}");
+        assert!((n[0] - 0.9642).abs() < 0.05 && (n[2] - 0.8252).abs() < 0.05, "should stay near D50 white: {n:?}");
+        assert!(CANON_800D_TONE.windows(2).all(|w| w[1][0] > w[0][0] && w[1][1] >= w[0][1]), "increasing");
+        assert_eq!(CANON_800D_TONE.last().map(|p| (p[0], p[1])), Some((1.0, 1.0)));
     }
 }
