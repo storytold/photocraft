@@ -166,6 +166,35 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     use photocraft_doc::LayerContent;
 
     let tool = app.ui.tool;
+    // These tools need a raster layer when painting the content of a Smart Object or fill layer
+    // (#19625). A mask is a different target and keeps each tool's existing cursor rule.
+    if matches!(
+        tool,
+        Tool::Brush
+            | Tool::Pencil
+            | Tool::Eraser
+            | Tool::PaintBucket
+            | Tool::CloneStamp
+            | Tool::HistoryBrush
+            | Tool::Blur
+            | Tool::Dodge
+            | Tool::Smudge
+            | Tool::SpotHealing
+            | Tool::MixerBrush
+            | Tool::BackgroundEraser
+            | Tool::MagicEraser
+            | Tool::ColorReplacement
+    ) && let Some(state) = app.session.active()
+        && state.doc.mode == photocraft_doc::ColorMode::Rgb
+        && state.doc.depth == photocraft_color::SampleType::U8
+        && let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id))
+        && state.doc.layer_at(path).is_some_and(|layer| matches!(layer.content, LayerContent::Smart(_) | LayerContent::Fill(_)))
+        && state.doc.shown_at(path)
+        && state.selected_layers().len() == 1
+        && super::paint_target(app).as_str() == Some("pixels")
+    {
+        return true;
+    }
     if tool == Tool::ArtHistoryBrush {
         return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
     }
@@ -301,6 +330,10 @@ mod quick_selection_cursor_tests;
 #[cfg(test)]
 #[path = "object_selection_cursor_tests.rs"]
 mod object_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "smart_fill_cursor_tests.rs"]
+mod smart_fill_cursor_tests;
 
 #[cfg(test)]
 #[path = "rectangle_alt_eyedropper_tests.rs"]

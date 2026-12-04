@@ -6,11 +6,11 @@
 //! [`cursor`] builds it per call.
 
 use craft::behavior::kurbo::Rect;
-use craft::behavior::{Cursor, CursorIcon, PaintedCursor, PointerSample};
+use craft::behavior::{Cursor, CursorIcon, OutlineWeight, PaintedCursor, PointerSample};
 use craft::keymap::Mods;
 use craft::ui::canvas::ToolContext;
 use craft::ui::canvas_controls::brush::{BrushCursor, BrushCursorOptions, BrushTip, BrushTipOutline, PaintingCursor, TipPose, TipRings};
-use photocraft_engine::prefs::PaintingCursor as PaintingPref;
+use photocraft_engine::prefs::{BrushTipOutlineWeight, PaintingCursor as PaintingPref};
 use photocraft_paint::brush::{BrushSettings, Control, TipShape};
 use photocraft_paint::dynamics::{StepInput, apply_pose, control_angle};
 
@@ -134,6 +134,16 @@ fn painting_cursor(pref: PaintingPref) -> PaintingCursor {
     }
 }
 
+/// Preferences › Cursors › Brush Tip Outline as the framework names it.
+fn outline_weight(pref: BrushTipOutlineWeight) -> OutlineWeight {
+    match pref {
+        BrushTipOutlineWeight::Thin => OutlineWeight::Thin,
+        BrushTipOutlineWeight::Normal => OutlineWeight::Normal,
+        BrushTipOutlineWeight::Bold => OutlineWeight::Bold,
+        BrushTipOutlineWeight::ExtraBold => OutlineWeight::ExtraBold,
+    }
+}
+
 /// The cursor of the active painting tool over the canvas. Reads the tip [`sync_tip`] built; with no view or no
 /// tip it is the system arrow.
 pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>, painting: bool) -> Cursor {
@@ -143,6 +153,7 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>, painting: bool) 
     let prefs = &app.session.prefs().cursors;
     let options = BrushCursorOptions::new(painting_cursor(prefs.painting))
         .show_only_crosshair_while_painting(prefs.show_only_crosshair_while_painting)
+        .outline_weight(outline_weight(prefs.brush_tip_outline))
         .caps_lock_precise(true);
     let option = cx.mods.alt || app.ui.shell.latched.alt;
     if crate::canvas::cursor_policy::source_target(tool, option, prefs.painting, cx.caps_lock) {
@@ -186,6 +197,10 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>, painting: bool) 
 #[cfg(test)]
 #[path = "../canvas/eraser_block_caps_lock_cursor_tests.rs"]
 mod eraser_block_caps_lock_cursor_tests;
+
+#[cfg(test)]
+#[path = "../canvas/brush_tip_outline_tests.rs"]
+mod brush_tip_outline_tests;
 
 #[cfg(test)]
 #[path = "../canvas/no_cursor_while_painting_tests.rs"]
