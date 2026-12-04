@@ -109,6 +109,8 @@ fn the_vertical_type_tool_keeps_committing_only() {
 fn a_shift_drag_outside_only_commits_flat_thin_or_boxed() {
     for (from, to, name) in [([200.0, 170.0], [240.0, 170.0], "flat"), ([200.0, 130.0], [200.0, 190.0], "thin"), ([150.0, 130.0], [240.0, 190.0], "box")] {
         let (mut app, _, _) = editing_alpha(Tool::Type);
+        // The Contextual Task Bar under the edited text would take the presses at y 130 for itself.
+        app.ui.panels.context_task_bar = false;
         let (before, layers) = (history(&app), order(&app));
         tool_event(&mut app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, Modifiers::SHIFT);
         tool_event(&mut app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, Modifiers::SHIFT);
