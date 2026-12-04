@@ -15,6 +15,9 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "history_merge_tests.rs"]
+mod history_merge_tests;
+
 const ALL_KINDS: [&str; 16] = [
     "brightnessContrast",
     "levels",
