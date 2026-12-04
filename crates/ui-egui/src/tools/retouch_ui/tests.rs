@@ -872,6 +872,31 @@ fn history_source_caption_names_the_source() {
     assert!(matches!(source_caption(&app), SourceCaption::Deleted), "discarded redo state");
 }
 
+/// The bar names a state source as the History panel's row does (§16): the Content-Aware Move step names are
+/// translated, a snapshot the user named the same way stays literal.
+#[test]
+fn history_source_caption_translates_application_step_names_only() {
+    use crate::retouch_ui::bar::history::{SourceCaption, source_caption};
+
+    let catalog = "\tContent-Aware Move Tool\tOutil Déplacement basé sur le contenu\n";
+    let french = crate::i18n::fixture_lang("fr", catalog);
+    let named = |app: &PhotocraftApp| match source_caption(app) {
+        SourceCaption::Named(name) => name,
+        _ => String::new(),
+    };
+    let mut app = app();
+    app.run("select.lasso", json!({"points": [[4, 4], [20, 4], [4, 20]], "historyName": "Content-Aware Move Tool"})).unwrap();
+    let row = app.session.active().unwrap().history.entries().iter().position(|s| s == "Content-Aware Move Tool").unwrap();
+    app.run("history.setSource", json!({"state": row})).unwrap();
+    assert_eq!(named(&app), "Content-Aware Move Tool");
+    assert_eq!(crate::i18n::with_language(french, || named(&app)), "Outil Déplacement basé sur le contenu");
+
+    app.run("history.newSnapshot", json!({"name": "Content-Aware Move Tool"})).unwrap();
+    let snapshot = app.session.active().unwrap().snapshots().last().map(|s| s.id).unwrap();
+    app.run("history.setSource", json!({"snapshot": snapshot})).unwrap();
+    assert_eq!(crate::i18n::with_language(french, || named(&app)), "Content-Aware Move Tool", "a snapshot name stays literal");
+}
+
 /// An empty Clone Source slot refuses to paint, as with no source at all: the ⌥-click point left
 /// in `ui.clone_source` carries no document, so it must not be read from another document.
 #[test]
