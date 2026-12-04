@@ -812,12 +812,16 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "view.clearSelectedGuides" => {
             Some(crate::guide_select::delete_selected(app).and_then(|done| if done { Ok(Value::Null) } else { Err("No guide is selected".to_string()) }))
         }
-        "view.rulers" | "view.show.grid" | "view.snap" | "view.lockGuides" => {
+        "view.snap" => {
+            let enabled = !app.active_snap();
+            app.set_snap(enabled);
+            Some(Ok(json!(enabled)))
+        }
+        "view.rulers" | "view.show.grid" | "view.lockGuides" => {
             let extras = &mut app.ui.extras;
             let slot = match id {
                 "view.rulers" => &mut extras.rulers,
                 "view.show.grid" => &mut extras.grid,
-                "view.snap" => &mut extras.snap,
                 _ => &mut extras.lock_guides,
             };
             *slot = !*slot;
