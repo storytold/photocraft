@@ -21,10 +21,16 @@ use craft::ui::menu::MenuRow;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
 use craft::ui::runtime::env::Label;
-use photocraft_color::{BlendMode, ColorMode};
+use craft::ui::style::StyleCx;
+use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+use photocraft_color::{BlendMode, ColorMode, SampleType};
+use photocraft_compose::Buffer;
 use photocraft_doc::text::Orientation;
 use photocraft_doc::{Adjustment, Document, Effect, Fill, LabelColor, Layer, LayerContent, LayerId, TextLayer};
 use photocraft_engine::DocState;
+use photocraft_engine::display_color::CanvasDisplay;
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -886,11 +892,101 @@ pub(super) fn adjustment_kind(adj: &Adjustment) -> Option<AdjustmentKind> {
 pub(crate) struct PhotoThumbs<'a> {
     app: &'a PhotocraftApp,
     doc: &'a Document,
+    display: Option<LayerThumbDisplay>,
+}
+
+struct LayerThumbDisplay {
+    canvas: Arc<CanvasDisplay>,
+    checker: [[u8; 4]; 2],
+    checker_points: f32,
+}
+
+impl LayerThumbDisplay {
+    fn new(app: &PhotocraftApp, doc: &Document) -> Option<Self> {
+        match (doc.mode, doc.depth) {
+            (ColorMode::Grayscale, SampleType::U8 | SampleType::F32) | (ColorMode::Rgb, SampleType::F32) => {}
+            _ => return None,
+        }
+        let (canvas, _) = crate::canvas::canvas_display(app, doc, None);
+        let canvas = canvas?;
+        let (checker, checker_points) =
+            StyleCx::with_root(app.ctx(), |cx| ([cx.tokens.color.overlay.checker_light.0, cx.tokens.color.overlay.checker_dark.0], cx.tokens.size.checker));
+        Some(Self { canvas, checker, checker_points })
+    }
+
+    fn render(&self, surface: &Surface, frame: Rect, request: &ThumbRequest) -> egui::ColorImage {
+        // Keep sampling at thumbnail size, at the same texel centres as thumb_image.
+        let (width, height) = (frame.width().max(1), frame.height().max(1));
+        let scale = f64::from(request.side.max(1)) / f64::from(width.max(height));
+        let (w, h) = ((f64::from(width) * scale).round().max(1.0) as i32, (f64::from(height) * scale).round().max(1.0) as i32);
+        let mut sampled = Buffer::transparent(Rect::new(0, 0, w, h));
+        let format = surface.format();
+        let mut pixel = [0.0; 4];
+        for y in 0..h {
+            let sy = frame.y0 + (((2 * i64::from(y) + 1) * i64::from(height)) / (2 * i64::from(h))) as i32;
+            for x in 0..w {
+                let sx = frame.x0 + (((2 * i64::from(x) + 1) * i64::from(width)) / (2 * i64::from(w))) as i32;
+                surface.read_pixel(sx, sy, &mut pixel[..format.channels()]);
+                sampled.px[(y * w + x) as usize] = photocraft_raster::to_rgba(&format, &pixel);
+            }
+        }
+
+        // The shared thumbnail painter blends its picture in sRGB. Composite the checker here
+        // in linear light, including the fully transparent texels, so its grid stays continuous.
+        let checker = self.checker.map(|color| [color[0], color[1], color[2]].map(|v| srgb_to_linear(f32::from(v) / 255.0)));
+        let side = (self.checker_points * request.pixels_per_point).max(1.0);
+        let paper_at = |i: usize| {
+            let x = (((i % w as usize) as f32 + 0.5) / side) as usize;
+            let y = (((i / w as usize) as f32 + 0.5) / side) as usize;
+            checker[(x + y) & 1]
+        };
+        // When the canvas accepts the linear sRGB values directly, keep the full range until
+        // after blending. Other profiles use the shared canvas transform before the UI blend.
+        if self.canvas.encode_srgb && self.canvas.transform.is_none() {
+            for (i, pixel) in sampled.px.iter_mut().enumerate() {
+                let a = pixel[3].clamp(0.0, 1.0);
+                let paper = paper_at(i);
+                if a > 0.0 {
+                    for (value, paper) in pixel[..3].iter_mut().zip(paper) {
+                        *value = *value * a + paper * (1.0 - a);
+                    }
+                } else {
+                    pixel[..3].copy_from_slice(&paper);
+                }
+                pixel[3] = 1.0;
+            }
+            return crate::canvas::display_image(Some(&self.canvas), &sampled);
+        }
+
+        let shown = self.canvas.to_rgba8(&sampled);
+        let pixels = shown
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, &[r, g, b, a])| {
+                if a == 255 {
+                    return egui::Color32::from_rgb(r, g, b);
+                }
+                let a = f32::from(a) / 255.0;
+                let paper = paper_at(i);
+                let blend = |v: u8, p: f32| linear_to_srgb(srgb_to_linear(f32::from(v) / 255.0) * a + p * (1.0 - a));
+                let [r, g, b, _] = rgba8([blend(r, paper[0]), blend(g, paper[1]), blend(b, paper[2]), 1.0]);
+                egui::Color32::from_rgb(r, g, b)
+            })
+            .collect();
+        egui::ColorImage::new([w as usize, h as usize], pixels)
+    }
 }
 
 impl<'a> PhotoThumbs<'a> {
     pub(crate) fn new(app: &'a PhotocraftApp, doc: &'a Document) -> Self {
-        Self { app, doc }
+        Self { app, doc, display: LayerThumbDisplay::new(app, doc) }
+    }
+
+    fn display_for(&self, surface: &Surface) -> Option<&LayerThumbDisplay> {
+        self.display.as_ref().filter(|_| surface.format().mode == self.doc.mode)
     }
 
     /// The layer whose pixels a key shows: a frame's content is its first child.
@@ -908,7 +1004,7 @@ fn rgba8(c: [f32; 4]) -> [u8; 4] {
 }
 
 impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
-    fn revision(&self, key: &LayerThumb<LayerId>, _request: &ThumbRequest) -> Revision {
+    fn revision(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> Revision {
         let Some(l) = self.source(key) else { return Revision::new(0) };
         let clip = key.contents == ThumbContents::LayerBounds;
         let generation = |s: &photocraft_raster::Surface| s.generation();
@@ -932,7 +1028,13 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
         // A tile that fails to read shows zeros, and its pixels again once it reads, without moving its surface's
         // generation: the scratch read-error generation moves with both (#16252).
         let scratch = crate::scratch_reads::generation();
-        Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, scratch))
+        let revision = Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, scratch));
+        if matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent)
+            && let Some(display) = l.surface().and_then(|surface| self.display_for(surface))
+        {
+            return Revision::of(&(revision.get(), display.canvas.key, display.checker, display.checker_points.to_bits(), request.pixels_per_point.to_bits()));
+        }
+        revision
     }
 
     fn render(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
@@ -973,6 +1075,9 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
                 _ => {
                     let Some(surface) = l.surface() else { return ThumbRender::Blank };
                     let frame = crate::app::layer_thumb_frame(l, canvas, key.contents == ThumbContents::LayerBounds);
+                    if let Some(display) = self.display_for(surface) {
+                        return ThumbRender::Ready(display.render(surface, frame, request));
+                    }
                     let n = surface.channels();
                     let mut px = [0.0f32; 8];
                     ThumbRender::Ready(thumb_image(size(frame), request.side, |x, y| {
