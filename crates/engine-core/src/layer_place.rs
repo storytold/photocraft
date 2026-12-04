@@ -20,6 +20,26 @@ pub(crate) fn topmost_ungrouped_selection(doc: &Document, selected: &[LayerId]) 
     (root.count() + 1 == ids.len()).then_some(top.id)
 }
 
+/// New Layer follows the topmost selected panel row. A selected group header is
+/// above its own selected descendants. Selections spanning separate ordinary
+/// groups keep the active-layer placement.
+pub(crate) fn new_layer_selection_anchor(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
+    if selected.len() < 2 {
+        return None;
+    }
+    let index = doc.layers.index();
+    let mut groups = selected
+        .iter()
+        .filter_map(|&id| index.parent(id))
+        .filter(|&id| doc.layer(id).is_some_and(|parent| parent.artboard().is_none() && parent.frame.is_none()));
+    if let Some(first) = groups.next()
+        && groups.any(|id| id != first)
+    {
+        return None;
+    }
+    index.roots(selected).last().copied()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     /// New Layer, New Group, new adjustment and fill layers: inside the anchor when it is an open
