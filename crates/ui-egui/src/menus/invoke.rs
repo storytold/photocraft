@@ -72,6 +72,9 @@ fn keeps_box_drag(id: &str) -> bool {
 
 /// Run a command id from any source (menu, shortcut, palette, automation).
 pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+    if crate::perspective_crop_ui::blocks_menu(app, id) {
+        return Err(tl!("This command is unavailable while a Perspective Crop is pending.").into());
+    }
     // The regions that ran before it in this pass show its change in the next one. A view command changes only what
     // the view's regions hold in their versions.
     if !crate::panels::region_versions::changes_only_the_view(app, id) {
@@ -587,7 +590,11 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             app.run("edit.paste", p)
         }
         // Layer › New › Layer… (⇧⌘N) asks first, as in Photoshop; with params it runs as is.
-        crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => Ok(dialog_reply(crate::new_layer_ui::open(app)?)),
+        crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) || crate::new_layer_ui::from_footer_request(&params) => {
+            let dialog =
+                if crate::new_layer_ui::from_footer_request(&params) { crate::new_layer_ui::open_from_footer(app)? } else { crate::new_layer_ui::open(app)? };
+            Ok(dialog_reply(dialog))
+        }
         // Layer › New › Layer from Background… asks with the New Layer dialog too (#14819); with params it runs as is.
         crate::dialogs::layer_from_background_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
             Ok(dialog_reply(crate::dialogs::layer_from_background_ui::open(app)?))
@@ -638,6 +645,7 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
     let result = match id {
         "file.export.exportAs" => Some(Ok(json!({"dialog": crate::export_dialog::open(app)?.value()}))),
         "file.export.quickExportAsPng" => Some(crate::export_dialog::quick_export_png(app)),
+        "file.export.shareJpg" => Some(crate::export_dialog::share(app)),
         "file.export.renderVideo" if params.get("dir").is_none() => {
             #[cfg(target_arch = "wasm32")]
             {
@@ -792,6 +800,9 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 return Err(crate::transform_tool::CAS_ONLY_SCALES.into());
             }
             if app.ui.transform.is_none() {
+                if let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)? {
+                    return Ok(dialog_reply(prompt));
+                }
                 crate::transform_tool::begin(app, ctx)?;
             }
             let now = ctx.input(|input| input.time);
@@ -802,9 +813,15 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             Ok(transform_reply(app))
         })()),
         "edit.freeTransformCopy" => Some(crate::transform_tool::begin_copy(app, ctx).map(|_| transform_reply(app))),
-        "edit.transform.warp" | "layer.smartObjects.warp" if params.as_object().is_none_or(|object| object.is_empty()) => {
-            Some(crate::transform_tool::begin_warp(app, ctx).map(|_| transform_reply(app)))
-        }
+        "edit.transform.warp" | "layer.smartObjects.warp" if params.as_object().is_none_or(|object| object.is_empty()) => Some((|| {
+            if id == "edit.transform.warp"
+                && let Some(prompt) = crate::dialogs::video_transform_prompt::before_begin(app, id)?
+            {
+                return Ok(dialog_reply(prompt));
+            }
+            crate::transform_tool::begin_warp(app, ctx)?;
+            Ok(transform_reply(app))
+        })()),
         "edit.transform.splitWarpCrosswise"
         | "edit.transform.splitWarpHorizontally"
         | "edit.transform.splitWarpVertically"

@@ -83,16 +83,18 @@ pub(super) fn patch(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
     Divider::vertical().show(ui);
     let kinds = [Entry::new(false, tl!("Normal")), Entry::new(true, tl!("Content-Aware"))];
     choose(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_content_aware), &kinds, true, None);
-    let mut alert = None;
-    if app.ui.tool_options.patch_content_aware {
+    let alert = if app.ui.tool_options.patch_content_aware {
         let (structure, color, sample_all) = bind_tracked!(app.ui.tool_options => patch_structure, patch_color, sample_all.patch);
         let structure = number(tl!("Structure"), structure, 1.0..=7.0).whole().show(ui).out_of_range;
         let color = number(tl!("Color"), color, 0.0..=10.0).whole().show(ui).out_of_range;
         check(ui, tl!("Sample All Layers"), sample_all, true, None);
-        alert = first(structure, color);
+        first(structure, color)
     } else {
         radios(ui, tl!("Patch"), bind_tracked!(app.ui.tool_options => patch_mode), &[("source", tl!("Source")), ("destination", tl!("Destination"))]);
-    }
+        check(ui, tl!("Transparent"), bind_tracked!(app.ui.tool_options => patch_transparent), true, Some(tl!("Use transparency when blending patch")));
+        let diffusion = bind_tracked!(app.ui.tool_options => patch_diffusion);
+        number(tl!("Diffusion"), diffusion, 1.0..=7.0).whole().popup_slider().tooltip(tl!("Adjust the degree of diffusion")).show(ui).out_of_range
+    };
     Divider::vertical().show(ui);
     hint(ui, tl!("Lasso around an area, then drag the selection"));
     alert
@@ -138,7 +140,11 @@ pub(super) fn clone(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
     let source_unset = app.session.presets().clone.active().source.is_none();
     let clone_stamp = app.ui.tool == Tool::CloneStamp;
     let indexed = crate::retouch_ui::clone_stamp_indexed(app);
-    let (aligned, clone_sample) = bind_tracked!(app.ui.tool_options => clone_aligned, clone_sample);
+    let (aligned, clone_sample) = if app.ui.tool == Tool::Healing {
+        bind_tracked!(app.ui.tool_options => healing_aligned, clone_sample)
+    } else {
+        bind_tracked!(app.ui.tool_options => clone_aligned, clone_sample)
+    };
     check(ui, tl!("Aligned"), aligned, true, clone_stamp.then(|| tl!("Keep the same source offset between strokes")));
     let samples = string_entries(&[("current", tl!("Current Layer")), ("currentAndBelow", tl!("Current & Below")), ("all", tl!("All Layers"))]);
     let mut greyed = "current".to_owned();
