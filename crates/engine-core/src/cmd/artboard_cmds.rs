@@ -1,5 +1,5 @@
 //! Artboards: Layer › New › Artboard (from scratch, a group or the selected layers), artboard
-//! properties (board rect, background, preset), View › Clear Selected Artboard Guides, and
+//! properties (board rect, background, preset), artboard names and guides in the View menu, and
 //! File › Export › Artboards to Files / to PDF.
 //!
 //! An artboard is a top-level group with [`photocraft_doc::Artboard`] set; the compositor clips
@@ -37,17 +37,25 @@ pub const PRESETS: &[(&str, u32, u32)] = &[
 /// Gap Photoshop leaves between a new artboard and the rightmost existing one.
 const GAP: i32 = 100;
 
+/// Toggles the labels above artboards on the canvas.
+pub const SHOW_NAMES_COMMAND: &str = "view.show.artboardNames";
+
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
-}
-
-fn has_doc(s: &Session) -> std::result::Result<(), String> {
-    s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
 fn has_artboards(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if d.doc.has_artboards() { Ok(()) } else { Err("the document has no artboards".into()) }
+}
+
+fn show_names(s: &mut Session, p: &Value) -> Result<Value> {
+    let on = match p.get("on") {
+        None | Some(Value::Null) => s.prefs().artboard_names_hidden,
+        Some(value) => value.as_bool().ok_or_else(|| bad(SHOW_NAMES_COMMAND, "on must be a boolean"))?,
+    };
+    s.prefs.edit(|prefs| prefs.artboard_names_hidden = !on);
+    Ok(json!(on))
 }
 
 fn export_artboards(s: &Session) -> std::result::Result<(), String> {
@@ -68,14 +76,25 @@ fn has_active_artboard(s: &Session) -> std::result::Result<(), String> {
 fn has_plain_group(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
-    let l = d.doc.layer(id).ok_or("no active layer")?;
+    group_source(&d.doc, id).map(|_| ()).map_err(str::to_string)
+}
+
+/// Where Artboard from Group takes group `id` from: `None` for a top-level group, or the index of
+/// the top-level layer a nested group moves out above (#14559); otherwise why it can't.
+fn group_source(doc: &Document, id: LayerId) -> std::result::Result<Option<usize>, &'static str> {
+    let l = doc.layer(id).ok_or("no active layer")?;
     if !l.is_group() || l.artboard().is_some() {
-        return Err("select a layer group".into());
+        return Err("select a layer group");
     }
-    if !d.doc.layers.iter().any(|t| t.id == id) {
-        return Err("artboards must be top-level: select a group that is not nested".into());
+    let path = doc.path_of(id).ok_or("no active layer")?;
+    if path.len() == 1 {
+        return Ok(None);
     }
-    Ok(())
+    // Not measured in the reference: a hidden or fully locked nested group stays refused.
+    if !doc.shown_at(&path) || doc.locks_at(&path).all {
+        return Err("a hidden or fully locked group inside another group can't become an artboard");
+    }
+    Ok(path.first().copied())
 }
 
 fn has_free_layers(s: &Session) -> std::result::Result<(), String> {
@@ -321,7 +340,7 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         let take = take_background && doc.artboards().is_empty() && doc.background().is_some();
         let id = doc.insert_above(None, g);
         if take {
-            move_background_into(doc, id);
+            move_background_into(doc, id, rect);
         }
         let shift = fit_canvas(doc);
         *active = Some(id);
@@ -332,9 +351,15 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 
-/// Turns the Background into a normal layer ("Layer 0") and makes it the child of board `board`,
-/// as the reference does when the first artboard is drawn. Does nothing without a Background.
-fn move_background_into(doc: &mut Document, board: LayerId) {
+/// Turns the Background into a normal layer ("Layer 0"). An artboard drawn wholly outside the
+/// old canvas leaves the layer at the bottom of the stack, before fitting the canvas to the board.
+fn move_background_into(doc: &mut Document, board: LayerId, rect: Rect) {
+    if rect.intersect(&doc.bounds()).is_empty() {
+        if let Some(layer) = doc.background_mut() {
+            crate::extra_cmds::unlock_background(layer);
+        }
+        return;
+    }
     let Some(bg) = doc.background().map(|l| l.id) else { return };
     let Some(mut layer) = doc.remove(bg) else { return };
     crate::extra_cmds::unlock_background(&mut layer);
@@ -365,13 +390,31 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let canvas = d.doc.bounds();
     let background = if apply_background { background_param(p, cmd)?.unwrap_or_default() } else { ArtboardBackground::White };
-    let (rect, shift) = s.edit("Artboard from Group", |doc, active| {
-        if !doc.layers.iter().any(|t| t.id == id && t.is_group() && t.artboard().is_none()) {
-            return Err(EngineError::Other("artboards are made from a top-level layer group".into()));
+    let (rect, shift) = s.edit("Artboard From Layer Group", |doc, active| {
+        // A nested group moves out to the top level, directly above its top-level ancestor. Clip
+        // groups follow it as they follow `layer.moveTo`: layers clipped to the group stay behind,
+        // released. It lands above the layers clipped to its ancestor, so that clip group stays
+        // whole (not measured in the reference).
+        if let Some(top) = group_source(doc, id).map_err(|e| EngineError::Other(e.into()))? {
+            let before = crate::clip_group::Before::read(doc, &[id]);
+            let g = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+            let clipped = doc.layers.get(top).map_or(0, |t| crate::clip_group::clipped_above(doc, t.id).len());
+            doc.layers.insert((top + 1 + clipped).min(doc.layers.len()), g);
+            crate::clip_group::settle(doc, &[id], &before, false);
         }
+        let topmost = doc.artboards().last().map(|b| b.2.rect);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         // A hidden group keeps today's measure (not measured in the reference).
-        let rect = if l.visible { shown_children_bounds(l) } else { crate::layer_multi_cmds::layer_bounds(l) }.unwrap_or(canvas);
+        let bounds = if l.visible { shown_children_bounds(l) } else { crate::layer_multi_cmds::layer_bounds(l) };
+        // A group without bounds covers the canvas, or once there are boards, takes the slot
+        // right of the topmost one (#14558). A hidden group keeps the canvas (not measured).
+        let rect = match (bounds, topmost) {
+            (Some(r), _) => r,
+            (None, Some(board)) if l.visible => {
+                right_of(board).ok_or_else(|| bad(cmd, format!("no room for an artboard right of the topmost one (its right edge is x = {})", board.x1)))?
+            }
+            (None, _) => canvas,
+        };
         set_artboard(l, Artboard { rect, background, preset });
         // As in the reference application, the new artboard is Normal at 100 % whatever the group had.
         l.blend = photocraft_color::BlendMode::Normal;
@@ -383,6 +426,14 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
     follow_shift(s, shift);
     crate::layer_multi_cmds::set_selection(s, vec![id], Some(id), Some(id))?;
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
+}
+
+/// A board the size of `board`, [`GAP`] right of it at the same top; `None` past the 32-bit range
+/// (computed in i64, #931).
+fn right_of(board: Rect) -> Option<Rect> {
+    let x0 = i32::try_from(i64::from(board.x1) + i64::from(GAP)).ok()?;
+    let x1 = i32::try_from(i64::from(x0) + i64::from(board.width())).ok()?;
+    Some(Rect::new(x0, board.y0, x1, board.y1))
 }
 
 /// [`layer_multi_cmds::layer_bounds`](crate::layer_multi_cmds::layer_bounds) of what shows: a
@@ -1167,12 +1218,12 @@ fn rgb_copy(one: &Document) -> Result<Document> {
 /// `one` flattened over white as a JPEG, for a PDF page. A board past the compositor's render
 /// limit is refused before it is flattened (the flatten would be empty).
 fn jpeg_page(one: &Document, quality: Option<f64>, cmd: &str) -> Result<Vec<u8>> {
-    Ok(jpeg_page_masked(one, quality, false, cmd)?.0)
+    Ok(jpeg_page_masked(one, quality, false, false, cmd)?.0)
 }
 
-/// [`jpeg_page`] and, when `masked`, the page's [`soft_mask`] taken from the composite before it
-/// goes over white.
-fn jpeg_page_masked(one: &Document, quality: Option<f64>, masked: bool, cmd: &str) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+/// [`jpeg_page`], or with `zip` the page's exact 8-bit RGB samples as a zlib stream (#13651), and,
+/// when `masked`, the page's [`soft_mask`] taken from the composite before it goes over white.
+fn jpeg_page_masked(one: &Document, quality: Option<f64>, zip: bool, masked: bool, cmd: &str) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
     crate::file_cmds::check_flattenable(one, cmd)?;
     let composite = photocraft_compose::flatten(one);
     let mask = if masked { soft_mask(&composite.px)? } else { None };
@@ -1182,12 +1233,19 @@ fn jpeg_page_masked(one: &Document, quality: Option<f64>, masked: bool, cmd: &st
     let mut surf = Surface::new(fmt);
     let vals: Vec<f32> = buf.px.iter().flat_map(|px| photocraft_raster::from_rgba(&fmt, *px)).collect();
     surf.write_region(one.bounds(), &vals);
+    if zip {
+        // Lossless (#13651): the exact 8-bit RGB samples, alpha dropped, Flate-compressed.
+        let rgb: Vec<u8> = surf.to_interleaved(one.bounds()).as_chunks::<4>().0.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        let data = std::io::Write::write_all(&mut z, &rgb).and_then(|()| z.finish()).map_err(|e| EngineError::Other(format!("compressing a PDF page: {e}")))?;
+        return Ok((data, mask));
+    }
     flat.layers.push(Layer::new("Background", LayerContent::Raster(surf)));
     Ok((encode(&flat, "page.jpg", quality)?.0, mask))
 }
 
-/// A minimal PDF with one page per JPEG image: (width px, height px, dpi, JPEG bytes).
-/// Pages are sized so the image prints at its resolution.
+/// A minimal PDF with one page per image: (width px, height px, dpi, JPEG bytes or a zlib
+/// stream of 8-bit RGB samples). Pages are sized so the image prints at its resolution.
 pub fn raster_pdf(pages: &[(u32, u32, f32, Vec<u8>)]) -> Vec<u8> {
     let pages: Vec<PdfPage> = pages.iter().map(|(w, h, dpi, jpeg)| (*w, *h, *dpi, jpeg.clone(), None)).collect();
     raster_pdf_masked(&pages)
@@ -1237,8 +1295,10 @@ fn raster_pdf_masked(pages: &[PdfPage]) -> Vec<u8> {
         let stream = format!("q {pw:.3} 0 0 {ph:.3} 0 0 cm /Im0 Do Q");
         obj(&mut out, format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()).as_bytes());
         let soft = if mask.is_some() { format!(" /SMask {smask} 0 R") } else { String::new() };
+        // JPEG data opens with the SOI marker FF D8; a zlib stream never starts with FF.
+        let filter = if jpeg.starts_with(&[0xff, 0xd8]) { "DCTDecode" } else { "FlateDecode" };
         let mut img = format!(
-            "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8{soft} /Filter /DCTDecode /Length {} >>\nstream\n",
+            "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8{soft} /Filter /{filter} /Length {} >>\nstream\n",
             jpeg.len()
         )
         .into_bytes();
@@ -1301,7 +1361,7 @@ fn soft_mask(px: &[[f32; 4]]) -> Result<Option<Vec<u8>>> {
 }
 
 /// File › Export › Artboards to PDF: one page per board (flattened over white, JPEG-encoded),
-/// all in one file at `path`, or with `"mode": "perArtboard"` one single-page file per board
+/// all in one file at `path` (or `<dir>/<prefix>.pdf`), or with `"mode": "perArtboard"` one single-page file per board
 /// named by [`pdf_file_stems`]. Every page is encoded before any file is written.
 /// With `"includeBackground": false` a white board's fill is left out and the page gets a soft
 /// mask, so a viewer shows its own background where the board has no pixels.
@@ -1313,12 +1373,19 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(m)) if m == "perArtboard" => true,
         Some(other) => return Err(bad(cmd, format!("\"mode\" must be \"multiPage\" or \"perArtboard\", not {other}"))),
     };
-    let path = if per_artboard { p.get("path").and_then(Value::as_str).unwrap_or_default().to_string() } else { str_param(p, "path", cmd)?.to_string() };
-    // Document Per Artboard: the folder and prefix default to those of `path` (the dialog's
-    // `<folder>/<document name>.pdf`), so `<folder>/<document name><artboard name>.pdf`.
+    // Scripts keep their explicit full path. The dialog instead supplies a destination folder
+    // and prefix; those form the multi-page path only when no legacy path was supplied.
+    let path = if per_artboard {
+        p.get("path").and_then(Value::as_str).unwrap_or_default().to_string()
+    } else if matches!(p.get("path"), None | Some(Value::Null)) {
+        String::new()
+    } else {
+        str_param(p, "path", cmd)?.to_string()
+    };
     let dir = match p.get("dir").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+        Some(d) if path.is_empty() && d.trim().is_empty() => return Err(bad(cmd, "choose a destination folder (`dir`), or supply a full `path`")),
         Some(d) => d.to_string(),
-        None if per_artboard && path.is_empty() => return Err(bad(cmd, "missing \"dir\" or \"path\"")),
+        None if path.is_empty() => return Err(bad(cmd, "choose a destination folder (`dir`), or supply a full `path`")),
         None => folder_of(&path),
     };
     let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -1328,7 +1395,16 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         None if path.is_empty() => stem(&doc.name),
         None => stem(&path),
     };
+    let path = if !per_artboard && path.is_empty() { join(&dir, &format!("{}.pdf", sanitize(&prefix))) } else { path };
     let quality = f64_param(p, "quality").or(Some(10.0));
+    let zip = match p.get("encoding") {
+        None | Some(Value::Null) => false,
+        Some(v) => match v.as_str() {
+            Some("jpeg") => false,
+            Some("zip") => true,
+            _ => return Err(bad(cmd, format!("`encoding` must be \"jpeg\" or \"zip\", not {v}"))),
+        },
+    };
     let background = p.get("includeBackground").and_then(Value::as_bool).unwrap_or(true);
     // Reverse Page Order (#13644): the default page order the other way round.
     let reverse = match p.get("reversePageOrder") {
@@ -1346,7 +1422,7 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         // shows the board, so its visibility is read from the source.
         let visible = doc.layer(id).is_some_and(|l| l.visible);
         let masked = !background && visible && drop_white_fill(&mut one);
-        let (jpeg, mask) = jpeg_page_masked(&one, quality, masked, cmd)?;
+        let (jpeg, mask) = jpeg_page_masked(&one, quality, zip, masked, cmd)?;
         pages.push((one.size.width, one.size.height, doc.resolution_dpi, jpeg, mask));
         names.push(one.name);
     }
@@ -1407,19 +1483,29 @@ pub fn specs() -> Vec<CommandSpec> {
         };
     }
     vec![
+        CommandSpec {
+            id: SHOW_NAMES_COMMAND,
+            label: "Artboard Names",
+            menu: &["View", "Show"],
+            shortcut: None,
+            params: r##"{"on":bool?} (omitted: toggle)"##,
+            enabled: has_artboards,
+            journal: false,
+            run: show_names,
+        },
         spec!(
             "layer.new.artboard",
             "Artboard…",
             &["Layer", "New"],
             r##"{"rect":[x,y,w,h]? | "x","y","width","height"? (default: canvas size, right of the last board),"preset":"iPhone 14|Web 1920|A4|…"?,"name":str?,"background":"white|black|transparent|custom"="white","color":[r,g,b]|"#rrggbb"? (custom),"takeBackground":bool=false (the first board in the document also takes in the Background as a normal layer "Layer 0"; the Artboard tool's drag sets it)} → {layer, rect}"##,
-            has_doc,
+            crate::edit_cmds::layer_new_mode_enabled,
             new_artboard
         ),
         spec!(
             "layer.new.artboardFromGroup",
             "Artboard from Group",
             &["Layer", "New"],
-            r##"{"layer":id? (a top-level group; default active),"background":…?,"color":[r,g,b]|"#rrggbb"?,"preset":str? (tag only; does not resize),"guideIDs":[int]? (ignored recording metadata),"changeBackground":int? (1 or absent applies background/color; other integers give white; legacy true = 1),"recordedColor"? (ATN round-trip of the recorded color),"backgroundTypeOmitted":bool? (ATN: the descriptor omitted the background type)} → {layer, rect}"##,
+            r##"{"layer":id? (a group; a nested one moves to the top level above its top-level ancestor; default active),"background":…?,"color":[r,g,b]|"#rrggbb"?,"preset":str? (tag only; does not resize),"guideIDs":[int]? (ignored recording metadata),"changeBackground":int? (1 or absent applies background/color; other integers give white; legacy true = 1),"recordedColor"? (ATN round-trip of the recorded color),"backgroundTypeOmitted":bool? (ATN: the descriptor omitted the background type)} → {layer, rect}"##,
             has_plain_group,
             artboard_from_group
         ),
@@ -1467,7 +1553,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.artboardsToPdf",
             "Artboards to PDF…",
             &["File", "Export"],
-            r##"{"path":str (.pdf; with "mode":"perArtboard" only gives the defaults of "dir" and "prefix"),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path"; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder=folder of "path","prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=10,"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round)} → {path (multi-page), pages, files} (one raster page per board, bottom artboard of the Layers panel first)"##,
+            r##"{"path":str? (.pdf; an explicit path wins for multiPage; with perArtboard supplies dir/prefix defaults),"mode":"multiPage|perArtboard"="multiPage" (Multi-Page Document: one file at "path", else "<dir>/<prefix>.pdf" with portable filename characters; Document Per Artboard: one single-page file per board, "<dir>/<prefix><artboard name>.pdf", spaces kept, characters a file name can't hold become "_", a name an earlier board already took, ignoring case, gets "-2", "-3"…),"dir":folder? (required nonempty when path omitted; else folder of path),"prefix":str=file name of "path" without ".pdf", else the document name,"content":"overlapping|artboard"="overlapping" (Include Overlapping Areas: a board's page also shows the visible boards above it where they overlap it; artboard: Artboard Content Only),"artboards":[id]?,"quality":0..12=10,"includeBackground":bool=true (false: a white board's fill is left out and the page gets a soft mask, so it is transparent where the board's layers have no pixels; an empty board, other fills and documents other than 8-bit RGB keep it),"reversePageOrder":bool=false (the default page order the other way round),"encoding":"jpeg|zip"="jpeg" (zip: lossless Flate pages, quality ignored)} → {path (multi-page), pages, files} (one raster page per board, bottom artboard of the Layers panel first)"##,
             export_artboards,
             artboards_to_pdf
         ),
@@ -1489,6 +1575,9 @@ mod file_types_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/first_board_background_tests.rs"]
 mod first_board_background_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/first_board_outside_background_tests.rs"]
+mod first_board_outside_background_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/from_group_reset_props_tests.rs"]
 mod from_group_reset_props_tests;
@@ -1512,6 +1601,14 @@ mod from_layers_size_range_tests;
 mod from_group_hidden_bounds_tests;
 
 #[cfg(test)]
+#[path = "artboard_cmds/from_group_nested_tests.rs"]
+mod from_group_nested_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/from_group_empty_placement_tests.rs"]
+mod from_group_empty_placement_tests;
+
+#[cfg(test)]
 #[path = "artboard_cmds/overlapping_areas_tests.rs"]
 mod overlapping_areas_tests;
 #[cfg(test)]
@@ -1521,12 +1618,20 @@ mod pdf_document_per_artboard_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_overlapping_areas_tests.rs"]
 mod pdf_overlapping_areas_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/from_group_history_name_tests.rs"]
+mod from_group_history_name_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_page_order_tests.rs"]
 mod pdf_page_order_tests;
+
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_reverse_page_order_tests.rs"]
 mod pdf_reverse_page_order_tests;
+#[cfg(test)]
+#[path = "artboard_cmds/pdf_zip_encoding_tests.rs"]
+mod pdf_zip_encoding_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/tests.rs"]
 mod tests;
