@@ -6,7 +6,7 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, Cursor, CursorIcon, GesturePhase, PointerButton};
 use craft::keymap::Mods;
-use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer};
+use craft::ui::canvas::{CanvasTool, ContextSource, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer};
 use craft::ui::primitives::{DataWidth, Draw, PaintShape};
 use craft::ui::style::DataColor;
 use egui::{Color32, Pos2};
@@ -63,6 +63,7 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut GradientDraw, _h
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut GradientDraw, response: &ToolHostResponse) {
     state.ended_by_right_press = false;
     if let Some(request) = response.context
+        && request.source == ContextSource::Pointer
         && request.momentary.is_none()
         && request.mods.is_none()
         && let Some(from) = state.from
@@ -103,7 +104,14 @@ fn snapped(from: [f32; 2], to: [f32; 2], shift: bool) -> [f32; 2] {
 
 /// Runs the drag `from`→`to` as the active mode does: the live Gradient Fill layer, or the classic paint.
 fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<LayerId>) {
+    let target = crate::canvas::paint_target(app);
     if live_mode(app) {
+        if target.as_str() == Some("pixels")
+            && let Some(message) = app.session.active().and_then(|state| cmds::create_mode_refusal(state.doc.mode))
+        {
+            let _ = crate::dialogs::alerts::alert(app, tl!(message));
+            return;
+        }
         let result = match redraw {
             Some(id) => app.run(cmds::SET, json!({"layer": id.0, "from": from, "to": to})),
             None => {
@@ -115,7 +123,6 @@ fn commit(app: &mut PhotocraftApp, from: [f32; 2], to: [f32; 2], redraw: Option<
         return;
     }
     let o = app.ui.tool_options.clone();
-    let target = crate::canvas::paint_target(app);
     // A stored Behind paints Normal on a mask, a channel or Quick Mask, where the bar greys it.
     let mode = if o.gradient_behind && target == json!("pixels") { "behind" } else { o.gradient_blend_mode.label() };
     let params = json!({
@@ -179,16 +186,7 @@ impl CanvasTool for GradientTool<'_> {
         if screen(from).distance(screen(to)) < MIN_DRAG {
             return;
         }
-        self.scope.with_app(|app| {
-            if !app.ui.tool_options.gradient_classic
-                && crate::canvas::paint_target(app).as_str() == Some("pixels")
-                && let Some(message) = app.session.active().and_then(|state| cmds::create_mode_refusal(state.doc.mode))
-            {
-                let _ = crate::dialogs::alerts::alert(app, tl!(message));
-                return;
-            }
-            commit(app, from, to, redraw);
-        });
+        self.scope.with_app(|app| commit(app, from, to, redraw));
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {

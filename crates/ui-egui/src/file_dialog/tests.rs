@@ -878,6 +878,64 @@ fn relink_to_file_picks_a_file_for_every_instance() {
 }
 
 #[test]
+fn smart_object_source_picker_reports_an_unapplied_filter() -> Result<(), String> {
+    const FILTER_NAME: &str = "Retained fixture filter";
+    let (mut app, files, _, [id, _]) = smart_app();
+    let ctx = egui::Context::default();
+    let doc = &app.session.active().ok_or("missing document")?.doc;
+    let png = photocraft_io::export(doc, "png", &Default::default()).map_err(|e| e.to_string())?.bytes;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let convert_to = dir.path().join("converted.png");
+    let relink_to = dir.path().join("relinked.png");
+    std::fs::write(&relink_to, &png).map_err(|e| e.to_string())?;
+    let convert_to = convert_to.to_str().ok_or("fixture path is not UTF-8")?;
+    let relink_to = relink_to.to_str().ok_or("fixture path is not UTF-8")?;
+
+    app.session
+        .edit("retain an unsupported filter", |doc, _| {
+            let id = photocraft_doc::LayerId(id);
+            let Some(photocraft_doc::LayerContent::Smart(sm)) = doc.layer_mut(id).map(|layer| &mut layer.content) else {
+                return Err(photocraft_engine::EngineError::Other("fixture is not a Smart Object".into()));
+            };
+            sm.smart_filters.push(photocraft_doc::SmartFilter {
+                command: "filter.fixtureUnsupported".into(),
+                params: json!({"name": FILTER_NAME}),
+                blend: photocraft_doc::BlendMode::Normal,
+                opacity: 1.0,
+                visible: true,
+            });
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+
+    for (command, picked, expected) in [
+        ("layer.smartObjects.replaceContents", Picked::Contents(vec![("replacement.png".into(), png)]), "replacement.png"),
+        ("layer.smartObjects.convertToLinked", chose(convert_to), convert_to),
+        ("layer.smartObjects.relinkToFile", chose(relink_to), relink_to),
+    ] {
+        let notices_before = app.ui.notices.len();
+        menus::invoke(&mut app, &ctx, command, json!({}))?;
+        app.ui.status.clear();
+        answer(&files, picked);
+        app.poll_file_dialog();
+
+        assert_eq!(app.ui.notices.len(), notices_before + 1, "{command}");
+        let lines = &app.ui.notices[notices_before].lines;
+        assert_eq!(lines.len(), 1, "{command}");
+        let warning = &lines[0];
+        assert!(warning.contains(FILTER_NAME) && warning.contains("not applied"), "{command}: {warning}");
+        assert!(app.ui.status.contains(warning.as_str()), "{command}: {}", app.ui.status);
+        let source = smart_source(&app, id);
+        if command == "layer.smartObjects.replaceContents" {
+            assert!(matches!(source, photocraft_doc::SmartSource::Embedded { file_name, .. } if file_name == expected));
+        } else {
+            assert_eq!(source, photocraft_doc::SmartSource::Linked { path: expected.into() });
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn export_contents_suggests_the_contents_file_name() {
     let (mut app, files, written, _) = smart_app();
     let ctx = egui::Context::default();

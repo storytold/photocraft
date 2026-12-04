@@ -47,8 +47,9 @@ pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
     let sessions =
         (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
     let shown = (app.ui.tool_options.revision(), super::options_bar::edit_key(app), text_target(app), crate::type_tool::families_key());
-    // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry).
-    let gesture = crate::canvas::tools::in_gesture(app);
+    // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
+    // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar.
+    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app));
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
@@ -72,10 +73,14 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
 }
 
 /// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
-/// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a view reads.
+/// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a
+/// view reads. The footer's "Add or generate images" flyout greys its entry exactly while File > Place Embedded... is
+/// greyed, which the active document and the file service decide (#16880): a document closed or a service released
+/// runs no command, so those two inputs are in the version and not only in the footer's own read.
 pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
     let quick_mask = super::toolbar::QuickMaskState::of(app);
-    version(app, (colours(app), quick_mask, app.ui.view.screen_mode))
+    let place = (app.session.active().is_some(), app.services.files.is_some(), crate::menus::is_enabled(app, super::toolbar::PLACE_IMAGE));
+    version(app, (colours(app), quick_mask, app.ui.view.screen_mode, place))
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the

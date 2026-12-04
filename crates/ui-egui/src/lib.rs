@@ -564,6 +564,9 @@ pub struct PhotocraftApp {
     transform_area: Option<crate::transform_tool::OpenArea>,
     /// A large layer's Free Transform box being prepared in the background.
     transform_preparing: Option<crate::transform_tool::Preparing>,
+    /// The smart object box the Move tool's transform controls last showed, with what it was read at
+    /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
+    pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
     /// Move-tool ⇧/⌥ drag state (move_mods).
     pub(crate) move_mods: move_mods::MoveDrag,
     /// Cached document for a modal text Style Options color preview.
@@ -933,6 +936,8 @@ mod artboard_from_group_label_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
+mod free_transform_video_layer_tests;
+#[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_text_tests;
@@ -1122,6 +1127,8 @@ mod artboards_to_files_types_tests;
 mod artboards_to_pdf_reverse_tests;
 #[cfg(test)]
 mod browse_field_tests;
+#[cfg(test)]
+mod eraser_history_mask_missing_layer_tests;
 #[cfg(test)]
 mod export_data_sets_missing_image_tests;
 #[cfg(test)]

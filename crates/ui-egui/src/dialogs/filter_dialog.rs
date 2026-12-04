@@ -167,11 +167,7 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         let Some(r) = params.get("radius").and_then(Value::as_f64).filter(|r| r.is_finite()) else { return k };
         let r = r.clamp(0.2, 500.0);
         let whole: fn(f64) -> f64 = if params.get("preserve").and_then(Value::as_str) == Some("roundness") { f64::floor } else { f64::round };
-        let fits = |d: u32| {
-            let d = f64::from(d);
-            d <= r.floor() && (whole(r / d) * d - whole(r)).abs() <= 1.0
-        };
-        return (1..=k).rev().find(|&d| fits(d)).unwrap_or(1);
+        return rounded_radius_factor(r, k, whole);
     }
     // Mosaic rounds its cells to whole pixels: 10 px cells at k = 4 became 3 proxy px = 12 px.
     // Divide the cell size evenly instead.
@@ -182,6 +178,25 @@ pub fn preview_factor(command: &str, params: &Value, k: u32) -> u32 {
         }
         _ => k,
     }
+}
+
+fn rounded_radius_factor(radius: f64, k: u32, whole: fn(f64) -> f64) -> u32 {
+    let full = whole(radius);
+    (1..=k)
+        .rev()
+        .find(|&factor| {
+            let factor = f64::from(factor);
+            factor <= radius.floor() && (whole(radius / factor) * factor - full).abs() <= 1.0
+        })
+        .unwrap_or(1)
+}
+
+/// Match Median's engine radius on an ordinary raster preview at its final zoom limit.
+pub(crate) fn median_preview_factor(params: &Value, k: u32) -> u32 {
+    let k = preview_factor("filter.noise.median", params, k);
+    let radius = params.get("radius").map_or(Some(1.0), Value::as_f64);
+    let Some(radius) = radius.filter(|r| r.is_finite()) else { return k };
+    rounded_radius_factor(radius.clamp(1.0, 500.0), k, |radius| f64::from((radius as f32).clamp(1.0, 500.0).round()))
 }
 
 /// Commands outside `filter.*` that get the schema dialog *with* live preview.
@@ -393,6 +408,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     }
     if command == "image.mode.colorTable" {
         list.extend(crate::color_table_ui::rows(app));
+    }
+    // Convert to Shape offers only Tolerance; the remaining options are for command callers.
+    if command == "select.convertToShape" {
+        list.retain(|p| p.key == "tolerance");
     }
     // Rotate Canvas: one row of its own, without the Interpolation row (#14462).
     if command == super::rotate_canvas_ui::COMMAND {
@@ -709,6 +728,12 @@ fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param>
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
 /// is the command; Match Color captures its destination document and layer.
 pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
+    // Render's drawings on a locked layer: an alert explains the lock instead of opening the dialog. The error
+    // stays English for automation; the status bar translates it (`translated_refusal`).
+    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
+        crate::dialogs::alerts::alert(app, message);
+        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+    }
     open_as(app, command, previews(command))
 }
 
@@ -1159,16 +1184,29 @@ pub fn params_of(f: &Map<String, Value>) -> Value {
     Value::Object(f.iter().filter(|(k, v)| !k.starts_with("__") && !unset(k, v)).map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
+/// The EXR Parts form displays a filename without an editable value. Both authorization and
+/// execution use the full path captured when the user chose the file.
+pub(crate) fn with_exr_parts_source(app: &PhotocraftApp, command: &str, mut params: Value) -> Value {
+    if command == "file.openExrParts"
+        && let Some(path) = crate::dialogs::params::captured(app, command).get("path").and_then(Value::as_str)
+    {
+        params["path"] = json!(path);
+    }
+    params
+}
+
 /// Runs the confirmed dialog of `command`: the command with the dialog's parameters, then settles
 /// the filter preview and the playing action, and remembers the values on success.
 pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str, result: ParamResult) -> Result<Value, String> {
     let dialog = result.id;
     if crate::actions::record_again::owns_dialog(app, dialog) {
-        return crate::actions::record_again::confirm(app, dialog, &result.key, command_params(&result.key, &result.fields));
+        let key = &result.key;
+        let params = with_exr_parts_source(app, key, command_params(key, &result.fields));
+        return crate::actions::record_again::confirm(app, dialog, key, params);
     }
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
-    let params = command_params(command, &result.fields);
+    let params = with_exr_parts_source(app, command, command_params(command, &result.fields));
     let captured = crate::dialogs::params::captured(app, command);
     if let Err(error) = crate::actions::authorize_panel_preview(app, dialog, command, &params) {
         app.filter_preview = None;
@@ -1244,6 +1282,13 @@ fn finish(
             crate::paint_mouse::select_defined_brush(app, previous);
         }
         report_file_errors(app, command, r);
+        if command == "file.openExrParts"
+            && let Some(path) = params["path"].as_str()
+        {
+            let name = crate::file_open::display_name(path);
+            let what = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]);
+            crate::notices::io_result_warnings(app, r, &what);
+        }
     }
     // A filter that runs as a background job keeps its preview on screen until the job
     // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.

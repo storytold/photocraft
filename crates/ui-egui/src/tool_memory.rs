@@ -50,7 +50,9 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
 /// `ui.tool` calls this right after, so there is one rule.
+/// Tool Presets also clears its highlight when the chosen tool differs from the preset's (#19017).
 pub(crate) fn ended_by_tool(app: &mut PhotocraftApp) {
+    crate::preset_panels::tool_presets::clear_other_tool_selection(app);
     if app.ui.tool != Tool::Artboard {
         app.ui.artboard_tool.adding = false;
     }
@@ -391,6 +393,8 @@ pub(crate) fn save_on_exit(app: &mut PhotocraftApp) -> Result<(), String> {
     let ctx = app.ctx().clone();
     crate::last_brush::persist(app, &ctx);
     persist(app, &ctx);
+    // The task bar's hidden and pinned states, which no layout change saves (#19762).
+    crate::dock::persist_task_bar(app);
     crate::prefs_ui::save_preferences(app)
 }
 
@@ -683,6 +687,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.red_eye_darken, 0.0, 100.0, d.red_eye_darken);
     o.polygon_sides = o.polygon_sides.clamp(3, 100);
     fit(&mut o.polygon_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.polygon_corner_radius);
+    fit(&mut o.triangle_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.triangle_corner_radius);
     if !photocraft_engine::sample_cmds::SAMPLE_SIZES.contains(&o.magic_wand_sample_size) {
         o.magic_wand_sample_size = d.magic_wand_sample_size;
     }
