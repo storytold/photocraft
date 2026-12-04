@@ -58,6 +58,9 @@ pub(crate) const CANVAS_MIN: [f32; 2] = [200.0, 120.0];
 /// The least width of a panel's body.
 const MIN_WIDTH: f32 = 220.0;
 
+/// The standalone Tool Presets window, one list cell and its scrollbar gutter wide.
+pub(super) const TOOL_PRESETS_FLOAT_WIDTH: f32 = 208.0;
+
 fn no_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
     Vec::new()
 }
@@ -191,7 +194,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..floating("styles", || tl!("Styles").to_string(), "sparkles", [300.0, 420.0], |app, ui| scrolled(app, ui, super::preset_panels::styles_panel))
     },
     floating("shapes", || tl!("Shapes").to_string(), "square", [300.0, 420.0], super::preset_panels::shapes_panel),
-    floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [300.0, 380.0], super::preset_panels::tool_presets_panel),
+    floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [TOOL_PRESETS_FLOAT_WIDTH, 380.0], super::preset_panels::tool_presets_panel),
     floating("cloneSource", || tl!("Clone Source").to_string(), "stamp", [300.0, 360.0], |app, ui| scrolled(app, ui, super::preset_panels::clone_source_panel)),
     PanelEntry {
         rows: super::type_panels_ui::styles::panel_rows,

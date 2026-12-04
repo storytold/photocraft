@@ -543,6 +543,20 @@ fn label(id: &str) -> String {
         .to_string()
 }
 
+/// With document windows in play, unfocused View shortcuts in the main window use the active
+/// document's canvas. The runtime still prefers the actual focused component.
+pub(crate) fn update_view_shortcut_target(app: &PhotocraftApp, ctx: &egui::Context) {
+    use crate::canvas::document_display::CanvasHost;
+
+    let target = app
+        .session
+        .active_index()
+        .filter(|_| !app.ui.document_windows.floating.is_empty())
+        .map(|index| CanvasHost::primary(app, index))
+        .map_or(egui::Id::NULL, CanvasHost::canvas_id);
+    craft::ui::runtime::commands::note_page_root(ctx, egui::ViewportId::ROOT, target);
+}
+
 /// The runtime's command for the row `id` of [`RUNTIME_COMMANDS`], fired as its chord fires it: `None` for any
 /// other id, else whether the runtime took it (a canvas will run a view command).
 pub(crate) fn fire_bridged(ctx: &egui::Context, id: &str) -> Option<bool> {
@@ -698,6 +712,14 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 /// through [`dispatch_as`].
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
+    // A held primary stroke takes the brush size and hardness keys without modifying the stored tip.
+    if f.source == FireSource::Key
+        && matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
+        && crate::canvas::paint_tool::stroking(app).is_some_and(|stroke| matches!(stroke.tool, Tool::Brush | Tool::Pencil | Tool::Eraser | Tool::MixerBrush))
+        && ctx.input(|input| input.pointer.primary_down() && !input.pointer.button_down(egui::PointerButton::Secondary))
+    {
+        return;
+    }
     if f.source == FireSource::Key
         && id == crate::panels::QUICK_MASK
         && app.ui.transform.as_ref().is_some_and(|transform| {
@@ -722,6 +744,10 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             app.ui.tool_options.magnetic.step_width(by, shift);
             return;
         }
+    }
+    // The Eraser's Block mode ignores the brush size and hardness keys (#17695).
+    if crate::eraser_ui::block_mode_ignores_key(app, id) {
+        return;
     }
     if id == EditCommands::Delete.id() {
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
@@ -834,3 +860,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "quick_mask_free_transform_tests.rs"]
 mod quick_mask_free_transform_tests;
+
+#[cfg(test)]
+#[path = "size_keys_during_stroke_tests.rs"]
+mod size_keys_during_stroke_tests;

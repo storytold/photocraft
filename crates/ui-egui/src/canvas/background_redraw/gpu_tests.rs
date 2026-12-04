@@ -500,14 +500,16 @@ fn a_canvas_over_the_texture_budget_records_its_reason() {
     assert_eq!(g.harness.state().render_path.history().filter(|c| c.doc == doc).count(), 1, "once, not every frame");
 }
 
-/// Frames until the active document's viewport pages are all rendered and uploaded.
+/// Frames until the active document's viewport pages are all rendered exactly and uploaded.
 fn settle_pages(g: &mut Gpu) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         g.harness.step();
         let app = g.harness.state();
         let id = app.session.active().expect("document").doc.id;
-        if app.streams.get(&id).is_some_and(|s| !s.busy() && s.stats.wanted > 0 && s.stats.ready == s.stats.wanted) {
+        // Exact and current, not only held: a quick preview held with no work outstanding is
+        // replaced by its exact page once a worker is free (runs 46638880944, 46939677017).
+        if app.streams.get(&id).is_some_and(|s| s.stats.wanted > 0 && s.settled()) {
             return;
         }
         assert!(std::time::Instant::now() < deadline, "the viewport pages didn't finish");
