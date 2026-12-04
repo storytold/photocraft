@@ -58,7 +58,18 @@ struct Run {
 
 impl Run {
     fn plain(kind: Kind, start: [f64; 2]) -> Self {
-        Run { kind, gesture: None, start, box_rect: None, delta: [0.0; 2], offset: (0, 0), moved: false, prompted: false, floating_before: None, unsnapped: false }
+        Run {
+            kind,
+            gesture: None,
+            start,
+            box_rect: None,
+            delta: [0.0; 2],
+            offset: (0, 0),
+            moved: false,
+            prompted: false,
+            floating_before: None,
+            unsnapped: false,
+        }
     }
 }
 
@@ -269,7 +280,9 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     run.gesture = Some(gesture);
     run.box_rect = moving_box(app, false);
     run.unsnapped = app.session.active().is_some_and(|st| {
-        photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| crate::move_lock::background_moves_freely(&st.doc, *id))
+        photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers())
+            .iter()
+            .any(|id| crate::move_lock::background_moves_freely(&st.doc, *id))
     });
     (ToolAction::Claimed, Some(run))
 }

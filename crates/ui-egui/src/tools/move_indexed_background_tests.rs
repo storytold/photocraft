@@ -15,7 +15,7 @@ fn black_background(modes: &[(&str, serde_json::Value)]) -> Box<PhotocraftApp> {
     app.session
         .edit("black", |doc, _| {
             let bounds = doc.bounds();
-            let photocraft_doc::LayerContent::Raster(s) = &mut doc.background_mut().unwrap().content else { unreachable!() };
+            let photocraft_doc::LayerContent::Raster(s) = &mut doc.background_mut().unwrap().content else { panic!("the Background is a pixel layer") };
             let mut black = vec![0.0; s.channels()];
             if s.format().alpha {
                 *black.last_mut().unwrap() = 1.0;
@@ -58,7 +58,7 @@ fn drag_left(app: &mut PhotocraftApp) -> Vec<String> {
 /// The first channel of the Background at `(x, y)`: 0 black, 1 white.
 fn background_at(app: &PhotocraftApp, x: i32, y: i32) -> f32 {
     let bg = app.session.active().unwrap().doc.background().expect("still a Background");
-    let photocraft_doc::LayerContent::Raster(s) = &bg.content else { unreachable!() };
+    let photocraft_doc::LayerContent::Raster(s) = &bg.content else { panic!("the Background is a pixel layer") };
     s.pixel(x, y)[0]
 }
 
