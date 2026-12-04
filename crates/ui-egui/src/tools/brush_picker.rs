@@ -320,8 +320,9 @@ struct FieldEvent(BrushPresetPickerOutput<BrushKey>, Vec<BrushKey>, Option<Compa
 
 /// The closed picker field of the options bar, which opens the popover. `enabled` is false for the Eraser in Block
 /// mode, which paints with no brush. The Color Replacement tool's field opens the compact form, the same popup as its
-/// canvas right-click (#11931); the Selection Brush's opens it with Size and Hardness alone (#16848). A memoized view: it runs when the presets, the brush's tip or face, the current
-/// preset, the picker's state or the compact rows' inputs change, while its popover is open, or when input reaches it.
+/// canvas right-click (#11931); the Selection Brush's opens it with Size and Hardness alone (#16848). A memoized view:
+/// it runs when the presets, the brush's tip or face, the current preset, the picker's state or the compact rows'
+/// inputs change, while its popover is open, or when input reaches it.
 pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bool) {
     let mut sent = Vec::new();
     let tools = &app.session.tools;
