@@ -351,6 +351,10 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     {
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
     }
+    // Its own text, not the command id's Free Transform (#19685).
+    if id == "edit.freeTransform" && label == "Free Transform Path" {
+        return crate::i18n::tr(lang, label).to_string();
+    }
     if id == "edit.fade" {
         return translated_fade_label(lang, label);
     }
