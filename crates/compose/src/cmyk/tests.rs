@@ -831,6 +831,27 @@ fn posterize_in_paint_net_color_burn_on_a_rounding_tie_matches_the_reference() {
     assert_matches_reference(&d);
 }
 
+/// The shrunk #20543 stack: an adjustment that leaves the ink alone, followed by
+/// Posterize in Divide mode at an 8-bit rounding boundary.
+#[test]
+fn posterize_in_divide_after_a_zero_opacity_adjustment_matches_the_reference() {
+    let mut pixels = layer(&[(Rect::new(0, 0, 1, 1), [0.0, 0.2553632, 0.0, 0.0, 1.0])]);
+    pixels.clipped = true;
+    let mut invert = adjustment(Adjustment::Invert);
+    invert.opacity = 0.0;
+    invert.fill_opacity = 0.0;
+    let mut inner = Layer::group("inner", vec![pixels, invert]);
+    inner.blend = BlendMode::Normal;
+    let mut outer = Layer::group("outer", vec![inner]);
+    outer.blend = BlendMode::Normal;
+    let mut posterize = adjustment(Adjustment::Posterize { levels: 6 });
+    posterize.blend = BlendMode::Divide;
+
+    let mut d = doc(2, 3);
+    d.layers = vec![outer, posterize];
+    assert_matches_reference(&d);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
 
