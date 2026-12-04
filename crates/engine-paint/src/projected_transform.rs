@@ -88,7 +88,8 @@ impl Band {
         let wsum: f32 = wk.iter().sum();
         for (c, o) in out.iter_mut().enumerate().take(self.n) {
             let v = [self.buf[t[0] + c], self.buf[t[1] + c], self.buf[t[2] + c], self.buf[t[3] + c]];
-            *o = if !v.iter().all(|v| v.is_finite()) {
+            // Only the taps that weigh in count: a neighbour with no share of the point may be anything.
+            *o = if !v.iter().zip(k).all(|(v, k)| k <= 0.0 || v.is_finite()) {
                 self.buf[near + c]
             } else if Some(c) == alpha && within.is_some() {
                 // Opacity that is both there and selected: a clear selected tap and an opaque unselected one add none,
@@ -96,9 +97,9 @@ impl Band {
                 let m = |i: usize| within.map_or(1.0, |m| m.buf[m.tap(xy[i].0, xy[i].1)].clamp(0.0, 1.0));
                 (0..4).map(|i| v[i] * k[i] * m(i)).sum()
             } else if Some(c) == alpha || (alpha.is_none() && within.is_none()) {
-                v[0] * k[0] + v[1] * k[1] + v[2] * k[2] + v[3] * k[3]
+                (0..4).filter(|&i| k[i] > 0.0).map(|i| v[i] * k[i]).sum()
             } else if wsum > 0.0 {
-                (v[0] * wk[0] + v[1] * wk[1] + v[2] * wk[2] + v[3] * wk[3]) / wsum
+                (0..4).filter(|&i| wk[i] > 0.0).map(|i| v[i] * wk[i]).sum::<f32>() / wsum
             } else {
                 self.buf[near + c]
             };
@@ -482,7 +483,8 @@ impl Warp {
     /// `None` for a quad that isn't convex (either winding, so a flip is fine): a concave or crossed quad has its
     /// horizon inside the source, which folds the pixels over and lets them land outside it.
     pub fn new(src: [f64; 4], quad: [[f64; 2]; 4]) -> Option<Warp> {
-        if !photocraft_algo::transform::convex_quad_any_winding(&quad) {
+        // A source that is reversed or has no area has nothing to place.
+        if !(src[0] < src[2] && src[1] < src[3]) || !photocraft_algo::transform::convex_quad_any_winding(&quad) {
             return None;
         }
         let corners = [[src[0], src[1]], [src[2], src[1]], [src[2], src[3]], [src[0], src[3]]];
@@ -950,6 +952,24 @@ mod tests {
         let q = json!([[10, 10], [60, 10], [60, 60], [10, 60]]);
         assert!(s.execute("layer.projectedPlace", json!({"projection": view, "rect": [100, 100, 150, 150], "quad": q, "source": "paste"})).is_err());
         assert_eq!(s.active().unwrap().history.past_len(), steps);
+    }
+
+    #[test]
+    fn a_reversed_or_empty_source_has_no_warp() {
+        let q = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        assert!(Warp::new([0.0, 0.0, 10.0, 10.0], q).is_some());
+        assert!(Warp::new([10.0, 0.0, 0.0, 10.0], q).is_none(), "x reversed");
+        assert!(Warp::new([0.0, 10.0, 10.0, 0.0], q).is_none(), "y reversed");
+        assert!(Warp::new([5.0, 0.0, 5.0, 10.0], q).is_none(), "no width");
+    }
+
+    #[test]
+    fn a_tap_with_no_weight_may_be_infinite() {
+        let band = Band { buf: vec![0.25, f32::INFINITY, 0.5, 0.75], w: 2, y0: 0, y1: 2, n: 1 };
+        let mut out = [0.0];
+        // At the middle of the first pixel only that tap weighs in.
+        band.sample_weighted(0.5, 0.5, &mut out, None, None);
+        assert!((out[0] - 0.25).abs() < 1e-6, "{out:?}");
     }
 
     #[test]

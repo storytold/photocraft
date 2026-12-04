@@ -707,6 +707,7 @@ fn a_selection_drag_holds_the_camera() {
     pass(&mut app, vec![]);
     command(&mut app, &json!({"yaw": before.yaw + 20.0})).unwrap();
     assert_ne!(look(&app).yaw, before.yaw, "after the release it turns");
+}
 
 /// The Move tool drags the layer across the sphere: the spot pressed ends up under the release.
 #[test]
@@ -868,6 +869,7 @@ fn a_failed_paste_leaves_the_clipboard_flag_alone() {
     *app.session.clipboard = None;
     app.clip_read_for_paste = false;
     let ctx = app.ctx().clone();
-    let _ = crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({}));
+    let r = crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({}));
+    assert!(format!("{r:?}").contains("the clipboard is empty"), "the empty clipboard is what failed: {r:?}");
     assert!(!app.clip_read_for_paste, "nothing was pasted");
 }
