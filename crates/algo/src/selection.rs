@@ -355,6 +355,53 @@ pub fn stored_levels_planes(s: &Surface, area: Rect) -> Vec<u8> {
     data
 }
 
+/// Naive RGB8 from 8-bit CMYK ink levels (`0..=255`, `255` = 100 % ink):
+/// `R = ⌊(255 − C)·(255 − K)/255 + 0.5⌋`, G with M, B with Y (#18066).
+#[inline]
+pub fn cmyk_ink_to_naive_rgb(c: u8, m: u8, y: u8, k: u8) -> [u8; 3] {
+    let inv_k = 255u32 - u32::from(k);
+    let ch = |ink: u8| (((255u32 - u32::from(ink)) * inv_k * 2 + 255) / 510) as u8;
+    [ch(c), ch(m), ch(y)]
+}
+
+/// Straight RGBA8 image made directly from an 8-bit CMYK(+A) surface's stored ink levels via
+/// [`cmyk_ink_to_naive_rgb`] (no ICC profile conversion), for the Magic Eraser's CMYK 8-bit
+/// Tolerance comparison (#18066).
+pub fn cmyk8_naive_rgba_image(s: &Surface, area: Rect) -> Vec<[u8; 4]> {
+    let fmt = s.format();
+    let ch = fmt.channels();
+    if fmt.mode != photocraft_color::ColorMode::Cmyk || ch < 4 {
+        return rgba8_image(s, area);
+    }
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    let mut img = vec![[0u8; 4]; w * h];
+    if w == 0 || h == 0 {
+        return img;
+    }
+    let has_alpha = fmt.alpha && ch >= 5;
+    let band = levels_band_rows(w, ch);
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let read = |bi: usize, chunk: &mut [[u8; 4]]| {
+        let y0 = area.y0 + (bi * band) as i32;
+        let rows = chunk.len() / w;
+        let mut px = Vec::new();
+        s.read_region_into(Rect::new(area.x0, y0, area.x1, y0 + rows as i32), &mut px);
+        for (dst, src) in chunk.iter_mut().zip(px.chunks_exact(ch)) {
+            let [r, g, b] = cmyk_ink_to_naive_rgb(q(src[0]), q(src[1]), q(src[2]), q(src[3]));
+            let a = if has_alpha { q(src[4]) } else { 255 };
+            *dst = [r, g, b, a];
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        img.par_chunks_mut(w * band).enumerate().for_each(|(bi, c)| read(bi, c));
+    }
+    #[cfg(target_arch = "wasm32")]
+    img.chunks_mut(w * band).enumerate().for_each(|(bi, c)| read(bi, c));
+    img
+}
+
 /// A selected region: 8-bit coverage over `bbox` (row-major), the bounding box of the pixels
 /// touched (including the anti-aliased fringe).
 #[derive(Clone, Debug, PartialEq)]
@@ -1275,6 +1322,8 @@ pub fn tone_range(px: &[[f32; 4]], lo: f32, hi: f32, falloff: f32) -> Vec<f32> {
 mod distance;
 #[cfg(test)]
 mod ellipse_aa_edge_tests;
+#[cfg(test)]
+mod feather_subpixel_radius_tests;
 
 mod inverse;
 mod lasso;
@@ -1318,14 +1367,14 @@ pub fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     crate::selection_blur::smooth(m, w, h, r)
 }
 
-/// Feather: Gaussian blur of the mask with sigma = radius, as in Photoshop (kernel truncated at 3σ, zero
-/// beyond the canvas). Parallel, confined to the selection's bounds, and independent of the
-/// radius (#211).
+/// Feather: Gaussian blur of the mask (kernel truncated at 3σ, zero beyond the canvas).
+/// Subpixel radii use the measured edge response. The work is parallel and confined to the
+/// selection bounds plus the kernel's reach.
 pub fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
     crate::selection_blur::feather(m, w, h, radius)
 }
 
-/// How far [`feather`] spreads, in pixels (`⌈3σ⌉` with σ = `radius`, 0 when it changes nothing).
+/// How far [`feather`] spreads, in pixels (`⌈3σ⌉`, or 0 when it changes nothing).
 /// Samples farther than this from every nonzero sample stay 0, so a working window grown by this
 /// much gives the same result as the whole canvas.
 pub fn feather_reach(radius: f32) -> usize {
