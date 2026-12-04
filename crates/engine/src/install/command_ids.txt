@@ -32,6 +32,7 @@ layer.flattenImage
 layer.newFillLayer.solidColor
 layer.newFillLayer.gradient
 layer.setAdjustment
+layer.replaceAdjustment
 layer.moveTo
 layer.translate
 image.imageRotation.flipCanvasHorizontal
