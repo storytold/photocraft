@@ -4,6 +4,7 @@
 use craft::behavior::IconId;
 use craft::ui::contract::Bind;
 use craft::ui::runtime::env::{Label, Word, WordRows, WordsOverride, with_env};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use craft::ui::shell::{StartAction, StartLink, StartScreen};
 
 use super::PhotocraftApp;
@@ -72,6 +73,14 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if action == StartAction::New {
             crate::new_doc_ui::open(app);
         }
+    }
+    if !app.session.documents().is_empty()
+        && !app.dialog_open()
+        && !ctx.any_popup_open()
+        && !overlay::any_open(&ctx, OpenFilter::Keys)
+        && crate::window_keys::take_escape(&ctx)
+    {
+        app.ui.chrome.home = None;
     }
 }
 
@@ -219,3 +228,7 @@ mod provider_tests {
         assert!(h.query_by_label("Local.psd").is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "../home_screen_escape_tests.rs"]
+mod home_screen_escape_tests;
