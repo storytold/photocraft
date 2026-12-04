@@ -7,7 +7,7 @@ use craft::draw::ui::measure::{RulerBar, RulerLine};
 use craft::theme::Srgba;
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, bind_tracked};
 use craft::ui::display::{Divider, Text};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
@@ -130,7 +130,13 @@ fn count(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
         Select::new(Label::from(tl!("Group")), Bind::given(GroupPick::Group(0)), &entries).enabled(false).show(ui);
     }
     let eye = IconId::new(if g.visible { "eye" } else { "eye_off" });
-    if IconButton::new(eye).label(Label::from(tl!("Toggle visibility of count group"))).show(ui).clicked()
+    let visibility_tooltip = tl!("Toggle visibility of count group");
+    let visibility_label = match group {
+        Some(_) if g.visible => tl!("Hide count group"),
+        Some(_) => tl!("Show count group"),
+        None => visibility_tooltip,
+    };
+    if IconButton::new(eye).label(Label::from(visibility_label)).tooltip(visibility_tooltip).show(ui).clicked()
         && let Some(gi) = group
     {
         run(app, "count.setGroup", json!({"group": gi, "visible": !g.visible}));
@@ -161,8 +167,8 @@ fn count(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
     Divider::vertical().show(ui);
     let (marker, label) = (g.marker_size as f32, g.label_size as f32);
     let (mut new_marker, mut new_label) = (marker, label);
-    let marker_out = option_cells::number(tl!("Marker Size"), &mut new_marker, MARKER_SIZE).whole().show(ui);
-    let label_out = option_cells::number(tl!("Label Size"), &mut new_label, LABEL_SIZE).whole().show(ui);
+    let marker_out = option_cells::number(tl!("Marker Size"), Bind::bound(&mut new_marker), MARKER_SIZE).whole().show(ui);
+    let label_out = option_cells::number(tl!("Label Size"), Bind::bound(&mut new_label), LABEL_SIZE).whole().show(ui);
     // A typed size out of range takes the closest value and says so once (#13530).
     for alert in [&marker_out.out_of_range, &label_out.out_of_range].into_iter().flatten() {
         option_cells::range_alert(app, ui, alert);
@@ -207,7 +213,7 @@ fn sampler(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let n = app.session.active().map_or(0, |d| d.color_samplers.len());
     // One Sample Size setting, shared with the Eyedropper (#11732).
     // PLAN: assumed `SamplerOptions::show(ui)` returns an output with `clear_all: bool`.
-    let out = SamplerOptions::new(n, Bind::bound(&mut app.ui.tool_options.eyedropper.size)).show(ui);
+    let out = SamplerOptions::new(n, bind_tracked!(app.ui.tool_options => eyedropper.size)).show(ui);
     if out.clear_all {
         run(app, "view.colorSamplers.clear", json!({}));
     }
