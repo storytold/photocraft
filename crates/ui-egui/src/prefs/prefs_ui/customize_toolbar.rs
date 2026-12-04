@@ -266,7 +266,8 @@ fn letter_field(ui: &mut egui::Ui, text: &str, editor: &mut Editor, out: &mut Ro
     if std::mem::take(&mut editor.focus) {
         shown.request_focus();
     }
-    let upper = editor.draft.to_uppercase();
+    // ASCII only: a character whose Unicode uppercase is a letter (the long s) stays as typed, so the check refuses it.
+    let upper = editor.draft.to_ascii_uppercase();
     if upper != editor.draft {
         editor.draft = upper;
     }

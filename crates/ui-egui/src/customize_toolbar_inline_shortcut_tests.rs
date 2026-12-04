@@ -335,3 +335,14 @@ fn the_letters_are_read_and_set_over_the_control_channel_and_bad_values_never_pa
     assert_eq!(stored(&app, Tool::Move).as_deref(), Some("Y"));
     assert_eq!(stored(&app, Tool::Crop), None);
 }
+
+#[test]
+fn a_character_whose_uppercase_is_a_letter_is_still_refused() {
+    // The long s uppercases to S outside ASCII; it is no letter A-Z, so it is refused, not taken as S (CodeRabbit on #20049).
+    let mut h = harness(app());
+    edit_letter(&mut h, Tool::Move, "\u{17F}", Key::Enter);
+    let (_, message) = alert(&h).expect("an alert");
+    assert_eq!(message, "\u{17F} is an invalid shortcut.  You can only use A-Z for tool shortcuts.");
+    dismiss_alert(&mut h);
+    assert_eq!(dialog(h.state()).letters.get(&Tool::Move).map(String::as_str), Some("V"), "the old letter stays");
+}
