@@ -1,9 +1,8 @@
 use craft::behavior::CanvasView;
-use craft::behavior::dock::Arrangement;
 use craft::behavior::kurbo::Size;
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarKind, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues};
-use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PaneEdge, ShellPane, ShowContainer as _};
+use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PaneEdge, Props as _, ShellPane, ShowContainer as _};
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::{BodyMode, Env, ShellEntry};
@@ -71,20 +70,11 @@ enum StatusEvent {
     CancelJob,
 }
 
-/// Retain the shell status slot for the unmeasured n-up layouts.
+/// Retain the shell status slot when an arrangement shows multiple docked document groups.
 pub(crate) fn uses_shell_slot(app: &PhotocraftApp) -> bool {
-    matches!(
-        app.ui.document_windows.arrangement,
-        Some(
-            Arrangement::TwoUpVertical
-                | Arrangement::TwoUpHorizontal
-                | Arrangement::ThreeUpVertical
-                | Arrangement::ThreeUpHorizontal
-                | Arrangement::ThreeUpStacked
-                | Arrangement::FourUp
-                | Arrangement::SixUp
-        )
-    )
+    let windows = &app.ui.document_windows;
+    let count = windows.docked.len();
+    count >= 2 && windows.arrangement.is_some_and(|layout| layout.group_count(count).is_some())
 }
 
 /// Lay out the single status bar at the bottom of the dock's document area.
