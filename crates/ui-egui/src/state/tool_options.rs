@@ -62,6 +62,10 @@ pub struct ToolOptions {
     pub gradient_classic: bool,
     /// Blend mode used by both live and classic gradient drags.
     pub gradient_blend_mode: photocraft_color::BlendMode,
+    /// Classic gradient › Mode: Behind, which paints only the pixels' transparency (#12011).
+    /// Picking it sets `gradient_blend_mode` to Normal, as the Paint Bucket's Behind does; picking
+    /// any other mode leaves it.
+    pub gradient_behind: bool,
     pub fill_opacity: f32,
     /// Paint Bucket fill source: false = Foreground colour, true = Pattern (Patterns panel selection).
     pub bucket_fill_pattern: bool,
@@ -107,6 +111,10 @@ pub struct ToolOptions {
     pub spot_type: String,
     /// Patch: source (repair the selection) | destination (repair where it is dragged).
     pub patch_mode: String,
+    /// Normal Patch option; the pixel operation is unchanged until its effect is measured.
+    pub patch_transparent: bool,
+    /// Normal Patch: Diffusion, a whole number from 1 through 7.
+    pub patch_diffusion: f32,
     /// Patch: Content-Aware instead of Normal, with its Structure 1..7 and Color 0..10.
     pub patch_content_aware: bool,
     pub patch_structure: f32,
@@ -280,6 +288,9 @@ pub struct ToolOptions {
     pub cr_limits: String,
     pub cr_tolerance: f32,
     pub cr_anti_alias: bool,
+    /// The Color Replacement popup's "Tolerance:" pen control (#11931): `off` (the reference's
+    /// default), `penPressure` or `stylusWheel`.
+    pub cr_tolerance_control: String,
     /// Zoom tool › Scrubby Zoom: dragging left/right zooms continuously (else a zoom rectangle).
     #[serde(default = "yes")]
     pub zoom_scrubby: bool,
@@ -493,6 +504,7 @@ impl Default for ToolOptions {
             gradient_dither: true,
             gradient_classic: false,
             gradient_blend_mode: photocraft_color::BlendMode::Normal,
+            gradient_behind: false,
             fill_opacity: 100.0,
             bucket_fill_pattern: false,
             bucket_blend_mode: photocraft_color::BlendMode::Normal,
@@ -514,6 +526,8 @@ impl Default for ToolOptions {
             healing_replace: false,
             spot_type: "contentAware".into(),
             patch_mode: "source".into(),
+            patch_transparent: false,
+            patch_diffusion: 5.0,
             patch_content_aware: false,
             patch_structure: 4.0,
             patch_color: 0.0,
@@ -589,6 +603,7 @@ impl Default for ToolOptions {
             cr_limits: "contiguous".into(),
             cr_tolerance: 30.0,
             cr_anti_alias: true,
+            cr_tolerance_control: "off".into(),
             zoom_scrubby: true,
             zoom_in: true,
             hand_scroll_all: false,

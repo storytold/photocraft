@@ -135,6 +135,9 @@ mod fx_drag_tests;
 mod unsupported_marker_tests;
 
 #[cfg(test)]
+mod adjustment_row_glyph_tests;
+
+#[cfg(test)]
 mod swatch_type_tests {
     use super::*;
     use egui_kittest::Harness;
@@ -173,7 +176,13 @@ mod clipping_indicator_tests;
 mod mask_properties_tests;
 
 #[cfg(test)]
+mod color_lookup_layer_props_tests;
+
+#[cfg(test)]
 mod history_panel_select_tests;
 
 #[cfg(test)]
 mod layers_replace_mask_tests;
+
+#[cfg(test)]
+mod toolbar_reset_columns_tests;
