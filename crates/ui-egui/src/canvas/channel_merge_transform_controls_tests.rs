@@ -3,6 +3,33 @@ use super::super::*;
 use super::*;
 
 #[test]
+fn move_transform_controls_frame_a_mask_on_a_rotated_smart_object() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 200, "background": "transparent"})).unwrap();
+    app.run("select.rect", json!({"x": 40, "y": 40, "width": 50, "height": 40})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("edit.transform", json!({"rotate": 30})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "mask"})).unwrap();
+    app.run("select.rect", json!({"x": 45, "y": 52, "width": 18, "height": 11})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    let expected = craft::behavior::kurbo::Rect::new(45.0, 52.0, 63.0, 63.0);
+    let bounds = frame(&app).unwrap();
+    assert_eq!(bounds, expected);
+    let (start, state) = box_start(&mut app, bounds);
+    assert_eq!((start, state.quad), (expected, craft::behavior::geometry::quad::BoxState::from_rect(expected).quad));
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
+    let transform = app.ui.transform.as_ref().unwrap();
+    assert_eq!(transform.target, Some(json!("mask")));
+    assert_eq!((transform.session.rect(), transform.session.quad()), (start, state.quad));
+    crate::transform_tool::cancel(&mut app);
+}
+
+#[test]
 fn colour_set_transform_controls_match_the_native_frame_and_resize_at_the_displayed_corner() {
     for colors in [vec![0], vec![0, 2]] {
         for extra in [false, true] {

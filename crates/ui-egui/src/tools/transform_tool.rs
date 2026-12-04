@@ -23,7 +23,7 @@ use crate::PhotocraftApp;
 use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
-pub(crate) use begin::video_layer_to_convert;
+pub(crate) use begin::{resolved_params, video_layer_to_convert};
 mod commit;
 mod draw;
 mod options_bar;

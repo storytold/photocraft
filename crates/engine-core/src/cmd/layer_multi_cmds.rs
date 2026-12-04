@@ -6,7 +6,7 @@
 //! changing it never adds a history step. Every structural change below is one history step.
 
 use photocraft_color::PixelFormat;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -26,7 +26,7 @@ pub use moves::shift_surface;
 pub(crate) use moves::with_links;
 pub(crate) use moves::{bounded_move_selection, wrap_path, wrap_surface, wraps_linked_masks};
 pub use moves::{
-    move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, translate, viewed_mask_is_target, wrapped_delta,
+    move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, translate, viewed_mask_is_target, wrapped_delta,
     wrapped_selection,
 };
 pub use selection::targets;
@@ -204,6 +204,9 @@ mod merge_layers_history_match_tests;
 mod group_from_layers_one_layer_expanded_tests;
 
 #[cfg(test)]
+mod move_board_test_util;
+
+#[cfg(test)]
 mod move_artboard_overlap_tests;
 
 #[cfg(test)]
@@ -214,6 +217,9 @@ mod move_leave_board_top_tests;
 
 #[cfg(test)]
 mod move_nest_locked_target_tests;
+
+#[cfg(test)]
+mod move_board_position_lock_tests;
 
 #[cfg(test)]
 mod move_board_takes_layers_tests;

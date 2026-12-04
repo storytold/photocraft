@@ -1,9 +1,9 @@
-use craft::behavior::geometry::BoxAllow;
+use craft::behavior::geometry::{BoxAllow, BoxState};
 use craft::behavior::kurbo::Rect;
 use craft::draw::ui::transform::{TransformEdit, TransformSession};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures, StyledPreview};
 
-use super::commit::{cancel, commit};
+use super::commit::{DEGENERATE_BOX, cancel, commit};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{Above, AbovePlan, preview_image};
@@ -11,7 +11,7 @@ use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
     PhotocraftApp, Several, Warp, WarpStyle, default_interpolation, json, settings, swap_mode_texels,
 };
-use crate::state::{FreeTransform, SessionWarp};
+use crate::state::{FreeTransform, Placed, SessionWarp, placed_state};
 
 /// The source frame `r` (`[x0, y0, x1, y1]`) as the session's frame.
 fn frame_of(r: [f64; 4]) -> Rect {
@@ -26,10 +26,28 @@ fn type_allow(typed: bool) -> BoxAllow {
 /// The session over the source frame `rect`: the stored settings, the interpolation default and the nudge pause.
 /// `warp_ok` is false for frames, groups, several whole layers and Content-Aware Scale.
 fn open_session(app: &PhotocraftApp, rect: [f64; 4], allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
-    TransformSession::new(frame_of(rect))
-        .allow(allow.with_warp(warp_ok))
-        .settings(&settings(app), default_interpolation(app))
-        .nudge_pause(crate::nudge_bundle::pause(app))
+    configured(app, TransformSession::new(frame_of(rect)), allow, warp_ok)
+}
+
+/// `session` with what [`open_session`] gives every session.
+fn configured(app: &PhotocraftApp, session: TransformSession<SessionWarp>, allow: BoxAllow, warp_ok: bool) -> TransformSession<SessionWarp> {
+    session.allow(allow.with_warp(warp_ok)).settings(&settings(app), default_interpolation(app)).nudge_pause(crate::nudge_bundle::pause(app))
+}
+
+/// A smart object's box over its own bounds: the source rect (the session's frame, in source
+/// pixels) and what the box needs to map document points ([`Placed`]), when `layer` has one
+/// (`smart_cmds::placed_box`). `b` is the document-space rect the preview texture covers.
+fn placed_of(doc: &Document, layer: &photocraft_doc::Layer, b: photocraft_geom::Rect) -> Option<([f64; 4], [[f64; 2]; 4], Placed)> {
+    let (source, quad) = photocraft_engine::smart_cmds::placed_box(doc, layer)?;
+    let LayerContent::Smart(sm) = &layer.content else { return None };
+    let inverse = photocraft_engine::smart_cmds::placement(sm).inverse()?;
+    let frame = Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
+    Some((source, quad, Placed { inverse, quad: placed_state(quad).quad, frame }))
+}
+
+/// The session over a smart object's own bounds, starting on the box its placement gives them.
+fn placed_session(app: &PhotocraftApp, source: [f64; 4], quad: [[f64; 2]; 4], allow: BoxAllow) -> TransformSession<SessionWarp> {
+    configured(app, TransformSession::with_state(frame_of(source), placed_state(quad)), allow, true)
 }
 
 /// The Frame tool's entry: [`begin`] with the session marked to commit when the press that opened it is released.
@@ -45,7 +63,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     begin_with_params(app, ctx, json!({}))
 }
 
-fn resolved_params(app: &PhotocraftApp, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+pub(crate) fn resolved_params(app: &PhotocraftApp, params: &serde_json::Value) -> Result<serde_json::Value, String> {
     let mut params = photocraft_engine::channel_transform::params(&app.session, params).map_err(|e| e.to_string())?;
     if params.get("layer").is_none() && params["target"] == "pixels" && crate::canvas::paint_target(app) == "mask" {
         params["target"] = json!("mask");
@@ -109,6 +127,9 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
     }
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
+    // A smart object's box frames its own bounds, so it reopens on the object as placed. Its
+    // pixels move whole, so no selection lifts any.
+    let placed = if frame_only { None } else { placed_of(&doc, layer, b) };
     let session = app.ui.alloc_id();
     // Preview document: the moving pixels removed (layer hidden, or the selection lifted out).
     let mut pd = (*doc).clone();
@@ -183,7 +204,10 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
             ..OpenPreview::new(session, shown, textures, app.ui.tool)
         });
         app.ui.transform = Some(FreeTransform {
-            session: open_session(app, rect, allow, warp_ok),
+            session: match &placed {
+                Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
+                None => open_session(app, rect, allow, warp_ok),
+            },
             id: session,
             layer: id.0,
             layers: Vec::new(),
@@ -192,6 +216,7 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &egui::Context, params: serde
             path: None,
             made: None,
             content_aware: None,
+            placed: placed.map(|(_, _, p)| p),
             free_transform_warp: false,
         });
         Ok(())
@@ -379,6 +404,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         path: None,
         made: None,
         content_aware: None,
+        placed: None,
         free_transform_warp: false,
     });
     Ok(())
@@ -575,6 +601,7 @@ pub(crate) fn begin_content_aware(
         path: None,
         made: None,
         content_aware: Some(Default::default()),
+        placed: None,
         free_transform_warp: false,
     });
     Ok(())
@@ -688,6 +715,7 @@ fn begin_lone(app: &mut PhotocraftApp, _ctx: &egui::Context, b: photocraft_geom:
         path: None,
         made: None,
         content_aware: None,
+        placed: None,
         free_transform_warp: false,
     });
     if let Some(st) = app.session.active_mut() {
@@ -731,6 +759,7 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
         path: Some(params),
         made: None,
         content_aware: None,
+        placed: None,
         free_transform_warp: false,
     });
     Ok(())
@@ -792,6 +821,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         path: None,
         made: None,
         content_aware: None,
+        placed: None,
         free_transform_warp: false,
     });
     Ok(())
@@ -832,7 +862,8 @@ pub fn begin_warp(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), St
 }
 
 /// Switch to Warp mode: a smart object's existing warp (when the box is untouched), else a
-/// custom mesh following the current box (so a transform made first carries over). Editable type
+/// custom mesh following the current box (so a transform made first carries over; a smart object's
+/// box over its source gives the mesh what it did in document space). Editable type
 /// gets its own Warp Text style instead ([`enter_type_warp`]). This answers
 /// `TransformRequest::NeedWarp` of the session's `WarpRequested`.
 pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -842,7 +873,7 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if !t.session.allows().warp || t.session.warp().is_some() {
         return;
     }
-    let (layer, untouched) = (t.layer, t.session.is_untouched() && !t.selection && t.path.is_none());
+    let (layer, untouched) = (t.layer, t.untouched() && !t.selection && t.path.is_none());
     if t.target.is_none() && warps_type(app) {
         return enter_type_warp(app, ctx);
     }
@@ -872,13 +903,29 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     let Some(t) = app.ui.transform.as_ref() else { return };
-    let (rect, quad) = (t.rect_array(), t.quad_array());
+    // A smart object's box is over its source, Warp over document space: its mesh goes from the preview
+    // texture's rect to where the box carried that rect, and the session takes the rect as its frame
+    // (as for a stored warp), which Undo and leaving Warp give back.
+    let (rect, quad, over_source) = match t.placed {
+        None => (t.rect_array(), t.quad_array(), false),
+        Some(p) => {
+            let corners = BoxState::from_rect(p.frame).quad;
+            // An untouched box is exactly those corners, not those through a map that only rounds to them.
+            let moved = if t.untouched() { Some(corners) } else { t.doc_map().map(|m| corners.map(|c| m.apply(c))) };
+            let Some(moved) = moved else {
+                app.ui.status = DEGENERATE_BOX.into();
+                app.ui.status_error = true;
+                return;
+            };
+            ([p.frame.x0, p.frame.y0, p.frame.x1, p.frame.y1], moved.map(|c| [c.x, c.y]), true)
+        }
+    };
     let h = Homography::rect_to_quad(rect, quad).unwrap_or(Homography::IDENTITY);
     let mesh = BezierMesh::identity(rect, 1, 1).map_points(|p| {
         let (x, y) = h.apply(p[0], p[1]);
         [x, y]
     });
-    report_warp(app, Warp::custom(mesh, rect), false, false);
+    report_warp(app, Warp::custom(mesh, rect), false, over_source);
     // The warp toggle of an untouched Free Transform box: the commit is a Free Transform step
     // (#17579). Edit › Transform › Warp clears it again ([`begin_warp`]).
     if let Some(t) = app.ui.transform.as_mut() {
@@ -943,7 +990,7 @@ pub fn warps_type(app: &PhotocraftApp) -> bool {
 /// of the options bar (Warp Text's). A box scaled or rotated first is applied first (that keeps
 /// type editable). The preview shows the type without its current Warp Text, under that style.
 fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if app.ui.transform.as_ref().is_some_and(|t| !t.session.is_untouched()) {
+    if app.ui.transform.as_ref().is_some_and(|t| !t.untouched()) {
         commit(app);
         if app.ui.transform.is_some() {
             return; // refused: the box stays as it was

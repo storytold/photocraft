@@ -770,7 +770,8 @@ pub(crate) fn global_light_params(cur: photocraft_doc::effects::GlobalLight, p: 
 }
 
 fn scale_effects(s: &mut Session, p: &Value) -> Result<Value> {
-    let k = num(p, "scale", 100.0).clamp(1.0, 1000.0) / 100.0;
+    // Scripts and JSON can pass more than the dialog maximum (#14989).
+    let pct = p.get("scale").and_then(Value::as_f64).unwrap_or(100.0).max(1.0);
     // Without a `layer` param it acts on the selection, which must be a single layer (#14993).
     if explicit_layer(s, p)?.is_none() {
         scale_effects_enabled(s).map_err(EngineError::Other)?;
@@ -778,15 +779,14 @@ fn scale_effects(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     // At 100 % nothing changes: the reference adds no history state, so the document stays
     // unmodified and keeps the layer's preserved PSD effects block (#14991).
-    if k == 1.0 {
+    if pct == 100.0 {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         return Ok(Value::Null);
     }
     s.edit("Scale Effects", |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        crate::image_cmds::scale_effects(&mut l.effects, k);
-        l.effects.psd_raw = None;
+        crate::image_cmds::scale_effects_rounded(&mut l.effects, pct);
         Ok(())
     })?;
     Ok(Value::Null)
@@ -794,8 +794,8 @@ fn scale_effects(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Dragging a layer's fx onto another layer in the Layers panel: all its effects (or just the one
 /// at `effect`) move there, or with `copy` are copied. Moving all effects replaces the target's
-/// style, as pasting a layer style does; a single effect replaces the target's effect of the same
-/// kind, else is added.
+/// style, as pasting a layer style does. A single effect is added to the target's; for a kind a
+/// layer holds only one of, it replaces the target's effect of that kind (#16909).
 fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.transferEffects";
     let id_of = |key: &str| p.get(key).and_then(Value::as_u64).map(LayerId).ok_or_else(|| bad(CMD, format!("`{key}` must be a layer id")));
@@ -829,7 +829,16 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
         if index.is_some() {
             dst.effects.enabled = true;
             for e in payload.items {
-                let same = dst.effects.items.iter().position(|x| std::mem::discriminant(x) == std::mem::discriminant(&e));
+                // A new stroke stops at ten, as `layer.layerStyle.stroke` with `add` does (#15140).
+                let is_stroke = |x: &Effect| matches!(x, Effect::Stroke(_));
+                if is_stroke(&e) && dst.effects.items.iter().filter(|x| is_stroke(x)).count() >= crate::layer_style::MAX_STROKES {
+                    return Err(bad(CMD, format!("a layer takes at most {} strokes", crate::layer_style::MAX_STROKES)));
+                }
+                let same = if crate::layer_style::allows_several(&e) {
+                    None
+                } else {
+                    dst.effects.items.iter().position(|x| std::mem::discriminant(x) == std::mem::discriminant(&e))
+                };
                 match same.and_then(|i| dst.effects.items.get_mut(i)) {
                     Some(slot) => *slot = e,
                     None => dst.effects.items.push(e),
@@ -1145,7 +1154,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.layerStyle.scaleEffects",
             "Scale Effects…",
             ["Layer", "Layer Style"],
-            r##"{"scale":1..1000=100,"layer":id?}"##,
+            r##"{"scale":1..1000=100,"layer":id?} (%: params (scripts, JSON) may pass more, 5000 scales by 50; sizes and distances are rounded half up to whole pixels within their ranges)"##,
             scale_effects_enabled,
             scale_effects
         ),
@@ -1198,3 +1207,7 @@ mod scale_effects_noop_tests;
 mod stack_mode_history_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "scale_effects_rounding_tests.rs"]
+mod scale_effects_rounding_tests;
