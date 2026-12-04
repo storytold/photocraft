@@ -7,7 +7,7 @@ verified: 0.23.1
 
 ## Change the thumbnail display
 
-The **Layers** panel can show a compact list of layer names or larger previews. These are display settings: changing them does not change the image, layer contents, or document history.
+To hide layer thumbnails, open the **Layers** panel menu and choose **Panel Options… › Thumbnail Size › None**. These display settings do not change the image, layer contents, or document history.
 
 ## Hide or resize layer thumbnails
 
