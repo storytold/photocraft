@@ -20,7 +20,9 @@
 //! notes, slices and guides follow the affine map closest to the homography (exact when the quad
 //! is a parallelogram).
 
-use photocraft_algo::transform::{Homography, Interp, convex_quad_any_winding, quad_free_size, quad_to_rect, warp_surface_clipped_for_crop};
+use photocraft_algo::transform::{
+    Homography, Interp, convex_quad_any_winding, quad_free_size, quad_to_rect, warp_surface_clipped_for_crop, warp_surface_clipped_for_crop_in_canvas,
+};
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId, LiveShape, Size};
 use photocraft_geom::{Affine, Rect};
@@ -247,16 +249,24 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<
     Ok(out)
 }
 
-/// Maps every layer's pixels and masks through `h` into `clip`.
+/// Maps every layer's pixels and masks through `h` into `clip`. A pixel layer that lies inside (or
+/// flush with) the document's old `canvas` is warped with it, so a reduction up to a canvas edge
+/// repeats that edge instead of losing colour and opacity there (#18072); a layer whose pixels reach
+/// past the canvas, masks and channels keep today's behaviour.
 /// `background_id` is the id of the document's Background, if it has one.
-fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect, bg: &[f32], background_id: Option<LayerId>) -> Result<()> {
+fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect, canvas: Rect, bg: &[f32], background_id: Option<LayerId>) -> Result<()> {
     for l in layers {
         crate::allocation::checkpoint("a perspective crop")?;
         let background = background_id == Some(l.id);
         match &mut l.content {
-            LayerContent::Group(g) => warp_layers(&mut g.children, h, interp, clip, bg, None)?,
+            LayerContent::Group(g) => warp_layers(&mut g.children, h, interp, clip, canvas, bg, None)?,
             LayerContent::Raster(surf) => {
-                let warped = warp_surface_clipped_for_crop(surf, surf.content_bounds(), h, interp, clip)?;
+                let bounds = surf.content_bounds();
+                let warped = if canvas.contains_rect(&bounds) {
+                    warp_surface_clipped_for_crop_in_canvas(surf, bounds, h, interp, clip, canvas)?
+                } else {
+                    warp_surface_clipped_for_crop(surf, bounds, h, interp, clip)?
+                };
                 *surf = if background {
                     // The Background stays opaque: the mapped pixels over the background colour.
                     let mut base = Surface::new(surf.format());
@@ -285,7 +295,9 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
     // The Background stays opaque, whatever the background colour's alpha.
     let bg = photocraft_raster::from_rgba(&doc.pixel_format(), [bg[0], bg[1], bg[2], 1.0]);
     let background_id = doc.background().map(|l| l.id);
-    warp_layers(&mut doc.layers, h, interp, clip, &bg, background_id)?;
+    // The document's canvas BEFORE the crop, the one a layer's edge pixels repeat up to.
+    let canvas = Rect::from_xywh(0, 0, doc.size.width, doc.size.height);
+    warp_layers(&mut doc.layers, h, interp, clip, canvas, &bg, background_id)?;
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         ch.surface = warp_gray(&ch.surface, h, interp, clip)?;
     }
@@ -400,6 +412,10 @@ mod perspective_crop_one_side_tests;
 #[cfg(test)]
 #[path = "perspective_crop_center_tests.rs"]
 mod perspective_crop_center_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_edge_reduction_tests.rs"]
+mod perspective_crop_edge_reduction_tests;
 
 #[cfg(test)]
 mod tests {
