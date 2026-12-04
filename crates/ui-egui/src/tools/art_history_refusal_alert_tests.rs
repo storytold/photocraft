@@ -92,7 +92,8 @@ fn target_the_mask(app: &mut PhotocraftApp) {
     app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
 }
 
-/// #18337: a hidden layer with its mask targeted opens the same Art History alert as pixels.
+/// #18337: a hidden layer, Lock All, or a missing source channel with the layer mask targeted opens
+/// the measured Art History alert without a status-bar error.
 #[test]
 fn a_hidden_layer_with_its_mask_targeted_opens_the_alert() {
     let mut app = art_history();
@@ -100,6 +101,22 @@ fn a_hidden_layer_with_its_mask_targeted_opens_the_alert() {
     target_the_mask(&mut app);
     app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     refused(&mut app, "Could not use the art history brush because the target layer is hidden.");
+    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
+}
+
+#[test]
+fn lock_all_and_lacks_channel_with_the_mask_targeted_open_alerts() {
+    let mut app = art_history();
+    target_the_mask(&mut app);
+    // Row 1 predates `layer.layerMask.revealAll`, so the source lacks the mask channel.
+    refused(&mut app, "Could not use the art history brush because the history state lacks a corresponding channel.");
+    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
+
+    let mut app = art_history();
+    target_the_mask(&mut app);
+    app.run("history.setSource", json!({"state": steps(&app)})).unwrap();
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    refused(&mut app, "Could not use the art history brush because the layer is locked.");
     assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
 }
 

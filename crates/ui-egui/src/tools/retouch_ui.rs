@@ -296,6 +296,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     p["target"] = crate::canvas::paint_target(app);
     crate::canvas::unsmoothed_line(&mut p, line);
     let pixels = crate::brush_refusal::pixels_target(&p["target"]);
+    let mask = crate::brush_refusal::mask_target(&p["target"]);
     let result = app.run(cmd, p);
     app.retouch_from_live = matches!(&result, Ok(r) if r.get("fromLive").and_then(Value::as_bool) == Some(true));
     match result {
@@ -311,12 +312,19 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
         // The Art History Brush's source refusals are alerts with OK, as the press-time ones, and
-        // not in the status bar as well (#12638). A layer-mask target alerts the same way (#18337);
-        // alpha channel and Quick Mask targets keep the status bar.
+        // not in the status bar as well (#12638). A layer-mask target alerts for the measured
+        // lacks-channel, hidden and Lock All refusals (#18337); unmeasured mask/channel refusals
+        // keep the status bar.
         Err(e)
             if tool == Tool::ArtHistoryBrush
-                && (pixels || crate::brush_refusal::mask_target(&p["target"]))
-                && e.starts_with("Could not use the art history brush because") =>
+                && ((pixels && e.starts_with("Could not use the art history brush because"))
+                    || (mask
+                        && matches!(
+                            e.as_str(),
+                            "Could not use the art history brush because the history state lacks a corresponding channel."
+                                | "Could not use the art history brush because the target layer is hidden."
+                                | "Could not use the art history brush because the layer is locked."
+                        ))) =>
         {
             app.ui.status.clear();
             app.ui.status_error = false;
