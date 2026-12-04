@@ -185,12 +185,12 @@ fn fill_layer(doc: &mut Document, id: Result<LayerId>, cov: &Coverage, own_pixel
         // added target may widen its sampling envelope; its hole and output stay unchanged.
         let usable = |x, y| label(x, y) == 0 && (!own_pixels || has_pixel(x, y));
         let sampling_bounds = if let Some(donor_bounds) = donor_bounds {
-            let window = crate::fill_cmds::sampling_window(*bounds, canvas).intersect(&donor_bounds);
+            let window = crate::content_sampling::sampling_window(*bounds, canvas).intersect(&donor_bounds);
             if contains_donor(window, usable) { *bounds } else { widened_sampling_bounds(*bounds, donor_bounds, canvas, n)? }
         } else {
             *bounds
         };
-        let (window, px) = crate::fill_cmds::content_aware_native(
+        let (window, px) = crate::content_sampling::content_aware_native(
             surf,
             sampling_bounds,
             canvas,
@@ -239,7 +239,7 @@ fn contains_donor(bounds: Rect, usable: impl Fn(i32, i32) -> bool) -> bool {
 /// Widens the sampling envelope to include distant donors, after pricing the actual float read.
 fn widened_sampling_bounds(piece: Rect, donors: Rect, canvas: Rect, channels: usize) -> Result<Rect> {
     let expanded = piece.union(&donors);
-    let window = crate::fill_cmds::sampling_window(expanded, canvas);
+    let window = crate::content_sampling::sampling_window(expanded, canvas);
     let bytes = (window.width() as usize)
         .checked_mul(window.height() as usize)
         .and_then(|pixels| pixels.checked_mul(channels))
@@ -248,6 +248,30 @@ fn widened_sampling_bounds(piece: Rect, donors: Rect, canvas: Rect, channels: us
         return Err(EngineError::Other("the expanded Content-Aware crop sampling window is too large".into()));
     }
     Ok(expanded)
+}
+
+/// Whether a straight crop to `r` (original document px) must stay a plain crop: it grows the canvas
+/// past one edge, and a layer the fill doesn't go to has content past the canvas inside the area
+/// that adds. Photoshop then synthesises nothing and names the step "Crop", whatever the layer's
+/// kind; content past the canvas elsewhere keeps the fill (#17689). The fill targets' own hidden
+/// pixels are filled over instead (#8060). A frame growing on several sides keeps the fill: that
+/// case wasn't measured.
+pub(crate) fn hidden_content_in_added_area(doc: &Document, active: Option<LayerId>, r: Rect, delete: bool) -> bool {
+    let canvas = doc.bounds();
+    let added = match [r.x0 < canvas.x0, r.y0 < canvas.y0, r.x1 > canvas.x1, r.y1 > canvas.y1] {
+        [true, false, false, false] => Rect::new(r.x0, r.y0, canvas.x0.min(r.x1), r.y1),
+        [false, true, false, false] => Rect::new(r.x0, r.y0, r.x1, canvas.y0.min(r.y1)),
+        [false, false, true, false] => Rect::new(canvas.x1.max(r.x0), r.y0, r.x1, r.y1),
+        [false, false, false, true] => Rect::new(r.x0, canvas.y1.max(r.y0), r.x1, r.y1),
+        _ => return false,
+    };
+    let filled = [target_layer(doc, active).ok(), if delete { additional_target(doc, active) } else { None }];
+    let sample = doc.pixel_format().sample;
+    doc.walk().into_iter().any(|(_, _, layer)| {
+        !matches!(layer.content, photocraft_doc::LayerContent::Group(_))
+            && !filled.contains(&Some(layer.id))
+            && crate::damage::align_bounds(layer, canvas, sample).is_some_and(|bounds| !bounds.intersect(&added).is_empty())
+    })
 }
 
 /// Only the measured, editable active-raster case adds a target to the Background. Ancestor
@@ -307,6 +331,10 @@ fn label_components(labels: &mut [u32], w: usize, h: usize) -> Result<Vec<Rect>>
     }
     Ok(pieces)
 }
+
+#[cfg(test)]
+#[path = "crop_content_aware_fallback_tests.rs"]
+mod fallback_tests;
 
 #[cfg(test)]
 mod tests {

@@ -33,7 +33,7 @@ fn creation() -> Vec<CommandSpec> {
             ["Layer", "New"],
             None,
             r##"{"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent),"position":"above|below"="above" (below: the Layers panel's Cmd/Ctrl-click; never under the Background)} (above the active layer, or inside it when it is an open group; clipped when it lands inside a clipping mask)"##,
-            has_doc,
+            crate::edit_cmds::layer_new_mode_enabled,
             |s, p| {
                 let opts = crate::group_options::GroupOptions::parse("layer.new.group", p)?;
                 let below = crate::group_options::below("layer.new.group", p)?;
@@ -41,7 +41,7 @@ fn creation() -> Vec<CommandSpec> {
                 let id = s.edit("New Group", |doc, active| {
                     let name = opts.name.clone().unwrap_or_else(|| doc.next_layer_name("Group"));
                     let mut group = Layer::group(name, vec![]);
-                    opts.apply(&mut group);
+                    opts.apply(&mut group, false);
                     let bg = crate::background_cmds::background_id(doc);
                     let id = crate::layer_place::insert_new(doc, *active, group, place);
                     crate::background_cmds::keep_background_at_bottom(bg, doc)?;
@@ -70,7 +70,7 @@ fn duplication() -> Vec<CommandSpec> {
         "Duplicate Layer…",
         ["Layer"],
         None,
-        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"name":str? (one layer: the copy's name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
+        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies),"name":str? (one layer: the copy's name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
         has_layer,
         |s, p| {
             if let Some(d) = p.get("document") {
@@ -91,6 +91,11 @@ fn duplication() -> Vec<CommandSpec> {
             }
             let in_place = p.get("inPlace").and_then(Value::as_bool).unwrap_or(false);
             let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
+            // A lone layer without linked partners takes the plain copy below, which names it `name`.
+            let with_links = p.get("layer").is_none() && p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
+            if with_links && s.active().is_some_and(|d| crate::layer_multi_cmds::move_targets(&d.doc, d.selected_layers()).len() > 1) {
+                return crate::layer_multi_cmds::duplicate_selected_with_links(s, in_place, "Duplicate Layers");
+            }
             if crate::layer_multi_cmds::multi(s, p) {
                 return crate::layer_multi_cmds::duplicate_selected(s, in_place, "Duplicate Layers");
             }
@@ -170,16 +175,28 @@ fn deletion_and_selection() -> Vec<CommandSpec> {
 /// Arranging layers and clipping masks.
 fn order_and_clipping() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.arrange.bringForward", "Bring Forward", ["Layer", "Arrange"], Some("Cmd+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(s, p, 1)),
-        cmd!("layer.arrange.sendBackward", "Send Backward", ["Layer", "Arrange"], Some("Cmd+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(s, p, -1)),
+        cmd!("layer.arrange.bringForward", "Bring Forward", ["Layer", "Arrange"], Some("Cmd+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
+            s,
+            p,
+            "Bring Forward",
+            1
+        )),
+        cmd!("layer.arrange.sendBackward", "Send Backward", ["Layer", "Arrange"], Some("Cmd+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
+            s,
+            p,
+            "Send Backward",
+            -1
+        )),
         cmd!("layer.arrange.bringToFront", "Bring to Front", ["Layer", "Arrange"], Some("Cmd+Shift+]"), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
+            "Bring to Front",
             i32::MAX
         )),
         cmd!("layer.arrange.sendToBack", "Send to Back", ["Layer", "Arrange"], Some("Cmd+Shift+["), r##"{"layer":id?}"##, has_layer, |s, p| arrange(
             s,
             p,
+            "Send to Back",
             i32::MIN
         )),
         cmd!(
@@ -294,6 +311,9 @@ fn merging() -> Vec<CommandSpec> {
                 let mut bg = Layer::raster("Background", fmt);
                 bg.locks.transparency = true;
                 bg.locks.position = true;
+                if let Some(background) = doc.background().filter(|layer| layer.visible) {
+                    bg.id = background.id;
+                }
                 *crate::pixels_mut(&mut bg)? = photocraft_compose::flatten_to_surface(doc, fmt, Some([1.0, 1.0, 1.0]));
                 *active = Some(bg.id);
                 doc.layers = vec![bg].into();
@@ -319,7 +339,8 @@ fn solid_color_fill() -> Vec<CommandSpec> {
             // of what its sRGB stand-in converts back to through the document profile (#8568).
             let inks = match cmyk_param("layer.newFillLayer.solidColor", p, "cmyk")? {
                 Some(k) => Some(k),
-                None => s.tools.picked_cmyk([c[0], c[1], c[2]]),
+                None if p.get("color").is_none_or(Value::is_null) => s.tools.picked_role_cmyk(0),
+                None => s.tools.matching_cmyk([c[0], c[1], c[2]]),
             };
             let default_mask = layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
             let id = s.edit("New Color Fill Layer", |doc, active| {
@@ -350,7 +371,13 @@ fn adjustments() -> Vec<CommandSpec> {
         |s, p| {
             let id = layer_param(s, p)?;
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
-            s.edit("Modify Adjustment", |doc, _| {
+            // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
+            let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.label()),
+                // Any other layer is refused below, so this name is never recorded.
+                _ => "Modify Adjustment".to_string(),
+            };
+            s.edit(&label, |doc, _| {
                 let mode = doc.mode;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 let LayerContent::Adjustment(adj) = &mut l.content else { return Err(EngineError::Other("not an adjustment layer".into())) };
@@ -468,7 +495,7 @@ fn props_label(p: &Value) -> &'static str {
         p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "layers" | "coalesce")).collect()).unwrap_or_default();
     match changed.as_slice() {
         ["visible"] => "Layer Visibility",
-        ["opacity"] => "Opacity Change",
+        ["opacity"] => "Master Opacity Change",
         ["fill"] => "Fill Opacity Change",
         ["blend"] => "Blending Change",
         ["name"] => "Rename Layer",

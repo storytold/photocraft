@@ -48,6 +48,11 @@ impl PhotocraftApp {
         {
             crate::layer_filter_ui::find::apply(self, reply);
         }
+        if id == "file.automate.batch"
+            && let Ok(reply) = &result
+        {
+            crate::dialogs::batch_result(self, reply);
+        }
         result
     }
 
@@ -221,7 +226,10 @@ impl PhotocraftApp {
                 }
             }
             Err(e) => {
-                self.ui.status = e.clone();
+                if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
+                    crate::dialogs::alerts::alert(self, e.clone());
+                }
+                self.ui.status = refusal_status(e);
                 self.ui.status_error = true;
                 // The reference application refuses a locked type layer (#14499) and a missing
                 // replacement file (#14500) with an alert; the alert names no layer or file.
@@ -293,6 +301,10 @@ impl PhotocraftApp {
             // be edited at once, as in Photoshop (#4028). The layer is made whatever happens here.
             let _ = panel_docking::show_panel(self, "properties", Some(true));
         }
+        // Showing an overlay from View › Show turns Extras back on.
+        if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
+            self.ui.view.extras = true;
+        }
         // Making a new selection reveals its outline after View > Extras was hidden (#5597).
         // These interactive selection commands complete inline; a failed command, deselection,
         // or painting inside an existing selection must leave the user's view choice alone.
@@ -363,6 +375,11 @@ impl PhotocraftApp {
         {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
         }
+        // So does Content-Aware Fill once a layer that can't use it is active (a smart object, a type layer, the
+        // Background among other layers); it stays on the default after a pixel layer is active again (#17687).
+        if self.ui.tool_options.crop.fill == craft::draw::ui::crop::CropFill::ContentAware && crate::crop_ui::content_aware_fill_greyed(self) {
+            self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
+        }
         let same_document = match (&self.path_document, &document) {
             (Some((old_id, old_revision, old_source)), Some((id, revision, source))) => old_id == id && (revision > old_revision || old_source.ptr_eq(source)),
             (None, None) => true,
@@ -381,6 +398,7 @@ impl PhotocraftApp {
         // A pen path under construction belongs to the document it was started on too.
         vector_ui::cancel_stale(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        crate::menus::retain_transform_modes(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
             Some(id) => ids.iter().position(|d| d == id),
@@ -434,3 +452,56 @@ const ADDS_LAYER_MASK: [&str; 5] = [
     "layer.layerMask.hideSelection",
     "layer.layerMask.fromTransparency",
 ];
+
+/// The status line of a failed command run: the refusal in the interface language (see [`translated_refusal`], which
+/// leaves out the engine's wrapper), and any other error as the engine gave it.
+pub(crate) fn refusal_status(error: &str) -> String {
+    translated_refusal(error).unwrap_or_else(|| error.to_string())
+}
+
+/// `before` (the text ahead of a refusal) without the engine's "command `id` is not available right now: " wrapper
+/// that directly precedes the refusal: the status names the reason, not the command id, and the wrapper is English.
+/// Outer text such as "action `X` step N failed: " stays.
+fn without_wrapper(before: &str) -> &str {
+    before.strip_suffix("` is not available right now: ").and_then(|head| head.rfind("command `")).and_then(|at| before.get(..at)).unwrap_or(before)
+}
+
+/// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
+/// Contrast's hidden and empty layer alerts (#14359) and Global Light's Background-only reason (#14681),
+/// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
+/// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
+/// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. Global Light's reason
+/// is spelled out so `cargo xtask i18n-coverage` lists it; the Brightness/Contrast alerts are the engine's
+/// constants and are looked up as they are.
+pub(crate) fn translated_refusal(error: &str) -> Option<String> {
+    use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
+    use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
+    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY].into_iter().find_map(|reason| {
+        let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
+        let text = if reason == GLOBAL_LIGHT_BACKGROUND_ONLY { tl!("the document has only the Background layer") } else { tl!(reason) };
+        Some(format!("{}{text}", without_wrapper(before)))
+    })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod image_processor_empty_source_tests {
+    use super::*;
+
+    #[test]
+    fn confirming_image_processor_with_no_source_replaces_the_form_with_an_alert() {
+        let input = tempfile::tempdir().unwrap();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "file.scripts.imageProcessor", json!({})).unwrap();
+        let id = app.framework.dialogs.stack().top().unwrap();
+        let output = input.path().join("processed");
+        app.framework.dialogs.set_json_field(&ctx, id, "input", json!(input.path())).unwrap();
+        app.framework.dialogs.set_json_field(&ctx, id, "output", json!(output)).unwrap();
+
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert!(app.framework.dialogs.get_dyn(id).is_none());
+        assert_eq!(crate::dialogs::alerts::alerts(&app).len(), 1);
+        assert_eq!(app.ui.status, "There were no source files that could be opened by PhotoCraft.");
+        assert!(!output.exists());
+    }
+}

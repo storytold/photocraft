@@ -37,6 +37,7 @@ pub(super) mod shape_gradient_ui;
 pub(super) mod shape_options;
 pub(super) mod shape_paint_ui;
 pub mod shape_stroke_ui;
+pub mod shape_task_bar;
 pub mod slice_ui;
 pub mod stroke_constraint;
 pub mod stroke_trace;
@@ -64,11 +65,25 @@ mod gradient_mode_greyed_tests;
 #[cfg(test)]
 mod count_show_extras_tests;
 #[cfg(test)]
+mod crop_fill_enabled_tests;
+#[cfg(test)]
+mod crop_fill_label_tests;
+#[cfg(test)]
+mod crop_fill_layer_switch_tests;
+#[cfg(test)]
+mod crop_layers_panel_commit_tests;
+#[cfg(test)]
 mod crop_mode_tests;
+#[cfg(test)]
+mod freeform_shift_tests;
 #[cfg(test)]
 mod gradient_options_bar_mode_tests;
 #[cfg(test)]
+mod gradient_preset_picker_tests;
+#[cfg(test)]
 mod line_tool_defaults_tests;
+#[cfg(test)]
+mod note_import_show_tests;
 #[cfg(test)]
 mod object_selection_gear_tests;
 #[cfg(test)]
