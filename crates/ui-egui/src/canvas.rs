@@ -653,6 +653,10 @@ mod blend_viewport_gpu_tests;
 mod pixel_alignment_tests;
 
 #[cfg(test)]
+#[path = "canvas/marquee_inside_boundary_tests.rs"]
+mod marquee_inside_boundary_tests;
+
+#[cfg(test)]
 #[path = "canvas/crop_overlay_line_look_tests.rs"]
 mod crop_overlay_line_look_tests;
 
