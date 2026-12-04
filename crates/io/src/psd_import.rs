@@ -1579,6 +1579,46 @@ fn import_flattened(
         Err(_) if matches!(merged, Some(Err(_))) => {}
         Err(error) => cx.warn_unreadable_data(format!("the image could not be read: {error}")),
     }
+    if h.color_mode == PsdMode::Indexed && cx.fatal_error.is_none() {
+        import_indexed_quick_mask(file, merged, sizes, canvas, doc, cx);
+    }
+}
+
+/// The Quick Mask of an Indexed file: the extra channel resource 1022 names, past the index
+/// plane, with its DisplayInfo record (colour, opacity, kind). Other extra channels of these
+/// files are not read.
+fn import_indexed_quick_mask(
+    file: &PsdFile,
+    merged: &Option<craft_psd::Result<Vec<u8>>>,
+    sizes: Option<(usize, usize)>,
+    canvas: Rect,
+    doc: &mut Document,
+    cx: &mut Ctx<'_>,
+) {
+    let (Some(r), Some(Ok(all)), Some((_, plane))) = (file.resource(crate::channel_map::QUICK_MASK_INFO), merged, sizes) else { return };
+    let Some(&[hi, lo]) = r.data.get(..2) else { return };
+    let idx = usize::from(u16::from_be_bytes([hi, lo]));
+    if idx < 1 || idx >= usize::from(file.header.channels) || file.header.depth != 8 {
+        return;
+    }
+    let Some(p) = merged_plane(all, idx, plane) else {
+        return cx.warn_unreadable_data(format!("merged extra channel {idx} is incomplete and was not imported"));
+    };
+    let mut s = Surface::new(cx.mask_fmt);
+    if let Err(error) = s.try_write_interleaved(canvas, p) {
+        return cx.allocation_failed(format!("extra channel {idx}: {error}"));
+    }
+    s.prune();
+    let name = file.alpha_channel_names().get(idx - 1).cloned().unwrap_or_else(|| "Quick Mask".into());
+    let mut channel = [AlphaChannel::new(name, s)];
+    if let Some(r) = file.resource(crate::channel_map::DISPLAY_INFO) {
+        crate::channel_map::apply_display_info(&r.data, true, idx - 1, &mut channel);
+    } else if let Some(r) = file.resource(crate::channel_map::DISPLAY_INFO_OLD) {
+        crate::channel_map::apply_display_info(&r.data, false, idx - 1, &mut channel);
+    }
+    let [mut channel] = channel;
+    channel.spot = None;
+    doc.quick_mask = Some(channel);
 }
 
 /// Spot inks whose DisplayInfo colour is in a space PhotoCraft doesn't read take their colour

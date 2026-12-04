@@ -6,7 +6,7 @@
 //! can go below it (Layer › Arrange, Reverse, dragging in the Layers panel); Layer from Background
 //! (`layer.new.layerFromBackground`) turns it back into a normal layer that moves freely.
 
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{BlendMode, Color, ColorMode, Document, Effect, Fill, Knockout, Layer, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -58,11 +58,39 @@ fn can_convert(s: &Session) -> std::result::Result<(), String> {
 /// actions) is checked with this alone: it converts that layer whatever else is selected.
 pub(crate) fn can_convert_active(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
+    if d.doc.mode == ColorMode::Indexed {
+        return Err("Background from Layer is unavailable in Indexed Color mode".into());
+    }
     if background_id(&d.doc).is_some() {
         return Err("the document already has a Background layer".into());
     }
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     convertible(l)
+}
+
+/// Whether to put the background colour beneath the layer before its blend mode runs.
+fn blends_with_background(layer: &Layer, mode: ColorMode) -> bool {
+    let advanced = layer.advanced;
+    if layer.blend == BlendMode::Normal
+        || !advanced.blend_clipped
+        || !advanced.transparency_shapes
+        || advanced.layer_mask_hides_effects
+        || advanced.vector_mask_hides_effects
+        || advanced.knockout != Knockout::None
+    {
+        return false;
+    }
+    if !matches!(mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) {
+        return false;
+    }
+    let mut effects = layer.effects.items.iter().filter(|effect| layer.effects.enabled && effect.enabled());
+    if mode != ColorMode::Rgb {
+        return effects.next().is_none();
+    }
+    layer.fill_opacity >= 1.0
+        || !effects.any(|effect| {
+            matches!(effect, Effect::InnerShadow(_) | Effect::InnerGlow(_) | Effect::Satin(_) | Effect::GradientOverlay { .. } | Effect::PatternOverlay { .. })
+        })
 }
 
 fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
@@ -78,7 +106,8 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The background colour in the document's mode, as Edit › Fill uses it: a Grayscale
     // document converts it to its grey rather than taking the composite's luma (#17308).
-    let bg = crate::color_cmds::swatch_in_doc(s, s.tools.background);
+    let [red, green, blue, _] = crate::color_cmds::swatch_in_doc(s, s.tools.background);
+    let background = [red, green, blue];
     // The reference names the state "Convert to Background" however the command runs (#17305).
     s.edit("Convert to Background", |doc, active| {
         if background_id(doc).is_some() {
@@ -93,15 +122,31 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
             (Some(layer), next) if !l.clipped && layer.clipped && !next.is_some_and(|layer| layer.clipped) => Some(layer.id),
             _ => None,
         };
-        // Render the layer alone, as it looks (mask, opacity and effects applied), over the
-        // background colour: the Background is opaque and plain.
+        // Render the layer with its mask, opacity and effects. A non-Normal blend needs the
+        // swatch under it during compositing, not just as a matte for the finished pixels.
         let mut only = l.clone();
         only.visible = true;
         only.clipped = false;
         let visible = l.visible;
         let fmt = doc.pixel_format();
+        let blend_background = blends_with_background(&only, doc.mode);
         let rest = std::mem::replace(&mut doc.layers, vec![only].into());
-        let pixels = photocraft_compose::flatten_to_surface(doc, fmt, Some([bg[0], bg[1], bg[2]]));
+        // In CMYK, keep the existing matte if the layer cannot blend directly on its inks.
+        // A fill on the display compositor would separate the swatch and convert it back first.
+        let matte = if blend_background && (doc.mode != ColorMode::Cmyk || photocraft_compose::cmyk::supports(doc)) {
+            // As in the existing CMYK matte, white is paper with no ink.
+            let color = if doc.mode == ColorMode::Cmyk && background == [1.0; 3] {
+                Color { mode: ColorMode::Cmyk, c: [0.0; 4], alpha: 1.0 }
+            } else {
+                Color::rgb(red, green, blue)
+            };
+            let backdrop = Layer::new("", LayerContent::Fill(Fill::Solid(color)));
+            doc.layers.insert(0, backdrop);
+            None
+        } else {
+            Some(background)
+        };
+        let pixels = photocraft_compose::flatten_to_surface(doc, fmt, matte);
         doc.layers = rest;
         let mut out = Layer::raster("Background", fmt);
         out.id = id;
@@ -135,6 +180,10 @@ pub fn specs() -> Vec<CommandSpec> {
         run: background_from_layer,
     }]
 }
+
+#[cfg(test)]
+#[path = "../background_from_layer_indexed_tests.rs"]
+mod background_from_layer_indexed_tests;
 
 #[cfg(test)]
 mod tests {
