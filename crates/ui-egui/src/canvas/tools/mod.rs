@@ -724,8 +724,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let ctx = ui.ctx().clone();
     let scoped_eyedropper = super::sampling::has_inactive_source(app);
     if app.ui.tool == Tool::Eyedropper && app.session.active_index() != Some(host.idx) && !scoped_eyedropper {
-        // The pane or window handles modifier presses and document activation.
-        return ToolHostResponse::default();
+        // Let the pane or window activate the document without running the Eyedropper.
+        // The host still records the view and reports ordinary secondary context requests.
+        return ToolHost::new().run(ui, out, &mut NoTool);
     }
     let primary = host.is_primary(app);
     let mut tools = std::mem::take(&mut app.canvas_tools);

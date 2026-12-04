@@ -125,7 +125,8 @@ fn a_held_drag_keeps_its_inactive_source_across_frames() {
     app.ui.tool_options.eyedropper.source = SampleSource::Current;
     let before = history(&app);
     let host = WindowHost::of(app.ctx());
-    let from = at_b(&app, 350.0);
+    // A point inside the displayed image but beyond the current layer's painted half.
+    let from = at_b(&app, 250.0);
     let to = at_b(&app, 150.0);
     let unchanged = app.session.tools.foreground;
     host.inject_click(ViewportId::ROOT, from, PointerButton::Primary, 1, Mods::NONE, true);

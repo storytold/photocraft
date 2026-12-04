@@ -303,9 +303,12 @@ pub(crate) fn verify_inactive_floating_drag() {
     desktop.event(true, Event::PointerMoved(from));
     desktop.event(true, Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     assert_eq!(desktop.h.state().session.tools.foreground, old);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "press does not activate B");
     desktop.steps(2);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "OS focus during the hold does not activate B");
     desktop.event(true, Event::PointerMoved(to));
     near(desktop.h.state().session.tools.foreground, [20.0 / 255.0, 180.0 / 255.0, 200.0 / 255.0]);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "drag does not activate B");
     desktop.event(true, Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     desktop.steps(2);
     assert_eq!(desktop.h.state().session.active_index(), Some(0));

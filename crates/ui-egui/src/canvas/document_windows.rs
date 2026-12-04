@@ -413,8 +413,8 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
         // Only the tool's sampling callbacks use this read target; hover and a gesture owned
         // by another canvas never sample here. Do not depend on raw egui button transitions:
         // framework-injected pointer presses must take the same document-scoped path.
-        let scoped =
-            app.session.active_index() != Some(doc) && (super::sampling::plain_eyedropper(app, ui.ctx()) || super::tools::inactive_eyedropper_owns(app, host));
+        let held_sample = super::tools::inactive_eyedropper_owns(app, host);
+        let scoped = app.session.active_index() != Some(doc) && (super::sampling::plain_eyedropper(app, ui.ctx()) || held_sample);
         let mods = craft::ui::runtime::pointer::mods(ui.ctx());
         let focus_only = !scoped
             && app.session.active_index() != Some(doc)
@@ -456,7 +456,8 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
             app.session.set_active(doc);
             ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
         }
-        let preserve_active = scoped && (super::sampling::inactive_image_press(app, doc, &canvas) || super::tools::inactive_eyedropper_owns(app, host));
+        // The host releases ownership during its finishing pass. That pass still belongs to the sample.
+        let preserve_active = scoped && (held_sample || super::sampling::inactive_image_press(app, doc, &canvas));
         out = (after, rect, preserve_active);
     });
     out
