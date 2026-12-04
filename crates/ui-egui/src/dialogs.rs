@@ -490,6 +490,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     disk_change_prompt::answer,
     rasterize_prompt::answer,
     live_shape_prompt::answer,
+    video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,
     assign_profile_layers_alert::answer,
     preset_group_prompt::answer,
@@ -554,6 +555,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::workspace_ui::take,
     crate::kys_import::take,
     crate::prefs_ui::take_presets,
+    save_formats_customize::take,
     crate::prefs_ui::take_window,
     crate::layers_panel_ui::take,
     crate::slice_ui::take,
@@ -905,6 +907,8 @@ pub(crate) mod replace_layer_mask_prompt;
 #[cfg(test)]
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;
+#[path = "save_formats_customize.rs"]
+pub(crate) mod save_formats_customize;
 #[cfg(test)]
 mod scale_effects_layout_tests;
 pub mod screen_picker;
@@ -924,6 +928,7 @@ mod tests;
 pub mod tiff_options_ui;
 #[cfg(test)]
 mod vector_mask_trash_skip_tests;
+pub(crate) mod video_transform_prompt;
 pub mod vp_ui;
 pub mod wide_angle_ui;
 
