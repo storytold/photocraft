@@ -254,6 +254,14 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
     }
+    // Edit › Free Transform reads Free Transform Path while it would transform a Work Path or saved
+    // path (#19685). Selected anchors (Free Transform Points, #13209) and the paths of shape layers
+    // and vector masks keep the plain label: the reference wasn't measured there.
+    if crate::vector_ui::free_transform_path(app).is_some_and(|(params, _)| params["name"] != "layer" && params.get("anchors").is_none())
+        && let Some(item) = find(&mut rows, "edit.freeTransform")
+    {
+        item.label = "Free Transform Path".into();
+    }
     // The File quick-export command uses the format selected in Export Preferences.
     // On the web it intentionally downloads PNG until the quick-export service supports
     // the other formats; the Layer quick-export command also always produces PNG.
