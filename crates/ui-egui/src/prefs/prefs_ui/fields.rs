@@ -45,6 +45,7 @@ struct GeneralPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 
 impl PrefPages {
     /// The pages of `prefs`.
@@ -152,6 +153,16 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
+    // The artboard controls share two rows, with the inactive row gated by the checkbox in between.
+    use super::custom_rows::artboard_guides;
+    for key in ["guidesGridAndSlices.guideColor", "guidesGridAndSlices.guideStyle"] {
+        tweak(&mut rules, key, |r| r.group("Guides"));
+    }
+    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
+    for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
+        tweak(&mut rules, key, |r| r.hidden());
+    }
+
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
     // GPU row draws the adapter, backend and GPU switch together.
     for path in [
@@ -178,6 +189,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
+        r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
+            .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
+    });
     // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
     if cfg!(target_os = "windows") {
         tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
@@ -192,6 +207,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
     // whole-number row does not.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
+    tweak(&mut rules, RECENT_FONTS, |r| r.custom());
+    for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
+        tweak(&mut rules, path, |r| r.custom());
+    }
+    tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
     // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
@@ -249,8 +269,10 @@ fn label_override(key: &str) -> Option<&'static str> {
         "webpQuality" => "Quality",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
+        "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
+        "showReferencePoint" => "Show Reference Point when using Transform",
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
         "pcraftFullComposite" => "Save Full-Size Composite in .pcraft Files",
         "generatorEnabled" => "Enable Generator",

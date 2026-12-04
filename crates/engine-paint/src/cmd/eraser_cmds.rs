@@ -53,6 +53,9 @@ fn enum_param<T: serde::de::DeserializeOwned>(p: &Value, cmd: &str, k: &str, def
 
 /// The active layer must hold pixels (the erasers don't work on type, shapes, smart objects…).
 fn has_pixel_layer(s: &Session) -> std::result::Result<(), String> {
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let d = s.active().ok_or("no document open")?;
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     if matches!(l.content, LayerContent::Raster(_)) {
@@ -147,22 +150,44 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         });
         hard.then(|| bounds.intersect(&canvas))
     }
-    let (area, img) = if sample_all {
-        crate::selection_cmds::sample_rgba8(s, true)?
+    let (mode, depth) = s.active().map(|d| (d.doc.mode, d.doc.depth)).ok_or(EngineError::NoDocument)?;
+    let cmyk8 = !sample_all && mode == ColorMode::Cmyk && depth == SampleType::U8;
+    // The reference's Spread distance is measured for 8-bit RGB (#11995), 8-bit CMYK (#18066) and 32-bit RGB (#18065).
+    let distance = if (mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::F32)) || cmyk8 {
+        sel::ColorDistance::Spread
     } else {
-        let d = s.active().ok_or(EngineError::NoDocument)?;
-        let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
-        // #18068: with a selection, a contiguous fill runs inside the selection's bounding rectangle, over selected
-        // and unselected pixels alike, and a seed outside that rectangle finds nothing. A selection with partly
-        // selected pixels and Sample All Layers were not measured and keep the whole canvas.
-        let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
-        (area, sel::rgba8_image(surf, area))
+        sel::ColorDistance::LargestChannel
     };
-    // The reference's colour distance is measured for 8-bit RGB only (#11995).
-    let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8);
-    let distance = if rgb8 { sel::ColorDistance::Spread } else { sel::ColorDistance::LargestChannel };
-    let region = sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance);
-    drop(img);
+    let region = if mode == ColorMode::Rgb && depth == SampleType::F32 {
+        // #18065: 32-bit RGB compares 2.2-gamma levels without clamping values above 1.0.
+        let (area, img) = if sample_all {
+            let d = s.active().ok_or(EngineError::NoDocument)?;
+            let area = d.doc.bounds();
+            let img = photocraft_compose::render(&d.doc, area).px.iter().copied().map(sel::float_rgb_levels_pixel).collect::<Vec<_>>();
+            (area, img)
+        } else {
+            let d = s.active().ok_or(EngineError::NoDocument)?;
+            let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
+            let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+            (area, sel::float_rgb_levels_image(surf, area))
+        };
+        sel::wand_region_levels_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+    } else {
+        let (area, img) = if sample_all {
+            crate::selection_cmds::sample_rgba8(s, true)?
+        } else {
+            let d = s.active().ok_or(EngineError::NoDocument)?;
+            let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
+            // #18068: with a selection, a contiguous fill runs inside the selection's bounding rectangle, over selected
+            // and unselected pixels alike, and a seed outside that rectangle finds nothing. A selection with partly
+            // selected pixels and Sample All Layers were not measured and keep the whole canvas.
+            let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+            // #18066: in 8-bit CMYK documents, compare colours made directly from the ink levels.
+            let img = if cmyk8 { sel::cmyk8_naive_rgba_image(surf, area) } else { sel::rgba8_image(surf, area) };
+            (area, img)
+        };
+        sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+    };
     let Some(region) = region else { return Ok(damage(s, Rect::EMPTY, false)) };
     let bg = s.tools.background;
     let channels = crate::color_channels::target(s, p)?.is_some();
@@ -192,6 +217,39 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
 /// The reference application's alert for a colour-channel target that isn't the composite (#12488).
 const CHANNEL_TARGET_REFUSED: &str = "Could not use the background eraser because the target channels do not cover the composite.";
 
+/// The reference application's alert for an alpha channel or the Quick Mask as the target (#18094).
+const ALPHA_TARGET_REFUSED: &str = "Could not use the background eraser because it does not work with alpha channels.";
+
+/// Why `paint.backgroundEraser` with `p` cannot erase its target (#18094): the tool works on a pixel layer's
+/// full colour composite only, so a layer mask (in RGB, Lab or Grayscale at 8/16-bit) gets
+/// [`CHANNEL_TARGET_REFUSED`] and an alpha channel or the Quick Mask [`ALPHA_TARGET_REFUSED`]. `None` when
+/// the stroke may erase or the case was not measured (CMYK mask, 32-bit where #11912's 32-bit alert comes
+/// first, smart filter mask, or a colour-channel set which has its own check). Falls back to the document's
+/// active channel target when `p` gives no `"target"`.
+pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'static str> {
+    let st = s.active()?;
+    if st.doc.depth == photocraft_color::SampleType::F32 {
+        return None;
+    }
+    let target = if p.get("target").is_some() {
+        crate::channel_cmds::target_of(p)
+    } else {
+        let injected = crate::channel_cmds::inject_target(s, "paint.backgroundEraser", json!({}));
+        crate::channel_cmds::target_of(&injected)
+    };
+    match target {
+        crate::channel_cmds::Target::Mask
+            if matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Lab | ColorMode::Grayscale)
+                && crate::commands::layer_param(s, p).ok().and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_))) =>
+        {
+            Some(CHANNEL_TARGET_REFUSED)
+        }
+        crate::channel_cmds::Target::Alpha(_) => Some(ALPHA_TARGET_REFUSED),
+        crate::channel_cmds::Target::QuickMask => Some(ALPHA_TARGET_REFUSED),
+        _ => None,
+    }
+}
+
 /// The stroke, settings, layer and colour-channel target of a `paint.backgroundEraser` (shared by
 /// the command and its live preview), after the same checks.
 fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSettings, LayerId, Option<crate::color_channels::ColorChannels>)> {
@@ -213,6 +271,12 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
         foreground_cmyk: picked(0, s.tools.foreground),
         background_cmyk: picked(1, s.tools.background),
     };
+    // Measured (#18094): the target kind comes before the pixel-layer and lock checks, so an alpha
+    // channel or Quick Mask target on any layer gets the alpha alert and a locked layer's mask gets
+    // the composite alert. A hidden target was already refused before the command ran.
+    if let Some(why) = background_eraser_target_refusal(s, p) {
+        return Err(EngineError::Other(why.into()));
+    }
     let id = active_pixel_layer(s, p, CMD)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
@@ -356,7 +420,11 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod magic_eraser_cmyk_levels_tests;
+#[cfg(test)]
 mod magic_eraser_contiguous_selection_bounds_tests;
+#[cfg(test)]
+mod magic_eraser_float_levels_tests;
 #[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]
@@ -374,3 +442,7 @@ mod channel_target_tests;
 #[cfg(test)]
 #[path = "background_eraser_two_channel_target_tests.rs"]
 mod two_channel_target_tests;
+
+#[cfg(test)]
+#[path = "background_eraser_mask_alpha_target_tests.rs"]
+mod mask_alpha_target_tests;
