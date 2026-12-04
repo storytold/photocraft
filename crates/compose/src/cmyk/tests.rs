@@ -266,8 +266,11 @@ fn ref_clip(clipped: &[Layer], mut content: Cmyka, x: i32, y: i32) -> Cmyka {
 
 /// Rounding to an 8-bit document's levels: stored channel brightness, and coverage.
 fn ref_round(p: Cmyka) -> Cmyka {
-    let r = |v: f32| (v * 255.0 + 0.5).floor() / 255.0;
-    [1.0 - r(1.0 - p[0]), 1.0 - r(1.0 - p[1]), 1.0 - r(1.0 - p[2]), 1.0 - r(1.0 - p[3]), r(p[4])]
+    let level = |v: f32| (v * 255.0 + 0.5).floor();
+    // Complement the whole brightness level before normalizing to keep the stored ink
+    // exact. Otherwise a later blend can turn the rounding error into a whole level.
+    let ink = |v: f32| (255.0 - level(1.0 - v)) / 255.0;
+    [ink(p[0]), ink(p[1]), ink(p[2]), ink(p[3]), level(p[4]) / 255.0]
 }
 
 fn ref_stack(layers: &[Layer], x: i32, y: i32, mut b: Cmyka) -> Cmyka {
