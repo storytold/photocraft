@@ -393,6 +393,14 @@ impl<K: Eq + std::hash::Hash, V: Clone> LangCache<K, V> {
     }
 }
 
+/// Names the language and catalog the UI is drawn in now, for a cache whose values hold translated text: equal keys
+/// mean equal text. Catalog identity keeps test and preview catalogs apart even under one language code, as
+/// [`LangCache::get_or_build`] does.
+pub(crate) fn current_key() -> (&'static str, usize) {
+    let lang = current();
+    (lang.code(), std::ptr::from_ref(lang.i18n()) as usize)
+}
+
 /// Temporarily draw in another language, restoring the previous one even on unwinding.
 /// Preferences previews use this without changing the saved setting or other dialogs.
 pub fn with_language<R>(lang: Lang, draw: impl FnOnce() -> R) -> R {

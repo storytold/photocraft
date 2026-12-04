@@ -17,7 +17,7 @@ use clap::parser::ValueSource;
 use clap::{ArgAction, ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use photocraft_automation::args::{AutomationArgs, ControlArgs, blank_env_is_unset, conflict, control_port, name_env_vars};
 use photocraft_codecs::{JpegFormat, TiffCompression};
-use photocraft_io::{DdsCompression, DpxBits, TgaBits, XmpEmbed};
+use photocraft_io::{DdsCompression, DpxBits, TgaBits};
 use serde_json::Value;
 
 /// photocraft-cli: headless PhotoCraft
@@ -93,12 +93,11 @@ pub(crate) struct ExportArgs {
     /// real image
     #[arg(long)]
     pub(crate) no_maximize_compatibility: bool,
-    /// The document metadata a flat export embeds: all (the default) keeps the document's XMP
-    /// packet and free-form text where the format holds them, as Save As does; none leaves them
-    /// out, as Export As's Metadata: None. Nothing else changes: the ICC profile, EXIF and
-    /// resolution are written as they are without it. PSD, PSB and .pcraft always keep the XMP
-    #[arg(long, value_name = "none|all", value_parser = metadata)]
-    pub(crate) metadata: Option<XmpEmbed>,
+    /// Flat export metadata: all (default) keeps XMP, text and EXIF; none omits XMP and text;
+    /// scrub also omits EXIF and any resolution stored in EXIF. ICC profiles follow the usual rules.
+    /// Scrub requires a flat raster output; PSD, PSB and .pcraft otherwise keep their XMP.
+    #[arg(long, value_name = "all|none|scrub", value_parser = metadata)]
+    pub(crate) metadata: Option<ExportMetadata>,
 }
 
 /// Convert between formats (.pcraft, .psd, .png, .jpg, .tif, .webp, .exr, …)
@@ -259,10 +258,13 @@ pub(crate) struct DropletArgs {
     pub(crate) out: Option<String>,
 }
 
-/// List the engine command registry
+/// List engine commands or show the parameters for one command ID
 #[derive(Args)]
 pub(crate) struct CommandsArgs {
-    /// Print the entries as JSON
+    /// Exact command ID to describe
+    #[arg(value_name = "ID", conflicts_with = "filter")]
+    pub(crate) id: Option<String>,
+    /// Print the list or the selected command as JSON
     #[arg(long)]
     pub(crate) json: bool,
     /// Only the commands matching this text
@@ -340,7 +342,7 @@ enum ValueError {
     TiffCompression,
     #[error("expected baseline, optimized or progressive")]
     JpegFormat,
-    #[error("expected none or all")]
+    #[error("expected all, none or scrub")]
     Metadata,
     #[error("expected on or off")]
     OnOff,
@@ -436,10 +438,18 @@ fn jpeg_format(s: &str) -> Result<JpegFormat, ValueError> {
     JpegFormat::parse(s).ok_or(ValueError::JpegFormat)
 }
 
-fn metadata(s: &str) -> Result<XmpEmbed, ValueError> {
+#[derive(Clone, Copy)]
+pub(crate) enum ExportMetadata {
+    All,
+    None,
+    Scrub,
+}
+
+fn metadata(s: &str) -> Result<ExportMetadata, ValueError> {
     match s {
-        "none" => Ok(XmpEmbed::None),
-        "all" => Ok(XmpEmbed::All),
+        "all" => Ok(ExportMetadata::All),
+        "none" => Ok(ExportMetadata::None),
+        "scrub" => Ok(ExportMetadata::Scrub),
         _ => Err(ValueError::Metadata),
     }
 }

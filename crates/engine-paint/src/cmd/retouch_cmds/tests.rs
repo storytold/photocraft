@@ -712,6 +712,7 @@ fn protect_detail_dabs_on_one_centre_apply_at_most_one_dab_at_each_pixel() {
         proj_scale: 1.0,
         wet: 1.0,
         mix: 1.0,
+        pressure: 1.0,
     };
     let mut shares = super::dab::ProtectDetailShares::default();
     let (mut applied, mut largest) = (std::collections::HashMap::new(), std::collections::HashMap::new());
@@ -1799,7 +1800,7 @@ fn content_aware_extend_keeps_the_original() {
     assert_eq!(r["mode"], "extend");
     assert!(is_object(rgba(&s, 25, 31)), "the original stays");
     assert!(is_object(rgba(&s, 85, 21)), "the copy lands");
-    assert_eq!(s.active().unwrap().history.undo_label(), Some("Content-Aware Extend"));
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Content-Aware Move Selection"));
 }
 
 #[test]
@@ -2130,6 +2131,7 @@ fn pattern_stamp_rejects_hostile_input() {
         width: 0,
         height: 0,
         source_mode: None,
+        source_table: None,
         surface: photocraft_raster::Surface::new(fmt),
     });
     assert!(s.execute("paint.patternStamp", json!({"points": [[8, 8]], "pattern": "EmptyTile", "size": 8})).is_err());
