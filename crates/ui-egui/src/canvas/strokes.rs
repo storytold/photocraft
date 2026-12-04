@@ -399,6 +399,12 @@ pub(crate) fn live_stroke(app: &PhotocraftApp, idx: usize) -> Option<&LiveStroke
 pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<f64>]) -> serde_json::Value {
     let tool = d.tool;
     let mut p = json!({ "points": points, "erase": d.erase, "zoom": app.point_zoom(), "target": paint_target(app) });
+    // Project opt-in stylus eraser tip geometry into both live preview and commit params.
+    if tool == Tool::Eraser
+        && let Some(tip) = crate::stylus::Stylus::eraser_tip_params(app)
+    {
+        p["brush"] = tip;
+    }
     unsmoothed_line(&mut p, d.line);
     if d.clear {
         p["mode"] = json!("clear");
