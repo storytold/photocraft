@@ -25,8 +25,8 @@ use craft::behavior::{CancelReason, Cursor, GesturePhase, PointerButton};
 use craft::draw::ui::{CropShown, CropToolPass};
 use craft::keymap::{Key, Mods};
 use craft::ui::canvas::{
-    Autoscroll, CanvasTool, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, StandInKey, ToolAccess, ToolAction, ToolClaims,
-    ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
+    Autoscroll, CanvasTool, ContextSource, HandTool, Momentary, MomentaryCommands, NavigationOptions, NoTool, RotateViewTool, StandInKey, ToolAccess,
+    ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse, ToolKey, ToolPass, ToolPath, ToolPointer, ToolRegion, ZoomTool,
 };
 use craft::ui::primitives::Draw;
 use craft::ui::runtime::{keys, pointer};
@@ -738,8 +738,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     tools.zoom.out = !app.ui.tool_options.zoom_in && !crate::spring_tools::holds(app, Tool::Zoom);
     tools.zoom.options = navigation;
     tools.zoom.options.scrubby_zoom = app.ui.tool_options.zoom_scrubby;
+    let consumed_secondary = primary && crate::gradient_ui::tool::secondary_press(app, &mut tools.gradient, &ctx, out);
     let smart = super::snap_ui::smart_guide_color(app);
     let mut response = with_rig(app, &ctx, host, &mut tools, primary, shown, |selected, tool_host| tool_host.smart_guide_color(smart).run(ui, out, selected));
+    if consumed_secondary && response.context.is_some_and(|request| matches!(request.source, ContextSource::Pointer)) {
+        response.context = None;
+    }
     // The autoscroll moves the view the pass ended with; the caller copies the response's view into its own.
     if let (Some(scroll), Some(space)) = (response.scroll, out.space.as_ref()) {
         let size = app.session.documents().get(host.idx).map(|state| Size::new(f64::from(state.doc.size.width), f64::from(state.doc.size.height)));
@@ -798,7 +802,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, respon
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
     crate::vector_ui::host::drain(app, &mut tools.vector, response);
     crate::type_tool::drain(app, &mut tools.type_tool, response);
-    crate::gradient_ui::tool::drain(app, &mut tools.gradient, response);
+    crate::gradient_ui::tool::drain(&mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
     crate::artboard_tool::drain(app, &mut tools.artboard, response);
     crate::frame_tool::drain(app, &mut tools.frame, response);

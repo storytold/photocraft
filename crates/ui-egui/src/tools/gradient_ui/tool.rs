@@ -4,10 +4,11 @@
 //! on them before it reaches this tool.
 
 use craft::behavior::kurbo::Point;
-use craft::behavior::{CancelReason, Cursor, CursorIcon, GesturePhase, PointerButton};
+use craft::behavior::{Buttons, CancelReason, Cursor, CursorIcon, GesturePhase, PointerButton, PointerEvent};
 use craft::keymap::Mods;
-use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer};
+use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPass, ToolPath, ToolPointer};
 use craft::ui::primitives::{DataWidth, Draw, PaintShape};
+use craft::ui::runtime::pointer;
 use craft::ui::style::DataColor;
 use egui::{Color32, Pos2};
 use photocraft_doc::LayerId;
@@ -32,20 +33,13 @@ pub(crate) struct GradientDraw {
     pub(crate) redraw: Option<LayerId>,
     /// Whether the last sample snapped to 45°.
     pub(crate) shift: bool,
-    /// Whether the drag has gone at least [`MIN_DRAG`] on screen, for a right press that ends it.
-    far: bool,
-    /// Whether this pass's right press ended the drag, so the canvas menu stays closed for it.
-    ended_by_right_press: bool,
+    /// Whether the secondary button still belongs to the drag that it ended.
+    consumed_secondary: bool,
 }
 
 impl GradientDraw {
     fn clear(&mut self) {
-        *self = GradientDraw::default();
-    }
-
-    /// Whether this pass's right press ended the drag: the canvas menu does not open for it.
-    pub(crate) fn ended_by_right_press(&self) -> bool {
-        self.ended_by_right_press
+        *self = GradientDraw { consumed_secondary: self.consumed_secondary, ..GradientDraw::default() };
     }
 }
 
@@ -54,30 +48,45 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut GradientDraw, _h
     Box::new(GradientTool { scope, state })
 }
 
-/// Ends the drag when the host reports its end. The tool clears it at release and cancel itself; this covers a gesture
-/// the host ended without a call, so none is left behind.
-///
-/// A right press during the drag reaches the app as the host's context request while the left press goes on. With no
-/// modifier held it ends the drag there (#18703): the gradient is made at once, as a release would make it, and the
-/// rest of the left press changes nothing. A drag still shorter than [`MIN_DRAG`] makes nothing, as a short release.
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut GradientDraw, response: &ToolHostResponse) {
-    state.ended_by_right_press = false;
-    if let Some(request) = response.context
-        && request.momentary.is_none()
-        && request.mods.is_none()
-        && let Some(from) = state.from
+/// Ends a Gradient drag at the secondary press, before the host handles any later drag movement or release.
+pub(crate) fn secondary_press(app: &mut PhotocraftApp, state: &mut GradientDraw, ctx: &egui::Context, pass: &ToolPass) -> bool {
+    if let (Some(from), Some(space)) = (state.from, &pass.space)
+        && !crate::hold_keys::reposition_held(app)
+        && let Some(pos) = pointer::with_pass_pointer(ctx, |input| {
+            let frame = input.frame.as_ref()?;
+            if input.focus_lost || !frame.press_mods.unwrap_or(frame.mods).is_none() {
+                return None;
+            }
+            input
+                .events
+                .iter()
+                .take_while(|event| !matches!(event, PointerEvent::Released { button: PointerButton::Primary, .. } | PointerEvent::Gone))
+                .find_map(|event| match event {
+                    PointerEvent::Pressed { button: PointerButton::Secondary, pos, .. } => Some(*pos),
+                    _ => None,
+                })
+        })
     {
-        let (to, redraw, far) = (state.to, state.redraw, state.far);
+        let redraw = state.redraw;
         state.clear();
-        state.ended_by_right_press = true;
-        if far {
-            commit(app, from, to, redraw);
+        state.consumed_secondary = true;
+        let start = space.view.to_screen(Point::new(f64::from(from[0]), f64::from(from[1])));
+        if start.distance(pos) >= MIN_DRAG {
+            let end = space.view.to_doc(pos);
+            commit(app, from, [end.x as f32, end.y as f32], redraw);
         }
     }
+    let consumed = state.consumed_secondary;
+    if consumed && !pointer::press_state(ctx).buttons.contains(Buttons::SECONDARY) {
+        state.consumed_secondary = false;
+    }
+    consumed
+}
+
+/// Discards a gesture the host ended without calling release or cancel on the tool.
+pub(crate) fn drain(state: &mut GradientDraw, response: &ToolHostResponse) {
     if matches!(response.gesture, Some(GesturePhase::Commit | GesturePhase::Cancel)) {
-        let ended = state.ended_by_right_press;
         state.clear();
-        state.ended_by_right_press = ended;
     }
 }
 
@@ -163,10 +172,6 @@ impl CanvasTool for GradientTool<'_> {
         let (Some(from), Some(at)) = (self.state.from, doc_at(cx, pointer.pos)) else { return };
         self.state.shift = pointer.mods.shift;
         self.state.to = snapped(from, at, pointer.mods.shift);
-        if let Some(space) = cx.space() {
-            let screen = |p: [f32; 2]| space.view.to_screen(Point::new(f64::from(p[0]), f64::from(p[1])));
-            self.state.far = screen(from).distance(screen(self.state.to)) >= MIN_DRAG;
-        }
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
