@@ -24,6 +24,30 @@ pub(crate) fn file_info_title(app: &PhotocraftApp) -> String {
     )
 }
 
+/// Batch's completed reply, whether its form, a script, or a background job started it.
+/// A failed log write is a failure in its own right, even when every image succeeded.
+pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
+    use craft::theme::variant::Tone;
+    use craft::ui::dialog::Alert;
+    use craft::ui::runtime::env::Label;
+    if result.get("pending").and_then(Value::as_bool) == Some(true) || result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
+    if let Some(error) = result.get("errorLogError").and_then(Value::as_str) {
+        crate::notices::error(app, error.to_owned());
+        alerts::show(
+            app,
+            Alert::new(tl!("PhotoCraft"), tl!("Batch finished, but the error log could not be saved.")).tone(Tone::Bad, Label::from(error.to_owned())),
+        );
+    } else if result.get("errorLog").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())
+        && result.get("errors").and_then(Value::as_array).is_some_and(|errors| !errors.is_empty())
+    {
+        app.ui.status_error = true;
+        app.ui.status = tl!("Batch finished with errors. Check the error log.").into();
+        alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("Batch finished with errors.")).tone(Tone::Bad, tl!("Check the error log for details.")));
+    }
+}
+
 /// What a family of the hosted dialogs does with each result, and who owns which dialog key.
 pub(crate) mod params {
     use std::path::{Path, PathBuf};
@@ -146,6 +170,7 @@ pub(crate) mod params {
         },
         ParamFamily {
             check: Some(crate::view_cmds::dialogs::batch_check),
+            footer: Some(crate::view_cmds::dialogs::batch_error_action),
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "file.automate.batch", filter_dialog::run)
         },
@@ -349,6 +374,9 @@ pub(crate) mod params {
                     dialog.answer_listing(request.key, files);
                 }
             }
+            if key.as_deref() == Some(super::lens_batch_ui::COMMAND) && footer.as_deref() == Some("lensProfile") {
+                super::lens_batch_ui::choose(app, id);
+            }
             if let (Some(action), Some(footer)) = (footer, family.and_then(|family| family.footer)) {
                 footer(app, ctx, id, &action);
             }
@@ -359,7 +387,7 @@ pub(crate) mod params {
     }
 
     /// Starts the picker a path row asked for, in the folder the row's current path names.
-    fn start_pick(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, request: PathRequest) {
+    pub(crate) fn start_pick(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, request: PathRequest) {
         const PURPOSE: &str = "dialog";
         let current = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| match dialog.fields().get(&request.key) {
             Some(FieldValue::Text(text)) if !text.is_empty() => Some(PathBuf::from(text)),
@@ -825,6 +853,9 @@ pub(crate) mod contact_sheet_ui;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
+mod define_pattern_dialog;
+#[cfg(test)]
+mod define_pattern_dialog_tests;
 pub mod delete_layer_prompt;
 pub mod discard_ui;
 pub mod disk_change_prompt;
@@ -893,6 +924,8 @@ pub mod targa_options_ui;
 #[cfg(test)]
 mod tests;
 pub mod tiff_options_ui;
+#[cfg(test)]
+mod vector_mask_trash_skip_tests;
 pub mod vp_ui;
 pub mod wide_angle_ui;
 
