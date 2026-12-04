@@ -24,6 +24,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 mod frame_drop_filled_tests;
 
+#[cfg(test)]
+#[path = "layers_opacity_history_merge_tests.rs"]
+mod layers_opacity_history_merge_tests;
+
 fn egui_mods(m: Mods) -> egui::Modifiers {
     egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: false, command: m.cmd || m.ctrl }
 }
@@ -480,8 +484,12 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
         },
         LayerPropertyEdit::Opacity(e) | LayerPropertyEdit::Fill(e) => {
             let key = if is_opacity { "opacity" } else { "fill" };
-            // A scrub or slider drag is one undo step: its gesture coalesces its steps.
-            let coalesce = crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e);
+            let coalesce = match (&e, targets) {
+                // Consecutive field commits share an undo step until the layer or property changes.
+                (EditEvent::Set { .. }, [target]) => Some(format!("layer-{key}-field:{}:{}", target.0, app.session.active_layer_changes())),
+                // Scrubs and slider drags keep their own gesture boundaries.
+                _ => crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e),
+            };
             let value = match e {
                 EditEvent::Update { value, .. } => Some(value),
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after),
