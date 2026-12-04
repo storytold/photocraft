@@ -306,6 +306,9 @@ sync_github_name = false
 real_name = "Jason DeBoever"
 sync_github_name = true
 
+[people.yadser]
+real_name = "Sergey Yadryshnikov"
+
 [people.dylanmtaylor]
 sync_github_name = true
 
@@ -359,5 +362,13 @@ real_name = "Sven Lafebre"
 [people.kirubhakaran12]
 sync_github_name = true
 
+[people.qvest-ssels]
+real_name = "Stefan Sels"
+display_name = "tronicum"
+sync_github_name = false
+
 [people.MMexicann]
 display_name = "mexicann"
+
+[people.webglobepl]
+real_name = "Maciej Malinowski"
