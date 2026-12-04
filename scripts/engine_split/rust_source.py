@@ -25,12 +25,16 @@ def repo_path(path):
 
 
 def commit_id(ref):
-    """Resolve one Git commit without interpreting the ref as a command option."""
+    """Resolve one Git commit. The revision goes to `git cat-file --batch-check` on standard input and
+    never into the argument list, so Git cannot read it as an option; it prints the commit ID, or
+    `<revision> missing`."""
+    if not ref or any(c in ref for c in "\r\n\0"):
+        raise ValueError("expected one Git revision")
     result = subprocess.run(
-        ["git", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
-        capture_output=True, text=True, check=True,
+        ["git", "cat-file", "--batch-check=%(objectname)"],
+        input=f"{ref}^{{commit}}\n".encode(), capture_output=True, check=True,
     )
-    oid = result.stdout.strip()
+    oid = result.stdout.decode().strip()
     if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) is None:
         raise ValueError("Git did not resolve the revision to a commit ID")
     return oid
