@@ -61,6 +61,24 @@ struct Launch {
     recovery_grant: Option<String>,
 }
 
+impl Launch {
+    fn from_running_source(package_sha256: String, target_sha256: String, version: String, recovery_grant: Option<String>) -> Result<(Self, File), String> {
+        let running = std::env::current_exe().map_err(problem)?;
+        let source_image = pinned_regular_file(&running)?;
+        let launch = Self {
+            nonce: generate_token().map_err(|error| error.to_string())?,
+            source_pid: std::process::id(),
+            source_created: creation_time(&HPROCESS::GetCurrentProcess())?,
+            source_sha256: sha256_file(&running)?,
+            package_sha256,
+            target_sha256,
+            version,
+            recovery_grant,
+        };
+        Ok((launch, source_image))
+    }
+}
+
 #[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Ready {
@@ -120,25 +138,10 @@ pub(crate) fn start_source(stage: &StagedWindowsPortable, root: &Path, stop: &St
     let ownership = root.join("ownership");
     owner_only::create_private_dir(&ownership, &user).map_err(problem)?;
     let owner = UpdateFileOwnership::new(&ownership).map_err(problem)?;
-    let running = std::env::current_exe().map_err(problem)?;
-    let _source_image = pinned_regular_file(&running)?;
-    let launch = Launch {
-        nonce: generate_token().map_err(|error| error.to_string())?,
-        source_pid: std::process::id(),
-        source_created: creation_time(&HPROCESS::GetCurrentProcess())?,
-        source_sha256: sha256_file(&running)?,
-        package_sha256: stage.package_sha256().into(),
-        target_sha256: stage.executable_sha256().into(),
-        version: stage.version().to_string(),
-        recovery_grant: None,
-    };
+    let (launch, _source_image) =
+        Launch::from_running_source(stage.package_sha256().into(), stage.executable_sha256().into(), stage.version().to_string(), None)?;
     let mut child = stage.spawn_isolated(root, &launch.nonce, OsStr::new(SWITCH), stop, verify_capability)?;
-    let (output, input) = child.take_pipes().ok_or("the update process has no startup pipes")?;
-    let (ready, input, output) = await_ready(&mut child, &launch, BufReader::new(input), output, stop)?;
-    confirm_target_writer(root)?;
-    if child.try_wait().map_err(problem)?.is_some() {
-        return Err("the verified update editor exited after readiness".into());
-    }
+    let (ready, input, output) = await_ready(&mut child, root, &launch, stop)?;
     let channel = ExplicitUpdateChannel::new(launch.nonce.clone())?;
     Ok(ReadySource { child, owner, ready, channel, input, output, install_hold })
 }
@@ -160,11 +163,17 @@ fn verify_capability(image: &Path) -> Result<(), String> {
 
 fn await_ready(
     child: &mut StagedWindowsChild,
+    root: &Path,
     launch: &Launch,
-    mut input: BufReader<ChildStdout>,
-    mut output: ChildStdin,
     stop: &Stop,
 ) -> Result<(Ready, BufReader<ChildStdout>, ChildStdin), String> {
+    let reopening = launch.recovery_grant.is_some();
+    let (mut output, input) = child.take_pipes().ok_or(if reopening {
+        "the reopened editor has no startup pipes"
+    } else {
+        "the update process has no startup pipes"
+    })?;
+    let mut input = BufReader::new(input);
     let frame = bootstrap_frame(launch)?;
     let (send, result) = mpsc::sync_channel(1);
     let deadline = Instant::now() + STARTUP_LIMIT;
@@ -193,6 +202,15 @@ fn await_ready(
                 stop.check()?;
                 if child.try_wait().map_err(problem)?.is_some() {
                     return Err("the verified update editor exited during readiness".into());
+                }
+                confirm_target_writer(root)?;
+                if child.try_wait().map_err(problem)?.is_some() {
+                    let error = if reopening {
+                        "the reopened editor exited before it could restore its work"
+                    } else {
+                        "the verified update editor exited after readiness"
+                    };
+                    return Err(error.into());
                 }
                 return Ok((ready, input, output));
             }

@@ -46,19 +46,8 @@ struct RecoverySession {
 enum RecoveryState {
     Watching { child: Option<StagedWindowsChild>, check_at: Instant },
     Available,
-    Starting(RestartAttempt),
+    Starting(Preparation<ReopenedChild>),
     Held,
-}
-
-struct RestartAttempt {
-    stop: Arc<Stop>,
-    result: Receiver<Result<ReopenedChild, String>>,
-}
-
-impl Drop for RestartAttempt {
-    fn drop(&mut self) {
-        self.stop.cancel();
-    }
 }
 
 impl RecoverySession {
@@ -112,20 +101,9 @@ impl RecoverySession {
         true
     }
 
-    fn begin_reopen(&self, ctx: &egui::Context) -> Result<RestartAttempt, String> {
-        let (send, result) = mpsc::sync_channel(1);
-        let stop = Arc::new(Stop::default());
-        let worker_stop = Arc::clone(&stop);
+    fn begin_reopen(&self, ctx: &egui::Context) -> Result<Preparation<ReopenedChild>, String> {
         let close = self.close.clone();
-        let ctx = ctx.clone();
-        std::thread::Builder::new()
-            .name("photocraft-update-recovery".into())
-            .spawn(move || {
-                let _ = send.send(close.reopen(&worker_stop));
-                ctx.request_repaint();
-            })
-            .map_err(problem)?;
-        Ok(RestartAttempt { stop, result })
+        Preparation::start("photocraft-update-recovery", ctx, move |stop| close.reopen(stop))
     }
 }
 
@@ -165,19 +143,36 @@ pub(crate) struct SourceUpdate {
 }
 
 enum State {
-    Preparing(Preparation),
+    Preparing(Preparation<(ReadySource, String)>),
     Offering { writer: AdmittedSource, result: Receiver<OfferOutcome>, deadline: Instant },
     Retained { writer: AdmittedSource, check_at: Instant },
     RecoveryRequired { writer: AdmittedSource, recovery: Option<RecoverySession> },
     Finished,
 }
 
-struct Preparation {
+struct Preparation<T> {
     stop: Arc<Stop>,
-    result: Receiver<Result<(ReadySource, String), String>>,
+    result: Receiver<Result<T, String>>,
 }
 
-impl Drop for Preparation {
+impl<T: Send + 'static> Preparation<T> {
+    fn start(name: &str, ctx: &egui::Context, prepare: impl FnOnce(&Stop) -> Result<T, String> + Send + 'static) -> Result<Self, String> {
+        let (send, result) = mpsc::sync_channel(1);
+        let stop = Arc::new(Stop::default());
+        let worker_stop = Arc::clone(&stop);
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let _ = send.send(prepare(&worker_stop));
+                ctx.request_repaint();
+            })
+            .map_err(problem)?;
+        Ok(Self { stop, result })
+    }
+}
+
+impl<T> Drop for Preparation<T> {
     fn drop(&mut self) {
         self.stop.cancel();
     }
@@ -192,29 +187,18 @@ impl SourceUpdate {
         let (release, install_hold) = app.prepare_explicit_update()?;
         let source_lease = activity.try_reserve()?;
         let root = activity.root().to_path_buf();
-        let (send, result) = mpsc::sync_channel(1);
-        let stop = Arc::new(Stop::default());
-        let worker_stop = Arc::clone(&stop);
-        let ctx = ctx.clone();
-        std::thread::Builder::new()
-            .name("photocraft-update-preparation".into())
-            .spawn(move || {
-                let prepared = (|| {
-                    worker_stop.check()?;
-                    let user = craft::platform::owner_only::current_user_sid().map_err(problem)?;
-                    if !root.try_exists().map_err(problem)? {
-                        craft::platform::owner_only::create_private_dir(&root, &user).map_err(problem)?;
-                    }
-                    super::verify_private_directory(&root, &user)?;
-                    let http = Http::new(&format!("{}/Update", UPDATE_APP.name))?;
-                    let stage = stage_windows_portable(&UPDATE_APP, &release, &http, &root, &worker_stop, &mut |_| {})?;
-                    start_source(&stage, &root, &worker_stop, install_hold).map(|source| (source, path))
-                })();
-                let _ = send.send(prepared);
-                ctx.request_repaint();
-            })
-            .map_err(problem)?;
-        Ok(Self { state: State::Preparing(Preparation { stop, result }), source_lease: Some(source_lease) })
+        let preparation = Preparation::start("photocraft-update-preparation", ctx, move |stop| {
+            stop.check()?;
+            let user = craft::platform::owner_only::current_user_sid().map_err(problem)?;
+            if !root.try_exists().map_err(problem)? {
+                craft::platform::owner_only::create_private_dir(&root, &user).map_err(problem)?;
+            }
+            super::verify_private_directory(&root, &user)?;
+            let http = Http::new(&format!("{}/Update", UPDATE_APP.name))?;
+            let stage = stage_windows_portable(&UPDATE_APP, &release, &http, &root, stop, &mut |_| {})?;
+            start_source(&stage, &root, stop, install_hold).map(|source| (source, path))
+        })?;
+        Ok(Self { state: State::Preparing(preparation), source_lease: Some(source_lease) })
     }
 
     /// Run on the source editor thread so admission sees the live tabs and writes.

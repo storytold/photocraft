@@ -117,13 +117,7 @@ impl UpdateDocumentClaim {
         if self.handoff_reservation() != expected {
             return Err(invalid("the offered document does not match its file reservation"));
         }
-        let mut registry = self.owner.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
-        if registry.updated_editor.is_some() || registry.receiver_name.is_some() {
-            return Err(invalid("the update file registry already has an editor scope"));
-        }
-        registry.receiver_name = Some(expected.name.clone());
-        registry.receiver_grant = Some(grant_digest);
-        Ok(())
+        self.owner.set_receiver(expected.name.clone(), grant_digest, None)
     }
 }
 
@@ -146,13 +140,17 @@ impl UpdateFileOwnership {
         if !reservation.is_valid() {
             return Err(invalid("the recovered file reservation is invalid"));
         }
+        self.set_receiver(reservation.name, grant_digest, Some(revision))
+    }
+
+    fn set_receiver(&self, name: String, grant_digest: String, recovery_revision: Option<String>) -> io::Result<()> {
         let mut registry = self.0.lock().map_err(|_| io::Error::other("the update file registry stopped"))?;
         if registry.updated_editor.is_some() || registry.receiver_name.is_some() {
             return Err(invalid("the update file registry already has an editor scope"));
         }
-        registry.receiver_name = Some(reservation.name);
+        registry.receiver_name = Some(name);
         registry.receiver_grant = Some(grant_digest);
-        registry.recovery_revision = Some(revision);
+        registry.recovery_revision = recovery_revision;
         Ok(())
     }
 

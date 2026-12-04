@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, TryLockError};
-use std::io::{BufReader, Read as _, Write as _};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use craft::platform::owner_only;
@@ -66,20 +66,12 @@ impl RecoveredClose {
         if close_receipt(&current)? != close_receipt(&self.grant)? || path_exists(&directory.join(CLOSE_NAME))? {
             return Err("the saved update changed or already closed".into());
         }
-        let source = std::env::current_exe().map_err(problem)?;
-        let _pin = pinned_regular_file(&source)?;
-        let source_sha256 = sha256_file(&source)?;
-        let process = winsafe::HPROCESS::GetCurrentProcess();
-        let launch = Launch {
-            nonce: photocraft_automation::security::generate_token().map_err(|error| error.to_string())?,
-            source_pid: std::process::id(),
-            source_created: super::creation_time(&process)?,
-            source_sha256,
-            package_sha256: current.receiver.launch.package_sha256.clone(),
-            target_sha256: current.receiver.launch.target_sha256.clone(),
-            version: current.receiver.launch.version.clone(),
-            recovery_grant: Some(close_receipt(&current)?.grant_digest),
-        };
+        let (launch, _source_image) = Launch::from_running_source(
+            current.receiver.launch.package_sha256.clone(),
+            current.receiver.launch.target_sha256.clone(),
+            current.receiver.launch.version.clone(),
+            Some(close_receipt(&current)?.grant_digest),
+        )?;
         verify_recovery_grant(&directory, &current, &launch)?;
         let image = directory.join(format!("{}.exe", photocraft_ui_egui::UPDATE_APP.id));
         // The receiver must acquire this same lock. If another writer took it first, the
@@ -90,15 +82,7 @@ impl RecoveredClose {
         // A delayed child can still take the writer lease after the readiness timeout.
         // Give the source its process handle even if it cannot confirm the startup.
         child.retain_for_recovery();
-        let confirmation = (|| {
-            let (output, input) = child.take_pipes().ok_or("the reopened editor has no startup pipes")?;
-            let _ = super::await_ready(&mut child, &launch, BufReader::new(input), output, stop)?;
-            confirm_target_writer(&self.root)?;
-            if child.try_wait().map_err(problem)?.is_some() {
-                return Err("the reopened editor exited before it could restore its work".into());
-            }
-            Ok(())
-        })();
+        let confirmation = super::await_ready(&mut child, &self.root, &launch, stop).map(|_| ());
         Ok(ReopenedChild { child, confirmation })
     }
 }
@@ -121,7 +105,7 @@ impl SourceRecovery {
         let grant = read_grant(root)?;
         let image = std::env::current_exe().map_err(problem)?;
         let _image_pin = pinned_regular_file(&image)?;
-        let source_sha256 = craft_update::http::sha256_file(&image)?;
+        let source_sha256 = sha256_file(&image)?;
         let ownership = root.join("ownership");
         super::verify_private_directory(&ownership, &user)?;
         let owner = Self::restore_files(&ownership, &grant, &source_sha256)?;
