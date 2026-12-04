@@ -236,6 +236,27 @@ fn the_chrome_runs_when_what_it_shows_changes() {
     assert!(slot_views(&h, ShellSlot::Title).0 > 0, "an unsaved edit runs the title bar");
 }
 
+/// A command that edits the document runs the panels that show it and replays the title bar and the toolbar, which show
+/// nothing of it once the document is unsaved: an opacity scrub runs one command per step, and the title bar alone (its
+/// menu model) and the toolbar column were a quarter of such a frame.
+#[test]
+fn a_document_edit_replays_the_title_bar_and_the_toolbar() {
+    let mut h = harness();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    for step in 1..=3 {
+        let params = json!({"command": "layer.setProps", "params": {"opacity": 1.0 - f64::from(step) / 10.0}});
+        let (request, _reply) = crate::control::ControlRequest::new("engine.execute", params);
+        let _ = crate::control::handle(h.state_mut(), &ctx, &request);
+        h.run_steps(1);
+        assert!(views_ran(&h, "region_versions::PanelBody<") > 0, "step {step}: the panels that show the layer run");
+        assert_eq!(slot_views(&h, ShellSlot::Title).0, 0, "step {step}: the title bar replays");
+        assert_eq!(views_ran(&h, "toolbar::FooterProps<"), 0, "step {step}: the toolbar footer replays");
+        assert_eq!(views_ran(&h, "Tool>"), 0, "step {step}: the toolbar rail replays");
+    }
+}
+
 /// A dialog closed with Escape runs no command, and the menu bar takes the menu keys again: Alt+F opens the File menu.
 #[test]
 fn the_menu_keys_open_a_menu_after_a_dialog_closes_with_escape() {
