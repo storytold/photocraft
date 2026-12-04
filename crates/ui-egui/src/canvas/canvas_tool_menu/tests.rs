@@ -90,6 +90,14 @@ pub(super) fn pen_clicks(app: &mut PhotocraftApp, at: &[(f64, f64)]) {
     }
 }
 
+/// The open canvas menu's row named `label`: a menu item, not a control of the same name elsewhere on the canvas (the
+/// image task bar's Free Transform button).
+pub(crate) fn menu_row<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, label: &'h str) -> Option<egui_kittest::Node<'h>> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    h.query_all_by_label(label).find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio))
+}
+
 pub(crate) fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     app.sync_views();
     let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_context(app.ctx().clone()).build_ui_state(
@@ -98,7 +106,7 @@ pub(crate) fn harness(mut app: Box<PhotocraftApp>) -> Harness<'static, Box<Photo
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -309,7 +317,7 @@ const ROWS: &[Case] = &[
     row("hand with Alt+Space held", Tool::Hand, Modifiers::ALT, Place::Image, Setup::Plain, Held::AltSpace, Want::Nothing),
     row("brush: picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker),
     row("eraser: picker", Tool::Eraser, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker),
-    row("brush outside the image keeps its picker", Tool::Brush, NO, Place::Pasteboard, Setup::Plain, Held::Nothing, Want::Picker),
+    row("brush outside the image opens the pasteboard menu", Tool::Brush, NO, Place::Pasteboard, Setup::Plain, Held::Nothing, Want::Menu("Pasteboard")),
     row("brush: a press that moved still opens the picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker).by(Gesture::Moved),
     row("brush: a release in the press's frame still opens the picker", Tool::Brush, NO, Place::Image, Setup::Plain, Held::Nothing, Want::Picker)
         .by(Gesture::OneFrame),
@@ -513,8 +521,9 @@ fn type_layer_menu_targets_the_type_under_the_pointer() {
     let ctx = app.ctx().clone();
     let active = |app: &PhotocraftApp| app.session.active().unwrap().active_layer.map(|l| l.0);
     assert_ne!(active(&app), Some(id));
-    // Away from the type, or with a Type Mask tool, nothing opens and nothing is selected.
-    assert!(!open_here(&mut app, Tool::Type, [30.0, 2.0]));
+    // Away from the type the Type tool opens the generic layer menu but selects nothing (#12042);
+    // with a Type Mask tool, nothing opens.
+    assert!(open_here(&mut app, Tool::Type, [30.0, 2.0]));
     assert!(!open_here(&mut app, Tool::HorizontalTypeMask, [16.0, 16.0]));
     assert!(!open_here(&mut app, Tool::Type, [f64::NAN, 16.0]));
     assert_ne!(active(&app), Some(id));
@@ -636,7 +645,8 @@ fn completed_pen_path_right_click_makes_selection() {
 fn pen_menu_finishes_in_progress_path_before_selection() {
     let mut app = app();
     pen_clicks(&mut app, &[(2.0, 2.0), (20.0, 2.0), (20.0, 20.0)]);
-    assert!(app.session.active().unwrap().doc.work_path.is_none());
+    // #12890: the Work Path is in the document while the path is still being drawn.
+    assert_eq!(app.session.active().unwrap().doc.work_path.as_ref().map(|p| p.subpaths[0].knots.len()), Some(3));
     assert!(open_here(&mut app, Tool::Pen, [10.0, 10.0]));
     let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
     assert!(entry_enabled(&app, menu, "path.toSelection"));
@@ -805,12 +815,12 @@ fn crop_menu_rows_act_like_the_options_bar() {
     // Clear empties W x H x Resolution, as the bar's Clear.
     choose(&mut app, &ctx, CROP_CLEAR);
     assert_eq!(app.ui.tool_options.crop.size.width, None);
-    // Overlays: another overlay starts at its first orientation; when it shows.
+    // Overlays: another overlay keeps the orientation counter Triangle and Golden Spiral share (#17673); when it shows.
     app.ui.tool_options.crop.guide = CropGuide::GoldenSpiral;
     app.ui.tool_options.crop.guide_orientation = 2;
     reopen(&mut app);
     choose(&mut app, &ctx, "crop.overlay.triangle");
-    assert_eq!((app.ui.tool_options.crop.guide, app.ui.tool_options.crop.guide_orientation), (CropGuide::Triangle, 0));
+    assert_eq!((app.ui.tool_options.crop.guide, app.ui.tool_options.crop.guide_orientation), (CropGuide::Triangle, 2));
     reopen(&mut app);
     choose(&mut app, &ctx, "crop.overlayShow.never");
     assert_eq!(app.ui.tool_options.crop.guide_show, GuideShow::Never);

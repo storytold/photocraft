@@ -8,6 +8,7 @@ use super::{
 
 mod clipboard;
 mod commands;
+pub(crate) use commands::{refusal_status, translated_refusal};
 #[cfg(not(target_arch = "wasm32"))]
 mod control;
 pub(crate) mod doc_queries;
@@ -75,6 +76,7 @@ impl PhotocraftApp {
             preset_art: Default::default(),
             move_preview: None,
             move_hover: None,
+            move_boundary: None,
             move_distance: None,
             object_finder: None,
             blend_preview: None,
@@ -82,6 +84,7 @@ impl PhotocraftApp {
             reorder_preview_hit: false,
             patch_preview: None,
             cam_preview: None,
+            cam_drag: None,
             data_set_preview: Default::default(),
             held_erase: false,
             last_stroke_end: None,
@@ -92,6 +95,8 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
             live_adjust: None,
+            #[cfg(test)]
+            preview_test_area_multiplier: 1,
             frame: 0,
             notices_live: notices::Live::default(),
             low_memory: crate::memory_warning::Watch::default(),
@@ -116,8 +121,8 @@ impl PhotocraftApp {
             adjust_open: None,
             adjust_session: None,
             properties_hidden: 0,
-            properties_tracked: false,
             dialog_dropper: None,
+            dialog_dropper_tool: None,
             layer_style_child: None,
             color_targets: HashMap::new(),
             color_answers: Vec::new(),
@@ -135,6 +140,7 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             filter_preview_worker: Default::default(),
             redraws: Default::default(),
+            redraw_landed: 0,
             kept: Default::default(),
             color_range: None,
             adjust_preview: None,
@@ -164,6 +170,7 @@ impl PhotocraftApp {
             canvas_hover_layer: None,
             clone_preview: None,
             info_sample: None,
+            info_cmyk_sample: None,
             os_clip_sig: None,
             os_clip_svg: None,
             clip_unmirrored: true,
@@ -173,6 +180,7 @@ impl PhotocraftApp {
             transform_preview: None,
             transform_area: None,
             transform_preparing: None,
+            placed_box_memo: None,
             move_mods: Default::default(),
             nudge_bundle: Default::default(),
             style_preview: None,
@@ -188,6 +196,7 @@ impl PhotocraftApp {
             wide_angle: None,
             color_picker_live: Vec::new(),
             after_transform_commit: None,
+            raw_options_check: None,
             tone_hist: None,
             doc_hist: None,
             doc_hist_preview: None,
@@ -268,6 +277,9 @@ impl eframe::App for PhotocraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
+        if let Some(at_exit) = self.services.at_exit.take() {
+            at_exit();
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -353,3 +365,6 @@ mod apply_data_set_alert_tests;
 
 #[cfg(test)]
 mod apply_data_set_missing_file_tests;
+
+#[cfg(test)]
+mod exit_hook_tests;

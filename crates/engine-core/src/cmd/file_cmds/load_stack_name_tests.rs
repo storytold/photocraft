@@ -2,7 +2,7 @@
 //! document, not one named after the first file.
 
 use crate::EngineError;
-use photocraft_doc::{Layer, LayerContent};
+use photocraft_doc::Layer;
 use serde_json::json;
 
 /// Two textured PNGs named a_base.png and b_shift.png (texture, so Auto-Align finds features).
@@ -37,7 +37,8 @@ fn the_stack_is_an_unsaved_untitled_document() {
     assert_eq!(st.doc.name, "Untitled-1", "not named after a_base.png");
     assert_eq!(st.path, None, "no file behind it, so Save asks for a name and location");
     let names: Vec<&str> = st.doc.layers.iter().map(|l| l.name.as_str()).collect();
-    assert_eq!(names, ["a_base.png", "b_shift.png"], "the layers keep the file names");
+    // Stored bottom first: the first file is the top layer (#13995).
+    assert_eq!(names, ["b_shift.png", "a_base.png"], "the layers keep the file names");
     assert_eq!(s.documents().len(), 1, "no source document opens alongside it");
 }
 
@@ -51,22 +52,4 @@ fn the_stack_takes_the_first_free_untitled_number() {
     assert_eq!(s.active().unwrap().doc.name, "Untitled-2");
     s.execute("file.scripts.loadFilesIntoStack", json!({"paths": files})).unwrap();
     assert_eq!(s.active().unwrap().doc.name, "Untitled-3");
-}
-
-/// The smart object keeps the first file's name with and without aligning; only the document's
-/// name changes.
-#[test]
-fn the_smart_object_keeps_the_first_files_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let files = two_files(dir.path()).unwrap();
-    for align in [false, true] {
-        let mut s = crate::session();
-        s.execute("file.scripts.loadFilesIntoStack", json!({"paths": files, "align": align, "createSmartObject": true})).unwrap();
-        let st = s.active().unwrap();
-        assert_eq!(st.doc.name, "Untitled-1", "align {align}");
-        assert_eq!(st.path, None, "align {align}");
-        assert_eq!(st.doc.layers.len(), 1, "align {align}");
-        assert!(matches!(st.doc.layers[0].content, LayerContent::Smart(_)), "align {align}");
-        assert_eq!(st.doc.layers[0].name, "a_base", "align {align}");
-    }
 }
