@@ -290,9 +290,11 @@ pub fn select_projected(s: &mut Session, p: &Value) -> Result<Value> {
     // With neither anti-aliasing nor a feather the edge stays hard through the reprojection.
     let hard = !b(p, "antiAlias", true) && feather <= 0.0;
     let regions = reproject(&mask, view, &proj, iw, ih, hard);
-    let label = if regions.is_empty() && mode == SelectionMode::Replace { "Deselect" } else { label };
+    // The step is named for what it did: a result with nothing selected, from a selection that was there, is a deselect.
+    let next = combine(st.doc.selection.as_ref(), &regions, mode);
+    let label = if next.is_none() && (st.doc.selection.is_some() || mode == SelectionMode::Replace) { "Deselect" } else { label };
     let selected = s.edit(label, |doc, _| {
-        doc.selection = combine(doc.selection.as_ref(), &regions, mode);
+        doc.selection = next;
         Ok(doc.selection.is_some())
     })?;
     Ok(json!({ "selected": selected }))
@@ -383,6 +385,15 @@ mod tests {
             m.read_pixel(x, y, &mut v);
             v[0]
         })
+    }
+
+    #[test]
+    fn an_empty_intersection_is_a_deselect() {
+        let mut s = doc();
+        s.execute(CMD, json!({"kind": "rect", "rect": [80, 80, 120, 120], "projection": view(0.0)})).unwrap();
+        s.execute(CMD, json!({"kind": "rect", "rect": [10, 10, 20, 20], "mode": "intersect", "projection": view(0.0)})).unwrap();
+        assert!(s.active().unwrap().doc.selection.is_none());
+        assert_eq!(s.active().unwrap().history.undo_label(), Some("Deselect"));
     }
 
     #[test]
