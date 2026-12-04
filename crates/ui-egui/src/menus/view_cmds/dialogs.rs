@@ -605,6 +605,14 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 8.0, 0)),
         batch_errors_row(&unowned),
     ]);
+    // A row's change, by the user, automation or a host answer, drops the recorded value it could not hold.
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            let kept = batch_kept_key(&row.key);
+            if BATCH_FORM_KEYS.contains(&row.key.as_str()) { row.resets([kept]) } else { row }
+        })
+        .collect();
     Some((rows, DialogFields::new()))
 }
 
@@ -615,8 +623,12 @@ const BATCH_ERRORS: &str = "__batchErrors";
 const BATCH_LOG_PICK: &str = "batch.errorLog";
 const BATCH_RECORDED_ERRORS: &str = "__batchRecordedErrors";
 /// Recorded values a row of this form cannot hold (an action that is not loaded, an input list, a file type
-/// the File Type row does not offer), each `{key: {"recorded": value, "shown": the row's opening value}}`.
-const BATCH_KEPT: &str = "__batchKept";
+/// the File Type row does not offer), each under `__batchKept/<row key>` until that row changes.
+const BATCH_KEPT: &str = "__batchKept/";
+
+fn batch_kept_key(key: &str) -> String {
+    format!("{BATCH_KEPT}{key}")
+}
 
 /// `carried` are recorded keys with no row of their own: this row holds them, untouched, beside its own.
 fn batch_errors_row(carried: &[String]) -> Param {
@@ -647,7 +659,8 @@ fn batch_errors_row(carried: &[String]) -> Param {
         .response
     })
     .opens_with(FieldValue::Text("stop".into()))
-    .companions(["errorLog", "stopOnError", "includeNonImages", BATCH_RECORDED_ERRORS, BATCH_KEPT])
+    .companions(["errorLog", "stopOnError", "includeNonImages", BATCH_RECORDED_ERRORS])
+    .companions(BATCH_FORM_KEYS.iter().map(|key| batch_kept_key(key)))
     .companions(carried.iter().cloned())
     .on_set(|fields, key, value| {
         if matches!(key, "stopOnError" | "includeNonImages") || key == BATCH_RECORDED_ERRORS {
@@ -657,10 +670,7 @@ fn batch_errors_row(carried: &[String]) -> Param {
             fields.set(key, FieldValue::Json(value.clone()));
             return Ok(());
         }
-        if key == BATCH_KEPT {
-            if !value.is_object() {
-                return Err(format!("{key} must be an object"));
-            }
+        if key.starts_with(BATCH_KEPT) {
             fields.set(key, FieldValue::Json(value));
             return Ok(());
         }
@@ -715,33 +725,22 @@ pub(crate) fn batch_recorded_values(values: &mut Value) {
 }
 
 /// A recorded value its row refused (`refused`, from filling the recorded editor) must not be replaced by the
-/// row's default when the editor is confirmed unedited: remember it with the value the row opened on.
+/// row's default when the editor is confirmed with that row never changed: keep it until the row changes.
 pub(crate) fn batch_keep_refused(app: &mut PhotocraftApp, dialog: DialogId, refused: Vec<(String, Value)>) {
-    use craft::ui::patterns::form_dialogs::HostedParamDialog;
-    let Some(form) = app.framework.dialogs.get_by_id::<HostedParamDialog>(dialog) else { return };
-    let shown = serde_json::to_value(form.fields()).unwrap_or(Value::Null);
-    let kept: serde_json::Map<String, Value> = refused
-        .into_iter()
-        .filter(|(key, _)| BATCH_FORM_KEYS.contains(&key.as_str()))
-        .map(|(key, recorded)| {
-            let shown = shown.get(&key).cloned().unwrap_or(Value::Null);
-            (key, json!({"recorded": recorded, "shown": shown}))
-        })
-        .collect();
-    if !kept.is_empty() {
-        let ctx = app.ctx().clone();
-        let _ = app.framework.dialogs.set_json_field(&ctx, dialog, BATCH_KEPT, Value::Object(kept));
+    let ctx = app.ctx().clone();
+    // A recorded null is no value: the row's own opening value (a set's None, #20048) stands for it.
+    for (key, recorded) in refused.into_iter().filter(|(key, recorded)| BATCH_FORM_KEYS.contains(&key.as_str()) && !recorded.is_null()) {
+        let _ = app.framework.dialogs.set_json_field(&ctx, dialog, &batch_kept_key(&key), recorded);
     }
 }
 
 /// Only the Batch form translates the Errors choice. Script defaults and recorded ATN policy stay engine-owned.
 pub(crate) fn batch_error_params(map: &mut serde_json::Map<String, Value>) {
-    if let Some(Value::Object(kept)) = map.remove(BATCH_KEPT) {
-        for (key, kept) in kept {
-            // A row still on the value it opened with was not edited: its recorded value stands.
-            if map.get(&key).unwrap_or(&Value::Null) == kept.get("shown").unwrap_or(&Value::Null) {
-                map.insert(key, kept.get("recorded").cloned().unwrap_or(Value::Null));
-            }
+    // A kept value is still here only while its row was never changed: the recorded value stands.
+    let kept: Vec<String> = map.keys().filter(|key| key.starts_with(BATCH_KEPT)).cloned().collect();
+    for kept in kept {
+        if let (Some(recorded), Some(key)) = (map.remove(&kept), kept.strip_prefix(BATCH_KEPT)) {
+            map.insert(key.to_owned(), recorded);
         }
     }
     let logging = map.remove(BATCH_ERRORS).and_then(|value| value.as_str().map(|s| s == "log")).unwrap_or(false);

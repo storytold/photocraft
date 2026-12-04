@@ -537,3 +537,13 @@ fn an_edited_row_replaces_the_recorded_value_it_could_not_hold() {
     assert_eq!(params(&h, id)["format"], "png");
     assert_eq!(params(&h, id)["input"], "elsewhere");
 }
+
+#[test]
+fn a_row_changed_back_to_its_opening_value_sends_that_value_not_the_recorded_one() {
+    let mut h = harness(None);
+    let id = recorded_editor(&mut h, &json!({"input":["a.png"],"output":"out","action":"Invert","format":"exr"}));
+    set(&mut h, id, "format", json!("png"));
+    set(&mut h, id, "format", json!("same"));
+    assert_eq!(params(&h, id)["format"], "same", "the user's final Same as Source stands");
+    assert_eq!(params(&h, id)["input"], json!(["a.png"]), "an unchanged row still keeps its recorded value");
+}
