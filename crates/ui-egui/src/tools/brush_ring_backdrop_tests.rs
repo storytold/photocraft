@@ -127,3 +127,23 @@ fn a_stroke_keeps_its_starting_look() {
     h.run_steps(2);
     assert_eq!(tone(&mut h, 60.0, 150.0), RingTone::Light, "after the stroke the ring reads the black again");
 }
+
+/// A view scrolled past the integer range puts the hotspot on a pixel beyond `i64::MAX`: the ring still reads only
+/// pasteboard instead of overflowing the sampled area.
+#[test]
+fn a_hotspot_past_the_integer_range_reads_pasteboard() {
+    let mut h = harness(json!({}), 40.0);
+    fill(&mut h, None, "#ffffff");
+    let at = screen(&h, 200.5, 150.5);
+    for center in [[1e20, 1e20], [-1e20, -1e20]] {
+        let v = &mut h.state_mut().ui.views[0];
+        v.center = center;
+        v.clear_pending();
+        h.run_steps(2);
+        h.event(egui::Event::PointerMoved(at + vec2(7.0, 0.0)));
+        h.run_steps(2);
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(2);
+        assert_eq!(shown(&h), RingTone::Light, "the view centred on {center:?}");
+    }
+}

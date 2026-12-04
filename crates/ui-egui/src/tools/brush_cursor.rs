@@ -198,10 +198,10 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     let side = i64::from(reach) * 2 + 1;
     let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     let area = photocraft_geom::Rect::new(
-        clamp(pixel[0] - i64::from(reach)),
-        clamp(pixel[1] - i64::from(reach)),
-        clamp(pixel[0] + i64::from(reach) + 1),
-        clamp(pixel[1] + i64::from(reach) + 1),
+        clamp(pixel[0].saturating_sub(i64::from(reach))),
+        clamp(pixel[1].saturating_sub(i64::from(reach))),
+        clamp(pixel[0].saturating_add(i64::from(reach) + 1)),
+        clamp(pixel[1].saturating_add(i64::from(reach) + 1)),
     );
     let shown = area.intersect(&st.doc.bounds());
     let light = if shown.is_empty() {
