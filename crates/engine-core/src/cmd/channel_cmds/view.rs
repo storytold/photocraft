@@ -33,6 +33,10 @@ pub struct ChannelView {
     /// Visible alpha channels (missing entries are hidden).
     pub alpha_visible: Vec<bool>,
     pub quick_mask_hidden: bool,
+    /// Every ink of a Multichannel document is targeted together, as every colour channel is while
+    /// the composite is targeted in RGB (#19850). `target` is then the first ink, and pixel commands
+    /// run on each ink plate in turn (`ink_fan_out`). Targeting a row clears it.
+    pub all_inks: bool,
     /// ⌥-click view of the active layer's mask (#196); see [`crate::mask_view_cmds`].
     pub layer_mask: Option<crate::mask_view_cmds::LayerMaskView>,
 }
@@ -88,9 +92,14 @@ pub(crate) fn fix_view(st: &mut DocState) {
     let active = st.active_layer.and_then(|id| st.doc.layer(id));
     let missing_layer_mask = active.is_none_or(|l| l.mask.is_none());
     let missing_vector_mask = active.is_none_or(|l| l.vector_mask.is_none());
+    let multichannel = st.doc.mode == ColorMode::Multichannel;
+    let st_inks: Vec<bool> = st.doc.channels.iter().map(|c| c.spot.is_some()).collect();
     {
         let v = &mut st.channel_view;
         v.alpha_visible.truncate(n);
+        if v.all_inks && !(multichannel && matches!(v.target, ChannelTarget::Alpha(i) if st_inks.get(i).copied().unwrap_or(false))) {
+            v.all_inks = false;
+        }
         v.color_hidden.truncate(colors);
         v.selected_colors.retain(|k| *k < colors);
         match v.target {
