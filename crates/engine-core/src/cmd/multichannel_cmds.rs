@@ -121,7 +121,7 @@ fn inks_of(doc: &Document) -> Vec<(String, Color, Vec<f32>)> {
 }
 
 fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
-    // The conversion retargets the Channels view; undo brings back the view it started from.
+    // The conversion changes the Channels view (every ink's eye comes on); undo brings back the view it started from.
     let view_before = crate::channel_cmds::view_before_step(s);
     let Some((old, view)) = s.active().map(|st| (st.doc.channels.len(), (st.channel_view.target, st.channel_view.alpha_visible.clone()))) else {
         return Err(EngineError::NoDocument);

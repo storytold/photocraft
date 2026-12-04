@@ -80,16 +80,20 @@ fn a_document_with_a_single_channel_keeps_todays_behaviour() {
 }
 
 #[test]
-fn undoing_the_conversion_gives_back_the_composite_target() {
-    // The conversion targets the first ink when the composite was the target. Undo brings the RGB
-    // document back with its alpha channel at index 0 again: the composite is the target there,
-    // not that alpha channel (an edit after the undo would otherwise paint into it).
+fn undoing_the_conversion_gives_back_the_channels_view() {
+    // The conversion turns every ink's eye on. Undo brings the RGB document back with its alpha
+    // channel at index 0 again: the view is the one from before the conversion, composite target
+    // and the alpha channel's own eye, not what the conversion left behind.
     let mut s = document("rgb", 8);
     s.execute("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": "Alpha 1", "visible": false})).unwrap();
     let before = s.active().unwrap().channel_view.clone();
     convert(&mut s);
-    assert!(matches!(s.active().unwrap().channel_view.target, ChannelTarget::Alpha(0)), "the first ink is the target after the conversion");
+    assert!(matches!(s.active().unwrap().channel_view.target, ChannelTarget::Composite), "the target does not move in the conversion");
+    let view = &s.active().unwrap().channel_view;
+    assert_eq!((0..3).filter(|i| view.alpha_shown(*i)).count(), 3, "every ink's eye is on after the conversion");
+    assert!(!view.alpha_shown(3), "and the alpha channel keeps the eye it had: off");
     s.execute("edit.undo", json!({})).unwrap();
     let st = s.active().unwrap();
     assert_eq!(st.doc.channels.len(), 1, "undo gives back the RGB document and its alpha channel");
