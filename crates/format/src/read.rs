@@ -42,10 +42,29 @@ pub fn read_file_limited(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     read_path(path, READ_CHUNK, max.min(MAX_OPEN_BYTES))
 }
 
+/// The first `max` bytes of `path` (all of a shorter file) and the length of the whole file, without
+/// reading the rest. It refuses what [`read_file`] refuses: anything but a regular file, and a file over
+/// [`MAX_OPEN_BYTES`].
+pub fn read_head(path: &Path, max: u64) -> io::Result<(Vec<u8>, u64)> {
+    let (f, len) = open_regular(path)?;
+    if len > MAX_OPEN_BYTES {
+        return Err(too_large(MAX_OPEN_BYTES));
+    }
+    let head = len.min(max);
+    let bytes = read_all_with(&mut f.take(head), head, READ_CHUNK, head)?;
+    Ok((bytes, len))
+}
+
 /// [`read_file_with`] with a chosen total limit (tests use small ones).
 fn read_path(path: &Path, chunk: usize, max: u64) -> io::Result<Vec<u8>> {
+    let (mut f, len) = open_regular(path)?;
+    read_all_with(&mut f, len, chunk, max)
+}
+
+/// Opens the regular file at `path` without blocking on anything else, with its length.
+fn open_regular(path: &Path) -> io::Result<(std::fs::File, u64)> {
     #[cfg(unix)]
-    let (mut f, metadata) = {
+    let (f, metadata) = {
         use rustix::fs::{Mode, OFlags, open};
         let fd = open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map_err(io::Error::from)?;
         let f = std::fs::File::from(fd);
@@ -57,7 +76,7 @@ fn read_path(path: &Path, chunk: usize, max: u64) -> io::Result<Vec<u8>> {
         (f, metadata)
     };
     #[cfg(not(unix))]
-    let (mut f, metadata) = {
+    let (f, metadata) = {
         let f = std::fs::File::open(path)?;
         let metadata = f.metadata()?;
         if !metadata.is_file() {
@@ -65,8 +84,7 @@ fn read_path(path: &Path, chunk: usize, max: u64) -> io::Result<Vec<u8>> {
         }
         (f, metadata)
     };
-    let len = metadata.len();
-    read_all_with(&mut f, len, chunk, max)
+    Ok((f, metadata.len()))
 }
 
 /// Read `reader` to its end in reads of at most [`READ_CHUNK`] bytes, for an already open file
