@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn provider_resource_names_stay_complete_in_palette_search_and_recents() {
-        let french = crate::i18n::Lang::from_code("fr").unwrap();
+        let french = crate::i18n::fixture_lang("fr", "\tFile\tFichier\n");
         let provider = crate::file_providers::Host::default();
         provider.set_session("palette-provider-instance".into()).unwrap();
         let connection = provider.connect("storage".into(), "Example Storage".into(), "account".into()).unwrap();
@@ -115,10 +115,12 @@ mod tests {
         for (id, name) in names {
             let command = CommandRef::new(format!("file.openProviderRecent.{id}"));
             let entry = listed.iter().find(|entry| entry.command() == &command).expect("provider palette entry");
+            assert_eq!(entry.path().first().map(|label| label.as_str()), Some("Fichier"));
             assert_eq!(entry.label().as_str(), name);
             assert_eq!(entry.english().map_or(entry.label().as_str(), |label| label.as_str()), name);
             CommandPalette::remember(&mut recents, command);
         }
+        assert_eq!(recents.len(), names.len());
         for command in recents {
             let entry = listed.iter().find(|entry| entry.command() == &command).unwrap();
             let resource = names.iter().find(|(id, _)| command.id == format!("file.openProviderRecent.{id}")).unwrap();
