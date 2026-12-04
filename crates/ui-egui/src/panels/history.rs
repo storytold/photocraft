@@ -58,8 +58,8 @@ fn current_key(app: &PhotocraftApp) -> Option<HistoryKey> {
     st.history.row_id(st.history.past_len()).map(HistoryKey::State)
 }
 
-/// The row that is the History Brush's source.
-fn source_key(st: &photocraft_engine::DocState) -> Option<HistoryKey> {
+/// The row that is the History Brush's source: the open snapshot by default (#12845).
+pub(crate) fn source_key(st: &photocraft_engine::DocState) -> Option<HistoryKey> {
     match photocraft_engine::history_source_cmds::source(st)? {
         HistorySource::State(row) => st.history.row_id(row).map(HistoryKey::State),
         HistorySource::Snapshot(id) => Some(HistoryKey::Snapshot(id)),
@@ -224,7 +224,7 @@ pub(crate) fn step_icon(step: &str) -> IconId {
         // Applying a patch edits pixels; only the Patch tool's lasso is a selection step.
         "Patch Selection" => "adjustments",
         // The Layers panel's controls (layer.setProps).
-        "Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
+        "Master Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
         s if s.contains("Layer") => "layers",
         s if s.contains("Select") || s.contains("Marquee") || s.contains("Deselect") || s.contains("Lasso") => "rect_dashed",
         // The selections the Patch tool draws (select.lasso's historyName).
@@ -270,3 +270,7 @@ fn forget_stale_selection(app: &mut PhotocraftApp) {
         app.ui.history_snapshot = None;
     }
 }
+
+#[cfg(test)]
+#[path = "layers_opacity_history_name_tests.rs"]
+mod layers_opacity_history_name_tests;
