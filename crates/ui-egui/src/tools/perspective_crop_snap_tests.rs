@@ -19,6 +19,8 @@ fn app(snap: bool, document_bounds: bool) -> Box<PhotocraftApp> {
     app.ui.tool = Tool::PerspectiveCrop;
     app.ui.extras.snap = snap;
     app.ui.view.snap_to.document_bounds = document_bounds;
+    // The pixel layer's contextual task bar (#16751) would sit over pasteboard drags below the 200x150 canvas.
+    app.ui.panels.context_task_bar = false;
     app
 }
 
