@@ -2,6 +2,7 @@
 
 use photocraft_doc::{Path, Subpath};
 use photocraft_geom::Point;
+use photocraft_raster::Interrupt;
 
 /// A flattened subpath.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -12,6 +13,9 @@ pub struct Polyline {
     pub knot: Vec<bool>,
     pub closed: bool,
 }
+
+/// One straight piece of a polyline: its start, its end and its length.
+type Piece = ((f64, f64), (f64, f64), f64);
 
 impl Polyline {
     fn push(&mut self, p: (f64, f64), knot: bool) {
@@ -26,6 +30,61 @@ impl Polyline {
         }
         self.pts.push(p);
         self.knot.push(knot);
+    }
+
+    /// The pieces with a length, in order (a closed polyline's closing piece last): (start, end, length).
+    fn pieces(&self) -> Vec<Piece> {
+        let closing = if self.closed && self.pts.len() > 1 { self.pts.last().zip(self.pts.first()).map(|(a, b)| (*a, *b)) } else { None };
+        self.pts
+            .windows(2)
+            .map(|w| (w[0], w[1]))
+            .chain(closing)
+            .map(|(a, b)| (a, b, (b.0 - a.0).hypot(b.1 - a.1)))
+            .filter(|(_, _, len)| len.is_finite() && *len > 0.0)
+            .collect()
+    }
+
+    /// The length along the polyline, its closing piece included; pieces too long to measure count as 0.
+    pub fn length(&self) -> f64 {
+        self.pieces().iter().map(|(_, _, len)| len).sum()
+    }
+
+    /// The point and unit direction at each arc length of `at` (best in increasing order), measured from the first
+    /// point and clamped to the polyline. A polyline without length points along +x from its first point; an empty one
+    /// has no points.
+    pub fn sample(&self, at: &[f64]) -> Vec<((f64, f64), (f64, f64))> {
+        let Some(&first) = self.pts.first() else { return Vec::new() };
+        let pieces = self.pieces();
+        if pieces.is_empty() {
+            return at.iter().map(|_| (first, (1.0, 0.0))).collect();
+        }
+        let (mut i, mut start) = (0, 0.0);
+        at.iter()
+            .map(|&s| {
+                let s = if s.is_finite() { s.max(0.0) } else { 0.0 };
+                // Back to the first piece for a request before the current piece, or at its start once the cursor
+                // moved: a point on a corner takes the piece that ends there, in any order of requests.
+                if s < start || (s == start && i > 0) {
+                    (i, start) = (0, 0.0);
+                }
+                while i + 1 < pieces.len() && s > start + pieces[i].2 {
+                    start += pieces[i].2;
+                    i += 1;
+                }
+                let (a, b, len) = pieces[i];
+                let t = ((s - start) / len).clamp(0.0, 1.0);
+                let dir = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+                // The ends exactly: far from the origin the blend loses the near end's digits.
+                let point = if t <= 0.0 {
+                    a
+                } else if t >= 1.0 {
+                    b
+                } else {
+                    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+                };
+                (point, dir)
+            })
+            .collect()
     }
 }
 
@@ -145,12 +204,14 @@ pub(crate) const MAX_PATH_POINTS: usize = 1 << 20;
 
 /// How much to coarsen the curves of `subpaths` at `tol` so the whole path stays within
 /// [`MAX_PATH_POINTS`]: the share of each curve's pieces to keep (1 = all of them).
-fn piece_scale<'a>(subpaths: impl IntoIterator<Item = &'a Subpath>, tol: f64) -> f64 {
+fn piece_scale<'a>(subpaths: impl IntoIterator<Item = &'a Subpath>, tol: f64, ctl: &Interrupt) -> Option<f64> {
     // Subpath starts and straight segments take one point each and cannot be coarsened.
     let (mut fixed, mut curves) = (0usize, 0usize);
     for s in subpaths {
+        ctl.check().ok()?;
         fixed = fixed.saturating_add(1);
         for seg in s.segments() {
+            ctl.check().ok()?;
             if is_line(&seg) {
                 fixed = fixed.saturating_add(1);
             } else {
@@ -159,22 +220,24 @@ fn piece_scale<'a>(subpaths: impl IntoIterator<Item = &'a Subpath>, tol: f64) ->
         }
     }
     let total = fixed.saturating_add(curves);
-    if total <= MAX_PATH_POINTS { 1.0 } else { MAX_PATH_POINTS as f64 / total as f64 }
+    Some(if total <= MAX_PATH_POINTS { 1.0 } else { MAX_PATH_POINTS as f64 / total as f64 })
 }
 
 /// Flattens one subpath. Closed subpaths do not repeat the first point at the end. A hostile
 /// subpath is flattened more coarsely so it stays within a bounded number of points.
 pub fn flatten_subpath(s: &Subpath, tol: f64) -> Polyline {
-    flatten_scaled(s, tol, piece_scale([s], tol))
+    let ctl = &Interrupt::NONE;
+    flatten_scaled(s, tol, piece_scale([s], tol, ctl).unwrap_or(1.0), ctl).unwrap_or_default()
 }
 
 /// [`flatten_subpath`] keeping the share `scale` of each curve's pieces (at least one).
-fn flatten_scaled(s: &Subpath, tol: f64, scale: f64) -> Polyline {
+fn flatten_scaled(s: &Subpath, tol: f64, scale: f64, ctl: &Interrupt) -> Option<Polyline> {
     let mut out = Polyline { closed: s.closed, ..Default::default() };
     if let Some(k) = s.knots.first() {
         out.push((k.anchor.x, k.anchor.y), true);
     }
     for seg in &s.segments() {
+        ctl.check().ok()?;
         if is_line(seg) {
             out.push((seg[3].x, seg[3].y), true);
             continue;
@@ -182,6 +245,9 @@ fn flatten_scaled(s: &Subpath, tol: f64, scale: f64) -> Polyline {
         let n = pieces(seg, tol);
         let n = if scale < 1.0 { ((n as f64 * scale) as usize).max(1) } else { n };
         for j in 1..=n {
+            if j % 256 == 0 {
+                ctl.check().ok()?;
+            }
             out.push(eval(seg, j as f64 / n as f64), j == n);
         }
     }
@@ -193,14 +259,19 @@ fn flatten_scaled(s: &Subpath, tol: f64, scale: f64) -> Polyline {
             out.knot[0] = true;
         }
     }
-    out
+    Some(out)
 }
 
 /// Flattens every subpath (see [`flatten_subpath`]); a hostile path is flattened more coarsely
 /// so the whole path stays within a bounded number of points.
 pub fn flatten_path(p: &Path, tol: f64) -> Vec<Polyline> {
-    let scale = piece_scale(&p.subpaths, tol);
-    p.subpaths.iter().map(|s| flatten_scaled(s, tol, scale)).collect()
+    flatten_path_with(p, tol, &Interrupt::NONE).unwrap_or_default()
+}
+
+/// [`flatten_path`] with cancellation checks during point budgeting and tessellation.
+pub fn flatten_path_with(p: &Path, tol: f64, ctl: &Interrupt) -> Option<Vec<Polyline>> {
+    let scale = piece_scale(&p.subpaths, tol, ctl)?;
+    p.subpaths.iter().map(|s| flatten_scaled(s, tol, scale, ctl)).collect()
 }
 
 #[cfg(test)]
@@ -285,6 +356,24 @@ mod tests {
     }
 
     #[test]
+    fn sampling_by_arc_length_gives_the_same_point_in_any_order() {
+        let line = Polyline { pts: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], knot: vec![true; 3], closed: false };
+        assert_eq!(line.length(), 20.0);
+        let alone = line.sample(&[10.0]);
+        assert_eq!(alone, [((10.0, 0.0), (1.0, 0.0))], "a corner takes the piece that ends there");
+        assert_eq!(line.sample(&[15.0, 10.0])[1], alone[0], "also after a later request");
+        assert_eq!(line.sample(&[15.0, 5.0, 25.0]), [((10.0, 5.0), (0.0, 1.0)), ((5.0, 0.0), (1.0, 0.0)), ((10.0, 10.0), (0.0, 1.0))]);
+        // Closed, the closing piece counts.
+        let closed = Polyline { closed: true, ..line };
+        assert_eq!(closed.length(), 20.0 + 200f64.sqrt());
+        // A piece from far away ends on its end point, not where the far start's precision rounds it to.
+        let far = Polyline { pts: vec![(1e16, 0.0), (1.0, 0.0)], knot: vec![true; 2], closed: false };
+        let [(end, dir)] = far.sample(&[far.length()])[..] else { panic!("one sample") };
+        assert_eq!(end, (1.0, 0.0));
+        assert!(dir.0 < 0.0, "still heading back towards the origin");
+    }
+
+    #[test]
     fn hostile_curves_flatten_within_the_point_budget() {
         // Unvalidated paths (a vector mask from a file, an imported SVG) can carry handles far
         // outside the canvas: each of these segments alone asks for the 65536-piece cap, so the
@@ -303,6 +392,6 @@ mod tests {
         assert_eq!(flatten_subpath(&path.subpaths[0], 0.01).pts.len(), points);
         // Ordinary paths are flattened exactly as before.
         let circle = shapes::ellipse(0.0, 0.0, 200.0, 200.0);
-        assert_eq!(flatten_path(&circle, 0.01)[0], flatten_scaled(&circle.subpaths[0], 0.01, 1.0));
+        assert_eq!(flatten_path(&circle, 0.01)[0], flatten_scaled(&circle.subpaths[0], 0.01, 1.0, &Interrupt::NONE).unwrap());
     }
 }
