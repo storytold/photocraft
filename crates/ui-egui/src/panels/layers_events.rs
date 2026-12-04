@@ -630,7 +630,9 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
         actions.push((command.to_string(), params));
         return;
     }
-    if command == layers_tree::SELECT_PIXELS {
+    if let Some(kind) = command.strip_prefix(layers_tree::REPLACE_ADJUSTMENT) {
+        actions.push(("layer.replaceAdjustment".into(), json!({"layer": id.0, "kind": kind})));
+    } else if command == layers_tree::SELECT_PIXELS {
         actions.push(("select.loadSelection".into(), layers_tree::select_pixels(id)));
     } else if let Some(operation) = command.strip_prefix(layers_tree::LOAD_PIXELS) {
         actions.push(("select.loadSelection".into(), json!({"channel": "transparency", "layer": id.0, "operation": operation})));
