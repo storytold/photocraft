@@ -195,6 +195,9 @@ pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
     // A colour that was picked as CMYK shows the inks it was picked as, not what its sRGB stand-in converts to (#4196).
     if let Some(inks) = app.session.tools.picked_role_cmyk(usize::from(background)) {
         dialog = dialog.kept(inks_model(inks));
+    } else if let Some(hsb) = app.session.tools.picked_role_hsb(usize::from(background)) {
+        // A black picked as H 220 S 100 B 0 reopens with that hue and saturation, not H 0 S 0 (#19690).
+        dialog = dialog.kept(ModelValues::new("hsb", &hsb));
     }
     launch(app, dialog, None, if background { PickTarget::Background } else { PickTarget::Foreground })
 }
@@ -395,6 +398,10 @@ fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor) ->
     if let Some(inks) = inks_of(picked) {
         params[format!("{which}Cmyk")] = json!(inks);
     }
+    // The HSB values typed stay with the colour, so black keeps its hue and saturation on a reopen (#19690).
+    if let Some(m) = picked.model.as_ref().filter(|m| m.model == "hsb") {
+        params[format!("{which}Hsb")] = json!(&m.values[..3]);
+    }
     let r = app.run("tools.setColors", params)?;
     if which == "foreground" {
         crate::apply_color::foreground_changed(app, None);
@@ -495,3 +502,7 @@ mod swatch_name_tests;
 #[cfg(test)]
 #[path = "color_picker_eyedropper_tool_tests.rs"]
 mod eyedropper_tool_tests;
+
+#[cfg(test)]
+#[path = "color_picker_hsb_black_reopen_tests.rs"]
+mod hsb_black_reopen_tests;
