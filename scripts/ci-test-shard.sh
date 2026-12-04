@@ -23,18 +23,18 @@ case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) xtask=("$archive/target/debug/xt
 
 # The gate builds the real-file corpus tests in (PHOTOCRAFT_CORPUS_TESTS=1, xtask's CORPUS_FEATURES):
 # they fail when the corpus is missing, so a shard fetches it first (pinned commits, sha256-verified).
-if [ "${PHOTOCRAFT_CORPUS_TESTS:-}" = 1 ]; then
+if [[ "${PHOTOCRAFT_CORPUS_TESTS:-}" = 1 ]]; then
   "${xtask[0]}" corpus --all
 fi
 
 case "${1:-}" in
   "") exec "${xtask[@]}" ;;
   --gpu-shard)
-    if [ "$GATE_SHARDS" -lt 2 ]; then
+    if [[ "$GATE_SHARDS" -lt 2 ]]; then
       echo "::error::--gpu-shard needs at least two shards, got $GATE_SHARDS"
       exit 1
     fi
-    if [ "$GATE_SHARD" = 1 ]; then
+    if [[ "$GATE_SHARD" = 1 ]]; then
       shopt -s nullglob
       icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
       if [[ ${#icds[@]} -eq 0 ]]; then
