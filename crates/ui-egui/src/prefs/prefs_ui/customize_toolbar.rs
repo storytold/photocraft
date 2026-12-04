@@ -166,8 +166,13 @@ impl Move {
     /// or `"extras"`; and either `"into": [group, index]` (join that group before that entry) or `"before": group` (a
     /// group of its own before that group; the list's group count puts it last).
     fn from_json(value: &Value) -> Result<Move, String> {
-        let name = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
-        let grab = match (name("tool"), name("group")) {
+        // A selector that is there must be a tool name: a stray `"group": 42` beside `"tool"` is refused, not ignored.
+        let selector = |key: &str| match value.get(key) {
+            None => Ok(None),
+            Some(Value::String(name)) => Ok(Some(name.clone())),
+            Some(other) => Err(format!("field `move`: `{key}` takes a tool name, not {other}")),
+        };
+        let grab = match (selector("tool")?, selector("group")?) {
             (Some(tool), None) => Grab::Tool(tool),
             (None, Some(tool)) => Grab::Group(tool),
             _ => return Err("field `move` names either a `tool` or a `group` (by one of its tools)".into()),
@@ -414,6 +419,8 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
         Some(Grab::Tool(_)) => true,
         None => false,
     };
+    // The line the list's own drag is over this pass, with the dragged row, as its drop test saw it.
+    let over = std::cell::Cell::new(None);
     let out = List::<usize>::new(label(title))
         .min_rows(shown_rows)
         .max_rows(shown_rows)
@@ -423,7 +430,13 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
         .drag_preview(RowPreview::None)
         .reorder(ReorderRule::new())
         .can_drag(|key| grabs.get(*key).is_some_and(Option::is_some))
-        .accepts(|drag: &ListDrag<usize>, _, insert| lands(grabs.get(drag.grabbed).and_then(Option::as_ref), insert))
+        .accepts(|drag: &ListDrag<usize>, _, insert| {
+            let takes = lands(grabs.get(drag.grabbed).and_then(Option::as_ref), insert);
+            if takes {
+                over.set(Some((drag.grabbed, insert)));
+            }
+            takes
+        })
         .drag_payload(move |drag: &ListDrag<usize>| payloads.get(drag.grabbed).cloned().flatten().map(|grab| Carried { from: side, grab }))
         .takes_drop(DropKind::new(DropPlace::Between, |carried: &Carried, at: &DropAt<usize>| match at {
             DropAt::Gap { insert, .. } => carried.from != side && lands(Some(&carried.grab), *insert),
@@ -450,7 +463,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
             .collect();
         ghost(ui, &tools, rows, if side == Side::Extras { RowInk::Muted } else { RowInk::Normal });
     }
-    out.events.into_iter().find_map(|event| match event {
+    let moved = out.events.into_iter().find_map(|event| match event {
         CollectionEvent::Reorder(EditEvent::Set { after, .. }) => {
             let from = after.keys.first().copied()?;
             // `to` counts the rows without the moved one; the line it was dropped on counts it.
@@ -462,6 +475,17 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
             Some(Move { grab: carried.grab.clone(), to: side, place: shown.place(insert) })
         }
         _ => None,
+    });
+    // The framework takes a drop on the line just above or below the dragged row for no move and reports nothing (it
+    // reports a real move a pass after the release). There a tool at its group's edge leaves the group as a group of its
+    // own; for the only tool of a group that changes nothing, which `apply` leaves as it is.
+    moved.or_else(|| {
+        let released = ui.input(|input| input.pointer.primary_released());
+        let beside = |&(grabbed, insert): &(usize, usize)| insert == grabbed || insert == grabbed + 1;
+        let (grabbed, insert) = over.get().filter(|spot| released && carried.is_some() && beside(spot))?;
+        let grab = grabs.get(grabbed).cloned().flatten()?;
+        let place = shown.place(insert);
+        matches!((&grab, place), (Grab::Tool(_), Place::Between(_))).then_some(Move { grab, to: side, place })
     })
 }
 

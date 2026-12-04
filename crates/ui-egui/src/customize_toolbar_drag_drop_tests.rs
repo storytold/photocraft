@@ -91,6 +91,13 @@ fn hold_drag(h: &mut H, from: Pos2, to: Pos2) {
     }
 }
 
+/// Moves on to `to` in steps with the button still held.
+fn hold_drag_on(h: &mut H, from: Pos2, to: Pos2) {
+    for step in 1..=6 {
+        pointer(h, Event::PointerMoved(from + (to - from) * (step as f32 / 6.0)));
+    }
+}
+
 fn drop_at(h: &mut H, to: Pos2) {
     pointer(h, button(to, false));
     h.run_steps(3);
@@ -132,6 +139,39 @@ fn a_tool_dropped_inside_a_group_joins_it_and_between_groups_becomes_its_own_gro
     let lasso = after.toolbar.iter().position(|tools| tools.contains(&"Lasso".to_string())).unwrap();
     assert_eq!(after.toolbar[lasso + 1], group(&["SingleRowMarquee"]), "right under the Lasso group: {:?}", after.toolbar);
     assert!(after.toolbar[lasso + 2].contains(&"ObjectSelection".to_string()));
+}
+
+/// The framework takes a drop on the line just beside the dragged row for no move; at its group's edge that line still
+/// makes the tool a group of its own (CodeRabbit on #20046).
+#[test]
+fn a_tool_dropped_just_beside_itself_at_its_groups_edge_leaves_the_group() {
+    let mut h = harness();
+    open(&mut h);
+    // Single Column Marquee, the last of the marquee group, out and back onto the line under itself.
+    let (from, away, to) = (rect(&h, "SingleColumnMarquee").center(), rect(&h, "Lasso").center(), below(&h, "SingleColumnMarquee"));
+    hold_drag(&mut h, from, away);
+    hold_drag_on(&mut h, away, to);
+    drop_at(&mut h, to);
+    let after = lists(&h);
+    let marquee = after.toolbar.iter().position(|tools| tools.contains(&"RectMarquee".to_string())).unwrap();
+    assert_eq!(after.toolbar[marquee], group(&["RectMarquee", "EllipseMarquee", "SingleRowMarquee"]), "{:?}", after.toolbar);
+    assert_eq!(after.toolbar[marquee + 1], group(&["SingleColumnMarquee"]), "a group of its own right under: {:?}", after.toolbar);
+    // Rectangular Marquee, the first of its group, onto the line over itself: a group of its own right above.
+    let top = rect(&h, "RectMarquee");
+    let (from, away, to) = (top.center(), rect(&h, "Lasso").center(), egui::pos2(top.center().x, top.top() + top.height() * 0.2));
+    hold_drag(&mut h, from, away);
+    hold_drag_on(&mut h, away, to);
+    drop_at(&mut h, to);
+    let after = lists(&h);
+    assert_eq!(after.toolbar[marquee], group(&["RectMarquee"]), "{:?}", after.toolbar);
+    assert_eq!(after.toolbar[marquee + 1], group(&["EllipseMarquee", "SingleRowMarquee"]));
+    // Out and back onto its own line again changes nothing: the only tool of its group stays where it is.
+    let before = lists(&h);
+    let (from, away, to) = (rect(&h, "RectMarquee").center(), rect(&h, "Lasso").center(), below(&h, "RectMarquee"));
+    hold_drag(&mut h, from, away);
+    hold_drag_on(&mut h, away, to);
+    drop_at(&mut h, to);
+    assert_eq!(lists(&h), before);
 }
 
 #[test]
@@ -254,6 +294,7 @@ fn the_move_field_makes_the_same_moves_over_the_control_channel() {
         json!({"tool": "Lasso", "to": "toolbar", "into": [0, 9]}),
         json!({"tool": "Lasso", "to": "toolbar"}),
         json!({"tool": "Lasso", "to": "nowhere", "before": 0}),
+        json!({"tool": "Lasso", "group": 42, "to": "extras", "before": 0}),
     ] {
         let reply = set(&mut h, bad.clone());
         assert!(refused(&reply), "{bad} is refused: {reply}");
