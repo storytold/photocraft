@@ -17,14 +17,16 @@ use craft::behavior::{EditEvent, EditEvents, Mixed};
 use craft::color_ui::ui::gradient::{ColorStop, GradientStops};
 use craft::draw::ui::gradient::{GradientGroup, GradientItem, GradientMap, GradientMapEditor, GradientMapOutput};
 use craft::imaging::ui::adjust::{
-    AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BlackWhiteEditor, BrightnessContrast, BrightnessContrastEditor, ChannelMixer,
-    ChannelMixerEditor, ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel,
-    PhotoFilter, PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
+    AdjustDialogCx, AdjustField, AdjustSliders, AdjustWords, BlackWhite, BrightnessContrast, BrightnessContrastEditor, ChannelMixer, ChannelMixerEditor,
+    ColorBalance, ColorBalanceEditor, ColorBalanceTone, CurvesPanel, HueSaturation, HueSaturationEditor, Levels, LevelsClip, LevelsPanel, PhotoFilter,
+    PhotoFilterEditor, SelectiveColor, SelectiveColorEditor, ThresholdEditor, ToneChannels, ToneCurves, ToneSpace,
 };
 use craft::imaging::ui::histogram::{ChannelColor, HistogramData};
 use craft::theme::Srgba;
 use craft::ui::contract::Bind;
-use craft::ui::runtime::env::Env;
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::form::SliderField;
+use craft::ui::runtime::env::{Env, WheelScope, with_env};
 use craft::ui::runtime::requests::ColorRequest;
 use egui::Ui;
 use photocraft_doc::LayerId;
@@ -35,6 +37,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 
+pub(crate) mod black_white_presets;
 mod session;
 pub mod values;
 
@@ -320,11 +323,7 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let out = editor.show(ui);
             AdjustOut { tone: Some(out.tone), ..lifted(out.edit.events, |value| AdjustValue::ColorBalance { value }) }
         }
-        ("blackWhite", AdjustValue::BlackWhite { value }) => {
-            let out = BlackWhiteEditor::new("Black & White", Bind::bound(value)).context(context).show(ui);
-            let ask = if out.auto { Some(AdjustAsk::Auto) } else { out.pick_color.map(AdjustAsk::PickColor) };
-            AdjustOut { ask, edit: out.edit.events.map(|value| AdjustValue::BlackWhite { value }), tone: None }
-        }
+        ("blackWhite", AdjustValue::BlackWhite { value }) => black_white_presets::show(ui, value, context),
         ("photoFilter", AdjustValue::PhotoFilter { value }) => {
             let out = PhotoFilterEditor::new("Photo Filter", Bind::bound(value)).context(context).show(ui);
             AdjustOut { ask: out.pick_color.map(AdjustAsk::PickColor), edit: out.edit.events.map(|value| AdjustValue::PhotoFilter { value }), tone: None }
@@ -384,6 +383,33 @@ pub fn dialog_editor(kind: &str, setup: EditorSetup) -> impl Fn(&mut Ui, &mut Ad
     let shown = editor(kind, setup);
     move |ui: &mut Ui, value: &mut AdjustValue, cx: &mut AdjustDialogCx<'_>| -> Option<AdjustAsk> { shown(ui, value, cx).ask }
 }
+
+/// The modal Exposure controls use the same field definitions as Properties.
+pub(crate) fn exposure_dialog_rows(ui: &mut Ui, value: &mut AdjustValue) -> bool {
+    let AdjustValue::Exposure { values } = value else { return false };
+    let fields = AdjustField::exposure(&Env::of(ui).words::<AdjustWords>());
+    let mut submitted = false;
+    with_env(
+        ui,
+        |scope| scope.wheel = Some(WheelScope::Free),
+        |ui| {
+            for (field, value) in fields.into_iter().zip(values) {
+                let step = field.step.unwrap_or(0.01);
+                let slider = SliderField::new(field.label, Bind::bound(value).reset(field.default), field.range)
+                    .id_salt(field.key)
+                    .step(step)
+                    .wheel_step(step.max(0.01));
+                let slider = if field.key == "exposure" { slider.select_on_focus() } else { slider };
+                let edit = slider.show(ui).edit;
+                submitted |= edit.submitted && !edit.unparsed;
+            }
+        },
+    );
+    submitted
+}
+
+#[cfg(test)]
+mod exposure_layout_tests;
 
 /// Writes the colour a picker answered for the request `key` into `value`; `false` when no field of this value has
 /// that key. The key table lives here, beside the editors that issue the requests.
