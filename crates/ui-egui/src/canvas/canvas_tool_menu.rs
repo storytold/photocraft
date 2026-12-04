@@ -1741,7 +1741,16 @@ pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [
 fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, source: ContextSource) -> bool {
     use crate::paint_mouse::ContextPopup;
     match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
-        Some(ContextPopup::Menu(kind)) => open(app, tool, kind, at, doc, point),
+        Some(ContextPopup::Menu(kind)) => {
+            let opened = open(app, tool, kind, at, doc, point);
+            if opened
+                && crate::layer_pick_ui::selection_isolate(tool, mods)
+                && let Some(CanvasToolMenu { kind: MenuKind::Layers { isolate, .. }, .. }) = &mut app.ui.canvas_tool_menu
+            {
+                *isolate = true;
+            }
+            opened
+        }
         Some(ContextPopup::BrushPicker) => {
             crate::brush_picker::open(app, [at.x, at.y]);
             true
