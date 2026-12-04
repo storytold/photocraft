@@ -90,14 +90,21 @@ fn delete_state(s: &mut Session, p: &Value) -> Result<Value> {
 /// state (the current one by default), named after that state, with a history of its own.
 fn new_document(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.newDocument";
-    let (i, current) = state_index(s, CMD, p)?;
+    let (i, _) = state_index(s, CMD, p)?;
+    copy_row(s, i, p.get("name").and_then(Value::as_str))
+}
+
+/// Opens a retained History panel state as a new untitled document, without moving the source cursor.
+/// The editor resolves the row from its stable identity after the user confirms the copy.
+pub fn copy_row(s: &mut Session, row: usize, name: Option<&str>) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let src = if i == current { Some(st.doc.clone()) } else { st.history.state(i) };
-    let src = src.ok_or_else(|| bad(CMD, format!("state {i} is not held")))?;
-    let label = st.history.entries().get(i).cloned().unwrap_or_default();
+    let src = st.history.row_doc(row, &st.doc).ok_or_else(|| bad("history.newDocument", format!("state {row} is not held")))?;
+    let past = st.history.past_len();
+    let label =
+        if row <= past { st.history.entries().get(row).cloned() } else { st.history.redo_labels().nth(row - past - 1).map(str::to_owned) }.unwrap_or_default();
     let mut doc = (*src).clone();
     doc.id = photocraft_doc::DocId::fresh();
-    doc.name = match p.get("name").and_then(Value::as_str) {
+    doc.name = match name {
         Some(n) if !n.trim().is_empty() => n.to_string(),
         _ if !label.trim().is_empty() => label,
         _ => format!("{} copy", doc.name),
