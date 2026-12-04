@@ -102,11 +102,21 @@ fn refused(error: WorkspaceError) -> String {
 /// Builds `app.workspaces` from the preferences: the built-ins from code, the saved part from
 /// `workspace_set`. Saves of the earlier format (`workspaces`, `workspace_locked`, the current name in
 /// `panel_layout`) move into the set once and are cleared.
+static DEFAULT_BUILTIN_EN: std::sync::OnceLock<Vec<NamedWorkspace<String>>> = std::sync::OnceLock::new();
+
+fn builtin_workspaces() -> Vec<NamedWorkspace<String>> {
+    let build = || BUILTIN.iter().map(|&(id, english)| NamedWorkspace::new(id, tl!(english).to_string(), crate::panels::registry::preset(english))).collect();
+    if crate::i18n::current().code() == "en" { DEFAULT_BUILTIN_EN.get_or_init(build).clone() } else { build() }
+}
+
 pub fn load(app: &mut PhotocraftApp) {
-    let prefs = app.session.prefs().clone();
-    let mut set = WorkspaceSet::new(
-        BUILTIN.iter().map(|&(id, english)| NamedWorkspace::new(id, tl!(english).to_string(), crate::panels::registry::preset(english))).collect(),
-    );
+    let prefs = app.session.prefs();
+    let mut set = WorkspaceSet::new(builtin_workspaces());
+    if prefs.workspace_set.is_null() && prefs.workspaces.is_empty() && !prefs.workspace_locked && prefs.panel_layout.get("workspace").is_none() {
+        *app.workspaces = Workspaces { set };
+        return;
+    }
+    let prefs = prefs.clone();
     let stored = (!prefs.workspace_set.is_null()).then(|| serde_json::from_value::<WorkspaceSet<String>>(prefs.workspace_set.clone()).ok()).flatten();
     match stored {
         Some(stored) => {
