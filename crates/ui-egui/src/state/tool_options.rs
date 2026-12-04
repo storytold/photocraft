@@ -46,6 +46,11 @@ pub struct ToolOptions {
     /// footprint to the pending area; on, or with Alt held during the drag, it takes its footprint out.
     #[serde(default)]
     pub remove_subtract: bool,
+    /// Selection Brush (#16848): the options bar's Subtract is chosen instead of Add. It only
+    /// counts while the document has a selection, and the bar goes back to Add once the selection
+    /// is gone (`retouch_ui::selection_brush_subtracts`). Its Size, Hardness and Opacity are the
+    /// tool's own brush, kept per tool like every brush.
+    pub selection_brush_subtract: bool,
     /// Adjustment Brush: the Adjustment dropdown's entry (`photocraft_engine::adjustment_brush_cmds::ENTRIES`).
     pub adjustment_brush_kind: String,
     /// Adjustment Brush: Subtract (paints black into the mask) instead of Add.
@@ -506,6 +511,7 @@ impl Default for ToolOptions {
             remove_new_layer: false,
             remove_after_each_stroke: true,
             remove_subtract: false,
+            selection_brush_subtract: false,
             adjustment_brush_kind: photocraft_engine::adjustment_brush_cmds::DEFAULT_KIND.into(),
             adjustment_brush_subtract: false,
             adjustment_brush_overlay: false,
