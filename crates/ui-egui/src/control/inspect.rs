@@ -112,12 +112,15 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // The old `panels` and `dockTabs` words, derived from the workspace for readers that still use them.
     let legacy = crate::panel_docking::legacy_view(app);
     let picker = &app.ui.brush_picker_state;
+    // Preserve the tool option in the control response after moving its value to Preferences.
+    let mut tool_options = (*app.ui.tool_options).clone();
+    tool_options.transform.show_reference_point = app.session.prefs().tools.show_reference_point;
     json!({
         "window": {"width": screen.width(), "height": screen.height(), "pixelsPerPoint": ctx.pixels_per_point()},
         "scratch": photocraft_raster::spill::stats(),
         "memory": photocraft_raster::memory::stats(),
         "tool": app.ui.tool,
-        "toolOptions": app.ui.tool_options,
+        "toolOptions": tool_options,
         "artboardTool": app.ui.artboard_tool,
         "perspectiveCrop": crate::perspective_crop_ui::quad(app),
         "strokeOptionsOpen": app.ui.shape_stroke_open,

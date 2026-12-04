@@ -158,6 +158,12 @@ pub(crate) fn allowed_on_layer_mask(item: Item) -> bool {
 
 /// Is a row available for the current target? Behind and Clear also need a non-Background layer.
 pub(crate) fn enabled(app: &PhotocraftApp, item: Item) -> bool {
+    if app.ui.tool == Tool::HistoryBrush
+        && let Item::Blend(mode) = item
+        && app.session.active().is_some_and(|st| photocraft_engine::retouch_cmds::history_brush_greyed_modes(st.doc.mode).contains(&mode))
+    {
+        return false;
+    }
     if !allowed_on_layer_mask(item) && limits_layer_mask_modes(app, app.ui.tool) {
         return false;
     }

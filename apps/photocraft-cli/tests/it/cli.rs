@@ -996,13 +996,10 @@ fn jpeg_format_chooses_the_scans() {
     }
 }
 
-/// #9466: `--metadata none` leaves the document's XMP packet and free-form text out of a flat
-/// export from `convert`, `run --out` and `batch`, as Export As's Metadata: None does, and changes
-/// nothing else (pixels, ICC profile, resolution). The default, and `all`, keep them as before (the
-/// text where the format holds it, as PNG does), and a PSD or `.pcraft` keeps the XMP either way.
-/// A value it doesn't name is a usage error and nothing is written.
+/// #9466 and #19192: the metadata modes apply to convert, run and batch. None leaves EXIF
+/// and resolution alone, while scrub removes EXIF even when the codec would generate it.
 #[test]
-fn metadata_none_leaves_out_the_document_xmp() {
+fn metadata_modes_control_flat_exports() {
     const XMP: &str = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
 <rdf:Description rdf:about=\"\" xmlns:photoshop=\"http://ns.adobe.com/photoshop/1.0/\">\
 <photoshop:DocumentAncestors><rdf:Bag><rdf:li>xmp.did:11111111-2222-3333-4444-555555555555</rdf:li></rdf:Bag></photoshop:DocumentAncestors>\
@@ -1013,6 +1010,11 @@ fn metadata_none_leaves_out_the_document_xmp() {
     let a = input.join("a.png");
     let data: Vec<u8> = (0..8 * 6 * 4).map(|i| (i as u8).wrapping_mul(7).wrapping_add(3)).collect();
     let mut img = photocraft_codecs::Image::from_u8(8, 6, photocraft_codecs::ChannelLayout::Rgba, data).unwrap();
+    // Little-endian TIFF with IFD0 pointing to an Exif IFD with a DateTimeOriginal.
+    let mut exif = b"II*\0\x08\0\0\0\x01\0\x69\x87\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0".to_vec();
+    exif.extend_from_slice(b"\x01\0\x03\x90\x02\0\x14\0\0\0\x2c\0\0\0\0\0\0\0");
+    exif.extend_from_slice(b"2042:01:02 03:04:05\0");
+    img.meta.exif = Some(exif);
     img.meta.xmp = Some(XMP.into());
     img.meta.dpi = Some((300.0, 300.0));
     img.meta.text = vec![("Comment".into(), "free-form-note".into())];
@@ -1023,11 +1025,16 @@ fn metadata_none_leaves_out_the_document_xmp() {
     let ancestors = |p: &Path| String::from_utf8_lossy(&std::fs::read(p).unwrap()).contains("DocumentAncestors");
     let decoded = |p: &Path| photocraft_codecs::decode(&std::fs::read(p).unwrap()).unwrap();
     let note = |p: &Path| decoded(p).meta.text.iter().any(|(_, v)| v == "free-form-note");
+    let original_date = |p: &Path| {
+        const DATE: &[u8] = b"2042:01:02 03:04:05";
+        decoded(p).meta.exif.is_some_and(|exif| exif.windows(DATE.len()).any(|field| field == DATE))
+    };
     assert!(ancestors(&a) && note(&a), "the input carries the packet and the text");
+    assert!(original_date(&a), "the input carries the original EXIF date");
     let invert = r#"[{"command":"image.adjustments.invert"}]"#;
     for ext in ["png", "webp", "jpg", "tif"] {
         let mut converted_files = Vec::new();
-        for flag in [None, Some("all"), Some("none")] {
+        for flag in [None, Some("all"), Some("none"), Some("scrub")] {
             let extra: Vec<&str> = flag.map(|f| vec!["--metadata", f]).unwrap_or_default();
             let name = format!("{ext}-{}", flag.unwrap_or("default"));
             let converted = d.join(format!("convert-{name}.{ext}"));
@@ -1037,20 +1044,23 @@ fn metadata_none_leaves_out_the_document_xmp() {
             let o = batch_with(&d, &input, &format!("batch-{name}"), invert, &[&["--format", ext][..], &extra[..]].concat());
             assert!(o.status.success(), "batch {name}: {}", String::from_utf8_lossy(&o.stderr));
             let batched = d.join(format!("batch-{name}")).join(format!("a.{ext}"));
+            let keep_descriptions = matches!(flag, None | Some("all"));
             for out in [&converted, &ran, &batched] {
-                assert_eq!(ancestors(out), flag != Some("none"), "{name}: {}", out.display());
+                assert_eq!(ancestors(out), keep_descriptions, "{name}: {}", out.display());
                 // PNG holds free-form text; JPEG, WebP and TIFF (but for its named tags) don't.
-                assert_eq!(note(out), ext == "png" && flag != Some("none"), "{name} text: {}", out.display());
+                assert_eq!(note(out), ext == "png" && keep_descriptions, "{name} text: {}", out.display());
+                if flag == Some("scrub") {
+                    assert!(decoded(out).meta.exif.is_none(), "{name} EXIF: {}", out.display());
+                } else {
+                    assert!(original_date(out), "{name} original EXIF date: {}", out.display());
+                }
             }
             converted_files.push(converted);
         }
-        // Only the XMP and text go: the pixels, profile and resolution are the default export's.
-        let (default, none) = (decoded(&converted_files[0]), decoded(&converted_files[2]));
-        assert_eq!(none.data(), default.data(), "{ext}: pixels");
-        assert_eq!(default.icc.as_deref(), Some(&p3[..]), "{ext}: the default export keeps the input's Display P3 profile");
-        assert_eq!(none.icc, default.icc, "{ext}: ICC profile");
-        assert_eq!(none.meta.dpi, default.meta.dpi, "{ext}: resolution");
-        assert!(none.meta.dpi.is_some_and(|(x, y)| (x - 300.0).abs() < 0.5 && (y - 300.0).abs() < 0.5), "{ext}: {:?}", none.meta.dpi);
+        let default = decoded(&converted_files[0]);
+        let none = decoded(&converted_files[2]);
+        let scrub = decoded(&converted_files[3]);
+        assert_flat_export_image(ext, &default, &none, &scrub, &p3);
     }
     // A layered save keeps the document's XMP whatever the option.
     for ext in ["psd", "pcraft"] {
@@ -1059,6 +1069,11 @@ fn metadata_none_leaves_out_the_document_xmp() {
         let back = d.join(format!("layered-{ext}.png"));
         ok(bin().arg("convert").arg(&out).arg(&back));
         assert!(ancestors(&back), "{ext} kept the packet");
+        let scrubbed = d.join(format!("scrubbed.{ext}"));
+        let o = bin().arg("convert").arg(&a).arg(&scrubbed).args(["--metadata", "scrub"]).output().unwrap();
+        assert!(!o.status.success(), "{ext}: scrub went through");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("EXIF removal requires a flat raster output format"));
+        assert!(!scrubbed.exists(), "{ext}: scrub unexpectedly wrote a file");
     }
     for bad in ["None", "exif", "0", ""] {
         let out = d.join("bad.png");
@@ -1069,12 +1084,27 @@ fn metadata_none_leaves_out_the_document_xmp() {
             let o = cmd.output().unwrap();
             let err = String::from_utf8_lossy(&o.stderr);
             assert_eq!(o.status.code(), Some(2), "--metadata {bad}: {err}");
-            assert!(err.contains("--metadata") && err.contains("expected none or all"), "--metadata {bad}: {err}");
+            assert!(err.contains("--metadata") && err.contains("expected all, none or scrub"), "--metadata {bad}: {err}");
             assert!(!out.exists(), "--metadata {bad} wrote a file");
         }
         let o = batch_with(&d, &input, "bad-batch", invert, &["--metadata", bad]);
         assert_eq!(o.status.code(), Some(2), "batch --metadata {bad}");
         assert!(!d.join("bad-batch").exists(), "batch --metadata {bad} wrote a folder");
+    }
+}
+
+fn assert_flat_export_image(ext: &str, default: &photocraft_codecs::Image, none: &photocraft_codecs::Image, scrub: &photocraft_codecs::Image, p3: &[u8]) {
+    assert_eq!(default.icc.as_deref(), Some(p3), "{ext}: the default export keeps the input's Display P3 profile");
+    for img in [none, scrub] {
+        assert_eq!(img.data(), default.data(), "{ext}: pixels");
+        assert_eq!(img.icc, default.icc, "{ext}: ICC profile");
+    }
+    assert_eq!(none.meta.dpi, default.meta.dpi, "{ext}: resolution");
+    assert!(none.meta.dpi.is_some_and(|(x, y)| (x - 300.0).abs() < 0.5 && (y - 300.0).abs() < 0.5), "{ext}: {:?}", none.meta.dpi);
+    if ext == "webp" {
+        assert!(scrub.meta.dpi.is_none_or(|dpi| dpi == (72.0, 72.0)), "{ext}: {:?}", scrub.meta.dpi);
+    } else {
+        assert_eq!(scrub.meta.dpi, default.meta.dpi, "{ext}: scrubbed resolution");
     }
 }
 

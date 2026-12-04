@@ -47,7 +47,7 @@ pub(super) fn content_aware_fill(s: &mut Session, p: &Value) -> Result<Value> {
 /// context menu. Content-Aware Fill into the layer, no dialog, sampling as Edit › Fill does (the
 /// whole window, measured on Photoshop 25.4) with the default colour adaptation.
 pub(super) fn delete_and_fill(s: &mut Session, _: &Value) -> Result<Value> {
-    content_aware_fill_as(s, &json!({"sampling": "rectangular"}), "edit.deleteAndFillSelection", "Delete and Fill Selection")
+    content_aware_fill_as(s, &json!({"sampling": "rectangular"}), "edit.deleteAndFillSelection", "Delete and fill Selection")
 }
 
 /// Everything one Content-Aware Fill needs, worked out from the document and the command's
@@ -405,7 +405,27 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
             ctx.progress(0.0, label);
             let cancel = || ctx.cancelled();
             let plan = content_aware_plan_with(&doc, id, &p, cmd, &photocraft_raster::Interrupt::cancel_only(&cancel))?;
-            let CafPlan { layer, rect, fmt, img, layer_px, cover, hole, source, opts, output, .. } = plan;
+            let CafPlan { layer, rect, fmt, img, layer_px, cover, hole, mut source, opts, output, .. } = plan;
+            let deselect = cmd == "edit.deleteAndFillSelection";
+            if deselect && fmt.alpha {
+                // Empty space on this layer is not surrounding content to copy into the hole.
+                // Keep partial alpha as a usable sample, and leave the CAF workspace unchanged.
+                let alpha = fmt.mode.color_channels();
+                source.par_iter_mut().zip(img.par_chunks(fmt.channels().max(1))).for_each(|(allowed, pixel)| {
+                    *allowed &= pixel.get(alpha).is_some_and(|a| *a != 0.0);
+                });
+            }
+            // Colour adaptation also adjusts alpha. When every usable sample has the same
+            // coverage, copying those samples must retain that coverage (opaque or partial).
+            // Mixed-alpha sources keep the existing synthesis behavior.
+            let source_alpha = if deselect && fmt.alpha {
+                let alpha = fmt.mode.color_channels();
+                let mut samples =
+                    source.iter().zip(img.chunks(fmt.channels().max(1))).filter_map(|(allowed, pixel)| allowed.then(|| pixel.get(alpha).copied()).flatten());
+                samples.next().filter(|first| first.is_finite() && samples.all(|sample| sample == *first))
+            } else {
+                None
+            };
             // Patches come only from the sampling area outside the fill area. With none (a
             // Rectangular `margin` of 0, a Custom area inside the selection or off the canvas)
             // the fill would be black (#6532), so refuse instead. The workspace's preview builds
@@ -431,6 +451,13 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
             let n_hole = cover.iter().filter(|c| **c > 0.0).count();
             ctx.check()?;
             let mut filled = ctx.stage(0.05, 1.0, label, |ctl| fill_owned(w, h, n, img, &hole, &source, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
+            if let Some(alpha) = source_alpha {
+                filled.par_chunks_mut(n.max(1)).zip(hole.par_iter()).for_each(|(pixel, selected)| {
+                    if *selected && let Some(value) = pixel.get_mut(fmt.mode.color_channels()) {
+                        *value = alpha;
+                    }
+                });
+            }
             // Sampled from all layers: outside the fill area the window keeps the layer's pixels.
             if let Some(own) = layer_px {
                 filled.par_chunks_mut(n.max(1)).zip(own.par_chunks(n.max(1))).zip(hole.par_iter()).for_each(|((f, o), h)| {
@@ -439,7 +466,7 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
                     }
                 });
             }
-            Ok(Some((layer, rect, fmt, output, FilledWindow { filled, bounds: (bx0, by0, bx1, by1), original, cover, n_hole })))
+            Ok(Some((layer, rect, fmt, output, FilledWindow { filled, bounds: (bx0, by0, bx1, by1), original, cover, n_hole, deselect })))
         },
         move |s, done| match done {
             Some((layer, rect, fmt, output, done)) => apply_content_aware_fill(s, label, layer, &output, fmt, rect, done),
@@ -457,6 +484,7 @@ struct FilledWindow {
     original: Vec<f32>,
     cover: Vec<f32>,
     n_hole: usize,
+    deselect: bool,
 }
 
 /// `f(window index, index over the bounds, coverage)` for each selected pixel of a
@@ -497,7 +525,7 @@ fn mask_bounds(w: usize, h: usize, m: &[bool]) -> (usize, usize, usize, usize) {
 fn apply_content_aware_fill(s: &mut Session, label: &str, id: LayerId, output: &str, fmt: PixelFormat, window: Rect, done: FilledWindow) -> Result<Value> {
     let n = fmt.channels();
     let (w, h) = (window.width() as usize, window.height() as usize);
-    let FilledWindow { mut filled, bounds, original, cover, n_hole } = done;
+    let FilledWindow { mut filled, bounds, original, cover, n_hole, deselect } = done;
     let layer = s.edit(label, |doc, active| {
         let target = match output {
             "new" => {
@@ -530,16 +558,25 @@ fn apply_content_aware_fill(s: &mut Session, label: &str, id: LayerId, output: &
             }
             _ => id,
         };
+        let keep_alpha = deselect && fmt.alpha && doc.effective_locks(target).transparency;
         let surf = writable_surface(doc, target)?;
         // The fill blended in by the coverage (elsewhere it is the original).
         each_selected(w, bounds, &cover, |i, k, c| {
             for ch in 0..n {
                 let (j, o) = (i * n + ch, k * n + ch);
-                filled[j] = original[o] + (filled[j] - original[o]) * c;
+                filled[j] = if keep_alpha && ch == fmt.mode.color_channels() { original[o] } else { original[o] + (filled[j] - original[o]) * c };
             }
         });
         surf.write_region(window, &filled);
+        if deselect {
+            // Pixels and selection belong to the same History transaction, including undo.
+            doc.selection = None;
+        }
         Ok(target)
     })?;
     Ok(json!({"layer": layer.0, "filled": n_hole, "window": [window.x0, window.y0, window.width(), window.height()]}))
 }
+
+#[cfg(test)]
+#[path = "delete_and_fill_result_tests.rs"]
+mod delete_and_fill_result_tests;
