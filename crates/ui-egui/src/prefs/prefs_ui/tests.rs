@@ -1950,6 +1950,31 @@ fn shown_page(app: &PhotocraftApp) -> String {
     dialog.json_fields().and_then(|fields| fields["page"].as_str().map(str::to_string)).unwrap_or_default()
 }
 
+/// #18850: OK, Cancel, Prev and Next stand in one column at the right of the page, top to bottom, as in the reference
+/// application; they stood in a row there, whose width squeezed the page.
+#[test]
+fn preferences_buttons_stand_in_a_column_beside_the_page() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
+    let rect = |label: &str| h.get_by_label(label).rect();
+    let (ok, cancel, prev, next) = (rect("OK"), rect("Cancel"), rect("Prev"), rect("Next"));
+    assert!(ok.bottom() <= cancel.top() && cancel.bottom() <= prev.top() && prev.bottom() <= next.top(), "top to bottom: {ok:?} {cancel:?} {prev:?} {next:?}");
+    for button in [cancel, prev, next] {
+        assert!((button.left() - ok.left()).abs() < 1.0, "one column under OK: {button:?} vs {ok:?}");
+    }
+    // The page is the body labelled with its title that holds its rows; a row's text alone can end well short of the
+    // page's right edge.
+    let row = painted_texts(&h).into_iter().find(|(text, _)| text == "History states").map(|(_, rect)| rect).expect("the page is shown");
+    let page = h
+        .query_all_by_label("Performance")
+        .map(|node| node.rect())
+        .filter(|rect| rect.contains_rect(row))
+        .reduce(|widest, rect| if rect.right() > widest.right() { rect } else { widest })
+        .expect("the page's body is labelled with its title");
+    assert!(ok.left() >= page.right(), "the buttons stand beside the page: {ok:?} {page:?}");
+}
+
 #[test]
 fn preferences_steps_pages_with_prev_and_next_and_has_no_apply() {
     use egui_kittest::kittest::Queryable;
