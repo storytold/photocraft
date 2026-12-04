@@ -179,14 +179,6 @@ pub fn eyedropper_color(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<[f32; 3
     sample_color(app, at, options.size, options.source)
 }
 
-/// The composite colour encoded for the Eyedropper's clipboard commands. Float documents
-/// copy linear components, while integer documents keep the display-encoded components.
-pub(super) fn clipboard_color(app: &mut PhotocraftApp, x: f64, y: f64) -> Option<[f32; 3]> {
-    let linear = app.session.active().is_some_and(|state| state.doc.depth == photocraft_color::SampleType::F32);
-    let rgb = composite_color(app, x, y)?;
-    Some(if linear { rgb.map(photocraft_color::convert::srgb_to_linear) } else { rgb })
-}
-
 /// The active document's composite colour at document point (x, y), averaged over the Eyedropper's
 /// Sample Size as Photoshop's dialog eyedroppers (Curves, Color Picker) do. `None` off the image or
 /// over transparency.
