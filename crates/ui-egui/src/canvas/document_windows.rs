@@ -7,7 +7,7 @@ use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::ToolHost;
 use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
-use craft::ui::runtime::windows::WindowHost;
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
 use craft::window::policy::Frame;
 use egui::{Rect, Vec2, vec2};
@@ -20,6 +20,24 @@ use crate::state::View;
 
 /// The smallest a document window gets: the Zoom Resizes Windows wrap never shrinks it below this.
 const MIN_SIZE: Vec2 = vec2(240.0, 160.0);
+
+#[derive(Clone, Copy)]
+struct RaiseRequest {
+    document: DocId,
+    restore_minimized: bool,
+}
+
+fn raise_request_key() -> egui::Id {
+    egui::Id::unique("raise floating document window")
+}
+
+/// Bring the active document's floating window forward on the next root pass.
+pub(crate) fn request_raise(app: &PhotocraftApp, ctx: &egui::Context, restore_minimized: bool) {
+    if let Some(st) = app.session.active() {
+        ctx.data_mut(|data| data.insert_temp(raise_request_key(), RaiseRequest { document: st.doc.id, restore_minimized }));
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
 
 /// Whether a zoom edit in a window asks the window to wrap the image (Preferences › General › Zoom
 /// Resizes Windows): the preference is on, the zoom differs between `before` and `after` (compared
@@ -73,9 +91,20 @@ pub(crate) fn full_screen_shows_active(app: &PhotocraftApp) -> bool {
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
 pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let raise = ui.ctx().data_mut(|data| data.remove_temp::<RaiseRequest>(raise_request_key()));
     if full_screen_shows_active(app) {
         return;
     }
+    let raise = raise.and_then(|request| {
+        let active = app.session.active()?;
+        let windows = &mut app.ui.document_windows;
+        if active.doc.id != request.document || windows.docked.iter().any(|group| group.documents.contains(&request.document)) {
+            return None;
+        }
+        let (group, _) = windows.floating.iter_mut().find(|(group, _)| group.documents.contains(&request.document))?;
+        group.shown = Some(request.document);
+        Some((group.id, request.restore_minimized))
+    });
     let windows: Vec<(u64, Rect)> = app.ui.document_windows.floating.iter().map(|(g, rect)| (g.id, *rect)).collect();
     let mut closed = Vec::new();
     let mut docked = Vec::new();
@@ -147,6 +176,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             continue;
         }
         follow_os_window(app, ui.ctx(), id, output.response.id);
+        if let Some((_, restore_minimized)) = raise.filter(|(window, _)| *window == id) {
+            raise_window(ui.ctx(), output.response.id, restore_minimized);
+        }
         if output.close_requested.is_some() {
             if own {
                 // A New Window for Document is a second view: closing it leaves the document open.
@@ -193,6 +225,22 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint();
     }
 }
+
+fn raise_window(ctx: &egui::Context, container: egui::Id, restore_minimized: bool) {
+    let host = WindowHost::of(ctx);
+    if let Some(viewport) = host.viewport_of(container) {
+        let minimized = ctx.input(|input| input.raw.viewports.get(&viewport).and_then(|info| info.minimized) == Some(true));
+        if restore_minimized || !minimized {
+            host.act(viewport, WindowAction::Focus);
+        }
+    } else {
+        craft::ui::runtime::overlay::raise(ctx, container);
+    }
+}
+
+#[cfg(test)]
+#[path = "activate_raises_floating_window_tests.rs"]
+mod activate_raises_floating_window_tests;
 
 /// Whether an OS move of the floating window `window` (the container `container`) by its title bar (`bar`, in the
 /// window's points) ended this pass with the pointer on the bar over `target`, the main window's tab strip in its
