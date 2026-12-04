@@ -2,8 +2,12 @@
 
 use craft::text::ui::spelling::CheckSpellingDialog;
 use craft::ui::dialog::StackDialog as _;
+use egui::accesskit::Role;
 use egui::{Event, ViewportCommand, pos2, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use photocraft_doc::{LayerContent, LayerId, TextLayer, text::AntiAlias};
 use serde_json::{Value, json};
 
@@ -51,16 +55,36 @@ fn assert_edit_step(h: &Editor, before: usize) {
     assert_eq!(history.undo_label(), Some("Edit Type Layer"));
 }
 
-fn pick(h: &mut Editor, command: &str) {
+fn open_type_menu(h: &mut Editor, command: &str) {
     let app = h.state_mut();
-    let ctx = app.ctx().clone();
     let tool = app.ui.tool;
     assert!(canvas_tool_menu::open_at(app, tool, Default::default(), pos2(640.0, 450.0), [30.0, 76.0], None));
     let menu = app.ui.canvas_tool_menu.as_ref().unwrap();
     assert!(matches!(menu.kind, canvas_tool_menu::MenuKind::TypeEdit { .. }));
     assert!(canvas_tool_menu::available(app, menu, command), "{command} is offered by the Type edit menu");
+}
+
+fn pick(h: &mut Editor, command: &str) {
+    open_type_menu(h, command);
+    let app = h.state_mut();
+    let ctx = app.ctx().clone();
     canvas_tool_menu::choose(app, &ctx, command);
     assert!(!app.ui.status_error, "{}", app.ui.status);
+}
+
+fn request_paste(h: &mut Editor) {
+    open_type_menu(h, "edit.paste");
+    h.run_steps(3);
+    let row = h.query_all_by_label("Paste").find(|node| node.accesskit_node().role() == Role::MenuItem).expect("the Type menu shows Paste");
+    assert!(!row.accesskit_node().is_disabled());
+    // Activate the rendered row during the UI pass so it can return focus before dispatching Paste.
+    row.click();
+    let requested = (0..4).any(|_| {
+        h.step();
+        h.output().viewport_output.values().any(|out| out.commands.contains(&ViewportCommand::RequestPaste))
+    });
+    assert!(requested, "the Type menu asks the host for clipboard text");
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
 }
 
 fn spell_change(h: &mut Editor) {
@@ -99,10 +123,7 @@ fn context_formatting_paste_and_spelling_commit_or_cancel_as_one_edit() {
         assert!(text(&h, id).char_runs().iter().all(|r| r.style.faux_bold && r.style.faux_italic));
         let edit = h.state_mut().ui.text_edit.as_mut().unwrap();
         (edit.anchor, edit.caret) = (7, 7);
-        pick(&mut h, "edit.paste");
-        // Read the one-shot clipboard request before a settling frame replaces the output.
-        h.step();
-        assert!(h.output().viewport_output.values().any(|out| out.commands.contains(&ViewportCommand::RequestPaste)));
+        request_paste(&mut h);
         h.event(Event::Paste(" again".into()));
         h.run_steps(3);
         if !cancel {
