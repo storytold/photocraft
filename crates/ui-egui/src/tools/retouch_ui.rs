@@ -38,6 +38,11 @@ pub(crate) fn alt_finger_painting(tool: Tool, alt: bool, p: &mut Value) {
 /// `points` and `target`): shared by the live preview and the commit. `None` when no source
 /// point is set yet.
 pub(crate) fn clone_params(app: &PhotocraftApp) -> Option<Value> {
+    clone_params_for(app, app.ui.tool)
+}
+
+// A release can arrive after a tool switch; only Aligned follows the stroke's press tool (#12100).
+fn clone_params_for(app: &PhotocraftApp, aligned_tool: Tool) -> Option<Value> {
     // Refused there (`healing_refused`): no live preview either.
     if healing_in_indexed(app, app.ui.tool) {
         return None;
@@ -47,7 +52,8 @@ pub(crate) fn clone_params(app: &PhotocraftApp) -> Option<Value> {
     let mode = crate::blend_keys::brush_tool_mode(app.ui.tool, app.session.tools.brush.mode);
     // View › Pattern Preview: both tools carry a stroke on across the canvas edges (#8883).
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
-    let mut p = json!({"aligned": o.clone_aligned, "sampleLayer": sample, "mode": mode.label(), "wrap": app.ui.view.pattern_preview});
+    let aligned = if aligned_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
+    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode.label(), "wrap": app.ui.view.pattern_preview});
     // The Healing Brush's Replace row (#12101): the stroke copies the source; the word rides the
     // params in place of the brush's blend mode. The Clone Stamp never sends it.
     if app.ui.tool == Tool::Healing && o.healing_replace {
@@ -157,6 +163,8 @@ pub(crate) fn color_replacement_params(app: &PhotocraftApp) -> Value {
         // As the field stores it (#11930), so a restored fraction replaces the same pixels before
         // and after the options bar shows it.
         "tolerance": crate::eraser_ui::stored_tolerance(o.cr_tolerance),
+        // The popup's "Tolerance:" control (#17786): on Pen Pressure each dab's tolerance follows the pen.
+        "toleranceControl": o.cr_tolerance_control,
         "antiAlias": o.cr_anti_alias,
         // A mask or channel target is refused: the tool recolours layer pixels only.
         "target": crate::canvas::paint_target(app),
@@ -242,7 +250,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             if healing_refused(app, tool) {
                 return true;
             }
-            let Some(p) = clone_params(app) else {
+            let Some(p) = clone_params_for(app, tool) else {
                 if clone_stamp_without_source(app, tool) {
                     return true;
                 }
@@ -299,7 +307,8 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     match result {
         Ok(r) if matches!(tool, Tool::Healing | Tool::CloneStamp) => {
             // Aligned: keep the offset for later strokes; non-aligned: every stroke restarts at the source.
-            app.ui.clone_offset = r.get("offset").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| o.clone_aligned);
+            let aligned = if tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
+            app.ui.clone_offset = r.get("offset").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| aligned);
         }
         Ok(r) if tool == Tool::PatternStamp => {
             app.ui.pattern_stamp_phase = r.get("phase").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| o.pattern_stamp_aligned);
@@ -308,10 +317,12 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         // one lands here, the job one in [`crate::jobs_ui`]'s end (#12555).
         Ok(r) if removal_edits_a_smart_object(&r) => notice_edits_layer(app),
         Ok(_) => {}
-        // The Art History Brush's source refusals are alerts with OK, as the press-time ones, and
-        // not in the status bar as well (#12638). They were measured on a layer's pixels only: a
-        // mask or channel target keeps the status bar.
-        Err(e) if tool == Tool::ArtHistoryBrush && pixels && e.starts_with("Could not use the art history brush because") => {
+        // Art History reports source refusals on pixel targets as alerts. Erase to History
+        // reports a source in the wrong colour mode the same way.
+        Err(e)
+            if (tool == Tool::ArtHistoryBrush && pixels && e.starts_with("Could not use the art history brush because"))
+                || (tool == Tool::HistoryBrush && e == photocraft_engine::history_source::ERASER_MODE_MISMATCH) =>
+        {
             app.ui.status.clear();
             app.ui.status_error = false;
             let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
@@ -441,6 +452,30 @@ pub fn remove_pending_cancel(app: &mut PhotocraftApp) -> bool {
     true
 }
 
+/// Undo while strokes wait takes back the last one, as the Pen takes back its last point (#12544): the document and
+/// its history stay as they are, and the tint is redrawn from the strokes left. The last one taken back leaves nothing
+/// waiting. False when none wait, so Undo goes on to the document.
+pub fn remove_pending_undo_last(app: &mut PhotocraftApp) -> bool {
+    if !remove_pending_live(app) {
+        return false;
+    }
+    if app.remove_pending.len() == 1 {
+        return remove_pending_cancel(app);
+    }
+    app.remove_pending.pop();
+    if let Some(st) = app.session.active() {
+        let mut trail = crate::stroke_trail::Trail::new(&mut app.texture_serials, [st.doc.size.width, st.doc.size.height]);
+        for entry in &app.remove_pending {
+            let points: Vec<[f64; 3]> = serde_json::from_value(entry["points"].clone()).unwrap_or_default();
+            trail.feed_stroke_reach(&points, || photocraft_engine::retouch_cmds::stroke_brush(&app.session.tools.brush, entry));
+        }
+        app.remove_trail = Some(trail);
+    }
+    app.ui.status = crate::i18n::fmt(tl!("Strokes to remove: {n} (Enter applies, Esc cancels)"), &[("n", &app.remove_pending.len().to_string())]);
+    app.ui.status_error = false;
+    true
+}
+
 /// Whether Remove strokes are still waiting: they are dropped when the tool or the document
 /// changed under them (checked every frame).
 pub fn remove_pending_live(app: &mut PhotocraftApp) -> bool {
@@ -542,7 +577,15 @@ pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
         }
         return;
     }
-    let p = json!({"offset": off, "mode": app.ui.tool_options.patch_mode, "target": crate::canvas::paint_target(app)});
+    let mut p = json!({"offset": off, "mode": o.patch_mode, "target": crate::canvas::paint_target(app)});
+    if o.patch_transparent {
+        p["transparent"] = json!(true);
+    }
+    let diffusion = o.patch_diffusion.round().clamp(1.0, 7.0) as u8;
+    // The engine defaults to 5, so the default leaves older recorded steps unchanged.
+    if diffusion != 5 {
+        p["diffusion"] = json!(diffusion);
+    }
     // #12121: on a Type layer the reference asks its rasterize question instead of refusing, and OK
     // applies this very patch on the layer it just rasterized. Only the measured case asks: the
     // layer's own pixels in plain mode, and only on a layer that is actually shown: the engine never
@@ -677,12 +720,12 @@ pub fn content_aware_move_params(app: &PhotocraftApp, offset: [i64; 2]) -> Value
 
 /// Object Selection: the dragged rectangle. A click (or a sub-2 px nudge) cannot be a
 /// rectangle: with Object Finder on it selects the object under the pointer, the one hovering
-/// highlighted (#4087), and finding nothing stays silent. With it off it falls back to a Quick
-/// Selection dab at the brush size instead of looking dead (⌥ or Subtract mode subtracts,
-/// otherwise it adds). Larger drags run the rectangle GrabCut; one that finds nothing opens the
-/// reference application's alert with "Don't show again" (#12861). Both combine as the options
-/// bar's New / Add / Subtract / Intersect buttons say, with ⇧ adding, ⌥ subtracting and ⇧⌥
-/// intersecting (#12853).
+/// highlighted (#4087), and finding nothing stays silent. With it off a click or a nudge does
+/// nothing at all: no selection, no History state and no message, so the tool is not mistaken
+/// for a Quick Selection brush (#12864). Larger drags run the rectangle GrabCut; one that finds
+/// nothing opens the reference application's alert with "Don't show again" (#12861). Both
+/// combine as the options bar's New / Add / Subtract / Intersect buttons say, with ⇧ adding, ⌥
+/// subtracting and ⇧⌥ intersecting (#12853).
 pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], mods: Mods) {
     // Indexed Color and Bitmap: the reference application's alert with OK (#12867), and nothing runs.
     if let Some(why) = app.session.active().and_then(|st| photocraft_engine::smartselect_cmds::object_mode_refusal(st.doc.mode)) {
@@ -716,10 +759,7 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         return;
     }
     if w < 2.0 || h < 2.0 {
-        let size = app.session.tools.brush.size;
-        let mode = if mods.alt || mode == "subtract" { "subtract" } else { "add" };
-        let r = app.run("select.quick", json!({"points": [[end[0], end[1]]], "size": size, "mode": mode, "sampleAllLayers": sample_all}));
-        report_smart_result(app, r, tl!("Quick Selection found nothing there"));
+        // Object Finder off: the click has nothing to select from, so it does nothing (#12864).
         return;
     }
     let r = app.run(
@@ -809,8 +849,20 @@ mod clone_stamp_no_source_alert_tests;
 mod remove_options_bar_labels_tests;
 
 #[cfg(test)]
+#[path = "remove_pending_undo_tests.rs"]
+mod remove_pending_undo_tests;
+
+#[cfg(test)]
+#[path = "object_selection_finder_off_tests.rs"]
+mod object_selection_finder_off_tests;
+
+#[cfg(test)]
 #[path = "../smudge_bar_angle_tests.rs"]
 mod smudge_bar_angle_tests;
+
+#[cfg(test)]
+#[path = "../healing_aligned_default_tests.rs"]
+mod healing_aligned_default_tests;
 
 #[cfg(test)]
 #[path = "../smudge_bar_pressure_size_tests.rs"]
