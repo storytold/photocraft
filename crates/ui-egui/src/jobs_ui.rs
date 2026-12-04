@@ -697,6 +697,12 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status = crate::i18n::fmt(tl!("Canceled {label}"), &[("label", &e.label)]);
             app.ui.status_error = false;
         }
+        JobOutcome::Done(ref result) if e.command == "file.automate.batch" => {
+            app.sync_views();
+            app.ui.status = e.label;
+            app.ui.status_error = false;
+            crate::dialogs::batch_result(app, result);
+        }
         JobOutcome::Done(_) => {
             app.sync_views();
             app.ui.status = e.label;

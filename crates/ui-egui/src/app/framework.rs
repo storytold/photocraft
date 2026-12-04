@@ -295,8 +295,8 @@ fn base_root() -> RootEnv {
     root.sizes = Arc::clone(app_sizes());
     // Photoshop's Tab hides the panels, Shift+Tab all but the tools, over the canvas.
     root.tab_toggles_chrome = true;
-    // Tab in a dialog moves between its fields, as in Photoshop.
-    root.dialog_tab = TabReach::Fields;
+    // Tab in a dialog reaches its controls in order and wraps inside the dialog.
+    root.dialog_tab = TabReach::Root;
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
     // shows as Windows' four-way Move cursor (#16993).
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
@@ -775,6 +775,7 @@ impl PhotocraftApp {
         self.framework.held_states = held;
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
+        crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
@@ -922,6 +923,10 @@ pub(crate) fn keys_pass(app: &mut PhotocraftApp, ctx: &egui::Context, input: egu
     app.framework_before_input(ctx);
     crate::shortcuts::handle(app, ctx);
 }
+
+#[cfg(test)]
+#[path = "../dialogs/dialog_tab_order_tests.rs"]
+mod dialog_tab_order_tests;
 
 #[cfg(test)]
 mod tests {

@@ -24,6 +24,30 @@ pub(crate) fn file_info_title(app: &PhotocraftApp) -> String {
     )
 }
 
+/// Batch's completed reply, whether its form, a script, or a background job started it.
+/// A failed log write is a failure in its own right, even when every image succeeded.
+pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
+    use craft::theme::variant::Tone;
+    use craft::ui::dialog::Alert;
+    use craft::ui::runtime::env::Label;
+    if result.get("pending").and_then(Value::as_bool) == Some(true) || result.get("cancelled").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
+    if let Some(error) = result.get("errorLogError").and_then(Value::as_str) {
+        crate::notices::error(app, error.to_owned());
+        alerts::show(
+            app,
+            Alert::new(tl!("PhotoCraft"), tl!("Batch finished, but the error log could not be saved.")).tone(Tone::Bad, Label::from(error.to_owned())),
+        );
+    } else if result.get("errorLog").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())
+        && result.get("errors").and_then(Value::as_array).is_some_and(|errors| !errors.is_empty())
+    {
+        app.ui.status_error = true;
+        app.ui.status = tl!("Batch finished with errors. Check the error log.").into();
+        alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("Batch finished with errors.")).tone(Tone::Bad, tl!("Check the error log for details.")));
+    }
+}
+
 /// What a family of the hosted dialogs does with each result, and who owns which dialog key.
 pub(crate) mod params {
     use std::path::{Path, PathBuf};
@@ -40,8 +64,8 @@ pub(crate) mod params {
 
     use super::{
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
-        duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, merge_channels_ui,
-        new_group_ui, new_layer_ui, paragraph_text_size, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
+        duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, layer_from_background_ui,
+        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
 
@@ -104,6 +128,7 @@ pub(crate) mod params {
             ..ParamFamily::new(smart_filter_dialog::owns, smart_filter_dialog::run)
         },
         ParamFamily::new(new_layer_ui::owns, new_layer_ui::run),
+        ParamFamily { cancel: Some(layer_from_background_ui::cancel), ..ParamFamily::new(layer_from_background_ui::owns, layer_from_background_ui::run) },
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
@@ -145,6 +170,7 @@ pub(crate) mod params {
         },
         ParamFamily {
             check: Some(crate::view_cmds::dialogs::batch_check),
+            footer: Some(crate::view_cmds::dialogs::batch_error_action),
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == "file.automate.batch", filter_dialog::run)
         },
@@ -347,6 +373,9 @@ pub(crate) mod params {
                     dialog.answer_listing(request.key, files);
                 }
             }
+            if key.as_deref() == Some(super::lens_batch_ui::COMMAND) && footer.as_deref() == Some("lensProfile") {
+                super::lens_batch_ui::choose(app, id);
+            }
             if let (Some(action), Some(footer)) = (footer, family.and_then(|family| family.footer)) {
                 footer(app, ctx, id, &action);
             }
@@ -357,7 +386,7 @@ pub(crate) mod params {
     }
 
     /// Starts the picker a path row asked for, in the folder the row's current path names.
-    fn start_pick(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, request: PathRequest) {
+    pub(crate) fn start_pick(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, request: PathRequest) {
         const PURPOSE: &str = "dialog";
         let current = app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|dialog| match dialog.fields().get(&request.key) {
             Some(FieldValue::Text(text)) if !text.is_empty() => Some(PathBuf::from(text)),
@@ -461,6 +490,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     disk_change_prompt::answer,
     rasterize_prompt::answer,
     live_shape_prompt::answer,
+    video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,
     assign_profile_layers_alert::answer,
     preset_group_prompt::answer,
@@ -525,6 +555,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::workspace_ui::take,
     crate::kys_import::take,
     crate::prefs_ui::take_presets,
+    save_formats_customize::take,
     crate::prefs_ui::take_window,
     crate::layers_panel_ui::take,
     crate::slice_ui::take,
@@ -822,6 +853,9 @@ pub(crate) mod contact_sheet_ui;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
+mod define_pattern_dialog;
+#[cfg(test)]
+mod define_pattern_dialog_tests;
 pub mod delete_layer_prompt;
 pub mod discard_ui;
 pub mod disk_change_prompt;
@@ -847,6 +881,7 @@ pub mod guide_layout_ui;
 pub mod history_options_ui;
 pub(crate) mod image_processor_ui;
 pub mod jpeg_options_ui;
+pub mod layer_from_background_ui;
 pub mod layer_picker;
 pub mod layer_style;
 pub(crate) mod lens_batch_ui;
@@ -872,6 +907,8 @@ pub(crate) mod replace_layer_mask_prompt;
 #[cfg(test)]
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;
+#[path = "save_formats_customize.rs"]
+pub(crate) mod save_formats_customize;
 #[cfg(test)]
 mod scale_effects_layout_tests;
 pub mod screen_picker;
@@ -889,6 +926,9 @@ pub mod targa_options_ui;
 #[cfg(test)]
 mod tests;
 pub mod tiff_options_ui;
+#[cfg(test)]
+mod vector_mask_trash_skip_tests;
+pub(crate) mod video_transform_prompt;
 pub mod vp_ui;
 pub mod wide_angle_ui;
 
