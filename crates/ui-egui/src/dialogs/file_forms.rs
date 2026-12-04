@@ -4,10 +4,10 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::requests::PathKind;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::params;
@@ -155,32 +155,128 @@ pub(crate) fn open_paths_to_file(app: &mut PhotocraftApp) -> DialogId {
     open_form(app, PATHS_TO_FILE, tl!("Export Paths to File"), rows)
 }
 
-/// The Paths to Illustrator form's rows: the file path and the Paths choice.
+/// The Paths to Illustrator form's rows: only the Paths choice; OK then asks where to save the `.ai` file (#13778).
 pub(crate) fn paths_to_file_rows(app: &PhotocraftApp) -> Vec<Param> {
-    let (dir, stem) = (default_dir(app), doc_stem(app));
-    // Document Bounds comes first; a document without paths offers only it, selected (#13771).
-    let mut options = ids(&["documentBounds"]);
-    let mut selectable = vec!["documentBounds".to_string()];
-    if let Some(d) = app.session.active().filter(|d| d.doc.work_path.is_some() || !d.doc.paths.is_empty()) {
-        options.extend(ids(&["all"]));
-        selectable.push("all".into());
-        if d.doc.work_path.is_some() {
-            options.extend(ids(&["work"]));
-            selectable.push("work".into());
-        }
-        options.extend(names(&d.doc.paths.iter().map(|p| p.name.clone()).collect::<Vec<_>>()));
-        selectable.extend(d.doc.paths.iter().map(|p| p.name.clone()));
-    }
-    let fallback = if selectable.len() > 1 { "all" } else { "documentBounds" };
-    // Opens on the Paths panel's selected row (#13777). A shape layer's path ("layer") is not an entry
-    // yet, and a row the document no longer has falls back to All Paths (Document Bounds without paths).
-    let selected = app.ui.selected_path.as_deref().filter(|s| *s != "layer" && selectable.iter().any(|n| n == s)).unwrap_or(fallback).to_string();
+    let (entries, groups) = paths_export_entries(app);
+    let fallback = if entries.len() > 1 { "all" } else { "documentBounds" };
+    // Opens on the Paths panel's selected row, as the reference application does (#13777): its layer row is the
+    // layer path's entry, a saved path its entry's value. A row the document no longer has falls back to All Paths
+    // (Document Bounds without paths).
+    let layer = app.session.active().and_then(|d| photocraft_engine::print_cmds::active_layer_path(&d.doc, d.active_layer).map(|(n, _)| n));
+    // The Paths panel keeps the raw name of the selected row, so `layer` and `work` are the layer row or the Work Path
+    // and also a saved path of that name. With such a path in the document the panel's selection says nothing about
+    // which: open on All Paths rather than export the wrong geometry.
+    let ambiguous = |s: &str| matches!(s, "layer" | "work") && app.session.active().is_some_and(|d| d.doc.paths.iter().any(|p| p.name == s));
+    let selected = app.ui.selected_path.as_deref().filter(|s| !ambiguous(s)).map(|s| match s {
+        "layer" => layer.as_ref().map(|_| "layer".to_string()).unwrap_or_default(),
+        "work" => "work".to_string(),
+        name => saved_path_value(name),
+    });
+    let selected = selected.filter(|s| entries.iter().any(|(v, _)| v == s)).unwrap_or_else(|| fallback.to_string());
+    let separators: Vec<usize> = entries.iter().enumerate().filter(|(_, (v, _))| groups.contains(v)).map(|(i, _)| i).collect();
+    // Literal labels: the reserved entries are already translated, and a saved path's own name must not be.
+    let options = entries.into_iter().map(|(value, label)| (value, Label::from(label))).collect();
     // The choice is not remembered between openings (#13777).
-    vec![
-        Param::new("path", tl!("Path"), ParamKind::text(format!("{dir}/{stem}.ai"))),
-        Param::new("paths", tl!("Paths"), ParamKind::choice(options, Some(selected))).not_remembered(),
-    ]
+    let row = Param::new("paths", tl!("Paths"), ParamKind::choice(options, Some(selected))).not_remembered();
+    vec![separators.into_iter().fold(row, Param::separated_at)]
 }
+
+/// The Paths to Illustrator entries as the reference application lists them (#13776): Document Bounds, a separator,
+/// All Paths, a separator, then the paths as the Paths panel lists them: the saved paths, the Work Path and the active
+/// layer's path (#13774). A document without paths offers Document Bounds alone. Returns the `(value, label)` entries
+/// and the values a separator goes above.
+pub(crate) fn paths_export_entries(app: &PhotocraftApp) -> (Vec<(String, String)>, Vec<String>) {
+    let mut entries = vec![("documentBounds".to_string(), tl!("Document Bounds").to_string())];
+    let Some(d) = app.session.active() else { return (entries, Vec::new()) };
+    let layer = photocraft_engine::print_cmds::active_layer_path(&d.doc, d.active_layer).map(|(n, _)| n);
+    let mut paths: Vec<(String, String)> = d.doc.paths.iter().map(|p| (saved_path_value(&p.name), p.name.clone())).collect();
+    if d.doc.work_path.is_some() {
+        paths.push(("work".into(), tl!("Work Path").to_string()));
+    }
+    // The active layer's path has its own selector, so a saved path of the same name stays distinct.
+    paths.extend(layer.map(|n| ("layer".to_string(), n)));
+    let Some((first, _)) = paths.first() else { return (entries, Vec::new()) };
+    let groups = vec!["all".to_string(), first.clone()];
+    entries.push(("all".into(), tl!("All Paths").to_string()));
+    entries.extend(paths);
+    (entries, groups)
+}
+
+/// The command params of the Paths to Illustrator dialog's choice. A saved path goes as `savedPath`, its exact name,
+/// apart from `paths`, which keeps its older reading for scripts (a `paths` of `path:all` still means a path literally
+/// named so when it exists). The reserved choices stay `paths`.
+pub(crate) fn paths_export_params(choice: &str) -> Value {
+    if matches!(choice, "documentBounds" | "all" | "work" | "layer") {
+        json!({"paths": choice})
+    } else {
+        json!({"savedPath": choice.strip_prefix("path:").unwrap_or(choice)})
+    }
+}
+
+/// The value a saved path is exported by: its name, or `path:<name>` when the name is one of the reserved values
+/// (`all`, `work`, `layer`, `documentBounds`) or itself starts with `path:` (#13776).
+fn saved_path_value(name: &str) -> String {
+    if matches!(name, "all" | "work" | "layer" | "documentBounds") || name.starts_with("path:") { format!("path:{name}") } else { name.to_string() }
+}
+
+/// The `ParamFamily::run` of these forms: Paths to Illustrator's OK asks for the file first (#13778); the others run
+/// their command through the generic filter family.
+pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+    if result.key != PATHS_TO_FILE {
+        crate::dialogs::filter_dialog::run(app, ctx, result);
+    } else if let Err(error) = export_paths(app, &result) {
+        crate::notices::error(app, error);
+    }
+}
+
+/// Paths to Illustrator's OK: the save dialog for the `.ai` file, suggesting the document name with its last extension
+/// replaced (`My Doc.v2.psd` → `My Doc.v2.ai`). The file service adds a missing `.ai` and asks before replacing a file;
+/// the dialog starts where the last export went, and Cancel writes nothing. The web downloads the file under the
+/// chosen name. A playing action's step goes on once the file is written and ends when it is not.
+fn export_paths(app: &mut PhotocraftApp, result: &ParamResult) -> Result<Value, String> {
+    let params = paths_export_params(result.fields.text("paths").unwrap_or("all"));
+    let suggested = format!("{}.ai", doc_stem(app));
+    // The file dialog answers on a later frame, when another document may be active: the export is of the document
+    // that asked, as the other deferred exports are.
+    let doc = app.active_doc_id()?;
+    let (dialog, token) = (result.id, crate::actions::token_of(app, result.id));
+    let outcome = app.pick_export(&suggested, move |app, path| {
+        app.refocus(doc)?;
+        let mut params = params;
+        if cfg!(target_arch = "wasm32") {
+            let r = crate::actions::run_step_dialog(app, dialog, PATHS_TO_FILE, params)?;
+            let text = r["ai"].as_str().unwrap_or_default().to_string();
+            let write = app.services.write.as_mut().ok_or("no writer configured")?;
+            write(&path, text.as_bytes())?;
+            return Ok(json!({"path": path, "paths": r["paths"]}));
+        }
+        params["path"] = json!(path);
+        crate::actions::run_step_dialog(app, dialog, PATHS_TO_FILE, params)
+    });
+    if let Some(token) = token {
+        if outcome.is_err() {
+            crate::actions::abandoned(app, token);
+        } else {
+            // Cancel and a failed export end the step; a written file lets the action go on.
+            app.after_file_dialog(move |app, outcome| {
+                match &outcome {
+                    Ok(_) => crate::actions::resume(app, token)?,
+                    Err(_) => crate::actions::abandoned(app, token),
+                }
+                outcome
+            });
+        }
+    }
+    outcome
+}
+
+#[cfg(test)]
+#[path = "paths_export_entries_tests.rs"]
+mod paths_export_entries_tests;
+
+#[cfg(test)]
+#[path = "paths_export_save_dialog_tests.rs"]
+mod paths_export_save_dialog_tests;
 
 #[cfg(test)]
 mod tests;

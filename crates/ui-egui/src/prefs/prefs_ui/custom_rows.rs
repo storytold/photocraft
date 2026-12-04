@@ -16,7 +16,7 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::{Env, Word, system_appearance};
+use craft::ui::runtime::env::{Env, Label, Word, system_appearance};
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::{GroupBox, Section};
 use craft::ui::style::TypeRole;
@@ -24,9 +24,9 @@ use craft::ui::text::{NumberField, TextField, TextWords};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-use super::fields::{PrefPages, RESET_WARNING_DIALOGS_ROW, choice_label};
+use super::fields::{PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
-use craft::ui::patterns::preferences::{CustomSettings, SettingsDraft};
+use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
 use photocraft_engine::prefs::{RawSharpen, RawSharpenAmount};
 
 pub(super) mod artboard_guides;
@@ -124,6 +124,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "tools.tabletInput" => tablet_input_row(ui, draft),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
+            RECENT_FONTS => recent_fonts_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
@@ -234,12 +235,38 @@ fn choices_of(path: &str) -> Vec<(String, String)> {
 /// A modal validation message left by a custom numeric row for the dialog host.
 #[derive(Clone, Default)]
 pub(super) struct RangeNotice {
-    pub(super) title: &'static str,
+    pub(super) title: Label,
     pub(super) message: String,
+    pub(super) error_icon: bool,
 }
 
 pub(super) fn range_alert_id() -> egui::Id {
     egui::Id::unique("photocraft.preferences.range-alert")
+}
+
+fn recent_fonts_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let Some((lo, hi)) = prefs::range(RECENT_FONTS) else { return };
+    let stored: u32 = draft.get(RECENT_FONTS).unwrap_or_else(|| prefs::TypePrefs::default().recent_fonts);
+    let env = Env::of(ui);
+    let reader = env.units().reader(None);
+    let mut codec = NumberCodec::new(reader.clone(), 0);
+    if env.format().separators() == (',', Some('.')) {
+        // This field drops grouping periods even when they precede fewer than three digits.
+        codec = codec.parse_with(move |text| reader.read(&text.replace('.', ""), Some(f64::from(stored))).ok());
+    }
+    let label = Word::keyed("setting.type.recentFonts", "Recent fonts");
+    let shown = NumberField::new(label, Bind::given(Some(f64::from(stored)))).range(lo..=hi).step(1.0).codec(codec).whole_only(true).show(ui);
+    if let Some(next) = shown.edit.events.landed().copied().flatten()
+        && next as u32 != stored
+    {
+        draft.set(RECENT_FONTS, &(next as u32));
+    }
+    if shown.out_of_range.is_some() {
+        let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
+        let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
+        let title = env.words::<PreferencesWords>().title.as_str().to_owned().into();
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title, message, error_icon: true }));
+    }
 }
 
 /// RAW Defaults › Resolution: whole numbers within [`prefs::RawDefaults::RESOLUTION`], as the reference application's
@@ -262,7 +289,7 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         // The sentence of a value with a unit: the reference words this field's alert with "A value".
         let (low, high) = (env.units().number(lo, 0..=0), env.units().number(hi, 0..=0));
         let message = env.words::<TextWords>().range_value.fill(&[("low", low.as_str()), ("high", high.as_str())]);
-        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: "PhotoCraft", message }));
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: "PhotoCraft".into(), message, ..Default::default() }));
     }
 }
 
@@ -366,7 +393,7 @@ fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64),
         let low = units.number_ungrouped(lo, decimals..=decimals);
         let high = units.number_ungrouped(hi, decimals..=decimals);
         let message = template.fill(&[("low", &low), ("high", &high)]);
-        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences"), message }));
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
     }
     shown.edit.events.landed().cloned().flatten()
 }
@@ -640,13 +667,13 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let before = painting.clone();
             RadioGroup::new(tl!("Painting Cursor"), Bind::bound(&mut painting)).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
-                    for (value, label) in [
-                        ("standard", tl!("Standard")),
-                        ("precise", tl!("Precise")),
-                        ("normalTip", tl!("Normal Brush Tip")),
-                        ("fullSizeTip", tl!("Full Size Brush Tip")),
+                    for (value, label, tooltip) in [
+                        ("standard", tl!("Standard"), tl!("Painting tools show their tool icon as the pointer.")),
+                        ("precise", tl!("Precise"), tl!("Painting tools show a crosshair as the pointer.")),
+                        ("normalTip", tl!("Normal Brush Tip"), tl!("The brush outline marks where the brush paints at half strength.")),
+                        ("fullSizeTip", tl!("Full Size Brush Tip"), tl!("The brush outline marks the whole area the brush covers.")),
                     ] {
-                        Radio::new(value.to_string()).label(label).show(ui);
+                        Radio::new(value.to_string()).label(label).tooltip(tooltip).show(ui);
                     }
                 });
             });
@@ -658,7 +685,7 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let mut checked = stored || painting == "precise";
             Checkbox::new(Bind::bound(&mut checked))
                 .label(tl!("Show Crosshair in Brush Tip"))
-                .tooltip(Word::keyed("setting.cursors.showCrosshairInBrushTip.help", "Always show crosshair in center of brush cursor"))
+                .tooltip(tl!("Draws a crosshair at the center of the brush outline."))
                 .enabled(enabled)
                 .show(ui);
             if enabled && checked != stored {
@@ -668,10 +695,7 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let mut checked = stored;
             Checkbox::new(Bind::bound(&mut checked))
                 .label(tl!("Show Only Crosshair While Painting"))
-                .tooltip(Word::keyed(
-                    "setting.cursors.showOnlyCrosshairWhilePainting.help",
-                    "Switch to only a crosshair while painting to improve performance with large brushes",
-                ))
+                .tooltip(tl!("Shows just a crosshair during a stroke, which keeps large brushes responsive."))
                 .enabled(enabled)
                 .show(ui);
             if enabled && checked != stored {
@@ -683,8 +707,8 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             let before = other.clone();
             RadioGroup::new(tl!("Other Cursor"), Bind::bound(&mut other)).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
-                    Radio::new("standard".to_string()).label(tl!("Standard")).show(ui);
-                    Radio::new("precise".to_string()).label(tl!("Precise")).show(ui);
+                    Radio::new("standard".to_string()).label(tl!("Standard")).tooltip(tl!("Other tools show their tool icon as the pointer.")).show(ui);
+                    Radio::new("precise".to_string()).label(tl!("Precise")).tooltip(tl!("Other tools show a crosshair as the pointer.")).show(ui);
                 });
             });
             if other != before {
@@ -698,7 +722,7 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
                 Text::new(tl!("Color:")).show(ui);
                 let shown = Swatch::new(tl!("Brush Preview Color"), color)
                     .picker(CURSOR_COLOR)
-                    .tooltip(Word::keyed("setting.cursors.brushPreviewColor.help", "Color to use for brush editing preview"))
+                    .tooltip(tl!("The color of the preview shown while you edit a brush."))
                     .show(ui);
                 if let Some(request) = shown.pick_color {
                     *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Preview Color")));
@@ -714,3 +738,7 @@ mod cursors_page_layout_tests;
 
 #[cfg(test)]
 mod raw_resolution_alert_tests;
+
+#[cfg(test)]
+#[path = "recent_fonts_range_tests.rs"]
+mod recent_fonts_range_tests;

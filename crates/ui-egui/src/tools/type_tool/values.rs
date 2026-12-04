@@ -150,6 +150,24 @@ pub(crate) fn paragraph_values(app: &PhotocraftApp) -> ParagraphValues {
     values.fold(first, |a, b| a.mixed_with(&b))
 }
 
+/// In the Paragraph panel, mixed alignment across layers shows the first paragraph of the bottommost selected type layer.
+pub(super) fn paragraph_panel_values(app: &PhotocraftApp) -> ParagraphValues {
+    let mut values = paragraph_values(app);
+    if values.align.is_none()
+        && app.ui.text_edit.is_none()
+        && let Some(st) = app.session.active()
+    {
+        // The normalized selection is already ordered from bottom to top.
+        let mut texts = st.selected_layers().iter().filter_map(|&id| text_layer(&st.doc, id));
+        if let (Some(bottom), Some(_)) = (texts.next(), texts.next())
+            && let Some(first) = bottom.paragraph_runs().first()
+        {
+            values.align = style_paragraph_values(&first.style).align;
+        }
+    }
+    values
+}
+
 /// Any of the formatted text is point text (no box): justification has no line width to fill.
 pub(crate) fn point_text(app: &PhotocraftApp) -> bool {
     let Some(p) = formatting_params(app) else { return false };
