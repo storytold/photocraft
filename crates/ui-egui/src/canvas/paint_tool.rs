@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton};
+use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton, PointerKind};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
@@ -61,12 +61,27 @@ pub(crate) struct PaintStroke {
     /// A ⇧-click line from the previous stroke's end. Smoothing doesn't apply to it, so it ends
     /// at the click whatever Catch-up on Stroke End is set to, as in Photoshop (#11887).
     pub(crate) line: bool,
+    /// A confirmed Background Eraser Shift-click begun with a mouse or trackpad.
+    pub(crate) background_mouse_line: bool,
 }
 
 impl PaintStroke {
     /// A stroke of `tool` that began at `start` with `points`, pressed with `modifiers`.
     fn new(tool: Tool, start: [f64; 2], points: Vec<[f64; 3]>, modifiers: Mods, erase: bool) -> Self {
-        Self { tool, history_params: None, start, points, modifiers, live: modifiers, released: Mods::NONE, erase, clear: false, constrain: None, line: false }
+        Self {
+            tool,
+            history_params: None,
+            start,
+            points,
+            modifiers,
+            live: modifiers,
+            released: Mods::NONE,
+            erase,
+            clear: false,
+            constrain: None,
+            line: false,
+            background_mouse_line: false,
+        }
     }
 
     /// Where the Background Eraser was pressed, including when a ⇧-click line has an earlier point.
@@ -97,6 +112,7 @@ pub(crate) struct PaintState {
 struct BackgroundConnection {
     press: egui::Pos2,
     from: [f64; 3],
+    mouse: bool,
 }
 
 impl PaintState {
@@ -358,7 +374,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
     // previous stroke, so the live stroke never paints a tentative connecting segment.
     let from = if tool == Tool::BackgroundEraser {
-        state.background_connection = from.map(|from| BackgroundConnection { press: pointer.pos, from });
+        state.background_connection = from.map(|from| BackgroundConnection { press: pointer.pos, from, mouse: pointer.kind == PointerKind::Mouse });
         None
     } else {
         from
@@ -516,6 +532,7 @@ impl CanvasTool for PaintTool<'_> {
             if let Some(line) = background_connection {
                 stroke.points.insert(0, line.from);
                 stroke.line = true;
+                stroke.background_mouse_line = line.mouse;
             }
             super::strokes::finish(app, stroke);
             app.trail = None;
