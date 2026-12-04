@@ -14,6 +14,8 @@ struct Host {
     windows: HashMap<ViewportId, (String, Rect)>,
     focused: Option<ViewportId>,
     minimized: HashSet<ViewportId>,
+    /// Windows whose OS close button was pressed.
+    closing: HashSet<ViewportId>,
     time: f64,
 }
 
@@ -24,6 +26,7 @@ impl Host {
             outer_rect: Some(rect),
             focused: Some(self.focused.unwrap_or(ViewportId::ROOT) == id),
             minimized: Some(self.minimized.contains(&id)),
+            events: if self.closing.contains(&id) { vec![egui::ViewportEvent::Close] } else { Vec::new() },
             native_pixels_per_point: Some(1.0),
             ..Default::default()
         };
@@ -129,6 +132,18 @@ impl Desktop {
         drop(host);
         self.steps(3);
     }
+    /// Minimises `minimised`'s window and presses `closed`'s OS close button, both reported in the same pass.
+    fn minimise_and_close(&mut self, minimised: &str, closed: &str) {
+        let (minimised, closed) = (self.viewport(minimised), self.viewport(closed));
+        let mut host = self.host.borrow_mut();
+        host.minimized.insert(minimised);
+        host.closing.insert(closed);
+        host.focused = Some(ViewportId::from_hash_of("outside the app"));
+        drop(host);
+        self.steps(1);
+        self.host.borrow_mut().closing.clear();
+        self.steps(2);
+    }
 }
 
 #[test]
@@ -165,4 +180,21 @@ fn minimising_an_inactive_window_or_the_last_visible_one_keeps_the_active_docume
     assert_eq!(desktop.active(), Some(one), "minimising a window whose document is not active changes nothing");
     desktop.minimise("One");
     assert_eq!(desktop.active(), Some(one), "with no other document visible the active one stays");
+}
+
+#[test]
+fn closing_an_earlier_document_in_the_same_pass_keeps_the_handoff() {
+    // Windows are drawn Front, Behind, Closed; Closed's document comes first in the session, so closing it in the
+    // pass that minimises Front shifts Front's index after Front's window has been read.
+    let mut desktop = Desktop::new(&["Front", "Behind", "Closed"], &[]);
+    let closed = desktop.index("Closed");
+    desktop.h.state_mut().run("document.move", json!({"document": closed, "to": 0})).unwrap();
+    desktop.steps(2);
+    assert_eq!(desktop.index("Closed"), 0);
+    desktop.focus(Some("Behind"));
+    desktop.focus(Some("Front"));
+    assert_eq!(desktop.active(), Some(desktop.index("Front")));
+    desktop.minimise_and_close("Front", "Closed");
+    assert!(desktop.h.state().session.documents().iter().all(|state| state.doc.name != "Closed"), "the closed document is gone");
+    assert_eq!(desktop.active(), Some(desktop.index("Behind")), "the window behind the minimised one still takes over");
 }

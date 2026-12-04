@@ -153,7 +153,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         follow_os_window(app, ui.ctx(), id, output.response.id);
         if follow_minimized(ui.ctx(), id, output.response.id) && app.session.active_index() == Some(doc) {
-            minimized_active = Some((id, doc));
+            // By identity: a later window's close in this pass may shift the document's index.
+            minimized_active = Some((id, app.session.documents()[doc].doc.id));
         }
         if output.close_requested.is_some() {
             if own {
@@ -191,7 +192,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     if let Some((window, doc)) = minimized_active
-        && app.session.active_index() == Some(doc)
+        && app.session.active().is_some_and(|active| active.doc.id == doc)
         && let Some(next) = frontmost_visible(app, ui.ctx(), window)
     {
         app.session.set_active(next);
