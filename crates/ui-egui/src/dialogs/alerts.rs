@@ -72,7 +72,7 @@ pub(crate) fn ask_reset_warning_dialogs(app: &mut PhotocraftApp) {
 }
 
 fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
-    use super::{assign_profile_layers_alert, delete_layer_prompt, live_shape_prompt, replace_layer_mask_prompt};
+    use super::{assign_profile_layers_alert, delete_layer_prompt, live_shape_prompt, mask_trash_prompt, replace_layer_mask_prompt, video_transform_prompt};
     use crate::analysis::note_alerts::{DELETE_NOTE_PREF, NoteQuestion};
 
     if let Some(once) = prompt.tag_as::<AlertOnce>() {
@@ -81,12 +81,16 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(delete_layer_prompt::PREF)
     } else if prompt.tag_as::<live_shape_prompt::LiveShapeAsk>().is_some() {
         Some(live_shape_prompt::PREF)
+    } else if prompt.tag_as::<video_transform_prompt::VideoTransform>().is_some() {
+        Some(video_transform_prompt::PREF)
     } else if prompt.tag_as::<assign_profile_layers_alert::AssignProfileAsk>().is_some() {
         Some(assign_profile_layers_alert::PREF)
     } else if matches!(prompt.tag_as::<NoteQuestion>(), Some(NoteQuestion::Delete { .. })) {
         Some(DELETE_NOTE_PREF)
     } else if prompt.tag_as::<replace_layer_mask_prompt::ReplaceMask>().is_some() {
         Some(replace_layer_mask_prompt::PREF)
+    } else if let Some(trash) = prompt.tag_as::<mask_trash_prompt::MaskTrash>() {
+        trash.pref()
     } else {
         None
     }

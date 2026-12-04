@@ -5,6 +5,7 @@ use super::{Affine, Document, LayerContent, Path, PhotocraftApp, Tool, Value, js
 use crate::direct_select::PathRef;
 use craft::behavior::kurbo::Point as EditPoint;
 use craft::draw::ui::pen::{EditPath, EditSubpath, Knot as EditKnot};
+use craft::ui::runtime::env::{Label, UnitKind, Units};
 
 /// The path that path commands act on without a name: the one selected in the Paths panel, else
 /// the work path while it is shown (not after Make Selection hid it, #6079), else the selected
@@ -296,24 +297,35 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
 /// The path Path Selection edits: the selected Work or saved path, the targeted vector mask, the
 /// active shape layer's path (both `PathRef::Layer`), else the work path.
 pub(super) fn target_path(app: &PhotocraftApp) -> Option<(PathRef, Path)> {
-    if let Some((name, p)) = selected_document_geometry(app) {
-        if name == "work" {
-            return Some((PathRef::Work, p.clone()));
+    target_path_ref(app).map(|(target, path)| (target, path.clone()))
+}
+
+fn target_path_ref(app: &PhotocraftApp) -> Option<(PathRef, &Path)> {
+    let st = app.session.active()?;
+    match app.ui.selected_path.as_deref() {
+        Some("work") => {
+            if let Some(path) = st.doc.work_path.as_ref() {
+                return Some((PathRef::Work, path));
+            }
         }
-        if let Some((i, saved)) = selected_saved_path_index(app) {
-            return Some((PathRef::Saved(i), saved));
+        Some(name) if name != "layer" => {
+            if let Some((index, saved)) = st.doc.paths.iter().enumerate().find(|(_, saved)| saved.name == name) {
+                return Some((PathRef::Saved(index), &saved.path));
+            }
         }
+        _ => {}
     }
-    if let Some((id, p)) = targeted_vector_mask(app) {
-        return Some((PathRef::Layer(id), p));
+    if let Some(id) = targeted_vector_mask_id(app)
+        && let Some(mask) = st.doc.layer(photocraft_doc::LayerId(id)).and_then(|layer| layer.vector_mask.as_ref())
+    {
+        return Some((PathRef::Layer(id), &mask.path));
     }
-    if let Some((id, p)) = active_shape_path(app) {
-        return Some((PathRef::Layer(id), p));
+    if let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id))
+        && let LayerContent::Shape(shape) = &layer.content
+    {
+        return Some((PathRef::Layer(layer.id.0), &shape.path));
     }
-    if !work_path_shown(app) {
-        return None;
-    }
-    app.session.active()?.doc.work_path.clone().map(|p| (PathRef::Work, p))
+    st.doc.work_path.as_ref().filter(|_| work_path_shown_in(app, &st.doc)).map(|path| (PathRef::Work, path))
 }
 
 /// A handle this close to its anchor is retracted for the engine's `bend_segment`, but the
@@ -536,6 +548,13 @@ fn path_selection_offset(start: [f64; 2], end: [f64; 2]) -> Option<[f64; 2]> {
     Some([dx.round(), dy.round()])
 }
 
+pub(super) fn path_selection_readout(units: &Units, [dx, dy]: [f64; 2]) -> Vec<(Label, String)> {
+    let x_arrow = if dx < 0.0 { "←" } else { "→" };
+    let y_arrow = if dy < 0.0 { "↑" } else { "↓" };
+    let pixels = |offset: f64| units.text(UnitKind::Pixels, offset.abs(), 1..=1);
+    vec![(Label::from(x_arrow), pixels(dx)), (Label::from(y_arrow), pixels(dy))]
+}
+
 /// What Path Selection reports to its host: the pass's press and release, drained by the Vector
 /// family's `drain`, which does the press work and the release command with the app.
 #[derive(Clone, Debug)]
@@ -602,7 +621,37 @@ fn doc_point(pointer: &craft::ui::canvas::ToolPointer, cx: &craft::ui::canvas::T
     Some([p.x, p.y])
 }
 
+impl PathSelectionPass<'_> {
+    fn show_drag_readout(&self, drag: &PathSelectionDrag, cx: &mut craft::ui::canvas::ToolContext<'_>) {
+        let Some(offset) = path_selection_offset(drag.start, drag.last).filter(|o| o.iter().all(|v| v.is_finite())) else { return };
+        let can_move = self.scope.with_app(|app| {
+            if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
+                return false;
+            }
+            let target = target_path_ref(app).map(|(target, _)| target).or_else(|| {
+                let st = app.session.active()?;
+                let tol = crate::path_components::press_tolerance(app);
+                pick_shape_at(&st.doc, drag.start, tol).map(|layer| PathRef::Layer(layer.0))
+            });
+            target.is_some_and(|target| crate::direct_select::writable(app, &target))
+        });
+        if can_move {
+            cx.readout(path_selection_readout(&cx.units(), offset));
+        }
+    }
+}
+
 impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
+    fn each_pass(&mut self, cx: &mut craft::ui::canvas::ToolContext<'_>) {
+        if cx.gesture_id().is_some()
+            && let Some(owner) = self.tool.drag.as_ref().and_then(|drag| drag.owner.as_ref())
+            && !self.scope.with_app(|app| owner.valid(app))
+        {
+            // A stationary gesture can keep its last readout in the host. Clear its rows if its owner changed.
+            cx.readout(Vec::new());
+        }
+    }
+
     fn press(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) -> craft::ui::canvas::ToolAction {
         let Some(at) = doc_point(pointer, cx) else { return craft::ui::canvas::ToolAction::Ignored };
         self.tool.drag = Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, owner: None });
@@ -613,6 +662,9 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     fn drag(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) {
         if let (Some(d), Some(at)) = (&mut self.tool.drag, doc_point(pointer, cx)) {
             d.last = at;
+        }
+        if let Some(d) = &self.tool.drag {
+            self.show_drag_readout(d, cx);
         }
     }
 
@@ -669,13 +721,12 @@ pub(crate) enum MovedPath {
     Work,
     /// The saved path selected in the Paths panel.
     Saved,
+    /// The path of the shape layer being dragged.
+    Shape(u64),
 }
 
-/// The work path or selected saved path of a Path Selection drag in progress, moved where its
-/// release puts it ([`path_selection_finish`]: the same offset, only the selected components when
-/// some but not all are), so the outline follows the pointer instead of jumping on release.
-/// `None` without a live drag on `doc`, for a click, and for a shape layer's or vector mask's
-/// path, whose pixels move only on release.
+/// The outline of a Path Selection drag, moved to the offset used by [`path_selection_finish`].
+/// The preview never edits the document. A vector mask keeps its ordinary outline during a drag.
 pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Option<(MovedPath, Path)> {
     let d = app.canvas_tools.vector.path_selection.drag().filter(|d| d.owner.as_ref().is_some_and(|o| o.valid(app)))?;
     if app.session.active().is_none_or(|st| st.doc.id != doc.id) {
@@ -683,19 +734,34 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     }
     let [dx, dy] = path_selection_offset(d.start, d.last).filter(|o| o.iter().all(|v| v.is_finite()))?;
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
-        return match r {
-            crate::direct_select::PathRef::Work => Some((MovedPath::Work, path)),
-            crate::direct_select::PathRef::Saved(_) => Some((MovedPath::Saved, path)),
-            _ => None,
-        };
+        return Some((preview_kind(app, doc, r, &path)?, path));
     }
     let (target, path) = target_path(app)?;
-    let moved = match target {
-        PathRef::Work => MovedPath::Work,
-        PathRef::Saved(_) => MovedPath::Saved,
-        _ => return None,
-    };
+    let moved = preview_kind(app, doc, target, &path)?;
     Some((moved, path.transform(&Affine::translate(dx, dy))))
+}
+
+fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Path) -> Option<MovedPath> {
+    match target {
+        PathRef::Work => Some(MovedPath::Work),
+        PathRef::Saved(_) => Some(MovedPath::Saved),
+        PathRef::Layer(id) => {
+            let layer = doc.layer(photocraft_doc::LayerId(id))?;
+            if !matches!(&layer.content, LayerContent::Shape(_)) || !crate::direct_select::writable(app, &target) {
+                return None;
+            }
+            let selection = &app.ui.direct_selection;
+            if selection.target == Some(target) && path.subpaths.len() > 1 {
+                let components = path.components();
+                let mut selected = components.iter().filter(|component| selection.anchors.iter().any(|[subpath, _]| component.contains(subpath)));
+                if selected.nth(1).is_some() {
+                    return None;
+                }
+            }
+            Some(MovedPath::Shape(id))
+        }
+        PathRef::Pen | PathRef::TypePath(_) => None,
+    }
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
