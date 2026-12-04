@@ -356,12 +356,9 @@ fn move_to_copy_places_a_duplicate_in_one_step() {
     s.execute("layer.moveTo", json!({"layer": a, "target": g, "position": "into", "copy": true})).unwrap();
     // `document.inspect` lists the top of the stack first; "A copy" is taken, so this is "A copy 2".
     assert_eq!(s.execute("document.inspect", json!({})).unwrap()["layers"][0]["children"][0]["name"], "A copy 2");
-    // A group can be copied beside itself, but not into itself.
+    // A group can be copied beside itself (and into itself: see below).
     s.execute("layer.moveTo", json!({"layer": g, "target": g, "position": "above", "copy": true})).unwrap();
     assert_eq!(names(&s).last().map(String::as_str), Some("G copy"));
-    let past = steps(&s);
-    assert!(s.execute("layer.moveTo", json!({"layer": g, "target": g, "position": "into", "copy": true})).is_err());
-    assert_eq!(steps(&s), past, "a refused copy records nothing");
     // A copy of the Background is an ordinary, unlocked layer.
     let bg = s.active().unwrap().doc.layers[0].id.0;
     s.execute("layer.moveTo", json!({"layer": bg, "target": b, "position": "above", "copy": true})).unwrap();
@@ -374,6 +371,43 @@ fn move_to_copy_places_a_duplicate_in_one_step() {
         s.execute("edit.undo", json!({})).unwrap();
     }
     assert_eq!(names(&s), ["Background", "A", "B", "G"]);
+}
+
+/// A copy is made before it is placed, so a group may be copied into itself, in one step; a
+/// move may not, and an artboard is copied only beside itself (boards stay at the top level).
+#[test]
+fn a_copy_may_land_inside_its_own_source() {
+    let mut s = session_with_doc();
+    let g = s.execute("layer.new.group", json!({"name": "G"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.new.layer", json!({"name": "A", "group": g})).unwrap();
+    let steps = |s: &Session| s.active().unwrap().history.past_len();
+    let past = steps(&s);
+    let group = |s: &Session| s.active().unwrap().doc.layer(photocraft_doc::LayerId(g)).and_then(photocraft_doc::Layer::children).map(<[_]>::to_vec).unwrap();
+    let held = group(&s).len();
+    let into_g = json!({"layer": g, "target": g, "position": "into", "copy": true});
+    assert!(photocraft_engine::layer_multi_cmds::preview_move(&s.active().unwrap().doc, &into_g, true).is_some(), "the drop has a preview");
+    let inside = s.execute("layer.moveTo", into_g).unwrap()["layer"].as_u64().unwrap();
+    let children = group(&s);
+    assert_eq!(children.len(), held + 1, "the copy is inside the group");
+    let copy = children.iter().find(|l| l.id.0 == inside).expect("the copy is one of the group's layers");
+    assert_eq!(copy.children().map(<[_]>::len), Some(held), "the copy holds what the group held, not itself");
+    assert_eq!(steps(&s), past + 1, "one history step");
+    // Beside a layer inside it, too.
+    let child = children[0].id.0;
+    s.execute("layer.moveTo", json!({"layer": g, "target": child, "position": "above", "copy": true})).unwrap();
+    assert_eq!(group(&s).len(), held + 2);
+    // Moving a group beside a layer of its own is still refused.
+    let past = steps(&s);
+    assert!(s.execute("layer.moveTo", json!({"layer": g, "target": child, "position": "above"})).is_err());
+    assert_eq!(steps(&s), past, "a refused move records nothing");
+    // An artboard is copied beside itself, never into itself: boards stay at the top level.
+    let board = s.execute("layer.new.artboard", json!({"name": "Board", "rect": [0, 0, 8, 8]})).unwrap()["layer"].as_u64().unwrap();
+    let past = steps(&s);
+    let into_board = json!({"layer": board, "target": board, "position": "into", "copy": true});
+    assert!(photocraft_engine::layer_multi_cmds::preview_move(&s.active().unwrap().doc, &into_board, true).is_none());
+    assert!(s.execute("layer.moveTo", into_board).is_err());
+    assert_eq!(steps(&s), past, "a refused copy records nothing");
+    s.execute("layer.moveTo", json!({"layer": board, "target": board, "position": "above", "copy": true})).unwrap();
 }
 
 /// #2259: the commands behind the arrow-key nudges take the `coalesce` key, so a run of them is
