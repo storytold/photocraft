@@ -25,6 +25,8 @@ pub(crate) mod note_alerts;
 pub(crate) mod notes_panel;
 
 #[cfg(test)]
+mod menu_enabled_no_doc_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -94,6 +96,9 @@ pub struct AnalysisUi {
     pub note_color: [f32; 3],
     /// Ruler options bar: show values in the measurement scale's units.
     pub use_measurement_scale: bool,
+    /// The Info panel and canvas hide sampler readouts and marks for this app session.
+    #[serde(skip)]
+    pub(crate) hide_color_samplers: bool,
 }
 
 impl Default for AnalysisUi {
@@ -105,22 +110,35 @@ impl Default for AnalysisUi {
             note_author: String::new(),
             note_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
             use_measurement_scale: false,
+            hide_color_samplers: false,
         }
     }
 }
 
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
 
-/// Menu ids handled here (live menu items).
+/// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
     PANELS.contains(&id)
+}
+
+/// Menu state for the Analysis front ends that act differently from their headless commands.
+pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    match id {
+        // These menu items choose a tool; their engine counterparts read or edit a document.
+        "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
+        "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
+        _ if handles(id) => Some(true),
+        _ => None,
+    }
 }
 
 /// The check mark of a menu item of this module.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
-        "window.panel.measurementLog" => Some(crate::panel_docking::is_shown(app, MEASUREMENT_LOG)),
-        "window.panel.notes" => Some(crate::panel_docking::is_shown(app, NOTES)),
+        // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
+        "window.panel.measurementLog" => Some(crate::panel_docking::window_menu_checked(app, MEASUREMENT_LOG)),
+        "window.panel.notes" => Some(crate::panel_docking::window_menu_checked(app, NOTES)),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
         // The data point set is always Custom until named presets are supported.
@@ -166,7 +184,13 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             app.session.active()?;
             dialogs::open(app, dialogs::Kind::Scale).map(|_| json!({"dialog": "measurementScale"}))
         }
-        "image.analysis.selectDataPoints" => dialogs::open(app, dialogs::Kind::DataPoints).map(|_| json!({"dialog": "dataPoints"})),
+        "image.analysis.selectDataPoints" => {
+            if app.session.active().is_none() {
+                Err(tl!("no document open").to_string())
+            } else {
+                dialogs::open(app, dialogs::Kind::DataPoints).map(|_| json!({"dialog": "dataPoints"}))
+            }
+        }
         "image.analysis.placeScaleMarker" => {
             app.session.active()?;
             dialogs::open(app, dialogs::Kind::ScaleMarker).map(|_| json!({"dialog": "scaleMarker"}))
