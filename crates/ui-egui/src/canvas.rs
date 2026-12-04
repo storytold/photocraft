@@ -54,6 +54,7 @@ mod pasteboard_menu_tools_tests;
 pub mod patch_preview;
 pub mod quick_pick;
 mod raster_source;
+pub(crate) mod rectangle_classifier;
 pub mod rulers;
 pub mod sampling;
 pub mod scroll_all_windows;
@@ -70,6 +71,7 @@ pub(super) mod tile_overlay;
 pub mod tool_feedback;
 pub(crate) mod tools;
 mod transform_controls;
+pub(crate) use transform_controls::PlacedBoxMemo;
 pub(crate) mod viewport_pages;
 mod window_drop;
 
@@ -119,6 +121,7 @@ pub(crate) use textures::{damage_since, effect_reach, retain_gpu_documents, show
 use textures::{ensure_gpu, redraw_focus};
 #[cfg(test)]
 pub(crate) use tools::selection::floating_outline;
+pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
 
@@ -218,6 +221,9 @@ pub fn canvas_view(
     if active && !app.dialog_open() && matches!(shown.output.press.phase, PressPhase::Down { .. }) {
         crate::spring_tools::note_canvas_press(app);
     }
+    if matches!(shown.output.press.phase, PressPhase::Down { .. }) {
+        crate::nudge_bundle::note_canvas_press(app);
+    }
     if let Some(stored) = stored
         && let Some(current) = app.ui.views.get(idx)
         && let Some(asked) = current.pending.strip_prefix(&stored.pending[..])
@@ -265,6 +271,14 @@ mod layer_edges_tests;
 #[cfg(test)]
 #[path = "canvas/move_readout_arrows_tests.rs"]
 mod move_readout_arrows_tests;
+
+#[cfg(test)]
+#[path = "canvas/move_autonest_option_tests.rs"]
+mod move_autonest_option_tests;
+
+#[cfg(test)]
+#[path = "canvas/move_reference_point_drag_tests.rs"]
+mod move_reference_point_drag_tests;
 
 #[cfg(test)]
 mod live_frame_tests;
@@ -643,6 +657,18 @@ mod blend_viewport_gpu_tests;
 #[cfg(test)]
 #[path = "canvas/pixel_alignment_tests.rs"]
 mod pixel_alignment_tests;
+
+#[cfg(test)]
+#[path = "canvas/marquee_inside_boundary_tests.rs"]
+mod marquee_inside_boundary_tests;
+
+#[cfg(test)]
+#[path = "canvas/crop_overlay_line_look_tests.rs"]
+mod crop_overlay_line_look_tests;
+
+#[cfg(test)]
+#[path = "canvas/crop_orientation_shared_tests.rs"]
+mod crop_orientation_shared_tests;
 
 #[cfg(test)]
 mod multi_channel_ui_tests {
