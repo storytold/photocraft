@@ -493,6 +493,12 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
             let mut p = p;
             p["locks"] = json!({ key: on });
             actions.push(("layer.setProps".into(), p));
+            // Locking an artboard from the panel makes the Artboard tool current, as in the reference application
+            // (#18158). A lock set by a command or an action step keeps the tool.
+            let board = app.session.active().is_some_and(|st| targets.iter().any(|id| st.doc.layer(*id).is_some_and(|l| l.artboard().is_some())));
+            if on && board {
+                crate::tool_memory::select(app, crate::state::Tool::Artboard);
+            }
         }
         _ => {}
     }
@@ -721,3 +727,7 @@ mod layers_vector_mask_click_tests;
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]
 mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_lock_board_tool_tests.rs"]
+mod layers_lock_board_tool_tests;
