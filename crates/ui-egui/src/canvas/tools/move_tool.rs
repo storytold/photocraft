@@ -202,16 +202,6 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
         app.ui.status = "Move and transforms on several color channels are not implemented yet".into();
         return (ToolAction::Done, None);
     }
-    if !standing_in
-        && mods == Mods::NONE
-        && let Some(target) = crate::move_lock::background_target(app)
-        && inside_document(app, p)
-    {
-        let mut run = Run::plain(Kind::Background(target), p);
-        run.gesture = Some(MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight));
-        run.box_rect = moving_box(app, false);
-        return (ToolAction::Claimed, Some(run));
-    }
     // Auto-Select (or ⌘-click while it is off) picks the layer under the pointer first, not when
     // the selected pixels move. A stand-in keeps the ordinary point-pick behaviour.
     if !pixels_now && app.ui.tool_options.move_auto_select != mods.cmd {
@@ -263,6 +253,17 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     }
     // A locked layer: no drag, and the message once the pointer moves.
     if crate::move_lock::blocked(app, standing_in) {
+        // Offer conversion only on the lock-refusal route, after Auto-Select could have started a marquee.
+        if !standing_in
+            && mods == Mods::NONE
+            && let Some(target) = crate::move_lock::background_target(app)
+            && inside_document(app, p)
+        {
+            let mut run = Run::plain(Kind::Background(target), p);
+            run.gesture = Some(MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight));
+            run.box_rect = moving_box(app, false);
+            return (ToolAction::Claimed, Some(run));
+        }
         return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
     }
     let gesture = MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight);
