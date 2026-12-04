@@ -4,9 +4,9 @@ use photocraft_color::PixelFormat;
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
+use crate::StrokePoint;
 use crate::brush::BrushSettings;
 use crate::render::render_stroke;
-use crate::StrokePoint;
 
 fn paint(size: f32, angle_deg: f32, roundness: f32, hardness: f32) -> (Surface, Rect) {
     let b = BrushSettings {
