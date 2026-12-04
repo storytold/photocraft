@@ -84,3 +84,38 @@ fn a_generated_name_never_takes_a_name_the_user_gave() {
     assert!(page.contains("src=\"images/audi_en_01.png\" width=\"64\" height=\"32\""), "{page}");
     assert!(page.contains(&format!("src=\"images/{generated}\" width=\"64\" height=\"16\"")), "{page}");
 }
+
+#[test]
+fn chosen_path_reservation_respects_selected_slice_preflight() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16_385, "height": 1})).unwrap();
+    s.execute("slice.new", json!({"rect": [0, 0, 1, 1]})).unwrap();
+    let wide = s.execute("slice.new", json!({"rect": [1, 0, 16_384, 1], "name": "audi_01"})).unwrap()["slice"].clone();
+    let mut params = json!({"path": "downloads/audi.webp", "dir": "downloads", "format": "webp", "lossless": false, "slices": "selected", "numbers": [1, 2]});
+    let mut paths = Vec::new();
+    let result = save_for_web_with_writer(&mut s, &params, &mut |path, _| {
+        paths.push(path.to_owned());
+        Ok(())
+    });
+    assert!(result.is_err(), "oversized selected slice must be rejected");
+    assert!(paths.is_empty(), "preflight must precede all writes");
+    params["numbers"] = json!([1]);
+    save_for_web_with_writer(&mut s, &params, &mut |path, _| {
+        paths.push(path.to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(paths.len(), 1);
+    assert!(paths[0].ends_with("audi_01.webp"), "an unselected named slice must not reserve its name: {paths:?}");
+    s.execute("slice.set", json!({"slice": wide, "rect": [1, 0, 2, 1]})).unwrap();
+    params["numbers"] = json!([1, 2]);
+    paths.clear();
+    save_for_web_with_writer(&mut s, &params, &mut |path, _| {
+        paths.push(path.to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(paths.len(), 2);
+    assert!(paths.iter().any(|path| path.ends_with("audi_01.webp")), "the named slice keeps its name: {paths:?}");
+    assert!(paths.iter().any(|path| path.ends_with("audi_01_2.webp")), "the generated name moves aside: {paths:?}");
+}

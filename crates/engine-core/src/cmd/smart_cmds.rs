@@ -222,14 +222,17 @@ use filters::{blending_options, delete_filter, edit_filters, move_filter, set_fi
 pub use placing::detach_psd;
 pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
 use placing::{convert, reset_transform, shift_layer, via_copy};
-pub use placing::{layer_to_smart, layers_to_smart, placement};
+pub use placing::{layer_to_smart, layers_to_smart, placed_box, placement};
 pub use rendering::WarningRenderSources;
 use rendering::refresh_or_fail;
 pub use rendering::render_with_warnings_using;
 #[cfg(test)]
 use rendering::{NativeDigests, blend_surfaces, place, render_in};
+pub use rendering::{PIN_SPACE, PIN_SPACE_OBJECT, is_blur_gallery, with_pin_space};
 pub use rendering::{SourceCacheStatistics, source_cache_statistics};
-pub use rendering::{apply_smart_filters, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image};
+pub use rendering::{
+    apply_smart_filters, object_bounds, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image,
+};
 pub(crate) use rendering::{render_with_warnings, source_box};
 #[cfg(test)]
 use source::svg_source_image_in;
@@ -420,7 +423,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartFilter.setParams",
             "Edit Smart Filter",
             &[],
-            r##"{"layer":id?,"index":u32?,"params":{…} (merged),"replace":bool=false (params replace the stored ones instead)}"##,
+            r##"{"layer":id?,"index":u32?,"params":{…} (merged),"replace":bool=false (params replace the stored ones instead; a Blur Gallery filter keeps its recorded pinSpace unless they set one; a stored record with none is canvas, so a replacing client sends pinSpace canvas to move a filter to canvas space, and one copying such a record adds it)}"##,
             has_smart_filters,
             set_filter_params
         ),

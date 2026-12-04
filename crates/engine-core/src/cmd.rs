@@ -39,6 +39,8 @@ pub mod background_cmds;
 mod brightness_contrast_refusals_tests;
 pub mod brush_preset_cmds;
 pub mod channel_cmds;
+#[cfg(test)]
+mod channel_mixer_refusals_tests;
 pub mod color_cmds;
 pub mod color_to_alpha_cmds;
 pub mod contour_lib_cmds;
@@ -142,6 +144,8 @@ mod symmetry_path_delete_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
+#[cfg(test)]
+mod transform_preset_history_name_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;

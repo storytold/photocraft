@@ -370,6 +370,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                         _ => params.clone(),
                     };
                     // Non-destructive: record the filter and re-render the smart object from its source.
+                    // A Blur Gallery filter records the space its pins are fractions of (the object, #13558).
+                    let params = crate::smart_cmds::with_pin_space(&id, params);
                     let sf = SmartFilter { command: id.clone(), params, blend: photocraft_color::BlendMode::Normal, opacity: 1.0, visible: true };
                     return crate::smart_cmds::add_smart_filter_in(doc, layer, sf, selection.as_ref(), ctx).map(|()| fp);
                 }

@@ -1753,7 +1753,19 @@ fn save_types_list_the_document_formats_then_the_rest_by_name() {
     let key = |name: &&str| name.to_ascii_lowercase();
     assert!(names[3..].is_sorted_by_key(key), "{:?}", &names[3..]);
     let names: Vec<&str> = filters::OPEN_FILTERS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names[..2], ["Photoshop", "PhotoCraft"]);
+    assert_eq!(names[..3], ["Photoshop", "Large Document Format", "PhotoCraft"]);
     let formats = names.iter().position(|name| *name == "Brushes").expect("the app's own resources");
-    assert!(names[2..formats].is_sorted_by_key(key), "{:?}", &names[2..formats]);
+    assert!(names[3..formats].is_sorted_by_key(key), "{:?}", &names[3..formats]);
+}
+
+/// File › Open lists `.psb` as its own type, right after the layered document format, so a folder
+/// of large documents can be narrowed to them (#14055); All Formats still matches it.
+#[test]
+fn psb_is_its_own_open_type_after_the_layered_format() {
+    let types = open_filters(PickRequest::open("document"), &[]).filters;
+    let names: Vec<&str> = types.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names[1..4], ["Photoshop", "Large Document Format", "PhotoCraft"]);
+    assert_eq!(types[2], FileFilter::new("Large Document Format", &["psb"]));
+    assert!(!types[1].extensions.iter().any(|e| e == "psb"), "{:?}", types[1]);
+    assert!(types[0].extensions.iter().any(|e| e == "psb"), "All Formats lost .psb");
 }

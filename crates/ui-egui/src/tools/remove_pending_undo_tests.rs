@@ -25,9 +25,13 @@ fn app() -> Box<PhotocraftApp> {
 }
 
 fn stroke(app: &mut PhotocraftApp, y: f64) {
-    tool_event(app, ToolEvent::Down { x: 12.0, y, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(app, ToolEvent::Move { x: 40.0, y, pressure: 1.0 }, Modifiers::NONE);
-    tool_event(app, ToolEvent::Up { x: 40.0, y }, Modifiers::NONE);
+    stroke_with(app, y, Modifiers::NONE);
+}
+
+fn stroke_with(app: &mut PhotocraftApp, y: f64, mods: Modifiers) {
+    tool_event(app, ToolEvent::Down { x: 12.0, y, pressure: 1.0 }, mods);
+    tool_event(app, ToolEvent::Move { x: 40.0, y, pressure: 1.0 }, mods);
+    tool_event(app, ToolEvent::Up { x: 40.0, y }, mods);
 }
 
 fn steps(app: &PhotocraftApp) -> usize {
@@ -99,4 +103,21 @@ fn undo_stays_enabled_while_strokes_wait() {
     assert!(crate::menus::is_enabled(&app, "edit.undo"), "a waiting stroke can be taken back");
     undo(&mut app);
     assert!(app.remove_pending.is_empty());
+}
+
+/// The tint redrawn after an Undo keeps a waiting Subtract stroke's cut (#12543): an Alt-drag over a
+/// waiting stroke still takes that stroke's tint away once a later stroke is taken back.
+#[test]
+fn undo_keeps_a_waiting_subtract_strokes_cut_in_the_tint() {
+    let mut app = app();
+    app.session.tools.brush.size = 6.0;
+    stroke(&mut app, 12.0);
+    stroke_with(&mut app, 12.0, Modifiers::ALT);
+    stroke(&mut app, 48.0);
+    assert_eq!(app.remove_pending.len(), 3, "the Alt-drag waits with the others");
+    assert!(!tinted(&app, 12.0) && tinted(&app, 48.0), "the cut stroke shows no tint, the last one does");
+    undo(&mut app);
+    assert_eq!(app.remove_pending.len(), 2, "the newest stroke is taken back");
+    assert!(!tinted(&app, 48.0), "the stroke taken back loses its tint");
+    assert!(!tinted(&app, 12.0), "and the cut still takes the first stroke's tint away");
 }

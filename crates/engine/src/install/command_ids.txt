@@ -949,6 +949,8 @@ file.package
 file.export.pathsToIllustrator
 edit.installedProfiles
 layer.selectInRect
+move.showPreviousLayerBoundary
+move.showNextLayerBoundary
 layer.pickAt
 layer.selectAbove
 layer.selectBelow

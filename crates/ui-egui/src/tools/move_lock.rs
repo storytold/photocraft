@@ -25,12 +25,18 @@ pub fn pixels_locked(app: &PhotocraftApp) -> bool {
 }
 
 /// The Move tool's drag would cut the selected pixels of a layer whose locks refuse it, Lock image pixels included
-/// (`photocraft_engine::float_cmds::locked_for_pixel_drag`, #18131). The arrow-key nudge doesn't ask this.
+/// (`photocraft_engine::float_cmds::locked_for_pixel_drag`, #18131). A piece already floating (an arrow-key nudge
+/// floats it whatever Lock image pixels says) is refused the drag by that lock alone, with the same alert: Lock
+/// position and Lock all never stop a floating piece. The arrow-key nudge doesn't ask this.
 fn pixel_drag_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
-    crate::move_ui::moves_selected_pixels_with(app, Tool::Move)
-        && photocraft_engine::float_cmds::floating(st).is_none()
-        && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_pixel_drag(&st.doc, l))
+    if !crate::move_ui::moves_selected_pixels_with(app, Tool::Move) {
+        return false;
+    }
+    match photocraft_engine::float_cmds::floating(st) {
+        Some(f) => st.doc.effective_locks(f.layer).pixels,
+        None => st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| photocraft_engine::float_cmds::locked_for_pixel_drag(&st.doc, l)),
+    }
 }
 
 /// The layers: any of them locked in place refuses the whole move, and so does a moving group with a locked layer
@@ -43,18 +49,19 @@ fn layers_locked(app: &PhotocraftApp) -> bool {
 fn targets_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| {
-        let locks = st.doc.effective_locks(*id);
+        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
         locks.position || locks.all
     })
 }
 
-/// A group the move takes holds a layer with Lock position or Lock all (#18138). Only the group's own children count:
-/// a locked layer two groups deep and a child with only a pixel lock are not measured and keep moving along.
+/// A group the move takes holds a layer with Lock position or Lock all (#18138). Artboards are not counted. Only the
+/// group's own children count: a locked layer two groups deep and a child with only a pixel lock are not measured and keep moving along.
 fn group_child_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers()).iter().any(|id| {
         let Some(photocraft_doc::LayerContent::Group(group)) = st.doc.layer(*id).map(|l| &l.content) else { return false };
-        group.children.iter().any(|child| child.locks.position || child.locks.all)
+        // An artboard is a group too, but it moves with all its contents, a locked layer inside included.
+        group.artboard.is_none() && group.children.iter().any(|child| child.locks.position || child.locks.all)
     })
 }
 
@@ -63,7 +70,7 @@ fn group_child_locked(app: &PhotocraftApp) -> bool {
 pub fn refused_for_group_child(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let own_locked = st.selected_layers().iter().any(|id| {
-        let locks = st.doc.effective_locks(*id);
+        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
         locks.position || locks.all
     });
     !own_locked && !targets_locked(app) && group_child_locked(app)
@@ -75,7 +82,7 @@ pub fn refused_for_group_child(app: &PhotocraftApp) -> bool {
 pub fn nudge_locked(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let [id] = st.selected_layers() else { return false };
-    let locks = st.doc.effective_locks(*id);
+    let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
     st.doc.selection.is_none() && (locks.position || locks.all)
 }
 
@@ -108,7 +115,7 @@ fn linked_layers_locked(app: &PhotocraftApp) -> bool {
     let selected = st.selected_layers();
     // Every selected layer counts, also one the move leaves to its selected group.
     let own_locked = selected.iter().any(|id| {
-        let locks = st.doc.effective_locks(*id);
+        let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, *id);
         locks.position || locks.all
     });
     let pixels_refused = (st.doc.selection.is_some() && pixels_locked(app)) || pixel_drag_locked(app);
@@ -130,6 +137,10 @@ pub fn prompt(app: &mut PhotocraftApp) {
     };
     crate::dialogs::alerts::alert(app, message);
 }
+
+#[cfg(test)]
+#[path = "move_lock_test_util.rs"]
+mod move_lock_test_util;
 
 #[cfg(test)]
 #[path = "move_locked_nudge_alert_tests.rs"]
