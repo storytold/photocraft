@@ -17,6 +17,7 @@ mod smart_source_cache;
 mod smart_source_peak;
 mod spot_dot_gain;
 mod text_gamma;
+mod timelapse_queue_spill;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

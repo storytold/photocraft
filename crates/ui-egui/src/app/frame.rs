@@ -227,6 +227,9 @@ impl PhotocraftApp {
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
+        // Timelapse state must settle before the dock renders: panel bodies are memoized by version.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::timelapse::tick(self, &ctx);
         // The body is the dock layout whose canvas panel draws the document area, or Home.
         AppShell::new(WindowKey::main())
             .window_title(window_title)
@@ -262,6 +265,8 @@ impl PhotocraftApp {
         prefs_ui::show_shortcuts(self, ui);
         crate::dialogs::run(self, ui);
         canvas::extra_windows(self, ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::timelapse::overlay_windows(self, &ctx);
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
