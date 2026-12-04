@@ -50,10 +50,11 @@ fn escape_returns_to_the_active_document_without_deselecting() {
 }
 
 #[test]
-fn escape_stays_on_home_without_a_document() {
+fn escape_reveals_the_empty_workspace_without_a_document() {
     let mut harness = home(&[]);
     escape(&mut harness);
-    assert!(harness.state_mut().home_screen_up());
+    assert!(!harness.state_mut().home_screen_up(), "Escape should leave Home for the empty workspace");
+    assert!(harness.state().session.active().is_none(), "Escape must not open a document");
 }
 
 #[test]

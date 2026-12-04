@@ -149,7 +149,7 @@ fn is_prompt<T: std::any::Any>(app: &PhotocraftApp, id: DialogId) -> bool {
 }
 
 fn is_unsaved(app: &PhotocraftApp, id: DialogId) -> bool {
-    host(app).get_by_id::<craft::ui::dialog::UnsavedChangesDialog>(id).is_some()
+    host(app).get_by_id::<craft::ui::dialog::HostedUnsavedChangesDialog>(id).is_some()
 }
 
 /// Whether confirming dialog `id` answers the unsaved-changes prompt with Save.

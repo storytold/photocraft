@@ -217,6 +217,15 @@ pub fn over_native(fmt: &PixelFormat, dst: &mut [f32], src: &[f32], k: f32, lock
     }
 }
 
+/// Parameters for compositing a coverage map onto a target surface.
+pub struct CoverageMix<'a> {
+    pub rect: Rect,
+    pub cov: &'a [f32],
+    pub opacity: f32,
+    pub selection: Option<&'a Surface>,
+    pub lock_transparency: bool,
+}
+
 /// Composite a paint image through a coverage map onto `target`.
 ///
 /// `paint` must cover `rect`; `cov` has one value per pixel of `rect`. The per-pixel weight is
@@ -232,7 +241,7 @@ pub fn apply_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
-    composite_coverage(target, rect, cov, opacity, selection, lock_transparency, paint, blend, false)
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, false, false)
 }
 
 /// [`apply_coverage`] for the History Brush (#14701): in Normal mode the paint image *replaces*
@@ -250,21 +259,18 @@ pub fn restore_coverage(
     paint: &Region,
     blend: BlendMode,
 ) -> Rect {
-    composite_coverage(target, rect, cov, opacity, selection, lock_transparency, paint, blend, true)
+    composite_coverage(target, &CoverageMix { rect, cov, opacity, selection, lock_transparency }, paint, blend, true, false)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn composite_coverage(
-    target: &mut Surface,
-    rect: Rect,
-    cov: &[f32],
-    opacity: f32,
-    selection: Option<&Surface>,
-    lock_transparency: bool,
-    paint: &Region,
-    blend: BlendMode,
-    replace: bool,
-) -> Rect {
+/// [`restore_coverage`] with a 50 % all-or-nothing threshold for Indexed Color and Bitmap
+/// documents (#17837): pixels whose effective weight `cov × opacity × selection` is below 0.5 are
+/// left untouched; pixels at 0.5 or above composite at full weight `1.0`, never partially blended.
+pub fn restore_coverage_threshold(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode) -> Rect {
+    composite_coverage(target, mix, paint, blend, true, true)
+}
+
+fn composite_coverage(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, blend: BlendMode, replace: bool, threshold: bool) -> Rect {
+    let CoverageMix { rect, cov, opacity, selection, lock_transparency } = *mix;
     if rect.is_empty() {
         return Rect::EMPTY;
     }
@@ -289,8 +295,13 @@ fn composite_coverage(
             }
             None => 1.0,
         };
-        let k = (c * opacity * sel).min(1.0);
-        if k <= 0.0 {
+        let mut k = (c * opacity * sel).min(1.0);
+        if threshold {
+            if k < 0.5 {
+                continue;
+            }
+            k = 1.0;
+        } else if k <= 0.0 {
             continue;
         }
         let px = &mut region[i * n..(i + 1) * n];
