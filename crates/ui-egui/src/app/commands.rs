@@ -13,10 +13,16 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(error);
         }
+        if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
+            return result;
+        }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
             return result;
         }
         if let Some(result) = mask_trash_prompt::intercept(self, id, &params) {
+            return result;
+        }
+        if let Some(result) = crate::dialogs::raw_options_ui::intercept(self, id, &params) {
             return result;
         }
         // Automation input also gates every step a command runs on its behalf (`actions.play`).
@@ -47,6 +53,17 @@ impl PhotocraftApp {
             && let Ok(reply) = &result
         {
             crate::layer_filter_ui::find::apply(self, reply);
+        }
+        // A Gradient Map whose method isn't known draws Classic; the reply says so and so does the window.
+        if matches!(id, "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" | "layer.setAdjustment")
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Gradient Map"));
+        }
+        if id == "file.automate.batch"
+            && let Ok(reply) = &result
+        {
+            crate::dialogs::batch_result(self, reply);
         }
         result
     }
@@ -224,6 +241,10 @@ impl PhotocraftApp {
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
                 }
+                let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
+                if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
+                    crate::dialogs::alerts::alert(self, tl!(quick_mask_refusal));
+                }
                 self.ui.status = refusal_status(e);
                 self.ui.status_error = true;
                 // The reference application refuses a locked type layer (#14499) and a missing
@@ -296,6 +317,10 @@ impl PhotocraftApp {
             // be edited at once, as in Photoshop (#4028). The layer is made whatever happens here.
             let _ = panel_docking::show_panel(self, "properties", Some(true));
         }
+        // Showing an overlay from View › Show turns Extras back on.
+        if id == photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND && matches!(result, Ok(Value::Bool(true))) {
+            self.ui.view.extras = true;
+        }
         // Making a new selection reveals its outline after View > Extras was hidden (#5597).
         // These interactive selection commands complete inline; a failed command, deselection,
         // or painting inside an existing selection must leave the user's view choice alone.
@@ -366,6 +391,11 @@ impl PhotocraftApp {
         {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
         }
+        // So does Content-Aware Fill once a layer that can't use it is active (a smart object, a type layer, the
+        // Background among other layers); it stays on the default after a pixel layer is active again (#17687).
+        if self.ui.tool_options.crop.fill == craft::draw::ui::crop::CropFill::ContentAware && crate::crop_ui::content_aware_fill_greyed(self) {
+            self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
+        }
         let same_document = match (&self.path_document, &document) {
             (Some((old_id, old_revision, old_source)), Some((id, revision, source))) => old_id == id && (revision > old_revision || old_source.ptr_eq(source)),
             (None, None) => true,
@@ -384,6 +414,7 @@ impl PhotocraftApp {
         // A pen path under construction belongs to the document it was started on too.
         vector_ui::cancel_stale(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        crate::menus::retain_transform_modes(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
             Some(id) => ids.iter().position(|d| d == id),
@@ -452,18 +483,24 @@ fn without_wrapper(before: &str) -> &str {
 }
 
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
-/// Contrast's hidden and empty layer alerts (#14359) and Global Light's Background-only reason (#14681),
+/// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681) and a
+/// filter greyed on a locked layer,
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
-/// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. Global Light's reason
-/// is spelled out so `cargo xtask i18n-coverage` lists it; the Brightness/Contrast alerts are the engine's
+/// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. Global Light's and the
+/// locked layer's reasons are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the engine's
 /// constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
+    use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
-    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY].into_iter().find_map(|reason| {
+    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED].into_iter().find_map(|reason| {
         let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
-        let text = if reason == GLOBAL_LIGHT_BACKGROUND_ONLY { tl!("the document has only the Background layer") } else { tl!(reason) };
+        let text = match reason {
+            GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
+            LAYER_LOCKED => tl!("the layer is locked"),
+            _ => tl!(reason),
+        };
         Some(format!("{}{text}", without_wrapper(before)))
     })
 }

@@ -57,6 +57,8 @@ mod gradient_method_tests;
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
+#[cfg(test)]
+mod satin_canvas_drag_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -631,8 +633,8 @@ fn specs(keys: &HashMap<String, String>, user: &Map<String, Value>, light: f32) 
         .filter_map(|(key, _)| {
             let kind = EffectKind::from_key(key)?;
             let mut spec = EffectSpec::photoshop(kind).with_blend_keys(keys);
-            if kind == EffectKind::OuterGlow {
-                // #14944: Photoshop groups the Outer Glow rows Structure / Elements / Quality and
+            if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
+                // #14944, #14917: Photoshop groups the glow rows Structure / Elements / Quality and
                 // puts Noise right under Opacity. The hosted page draws the spec's rows in order,
                 // so the host moves the row; the group titles belong to the framework's page.
                 if let Some(noise) = spec.fields.iter().position(|f| f.key == "noise") {
