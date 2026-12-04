@@ -27,15 +27,33 @@ pub(crate) fn owns(key: &str) -> bool {
 
 /// The name the dialog suggests, as Photoshop does (#19843): the tip's name, the size in px and
 /// the first free number ("Hard Round 40 1"), so OK never overwrites a preset. The tip's name is
-/// the current preset's: the built-in presets are named after their tips. A brush that isn't a
-/// preset's has no tip name, so it keeps "Brush N".
+/// the current preset's: the built-in presets are named after their tips. A preset this dialog
+/// named keeps its tip's name before the size and number, so saving again suggests "Hard Round
+/// 40 2", not "Hard Round 40 1 40 1" (#20457). A brush that isn't a preset's has no tip name, so it
+/// keeps "Brush N".
 pub fn suggested_name(presets: &[BrushPreset], current: Option<&str>, size: f32) -> String {
-    match current.filter(|n| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))) {
+    match current.filter(|n| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))).map(tip_name) {
         Some(tip) => {
             let base = format!("{tip} {}", size.round() as i64);
             (1..).map(|n| format!("{base} {n}")).find(|n| !taken(presets.iter().map(|p| p.name.as_str()), n)).unwrap_or_else(|| base.to_string())
         }
         None => crate::brush_panel::new_preset_name(presets),
+    }
+}
+
+/// The tip's name in a preset's name: the name without the "<size> <number>" pairs this dialog
+/// appends ("Hard Round 40 1" is the Hard Round tip). A name that is only numbers stays whole.
+fn tip_name(preset: &str) -> &str {
+    let mut tip = preset.trim();
+    loop {
+        let mut words = tip.rsplitn(3, ' ');
+        let (Some(number), Some(size), Some(rest)) = (words.next(), words.next(), words.next()) else { return tip };
+        let numeric = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+        let rest = rest.trim_end();
+        if !numeric(number) || !numeric(size) || rest.is_empty() {
+            return tip;
+        }
+        tip = rest;
     }
 }
 
