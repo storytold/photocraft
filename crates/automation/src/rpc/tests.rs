@@ -433,11 +433,15 @@ fn doc_place_reads_through_the_read_root_and_never_outside_it() {
 
     let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
     h.handle("doc.new", json!({"width": 40, "height": 30})).unwrap();
-    let placed = h.handle("doc.place", json!({"path": "logo.png", "scale": 50})).unwrap();
+    let placed = h.handle("doc.place", json!({"path": "logo.png", "scale": 50, "center": [14.0, 11.5]})).unwrap();
     assert!(placed["layer"].as_u64().is_some(), "{placed}");
     assert_eq!(placed["scale"].as_f64(), Some(50.0), "the options reach the command: {placed}");
+    assert_eq!(placed["boundsLTRB"], json!([12.0, 10.0, 16.0, 13.0]));
+    assert_eq!(placed["bounds"], placed["boundsLTRB"], "the legacy field keeps its format");
     let inspected = h.handle("doc.inspect", json!({})).unwrap();
     assert_eq!(inspected["layers"].as_array().map(Vec::len), Some(2), "the placed layer is in the document: {inspected}");
+    let layer = inspected["layers"].as_array().unwrap().iter().find(|layer| layer["id"] == placed["layer"]).unwrap();
+    assert_eq!(layer["bounds"], json!([12, 10, 4, 3]), "inspection still reports x, y, width and height");
     // A path outside the read root is refused the way the ambient command is (#2810).
     for (path, reason) in [("../outside/logo.png", "parent traversal"), (absolute.as_str(), "must be inside an automation read root")] {
         let refused = h.handle("doc.place", json!({"path": path})).unwrap_err().to_string();
