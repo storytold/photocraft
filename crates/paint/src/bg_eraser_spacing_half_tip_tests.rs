@@ -82,6 +82,51 @@ fn elliptic_tips_use_the_extent_in_the_direction_of_the_stroke() {
 }
 
 #[test]
+fn a_dense_nominal_grid_does_not_exhaust_the_background_eraser_stamp_budget() {
+    // 250 px at 0.0001 px nominal pitch crosses 2.5 million grid slots and needs only 501 stamps.
+    // One segment trips the old per-segment cap; five segments trip the old per-stroke cap.
+    for segments in [1, 5] {
+        let points = (0..=segments).map(|index| StrokePoint::new(50.0 + 250.0 * f64::from(index) / f64::from(segments), 30.0, 1.0)).collect();
+        let stroke = Stroke { brush: brush(1.0, 0.01, 0.01, 0.0), points };
+        assert_pitch(&background_dabs(&stroke), 0.5, 250.0);
+    }
+}
+
+#[test]
+fn varying_pressure_keeps_the_first_eligible_nominal_slot_on_each_side_of_a_turn() {
+    let mut tip = brush(20.0, 0.07, 1.0, 0.0);
+    tip.pressure_size = true;
+    let points = [StrokePoint::new(0.0, 0.0, 0.25), StrokePoint::new(36.0, 0.0, 0.75), StrokePoint::new(36.0, 18.0, 0.35)];
+    let stroke = Stroke { brush: tip, points: points.to_vec() };
+    let mut expected = vec![Point::new(0.0, 0.0)];
+    let mut radius = f64::from(stroke.brush.size * points[0].pressure / 2.0);
+    let pitch = |pressure| f64::from((stroke.brush.size * pressure).max(1.0) * stroke.brush.spacing);
+    let mut next = pitch(points[0].pressure);
+    for [from, to] in [[points[0], points[1]], [points[1], points[2]]] {
+        let (dx, dy) = (to.x - from.x, to.y - from.y);
+        let length = dx.hypot(dy);
+        while next <= length {
+            let fraction = next / length;
+            let at = Point::new(from.x + fraction * dx, from.y + fraction * dy);
+            let pressure = from.pressure + (to.pressure - from.pressure) * fraction as f32;
+            let previous = *expected.last().unwrap();
+            let distance = (at.x - previous.x).hypot(at.y - previous.y);
+            if distance * (1.0_f64 + 4e-6).sqrt() >= radius {
+                expected.push(at);
+                radius = f64::from(stroke.brush.size * pressure / 2.0);
+            }
+            next += pitch(pressure);
+        }
+        next -= length;
+    }
+    let actual: Vec<_> = background_dabs(&stroke).into_iter().map(|dab| dab.center).collect();
+    assert_eq!(actual.len(), expected.len());
+    for (dab, at) in actual.into_iter().zip(expected) {
+        assert!((dab.x - at.x).hypot(dab.y - at.y) < 1e-8, "{dab:?} vs {at:?}");
+    }
+}
+
+#[test]
 fn a_committed_low_spacing_stroke_has_scallops_while_standard_brush_pitch_is_unchanged() {
     let points = drag(Point::new(100.0, 30.0), Point::new(500.0, 30.0));
     let stroke = Stroke { brush: brush(20.0, 0.25, 1.0, 0.0), points };
