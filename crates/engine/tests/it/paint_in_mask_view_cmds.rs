@@ -151,10 +151,13 @@ fn backslash_command_toggles_the_overlay() {
     assert_eq!(view(&s), json!({"layer": masked, "mode": "overlay"}));
     assert_eq!(s.execute(OVERLAY_ID, Value::Null).unwrap()["mode"], "off", "again: back to the composite");
     assert_eq!(view(&s), Value::Null);
-    // From the grayscale view it switches to the overlay.
+    // From the black and white view `\` returns to the normal composite (#19800), whatever `mode`
+    // says: the parameter is ignored. A second `\` shows the overlay.
     s.execute(ID, json!({"mode": "gray"})).unwrap();
-    assert_eq!(s.execute(OVERLAY_ID, json!({"mode": "gray"})).unwrap()["mode"], "overlay", "`mode` is ignored");
-    s.execute(OVERLAY_ID, json!({})).unwrap();
+    assert_eq!(s.execute(OVERLAY_ID, json!({"mode": "gray"})).unwrap()["mode"], "off", "`mode` is ignored");
+    assert_eq!(view(&s), Value::Null);
+    assert_eq!(s.execute(OVERLAY_ID, json!({})).unwrap()["mode"], "overlay", "a second `\\` shows the overlay");
+    assert_eq!(view(&s), json!({"layer": masked, "mode": "overlay"}));
     let st = s.active().unwrap();
     assert_eq!(st.history.entries().len(), steps, "not a history step");
     assert!(!st.is_dirty());
