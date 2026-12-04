@@ -130,9 +130,17 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if fill && !(remove && mode == SelectionMode::Replace && crate::type_cmds::commits_as_selection(doc.mode, &t)) {
         return Err(bad("fillGlyphs requires replacing the selection from a horizontal point Type layer in Indexed Color or Bitmap and removing that layer"));
     }
-    // A measured document holds one image layer and the temporary text. Preserve the old
-    // selection-only path when an imported document has a different layer structure.
-    let target = if fill && doc.layers.len() == 2 { doc.layers.iter().find(|l| matches!(l.content, LayerContent::Raster(_))).map(|l| l.id) } else { None };
+    // Fill only an unambiguous raster destination. Retained editable Type is not a destination.
+    let target = if fill {
+        let layers = doc.walk();
+        let mut images = layers.iter().filter(|(_, _, layer)| matches!(layer.content, LayerContent::Raster(_)));
+        match (images.next(), images.next()) {
+            (Some((_, _, image)), None) => Some(image.id),
+            _ => None,
+        }
+    } else {
+        None
+    };
     if target.is_some() {
         t.antialias = AntiAlias::None;
     }

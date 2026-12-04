@@ -136,3 +136,79 @@ fn white_bitmap_text_and_selection_only_type_mask_keep_their_own_behaviors() {
     let image = doc.layers[0].surface().unwrap();
     assert!((150..215).any(|y| (50..130).any(|x| outline.pixel(x, y)[0] == 1.0 && image.pixel(x, y)[0] == 1.0)));
 }
+
+#[test]
+fn point_type_fills_the_only_image_and_keeps_the_committed_paragraph() {
+    for (mode, visible) in [("web", true), ("bitmap", false)] {
+        let mut s = session(mode);
+        let raster = s.active().unwrap().doc.layers[0].id;
+        s.type_tool_working_layer = true;
+        let made = s.execute("type.create", json!({"box": [200, 30, 160, 100], "text": "Editable paragraph", "size": 24}));
+        s.type_tool_working_layer = false;
+        let paragraph = LayerId(made.unwrap()["layer"].as_u64().unwrap());
+        if !visible {
+            s.edit("Hide paragraph", |doc, _| {
+                doc.layer_mut(paragraph).unwrap().visible = false;
+                Ok(())
+            })
+            .unwrap();
+        }
+        s.execute("select.rect", json!({"x": 40, "y": 140, "width": 120, "height": 90})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let retained = before.layer(paragraph).unwrap();
+        assert_eq!(retained.visible, visible);
+        assert!(matches!(&retained.content, photocraft_doc::LayerContent::Text(text) if matches!(text.shape, photocraft_doc::text::TextShape::Box { .. })));
+        let history = s.active().unwrap().history.entries().len();
+
+        let point = working_text(&mut s, "#000000");
+        fill(&mut s, point);
+        let st = s.active().unwrap();
+        assert_eq!(st.history.entries().len(), history + 1);
+        assert_eq!(st.history.entries().last().unwrap(), "New Type Layer");
+        assert!(st.doc.layer(point).is_none());
+        assert_eq!(st.doc.layer(paragraph), Some(retained));
+        let outline = st.doc.selection.as_ref().unwrap();
+        let image = st.doc.layer(raster).unwrap().surface().unwrap();
+        let prior = before.layer(raster).unwrap().surface().unwrap();
+        let mut painted = 0;
+        for y in 150..215 {
+            for x in 50..130 {
+                if outline.pixel(x, y)[0] == 1.0 {
+                    assert_eq!(prior.pixel(x, y)[0], 1.0);
+                    assert_eq!(image.pixel(x, y)[0], 0.0);
+                    painted += 1;
+                } else {
+                    assert_eq!(image.pixel(x, y), prior.pixel(x, y));
+                }
+            }
+        }
+        assert!(painted > 100, "{mode}: the real glyphs were selected and painted");
+
+        s.execute("edit.undo", json!({})).unwrap();
+        let undone = &s.active().unwrap().doc;
+        assert!(undone.selection == before.selection);
+        assert!(undone.layer(raster).unwrap().surface() == Some(prior));
+        assert_eq!(undone.layer(paragraph), Some(retained));
+        assert!(undone.layer(point).is_none());
+    }
+}
+
+#[test]
+fn point_type_keeps_selection_only_when_a_nested_second_image_is_present() {
+    let mut s = session("bitmap");
+    s.edit("Add another raster", |doc, _| {
+        let second = photocraft_doc::Layer::raster("Another raster", doc.pixel_format());
+        doc.layers.push(photocraft_doc::Layer::group("Group", vec![second]));
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let point = working_text(&mut s, "#000000");
+    fill(&mut s, point);
+    let after = &s.active().unwrap().doc;
+    let selection = after.selection.as_ref().unwrap();
+    assert!((150..215).any(|y| (50..130).any(|x| selection.pixel(x, y)[0] == 1.0)));
+    assert!(after.layer(point).is_none());
+    assert_eq!(after.layers[0], before.layers[0]);
+    assert_eq!(after.layers[1], before.layers[1]);
+}
