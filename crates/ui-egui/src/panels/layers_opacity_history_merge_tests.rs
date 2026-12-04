@@ -81,3 +81,20 @@ fn selecting_away_and_back_ends_the_sequence_without_a_history_step() {
     commit(&mut app, false, 75.0, 50.0);
     assert_eq!(steps(&app), before + 2);
 }
+
+#[test]
+fn reselecting_the_active_layer_ends_the_sequence_without_a_history_step() {
+    for fill in [false, true] {
+        let (mut app, _, upper) = setup();
+        let before = steps(&app);
+        commit(&mut app, fill, 100.0, 75.0);
+        app.run("layer.select", json!({"layer": upper.0})).unwrap();
+        assert_eq!(steps(&app), before + 1);
+
+        commit(&mut app, fill, 75.0, 50.0);
+        commit(&mut app, fill, 50.0, 25.0);
+        assert_eq!(steps(&app), before + 2);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(value(&app, upper, fill), 0.75);
+    }
+}
