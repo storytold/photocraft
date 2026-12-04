@@ -189,8 +189,12 @@ impl ThumbSource<Row> for ChannelThumbs<'_> {
         let scratch = crate::scratch_reads::generation();
         match key {
             Row::Composite | Row::Color(_) => Revision::of(&(doc.id.0, self.st.pixel_revision, self.show_color, size, scratch)),
-            // A channel-list change with empty damage still refreshes these: they follow their own surface.
-            _ => Revision::of(&(doc.id.0, self.st.active_layer, self.surface(key).map(photocraft_raster::Surface::generation), size, scratch)),
+            // A channel-list change with empty damage still refreshes these: they follow their own surface, and a
+            // spot channel's ink reading, which `channel.options` can switch without touching the surface.
+            _ => {
+                let ink = matches!(key, Row::Alpha(i) if is_spot(doc, *i));
+                Revision::of(&(doc.id.0, self.st.active_layer, self.surface(key).map(photocraft_raster::Surface::generation), size, scratch, ink))
+            }
         }
     }
 

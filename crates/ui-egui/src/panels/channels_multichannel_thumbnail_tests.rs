@@ -102,3 +102,22 @@ fn spot_channel_thumbnails_read_ink_dark_in_every_mode() {
         assert!(ink < paper, "{mode}: the spot ink ({ink}) reads darker than the paper ({paper})");
     }
 }
+
+#[test]
+fn making_an_alpha_channel_a_spot_channel_refreshes_its_thumbnail() {
+    // `channel.options` with `indicates: "spot"` changes how the stored value reads without
+    // touching the channel's surface, so the cached thumbnail must not be kept.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 100, "mode": "rgb", "background": "white"})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    let request = ThumbRequest::for_cell(56.0, 1.0);
+    let revision = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        ChannelThumbs::new(app, st).revision(&Row::Alpha(0), &request)
+    };
+    let (before, light) = (revision(&app), level_at(&app, Row::Alpha(0), 0.5));
+    app.run("channel.options", json!({"channel": "Alpha 1", "indicates": "spot"})).unwrap();
+    let (after, dark) = (revision(&app), level_at(&app, Row::Alpha(0), 0.5));
+    assert!(dark < light, "the spot channel's solid ink ({dark}) reads darker than the white alpha channel ({light})");
+    assert_ne!(before, after, "the thumbnail's revision changes with the new look");
+}
