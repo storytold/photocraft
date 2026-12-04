@@ -2,8 +2,9 @@
 
 use std::ops::RangeInclusive;
 
-use craft::behavior::PixelSize;
 use craft::behavior::geometry::{Constraint, SelectionOperation};
+use craft::behavior::quantity::Reader;
+use craft::behavior::{NumberCodec, PixelSize};
 use craft::color_ui::ui::{SampleSize, SampleSizeSelect};
 use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
@@ -98,8 +99,66 @@ fn check(ui: &mut egui::Ui, caption: Label, value: bool, enabled: bool) -> Optio
 
 /// The Feather field, shared by the marquees and the lassos.
 fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if let Some(next) = number(ui, "feather", label("Feather"), f64::from(app.ui.tool_options.feather), 0.0..=1000.0, Some(UnitKind::Pixels), None) {
+    let caption = label("Feather");
+    let env = Env::of(ui);
+    let (decimal, group) = env.format().separators();
+    let units = env.units();
+    let mut reader = Reader::new()
+        .decimal(decimal)
+        .unit("px", 1.0)
+        .unit("pixels", 1.0)
+        .unit(&units.symbol(UnitKind::Pixels), 1.0)
+        .unit(units.name(UnitKind::Pixels).as_str(), 1.0);
+    // In the measured comma locale a dot is invalid, not a thousands separator. Other locales keep their grouping.
+    if decimal != ','
+        && let Some(group) = group
+    {
+        reader = reader.group(group);
+    }
+    let stored = app.ui.tool_options.feather;
+    let value = f64::from(stored);
+    // Recover an exact tenth after f32 storage so NumberField steps from the point on its grid.
+    let tenth = (value * 10.0).round() / 10.0;
+    let value = if tenth as f32 == stored { tenth } else { value };
+    let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let shown = Field::new(caption.clone())
+        .side(SideLabel::new().scrub(true))
+        .id_salt("feather")
+        .sizing(Sizing::Content)
+        .show(ui, |ui, _| {
+            NumberField::new(caption.clone(), Bind::given(Some(value)))
+                .range(0.0..=1000.0)
+                .step(0.1)
+                .commit_decimals(1)
+                .unit_kind(UnitKind::Pixels)
+                .codec(NumberCodec::new(reader.clone(), 1).fixed())
+                .scrub_by_label()
+                .show(ui)
+        })
+        .inner;
+    let Some(shown) = shown else { return };
+    if let Some(next) = shown.value().copied().flatten() {
         app.ui.tool_options.feather = next as f32;
+    }
+    if let Some(mut range) = shown.out_of_range.clone() {
+        range.decimals = 1..=1;
+        crate::tools::option_cells::range_alert(app, ui, &range);
+    }
+    let invalid_id = shown.edit.response.id.with("invalid-feather-entry");
+    let was_unparsed = ui.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false);
+    ui.data_mut(|data| data.insert_temp(invalid_id, shown.edit.unparsed));
+    let entered = entered && shown.edit.unparsed;
+    if entered {
+        ui.memory_mut(|memory| memory.surrender_focus(shown.edit.response.id));
+    }
+    if entered || (was_unparsed && shown.edit.text_lost_focus) {
+        let low = env.units().number(0.0, 1..=1);
+        let high = env.units().number(1000.0, 1..=1);
+        let message = crate::i18n::fmt(
+            tl!("Enter a pixel value between {low} and {high}. The previous value was kept."),
+            &[("low", low.as_str()), ("high", high.as_str())],
+        );
+        crate::dialogs::alerts::alert(app, message);
     }
 }
 
@@ -353,3 +412,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
     }
     true
 }
+
+#[cfg(test)]
+#[path = "../../marquee_feather_field_tests.rs"]
+mod feather_tests;
