@@ -113,7 +113,7 @@ const PICKER_SCRIPTS: [FontScript; 13] = [
 ];
 
 /// The font picker's most recent families the settings may hold, whatever the preference says.
-const MAX_RECENT_FONTS: usize = 50;
+const MAX_RECENT_FONTS: usize = 100;
 
 /// What the font pickers of one pass edit: the stars, recents and filters. The picker writes them through its
 /// `Bind`s, so the values live here, owned by the caller, until [`finish_font_state`] stores what changed.

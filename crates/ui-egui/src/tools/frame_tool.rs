@@ -186,10 +186,13 @@ pub(crate) fn select_result(app: &mut PhotocraftApp, id: LayerId, target: Target
     Ok(())
 }
 pub(crate) fn target(app: &PhotocraftApp, l: &Layer) -> Target {
-    if app.ui.frame_tool.selected != Some(l.id.0) {
-        if app.session.active().is_some_and(|st| st.active_layer != Some(l.id)) { Target::Content } else { Target::Frame }
+    let active = app.session.active().and_then(|st| st.active_layer);
+    if active.is_some_and(|id| l.children().is_some_and(|children| children.iter().any(|child| child.id == id))) {
+        Target::Content
+    } else if active == Some(l.id) && app.ui.frame_tool.selected == Some(l.id.0) && app.ui.frame_tool.target == Target::Both {
+        Target::Both
     } else {
-        app.ui.frame_tool.target
+        Target::Frame
     }
 }
 /// The shape the options bar has chosen.
@@ -570,7 +573,9 @@ fn make_frame(app: &mut PhotocraftApp, b: KRect) {
     match app.run("layer.new.frame", p) {
         Ok(v) => {
             if let Some(id) = v.get("layer").and_then(Value::as_u64) {
-                select(app, LayerId(id), Target::Frame);
+                // A drag that took an image leaves that content active; empty frames select the container.
+                let target = if v.get("content").and_then(Value::as_u64).is_some() { Target::Content } else { Target::Frame };
+                select(app, LayerId(id), target);
             }
         }
         Err(e) => report(app, Err(e)),
@@ -910,3 +915,6 @@ pub(crate) fn transformed_frame(app: &PhotocraftApp, t: &FreeTransform) -> Resul
     }
     Ok(f.transform)
 }
+
+#[cfg(test)]
+mod content_active_tests;
