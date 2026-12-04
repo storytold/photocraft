@@ -68,7 +68,7 @@ fn three_groups_have_ordered_radios_title_case_labels_and_only_implemented_contr
     ] {
         assert_eq!(h.get_by_label(label).accesskit_node().description().as_deref(), Some(expected));
     }
-    for missing in ["Brush Tip Outline", "No Cursor While Painting", "Show Brush Leash While Smoothing", "Brush Leash Color"] {
+    for missing in ["Brush Tip Outline", "Show Brush Leash While Smoothing", "Brush Leash Color"] {
         assert!(h.query_all_by_label(missing).next().is_none(), "{missing}");
     }
 }
@@ -115,7 +115,7 @@ fn existing_keys_are_edited_by_radios_and_checks_and_cancel_discards_the_draft()
     let saved = &h.state().session.prefs().cursors;
     assert_eq!(
         serde_json::to_value(saved).unwrap(),
-        json!({"painting":"normalTip", "other":"standard", "showCrosshairInBrushTip":false, "showOnlyCrosshairWhilePainting":false, "brushPreviewColor":"#ff0000"})
+        json!({"painting":"normalTip", "other":"standard", "showCrosshairInBrushTip":false, "showOnlyCrosshairWhilePainting":false, "noCursorWhilePainting":false, "brushPreviewColor":"#ff0000"})
     );
 }
 
