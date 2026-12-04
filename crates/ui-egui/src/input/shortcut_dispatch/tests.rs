@@ -6,6 +6,7 @@
 use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::HashSet;
 
+use craft::behavior::{geometry::CropBox, kurbo::Rect};
 use craft::keymap::Chord;
 use craft::ui::runtime::focus;
 use craft::ui::runtime::keys::focus_holds;
@@ -435,9 +436,7 @@ fn content_aware_scale_explains_background_and_pending_crop_in_order() {
         let id = "edit.contentAwareScale";
         let conversion = "layer.new.layerFromBackground";
         app.sync_views();
-        app.ui.tool = Tool::Crop;
-        app.ui.crop_rect = Some([2.0, 2.0, 20.0, 16.0]);
-        app.crop.default_frame = false;
+        let frame = set_pending_crop(&mut app);
         let revision = app.session.active().unwrap().revision;
         assert!(!crate::menus::is_enabled(&app, id));
         assert!(!crate::menus::is_enabled(&app, conversion), "the pending crop blocks Background conversion too");
@@ -450,11 +449,12 @@ fn content_aware_scale_explains_background_and_pending_crop_in_order() {
         };
         assert!(app.ui.status.ends_with(expected), "{}", app.ui.status);
         assert!(app.ui.status_error);
-        assert_eq!(app.ui.crop_rect, Some([2.0, 2.0, 20.0, 16.0]));
+        assert_eq!(crate::crop_ui::frame(&app).map(|crop| crop.rect), Some(frame));
         assert_eq!(app.session.active().unwrap().revision, revision);
         assert!(app.ui.transform.is_none());
 
-        crate::crop_ui::cancel(&mut app);
+        crate::crop_ui::discard(&mut app);
+        assert!(!crate::crop_ui::pending(&app));
         if !has_selection {
             assert!(!crate::menus::is_enabled(&app, id), "the Background still needs a selection");
             super::dispatch(&mut app, &ctx, id);
@@ -466,6 +466,15 @@ fn content_aware_scale_explains_background_and_pending_crop_in_order() {
         super::dispatch(&mut app, &ctx, id);
         assert!(app.ui.transform.as_ref().is_some_and(|t| t.content_aware.is_some()));
     }
+}
+
+fn set_pending_crop(app: &mut PhotocraftApp) -> Rect {
+    app.ui.tool = Tool::Crop;
+    crate::canvas::testing::frame(app);
+    let rect = Rect::new(2.0, 2.0, 20.0, 16.0);
+    assert!(app.canvas_tools.crop.tool.crop_to(CropBox::new(rect, 0.0)).is_some());
+    assert!(crate::crop_ui::pending(app));
+    rect
 }
 
 #[test]
@@ -554,13 +563,11 @@ fn content_aware_scale_explains_pending_transform_and_crop() {
     assert!(app.ui.transform.as_ref().unwrap().content_aware.is_none(), "the existing transform stays intact");
     crate::transform_tool::cancel(&mut app);
 
-    app.ui.tool = Tool::Crop;
-    app.ui.crop_rect = Some([2.0, 2.0, 20.0, 16.0]);
-    app.crop.default_frame = false;
+    let frame = set_pending_crop(&mut app);
     super::dispatch(&mut app, &ctx, "edit.contentAwareScale");
     assert!(app.ui.status.contains("commit or cancel the current crop"), "{}", app.ui.status);
     assert!(app.ui.status_error);
-    assert_eq!(app.ui.crop_rect, Some([2.0, 2.0, 20.0, 16.0]));
+    assert_eq!(crate::crop_ui::frame(&app).map(|crop| crop.rect), Some(frame));
     assert!(app.ui.transform.is_none());
 }
 

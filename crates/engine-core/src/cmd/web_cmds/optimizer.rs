@@ -175,6 +175,22 @@ pub fn optimize(
     dpi: f32,
     preview: bool,
 ) -> Result<Optimized> {
+    optimize_with_jpeg_transfer(px, bw, rect, st, icc, exif, xmp, dpi, preview, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn optimize_with_jpeg_transfer(
+    px: &[[f32; 4]],
+    bw: usize,
+    rect: Rect,
+    st: &WebSettings,
+    icc: Option<&[u8]>,
+    exif: Option<&[u8]>,
+    xmp: Option<&str>,
+    dpi: f32,
+    preview: bool,
+    linear_jpeg_input: bool,
+) -> Result<Optimized> {
     if bw == 0 || rect.x0 < 0 || rect.y0 < 0 || rect.is_empty() || rect.x1 as usize > bw || (rect.y1 as usize).checked_mul(bw).is_none_or(|end| end > px.len())
     {
         return Err(other("slice is outside the pixel buffer"));
@@ -260,8 +276,12 @@ pub fn optimize(
         WebFormat::Jpeg => {
             let mut rgb = Vec::with_capacity(w * h * 3);
             for p in region() {
-                let q = over(p);
-                rgb.extend_from_slice(&[to8(q[0]), to8(q[1]), to8(q[2])]);
+                let [r, g, b, _] = over(p);
+                let mut channels = [r, g, b];
+                if linear_jpeg_input {
+                    channels = channels.map(photocraft_color::convert::linear_to_srgb);
+                }
+                rgb.extend_from_slice(&channels.map(to8));
             }
             // Save for Web's 0–100 quality → encoder 1–100.
             let q = st.quality.max(1);

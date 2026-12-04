@@ -203,6 +203,27 @@ fn any_layer(l: &Layer, f: &dyn Fn(&Layer) -> bool) -> bool {
 /// blend mode, clipping and label stay on the smart layer. The cache is the exact composite, so
 /// the document looks the same before and after.
 pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
+    single_layer_to_smart(doc, l, |inner| layers_to_smart(doc, &l.name, vec![inner]))
+}
+
+/// The empty Smart Object used by Frame from Layers. With no ink to crop, keep the document size
+/// and a transparent cache, but split layer properties the same way as ordinary conversion.
+pub(crate) fn empty_layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
+    single_layer_to_smart(doc, l, |inner| {
+        let mut source = Document::new(format!("{}.pcraft", l.name), doc.size, doc.mode, doc.depth);
+        source.resolution_dpi = doc.resolution_dpi;
+        source.icc_profile = doc.icc_profile.clone();
+        source.global_light = doc.global_light;
+        source.patterns = doc.patterns.clone();
+        source.layers.push(inner);
+        let bytes = Arc::new(encode_source(&source)?);
+        let source = SmartSource::Embedded { file_name: source.name, bytes };
+        let cache = Surface::new(doc.pixel_format());
+        Ok(Layer::new(&l.name, LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, Some(cache)))))
+    })
+}
+
+fn single_layer_to_smart(doc: &Document, l: &Layer, build: impl FnOnce(Layer) -> Result<Layer>) -> Result<Layer> {
     let background = doc.is_background(l.id);
     let mut inner = l.clone();
     inner.visible = true;
@@ -215,7 +236,7 @@ pub fn layer_to_smart(doc: &Document, l: &Layer) -> Result<Layer> {
     if background {
         inner.name = "Layer 0".into();
     }
-    let mut out = layers_to_smart(doc, &l.name, vec![inner])?;
+    let mut out = build(inner)?;
     if background {
         out.name = "Layer 0".into();
     }
