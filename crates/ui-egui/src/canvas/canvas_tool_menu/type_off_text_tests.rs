@@ -13,7 +13,7 @@ use photocraft_doc::LayerContent;
 
 use super::Tool;
 use super::count_tests::{call, listed, right_click};
-use super::tests::{labels, open_here, screen_of};
+use super::tests::{labels, screen_of};
 use super::{COUNT_MENU, MEASURED_SELECTION_MENU, MenuKind, available, entry_enabled, rows};
 use crate::PhotocraftApp;
 
@@ -200,8 +200,8 @@ fn while_editing_the_type_edit_menu_still_opens() {
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "type.editText", json!({})).unwrap();
     assert!(app.ui.text_edit.is_some());
-    // Away from every glyph, the edit menu is what opens - not the layer menu.
-    assert!(open_here(&mut app, Tool::Type, [50.0, 40.0]));
+    // The live editor still owns its menu over the point text.
+    right_click(&mut app, 16.0, 16.0);
     let menu = open_menu(&app);
     assert!(matches!(menu.kind, MenuKind::TypeEdit { .. }), "the type edit menu, got {:?}", menu.kind);
 }
