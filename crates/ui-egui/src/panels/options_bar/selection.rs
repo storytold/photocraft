@@ -429,10 +429,7 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn selection_brush(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::retouch_ui::settle_selection_brush_mode(app);
     let selected = crate::tool_feedback::has_selection(app);
-    let modes = [
-        Entry::new(false, label("Add")).icon(IconId::new("plus")),
-        Entry::new(true, label("Subtract")).icon(IconId::new("minus")).enabled(selected),
-    ];
+    let modes = [Entry::new(false, label("Add")).icon(IconId::new("plus")), Entry::new(true, label("Subtract")).icon(IconId::new("minus")).enabled(selected)];
     let subtract = crate::retouch_ui::selection_brush_subtracts(app);
     if let Some(next) = Segmented::new(label("Selection Brush mode"), Bind::given(subtract), &modes).show(ui).value().copied() {
         // A greyed Subtract takes no pick.
@@ -440,11 +437,7 @@ fn selection_brush(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     divider(ui);
     let mut opacity = (app.session.tools.brush.opacity * 100.0).round();
-    let out = crate::tools::option_cells::number(label("Opacity"), Bind::bound(&mut opacity), 1.0..=100.0)
-        .whole()
-        .unit("%")
-        .popup_slider()
-        .show(ui);
+    let out = crate::tools::option_cells::number(label("Opacity"), Bind::bound(&mut opacity), 1.0..=100.0).whole().unit("%").popup_slider().show(ui);
     super::edit_brush(app, &out.events.map(|percent| percent / 100.0), |b, v| b.opacity = v);
     if let Some(alert) = &out.out_of_range {
         crate::tools::option_cells::range_alert(app, ui, alert);
