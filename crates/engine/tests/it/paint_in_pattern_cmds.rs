@@ -93,7 +93,7 @@ fn a_pattern_that_would_paint_nothing_is_reported() {
     s.execute("file.new", json!({"width": 40, "height": 30, "depth": 8})).unwrap();
     // A 32-bit 5000 x 5000 pattern (declared only: 400 MB as a working copy, past the cap).
     let surface = photocraft_raster::Surface::new(photocraft_doc::PixelFormat::RGBA32F);
-    s.patterns.items.push(Pattern { id: "huge".into(), name: "Huge".into(), width: 5000, height: 5000, surface });
+    s.patterns.items.push(Pattern { id: "huge".into(), name: "Huge".into(), width: 5000, height: 5000, source_mode: None, source_table: None, surface });
     let list = s.execute("pattern.list", json!({})).unwrap();
     let huge = list.as_array().unwrap().iter().find(|p| p["name"] == "Huge").unwrap().clone();
     assert_eq!(huge["paintable"], json!(false));
@@ -176,6 +176,10 @@ fn pattern_fill_and_bucket_reject_non_finite_angle_and_phase() {
     let n = s.active().unwrap().doc.layers.len();
     for cmd in ["edit.fill", "paint.bucket"] {
         for bad in [json!({"angle": 1e39}), json!({"angle": "x"}), json!({"phase": [1e39, 0]}), json!({"phase": [0, -1e300]})] {
+            // Edit › Fill ignores a phase, any phase (#17468).
+            if cmd == "edit.fill" && bad.get("phase").is_some() {
+                continue;
+            }
             let mut p = json!({"pattern": "Checkerboard", "contents": "pattern", "x": 1, "y": 1});
             p.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
             let e = s.execute(cmd, p).unwrap_err().to_string();

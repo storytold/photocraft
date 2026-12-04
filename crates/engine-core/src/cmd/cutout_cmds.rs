@@ -5,7 +5,7 @@
 
 use photocraft_algo::matting::{self, RefineParams};
 use photocraft_algo::segment::subject;
-use photocraft_doc::{Document, Layer, LayerContent, LayerMask};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -52,6 +52,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let (sample_all, refine, area) = {
         let d = s.active_mut().ok_or(EngineError::NoDocument)?;
         let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        check(&d.doc, layer).map_err(EngineError::Other)?;
         if matches!(&layer.content, LayerContent::Smart(sm) if sm.cache.is_none()) {
             let doc = std::sync::Arc::make_mut(d.doc_mut());
             if !crate::smart_cmds::refresh(doc, id)? {
@@ -59,7 +60,6 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        check(&d.doc, layer).map_err(EngineError::Other)?;
         if layer.surface().is_none() {
             return Err(EngineError::Other("the layer has no pixels to sample".into()));
         }
@@ -68,7 +68,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let area = subject_area(layer, d.doc.bounds(), sample_all);
         (sample_all, refine, area)
     };
-    crate::jobs::edit_job(
+    let view_before = crate::channel_cmds::view_before_step(s);
+    crate::jobs::edit_job_then(
         s,
         "Remove Background",
         move |doc, _, ctx| {
@@ -97,8 +98,20 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             let b = surface.content_bounds();
             Ok([b.x0, b.y0, b.width() as i32, b.height() as i32])
         },
-        move |bounds| json!({ "layer": id.0, "bounds": bounds }),
+        move |s, bounds| {
+            target_new_mask(s, id, view_before);
+            Ok(json!({ "layer": id.0, "bounds": bounds }))
+        },
     )
+}
+
+/// The new mask becomes the edit target, as after Add Layer Mask (#19673): the next brush stroke
+/// edits it. Undo targets what was before. Only for the active layer: the target is its mask.
+fn target_new_mask(s: &mut Session, id: LayerId, view_before: Option<(u64, crate::channel_cmds::ChannelView)>) {
+    if s.active().and_then(|st| st.active_layer) == Some(id) {
+        crate::channel_cmds::keep_view_for_undo(s, view_before);
+        crate::channel_cmds::target_layer_mask(s);
+    }
 }
 
 /// Remove Background command spec (no menu path: a Properties Quick Action in Photoshop).
