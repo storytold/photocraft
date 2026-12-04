@@ -335,9 +335,8 @@ impl LayerTree for PhotoLayers {
         info.dimmed = !l.visible || std::iter::successors(index.parent(*id), |p| index.parent(*p)).any(|p| self.layer(&p).is_some_and(|g| !g.visible));
         // Drawing only: an untagged row takes its nearest tagged ancestor group's colour (#18280).
         // `document.inspect` and the colour filter still read the layer's own tag.
-        info.label = ui_label(l.label).or_else(|| {
-            std::iter::successors(index.parent(*id), |p| index.parent(*p)).find_map(|p| self.layer(&p).and_then(|g| ui_label(g.label)))
-        });
+        info.label = ui_label(l.label)
+            .or_else(|| std::iter::successors(index.parent(*id), |p| index.parent(*p)).find_map(|p| self.layer(&p).and_then(|g| ui_label(g.label))));
         let mut locks = LayerLocks::default();
         locks.transparency = l.locks.transparency;
         locks.pixels = l.locks.pixels;
