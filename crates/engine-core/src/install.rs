@@ -163,6 +163,7 @@ pub fn register(install: &mut Install) {
     }));
     hooks.recorded_step = Some(crate::layer_multi_cmds::recorded_step);
     hooks.before_command.push(crate::float_cmds::before_dispatch);
+    hooks.admit.push(crate::channel_cmds::admit_quick_mask);
     hooks.recorded_steps.push(("edit.checkSpelling", |_, _, p, _| crate::type_spell_cmds::records(p).then(|| crate::type_spell_cmds::recorded_step(p))));
     hooks.prefs_applied.push(|s| crate::transform_cmds::set_budget(u64::from(s.prefs().performance.effective_memory_usage_mb()) << 20));
     // An edited Edit Contents document updates its parent as it closes.
@@ -188,6 +189,7 @@ pub fn register(install: &mut Install) {
 
     // files
     hooks.request_params.push(crate::file_cmds::batch_open_params);
+    hooks.check_params.push(crate::color_cmds::check_export_working_profile);
     hooks.after_command.push(|s, id, _| crate::automate_cmds::after_command(s, id));
     hooks.step_recorded.push(crate::actions_cmds::note_step_origin);
     hooks.flush_recording.push(crate::actions_cmds::flush_recording);
