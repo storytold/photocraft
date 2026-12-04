@@ -130,7 +130,13 @@ fn count(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: &photocraft_doc::Docum
         Select::new(Label::from(tl!("Group")), Bind::given(GroupPick::Group(0)), &entries).enabled(false).show(ui);
     }
     let eye = IconId::new(if g.visible { "eye" } else { "eye_off" });
-    if IconButton::new(eye).label(Label::from(tl!("Toggle visibility of count group"))).show(ui).clicked()
+    let visibility_tooltip = tl!("Toggle visibility of count group");
+    let visibility_label = match group {
+        Some(_) if g.visible => tl!("Hide count group"),
+        Some(_) => tl!("Show count group"),
+        None => visibility_tooltip,
+    };
+    if IconButton::new(eye).label(Label::from(visibility_label)).tooltip(visibility_tooltip).show(ui).clicked()
         && let Some(gi) = group
     {
         run(app, "count.setGroup", json!({"group": gi, "visible": !g.visible}));

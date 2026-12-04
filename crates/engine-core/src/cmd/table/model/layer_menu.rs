@@ -97,7 +97,7 @@ fn duplication() -> Vec<CommandSpec> {
                 return crate::layer_multi_cmds::duplicate_selected_with_links(s, in_place, "Duplicate Layers");
             }
             if crate::layer_multi_cmds::multi(s, p) {
-                return crate::layer_multi_cmds::duplicate_selected(s, in_place, "Duplicate Layers");
+                return crate::layer_multi_cmds::duplicate_selected(s, in_place, "Duplicate Layer");
             }
             let id = layer_param(s, p)?;
             let add_copy = layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
