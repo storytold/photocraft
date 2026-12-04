@@ -91,3 +91,19 @@ fn a_saved_psd_reopens_with_its_own_overlay() {
     s.add_document(opened.document, Some(path));
     assert_eq!(shown(&mut s), json!({"color": "#0000ff", "opacity": 60.0}));
 }
+
+/// A document whose overlay was never set keeps the one it started with once another document
+/// confirms another value, also in the document a save writes; until then it is left as opened.
+#[test]
+fn an_untouched_document_keeps_its_overlay_when_another_confirms_one() {
+    let mut s = crate::session();
+    new_doc(&mut s);
+    assert_eq!(s.active().unwrap().doc.mask_overlay, None, "left as opened");
+    let first = s.active().unwrap().mask_overlay;
+    new_doc(&mut s);
+    s.execute("channel.options", json!({"channel": "mask", "color": "#00ff00", "opacity": 30})).unwrap();
+    assert!(s.set_active(0));
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!((st.mask_overlay, st.doc.mask_overlay), (first, Some(first)));
+}

@@ -364,6 +364,8 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
             // The document's own, not an undo step; also the value a new document starts with,
             // kept across restarts.
             if color.is_some() || opacity.is_some() {
+                // The value last confirmed changes, so every open document keeps the one it has.
+                s.own_mask_overlays();
                 let st = s.active_mut().ok_or(EngineError::NoDocument)?;
                 let o = &mut st.mask_overlay;
                 if let Some(c) = color {
