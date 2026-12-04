@@ -493,6 +493,30 @@ fn run_rejects_invalid_filter_parameters_without_exporting() {
 }
 
 #[test]
+fn run_omits_only_the_generic_notice_for_deliberate_jpeg_output() {
+    let d = tmp("run-jpeg-notice");
+    let source = d.join("source.png");
+    write_png(&source, 8, 8, 1);
+
+    for (name, format) in [("chosen.JPEG", None), ("chosen.bin", Some(".jpg"))] {
+        let path = d.join(name);
+        let mut cmd = bin();
+        cmd.arg("run").arg(&source).arg("--out").arg(&path);
+        if let Some(format) = format {
+            cmd.args(["--format", format]);
+        }
+        let output = ok(&mut cmd);
+        assert!(output.stderr.contains("transparency composited over white"), "{}", output.stderr);
+        assert!(!output.stderr.lines().any(|line| line == "warning: lossy compression"), "{}", output.stderr);
+        assert!(std::fs::read(path).unwrap().starts_with(&[0xff, 0xd8]));
+    }
+
+    let output = ok(bin().arg("run").arg(&source).arg("--out").arg(d.join("actually-webp.jpg")).args(["--format", "webp", "--quality", "80"]));
+    assert!(output.stderr.lines().any(|line| line == "warning: lossy compression"), "{}", output.stderr);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn batch_applies_actions_to_directory() {
     let d = tmp("batch");
     let (inp, outp) = (d.join("in"), d.join("out"));
