@@ -10,7 +10,7 @@ use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
-use craft::ui::text::{NumberField, RangeAlert};
+use craft::ui::text::{NumberField, RangeAlert, TextWords};
 use photocraft_doc::{ColorMode, SampleType};
 use serde_json::json;
 
@@ -192,13 +192,15 @@ fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32
         super::tone::show_invalid_angle_alert(ui, app);
         return (key, None);
     }
-    let alert = shown.out_of_range.or_else(|| {
-        edit.events.committed().is_some_and(Option::is_none).then(|| {
-            let kept = f64::from(*angle);
-            RangeAlert { typed: kept, kept, range, whole: true, unit: Some("°".into()), unit_kind: None, decimals: 0..=0 }
-        })
-    });
-    (key, alert)
+    if shown.out_of_range.is_none() && edit.events.committed().is_some_and(Option::is_none) {
+        // A blank commit has no typed number to report. Use the field's usual range warning.
+        let env = Env::of(ui);
+        let words = env.words::<TextWords>();
+        let end = |n| words.range_end.fill(&[("n", env.units().number(n, 0..=0).as_str()), ("unit", "°")]);
+        let message = words.range_integer.fill(&[("low", end(*range.start()).as_str()), ("high", end(*range.end()).as_str())]);
+        crate::dialogs::alerts::alert(app, message);
+    }
+    (key, shown.out_of_range)
 }
 
 /// The reference's alert for an Art History Brush Area typed past 0..500 px (#12630).
