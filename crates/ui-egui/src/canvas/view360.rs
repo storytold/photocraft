@@ -170,7 +170,9 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
     let (yaw, pitch, fov) = (num("yaw")?, num("pitch")?, num("fov")?);
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
     // A stroke whose button is up (its window closed before the release) has nothing left to wait for.
-    if app.view360_stroke.is_some() && !app.ctx().input(|i| i.pointer.any_down()) {
+    // A stroke whose release arrives in this very frame is left for the canvas to commit; one with no button down and
+    // no release coming (its window closed under it) would otherwise hold the camera for good.
+    if app.view360_stroke.is_some() && !app.ctx().input(|i| i.pointer.any_down() || i.pointer.any_released()) {
         app.view360_stroke = None;
     }
     // A stroke being drawn in this document has its points in the camera it began in: the camera waits for the release.

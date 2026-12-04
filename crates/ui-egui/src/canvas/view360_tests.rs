@@ -390,15 +390,18 @@ fn turning_off_another_documents_view_keeps_the_stroke() {
 /// from the clamped value, as it would a pass later.
 #[test]
 fn actual_pixels_and_zoom_out_in_one_pass_match_separate_passes() {
+    // A canvas so short that one image pixel per device pixel is far below the narrowest field of view.
+    let small = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 40.0));
+    assert!(SphereView::actual_pixels_fov(16384.0, 40.0) < MIN_FOV as f32, "the request is below the limit");
     let mut app = app(16384, 150, Tool::Hand);
     app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ActualPixels));
     app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ZoomOut));
-    pass(&mut app, vec![]);
+    pass_in(&mut app, small, vec![]);
     let batched = look(&app).fov;
     let mut app = self::app(16384, 150, Tool::Hand);
     app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ActualPixels));
-    pass(&mut app, vec![]);
+    pass_in(&mut app, small, vec![]);
     app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ZoomOut));
-    pass(&mut app, vec![]);
+    pass_in(&mut app, small, vec![]);
     assert!((batched - look(&app).fov).abs() < 1e-3, "{batched} vs {}", look(&app).fov);
 }
