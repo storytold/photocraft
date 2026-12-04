@@ -42,6 +42,7 @@ pub use batch_run::{BatchInput, OutputClaims, encode_batch_error_log, list_image
 #[cfg(test)]
 pub(crate) use batch_run::{MAX_SUBFOLDER_DEPTH, list_files_tree};
 pub(crate) use batch_run::{batch_action, batch_inputs, batch_keeps_step, batch_save_point, process_files};
+pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
@@ -366,7 +367,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
             has_doc,
             file_info
         ),
@@ -468,6 +469,10 @@ mod place_selection_centre_tests;
 #[cfg(test)]
 #[path = "file_cmds/new_document_xmp_tests.rs"]
 mod new_document_xmp_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_history_page_tests.rs"]
+mod file_info_history_page_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
