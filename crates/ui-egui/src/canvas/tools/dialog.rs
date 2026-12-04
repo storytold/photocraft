@@ -76,15 +76,11 @@ impl CanvasTool for DialogTool<'_> {
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let at = doc_point(pointer, cx);
-        if self.sample_pasteboard
+        let sampled_pasteboard = self.sample_pasteboard
             && cx.rect.contains(pointer.pos)
-            && let Some(space) = cx.space()
-            && self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard()))
-        {
-            return ToolAction::Done;
-        }
+            && cx.space().is_some_and(|space| self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard())));
         if pointer.button == PointerButton::Secondary {
-            return ToolAction::Ignored;
+            return if sampled_pasteboard { ToolAction::Done } else { ToolAction::Ignored };
         }
         let (pick, mods) = (self.pick, pointer.mods);
         let state = &mut *self.state;
@@ -94,7 +90,7 @@ impl CanvasTool for DialogTool<'_> {
             match pick {
                 DialogPick::TonePicker(_) => (canvas_input::pick_tone(app, at), !follows),
                 DialogPick::CurvesPoint => (canvas_input::add_curve_point(app, at, mods.shift), true),
-                DialogPick::Color => (canvas_input::pick_color(app, at), !follows),
+                DialogPick::Color => (sampled_pasteboard || canvas_input::pick_color(app, at), !follows),
                 DialogPick::ParamDropper => (canvas_input::pick_dropper(app, at, mods), !follows),
                 DialogPick::ColorRange => (canvas_input::pick_color_range(app, at, mods), !follows),
                 // A drag after the locator's press does nothing (#9648).

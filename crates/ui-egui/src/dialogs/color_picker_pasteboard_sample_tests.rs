@@ -12,7 +12,7 @@ const IMAGE: [f64; 2] = [32.0, 32.0];
 
 fn open_picker(preferences: Value) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.session.execute("file.new", json!({"width": 64, "height": 64})).expect("create the small image inside the pasteboard");
+    app.session.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).expect("create the small image inside the pasteboard");
     app.session.execute("tools.setColors", json!({"foreground": "#123456"})).expect("set the picker's opening foreground color");
     app.run("prefs.set", json!({"values": preferences})).expect("set the fixture's theme and canvas preferences");
     app.ui.tool = Tool::Eyedropper;
@@ -45,6 +45,18 @@ fn primary_click_samples_the_current_theme_surround() {
         actual.push(fill);
     }
     assert_ne!(actual[0], actual[1], "the two themes use different surrounds");
+}
+
+#[test]
+fn a_primary_drag_started_on_the_pasteboard_resamples_on_the_image() {
+    let mut app = open_picker(json!({"interface.canvasColor": "custom", "interface.canvasCustomColor": "#526474"}));
+    let image = [8.0, PASTEBOARD[1]];
+    testing::clear_of_dialogs(&mut app, PASTEBOARD);
+    testing::press(&mut app, PASTEBOARD, Modifiers::NONE);
+    assert_eq!(picker_color(&mut app), "#526474", "the press samples the pasteboard");
+    testing::move_to(&mut app, image, Modifiers::NONE);
+    assert_eq!(picker_color(&mut app), "#ffffff", "the held pointer then samples the white image");
+    testing::release(&mut app, image, Modifiers::NONE);
 }
 
 #[test]
