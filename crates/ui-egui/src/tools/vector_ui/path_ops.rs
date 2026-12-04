@@ -655,6 +655,10 @@ impl PathSelectionPass<'_> {
 
 impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     fn each_pass(&mut self, cx: &mut craft::ui::canvas::ToolContext<'_>) {
+        // ⇧ pressed or let go with the pointer still changes the constrained move (#13285).
+        if let Some(d) = &mut self.tool.drag {
+            d.shift = cx.mods.shift;
+        }
         if cx.gesture_id().is_some()
             && let Some(owner) = self.tool.drag.as_ref().and_then(|drag| drag.owner.as_ref())
             && !self.scope.with_app(|app| owner.valid(app))
@@ -686,13 +690,6 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
         d.shift = pointer.mods.shift;
         let end = path_selection_end(&d, doc_point(pointer, cx).unwrap_or(d.last));
         self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, owner: d.owner });
-    }
-
-    /// ⇧ pressed or let go with the pointer still changes the constrained move (#13285).
-    fn each_pass(&mut self, cx: &mut craft::ui::canvas::ToolContext<'_>) {
-        if let Some(d) = &mut self.tool.drag {
-            d.shift = cx.mods.shift;
-        }
     }
 
     fn cancel(&mut self, _reason: craft::behavior::CancelReason, _cx: &mut craft::ui::canvas::ToolContext<'_>) {
