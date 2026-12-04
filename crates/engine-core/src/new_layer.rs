@@ -67,13 +67,17 @@ pub(crate) struct NewLayer {
     name: Option<String>,
 }
 
-/// `layer.new.layer`: a pixel layer where Photoshop puts a new one ([`crate::layer_place`]: above
-/// the active layer, inside it when it is an open group, below it with `position: below`, the Layers
-/// panel's ⌘/Ctrl-click), joining the clip group it lands in.
+/// `layer.new.layer`: a pixel layer above the topmost selected layer (or inside it
+/// when it is an open group), joining the clip group it lands in. Explicit below
+/// and the Alt-footer dialog keep their active-layer placement.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name } = parse(p)?;
     check_mode_available(s, mode)?;
+    let top = if below || from_footer { None } else { s.active().and_then(|st| crate::layer_place::new_layer_selection_anchor(&st.doc, st.selected_layers())) };
     let id = s.edit("New Layer", |doc, active| {
+        // The edit has saved the original selection for Undo. Use the chosen
+        // anchor for placement until the new layer becomes active.
+        *active = top.or(*active);
         let place = crate::layer_place::new_plain_layer(doc, *active, below, from_footer);
         let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());
         let mut layer = Layer::raster(name, doc.pixel_format());
@@ -135,6 +139,10 @@ pub(crate) fn parse(p: &Value) -> Result<NewLayer> {
     let from_footer = footer_origin(p)?;
     Ok(NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name })
 }
+
+#[cfg(test)]
+#[path = "new_layer_multi_selection_tests.rs"]
+mod new_layer_multi_selection_tests;
 
 #[cfg(test)]
 mod tests {
