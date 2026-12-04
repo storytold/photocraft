@@ -72,7 +72,8 @@ pub fn specs() -> Vec<CommandSpec> {
 /// `key` as HSB values `[h, s, b]` (H 0..360, S and B 0..100), clamped; `None` when absent.
 fn hsb_param(p: &Value, key: &str) -> crate::Result<Option<[f32; 3]>> {
     let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
-    let values: Option<Vec<f32>> = v.as_array().filter(|a| a.len() == 3).and_then(|a| a.iter().map(|x| x.as_f64().filter(|x| x.is_finite()).map(|x| x as f32)).collect());
+    let values: Option<Vec<f32>> =
+        v.as_array().filter(|a| a.len() == 3).and_then(|a| a.iter().map(|x| x.as_f64().filter(|x| x.is_finite()).map(|x| x as f32)).collect());
     match values.as_deref() {
         Some(&[h, s, b]) => Ok(Some([h.clamp(0.0, 360.0), s.clamp(0.0, 100.0), b.clamp(0.0, 100.0)])),
         _ => Err(crate::EngineError::BadParams { cmd: "tools.setColors".into(), msg: format!("`{key}` must be [h, s, b] numbers: H 0..360, S and B 0..100") }),
