@@ -58,7 +58,17 @@ pub const ENTRIES: [Entry; 18] = [
 ];
 
 /// Entries whose adjustment doesn't exist yet: always greyed.
-const MISSING: [&str; 4] = ["light", "colorVibrance", "clarityDehaze", "grain"];
+const MISSING: [&str; 3] = ["light", "clarityDehaze", "grain"];
+
+/// The adjustment id `adjust_params::from_params` knows for the entry `kind`. The entry ids follow
+/// the reference application's labels; "Color and vibrance" is today's Vibrance layer (#8667 will
+/// give it temperature and tint).
+fn params_kind(kind: &str) -> &str {
+    match kind {
+        "colorVibrance" => "vibrance",
+        other => other,
+    }
+}
 
 /// The entry the tool starts on: the reference application's default (Light) while it is
 /// available, else the first enabled entry.
@@ -74,6 +84,13 @@ pub fn entry_of(kind: &str) -> Option<&'static Entry> {
 /// Multichannel were not measured and grey nothing extra.
 pub fn enabled_in(kind: &str, mode: ColorMode, depth: SampleType) -> bool {
     if entry_of(kind).is_none() || MISSING.contains(&kind) {
+        return false;
+    }
+    // Color and vibrance (today's Vibrance layer) greys in 32 bit RGB, Grayscale, CMYK and Lab.
+    // Gated on exactly that: the unmeasured modes grey nothing extra, also not at 32 bit.
+    if kind == "colorVibrance"
+        && (mode == ColorMode::Rgb && depth == SampleType::F32 || matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab))
+    {
         return false;
     }
     let greyed: &[&str] = match mode {
@@ -104,6 +121,9 @@ pub fn starting_params(kind: &str) -> Option<Value> {
         "levels" => json!({"inBlack": 20, "gamma": 1.0, "inWhite": 220, "outBlack": 0, "outWhite": 255}),
         "curves" => json!({"points": [[0, 0], [127, 191], [255, 255]]}),
         "exposure" => json!({"exposure": 1.0, "offset": 0.0, "gamma": 1.0}),
+        // Measured Vibrance +100. Saturation, Temperature, Tint and Use Legacy are left out: the
+        // Vibrance kind has no temperature, tint or legacy setting yet (#8667).
+        "colorVibrance" => json!({"vibrance": 100}),
         "hueSaturation" => json!({"hue": 0, "saturation": 30, "lightness": 0, "colorize": false}),
         "colorBalance" => json!({"shadows": [0, 0, 0], "midtones": [20, -15, 15], "highlights": [0, 0, 0], "preserveLuminosity": true}),
         "blackWhite" => json!({"reds": 40, "yellows": 60, "greens": 40, "cyans": 60, "blues": 20, "magentas": 80, "tint": false}),
@@ -127,7 +147,7 @@ fn bad(msg: impl Into<String>) -> EngineError {
 /// The adjustment a new layer of `kind` starts with in a document of `mode`.
 pub fn starting_adjustment(kind: &str, mode: ColorMode) -> Result<Adjustment> {
     let p = starting_params(kind).ok_or_else(|| bad(format!("`{kind}` is not available yet")))?;
-    crate::adjust_params::from_params(kind, &p, None, mode)
+    crate::adjust_params::from_params(params_kind(kind), &p, None, mode)
 }
 
 /// The mask colours of the stroke: white adds the adjustment, black (Subtract) takes it away.
@@ -141,7 +161,8 @@ pub fn active_kind(s: &Session) -> Option<&'static str> {
     let st = s.active()?;
     let layer = st.doc.layer(st.active_layer?)?;
     match &layer.content {
-        LayerContent::Adjustment(adj) => Some(adjustment_kind(adj)).filter(|k| entry_of(k).is_some()),
+        // The entry whose params kind is this layer's kind: "vibrance" comes back as "colorVibrance".
+        LayerContent::Adjustment(adj) => ENTRIES.iter().map(|e| e.kind).find(|k| params_kind(k) == adjustment_kind(adj)),
         _ => None,
     }
 }
@@ -254,7 +275,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Adjustment Brush",
         menu: &[],
         shortcut: None,
-        params: r#"{"kind":"levels|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"damage"?} (with an adjustment layer of this kind active, the stroke paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
+        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"damage"?} (with an adjustment layer of this kind active, the stroke paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
         enabled,
         run,
         journal: true,
