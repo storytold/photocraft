@@ -63,6 +63,12 @@ fn photoshop_session(kind: &str) -> bool {
     kind == "colorBalance"
 }
 
+/// Kinds whose consecutive Properties edits of the layer make one history step, while Reset
+/// is a step of its own, "Reset <kind>" (#19660, measured for Vibrance).
+fn merges_edits(kind: &str) -> bool {
+    kind == "vibrance"
+}
+
 /// Kinds that draw a histogram behind their controls.
 fn has_histogram(kind: &str) -> bool {
     matches!(kind, "levels" | "curves" | "threshold")
@@ -132,6 +138,8 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
     params["layer"] = json!(id.0);
     if photoshop_session(kind) {
         params["coalesce"] = json!(layer_key(id));
+    } else if merges_edits(kind) {
+        params["historyName"] = json!("Reset");
     }
     params
 }
@@ -231,7 +239,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         match &event {
             EditEvent::Update { value: proposed, .. } => app.live_adjust = Some((id, values::to_params(proposed, &vcx, true))),
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                let key = if session { Some(layer_key(id)) } else { crate::history_keys::coalesce(GESTURE_KEY, &event) };
+                let key = if session || merges_edits(kind) { Some(layer_key(id)) } else { crate::history_keys::coalesce(GESTURE_KEY, &event) };
                 commit(app, id, &mut record, &committed, after, &vcx, key);
             }
             EditEvent::Cancel { .. } => app.live_adjust = None,
