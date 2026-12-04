@@ -4,6 +4,7 @@ use craft::menu::{
     Alternate, Customization, ItemKind, ItemRole, LanguageChoice, LanguageLabels, LanguageMenu, LayoutOptions, MenuBar, MenuRole, Node, Platforms, Row, Target,
     ThemeLabels, from_items, layout,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft::ui::contract::Tracked;
@@ -182,14 +183,16 @@ fn decorate(row: &mut Row) {
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // 1) Photoshop's full menu tree, in Photoshop order; live where we implement the command.
+    let perspective_crop = crate::perspective_crop_ui::menu_document(app).is_some();
     let mut rows: Vec<Row> = crate::menu_catalog::CATALOG
         .iter()
         .map(|&(path, label, sc, id)| {
             if label == "---" {
                 return Row::separator(path);
             }
-            let live = is_live(id);
-            let mut row = Row::new(path, id, label).enabled(live && is_enabled(app, id));
+            // Keyboard Shortcuts also belongs to Edit; only its duplicate Workspace row is disabled.
+            let workspace_shortcuts = perspective_crop && id == "edit.keyboardShortcuts" && path == ["Window", "Workspace"];
+            let mut row = Row::new(path, id, label).enabled(!workspace_shortcuts && is_live(id) && is_enabled(app, id));
             if let Some(chord) = shortcut_of(app, id, sc) {
                 row = row.shortcut(chord);
             }
@@ -291,13 +294,13 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             .enumerate()
             .map(|(i, p)| {
                 let label = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.clone());
-                Row::new(&rp, format!("file.openRecent.{i}").as_str(), label)
+                Row::new(&rp, format!("file.openRecent.{i}").as_str(), label).enabled(!perspective_crop)
             })
             .collect();
         if !recent.is_empty() {
             recent.push(Row::separator(&rp));
         }
-        recent.push(Row::new(&rp, "file.clearRecent", "Clear Recent File List").enabled(!app.ui.recent_files.is_empty()));
+        recent.push(Row::new(&rp, "file.clearRecent", "Clear Recent File List").enabled(!perspective_crop && !app.ui.recent_files.is_empty()));
         for (k, it) in recent.into_iter().enumerate() {
             rows.insert(after + 1 + k, it);
         }
@@ -310,7 +313,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
         let wp = ["Window", "Workspace"];
         let entries = set.saved.iter().map(|w| {
             let id = format!("window.workspace.{}", w.id);
-            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id))
+            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
         });
         for (k, it) in std::iter::once(Row::separator(&wp)).chain(entries).enumerate() {
             rows.insert(after + 1 + k, it);
@@ -326,15 +329,16 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.systemInfo" || i.command.id == "help.about") {
         rows.insert(at, Row::separator(&["Help"]));
     }
-    // Window: the open documents in tab order, after a separator, the active one checked.
+    // Window: number the documents in opening order and keep their commands keyed to current tab positions.
     if let Some(last) = rows.iter().rposition(|i| i.path.first().map(String::as_str) == Some("Window")) {
         let active = app.session.active_index();
-        let docs = app
-            .session
-            .documents()
-            .iter()
-            .enumerate()
-            .map(|(i, st)| Row::new(&["Window"], format!("{DOCUMENT_ITEM}{i}").as_str(), st.doc.name.clone()).kind(ItemKind::Check(active == Some(i))));
+        let tabs: HashMap<_, _> = app.session.documents().iter().enumerate().map(|(i, st)| (st.doc.id, (i, st))).collect();
+        let docs = app.session.document_opening_order().iter().filter_map(|id| tabs.get(id)).enumerate().map(|(ordinal, &(i, st))| {
+            let current = active == Some(i);
+            Row::new(&["Window"], format!("{DOCUMENT_ITEM}{i}").as_str(), format!("{} {}", ordinal + 1, st.doc.name))
+                .kind(ItemKind::Check(current))
+                .enabled(!perspective_crop || current)
+        });
         let listed: Vec<Row> = std::iter::once(Row::separator(&["Window"])).chain(docs).collect();
         if listed.len() > 1 {
             rows.splice(last + 1..last + 1, listed);
@@ -448,6 +452,28 @@ pub(crate) fn target(ctx: &egui::Context) -> Target {
     Target::of_shell(&craft::ui::runtime::windows::shell_of(ctx, egui::ViewportId::ROOT))
 }
 
+/// Both menu bars read the explicit availability of the scale submenu. AppKit cannot infer
+/// it from the disabled children, so follow the same state as the two rows.
+fn set_scale_submenu_availability(bar: &mut MenuBar) {
+    use crate::analysis::{DEFAULT_SCALE, SET_SCALE};
+
+    let Some(image) = bar.menus.iter_mut().find(|menu| menu.title == "Image") else { return };
+    let Some(analysis) = image.children.iter_mut().find_map(|node| match node {
+        Node::Submenu { label, children, .. } if label == "Analysis" => Some(children),
+        _ => None,
+    }) else {
+        return;
+    };
+    for node in analysis {
+        if let Node::Submenu { children, enabled, .. } = node
+            && children.iter().any(|child| matches!(child, Node::Item(item) if matches!(item.command.id.as_str(), DEFAULT_SCALE | SET_SCALE)))
+        {
+            *enabled = children.iter().any(|child| matches!(child, Node::Item(item) if item.enabled));
+            break;
+        }
+    }
+}
+
 fn build(app: &PhotocraftApp) -> Built {
     let lang = crate::i18n::current();
     let mut rows = menu_rows(app);
@@ -455,7 +481,12 @@ fn build(app: &PhotocraftApp) -> Built {
         if row.label == "---" {
             continue;
         }
-        let shown = translated_menu_label(lang, &row.command.id, &row.label);
+        // The existing command's localized name describes the whole submenu, not its Custom row.
+        let shown = if row.command.id == crate::analysis::SET_SCALE {
+            crate::i18n::tr(lang, &row.label).to_string()
+        } else {
+            translated_menu_label(lang, &row.command.id, &row.label)
+        };
         if shown != row.label {
             row.english = Some(std::mem::replace(&mut row.label, shown));
         }
@@ -464,6 +495,7 @@ fn build(app: &PhotocraftApp) -> Built {
         }
     }
     let mut bar = from_items(&TOP_MENUS, &rows);
+    set_scale_submenu_availability(&mut bar);
     bar.tag_item(&CommandRef::new("help.about"), ItemRole::About);
     bar.tag_item(&CommandRef::new("file.exit"), ItemRole::Quit);
     for (title, role) in [("File", MenuRole::File), ("Edit", MenuRole::Edit), ("View", MenuRole::View), ("Window", MenuRole::Window), ("Help", MenuRole::Help)]
