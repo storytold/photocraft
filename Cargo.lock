@@ -1410,6 +1410,7 @@ dependencies = [
  "craft-layers",
  "craft-menu",
  "craft-pages",
+ "craft-palette",
  "craft-platform",
  "craft-print",
  "craft-quit",
@@ -2074,6 +2075,11 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "craft-palette"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=3db5d22650e0dfbb4385de9dbff27772ac94b595#3db5d22650e0dfbb4385de9dbff27772ac94b595"
 
 [[package]]
 name = "craft-pcraft-bundle"
@@ -7119,7 +7125,8 @@ name = "photocraft-text"
 version = "0.23.1"
 dependencies = [
  "base64 0.23.1",
- "craft",
+ "craft-font-catalog",
+ "craft-font-manager",
  "craft-plist",
  "craft-psd",
  "flate2",

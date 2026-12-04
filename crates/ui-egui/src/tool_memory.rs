@@ -50,7 +50,9 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
 /// `ui.tool` calls this right after, so there is one rule.
+/// Tool Presets also clears its highlight when the chosen tool differs from the preset's (#19017).
 pub(crate) fn ended_by_tool(app: &mut PhotocraftApp) {
+    crate::preset_panels::tool_presets::clear_other_tool_selection(app);
     if app.ui.tool != Tool::Artboard {
         app.ui.artboard_tool.adding = false;
     }
@@ -391,6 +393,8 @@ pub(crate) fn save_on_exit(app: &mut PhotocraftApp) -> Result<(), String> {
     let ctx = app.ctx().clone();
     crate::last_brush::persist(app, &ctx);
     persist(app, &ctx);
+    // The task bar's hidden and pinned states, which no layout change saves (#19762).
+    crate::dock::persist_task_bar(app);
     crate::prefs_ui::save_preferences(app)
 }
 
