@@ -146,6 +146,11 @@ fn invalid_angle_entry<T>(ui: &egui::Ui, app: &mut PhotocraftApp, edit: &EditRes
     if !entered && !(was_unparsed && edit.text_lost_focus) {
         return;
     }
+    show_invalid_angle_alert(ui, app);
+}
+
+/// Shows the shared invalid-entry message for a whole angle in -180..180 degrees.
+pub(super) fn show_invalid_angle_alert(ui: &egui::Ui, app: &mut PhotocraftApp) {
     let env = Env::of(ui);
     let end = |n: f64| env.words::<TextWords>().range_end.fill(&[("n", env.units().number(n, 0..=0).as_str()), ("unit", "°")]);
     let message = crate::i18n::fmt(
