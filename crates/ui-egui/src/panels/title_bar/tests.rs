@@ -105,6 +105,7 @@ fn painted(h: &Harness<'static, Box<PhotocraftApp>>, text: &str) -> Option<(egui
         match shape {
             egui::Shape::Text(shape) if shape.galley.text() == text => Some((shape.visual_bounding_rect(), shape.galley.elided)),
             egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, text)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).find_map(|shape| find(shape, text)),
             _ => None,
         }
     }

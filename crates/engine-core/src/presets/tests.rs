@@ -642,6 +642,32 @@ fn gradient_preset_click_on_a_locked_shape_changes_nothing() {
     assert_eq!(s.presets().gradient.name, gradient);
 }
 
+#[test]
+fn gradient_selection_rejects_a_misspelled_apply_flag_before_editing_the_shape() {
+    let mut s = session(8);
+    let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
+    let fill = shape_fill(&s, id);
+    let gradient = s.presets().gradient.to_json();
+    let past = s.active().unwrap().history.past_len();
+
+    let error = s.execute("gradient.presets.select", json!({"preset": "Red 01", "applyToLyaer": false})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `applyToLyaer`"), "{error}");
+    assert_eq!(s.presets().gradient.to_json(), gradient);
+    assert_eq!(shape_fill(&s, id), fill);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+
+    let result = s
+        .execute(
+            "gradient.presets.select",
+            json!({"name": "Proof", "stops": ["#112233", "background"], "transparency": [[0, 100], [1, 25]], "applyToLayer": false}),
+        )
+        .unwrap();
+    assert_eq!(result["current"]["name"], "Proof");
+    assert_eq!(result["current"]["transparency"], json!([[0.0, 100.0], [1.0, 25.0]]));
+    assert_eq!(shape_fill(&s, id), fill);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+}
+
 // ------------------------------------------------------------------ persistence
 
 /// #5602: one damaged preset set in the preferences file must not discard the saved New

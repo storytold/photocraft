@@ -12,7 +12,7 @@
 use craft::behavior::{Cursor, CursorIcon, IconId, PaintedCursor};
 use craft::color_ui::ui::ColorPickerDialog;
 use craft::draw::ui::pattern::PatternFillDialog;
-use craft::imaging::layer_style::EffectSpec;
+use craft::imaging::layer_style::{EffectKind, EffectSpec};
 use craft::imaging::ui::adjust::TonePicker;
 use craft::imaging::ui::color_range::HostedColorRange;
 use craft::imaging::ui::layer_style::HostedLayerStyle;
@@ -22,6 +22,8 @@ use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 
 use crate::PhotocraftApp;
+use crate::color_picker_ui::PickTarget;
+use crate::state::Tool;
 
 /// A pick a hosted dialog (or the Properties panel) arms on the canvas.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +40,8 @@ pub(crate) enum DialogPick {
     ColorRange,
     /// A drag on the image moves the selected shadow's angle and distance.
     ShadowDrag,
+    /// A drag on the image moves the selected Satin's angle and distance (#14985).
+    SatinDrag,
     /// A drag on the image moves the selected Gradient Overlay's offset.
     GradientDrag,
     /// A drag on the image moves the Pattern Fill phase (`pattern_fill_ui`'s gesture).
@@ -73,6 +77,9 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
         if draft.drags_shadow() {
             return Some(DialogPick::ShadowDrag);
         }
+        if draft.drags_satin() {
+            return Some(DialogPick::SatinDrag);
+        }
         return draft.drags_gradient().then_some(DialogPick::GradientDrag);
     }
     if let Some((dropper, _)) = app.dialog_dropper.as_ref().filter(|(dropper, _)| *dropper == top) {
@@ -94,13 +101,92 @@ pub(crate) fn armed(app: &PhotocraftApp) -> Option<DialogPick> {
 /// Records that the dialog `dialog` asked for a screen sample under the request `key`: the next presses on the image
 /// answer it, while `dialog` is the stack's top. The takers of the eyedropper requests call this (`take_eyedropper`
 /// hands a request once, so something has to remember it).
+///
+/// The foreground or background Color Picker's arm also makes the Eyedropper the active tool ([`dropper_tool`]).
 pub(crate) fn arm_dropper(app: &mut PhotocraftApp, dialog: DialogId, key: String) {
     app.dialog_dropper = Some((dialog, key));
+    dropper_tool(app);
 }
 
-/// Forgets the armed dropper (the dialog closed or its toggle went off).
+/// What the foreground or background Color Picker's arm did with the active tool (#16746).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DropperTool {
+    /// The Eyedropper replaced this tool; [`disarm_dropper`] puts it back.
+    Replaced(Tool),
+    /// The tool stands as it is when the dropper is released: the Eyedropper was already active, or the user chose a
+    /// tool while the picker was open.
+    Kept,
+}
+
+/// The foreground or background Color Picker samples with the Eyedropper, as the reference application does: while its
+/// dropper is armed the Eyedropper is the active tool (the toolbar and the options bar show it), and the tool it
+/// replaced is remembered for [`disarm_dropper`] to put back (#16746). A gesture of the tool that runs when the picker
+/// opens (a Move drag) keeps its tool to its release, so the switch waits for it: the picker's taker calls this once
+/// per pass. Never while type is being edited, since another tool would commit the edit. The switch happens at most
+/// once per arm, and a tool the user chooses meanwhile stands ([`tool_chosen`]).
+pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
+    let Some(dialog) = app.dialog_dropper.as_ref().map(|(dialog, _)| *dialog) else { return };
+    match app.dialog_dropper_tool {
+        Some(DropperTool::Kept) => return,
+        // A tool chosen by a letter tap (not through `tool_memory::select`) stands too; a held letter or the pen's
+        // eraser end is temporary and keeps the Eyedropper as the selected tool.
+        Some(DropperTool::Replaced(_)) => {
+            if crate::tool_memory::selected(app) != Tool::Eyedropper {
+                app.dialog_dropper_tool = Some(DropperTool::Kept);
+            }
+            return;
+        }
+        None => {}
+    }
+    if app.ui.text_edit.is_some() || crate::canvas::tools::in_gesture(app) {
+        return;
+    }
+    if !matches!(crate::color_picker_ui::target(app, dialog), Some(PickTarget::Foreground | PickTarget::Background)) {
+        return;
+    }
+    if app.ui.tool == Tool::Eyedropper {
+        app.dialog_dropper_tool = Some(DropperTool::Kept);
+        return;
+    }
+    // A temporary tool in effect (a held letter, the pen's eraser end) stands in for the selected tool: the picker
+    // replaces the selected one, and the temporary one ends here, so its release changes nothing.
+    app.dialog_dropper_tool = Some(DropperTool::Replaced(crate::tool_memory::selected(app)));
+    app.ui.spring = None;
+    app.stylus.tool_before_eraser = None;
+    app.ui.tool = Tool::Eyedropper;
+    crate::tool_memory::ended_by_tool(app);
+}
+
+/// An explicit tool choice (`tool_memory::select`) while a Color Picker's dropper is armed: the chosen tool stands when
+/// the picker closes, even when it is the Eyedropper, and the picker no longer switches tools.
+pub(crate) fn tool_chosen(app: &mut PhotocraftApp) {
+    if app.dialog_dropper.is_some() {
+        app.dialog_dropper_tool = Some(DropperTool::Kept);
+    }
+}
+
+/// Forgets the armed dropper (the dialog closed or its toggle went off), and puts back the tool the Color Picker's arm
+/// replaced with the Eyedropper, unless another tool was chosen meanwhile. A temporary tool still in effect (a held
+/// letter, the pen's eraser end) stays until it ends, and then gives back the replaced tool instead of the Eyedropper.
 pub(crate) fn disarm_dropper(app: &mut PhotocraftApp) {
     app.dialog_dropper = None;
+    let Some(DropperTool::Replaced(tool)) = app.dialog_dropper_tool.take() else { return };
+    if app.ui.tool == Tool::Eyedropper {
+        app.ui.tool = tool;
+        crate::tool_memory::ended_by_tool(app);
+        return;
+    }
+    if crate::tool_memory::selected(app) != Tool::Eyedropper {
+        return;
+    }
+    if app.ui.tool == Tool::Eraser && app.stylus.tool_before_eraser == Some(Tool::Eyedropper) {
+        app.stylus.tool_before_eraser = Some(tool);
+    }
+    if let Some(s) = app.ui.spring.as_mut()
+        && s.previous == Tool::Eyedropper
+    {
+        s.previous = tool;
+    }
 }
 
 /// Whether `pick` keeps sampling while the primary button stays held and the pointer moves: the one rule of the
@@ -155,8 +241,18 @@ fn sampled(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<Srgba> {
 /// the image changes nothing but is still the dialog's press.
 pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     let Some((id, key)) = app.dialog_dropper.clone() else { return false };
-    let native = crate::canvas::sampling::native_color(app, at, app.ui.tool_options.eyedropper.size, craft::color_ui::ui::SampleSource::All);
-    let Some(color) = native.map(|(rgb, _)| Srgba::from_rgb_array(rgb)).or_else(|| sampled(app, at)) else { return true };
+    let options = app.ui.tool_options.eyedropper;
+    // The foreground and background pickers sample with the Eyedropper's Sample Size and Sample, as the tool itself
+    // (#16746); the other pickers sample every layer, the composite when the native read has nothing.
+    let toolbar = matches!(crate::color_picker_ui::target(app, id), Some(PickTarget::Foreground | PickTarget::Background));
+    let source = if toolbar { options.source } else { craft::color_ui::ui::SampleSource::All };
+    let native = crate::canvas::sampling::native_color(app, at, options.size, source);
+    let fallback = |app: &mut PhotocraftApp| {
+        if toolbar { crate::canvas::sampling::sample_color(app, at, options.size, source).map(Srgba::from_rgb_array) } else { sampled(app, at) }
+    };
+    let Some(color) = native.map(|(rgb, _)| Srgba::from_rgb_array(rgb)).or_else(|| fallback(app)) else {
+        return true;
+    };
     let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
     if let Some((_, inks)) = native {
         picker.set_color(craft::color_ui::ui::PickedColor::cmyk(color, inks.map(|v| v * 100.0)));
@@ -198,6 +294,27 @@ pub(crate) fn drag_shadow(app: &mut PhotocraftApp, _start: [f64; 2], total: [f64
     true
 }
 
+/// The options bar's hint while a drag on the image edits the selected Layer Style page (#14985). Only the Satin page has
+/// one for now; other pages keep the bar they have.
+pub(crate) fn drag_hint(app: &PhotocraftApp) -> Option<&'static str> {
+    let top = app.framework.dialogs.stack().top()?;
+    let draft = app.framework.dialogs.get_by_id::<HostedLayerStyle>(top)?.draft();
+    draft.drags_satin().then(|| tl!("Click and drag to adjust the satin effect."))
+}
+
+/// A drag step with a Satin page selected in Layer Style (#14985). `start` is true on the press, `total` the pointer's
+/// travel since it in document pixels; the draft sets the Angle and Distance (the maths lives in craft-libs). `false`
+/// when no Satin page is selected; `true` when the page took the step, even if nothing changed.
+pub(crate) fn drag_satin(app: &mut PhotocraftApp, start: bool, total: [f64; 2]) -> bool {
+    let Some(dialog) = app.framework.dialogs.get_mut::<HostedLayerStyle>() else { return false };
+    let draft = dialog.draft_mut();
+    if !draft.drags_satin() {
+        return false;
+    }
+    draft.drag_satin(&EffectSpec::photoshop(EffectKind::Satin).defaults, start, total);
+    true
+}
+
 /// A drag step with a Gradient Overlay page selected in Layer Style: the offset moves by the travel over the layer's size.
 /// Nothing for an empty or removed layer.
 pub(crate) fn drag_gradient(app: &mut PhotocraftApp, _start: [f64; 2], total: [f64; 2]) -> bool {
@@ -220,7 +337,7 @@ pub(crate) fn locate(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
 
 /// The end of a gesture of `pick`: a Layer Style drag ends. The other picks have nothing to end.
 pub(crate) fn release(app: &mut PhotocraftApp, pick: DialogPick) {
-    if matches!(pick, DialogPick::ShadowDrag | DialogPick::GradientDrag)
+    if matches!(pick, DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag)
         && let Some(dialog) = app.framework.dialogs.get_mut::<HostedLayerStyle>()
     {
         dialog.draft_mut().end_drag();
@@ -244,7 +361,7 @@ pub(crate) fn cursor(app: &PhotocraftApp, pick: DialogPick) -> Cursor {
             pipette(badge)
         }
         DialogPick::CurvesPoint => pipette(None),
-        DialogPick::ShadowDrag | DialogPick::GradientDrag | DialogPick::PatternPhase => Cursor::System(CursorIcon::Move),
+        DialogPick::ShadowDrag | DialogPick::SatinDrag | DialogPick::GradientDrag | DialogPick::PatternPhase => Cursor::System(CursorIcon::Move),
         DialogPick::Locator => Cursor::Painted(PaintedCursor::Locator),
     }
 }
