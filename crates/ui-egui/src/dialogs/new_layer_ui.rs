@@ -68,7 +68,8 @@ fn open_with_origin(app: &mut PhotocraftApp, from_footer: bool) -> Result<Dialog
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
         let rows = vec![
-            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())),
+            // Layer names are not limited to the single-line field's default 1024 characters.
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX),
             Param::new("clipToPrevious", tl!("Use Previous Layer to Create Clipping Mask"), ParamKind::bool(false)),
             color_param(),
             // Opacity shares the Mode row, as in the reference application.
@@ -158,6 +159,10 @@ pub(crate) mod testing {
 #[cfg(test)]
 #[path = "new_layer_name_trim_tests.rs"]
 mod new_layer_name_trim_tests;
+
+#[cfg(test)]
+#[path = "new_layer_name_length_tests.rs"]
+mod new_layer_name_length_tests;
 
 #[cfg(test)]
 #[path = "new_layer_greyed_modes_tests.rs"]
