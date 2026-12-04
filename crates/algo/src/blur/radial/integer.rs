@@ -1,6 +1,9 @@
 //! Sample adjacent output pixels together when they use the same transform table.
 
-use super::*;
+use photocraft_geom::Rect;
+use photocraft_raster::Interrupt;
+
+use super::{Plan, RadialMethod, Source, finish, sample_len};
 
 type Pixel = [f32; 4];
 const LANES: usize = 4;
