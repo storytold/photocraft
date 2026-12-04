@@ -119,7 +119,7 @@ impl Plan {
         if !self.valid || ctl.cancelled() || src.ch == 0 {
             return None;
         }
-        let source = Source::new(src)?;
+        let source = Source::new(src, ctx.bounds)?;
         let len = sample_len(out, src.ch)?;
         let mut result = Vec::new();
         result.try_reserve_exact(len).ok()?;
@@ -224,14 +224,20 @@ fn sample_len(rect: Rect, channels: usize) -> Option<usize> {
 struct Source<'a> {
     image: &'a Image,
     width: usize,
+    interior_x: std::ops::Range<f32>,
+    interior_y: std::ops::Range<f32>,
 }
 
 impl<'a> Source<'a> {
-    fn new(image: &'a Image) -> Option<Self> {
+    fn new(image: &'a Image, frame: Rect) -> Option<Self> {
         if image.ch == 0 || sample_len(image.rect, image.ch)? != image.data.len() {
             return None;
         }
-        Some(Self { image, width: image.rect.width() as usize })
+        // Within this range truncating (position - 0.5) gives the lower pixel,
+        // both neighbours exist and the half-pixel endpoints are representable.
+        let interior = |start: i32, end: i32| start.max(0) as f32 + 0.5..end.saturating_sub(1).min(1 << 23) as f32 + 0.5;
+        let bounds = image.rect.intersect(&frame);
+        Some(Self { image, width: image.rect.width() as usize, interior_x: interior(bounds.x0, bounds.x1), interior_y: interior(bounds.y0, bounds.y1) })
     }
 
     #[inline]
@@ -263,6 +269,10 @@ fn taps(x: f32, y: f32) -> Option<[(i64, i64, f32); 4]> {
 
 #[inline]
 fn sample_fixed<const N: usize, const ALPHA: bool>(src: &Source<'_>, x: f32, y: f32, acc: &mut [f32; N]) {
+    if N == 4 && ALPHA && src.interior_x.contains(&x) && src.interior_y.contains(&y) {
+        sample_rgba_interior(src, x, y, acc);
+        return;
+    }
     let Some(taps) = taps(x, y) else { return };
     let mut sample = [0.0; N];
     for (x, y, weight) in taps {
@@ -286,6 +296,42 @@ fn sample_fixed<const N: usize, const ALPHA: bool>(src: &Source<'_>, x: f32, y: 
         }
     }
     accumulate_sample(acc, &sample, ALPHA);
+}
+
+#[inline]
+fn sample_rgba_interior(src: &Source<'_>, x: f32, y: f32, acc: &mut [f32]) {
+    let (fx, fy) = (x - 0.5, y - 0.5);
+    let (ix, iy) = (fx as i32, fy as i32);
+    let (ax, ay) = (fx - ix as f32, fy - iy as f32);
+    let rect = src.image.rect;
+    let i = (i64::from(iy) - i64::from(rect.y0)) as usize * src.width + (i64::from(ix) - i64::from(rect.x0)) as usize;
+    let pixels = src.image.data.as_chunks::<4>().0;
+    let top = &pixels[i..i + 2];
+    let bottom = &pixels[i + src.width..i + src.width + 2];
+    let mut sum = [0.0; 4];
+    let mut add = |[r, g, b, a]: [f32; 4], weight: f32| {
+        for (total, value) in sum.iter_mut().zip([r * a, g * a, b * a, a]) {
+            *total += value * weight;
+        }
+    };
+    add(top[0], (1.0 - ax) * (1.0 - ay));
+    // A zero-weight neighbour may contain NaN or infinity in a floating-point layer.
+    if ax > 0.0 {
+        add(top[1], ax * (1.0 - ay));
+    }
+    if ay > 0.0 {
+        add(bottom[0], (1.0 - ax) * ay);
+        if ax > 0.0 {
+            add(bottom[1], ax * ay);
+        }
+    }
+    if sum[3] == 1.0 {
+        for (total, value) in acc.iter_mut().zip(sum) {
+            *total += value;
+        }
+    } else {
+        accumulate_sample(acc, &sum, true);
+    }
 }
 
 #[inline]

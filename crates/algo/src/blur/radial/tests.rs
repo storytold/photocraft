@@ -258,3 +258,25 @@ fn small_best_jobs_prepare_only_reachable_tables() {
         assert_eq!(actual, expected);
     }
 }
+
+#[test]
+fn pixel_centres_and_grid_lines_ignore_nonfinite_zero_weight_neighbours() {
+    for origin in [0, 17, (1 << 23) - 2, 1 << 23] {
+        let bounds = Rect::new(origin, 5, origin + 4, 9);
+        let mut image = Image::new(bounds, 4);
+        for (index, pixel) in image.data.chunks_exact_mut(4).enumerate() {
+            let values = if index % 4 == 2 || index / 4 == 2 { [f32::NAN, f32::INFINITY, 0.0, 0.5] } else { [0.75, -0.25, 1.5, 0.5] };
+            pixel.copy_from_slice(&values);
+        }
+        let src = Source::new(&image, bounds).unwrap();
+        for (dx, y) in [(1.5, 6.5), (1.5, 5.75), (0.75, 6.5), (3.5, 8.5)] {
+            let x = origin as f32 + dx;
+            let (mut actual, mut expected) = ([0.0; 4], [0.0; 4]);
+            sample_fixed::<4, true>(&src, x, y, &mut actual);
+            sample_generic::<true>(&src, x, y, &mut expected, &mut [0.0; 4]);
+            for (a, b) in actual.into_iter().zip(expected) {
+                assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()), "sample at ({x}, {y}): {a} vs {b}");
+            }
+        }
+    }
+}
