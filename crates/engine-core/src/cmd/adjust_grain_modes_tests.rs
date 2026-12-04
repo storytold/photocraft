@@ -124,10 +124,10 @@ fn existing_grain_cannot_leak_into_an_unsupported_color_mode() {
 fn float_conversion_bakes_grain_before_widening() {
     for depth in [SampleType::U8, SampleType::U16] {
         let (source, grain, _, upper) = grain_document(depth);
-        let encoded = photocraft_compose::flatten(&source).px;
+        let encoded = &photocraft_compose::flatten(&source).px;
         let mut without = source.clone();
         without.remove(grain);
-        assert_ne!(encoded, photocraft_compose::flatten(&without).px);
+        assert_ne!(encoded, &photocraft_compose::flatten(&without).px);
 
         let mut session = session(source);
         session.select_layer(upper).unwrap();
@@ -138,9 +138,9 @@ fn float_conversion_bakes_grain_before_widening() {
         assert!(doc(&session).layer(upper).is_some());
         assert_eq!(session.active().unwrap().active_layer, Some(upper));
         assert_eq!(history_len(&session), before + 1);
-        let linear = photocraft_compose::flatten(doc(&session)).px;
+        let linear = &photocraft_compose::flatten(doc(&session)).px;
         let transfer = photocraft_compose::adjust::Transfer::for_document(ColorMode::Rgb, depth);
-        for (before, after) in encoded.iter().zip(&linear) {
+        for (before, after) in encoded.iter().zip(linear) {
             for channel in 0..3 {
                 assert!((before[channel] - transfer.encode(after[channel])).abs() < 0.0001, "{depth:?}: {before:?} vs {after:?}");
             }
