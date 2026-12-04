@@ -78,6 +78,8 @@ pub mod history_source_cmds;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
+mod layer_duplicate_multi_history_tests;
+#[cfg(test)]
 mod layer_duplicate_new_document_history_tests;
 #[cfg(test)]
 mod layer_duplicate_new_document_name_tests;
@@ -95,6 +97,8 @@ mod layer_params;
 mod layer_references;
 pub mod lens_cmds;
 pub mod magnetic_cmds;
+#[cfg(test)]
+mod mask_view_backslash_from_gray_tests;
 pub mod mask_view_cmds;
 pub mod migrate_cmds;
 pub mod mode_cmds;

@@ -4596,3 +4596,44 @@ fn save_and_close_refuses_a_read_only_source() {
         assert_eq!(std::fs::read(&source).unwrap(), bytes, "overrideOpen {override_open}: the source is unchanged");
     }
 }
+
+/// #14119: Batch uses the current input name and the action step's explicit format for RAW refusals.
+#[test]
+fn batch_raw_open_as_reports_decode_and_preview_refusals() {
+    use photocraft_raw::testgen::{DngSpec, cr3_preview, mosaic, scene};
+    let dir = tmp("batch-raw-open-as");
+    let (w, h) = (24, 16);
+    let mut truncated = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build();
+    truncated.truncate(400);
+    let img = photocraft_codecs::Image::from_u8(32, 20, photocraft_codecs::ChannelLayout::Rgb, vec![180; 32 * 20 * 3]).unwrap();
+    let jpeg = photocraft_codecs::encode(&img, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
+    let preview = cr3_preview(&jpeg, 6);
+    for (name, bytes, format, expected) in [
+        ("first.dng", truncated, "dng", "\"first.dng\" could not be opened as DNG: unsupported camera raw"),
+        ("second.cr3", preview, "cr3", "\"second.cr3\" could not be opened as CR3: complete RAW development is required"),
+    ] {
+        assert!(photocraft_io::raw::is_raw(&bytes), "the input must reach the RAW path");
+        let input = join(&dir, name);
+        std::fs::write(&input, bytes).unwrap();
+        let output = join(&dir, "out");
+        let recorded = join(&dir, "recorded-but-missing.raw");
+        let result = crate::session()
+            .execute(
+                "file.automate.batch",
+                json!({
+                    "input": [input],
+                    "output": output,
+                    "format": "psd",
+                    "overrideOpen": true,
+                    "suppressOpenOptions": true,
+                    "steps": [["file.openAs", {"path": recorded, "as": format}]],
+                }),
+            )
+            .unwrap();
+        let errors = result["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{result}");
+        let error = errors[0]["error"].as_str().unwrap();
+        assert!(error.starts_with(expected), "{result}");
+        assert!(!error.contains("recorded-but-missing"), "{result}");
+    }
+}

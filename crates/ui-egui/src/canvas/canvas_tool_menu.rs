@@ -647,8 +647,8 @@ macro_rules! selection_menu {
 }
 
 /// Photoshop's selection-tool context menu with an active selection, in its order. Its Generative
-/// Fill row has no PhotoCraft command and is left out. Rows stay visible and grey out exactly like
-/// their menu-bar twins.
+/// Fill row has no PhotoCraft command and is left out. Rows stay visible and normally follow
+/// their menu-bar twins, with additional mode restrictions for the marquee and lasso menus.
 pub const SELECTION_MENU: &[Row] = selection_menu![
     Some(("Distort", "edit.transform.distort")),
     Some(("Perspective", "edit.transform.perspective")),
@@ -1545,6 +1545,38 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
         MenuKind::Layers { .. } | MenuKind::BrushMode { .. } => return true,
         MenuKind::Tool => {}
     }
+    // #19572: these selection-menu rows stay visible in Indexed and Bitmap documents.
+    if menu.has_selection
+        && matches!(
+            menu.tool,
+            Tool::RectMarquee
+                | Tool::EllipseMarquee
+                | Tool::SingleRowMarquee
+                | Tool::SingleColumnMarquee
+                | Tool::Lasso
+                | Tool::PolygonLasso
+                | Tool::MagneticLasso
+        )
+        && app.session.active().is_some_and(|st| {
+            st.doc.selection.is_some()
+                && match st.doc.mode {
+                    ColorMode::Indexed | ColorMode::Bitmap => {
+                        matches!(
+                            command,
+                            "select.selectAndMask"
+                                | "layer.new.layerViaCopy"
+                                | "layer.new.layerViaCut"
+                                | "layer.new.layer"
+                                | "edit.contentAwareFill"
+                                | "filter.lastFilter"
+                        ) || (st.doc.mode == ColorMode::Bitmap && command == "edit.freeTransform")
+                    }
+                    _ => false,
+                }
+        })
+    {
+        return false;
+    }
     if is_eyedropper(menu) {
         return eyedropper_size(command).is_some() || (matches!(command, EYEDROPPER_COPY_HTML | EYEDROPPER_COPY_HEX) && menu.color.is_some());
     }
@@ -1625,8 +1657,12 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
 /// canvas's router (`paint_mouse::context_popup`) what opens, then opens it. `false` when nothing
 /// opens.
 pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>) -> bool {
-    use crate::paint_mouse::ContextPopup; // PLAN: assumed `context_popup(app, tool, mods, doc) -> Option<ContextPopup>` with `Menu(MenuKind)` and `BrushPicker` (cw.P8)
-    match crate::paint_mouse::context_popup(app, tool, mods, doc) {
+    open_at_from(app, tool, mods, at, doc, point, ContextSource::Pointer)
+}
+
+fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, source: ContextSource) -> bool {
+    use crate::paint_mouse::ContextPopup;
+    match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
         Some(ContextPopup::Menu(kind)) => open(app, tool, kind, at, doc, point),
         Some(ContextPopup::BrushPicker) => {
             crate::brush_picker::open(app, [at.x, at.y]);
@@ -2042,11 +2078,8 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
     out
 }
 
-/// Takes an ordinary Eyedropper right-click in an inactive tile and samples supported RGB content.
+/// Takes an ordinary Eyedropper right-click in an inactive tile without changing the active document.
 fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, request: ContextRequest) -> bool {
-    use photocraft_engine::channel_cmds::ChannelTarget;
-    use photocraft_engine::sample_cmds::{SampleLayers, sample_color_at};
-
     if request.source != ContextSource::Pointer
         || request.mods != Mods::NONE
         || !matches!(canvas.press.phase, PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Secondary)
@@ -2056,23 +2089,21 @@ fn eyedropper_inactive_tile(app: &mut PhotocraftApp, canvas: &CanvasOutput, requ
     let Some(idx) = crate::canvas::document_area::inactive_tiled_document(app, canvas.response.id) else { return false };
     // Once the inactive tile owns the click, an unavailable sample must not open a menu for the active document.
     let Some(space) = canvas.space.as_ref().filter(|space| space.view.rect.contains(request.at)) else { return true };
-    let st = &app.session.documents()[idx];
     let point = space.view.to_doc(request.at);
-    if st.doc.mode != ColorMode::Rgb
-        || st.channel_view.target != ChannelTarget::Composite
-        || st.doc.quick_mask.is_some()
-        || photocraft_engine::mask_view_cmds::current(st).is_some()
-    {
+    let size = app.session.documents()[idx].doc.size;
+    if !(0.0..f64::from(size.width)).contains(&point.x) || !(0.0..f64::from(size.height)).contains(&point.y) {
         return true;
     }
-    let options = app.ui.tool_options.eyedropper;
-    let Some(source) = SampleLayers::parse(options.source.id()) else { return true };
-    // Like document.sampleColor, use the document's active layer and device-pixel zoom for the sample box.
-    let zoom = app.ui.views.get(idx).map_or(1.0, |view| f64::from(view.zoom));
-    let [r, g, b, a] = sample_color_at(&st.doc, st.active_layer, point.x, point.y, options.size.pixels(), Some(zoom), source);
-    if a > 0.0 {
-        let _ = app.run("tools.setColors", json!({"foreground": [r, g, b, 1.0]}));
+    let Some(([r, g, b], inks)) = super::sampling::inactive_pick(app, idx, [point.x, point.y]) else {
+        app.ui.status = tl!("There is no color to sample at this point in this tile.").into();
+        app.ui.status_error = true;
+        return true;
+    };
+    let mut params = json!({"foreground": [r, g, b, 1.0]});
+    if let Some(inks) = inks {
+        params["foregroundCmyk"] = json!(inks);
     }
+    let _ = app.run("tools.setColors", params);
     true
 }
 
@@ -2113,7 +2144,7 @@ pub(crate) fn run(
             && let Some(view) = crate::canvas::document_display::active_view(app)
         {
             let doc = view.to_doc(request.at);
-            open_at(app, tool, request.mods, request.at, [doc.x, doc.y], None);
+            open_at_from(app, tool, request.mods, request.at, [doc.x, doc.y], None, request.source);
         }
     }
     if let Some((key, at)) = guides.and_then(|g| g.context)
@@ -2152,6 +2183,10 @@ pub(crate) fn run(
 mod cam_menu_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "canvas_selection_menu_mode_greying_tests.rs"]
+mod canvas_selection_menu_mode_greying_tests;
 
 #[cfg(test)]
 mod patch_menu_tests;

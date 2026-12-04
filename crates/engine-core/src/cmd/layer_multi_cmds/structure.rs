@@ -159,7 +159,8 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
     }
     let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
     let expanded = from_layers && ids.len() == 1;
-    let gid = s.edit("Group Layers", |doc, active| {
+    let history_label = if from_layers { "Create Group from Layers" } else { "Group Layers" };
+    let gid = s.edit(history_label, |doc, active| {
         // A base takes the layers clipped to it into the group, still clipped, whether they were
         // selected or not; a clipped layer that goes in without its base is released, as in the
         // reference application (#14713).
@@ -418,6 +419,22 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
 /// this path, #2777).
 pub fn duplicate_selected(s: &mut Session, in_place: bool, label: &str) -> Result<Value> {
     let sel = selected(s);
+    duplicate_layers(s, sel, in_place, label, false)
+}
+
+/// [`duplicate_selected`] that also copies every layer linked to a selected one, as the Move
+/// tool's ⌥-drag does in the reference application (#18137): the copies stay linked among
+/// themselves as a set (a copy alone from its link group is unlinked), never with the originals,
+/// so moving the copies leaves every original where it was.
+pub fn duplicate_selected_with_links(s: &mut Session, in_place: bool, label: &str) -> Result<Value> {
+    let sel = selected(s);
+    let sel = s.active().map(|d| super::move_targets(&d.doc, &sel)).unwrap_or(sel);
+    duplicate_layers(s, sel, in_place, label, true)
+}
+
+/// Copies `sel` as one block ([`duplicate_selected`]); `as_set` links the copies only among
+/// themselves, also a lone copy ([`relink_copy_set`]).
+fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, label: &str, as_set: bool) -> Result<Value> {
     let old_active = s.active().and_then(|d| d.active_layer);
     let add_copy = crate::commands::layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
     let mut shift = (0i32, 0i32);
@@ -451,9 +468,11 @@ pub fn duplicate_selected(s: &mut Session, in_place: bool, label: &str) -> Resul
             }
             copies.push(nid);
         }
-        relink_copies(doc, &copies)?;
+        let relink = if as_set { relink_copy_set } else { relink_copies };
+        relink(doc, &copies)?;
         // The block can put a group's copy deeper than the group itself.
-        check_group_depth(doc, label)?;
+        let depth_label = if label == "Duplicate Layer" { "Duplicate Layers" } else { label };
+        check_group_depth(doc, depth_label)?;
         let a = new_active.or(copies.last().copied());
         *active = a;
         Ok((copies, a))
@@ -478,6 +497,13 @@ pub(crate) fn relink_copies(doc: &mut Document, copies: &[LayerId]) -> Result<()
     {
         return Ok(());
     }
+    relink_copy_set(doc, copies)
+}
+
+/// [`relink_copies`] for copies taken as one set whatever their number: copies of several layers
+/// of one link group are linked to each other under a group of their own, a copy that is the only
+/// one from its link group is unlinked.
+fn relink_copy_set(doc: &mut Document, copies: &[LayerId]) -> Result<()> {
     // Every copied layer with the link group it was copied with. An explicit stack rather than
     // recursion: documents can nest deeply.
     let mut linked: Vec<(LayerId, u64)> = Vec::new();

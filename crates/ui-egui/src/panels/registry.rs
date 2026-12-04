@@ -104,7 +104,7 @@ const BRUSHES_HEIGHTS: DockHeights = DockHeights::new(170.0).compact(120.0).fill
 /// Every registered panel: the docked panels in their groups' one tab order, top to bottom, then the panels that
 /// float or open below the canvas.
 pub(crate) static PANELS: &[PanelEntry] = &[
-    PanelEntry { min: [0.0, 0.0], ..panel(TOOLBAR, || tl!("Tools").to_string(), "move", 0.0, drawn_by_group_view) },
+    PanelEntry { min: [0.0, 0.0], states: super::toolbar::source_states, ..panel(TOOLBAR, || tl!("Tools").to_string(), "move", 0.0, drawn_by_group_view) },
     // The Color panel sizes its field to the group and scrolls its slider modes itself (#6000).
     PanelEntry {
         heights: Some(COLOR_HEIGHTS),

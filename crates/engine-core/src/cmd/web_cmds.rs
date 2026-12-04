@@ -132,3 +132,7 @@ mod tests;
 
 #[cfg(test)]
 mod save_for_web_enabled_tests;
+
+#[cfg(test)]
+#[path = "web_cmds/srgb_composite_convert_tests.rs"]
+mod srgb_composite_convert_tests;

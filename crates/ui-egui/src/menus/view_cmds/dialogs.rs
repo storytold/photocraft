@@ -1477,9 +1477,12 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             let (doc, layer) = (st.doc.id, st.active_layer?);
             Some(app.pick_file_bytes(move |app, name, bytes| {
                 app.with_document(doc, |app| {
-                    let r = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
+                    let result = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
                     app.sync_views();
-                    r
+                    if let Ok(value) = &result {
+                        crate::notices::io_result_warnings(app, value, tl!("Replaced Smart Object contents"));
+                    }
+                    result
                 })
             }))
         }
@@ -1493,7 +1496,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 if !std::path::Path::new(&path).is_absolute() {
                     return Err(format!("{path}: Relink to File needs a file on disk"));
                 }
-                app.with_document(doc, |app| app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path})))
+                app.with_document(doc, |app| {
+                    let value = app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path}))?;
+                    crate::notices::io_result_warnings(app, &value, tl!("Relinked Smart Object"));
+                    Ok(value)
+                })
             }))
         }
         "layer.smartObjects.convertToLinked" => {
@@ -1504,7 +1511,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e.to_string())),
             };
             Some(app.pick_save(&name, move |app, path| {
-                app.with_document(doc, |app| app.run("layer.smartObjects.convertToLinked", json!({"layer": layer.0, "path": path})))
+                app.with_document(doc, |app| {
+                    let value = app.run("layer.smartObjects.convertToLinked", json!({"layer": layer.0, "path": path}))?;
+                    crate::notices::io_result_warnings(app, &value, tl!("Converted to a linked Smart Object"));
+                    Ok(value)
+                })
             }))
         }
         "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage" => {

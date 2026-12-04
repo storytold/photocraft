@@ -205,7 +205,7 @@ mod every_adjustment_layer_edits_through_properties {
 }
 
 /// Non-default `layer.setAdjustment` parameters for every adjustment kind with editable fields.
-fn non_default_edit(kind: &str) -> Option<serde_json::Value> {
+fn non_default_edit(kind: &str, mode: &str) -> Option<serde_json::Value> {
     Some(match kind {
         "brightnessContrast" => json!({"brightness": 25}),
         "levels" => json!({"inBlack": 12, "gamma": 1.25, "inWhite": 240}),
@@ -216,6 +216,7 @@ fn non_default_edit(kind: &str) -> Option<serde_json::Value> {
         "colorBalance" => json!({"midtones": [12, 0, -12]}),
         "blackWhite" => json!({"tint": true}),
         "photoFilter" => json!({"density": 45}),
+        "channelMixer" if mode == "cmyk" => json!({"cyan": [80, 20, 0, 0, 0]}),
         "channelMixer" => json!({"red": [80, 20, 0, 0]}),
         "invert" => return None,
         "posterize" => json!({"levels": 6}),
@@ -255,7 +256,7 @@ fn every_adjustment_layer_edits_through_engine_commands() {
                 LayerContent::Adjustment(a) => a.clone(),
                 other => panic!("{kind} {mode}: expected adjustment layer, got {other:?}"),
             };
-            if let Some(mut params) = non_default_edit(kind) {
+            if let Some(mut params) = non_default_edit(kind, mode) {
                 let steps = s.active().unwrap().history.past_len();
                 params.as_object_mut().unwrap().insert("layer".into(), json!(id.0));
                 s.execute("layer.setAdjustment", params).unwrap();
@@ -263,6 +264,10 @@ fn every_adjustment_layer_edits_through_engine_commands() {
                     LayerContent::Adjustment(a) => a.clone(),
                     other => panic!("{other:?}"),
                 };
+                if kind == "channelMixer" && mode == "cmyk" {
+                    let Adjustment::ChannelMixer { cmyk: Some(inks), .. } = &after else { panic!("{mode}: ink mixer must remain CMYK") };
+                    assert!((inks[0][0] - 0.8).abs() < 1e-6 && (inks[0][1] - 0.2).abs() < 1e-6, "cyan output takes the edited ink weights");
+                }
                 assert_ne!(after, before, "{kind} {mode}@{depth}: non-default edit changed layer");
                 assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{kind} {mode}@{depth}: 1 history step");
                 s.execute("edit.undo", json!({})).unwrap();
@@ -302,7 +307,7 @@ fn every_adjustment_control_family_edits_through_properties() {
             let r = label_rect(&h, "Reverse").expect("Reverse button");
             click(&mut h, r.center());
         } else if kind == "curves" {
-            assert!(!sliders(&h).is_empty() || label_rect(&h, "Curves").is_some(), "Curves Properties editor");
+            assert!(label_rect(&h, "Input").is_some() && label_rect(&h, "Output").is_some(), "Curves point controls in Properties");
         } else if kind == "colorLookup" {
             assert!(h.query_all_by_role(Role::ComboBox).next().is_some(), "Color Lookup dropdown");
         }
