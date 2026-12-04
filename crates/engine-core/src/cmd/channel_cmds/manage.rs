@@ -186,6 +186,11 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
             ChannelTarget::Alpha(t) if t > i => ChannelTarget::Alpha(t - 1),
             t => t,
         };
+        v.before_quick_mask = match v.before_quick_mask {
+            Some(ChannelTarget::Alpha(t)) if t == i => None,
+            Some(ChannelTarget::Alpha(t)) if t > i => Some(ChannelTarget::Alpha(t - 1)),
+            t => t,
+        };
         fix_view_now(st);
     }
     Ok(Value::Null)
@@ -240,6 +245,9 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         };
         if let ChannelTarget::Alpha(t) = v.target {
             v.target = ChannelTarget::Alpha(remap(t));
+        }
+        if let Some(ChannelTarget::Alpha(t)) = v.before_quick_mask {
+            v.before_quick_mask = Some(ChannelTarget::Alpha(remap(t)));
         }
         touch(st);
     }

@@ -72,3 +72,50 @@ fn an_rgb_document_still_targets_the_composite_after_quick_mask() {
     quick_mask_round_trip(&mut s);
     assert_eq!(view(&s).target, ChannelTarget::Composite);
 }
+
+fn targeted_name(s: &Session) -> Option<String> {
+    let st = s.active().unwrap();
+    match st.channel_view.target {
+        ChannelTarget::Alpha(i) => Some(st.doc.channels[i].name.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn deleting_or_moving_inks_in_quick_mask_keeps_the_saved_ink() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("channel.delete", json!({"channel": "Cyan"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(targeted_name(&s).as_deref(), Some("Magenta"), "after a delete");
+
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("channel.move", json!({"channel": "Cyan", "to": 2})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(targeted_name(&s).as_deref(), Some("Cyan"), "after a move");
+}
+
+#[test]
+fn deleting_the_saved_ink_in_quick_mask_leaves_the_composite() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("channel.delete", json!({"channel": "Magenta"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+}
+
+#[test]
+fn undoing_the_enter_targets_the_ink_again() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    let ink = view(&s).target;
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    assert!(s.undo());
+    assert!(s.active().unwrap().doc.quick_mask.is_none());
+    assert_eq!(view(&s).target, ink);
+    assert_eq!(view(&s).before_quick_mask, None);
+}

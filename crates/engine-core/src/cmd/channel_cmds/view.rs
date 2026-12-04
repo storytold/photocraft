@@ -97,6 +97,9 @@ pub(crate) fn fix_view(st: &mut DocState) {
         v.alpha_visible.truncate(n);
         v.color_hidden.truncate(colors);
         v.selected_colors.retain(|k| *k < colors);
+        if !quick {
+            v.before_quick_mask = None;
+        }
         match v.target {
             ChannelTarget::Alpha(i) if i >= n => v.target = ChannelTarget::Composite,
             ChannelTarget::Color(k) if k >= colors || colors < 2 => v.target = ChannelTarget::Composite,
