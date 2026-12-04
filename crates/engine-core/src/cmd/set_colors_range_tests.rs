@@ -119,3 +119,32 @@ fn the_command_doc_says_out_of_range_components_are_clamped() {
     let spec = crate::registry::find(SET).unwrap();
     assert!(spec.params.contains("clamped"), "{}", spec.params);
 }
+
+#[test]
+fn an_unsent_colour_keeps_its_stored_value_unclamped() {
+    // Only a colour read from the request is clamped. An absent, null, short or unreadable value
+    // falls back to the stored colour, which stays exactly as it was (e.g. an HDR colour set
+    // directly on the session).
+    let hdr_fg = [2.0, 0.25, 0.0, 1.0];
+    let hdr_bg = [-0.5, 1.5, 0.25, 1.0];
+    let unsent = [json!(null), json!([0.5]), json!([0.5, 0.5]), json!("#zzzzzz"), json!(7)];
+    for v in unsent {
+        let mut s = crate::session();
+        s.tools.foreground = hdr_fg;
+        s.tools.background = hdr_bg;
+        set(&mut s, json!({"foreground": v.clone(), "background": [0.1, 0.2, 0.3]})).unwrap();
+        assert_eq!(s.tools.foreground, hdr_fg, "foreground {v}");
+        assert_eq!(s.tools.background, [0.1, 0.2, 0.3, 1.0]);
+        set(&mut s, json!({"background": v.clone()})).unwrap();
+        assert_eq!(s.tools.background, [0.1, 0.2, 0.3, 1.0], "background {v}");
+        s.tools.background = hdr_bg;
+        set(&mut s, json!({"background": v.clone(), "foreground": "#000000"})).unwrap();
+        assert_eq!(s.tools.background, hdr_bg, "background {v}");
+        assert_eq!(s.tools.foreground, [0.0, 0.0, 0.0, 1.0]);
+    }
+    // Only the background sent: the HDR foreground is untouched.
+    let mut s = crate::session();
+    s.tools.foreground = hdr_fg;
+    set(&mut s, json!({"background": [0.0, 0.0, 0.0]})).unwrap();
+    assert_eq!(s.tools.foreground, hdr_fg);
+}

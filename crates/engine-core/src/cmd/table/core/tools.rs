@@ -13,8 +13,14 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| {
                 let cmyk = |key: &str| cmyk_param("tools.setColors", p, key);
                 let (fg_cmyk, bg_cmyk) = (cmyk("foregroundCmyk")?, cmyk("backgroundCmyk")?);
-                // Components are clamped to 0..1, so no stored colour is out of range (#19691).
-                let unit = |key: &str, current: [f32; 4]| color_param("tools.setColors", p, key, current).map(|c| c.map(|v| v.clamp(0.0, 1.0)));
+                // A sent array's components are clamped to 0..1 (#19691). Only an array of three or
+                // more is read as a colour (hex is always in range); anything else falls back to the
+                // stored colour, which is kept exactly.
+                let unit = |key: &str, current: [f32; 4]| {
+                    let sent = p.get(key).and_then(Value::as_array).is_some_and(|a| a.len() >= 3);
+                    let c = color_param("tools.setColors", p, key, current)?;
+                    Ok::<_, crate::EngineError>(if sent { c.map(|v| v.clamp(0.0, 1.0)) } else { c })
+                };
                 let foreground = unit("foreground", s.tools.foreground)?;
                 let background = unit("background", s.tools.background)?;
                 s.tools.foreground = foreground;
