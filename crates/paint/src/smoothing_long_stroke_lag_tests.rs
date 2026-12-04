@@ -3,7 +3,7 @@
 use photocraft_color::PixelFormat;
 use photocraft_raster::Surface;
 
-use super::{StrokePoint, smooth_points, smoothing_pull};
+use super::{Smoother, StrokePoint, smooth_points, smoothing_pull};
 use crate::brush::{BrushSettings, Smoothing};
 use crate::render_stroke;
 
@@ -80,6 +80,36 @@ fn the_rendered_dabs_keep_the_start_and_end_with_the_measured_lag() {
         assert_eq!(smoothed.x0, unsmoothed.x0, "smoothing leaves the stroke start in place");
         let trailing = unsmoothed.x1 - smoothed.x1;
         assert!(band.contains(&trailing), "a {step_ms} ms stroke trails by {trailing} px");
+    }
+}
+
+#[test]
+fn only_a_direction_break_in_a_same_time_report_ends_the_straight_run() {
+    let cfg = Smoothing { amount: 0.5, catch_up: true, catch_up_on_end: false, ..Default::default() };
+    let points = straight(8.0, 0.0);
+    let last = *points.last().expect("the timed straight run has an endpoint");
+    let calibrated_pull = 1.0 - (1.0 - smoothing_pull(0.5)).sqrt();
+    for (label, dx, dy, turn) in [("stationary", 0.0, 0.0, false), ("straight", 6.0, 0.0, false), ("turn", 0.0, 100.0, true)] {
+        let mut smoother = Smoother::new(&cfg, 1.0);
+        let mut painted = Vec::new();
+        for &point in &points {
+            smoother.push(point, &mut painted);
+        }
+        let before = painted.last().expect("the straight run painted").x;
+        let count = painted.len();
+        let same_time = StrokePoint { x: last.x + dx, y: last.y + dy, ..last };
+        smoother.push(same_time, &mut painted);
+        assert_eq!(painted.len(), count, "{label}: no time passed");
+
+        let next = StrokePoint { x: same_time.x + 6.0, time: last.time + 8.0, ..same_time };
+        smoother.push(next, &mut painted);
+        assert_eq!(painted.len(), count + 1, "{label}: the next timed report painted");
+        let actual_pull = (painted[count].x - before) / (next.x - before);
+        if turn {
+            assert!((actual_pull - calibrated_pull).abs() < 1e-10, "the turn restores the short-stroke response");
+        } else {
+            assert!(actual_pull > 0.0 && actual_pull < calibrated_pull, "{label}: a duplicate does not interrupt measured long-stroke lag");
+        }
     }
 }
 

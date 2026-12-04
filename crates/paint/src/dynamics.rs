@@ -202,7 +202,16 @@ impl Smoother {
         let has_time = dt > 0.0 && dt.is_finite();
         self.timed |= has_time;
         if self.timed && !has_time {
-            // No time passed (two reports in one millisecond): the brush stays where it is.
+            // The brush stays put, but the skipped position is the next report's origin.
+            // Remember a turn here even when the next timed move is parallel to the old run.
+            if !still && let (Some(q), Some([x, y])) = (prev_input, self.run_direction) {
+                let (dx, dy) = (p.x - q.x, p.y - q.y);
+                let distance = dx.hypot(dy);
+                if !distance.is_finite() || x * (dx / distance) + y * (dy / distance) < STRAIGHT_RUN_COS {
+                    self.straight_run = 0.0;
+                    self.run_direction = None;
+                }
+            }
             return;
         }
         let (iters, step) = if has_time {
