@@ -314,3 +314,14 @@ fn without_a_type_layer_change_text_orientation_is_greyed() {
     assert_eq!(state(&app, C::ChangeTextOrientation), state(&app, C::ChangeTextOrientation).enabled(false));
     assert_eq!(state(&app, C::FauxBold), state(&app, C::FauxBold).enabled(true), "the toggles set the next type's style, as the panel's buttons do");
 }
+
+#[test]
+fn without_a_type_layer_an_opentype_row_shows_the_next_types_feature() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    let on = checked(&app, C::Swash);
+    fire(&mut app, C::Swash);
+    assert_eq!(checked(&app, C::Swash), !on, "the row follows the default it set");
+    fire(&mut app, C::Swash);
+    assert_eq!(checked(&app, C::Swash), on, "and a second pick sets it back");
+}
