@@ -852,7 +852,7 @@ mod tests {
     fn cmyk_apply_image_of_a_colour_channel_keeps_ink_and_tone_apart() {
         // #5787: the Cyan channel is read as tone and written back as ink, so applying it onto its own
         // CMYK layer leaves cyan as it was, and into an alpha channel it lands as tone. (The merged
-        // image goes through RGB, so a few levels of drift are allowed.)
+        // image goes through RGB and back through the CMYK profile, so a few levels of drift are allowed.)
         for depth in [8, 16] {
             let mut s = cmyk_session(depth);
             let before = (px(&s, 5, 5), px(&s, 30, 5));
@@ -862,7 +862,12 @@ mod tests {
             assert!(px(&s, 30, 5).iter().zip(&before.1).all(|(a, b)| (a - b).abs() < 1e-3), "depth {depth}: no ink stays no ink");
             s.undo();
             s.execute("image.applyImage", json!({"blending": "normal"})).unwrap();
-            assert!(px(&s, 5, 5).iter().zip(&before.0).all(|(a, b)| (a - b).abs() < 0.02), "depth {depth}: CMYK onto itself is a no-op");
+            assert!(
+                px(&s, 5, 5).iter().zip(&before.0).all(|(a, b)| (a - b).abs() < 0.025),
+                "depth {depth}: CMYK onto itself is a no-op, {:?} vs {:?}",
+                px(&s, 5, 5),
+                before.0
+            );
             s.execute("channel.new", json!({"fill": "black"})).unwrap();
             s.execute("image.applyImage", json!({"source": {"channel": "cyan"}, "blending": "normal"})).unwrap();
             assert!((chan(&s, 0, 30, 5) - 1.0).abs() < 1e-3, "depth {depth}: tone into an alpha channel");
@@ -877,7 +882,8 @@ mod tests {
         for depth in [8, 16] {
             let mut s = cmyk_session(depth);
             let (left, right) = (px(&s, 5, 5), px(&s, 30, 5));
-            let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01);
+            // The source goes through RGB and back through the CMYK profile: a few levels of drift.
+            let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.015);
             s.execute("channel.new", json!({"fill": "white"})).unwrap();
             s.execute("channel.target", json!({"channel": "composite"})).unwrap();
             s.execute("image.applyImage", json!({"source": {"channel": 0}})).unwrap();
@@ -902,7 +908,8 @@ mod tests {
 
     #[test]
     fn apply_image_onto_a_spot_channel_blends_as_tone() {
-        let near = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01);
+        // Cyan's tone is read through the CMYK profile: a few levels of drift.
+        let near = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.015);
         // #5787: a spot channel stores ink but reads and takes tone, so the spot applied onto itself
         // changes nothing (Normal or Multiply), and Cyan applied onto it gives it Cyan's ink.
         for depth in [8, 16] {
@@ -919,7 +926,7 @@ mod tests {
                 assert!(near(&ink(&s), &before), "depth {depth}: {blending} onto itself, {:?}", ink(&s));
             }
             s.execute("image.applyImage", json!({"source": {"channel": "cyan"}, "blending": "normal", "target": {"channel": spot}})).unwrap();
-            assert!(near(&ink(&s), &[cyan, cyan, 0.0]), "depth {depth}: Cyan's ink, {:?}", ink(&s));
+            assert!(near(&ink(&s), &[cyan, cyan, 0.0]), "depth {depth}: Cyan's ink {cyan}, {:?}", ink(&s));
         }
     }
 

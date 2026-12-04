@@ -63,8 +63,8 @@ fn app() -> Box<PhotocraftApp> {
 }
 
 /// The events that use a preset: Patterns select on a click and fill on a double click or a drop; Styles apply,
-/// Shift adding the effects, and a drop styles the active layer; Gradients select and apply; Shapes pick, place and
-/// place at a drop; Tool Presets apply.
+/// Shift adding the effects, and a drop styles the active layer; Gradients select, rename on a double click (#17724)
+/// and apply on a drop; Shapes pick, place and place at a drop; Tool Presets apply.
 #[test]
 fn each_panel_uses_a_preset_its_own_way() {
     let mut app = app();
@@ -81,7 +81,7 @@ fn each_panel_uses_a_preset_its_own_way() {
         (STYLES, PresetEvent::drop_at(item("s"), at, shift), run("style.presets.apply", json!({"preset": "s"}))),
         (STYLES, PresetEvent::select(group("G"), none), None),
         (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g"}))),
-        (GRADIENTS, PresetEvent::activate(item("g"), none), run("gradient.presets.apply", json!({"preset": "g"}))),
+        (GRADIENTS, PresetEvent::activate(item("g"), none), Some(Act::Rename("g".into()))),
         (GRADIENTS, PresetEvent::drop_at(item("g"), at, none), run("gradient.presets.apply", json!({"preset": "g"}))),
         (SHAPES, PresetEvent::select(item("Star"), none), Some(Act::CustomShapeTool)),
         (

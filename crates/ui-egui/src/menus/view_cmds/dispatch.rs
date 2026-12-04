@@ -1,4 +1,5 @@
 use craft::ui::shell::ScreenMode;
+use photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND;
 use photocraft_engine::prefs::FontPreview;
 
 use super::arrange::{arrange, command as arrange_command, layout_checked};
@@ -132,7 +133,14 @@ pub fn leave_full_screen_without_document(app: &mut PhotocraftApp) {
 }
 
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    if id == SHOW_NAMES_COMMAND {
+        return Some(!app.session.prefs().artboard_names_hidden);
+    }
     let o = &app.ui.view;
+    // Guides is checked when any guide kind's Show flag is on (#18533).
+    if id == "view.show.guides" {
+        return Some(o.show.canvas_guides || o.show.artboard_guides);
+    }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
         return show_slot(&mut s, k).map(|b| *b);
@@ -169,7 +177,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(app.ui.panels.options_bar);
     }
     if PANEL_IDS.contains(&id) {
-        return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::is_checked(app, panel)));
+        return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::window_menu_checked(app, panel)));
     }
     if let Some(c) = type_checked(app, id) {
         return Some(c);
@@ -344,6 +352,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             o.extras = true;
             app.ui.extras.grid = true;
             app.ui.extras.guides = true;
+            app.session.prefs.edit(|prefs| prefs.artboard_names_hidden = false);
             return Ok(json!(true));
         }
         let slot = show_slot(&mut o.show, k).ok_or("unknown Show item")?;
@@ -353,17 +362,33 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             // Showing an item turns Extras back on, as in Photoshop.
             o.extras = true;
         }
+        if k == "canvasGuides" || k == "artboardGuides" {
+            // Guides follows its two kinds, so guide selection and snapping agree with what is drawn (#18533).
+            app.ui.extras.guides = o.show.canvas_guides || o.show.artboard_guides;
+        }
         return Ok(json!(v));
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         if k == "all" || k == "none" {
             let on = k == "all";
             o.snap_to = SnapTo { guides: on, grid: on, layers: on, slices: on, document_bounds: on };
+            if on {
+                app.ui.extras.snap = true;
+            }
             return Ok(json!(on));
         }
-        let slot = snap_slot(&mut o.snap_to, k).ok_or("unknown Snap To item")?;
-        *slot = flag_param(p, *slot);
-        return Ok(json!(*slot));
+        // A menu toggle while the master is off chooses just this target. Explicit
+        // setters still change only their own flag, even while snapping is off.
+        let choose_only = !app.ui.extras.snap && p.get("on").is_none();
+        let mut targets = if choose_only { SnapTo { guides: false, grid: false, layers: false, slices: false, document_bounds: false } } else { o.snap_to };
+        let slot = snap_slot(&mut targets, k).ok_or("unknown Snap To item")?;
+        let on = choose_only || flag_param(p, *slot);
+        *slot = on;
+        o.snap_to = targets;
+        if choose_only {
+            app.ui.extras.snap = true;
+        }
+        return Ok(json!(on));
     }
     if let Some(k) = id.strip_prefix("view.pixelAspectRatio.") {
         o.pixel_aspect = k.to_string();
@@ -474,3 +499,7 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
 #[cfg(test)]
 #[path = "../window_menu_preset_panels_tests.rs"]
 mod window_menu_preset_panels_tests;
+
+#[cfg(test)]
+#[path = "../view_snap_to_snap_off_tests.rs"]
+mod snap_off_tests;
