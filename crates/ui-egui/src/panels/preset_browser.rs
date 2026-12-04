@@ -1272,6 +1272,8 @@ mod tests;
 #[cfg(test)]
 #[path = "tool_presets_delete_confirm_tests.rs"]
 mod tool_presets_delete_confirm_tests;
+
+#[cfg(test)]
 #[path = "tool_presets_row_tooltip_tests.rs"]
 mod tool_presets_row_tooltip_tests;
 
