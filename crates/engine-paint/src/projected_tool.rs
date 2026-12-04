@@ -74,7 +74,12 @@ impl ProjectedTool {
         let view = Rect::new(0, 0, w as i32, h as i32);
         let st = s.active().ok_or(EngineError::NoDocument)?;
         // The layer the tool's own params name, else the active one: both snapshots and the write-back use it.
-        let layer = crate::commands::explicit_layer(s, &params)?.or(st.active_layer);
+        // The top-level `layer` the command documents wins over one inside the tool's own params.
+        let layer = match crate::commands::explicit_layer(s, p)? {
+            Some(id) => Some(id),
+            None => crate::commands::explicit_layer(s, &params)?,
+        }
+        .or(st.active_layer);
         let (iw, ih) = (st.doc.size.width as i32, st.doc.size.height as i32);
         if iw < 2 || ih < 1 {
             return Err(EngineError::Other("document too small for a projected stroke".into()));
@@ -151,6 +156,8 @@ impl ProjectedTool {
         doc.size.height = view.y1 as u32;
         let mut temp = Session::new();
         temp.tools = s.tools.clone();
+        // A command run for this one goes through the same gate.
+        temp.authorize = s.authorize;
         // The patterns the tools read.
         temp.patterns = s.patterns.clone();
         let i = temp.add_document(doc, None);
@@ -332,6 +339,38 @@ mod tests {
         s.execute(CMD, p).unwrap();
         let outside: Vec<f32> = (315..326).map(|x| rgba(&s, x, 180)[0]).collect();
         assert!(outside.iter().all(|v| *v < 0.01), "pixels past the selection edge changed: {outside:?}");
+    }
+
+    /// The layer the command names at its top level is the one retouched, even when another is active.
+    #[test]
+    fn the_top_level_layer_is_the_one_retouched() {
+        let mut s = doc();
+        let target = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let other = s.active().unwrap().active_layer.unwrap();
+        let vp = ViewProjection::new(Camera { yaw: 0.0, pitch: 0.0, fov: 60.0 }, 200.0, 200.0);
+        let q = rotation_between(vp.view_to_dir(45.0, 100.0), vp.view_to_dir(150.0, 100.0));
+        let p = json!({"command": "paint.healingBrush", "layer": target.0, "params": {"size": 30, "hardness": 100, "sampleLayer": "current"},
+            "rotation": q.concat(), "projection": view(), "points": [[45, 100], [46, 100]]});
+        s.execute(CMD, p).unwrap();
+        let px = |id| s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(326, 180)[0];
+        assert!(px(target) > 0.3, "the named layer's band healed");
+        assert!(px(other) < 0.01, "the active layer, which had nothing, stayed empty");
+    }
+
+    /// A command the host's gate denies is denied when the tool runs it on its own copy too.
+    #[test]
+    fn the_authorize_gate_covers_the_nested_command() {
+        fn deny(id: &str, _: &Value) -> Result<()> {
+            if id == "paint.healingBrush" { Err(EngineError::BadParams { cmd: id.into(), msg: "denied".into() }) } else { Ok(()) }
+        }
+        let mut s = doc();
+        s.authorize = Some(deny);
+        let vp = ViewProjection::new(Camera { yaw: 0.0, pitch: 0.0, fov: 60.0 }, 200.0, 200.0);
+        let q = rotation_between(vp.view_to_dir(45.0, 100.0), vp.view_to_dir(150.0, 100.0));
+        let p = json!({"command": "paint.healingBrush", "params": {"size": 30, "hardness": 100}, "rotation": q.concat(), "projection": view(), "points": [[45, 100], [46, 100]]});
+        assert!(s.execute(CMD, p).is_err());
+        assert!(rgba(&s, 326, 180)[0] < 0.01, "nothing was written back");
     }
 
     /// Malformed requests fail with an error before anything is resampled, rather than panicking or being
