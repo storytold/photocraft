@@ -96,9 +96,9 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
 
 /// `f` with its colours in `mode`'s model, as a fill layer of a document in that mode holds them
 /// ([`Fill::in_mode`]). A kept gradient whose render stops are still it baked has its own stops
-/// converted and is baked again: converting the baked stops (which baking gives as RGB in
-/// every mode, as a PSD import leaves them; the compositors read them in any mode) would no
-/// longer match the record, and a save would drop it.
+/// converted and is baked again, and the baked stops are put in `mode` too; the record still
+/// matches them, because [`gradient_bake::interpolation_matches`] compares each baked colour in
+/// the stored stop's mode.
 pub fn fill_in_mode(f: Fill, mode: ColorMode) -> Fill {
     let baked = matches!(&f, Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. }
         if gradient_bake::interpolation_matches(src, stops, opacity_stops));
@@ -108,7 +108,7 @@ pub fn fill_in_mode(f: Fill, mode: ColorMode) -> Fill {
     let mut f = f;
     if let Fill::Gradient { stops, interpolation: Some(src), .. } = &mut f {
         src.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
-        *stops = gradient_bake::bake_interpolation(src);
+        *stops = gradient_bake::bake_interpolation(src).into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
     }
     f
 }
