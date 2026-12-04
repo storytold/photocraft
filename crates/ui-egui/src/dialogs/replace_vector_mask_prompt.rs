@@ -57,7 +57,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     }
     let active = app.session.active().map(|state| (state.doc.id.0, state.revision));
     if active != Some((request.document, request.revision)) {
-        alerts::report_error(app, tl!("The document changed. Drag the mask again to replace it.").into());
+        alerts::report_error(app, tl!("The document changed. Drag the mask again to replace it.").to_string());
         return true;
     }
     let (command, params) = move_action(request.from, request.to, request.copy, true);
