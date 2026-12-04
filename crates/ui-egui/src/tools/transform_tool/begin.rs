@@ -223,6 +223,24 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     }
 }
 
+/// A single video layer whose content the Edit transform command would put in the box.
+pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64, LayerId)> {
+    if app.ui.transform.is_some() || app.transform_preparing.is_some() {
+        return None;
+    }
+    let state = app.session.active()?;
+    let layer = state.active_layer?;
+    if state.doc.layer(layer)?.video.is_none()
+        || photocraft_engine::transform_cmds::locked_for_transform(&state.doc, layer)
+        || crate::canvas::paint_target(app).as_str() != Some("pixels")
+        || crate::vector_ui::free_transform_path(app).is_some()
+    {
+        return None;
+    }
+    let targets = photocraft_engine::transform_cmds::selection_targets(state);
+    (photocraft_engine::transform_cmds::box_targets(&state.doc, &targets) == [layer]).then_some((state.doc.id, state.revision, layer))
+}
+
 /// A layer box whose moving and covering pixels add up to this many prepares in the background
 /// (16 MP: about a 4096 × 4096 layer, a few tenths of a second to read and composite).
 const PREPARE_IN_BACKGROUND_PX: u64 = 16 << 20;

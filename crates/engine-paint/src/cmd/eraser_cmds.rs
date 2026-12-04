@@ -53,6 +53,9 @@ fn enum_param<T: serde::de::DeserializeOwned>(p: &Value, cmd: &str, k: &str, def
 
 /// The active layer must hold pixels (the erasers don't work on type, shapes, smart objects…).
 fn has_pixel_layer(s: &Session) -> std::result::Result<(), String> {
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let d = s.active().ok_or("no document open")?;
     let l = d.active_layer.and_then(|id| d.doc.layer(id)).ok_or("no active layer")?;
     if matches!(l.content, LayerContent::Raster(_)) {
@@ -147,22 +150,44 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
         });
         hard.then(|| bounds.intersect(&canvas))
     }
-    let (area, img) = if sample_all {
-        crate::selection_cmds::sample_rgba8(s, true)?
+    let (mode, depth) = s.active().map(|d| (d.doc.mode, d.doc.depth)).ok_or(EngineError::NoDocument)?;
+    let cmyk8 = !sample_all && mode == ColorMode::Cmyk && depth == SampleType::U8;
+    // The reference's Spread distance is measured for 8-bit RGB (#11995), 8-bit CMYK (#18066) and 32-bit RGB (#18065).
+    let distance = if (mode == ColorMode::Rgb && matches!(depth, SampleType::U8 | SampleType::F32)) || cmyk8 {
+        sel::ColorDistance::Spread
     } else {
-        let d = s.active().ok_or(EngineError::NoDocument)?;
-        let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
-        // #18068: with a selection, a contiguous fill runs inside the selection's bounding rectangle, over selected
-        // and unselected pixels alike, and a seed outside that rectangle finds nothing. A selection with partly
-        // selected pixels and Sample All Layers were not measured and keep the whole canvas.
-        let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
-        (area, sel::rgba8_image(surf, area))
+        sel::ColorDistance::LargestChannel
     };
-    // The reference's colour distance is measured for 8-bit RGB only (#11995).
-    let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8);
-    let distance = if rgb8 { sel::ColorDistance::Spread } else { sel::ColorDistance::LargestChannel };
-    let region = sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance);
-    drop(img);
+    let region = if mode == ColorMode::Rgb && depth == SampleType::F32 {
+        // #18065: 32-bit RGB compares 2.2-gamma levels without clamping values above 1.0.
+        let (area, img) = if sample_all {
+            let d = s.active().ok_or(EngineError::NoDocument)?;
+            let area = d.doc.bounds();
+            let img = photocraft_compose::render(&d.doc, area).px.iter().copied().map(sel::float_rgb_levels_pixel).collect::<Vec<_>>();
+            (area, img)
+        } else {
+            let d = s.active().ok_or(EngineError::NoDocument)?;
+            let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
+            let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+            (area, sel::float_rgb_levels_image(surf, area))
+        };
+        sel::wand_region_levels_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+    } else {
+        let (area, img) = if sample_all {
+            crate::selection_cmds::sample_rgba8(s, true)?
+        } else {
+            let d = s.active().ok_or(EngineError::NoDocument)?;
+            let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
+            // #18068: with a selection, a contiguous fill runs inside the selection's bounding rectangle, over selected
+            // and unselected pixels alike, and a seed outside that rectangle finds nothing. A selection with partly
+            // selected pixels and Sample All Layers were not measured and keep the whole canvas.
+            let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+            // #18066: in 8-bit CMYK documents, compare colours made directly from the ink levels.
+            let img = if cmyk8 { sel::cmyk8_naive_rgba_image(surf, area) } else { sel::rgba8_image(surf, area) };
+            (area, img)
+        };
+        sel::wand_region_by(&img, area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+    };
     let Some(region) = region else { return Ok(damage(s, Rect::EMPTY, false)) };
     let bg = s.tools.background;
     let channels = crate::color_channels::target(s, p)?.is_some();
@@ -395,7 +420,11 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod magic_eraser_cmyk_levels_tests;
+#[cfg(test)]
 mod magic_eraser_contiguous_selection_bounds_tests;
+#[cfg(test)]
+mod magic_eraser_float_levels_tests;
 #[cfg(test)]
 mod magic_eraser_mode_refusal_tests;
 #[cfg(test)]

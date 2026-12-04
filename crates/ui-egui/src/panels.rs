@@ -183,3 +183,6 @@ mod history_panel_select_tests;
 
 #[cfg(test)]
 mod layers_replace_mask_tests;
+
+#[cfg(test)]
+mod toolbar_reset_columns_tests;
