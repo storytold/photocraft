@@ -269,7 +269,7 @@ fn pixel_centres_and_grid_lines_ignore_nonfinite_zero_weight_neighbours() {
             let values = if index % 4 == 2 || index / 4 == 2 { [f32::NAN, f32::INFINITY, 0.0, 0.5] } else { [0.75, -0.25, 1.5, 0.5] };
             *pixel = values;
         }
-        let src = Source::new(&image).unwrap();
+        let src = Source::new(&image, bounds).unwrap();
         for (dx, y) in [(1.5, 6.5), (1.5, 5.75), (0.75, 6.5), (3.5, 8.5)] {
             let x = origin as f32 + dx;
             let (mut actual, mut expected) = ([0.0; 4], [0.0; 4]);

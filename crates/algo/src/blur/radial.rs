@@ -137,7 +137,7 @@ impl Plan {
         if !self.valid || ctl.cancelled() || src.ch == 0 {
             return None;
         }
-        let source = Source::new(src)?;
+        let source = Source::new(src, ctx.bounds)?;
         let len = sample_len(out, src.ch)?;
         let mut result = Vec::new();
         result.try_reserve_exact(len).ok()?;
@@ -254,14 +254,29 @@ fn sample_len(rect: Rect, channels: usize) -> Option<usize> {
 struct Source<'a> {
     image: &'a Image,
     width: usize,
+    interior: Rect,
 }
 
 impl<'a> Source<'a> {
-    fn new(image: &'a Image) -> Option<Self> {
+    fn new(image: &'a Image, frame: Rect) -> Option<Self> {
         if image.ch == 0 || sample_len(image.rect, image.ch)? != image.data.len() {
             return None;
         }
-        Some(Self { image, width: image.rect.width() as usize })
+        Some(Self { image, width: image.rect.width() as usize, interior: image.rect.intersect(&frame) })
+    }
+
+    #[inline]
+    fn rgba_quad(&self, x: i64, y: i64) -> Option<[&'a [f32; 4]; 4]> {
+        let b = self.interior;
+        if x < i64::from(b.x0) || x + 1 >= i64::from(b.x1) || y < i64::from(b.y0) || y + 1 >= i64::from(b.y1) {
+            return None;
+        }
+        let pixels = self.image.data.as_chunks::<4>().0;
+        let i = (y - i64::from(self.image.rect.y0)) as usize * self.width + (x - i64::from(self.image.rect.x0)) as usize;
+        let top = &pixels[i..i + 2];
+        let i = i + self.width;
+        let bottom = &pixels[i..i + 2];
+        Some([&top[0], &top[1], &bottom[0], &bottom[1]])
     }
 
     #[inline]
@@ -294,6 +309,22 @@ fn taps(x: f32, y: f32) -> Option<[(i64, i64, f32); 4]> {
 #[inline]
 fn sample_fixed<const N: usize, const ALPHA: bool>(src: &Source<'_>, x: f32, y: f32, acc: &mut [f32; N]) {
     let Some(taps) = taps(x, y) else { return };
+    if N == 4
+        && ALPHA
+        && let Some(pixels) = src.rgba_quad(taps[0].0, taps[0].1)
+    {
+        let mut sample = [0.0; 4];
+        for (&[r, g, b, a], (_, _, weight)) in pixels.into_iter().zip(taps) {
+            // Zero-weight neighbours can be nonfinite on floating-point layers.
+            if weight > 0.0 {
+                for (sum, value) in sample.iter_mut().zip([r * a, g * a, b * a, a]) {
+                    *sum += value * weight;
+                }
+            }
+        }
+        accumulate_sample(acc, &sample, true);
+        return;
+    }
     let mut sample = [0.0; N];
     for (x, y, weight) in taps {
         if weight <= 0.0 {
