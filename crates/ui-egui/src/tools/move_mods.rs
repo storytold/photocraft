@@ -71,8 +71,10 @@ pub fn copying(app: &PhotocraftApp, alt: bool) -> bool {
 /// length before so [`fold_history`] can merge the copy and the move into one step.
 fn duplicate(app: &mut PhotocraftApp) -> Option<usize> {
     let before = past_len(app)?;
-    // In place: the copy follows the pointer from the original, artboards too (#1531).
-    match app.run("layer.duplicate", json!({"inPlace": true})) {
+    // In place: the copy follows the pointer from the original, artboards too (#1531). Linked
+    // partners are copied too and the copies are not linked with the originals, so the move takes
+    // only the copies along (#18137).
+    match app.run("layer.duplicate", json!({"inPlace": true, "withLinks": true})) {
         // The state just before the copy's: in non-linear history the copy's step also moved
         // the later states in front of it (`History::record`), and those must stay.
         Ok(_) => Some(past_len(app).and_then(|n| n.checked_sub(1)).unwrap_or(before).max(before)),
@@ -184,7 +186,21 @@ pub fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64, duplicate_first: bool) {
         crate::move_ui::float_selected(app, duplicate_first, dx, dy);
         return;
     }
+    // A group holding a locked layer: nothing moves, the alert says why (#18138).
+    if crate::move_lock::refused_for_group_child(app) {
+        crate::move_lock::prompt(app);
+        return;
+    }
+    // One locked layer and no selection: nothing moves, the nudge's own alert says why (#18130).
+    if !duplicate_first && crate::move_lock::nudge_locked(app) {
+        crate::move_lock::prompt_nudge(app);
+        return;
+    }
     let from = if duplicate_first { duplicate(app) } else { None };
+    // The copy failed (its alert is in the status line): the originals stay where they are.
+    if duplicate_first && from.is_none() {
+        return;
+    }
     let revision = app.session.active().map(|st| st.revision);
     let moved = if duplicate_first {
         // A copy is a state of its own, folded with its move below.
@@ -241,3 +257,7 @@ fn selection_arrow_keys(app: &mut PhotocraftApp, direction: egui::Vec2, mods: Mo
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "move_alt_drag_linked_tests.rs"]
+mod move_alt_drag_linked_tests;

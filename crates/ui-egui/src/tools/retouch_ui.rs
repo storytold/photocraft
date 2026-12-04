@@ -38,6 +38,11 @@ pub(crate) fn alt_finger_painting(tool: Tool, alt: bool, p: &mut Value) {
 /// `points` and `target`): shared by the live preview and the commit. `None` when no source
 /// point is set yet.
 pub(crate) fn clone_params(app: &PhotocraftApp) -> Option<Value> {
+    clone_params_for(app, app.ui.tool)
+}
+
+// A release can arrive after a tool switch; only Aligned follows the stroke's press tool (#12100).
+fn clone_params_for(app: &PhotocraftApp, aligned_tool: Tool) -> Option<Value> {
     // Refused there (`healing_refused`): no live preview either.
     if healing_in_indexed(app, app.ui.tool) {
         return None;
@@ -47,7 +52,8 @@ pub(crate) fn clone_params(app: &PhotocraftApp) -> Option<Value> {
     let mode = crate::blend_keys::brush_tool_mode(app.ui.tool, app.session.tools.brush.mode);
     // View › Pattern Preview: both tools carry a stroke on across the canvas edges (#8883).
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
-    let mut p = json!({"aligned": o.clone_aligned, "sampleLayer": sample, "mode": mode.label(), "wrap": app.ui.view.pattern_preview});
+    let aligned = if aligned_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
+    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode.label(), "wrap": app.ui.view.pattern_preview});
     // The Healing Brush's Replace row (#12101): the stroke copies the source; the word rides the
     // params in place of the brush's blend mode. The Clone Stamp never sends it.
     if app.ui.tool == Tool::Healing && o.healing_replace {
@@ -244,7 +250,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             if healing_refused(app, tool) {
                 return true;
             }
-            let Some(p) = clone_params(app) else {
+            let Some(p) = clone_params_for(app, tool) else {
                 if clone_stamp_without_source(app, tool) {
                     return true;
                 }
@@ -301,7 +307,8 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
     match result {
         Ok(r) if matches!(tool, Tool::Healing | Tool::CloneStamp) => {
             // Aligned: keep the offset for later strokes; non-aligned: every stroke restarts at the source.
-            app.ui.clone_offset = r.get("offset").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| o.clone_aligned);
+            let aligned = if tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
+            app.ui.clone_offset = r.get("offset").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| aligned);
         }
         Ok(r) if tool == Tool::PatternStamp => {
             app.ui.pattern_stamp_phase = r.get("phase").and_then(|v| serde_json::from_value(v.clone()).ok()).filter(|_| o.pattern_stamp_aligned);
@@ -570,7 +577,15 @@ pub fn finish_patch(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
         }
         return;
     }
-    let p = json!({"offset": off, "mode": app.ui.tool_options.patch_mode, "target": crate::canvas::paint_target(app)});
+    let mut p = json!({"offset": off, "mode": o.patch_mode, "target": crate::canvas::paint_target(app)});
+    if o.patch_transparent {
+        p["transparent"] = json!(true);
+    }
+    let diffusion = o.patch_diffusion.round().clamp(1.0, 7.0) as u8;
+    // The engine defaults to 5, so the default leaves older recorded steps unchanged.
+    if diffusion != 5 {
+        p["diffusion"] = json!(diffusion);
+    }
     // #12121: on a Type layer the reference asks its rasterize question instead of refusing, and OK
     // applies this very patch on the layer it just rasterized. Only the measured case asks: the
     // layer's own pixels in plain mode, and only on a layer that is actually shown: the engine never
@@ -844,6 +859,10 @@ mod object_selection_finder_off_tests;
 #[cfg(test)]
 #[path = "../smudge_bar_angle_tests.rs"]
 mod smudge_bar_angle_tests;
+
+#[cfg(test)]
+#[path = "../healing_aligned_default_tests.rs"]
+mod healing_aligned_default_tests;
 
 #[cfg(test)]
 #[path = "../smudge_bar_pressure_size_tests.rs"]
