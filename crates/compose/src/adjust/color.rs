@@ -521,7 +521,7 @@ impl TempTint {
         let norm = |idx: usize| -> [[f32; 8]; 3] { std::array::from_fn(|c| TT_CURVES[idx][c].map(|v| v / 255.0)) };
         let blend = |f: f32, half: bool| -> ([[f32; 8]; 3], [f32; 9]) {
             let (base, base_mix): ([[f32; 8]; 3], [f32; 9]) =
-                if half { (norm(at50), TT_MIX[at50]) } else { (std::array::from_fn(|c| -> [f32; 8] { TT_LEVELS }), TT_ID_MIX) };
+                if half { (norm(at50), TT_MIX[at50]) } else { (std::array::from_fn(|_| -> [f32; 8] { TT_LEVELS }), TT_ID_MIX) };
             let next = if half { norm(at100) } else { norm(at50) };
             let next_mix = if half { TT_MIX[at100] } else { TT_MIX[at50] };
             let curves = std::array::from_fn(|c| -> [f32; 8] { std::array::from_fn(|i| base[c][i] + f * (next[c][i] - base[c][i])) });
