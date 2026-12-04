@@ -131,7 +131,7 @@ fn quick_mask_mode_names_the_quick_mask_in_the_tab() {
     h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     let detail = title(&h);
     assert!(detail.contains("Quick Mask"), "Quick Mask mode is named: {detail}");
-    assert!(!detail.contains("Layer 1") && !detail.contains("RGB"), "the layer is not the target: {detail}");
+    assert!(detail.contains("Layer 1") && !detail.contains("RGB"), "the quick mask replaces the mode, the layer stays: {detail}");
 
     h.state_mut().run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     let detail = title(&h);

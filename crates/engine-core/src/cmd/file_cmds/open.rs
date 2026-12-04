@@ -43,7 +43,7 @@ pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io
 /// Batch's scratch sessions use [`import_at_raw_ppi`]): a developed raw gets Preferences › Raw
 /// Defaults › Resolution, as it does through File › Open.
 pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Document> {
-    import_at_raw_ppi(s.prefs().raw_defaults.resolution, name, bytes)
+    import_at_raw_ppi(f64::from(s.prefs().raw_defaults.resolution), name, bytes)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -154,12 +154,13 @@ pub fn raw_defaults(s: &Session, warnings: &[String], doc: &mut Document) {
 
 /// RAW resolution inherited by nested Batch inputs, or the session preference outside a binding.
 pub(crate) fn raw_open_resolution(s: &Session) -> f64 {
-    s.batch_open.as_ref().map_or_else(|| s.prefs().raw_defaults.resolution, |binding| binding.raw_ppi)
+    s.batch_open.as_ref().map_or_else(|| f64::from(s.prefs().raw_defaults.resolution), |binding| binding.raw_ppi)
 }
 
 fn raw_resolution(ppi: f64, warnings: &[String], doc: &mut Document) {
     if ppi.is_finite() && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
-        doc.resolution_dpi = ppi.clamp(1.0, 10_000.0) as f32;
+        let (lo, hi) = crate::prefs::RawDefaults::RESOLUTION.into_inner();
+        doc.resolution_dpi = ppi.clamp(f64::from(lo), f64::from(hi)) as f32;
     }
 }
 
@@ -501,7 +502,7 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
             crate::frame_cmds::put_content(doc, frame_id, layer)?;
             *active = Some(frame_id);
         } else {
-            crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::AutoEditable);
+            crate::layer_place::insert_new(doc, *active, layer, place_slot(doc, *active));
             *active = Some(id);
         }
         if deselect {
@@ -510,6 +511,17 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"layer": id.0, "frame": frame.map(|f| f.0), "scale": scale * 100.0, "bounds": bounds, "smartObject": smart, "warnings": warnings}))
+}
+
+/// Where a placed layer goes: as a new layer that is edited right away
+/// ([`Place::AutoEditable`](crate::layer_place::Place::AutoEditable)), except that with an open
+/// group active it goes directly above the group, not inside it, as in the reference application
+/// (#14108). A closed group and documents with artboards (not measured) keep that rule.
+fn place_slot(doc: &Document, active: Option<LayerId>) -> crate::layer_place::Place {
+    let open_group = active
+        .and_then(|id| doc.layer(id))
+        .is_some_and(|l| l.frame.is_none() && matches!(&l.content, LayerContent::Group(g) if g.expanded && g.artboard.is_none()));
+    if open_group && !doc.layers.iter().any(|l| l.artboard().is_some()) { crate::layer_place::Place::Above } else { crate::layer_place::Place::AutoEditable }
 }
 
 pub(super) fn place(s: &mut Session, p: &Value, linked: bool) -> Result<Value> {

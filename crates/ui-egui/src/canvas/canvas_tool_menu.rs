@@ -77,6 +77,11 @@ fn no_canvas() -> egui::Id {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CanvasToolMenu {
     pub pos: [f32; 2],
+    /// The document the menu was opened on (#12359): its rows act on that document only, and the
+    /// menu closes when another becomes active. `None` (a menu built without a document, or saved
+    /// UI state from before this field) checks nothing.
+    #[serde(default)]
+    pub doc: Option<photocraft_doc::DocId>,
     pub tool: Tool,
     /// Which menu this is.
     #[serde(default)]
@@ -691,6 +696,32 @@ pub const COUNT_MENU: &[Row] = &[
 /// Right-click with the Content-Aware Move tool inside an active selection (#12194).
 pub const CAM_INSIDE_SELECTION_MENU: &[Row] = &[Some(("Color Range…", "select.colorRange")), Some(("Load Selection…", "select.loadSelection"))];
 
+/// The Patch tool's rows (#12122). Use Pattern stays greyed: the Patch tool has no pattern mode yet.
+pub const PATCH_USE_PATTERN: &str = "canvasMenu.patch.usePattern";
+pub const PATCH_SOURCE: &str = "canvasMenu.patch.source";
+pub const PATCH_DESTINATION: &str = "canvasMenu.patch.destination";
+
+/// Right-click with the Patch tool inside the active selection, in the reference application's
+/// order (#12122). Outside it the Patch tool opens the Lasso's selection menu.
+pub const PATCH_INSIDE_SELECTION_MENU: &[Row] = &[
+    Some(("Use Pattern to Patch Selection", PATCH_USE_PATTERN)),
+    None,
+    Some(("Use Patch as Source", PATCH_SOURCE)),
+    Some(("Use Patch as Destination", PATCH_DESTINATION)),
+    None,
+    Some(("Color Range…", "select.colorRange")),
+    Some(("Load Selection…", "select.loadSelection")),
+];
+
+/// The options bar's Patch mode a row sets: `source` or `destination`.
+fn patch_mode(command: &str) -> Option<&'static str> {
+    match command {
+        PATCH_SOURCE => Some("source"),
+        PATCH_DESTINATION => Some("destination"),
+        _ => None,
+    }
+}
+
 /// The selection menu as measured in the reference application with the Red Eye tool (#12577),
 /// the Object Selection tool (#12866) and the Horizontal Type tool away from text (#12042): no
 /// Distort or Perspective, and Delete and Fill Selection after the fills.
@@ -988,6 +1019,12 @@ pub const SAMPLER_MENU: &[Row] = &[
     Some(("Total Ink", "colorSampler.readout.totalInk")),
 ];
 
+/// Is the document `menu` was opened on still the active one (#12359)? A menu built without a
+/// document checks nothing.
+pub(crate) fn opened_here(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
+    menu.doc.is_none_or(|doc| app.session.active().is_some_and(|st| st.doc.id == doc))
+}
+
 /// Does the Color Sampler menu's index still name the sampler it opened on, in the same document?
 /// `true` off a sampler, where there is nothing to go stale.
 fn sampler_current(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
@@ -1001,9 +1038,16 @@ fn sampler_menu(menu: &CanvasToolMenu) -> bool {
     menu.tool == Tool::ColorSampler && menu.kind == MenuKind::Tool
 }
 
-/// Is `menu` the Content-Aware Move tool's menu opened inside the active selection (#12194)?
+/// Do `tool`'s menu rows depend on whether the right-click is inside the selection: Content-Aware
+/// Move (#12194) and Patch (#12122)?
+fn splits_at_selection(tool: Tool) -> bool {
+    matches!(tool, Tool::ContentAwareMove | Tool::Patch)
+}
+
+/// Is `menu` the Content-Aware Move (#12194) or Patch (#12122) tool's menu opened inside the
+/// active selection?
 pub fn inside_selection(menu: &CanvasToolMenu) -> bool {
-    menu.tool == Tool::ContentAwareMove && menu.kind == MenuKind::Tool && menu.has_selection && menu.inside_selection
+    splits_at_selection(menu.tool) && menu.kind == MenuKind::Tool && menu.has_selection && menu.inside_selection
 }
 
 /// Content-Aware Move's canvas context menu requires an open document and leaves Bitmap, Duotone
@@ -1068,6 +1112,8 @@ pub fn applies(tool: Tool) -> bool {
             // Sample Size and Copy Color (#11747).
             | Tool::Eyedropper
             | Tool::ContentAwareMove
+            // The patch rows inside the selection, the selection menu outside it (#12122).
+            | Tool::Patch
             // The layer or selection menu, where measured (#12577).
             | Tool::RedEye
     ) || path_menu(tool)
@@ -1234,7 +1280,7 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
             } else if menu.tool == Tool::Eyedropper {
                 EYEDROPPER_MENU
             } else if inside_selection(menu) {
-                CAM_INSIDE_SELECTION_MENU
+                if menu.tool == Tool::Patch { PATCH_INSIDE_SELECTION_MENU } else { CAM_INSIDE_SELECTION_MENU }
             } else {
                 selection_rows(menu.has_selection)
             }
@@ -1244,6 +1290,10 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
 
 /// Is `command` one of the open menu's rows, and enabled?
 pub fn available(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bool {
+    // A row never acts on another document than the menu's (#12359).
+    if !opened_here(app, menu) {
+        return false;
+    }
     (is_point(menu, command) && point_current(app, menu))
         || ((rows(menu).iter().flatten().any(|(_, id)| *id == command) || is_spelling(menu, command) || is_crop(app, menu, command))
             && entry_enabled(app, menu, command))
@@ -1459,6 +1509,10 @@ fn choose_pasteboard(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &s
 }
 
 pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bool {
+    // Rows of a menu opened on another document list greyed until it closes (#12359).
+    if !opened_here(app, menu) {
+        return false;
+    }
     match &menu.kind {
         MenuKind::Crop { .. } => return crop_enabled(app, menu, command),
         MenuKind::Guide => {
@@ -1468,7 +1522,8 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
             };
         }
         MenuKind::Pasteboard => return rows(menu).iter().flatten().any(|(_, id)| *id == command),
-        MenuKind::View if command == "view.fillScreen" => return app.session.active().is_some(),
+        // The Zoom tool’s context menu keeps Zoom Out available at the minimum.
+        MenuKind::View if matches!(command, "view.fillScreen" | "view.zoomOut") => return app.session.active().is_some(),
         MenuKind::View => return crate::menus::is_enabled(app, command),
         MenuKind::TypeEdit { .. } => {
             return match command {
@@ -1497,8 +1552,12 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
     if sampler_menu(menu) {
         return command == SAMPLER_DELETE && menu.sampler.is_some() && sampler_current(app, menu);
     }
-    // Inside the Content-Aware Move selection menu (#12194), Load Selection… stays greyed until a
-    // selection channel (non-spot alpha channel) has been saved.
+    // The Patch mode rows set the options bar's mode; Use Pattern waits for a pattern patch (#12122).
+    if menu.tool == Tool::Patch && (patch_mode(command).is_some() || command == PATCH_USE_PATTERN) {
+        return inside_selection(menu) && patch_mode(command).is_some();
+    }
+    // Inside the Content-Aware Move (#12194) and Patch (#12122) selection menus, Load Selection…
+    // stays greyed until a selection channel (non-spot alpha channel) has been saved.
     if inside_selection(menu) && command == "select.loadSelection" {
         return app.session.active().is_some_and(|st| st.doc.channels.iter().any(|c| c.spot.is_none())) && crate::menus::is_enabled(app, command);
     }
@@ -1594,6 +1653,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
     }
     let mut menu = CanvasToolMenu {
         pos: [at.x, at.y],
+        doc: app.session.active().map(|d| d.doc.id),
         tool,
         kind: MenuKind::Tool,
         canvas: egui::Id::NULL,
@@ -1716,7 +1776,7 @@ fn capture(app: &mut PhotocraftApp, menu: &mut CanvasToolMenu, doc: [f64; 2], po
         // measured configuration heads the menu with the entry (#12915).
         menu.point = point.filter(|(target, hit)| pen_point_allowed(app, *target, hit)).and_then(|(target, hit)| point_at(app, target, hit));
     }
-    menu.inside_selection = menu.tool == Tool::ContentAwareMove && selected_at(app, doc);
+    menu.inside_selection = splits_at_selection(menu.tool) && selected_at(app, doc);
     if menu.tool == Tool::ColorSampler {
         menu.sampler = crate::analysis::sampler_at(app, doc); // PLAN: assumed name `analysis::sampler_at` (tools-w53)
         menu.sampler_at = menu.sampler.and_then(|i| Some((app.session.active_index()?, *app.session.active()?.color_samplers.get(i)?)));
@@ -1772,6 +1832,11 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
                 app.run(&id, params).map(|_| ())
             }
             MenuKind::Tool if is_eyedropper(&menu) => choose_eyedropper(app, ctx, &menu, command),
+            // A Patch mode row sets the options bar's Source / Destination choice (#12122).
+            MenuKind::Tool if patch_mode(command).is_some() => {
+                app.ui.tool_options.patch_mode = patch_mode(command).unwrap_or("source").into();
+                Ok(())
+            }
             // Photoshop's Make Work Path… asks for the tolerance first.
             MenuKind::Tool if command == "select.toWorkPath" => {
                 pen_dialogs::open(app, command, "");
@@ -1874,11 +1939,13 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
 
 /// Closes the open menu once what it was opened for is gone: the tool changed (`under` while
 /// Space holds the Hand), the text edit it listed ended (or began, for the type layer menu), the
-/// crop is no longer pending, or the sampler it names moved. A type layer menu follows its layer's
+/// crop is no longer pending, the sampler it names moved, or another document became active (the
+/// menu belongs to the one it was opened on, #12359). A type layer menu follows its layer's
 /// text shape, which a Convert or its Undo changes while the menu is open (#12043 review).
 pub fn close_stale(app: &mut PhotocraftApp) {
     let Some(menu) = app.ui.canvas_tool_menu.as_ref() else { return };
     let stale = app.ui.tool != menu.under.unwrap_or(menu.tool)
+        || !opened_here(app, menu)
         || match &menu.kind {
             MenuKind::TypeEdit { .. } => app.ui.text_edit.is_none(),
             MenuKind::TypeLayer { .. } => app.ui.text_edit.is_some(),
@@ -1903,12 +1970,17 @@ pub fn close_stale(app: &mut PhotocraftApp) {
 /// spelling suggestions, the crop rows, the point entry, then the table's rows. The layer menu is
 /// `layer_pick_ui::entries`, the brush-mode menu `brush_mode_menu::entries`.
 pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>> {
-    match &menu.kind {
+    // These two list their own rows, past `entry_enabled`: grey them on another document too (#12359).
+    let here = opened_here(app, menu);
+    let own = match &menu.kind {
         MenuKind::Layers { layers, depth, isolate } => {
-            return crate::layer_pick_ui::entries(layers, depth, *isolate, app.session.active().and_then(|s| s.active_layer).map(|l| l.0));
+            Some(crate::layer_pick_ui::entries(layers, depth, *isolate, app.session.active().and_then(|s| s.active_layer).map(|l| l.0)))
         }
-        MenuKind::BrushMode { plain } => return crate::brush_mode_menu::entries(app, menu.tool, *plain),
-        _ => {}
+        MenuKind::BrushMode { plain } => Some(crate::brush_mode_menu::entries(app, menu.tool, *plain)),
+        _ => None,
+    };
+    if let Some(rows) = own {
+        return if here { rows } else { rows.into_iter().map(|e| e.enabled(false)).collect() };
     }
     let mut out = Vec::new();
     let spelling = spelling_rows(menu);
@@ -1940,25 +2012,32 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
             out.push(Entry::separator());
             continue;
         };
-        let text = match row_label(app, menu, label, command) {
-            // Spelled out so `cargo xtask i18n-coverage` lists the new label.
-            "Free Transform Points" => tl!("Free Transform Points"),
-            "Fill Subpath…" => tl!("Fill Subpath…"),
-            "Fill Subpaths…" => tl!("Fill Subpaths…"),
-            "Stroke Subpath…" => tl!("Stroke Subpath…"),
-            "Stroke Subpaths…" => tl!("Stroke Subpaths…"),
-            "Rasterize Vector Mask" => tl!("Rasterize Vector Mask"),
-            // `layer_menu_ui::layer_count_label`'s labels, likewise (#12358).
-            "Duplicate Layer…" => tl!("Duplicate Layer…"),
-            "Delete Layer" => tl!("Delete Layer"),
-            "Duplicate Layers…" => tl!("Duplicate Layers…"),
-            "Delete Layers" => tl!("Delete Layers"),
-            "Rasterize Layers" => tl!("Rasterize Layers"),
-            "Hide Contextual Task Bar" => tl!("Hide Contextual Task Bar"),
-            "Show Contextual Task Bar" => tl!("Show Contextual Task Bar"),
-            key => tl!(key),
+        let shown = row_label(app, menu, label, command);
+        // The same label as Edit › Fade (#13803).
+        let text = if shown == "Fade…" {
+            crate::menus::fade_label(app)
+        } else {
+            match shown {
+                // Spelled out so `cargo xtask i18n-coverage` lists the new label.
+                "Free Transform Points" => tl!("Free Transform Points"),
+                "Fill Subpath…" => tl!("Fill Subpath…"),
+                "Fill Subpaths…" => tl!("Fill Subpaths…"),
+                "Stroke Subpath…" => tl!("Stroke Subpath…"),
+                "Stroke Subpaths…" => tl!("Stroke Subpaths…"),
+                "Rasterize Vector Mask" => tl!("Rasterize Vector Mask"),
+                // `layer_menu_ui::layer_count_label`'s labels, likewise (#12358).
+                "Duplicate Layer…" => tl!("Duplicate Layer…"),
+                "Delete Layer" => tl!("Delete Layer"),
+                "Duplicate Layers…" => tl!("Duplicate Layers…"),
+                "Delete Layers" => tl!("Delete Layers"),
+                "Rasterize Layers" => tl!("Rasterize Layers"),
+                "Hide Contextual Task Bar" => tl!("Hide Contextual Task Bar"),
+                "Show Contextual Task Bar" => tl!("Show Contextual Task Bar"),
+                key => tl!(key),
+            }
+            .to_string()
         };
-        out.push(Entry::new(command.to_string(), text.to_string()).enabled(entry_enabled(app, menu, command)).checked(mode_checked(app, menu, command)));
+        out.push(Entry::new(command.to_string(), text).enabled(entry_enabled(app, menu, command)).checked(mode_checked(app, menu, command)));
     }
     out
 }
@@ -1986,7 +2065,8 @@ pub(crate) fn run(
         let doc = view.to_doc(at);
         open_at(app, tool, mods, at, [doc.x, doc.y], None);
     }
-    if let Some(request) = host.context {
+    // A right press that ended a Gradient drag made the gradient instead (#18703).
+    if let Some(request) = host.context.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
         // A Space-held Hand opens the Hand's menu over the current tool. A momentary Zoom opens no menu of its own, but
         // with ⌘ held the right-click is still the one that lists the layers under the pointer (#307).
         let tool = match request.momentary {
@@ -2037,6 +2117,9 @@ pub(crate) fn run(
 mod cam_menu_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod patch_menu_tests;
 
 #[cfg(test)]
 #[path = "../task_bar_pasteboard_entry_tests.rs"]
@@ -2091,3 +2174,6 @@ mod triangle_menu_tests;
 
 #[cfg(test)]
 mod line_menu_tests;
+
+#[cfg(test)]
+mod document_switch_tests;

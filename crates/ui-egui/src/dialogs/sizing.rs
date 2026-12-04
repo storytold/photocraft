@@ -304,6 +304,8 @@ fn finish(app: &mut PhotocraftApp, id: DialogId, command: &str, params: Option<V
 }
 
 #[cfg(test)]
+mod canvas_extension_greyed_tests;
+#[cfg(test)]
 mod canvas_size_readout_tests;
 #[cfg(test)]
 mod tests;

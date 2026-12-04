@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 use crate::PhotocraftApp;
 
 mod color_settings_presets;
-mod rows;
+pub(crate) mod rows;
 pub(crate) use color_settings_presets::reconcile as reconcile_color_settings;
 pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
@@ -380,6 +380,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == super::rotate_canvas_ui::COMMAND {
         list = super::rotate_canvas_ui::params();
     }
+    // Auto-Align Layers: the Projection and Lens Correction groups and the text block (#14196).
+    if command == super::auto_align_ui::COMMAND {
+        list = super::auto_align_ui::params(app);
+    }
     rows::custom_rows(app, command, &mut list);
     if command == color_settings_presets::COMMAND {
         // The Settings menu: Custom, a greyed group label and the named setups in groups (#14229).
@@ -578,25 +582,33 @@ fn builder(
     let key = command.to_owned();
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     move |fields: &mut DialogFields| {
-        let mut dialog = ParamDialog::command(key.clone(), title.clone(), params.clone())
+        let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params.clone() };
+        let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset.clone())
             .layout(ParamLayout::Stacked)
             .previews(preview)
-            // Alt keeps Rotate Canvas's Cancel a Cancel, as in the reference application (#14462).
-            .alt_resets(key != super::rotate_canvas_ui::COMMAND)
+            // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
+            .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
         if let Some(canvas) = canvas {
             dialog = dialog.canvas(canvas);
         }
         if key == "image.mode.colorTable" {
             dialog = dialog.extra_buttons(vec![
-                ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other)),
-                ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other)),
+                ("load".to_owned(), FooterButton::new(tl!("Load…").to_string(), DialogRole::Other).stays_open(true)),
+                ("save".to_owned(), FooterButton::new(tl!("Save…").to_string(), DialogRole::Other).stays_open(true)),
             ]);
         }
         dialog
     }
+}
+
+/// Color Settings with the RGB, CMYK and Gray policies all Off: "Ask When Pasting" and "Missing Profiles" are greyed,
+/// their values kept; "Ask When Opening" stays (#14245). A row that may hold no value takes no input.
+fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param> {
+    let all_off = ["policyRgb", "policyCmyk", "policyGray"].iter().all(|key| fields.text(key) == Some("off"));
+    params.iter().map(|p| if all_off && matches!(p.key.as_str(), "askOnPaste" | "askOnMissing") { p.clone().disabled() } else { p.clone() }).collect()
 }
 
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
@@ -710,6 +722,11 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == "image.adjustments.colorLookup" && map.get("data").and_then(Value::as_str).is_some_and(str::is_empty) {
         map.remove("data");
     }
+    // Data Order and Table Order belong to a `.cube` (#14423): values kept from one are not sent for another LUT.
+    if command == "image.adjustments.colorLookup" && !rows::lut_is_cube(fields) {
+        map.remove("dataOrder");
+        map.remove("tableOrder");
+    }
     if command == "image.mode.indexedColor" {
         // The matte colour row belongs to the "custom" choice, which the command takes as the colour itself.
         let color = map.remove(rows::MATTE_COLOR);
@@ -735,11 +752,17 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.insert("centerX".into(), json!(x));
         map.insert("centerY".into(), json!(y));
     }
+    if command == crate::dialogs::contact_sheet_ui::COMMAND {
+        crate::dialogs::contact_sheet_ui::command_params(&mut map);
+    }
     if command == crate::dialogs::image_processor_ui::COMMAND {
         crate::dialogs::image_processor_ui::nest(&mut map);
     }
     if command == super::rotate_canvas_ui::COMMAND {
         super::rotate_canvas_ui::command_params(&mut map);
+    }
+    if command == super::auto_align_ui::COMMAND {
+        super::auto_align_ui::command_params(&mut map, fields);
     }
     // After dialog keys have been reshaped into command keys (Image Processor's jpeg/width
     // becomes jpeg.width, and so on). Doing this earlier dropped those rows.
@@ -1109,7 +1132,16 @@ fn finish(
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
     }
+    // OK in New Artboard from Layers makes the Artboard tool current, its bar showing the new board (#14579). A
+    // step dialog of a playing action keeps the tool, as scripts and the control channel do.
+    if outcome.is_ok() && cmd == "layer.new.artboardFromLayers" && token.is_none() {
+        crate::tool_memory::select(app, crate::state::Tool::Artboard);
+    }
     if outcome.is_ok() {
+        if cmd == "edit.defineBrushPreset" && token.is_none() && app.ui.tool == crate::state::Tool::Eraser && app.ui.tool_options.eraser_mode == "block" {
+            // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
+            crate::canvas::strokes::set_eraser_mode(app, "brush");
+        }
         result.remember(ctx);
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {

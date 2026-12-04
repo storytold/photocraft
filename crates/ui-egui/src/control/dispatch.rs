@@ -97,6 +97,11 @@ fn context_choose(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Re
     use crate::canvas_tool_menu::MenuKind;
     let Some(id) = str_param(p, "id") else { return err("missing `id`") };
     let Some(menu) = app.ui.canvas_tool_menu.as_ref() else { return err("no canvas context menu is open") };
+    // A menu opened on another document closes, and its row runs nowhere (#12359).
+    if !crate::canvas_tool_menu::opened_here(app, menu) {
+        app.ui.canvas_tool_menu = None;
+        return err("the canvas context menu was opened on another document; it is now closed");
+    }
     if matches!(menu.kind, MenuKind::BrushMode { .. }) {
         return mode_menu_choose(app, id);
     }
@@ -151,6 +156,9 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
         return err("command is unavailable while a modal dialog is open");
     }
+    if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
+        return err("Zoom Out is unavailable at the document's minimum zoom");
+    }
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(id, &params)
     {
@@ -163,9 +171,13 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         return run_waiting(app, wait, |app| {
             // These bypass `menus::invoke`: a Type box drag in progress applies its box first.
             crate::type_box_preview::end_drag(app);
+            let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
             let result = app.run(id, params);
             app.programmatic_playback = previous;
+            if let Some(revealed) = revealed {
+                crate::layer_reveal::file(app, revealed);
+            }
             result
         });
     }
@@ -533,6 +545,7 @@ impl ToolSet {
         let gradient_before = app.ui.tool_options.clone();
         if let Some(mode) = self.gradient_blend {
             app.ui.tool_options.gradient_blend_mode = mode;
+            app.ui.tool_options.gradient_behind = false;
         }
         if let Some(v) = &self.stroke_trace {
             app.stroke_trace.set(v);
@@ -1215,6 +1228,9 @@ struct ParsedPointer {
 /// pickers, Color Range, the preview locator, context menus, Move transform controls). The host takes the
 /// whole queue on its next pass; a held Space is queued with the events (`hold`, then `let_go`), so it is down for
 /// exactly the events between them.
+///
+/// The exception: with a Color Picker as the top dialog its press and drag steps sample at the request, here, so the
+/// events never reach the window's input, where the dialog's own controls would take them (#16747).
 fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     // Every field and event is validated before the first event is queued, so a rejected call
     // changes nothing (#2449).
@@ -1250,6 +1266,35 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
         !(at.x.is_finite() && at.y.is_finite())
     }) {
         return err(format!("events[{i}] is too far off the canvas: the point must be finite"));
+    }
+    // #16747: with a Color Picker as the top dialog, whose canvas eyedropper it arms as top, a primary
+    // `down` and the `move`s of its drag sample the composite at their document points into the picker's
+    // new colour - the same pick a press on the canvas runs through the dialog tool - and the tool
+    // underneath is not driven. Nothing is queued for the window either: the dialog's modal layer sits
+    // over the canvas, so the picker's own controls would take the synthetic events as clicks. A gesture
+    // the canvas is already running keeps its tool to its release (the picker's pick begins at the next press).
+    if button == PointerButton::Primary
+        && !ToolHost::in_gesture(ctx, canvas)
+        && crate::dialogs::canvas_input::armed(app) == Some(crate::dialogs::canvas_input::DialogPick::Color)
+    {
+        let mut held = false;
+        for step in &parsed.events {
+            match step.kind {
+                PointerKind::Down => {
+                    held = true;
+                    crate::dialogs::canvas_input::pick_color(app, [step.x, step.y]);
+                }
+                PointerKind::Move if held => {
+                    crate::dialogs::canvas_input::pick_color(app, [step.x, step.y]);
+                }
+                // A release ends the gesture without sampling (as the dialog tool's release does), and a
+                // move before any press is a hover: the picker's pipette samples neither.
+                PointerKind::Up => held = false,
+                PointerKind::Move => {}
+            }
+        }
+        ctx.request_repaint();
+        return ok(json!({"status": app.ui.status}));
     }
     let mods = tool_mods(modifiers_from(&parsed.modifiers));
     // Space held: the Crop tool moves the frame being drawn, a marquee, lasso or shape being drawn moves
