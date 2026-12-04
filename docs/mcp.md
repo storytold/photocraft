@@ -52,7 +52,8 @@ restarts or moves to another port.
 - **`--bridge` (or `PHOTOCRAFT_CONTROL_PORT`):** a `photocraft --control` app, as before.
 
 A session that went headless stays headless until the MCP client restarts it, so documents don't
-move under the agent. In the Flatpak the connection needs
+move under the agent. Save any headless work you want to keep before restarting the session.
+In the Flatpak the connection needs
 `flatpak override --user --share=network ai.storyteller.photocraft`.
 
 When `mcp` starts the app, macOS goes through LaunchServices (`open -a`) and Windows through
@@ -171,8 +172,9 @@ flags on `photocraft-cli mcp --bridge` are rejected. Explicit `--control-token` 
 `--control-token-file` flags require `--bridge` (or `PHOTOCRAFT_CONTROL_PORT`) and are mutually
 exclusive. Bridge credentials can also come from `PHOTOCRAFT_CONTROL_TOKEN` or `PHOTOCRAFT_CONTROL_TOKEN_FILE`.
 
-MCP and `serve` launch options (all but `--help`/`-h`) take one non-empty value each and cannot
-be repeated. Missing values, stray positional arguments and options for the wrong mode are
+MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu` and `--help`/`-h` take no
+value. Value options take one non-empty value each; `--automation-read-root` may repeat to
+add ordered read directories, while other launch options cannot be repeated. Missing values, stray positional arguments and options for the wrong mode are
 usage errors (exit 2), reported on stderr before the server starts; stdout stays available for
 protocol messages. For `serve`, explicit credential flags require `--port` (or
 `PHOTOCRAFT_CONTROL_PORT`); stdio needs no control token.
