@@ -347,6 +347,7 @@ impl PruneCursor {
 pub struct Surface {
     /// 0 means no number assigned yet; see [`Surface::generation`].
     generation: std::sync::atomic::AtomicU64,
+    known_solid_selection: Option<Rect>,
     format: PixelFormat,
     default_pixel: Box<[u8]>,
     tiles: BTreeMap<TileCoord, Arc<Tile>>,
@@ -362,6 +363,7 @@ impl Clone for Surface {
         let generation = self.generation();
         Self {
             generation: std::sync::atomic::AtomicU64::new(generation),
+            known_solid_selection: self.known_solid_selection,
             format: self.format,
             default_pixel: self.default_pixel.clone(),
             tiles: self.tiles.clone(),
@@ -676,6 +678,13 @@ impl Surface {
 
     fn note_mutation(&mut self) {
         *self.generation.get_mut() = 0;
+        self.known_solid_selection = None;
+    }
+
+    /// A rectangle proved by a full GRAY8 fill into a previously empty, zero-default surface.
+    /// Unknown after any mutation or while a scratch read failure is active.
+    pub fn known_solid_selection(&self) -> Option<Rect> {
+        if spill::any_failed() { None } else { self.known_solid_selection }
     }
 
     /// Reads a region into a newly allocated buffer, returning an error instead of aborting if
@@ -745,7 +754,13 @@ impl Surface {
 
     /// Transparent/zero surface.
     pub fn new(format: PixelFormat) -> Self {
-        Self { generation: unassigned_generation(), format, default_pixel: vec![0u8; format.bytes_per_pixel()].into_boxed_slice(), tiles: BTreeMap::new() }
+        Self {
+            generation: unassigned_generation(),
+            known_solid_selection: None,
+            format,
+            default_pixel: vec![0u8; format.bytes_per_pixel()].into_boxed_slice(),
+            tiles: BTreeMap::new(),
+        }
     }
 
     /// Surface whose untouched pixels read as `pixel` (normalised channel values).
@@ -766,6 +781,13 @@ impl Surface {
     }
     pub fn tiles(&self) -> impl Iterator<Item = (&TileCoord, &Arc<Tile>)> {
         self.tiles.iter()
+    }
+    /// The next stored tile in coordinate order, for bounded, resumable surface walks.
+    pub fn tile_after(&self, after: Option<TileCoord>) -> Option<(&TileCoord, &Arc<Tile>)> {
+        match after {
+            Some(c) => self.tiles.range((Bound::Excluded(c), Bound::Unbounded)).next(),
+            None => self.tiles.iter().next(),
+        }
     }
     pub fn tile(&self, c: TileCoord) -> Option<&Arc<Tile>> {
         self.tiles.get(&c)
@@ -853,6 +875,28 @@ impl Surface {
             }
         }
         Ok(())
+    }
+
+    /// Write and prove an exact solid selection only on a fresh zero-default GRAY8 surface.
+    /// A nonmatching input leaves the surface untouched; a failed write returns its error.
+    pub fn try_write_solid_selection(&mut self, r: Rect, data: &[f32]) -> Result<bool, AllocationError> {
+        let count = (r.width() as usize).checked_mul(r.height() as usize).ok_or(AllocationError::SizeOverflow)?;
+        if self.format != PixelFormat::GRAY8
+            || !self.tiles.is_empty()
+            || self.default_pixel.as_ref() != [0]
+            || r.is_empty()
+            || data.len() != count
+            || !data.iter().all(|v| *v == 1.0)
+            || spill::any_failed()
+        {
+            return Ok(false);
+        }
+        let generation = spill::read_error_generation();
+        self.try_write_region(r, data)?;
+        spill::check_since(generation).map_err(AllocationError::ScratchRead)?;
+        self.scratch_health().map_err(AllocationError::ScratchRead)?;
+        self.known_solid_selection = Some(r);
+        Ok(true)
     }
 
     /// Tile rects that differ between `self` and `other`: tiles present in only one, or holding
@@ -1331,6 +1375,13 @@ impl Surface {
 
     /// Fill a rectangle with one pixel value.
     pub fn fill_rect(&mut self, r: Rect, px: &[f32]) {
+        let proof_generation = (self.format == PixelFormat::GRAY8
+            && self.tiles.is_empty()
+            && self.default_pixel.as_ref() == [0]
+            && px == [1.0]
+            && !r.is_empty()
+            && !spill::any_failed())
+        .then(spill::read_error_generation);
         self.note_mutation();
         let n = self.channels();
         let mut enc = vec![0u8; self.format.bytes_per_pixel()];
@@ -1357,6 +1408,9 @@ impl Surface {
                     p.copy_from_slice(&enc);
                 }
             }
+        }
+        if proof_generation.is_some_and(|generation| !spill::any_failed() && spill::read_error_generation() == generation) {
+            self.known_solid_selection = Some(r);
         }
     }
 
@@ -1502,7 +1556,13 @@ impl Surface {
     /// `content` must hold every pixel that isn't the default one (`content_bounds`, say): only
     /// tiles it reaches are kept.
     pub fn translated(&self, dx: i32, dy: i32, content: Rect) -> Surface {
-        let mut out = Surface { generation: unassigned_generation(), format: self.format, default_pixel: self.default_pixel.clone(), tiles: BTreeMap::new() };
+        let mut out = Surface {
+            generation: unassigned_generation(),
+            known_solid_selection: None,
+            format: self.format,
+            default_pixel: self.default_pixel.clone(),
+            tiles: BTreeMap::new(),
+        };
         let sources = || self.tiles.iter().filter(move |(c, _)| !c.rect().intersect(&content).is_empty());
         if dx % TILE_SIZE == 0 && dy % TILE_SIZE == 0 {
             let (tx, ty) = (dx / TILE_SIZE, dy / TILE_SIZE);
