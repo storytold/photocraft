@@ -9,7 +9,7 @@
 //! host once, so a second pass in the same frame gets none and runs no pick. The functions read the stack's top dialog,
 //! the dialog's own value and the point they are given.
 
-use craft::behavior::{Cursor, CursorIcon, IconId, PaintedCursor};
+use craft::behavior::{Cursor, CursorIcon, IconId, PaintedCursor, PointerButton};
 use craft::color_ui::ui::ColorPickerDialog;
 use craft::draw::ui::pattern::PatternFillDialog;
 use craft::imaging::layer_style::EffectSpec;
@@ -21,9 +21,11 @@ use craft::theme::Srgba;
 use craft::ui::canvas::PasteboardColor;
 use craft::ui::dialog::{DialogId, StackDialog as _};
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use craft::ui::runtime::sampler::{CanvasGesture, pass_tool_gesture};
 use craft::ui::style::{StyleCx, SurroundLook};
 
 use crate::PhotocraftApp;
+use crate::canvas::document_display::CanvasHost;
 use crate::color_picker_ui::PickTarget;
 use crate::state::Tool;
 
@@ -123,6 +125,7 @@ pub(crate) enum DropperTool {
 /// once per arm, and a tool the user chooses meanwhile stands ([`tool_chosen`]).
 pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     let Some(dialog) = app.dialog_dropper.as_ref().map(|(dialog, _)| *dialog) else { return };
+    pass_pasteboard_secondary(app);
     match app.dialog_dropper_tool {
         Some(DropperTool::Kept) => return,
         // A tool chosen by a letter tap (not through `tool_memory::select`) stands too; a held letter or the pen's
@@ -152,6 +155,21 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     app.stylus.tool_before_eraser = None;
     app.ui.tool = Tool::Eyedropper;
     crate::tool_memory::ended_by_tool(app);
+}
+
+/// The Color Picker keeps its canvas open. Renew the app's extra button from the dialog pass, even while the canvas
+/// replays. The sampler joins it to the same canvas only while the Picker is the top modal.
+fn pass_pasteboard_secondary(app: &PhotocraftApp) {
+    if armed(app) == Some(DialogPick::Color)
+        && !app.ui.view.pattern_preview
+        && app.session.active().is_some_and(|state| !state.doc.has_artboards())
+        && let Some(idx) = app.session.active_index()
+    {
+        let host = CanvasHost::primary(app, idx);
+        if host.window.is_none() && crate::canvas::active_view(app).is_some() {
+            pass_tool_gesture(app.ctx(), host.canvas_id(), CanvasGesture::press(PointerButton::Secondary));
+        }
+    }
 }
 
 /// An explicit tool choice (`tool_memory::select`) while a Color Picker's dropper is armed: the chosen tool stands when
