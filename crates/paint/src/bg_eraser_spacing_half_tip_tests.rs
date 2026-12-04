@@ -4,8 +4,9 @@ use photocraft_color::PixelFormat;
 use photocraft_geom::{Point, Rect};
 use photocraft_raster::Surface;
 
-use crate::bg_erase::{BgEraseSettings, Sampling, apply_background_eraser};
+use crate::bg_erase::{BgEraseSettings, apply_background_eraser};
 use crate::dynamics::DabGenerator;
+use crate::replace::Sampling;
 use crate::{BrushSettings, Dab, Stroke, StrokePoint, dabs, dabs_with};
 
 fn brush(size: f32, spacing: f32, roundness: f32, angle: f32) -> BrushSettings {
