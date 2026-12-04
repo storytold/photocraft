@@ -1,0 +1,101 @@
+use photocraft_doc::{Effect, Fill, GradientStyle, LayerContent, LayerId};
+use serde_json::json;
+
+use crate::Session;
+
+fn session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 160, "height": 120, "background": "white"})).unwrap();
+    s
+}
+
+fn apply(s: &mut Session, target: LayerId) -> LayerId {
+    let r = s.execute("gradient.presets.apply", json!({"preset": "Black, White", "layer": target.0})).unwrap();
+    LayerId(r["layer"].as_u64().unwrap())
+}
+
+fn history(s: &Session, label: &str) {
+    assert_eq!(s.active().unwrap().history.undo_label(), Some(label));
+}
+
+#[test]
+fn drops_insert_above_the_hit_raster_with_the_measured_clipping() {
+    for (background_area, locked) in [(false, false), (false, true), (true, false)] {
+        let mut s = session();
+        let background = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let pixels = s.active().unwrap().active_layer.unwrap();
+        if locked {
+            s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        }
+        s.execute("type.create", json!({"text": "Top", "x": 12, "y": 30})).unwrap();
+        let top = s.active().unwrap().active_layer.unwrap();
+        let target = if background_area { background } else { pixels };
+        let fill = apply(&mut s, target);
+        history(&s, "New Gradient Fill Layer");
+        let doc = &s.active().unwrap().doc;
+        let ids = doc.layers.iter().map(|l| l.id).collect::<Vec<_>>();
+        assert_eq!(ids, if background_area { vec![background, fill, pixels, top] } else { vec![background, pixels, fill, top] });
+        let dropped = doc.layer(fill).unwrap();
+        assert_eq!(dropped.clipped, !background_area && !locked);
+        assert!(matches!(dropped.content, LayerContent::Fill(Fill::Gradient { .. })));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.active().unwrap().doc.layer(fill).is_none());
+        assert_eq!(s.active().unwrap().active_layer, Some(top));
+    }
+}
+
+#[test]
+fn drops_edit_shape_and_gradient_fill_in_place() {
+    let mut s = session();
+    let shape = s.execute("shape.presets.place", json!({"preset": "Heart", "rect": [20, 20, 50, 45], "fill": "#ff0000"})).unwrap();
+    let shape = LayerId(shape["layer"].as_u64().unwrap());
+    let shape_content = |s: &Session| {
+        let LayerContent::Shape(shape) = &s.active().unwrap().doc.layer(shape).unwrap().content else { panic!("expected shape") };
+        shape.clone()
+    };
+    let before = shape_content(&s);
+    assert_eq!(apply(&mut s, shape), shape);
+    history(&s, "Set Shape Layer Fill");
+    let after = shape_content(&s);
+    assert_eq!(after.path, before.path);
+    assert!(matches!(after.fill, Some(Fill::Gradient { .. })));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(shape_content(&s).fill, before.fill);
+
+    let fill = s.execute("gradient.presets.apply", json!({"stops": ["#ff0000", "#00ff00"], "angle": 20, "style": "radial"})).unwrap();
+    let fill = LayerId(fill["layer"].as_u64().unwrap());
+    let colors = |s: &Session| {
+        let LayerContent::Fill(Fill::Gradient { stops, angle, style, .. }) = &s.active().unwrap().doc.layer(fill).unwrap().content else {
+            panic!("expected gradient fill")
+        };
+        assert_eq!((*angle, *style), (20.0, GradientStyle::Radial));
+        stops.iter().map(|(_, c)| c.to_rgb()).collect::<Vec<_>>()
+    };
+    let before = colors(&s);
+    assert_eq!(apply(&mut s, fill), fill);
+    assert_eq!(colors(&s), [[0.0; 3], [1.0; 3]]);
+    history(&s, "Change gradient preset");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(colors(&s), before);
+}
+
+#[test]
+fn a_drop_on_type_adds_one_smooth_gradient_overlay() {
+    let mut s = session();
+    let text = s.execute("type.create", json!({"text": "Top", "x": 12, "y": 30})).unwrap();
+    let text = LayerId(text["layer"].as_u64().unwrap());
+    assert_eq!(apply(&mut s, text), text);
+    history(&s, "Gradient Overlay");
+    let layer = s.active().unwrap().doc.layer(text).unwrap();
+    let [Effect::GradientOverlay { common, gradient, dither, interpolation: Some(source) }] = layer.effects.items.as_slice() else {
+        panic!("a single Gradient Overlay with its editable source")
+    };
+    assert!(layer.effects.enabled && common.enabled && !*dither);
+    assert_eq!((common.blend, common.opacity), (photocraft_doc::BlendMode::Normal, 1.0));
+    assert_eq!((gradient.angle, gradient.scale, gradient.style, gradient.offset), (90.0, 1.0, GradientStyle::Linear, (0.0, 0.0)));
+    assert!(gradient.align && !gradient.reverse);
+    assert_eq!(source.method, "smooth");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.layer(text).unwrap().effects.items.is_empty());
+}

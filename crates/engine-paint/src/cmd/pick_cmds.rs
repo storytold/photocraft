@@ -19,6 +19,11 @@ pub fn layers_at(doc: &Document, x: i32, y: i32) -> Vec<LayerId> {
     layers_hit(doc, x, y, false)
 }
 
+/// Topmost visible Gradient drop target, including text bounds and locked layers.
+pub fn gradient_drop_target(doc: &Document, x: i32, y: i32) -> Option<LayerId> {
+    layers_hit(doc, x, y, true).into_iter().find(|id| doc.layer(*id).is_some_and(|layer| layer.opacity > 0.0))
+}
+
 /// [`layers_at`], but with `type_bounds` a type layer is hit anywhere inside the bounds of its
 /// rendered text (the gaps between glyphs included), as Photoshop's Auto-Select does.
 fn layers_hit(doc: &Document, x: i32, y: i32, type_bounds: bool) -> Vec<LayerId> {

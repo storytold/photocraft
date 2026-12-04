@@ -1,0 +1,52 @@
+use egui::{Event, Modifiers, PointerButton, Pos2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::{Fill, LayerContent, LayerId};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::input::shortcut_dispatch::tests::app_harness;
+
+type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+
+fn drag_gradient(h: &mut AppHarness, to: Pos2) {
+    let from = h.get_by_label("Black, White").rect().center();
+    h.event(Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(from.lerp(to, 0.5)));
+    h.run_steps(1);
+    h.event(Event::PointerMoved(to));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+}
+
+#[test]
+fn gradient_drop_hits_the_layer_under_the_pointer_and_ignores_pasteboard() -> Result<(), String> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 96, "height": 64, "background": "white"}))?;
+    let hit = app.run("layer.new.layer", json!({"name": "Drop target"}))?;
+    let hit = LayerId(hit["layer"].as_u64().unwrap());
+    app.run("edit.fill", json!({"color": "#ff0000"}))?;
+    let active = app.run("layer.new.layer", json!({"name": "Above, clear"}))?;
+    let active = LayerId(active["layer"].as_u64().unwrap());
+    let mut h = app_harness(app);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "window.panel.gradients", json!({"show": true}))?;
+    h.run_steps(6);
+    let to = crate::canvas::testing::to_screen(h.state(), [32.0, 24.0]);
+    drag_gradient(&mut h, to);
+
+    let state = h.state().session.active().unwrap();
+    let [_, base, fill, still_present] = state.doc.layers.as_slice() else { panic!("one fill between the hit layer and the old active layer") };
+    assert_eq!(base.id, hit);
+    assert_eq!(still_present.id, active);
+    assert!(fill.clipped && matches!(fill.content, LayerContent::Fill(Fill::Gradient { .. })));
+    let before = state.history.past_len();
+    let outside = crate::canvas::testing::to_screen(h.state(), [-14.0, 24.0]);
+    drag_gradient(&mut h, outside);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), before);
+    Ok(())
+}

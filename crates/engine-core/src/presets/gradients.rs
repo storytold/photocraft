@@ -7,7 +7,8 @@
 
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
-use photocraft_doc::{Color, Fill, Layer, LayerContent};
+use photocraft_doc::effects::GradientInterpolation;
+use photocraft_doc::{Color, Effect, Fill, Gradient, Layer, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -484,41 +485,48 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     // Clicking a preset with a shape layer selected fills the shape with it (Photoshop, #5568);
     // a gradient fill keeps its angle, style, scale and reverse.
     if let Some(id) = shape {
-        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
-        crate::vector_cmds::with_shape(s, id, "Edit Shape", |sh, _| {
-            let (angle, scale, style, reverse) = match &sh.fill {
-                Some(Fill::Gradient { angle, scale, style, reverse, .. }) => (*angle, *scale, *style, *reverse),
-                _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false),
-            };
-            let mut fill = Fill::gradient(stops_new, angle, scale, style, reverse);
-            if let Fill::Gradient { opacity_stops, .. } = &mut fill {
-                *opacity_stops = opacity_new;
-            }
-            sh.fill = Some(fill);
-            Ok(())
-        })?;
+        apply_shape_preset(s, id, &g, "Edit Shape")?;
         out["layer"] = json!(id.0);
         return Ok(out);
     }
     // Clicking a preset with a Gradient Fill layer selected changes that layer (Photoshop).
     if apply && let Some(id) = active_gradient_fill(s) {
-        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
-        s.edit("Change Gradient Fill", |doc, _| {
-            let mode = doc.mode;
-            if let Some(l) = doc.layer_mut(id)
-                && let LayerContent::Fill(Fill::Gradient { stops, opacity_stops, midpoints, interpolation, .. }) = &mut l.content
-            {
-                *stops = stops_new.into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
-                *opacity_stops = opacity_new;
-                midpoints.clear();
-                // A preset replaces the gradient, Photoshop's interpolation with it (#13557).
-                *interpolation = None;
-            }
-            Ok(())
-        })?;
+        replace_gradient_fill_preset(s, id, &g, "Change Gradient Fill")?;
         out["layer"] = json!(id.0);
     }
     Ok(out)
+}
+
+fn apply_shape_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, history: &str) -> Result<()> {
+    let (stops, opacity) = preset.fill_stops(s.tools.foreground, s.tools.background);
+    crate::vector_cmds::with_shape(s, id, history, |shape, _| {
+        let (angle, scale, style, reverse) = match &shape.fill {
+            Some(Fill::Gradient { angle, scale, style, reverse, .. }) => (*angle, *scale, *style, *reverse),
+            _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false),
+        };
+        let mut fill = Fill::gradient(stops, angle, scale, style, reverse);
+        if let Fill::Gradient { opacity_stops, .. } = &mut fill {
+            *opacity_stops = opacity;
+        }
+        shape.fill = Some(fill);
+        Ok(())
+    })
+}
+
+fn replace_gradient_fill_preset(s: &mut Session, id: LayerId, preset: &GradientPreset, history: &str) -> Result<()> {
+    let (stops_new, opacity_new) = preset.fill_stops(s.tools.foreground, s.tools.background);
+    s.edit(history, |doc, _| {
+        let mode = doc.mode;
+        if let Some(layer) = doc.layer_mut(id)
+            && let LayerContent::Fill(Fill::Gradient { stops, opacity_stops, midpoints, interpolation, .. }) = &mut layer.content
+        {
+            *stops = stops_new.into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
+            *opacity_stops = opacity_new;
+            midpoints.clear();
+            *interpolation = None;
+        }
+        Ok(())
+    })
 }
 
 /// A preset stop colour: `"#rrggbb"`, `"foreground"` or `"background"`.
@@ -664,6 +672,32 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "gradient.presets.apply";
     let g = preset_param(s, p, CMD)?;
+    let mut drop_raster = None;
+    if let Some(value) = p.get("layer") {
+        let id = value.as_u64().map(LayerId).ok_or_else(|| bad(CMD, "layer must be a layer ID"))?;
+        let doc = &s.active().ok_or(crate::EngineError::NoDocument)?.doc;
+        let layer = doc.layer(id).ok_or(crate::EngineError::NoLayer(id))?;
+        match &layer.content {
+            LayerContent::Shape(_) => {
+                let locks = doc.effective_locks(id);
+                if locks.all || locks.pixels {
+                    return Err(bad(CMD, "the drop target shape is locked"));
+                }
+                apply_shape_preset(s, id, &g, "Set Shape Layer Fill")?;
+                return Ok(json!({"layer": id.0, "preset": g.name}));
+            }
+            LayerContent::Fill(Fill::Gradient { .. }) => {
+                replace_gradient_fill_preset(s, id, &g, "Change gradient preset")?;
+                return Ok(json!({"layer": id.0, "preset": g.name}));
+            }
+            LayerContent::Text(_) => {
+                apply_text_overlay(s, id, &g)?;
+                return Ok(json!({"layer": id.0, "preset": g.name}));
+            }
+            LayerContent::Raster(_) => drop_raster = Some((id, !doc.is_background(id) && !doc.effective_locks(id).all)),
+            _ => {}
+        }
+    }
     let stops = g.doc_stops(s.tools.foreground, s.tools.background);
     let angle = crate::gradient_fill_cmds::angle_param(CMD, p, 90.0)?;
     let scale = crate::gradient_fill_cmds::clamp_scale(p.get("scale").and_then(Value::as_f64).unwrap_or(100.0) as f32 / 100.0);
@@ -672,11 +706,42 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let id = s.edit("New Gradient Fill Layer", |doc, active| {
         let fill = Fill::gradient(stops, angle, scale, style, reverse).in_mode(doc.mode);
         let layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
-        let id = crate::layer_place::insert_new(doc, *active, layer, crate::layer_place::Place::Auto);
+        let (anchor, place) =
+            if let Some((target, _)) = drop_raster { (Some(target), crate::layer_place::Place::Above) } else { (*active, crate::layer_place::Place::Auto) };
+        let id = crate::layer_place::insert_new(doc, anchor, layer, place);
+        if let Some((_, clipped)) = drop_raster
+            && let Some(layer) = doc.layer_mut(id)
+        {
+            layer.clipped = clipped;
+        }
         *active = Some(id);
         Ok(id)
     })?;
     Ok(json!({"layer": id.0, "preset": g.name}))
+}
+
+fn apply_text_overlay(s: &mut Session, id: LayerId, preset: &GradientPreset) -> Result<()> {
+    let (stops, opacity) = preset.fill_stops(s.tools.foreground, s.tools.background);
+    s.edit("Gradient Overlay", |doc, _| {
+        let mode = doc.mode;
+        let stops = stops.into_iter().map(|(t, color)| (t, color.in_mode(mode))).collect();
+        let mut source = GradientInterpolation::new("smooth", 100.0, stops);
+        source.opacity_stops = opacity;
+        let gradient = Gradient {
+            stops: photocraft_io::gradient_bake::bake_interpolation(&source),
+            opacity_stops: photocraft_io::gradient_bake::bake_interpolation_opacity(&source).unwrap_or_default(),
+            ..Gradient::default()
+        };
+        let target = doc.layer_mut(id).ok_or(crate::EngineError::NoLayer(id))?;
+        target.effects.enabled = true;
+        target.effects.items.push(Effect::GradientOverlay {
+            common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+            gradient,
+            dither: false,
+            interpolation: Some(source),
+        });
+        Ok(())
+    })
 }
 
 fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
@@ -761,7 +826,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: leak(format!(
-                r##"{{"preset":name?=current|{stops},"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool}} → {{layer}}"##
+                r##"{{"preset":name?=current|{stops},"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool,"layer":id? (canvas drop target)}} → {{layer}}"##
             )),
             enabled: super::has_doc,
             run: apply,
@@ -799,3 +864,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "gradient_panel_drop_tests.rs"]
+mod gradient_panel_drop_tests;

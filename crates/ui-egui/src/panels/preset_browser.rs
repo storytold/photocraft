@@ -1048,7 +1048,19 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         "gradients" if select => Act::Run("gradient.presets.select".into(), json!({"preset": key})),
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
         "gradients" if at.is_none() => Act::Rename(key.clone()),
-        "gradients" => Act::Run("gradient.presets.apply".into(), json!({"preset": key})),
+        "gradients" => {
+            let point = crate::canvas::document_display::doc_point_at(app, at?)?;
+            let doc = &app.session.active()?.doc;
+            let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
+            if !doc.bounds().contains(x, y) {
+                return None;
+            }
+            let mut params = json!({"preset": key});
+            if let Some(id) = photocraft_engine::pick_cmds::gradient_drop_target(doc, x, y) {
+                params["layer"] = json!(id.0);
+            }
+            Act::Run("gradient.presets.apply".into(), params)
+        }
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
         "toolPresets" if at.is_some() => return None,
@@ -1292,3 +1304,7 @@ mod gradients_panel_thumbnail_tests;
 #[cfg(test)]
 #[path = "gradients_panel_double_click_tests.rs"]
 mod gradients_panel_double_click_tests;
+
+#[cfg(test)]
+#[path = "gradients_panel_drop_tests.rs"]
+mod gradients_panel_drop_tests;
