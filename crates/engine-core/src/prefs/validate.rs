@@ -178,6 +178,7 @@ pub fn is_color(path: &str) -> bool {
             | "sliceColor"
             | "canvasCustomColor"
             | "brushPreviewColor"
+            | "brushLeashColor"
             | "gamutWarningColor"
             | "customLight"
             | "customDark"
