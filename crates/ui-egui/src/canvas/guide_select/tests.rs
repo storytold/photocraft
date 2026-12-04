@@ -258,17 +258,17 @@ fn edit_selected_guides_needs_a_selected_guide() {
     assert!(h.state().framework.dialogs.open_dialogs().is_empty(), "no dialog opens on the host");
 }
 
-/// ⌥-click turns a guide through the point clicked, keeping its colour, as one undoable step, and
+/// ⌥-click turns a guide at its own number (#19588), keeping its colour, as one undoable step, and
 /// leaves it selected; a locked guide can't be turned.
 #[test]
-fn alt_click_turns_a_guide_through_the_point_clicked() {
+fn alt_click_turns_a_guide_at_its_own_number() {
     let mut app = app();
     let alt = Modifiers::ALT;
     tool_event(&mut app, ToolEvent::Down { x: 120.0, y: 30.0, pressure: 1.0 }, alt);
     tool_event(&mut app, ToolEvent::Up { x: 120.0, y: 30.0 }, alt);
-    assert_eq!(guides(&app), (vec![50.0, 120.0], vec![]), "the magenta horizontal guide is now vertical at x = 120");
+    assert_eq!(guides(&app), (vec![50.0, 30.0], vec![]), "the magenta horizontal guide is now vertical at x = 30");
     let g = &app.session.active().unwrap().doc.guides;
-    assert_eq!(g.color(true, 120.0), Some([0xff, 0x00, 0xff]));
+    assert_eq!(g.color(true, 30.0), Some([0xff, 0x00, 0xff]));
     assert_eq!(selected(&app), Some((true, 1)));
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Edit Guide"));
     app.session.undo();
