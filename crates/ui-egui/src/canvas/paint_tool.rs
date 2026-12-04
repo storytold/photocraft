@@ -66,7 +66,7 @@ pub(crate) struct PaintStroke {
 
 impl PaintStroke {
     /// A stroke of `tool` that began at `start` with `points`, pressed with `modifiers`.
-    fn new(tool: Tool, start: [f64; 2], points: Vec<[f64; 3]>, modifiers: Mods, erase: bool) -> Self {
+    pub(crate) fn new(tool: Tool, start: [f64; 2], points: Vec<[f64; 3]>, modifiers: Mods, erase: bool) -> Self {
         Self {
             tool,
             history_params: None,

@@ -194,19 +194,7 @@ fn pending_retouch_stroke_keeps_its_alignment_after_selection_changes() {
             app.ui.tool_options.healing_aligned = false;
             app.ui.tool_options.clone_aligned = true;
             app.session.tools.brush.size = 8.0;
-            let drag = crate::canvas::paint_tool::PaintStroke {
-                tool,
-                history_params: None,
-                start: [24.0, 24.0],
-                points: vec![[24.0, 24.0, 1.0]],
-                modifiers: craft::keymap::Mods::NONE,
-                live: craft::keymap::Mods::NONE,
-                released: craft::keymap::Mods::NONE,
-                erase: false,
-                clear: false,
-                constrain: None,
-                line: false,
-            };
+            let drag = crate::canvas::paint_tool::PaintStroke::new(tool, [24.0, 24.0], vec![[24.0, 24.0, 1.0]], craft::keymap::Mods::NONE, false);
             crate::canvas::strokes::finish(&mut app, drag);
             assert!(!app.ui.status_error, "{}", app.ui.status);
             let (command, params) = app.session.journal.last().unwrap();
