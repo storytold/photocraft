@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::PhotocraftApp;
 use crate::state::TextEdit;
 
+pub(crate) mod character_menu_ui;
 mod controls;
 mod defaults;
 mod editing;
