@@ -598,12 +598,17 @@ pub(crate) fn crop_doc(doc: &mut Document, cmd: &str, r: Rect, delete_pixels: bo
     doc.size = Size::new(r.width(), r.height());
     // A Background cannot hold transparent pixels: like an opaque Canvas Size extension, the area
     // an extending Crop adds is filled with the extension (background) colour.
+    let bitmap = doc.mode == ColorMode::Bitmap;
     if extends
         && let Some(bg) = doc.background_mut()
         && let LayerContent::Raster(surf) = &mut bg.content
     {
         let old = old_canvas.translate(dx, dy);
-        let px = photocraft_raster::from_rgba(&surf.format(), [extension[0], extension[1], extension[2], 1.0]);
+        let mut px = photocraft_raster::from_rgba(&surf.format(), [extension[0], extension[1], extension[2], 1.0]);
+        // A Bitmap image holds only black and white: the colour's grey is thresholded at 50 % (#17679).
+        if bitmap && let Some(grey) = px.first_mut() {
+            *grey = if *grey < 0.5 { 0.0 } else { 1.0 };
+        }
         fill_background_extension(surf, Rect::from_xywh(0, 0, r.width(), r.height()), old, &px);
     }
     if extends {
@@ -684,6 +689,22 @@ fn extension_color(s: &Session, p: &Value) -> [f32; 4] {
         "foreground" => s.tools.foreground,
         "white" => [1.0; 4],
         "black" => [0.0, 0.0, 0.0, 1.0],
+        // The reference application's Gray: 128,128,128 (#14543). A 32-bit document holds linear
+        // light, so there it is grey 128 decoded as `change_depth` decodes it (0.2159).
+        "gray" => {
+            // An Indexed document was not measured (#14543) and keeps today's background colour.
+            if s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed) {
+                return s.tools.background;
+            }
+            let v = 128.0 / 255.0;
+            let v = match s.active().map(|d| (d.doc.mode, d.doc.depth)) {
+                Some((mode @ (ColorMode::Rgb | ColorMode::Grayscale), SampleType::F32)) => {
+                    photocraft_compose::adjust::Transfer::for_document(mode, SampleType::U8).decode(v)
+                }
+                _ => v,
+            };
+            [v, v, v, 1.0]
+        }
         "transparent" => [0.0; 4],
         hex if hex.starts_with('#') => {
             let h = hex.trim_start_matches('#');
@@ -701,12 +722,22 @@ fn canvas_size(s: &mut Session, p: &Value) -> Result<Value> {
     let relative = p.get("relative").and_then(Value::as_bool).unwrap_or(false);
     let (w, h) = if size_units(p, "image.canvasSize", &["px", "percent"])? == "percent" {
         if relative {
-            return Err(bad("image.canvasSize", "percentage dimensions require an absolute canvas size"));
+            // A share of each current side, added to it: 50 grows a side by half, -50 halves it.
+            let delta = |key: &str, side: f64| match p.get(key).filter(|value| !value.is_null()) {
+                None => Ok(0.0),
+                Some(value) => value
+                    .as_f64()
+                    .filter(|value| value.is_finite())
+                    .map(|value| value * side / 100.0)
+                    .ok_or_else(|| bad("image.canvasSize", format!("`{key}` must be a number"))),
+            };
+            (delta("width", ow)?, delta("height", oh)?)
+        } else {
+            (
+                scaled_dimension(p, "width", ow / 100.0, "image.canvasSize")?.unwrap_or(ow),
+                scaled_dimension(p, "height", oh / 100.0, "image.canvasSize")?.unwrap_or(oh),
+            )
         }
-        (
-            scaled_dimension(p, "width", ow / 100.0, "image.canvasSize")?.unwrap_or(ow),
-            scaled_dimension(p, "height", oh / 100.0, "image.canvasSize")?.unwrap_or(oh),
-        )
     } else {
         (
             p.get("width").and_then(Value::as_f64).unwrap_or(if relative { 0.0 } else { ow }),
@@ -785,8 +816,19 @@ fn unlock_background_for_crop(doc: &mut Document) {
     }
 }
 
+/// Indexed, Bitmap and Multichannel documents always delete what a crop cuts off: the reference application greys
+/// Delete Cropped Pixels checked there, and a crop with it off crops as with it on (#17676).
+pub fn crop_deletes_always(mode: ColorMode) -> bool {
+    matches!(mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel)
+}
+
 fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value> {
-    let delete = p.get("deleteCroppedPixels").and_then(Value::as_bool).unwrap_or(true);
+    let delete = match p.get("deleteCroppedPixels") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(value)) => *value,
+        Some(value) => return Err(bad("image.crop", format!("`deleteCroppedPixels` must be true or false, not {value}"))),
+    };
+    let delete = delete || s.active().is_some_and(|d| crop_deletes_always(d.doc.mode));
     // The Crop tool's Fill: Content-Aware Fill of what the crop uncovers (#3823).
     let content_aware = match p.get("contentAware") {
         None | Some(Value::Null) => false,
@@ -845,7 +887,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         return Err(EngineError::Other("nothing to crop: pass x/y/width/height or make a selection".into()));
     }
     s.set_sampler_map(target.sampler_map(r));
-    let extension = s.tools.background;
+    let extension = crop_extension(s);
     // Only the Crop tool's frame (an explicit rectangle) resizes a canvas-sized artboard; a
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
@@ -853,6 +895,8 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
     s.edit("Crop", |doc, active| {
         let original = doc.size;
         let board = if tool_frame { canvas_artboard(doc) } else { None };
+        // Another layer's content hidden in the added area makes it a plain crop (#17689).
+        let content_aware = content_aware && !crate::crop_fill::hidden_content_in_added_area(doc, *active, r, delete);
         if unlock {
             unlock_background_for_crop(doc);
         }
@@ -996,6 +1040,9 @@ fn crop_angle(p: &Value) -> Result<Option<f64>> {
 /// overhang and leaving the uncovered corners transparent (#10867).
 fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_aware: bool, unlock: bool, crop_target: &CropTarget) -> Result<Value> {
     const CMD: &str = "image.crop";
+    // #17678, measured: a turned crop in a Bitmap document is refused with Image Rotation › Arbitrary's
+    // alert, and nothing changes.
+    crate::mode_cmds::rotate_arbitrary_enabled(s).map_err(|why| EngineError::Disabled(CMD.into(), why))?;
     let size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
     let (w, h) = (f64::from(r.width()), f64::from(r.height()));
     let (cx, cy) = (f64::from(r.x0) + w / 2.0, f64::from(r.y0) + h / 2.0);
@@ -1066,10 +1113,17 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
                 Ok(())
             })?;
         }
-        crate::mode_cmds::rotate_arbitrary_with(s, &json!({"angle": angle, "direction": "ccw"}), false, false)?;
+        // An Indexed document keeps to its colour table: the turn takes the nearest pixel, and the
+        // corners it uncovers get the border's palette colour (#17677).
+        let extension = crop_extension(s);
+        let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
+        let interpolation = if indexed { "nearest" } else { "bicubic" };
+        let background = std::mem::replace(&mut s.tools.background, extension);
+        let turned = crate::mode_cmds::rotate_arbitrary_with(s, &json!({"angle": angle, "direction": "ccw", "interpolation": interpolation}), false, false);
+        s.tools.background = background;
+        turned?;
         // Color Sampler points follow the crop's origin shift too (the rotation moved them above).
         s.set_sampler_map(crop_target.sampler_map(target));
-        let extension = s.tools.background;
         s.edit("Crop", |doc, active| {
             crop_doc(doc, CMD, target, delete, extension)?;
             fit_canvas_artboard(doc, board);
@@ -1084,6 +1138,21 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         st.history.set_current_label("Content-aware Crop");
     }
     Ok(crop_result(s, json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height(), "angle": angle })))
+}
+
+/// The colour a crop fills the area past the canvas with: the background colour, or on an Indexed
+/// Color document the colour table's entry nearest to it (Euclidean RGB, a tie to the lower index),
+/// so the table keeps its entries (#17677).
+fn crop_extension(s: &Session) -> [f32; 4] {
+    let bg = s.tools.background;
+    let Some(table) = s.active().filter(|d| d.doc.mode == ColorMode::Indexed).and_then(|d| d.doc.color_table.as_ref()) else {
+        return bg;
+    };
+    if table.colors.is_empty() {
+        return bg;
+    }
+    let [r, g, b] = table.rgb(table.nearest([bg[0], bg[1], bg[2]]));
+    [r, g, b, bg[3]]
 }
 
 /// The pixels a turned crop reads, in document coordinates before the turn: the source of the
@@ -1170,25 +1239,145 @@ fn convert_depth(s: &mut Session, depth: SampleType) -> Result<Value> {
     Ok(Value::Null)
 }
 
+enum DepthTone {
+    None,
+    DefaultTransfer(photocraft_compose::adjust::Transfer),
+    DecodeCurve(craft_cms::Curve),
+    Transform(Box<craft_cms::Transform>),
+}
+
+/// Plans the tone-curve operation and resulting ICC profile when `doc` crosses 32-bit float
+/// depth, so exports and canvas display agree with the stored samples (#16562).
+fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType) -> (DepthTone, Option<std::sync::Arc<Vec<u8>>>) {
+    use craft_cms::{Builtin, ColorSpace, Curve, Intent, Profile, Transform};
+
+    let crosses = (current == SampleType::F32) != (depth == SampleType::F32) && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale);
+    if !crosses {
+        return (DepthTone::None, None);
+    }
+    let to_linear = depth == SampleType::F32;
+    let default_transfer = photocraft_compose::adjust::Transfer::for_document(doc.mode, if to_linear { current } else { depth });
+    match doc.mode {
+        ColorMode::Rgb => {
+            let own = doc.icc_profile.as_ref().and_then(|b| Profile::parse(b).ok()).filter(|p| p.color_space == ColorSpace::Rgb);
+            let is_linear = |p: &Profile| p.is_matrix_shaper() && p.trc.as_ref().is_some_and(|t| t.iter().all(Curve::is_identity));
+            if to_linear {
+                match own {
+                    Some(ref p) if is_linear(p) => (DepthTone::None, None),
+                    None => (DepthTone::DefaultTransfer(default_transfer), Some(Builtin::LinearSrgb.profile().to_bytes())),
+                    Some(ref p) if p.same_colors(Builtin::Srgb.profile()) => {
+                        (DepthTone::DefaultTransfer(default_transfer), Some(Builtin::LinearSrgb.profile().to_bytes()))
+                    }
+                    Some(ref p) if p.is_matrix_shaper() => {
+                        let mut q = p.clone();
+                        q.trc = Some([Curve::Identity, Curve::Identity, Curve::Identity]);
+                        q.description = format!("{} (Linear)", p.description);
+                        let q = q.with_encoded_bytes();
+                        let tone = match &p.trc {
+                            Some([r, g, b]) if r == g && g == b => DepthTone::DecodeCurve(r.clone()),
+                            _ => Transform::new(p, &q, Intent::RelativeColorimetric, false)
+                                .map(|t| DepthTone::Transform(Box::new(t)))
+                                .unwrap_or(DepthTone::DefaultTransfer(default_transfer)),
+                        };
+                        (tone, Some(q.to_bytes()))
+                    }
+                    Some(ref p) => {
+                        let dst = Builtin::LinearSrgb.profile();
+                        let tone = Transform::new(p, dst, Intent::RelativeColorimetric, false)
+                            .map(|t| DepthTone::Transform(Box::new(t)))
+                            .unwrap_or(DepthTone::DefaultTransfer(default_transfer));
+                        (tone, Some(dst.to_bytes()))
+                    }
+                }
+            } else {
+                match own {
+                    None => (DepthTone::DefaultTransfer(default_transfer), None),
+                    Some(ref p) if p.same_colors(Builtin::LinearSrgb.profile()) => {
+                        (DepthTone::DefaultTransfer(default_transfer), Some(Builtin::Srgb.profile().to_bytes()))
+                    }
+                    Some(ref p) if is_linear(p) => {
+                        let c = craft_cms::curve::srgb_trc();
+                        let mut q = p.clone();
+                        q.trc = Some([c.clone(), c.clone(), c]);
+                        let base = p.description.strip_suffix(" (Linear)").unwrap_or(&p.description);
+                        let bytes = if q.same_colors(Builtin::DisplayP3.profile()) {
+                            Builtin::DisplayP3.profile().to_bytes()
+                        } else {
+                            q.description = format!("{base} (sRGB-encoded)");
+                            q.with_encoded_bytes().to_bytes()
+                        };
+                        (DepthTone::DefaultTransfer(default_transfer), Some(bytes))
+                    }
+                    // 32-bit float documents always hold linear light (including older files tagged
+                    // with an encoded profile), so narrow through the transfer curve while keeping
+                    // the existing encoded profile.
+                    Some(_) => (DepthTone::DefaultTransfer(default_transfer), None),
+                }
+            }
+        }
+        ColorMode::Grayscale => {
+            let own = doc.icc_profile.as_ref().and_then(|b| Profile::parse(b).ok()).filter(|p| p.color_space == ColorSpace::Gray);
+            let is_linear = |p: &Profile| p.same_colors(craft_cms::builtin::linear_gray()) || p.gray_trc.as_ref().is_some_and(Curve::is_identity);
+            if to_linear {
+                match own {
+                    Some(ref p) if is_linear(p) => (DepthTone::None, None),
+                    Some(ref p) => {
+                        let tone = match &p.gray_trc {
+                            Some(c) => DepthTone::DecodeCurve(c.clone()),
+                            None => DepthTone::DefaultTransfer(default_transfer),
+                        };
+                        (tone, Some(craft_cms::builtin::linear_gray().to_bytes()))
+                    }
+                    None => (DepthTone::DefaultTransfer(default_transfer), Some(craft_cms::builtin::linear_gray().to_bytes())),
+                }
+            } else {
+                match own {
+                    None => (DepthTone::DefaultTransfer(default_transfer), None),
+                    Some(ref p) if is_linear(p) => (DepthTone::DefaultTransfer(default_transfer), Some(Builtin::DotGain20Compat.profile().to_bytes())),
+                    Some(_) => (DepthTone::DefaultTransfer(default_transfer), None),
+                }
+            }
+        }
+        _ => (DepthTone::None, None),
+    }
+}
+
 pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) {
     let current = doc.depth;
     // 32-bit documents hold linear light (as Photoshop's do: grey 128 becomes 0.2159, measured
     // in Photoshop 27.11), so the colour samples cross the document's tone curve when the
     // depth crosses 32 bits: decoded after widening, encoded before narrowing (so no linear
     // value is quantised to 8 or 16 bits). Masks, alpha and channels are not colour.
-    let crosses = (current == SampleType::F32) != (depth == SampleType::F32) && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale);
     let to_linear = depth == SampleType::F32;
-    let transfer = photocraft_compose::adjust::Transfer::for_document(doc.mode, if to_linear { current } else { depth });
-    if crosses && !to_linear {
+    let doc_mode = doc.mode;
+    let (tone, next_icc) = plan_depth_crossing(doc, current, depth);
+    if !to_linear && let DepthTone::DefaultTransfer(transfer) = tone {
         for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| transfer.encode(v).clamp(0.0, 1.0)));
     }
     convert_layers_depth(&mut doc.layers, depth);
-    if crosses && to_linear {
-        for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| transfer.decode(v)));
+    if to_linear {
+        match tone {
+            DepthTone::None => {}
+            DepthTone::DefaultTransfer(transfer) => {
+                for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| transfer.decode(v)));
+            }
+            DepthTone::DecodeCurve(curve) => {
+                for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| curve.eval64(f64::from(v.max(0.0))) as f32));
+            }
+            DepthTone::Transform(t) => {
+                for_each_surface(&mut doc.layers, false, &mut |surf, _| {
+                    let fmt = surf.format();
+                    *surf = crate::color_cmds::convert_surface(surf, doc_mode, fmt, &t);
+                });
+            }
+        }
     }
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
         let f = ch.surface.format().with_sample(depth);
         ch.surface = ch.surface.convert(f);
+    }
+    if let Some(icc) = next_icc {
+        doc.icc_profile = Some(icc);
     }
     doc.depth = depth;
 }
@@ -1228,7 +1417,25 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     reidentify_copied_layers(&mut doc);
     let name = doc.name.clone();
     let index = s.add_document(doc, None);
+    if let Some(st) = s.active_mut() {
+        st.history.set_current_label("Duplicate Image");
+        // The copy has never been saved; closing it must ask before discarding its content.
+        st.saved_revision = 0;
+    }
     Ok(json!({ "document": index, "name": name }))
+}
+
+/// `image.duplicate` with the History Brush source its copy starts on (#12845). `add_document` took
+/// an open snapshot holding the document the copy was made from, so the open-snapshot default names
+/// that row; the copy's own baseline is the "Duplicate Image" state, so that state is its source.
+/// A wrapper, so the pin stays out of `duplicate`: main's #14680 fix ends that function, and a line
+/// inside it would conflict when main is merged in.
+fn duplicate_with_source(s: &mut Session, p: &Value) -> Result<Value> {
+    let out = duplicate(s, p)?;
+    if let Some(st) = s.active_mut() {
+        st.source_state_id = st.history.row_id(0);
+    }
+    Ok(out)
 }
 
 macro_rules! spec {
@@ -1252,7 +1459,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.canvasSize",
             "Canvas Size…",
             ["Image"],
-            r##"{"width":number,"height":number,"units":"px|percent"="px" (percent uses each current side; absolute sizes only),"relative":bool=false,"anchor":"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight"="center","extensionColor":"background|foreground|white|black|transparent|#rrggbb"="background"}"##,
+            r##"{"width":number,"height":number,"units":"px|percent"="px" (percent uses each current side; relative percent adds that share, so -50 halves a side),"relative":bool=false,"anchor":"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight"="center","extensionColor":"background|foreground|white|black|gray|transparent|#rrggbb"="background"}"##,
             has_doc,
             canvas_size
         ),
@@ -1307,7 +1514,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("image.mode.bits8", "8 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, _| convert_depth(s, SampleType::U8)),
         spec!("image.mode.bits16", "16 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, _| convert_depth(s, SampleType::U16)),
         spec!("image.mode.bits32", "32 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, _| convert_depth(s, SampleType::F32)),
-        spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":str,"mergedOnly":bool=false}"##, has_doc, duplicate),
+        spec!("image.duplicate", "Duplicate…", ["Image"], r##"{"name":str,"mergedOnly":bool=false}"##, has_doc, duplicate_with_source),
     ]
 }
 
@@ -1319,7 +1526,14 @@ mod duplicate_selection_tests;
 mod tests;
 
 #[cfg(test)]
+mod canvas_size_relative_percent_tests;
+
+#[cfg(test)]
 mod canvas_size_selection_tests;
+
+#[cfg(test)]
+#[path = "image_cmds/duplicate_history_tests.rs"]
+mod duplicate_history_tests;
 
 #[cfg(test)]
 #[path = "image_size_drops_selection_tests.rs"]
@@ -1329,4 +1543,24 @@ mod image_size_drops_selection_tests;
 mod canvas_size_noop_history_tests;
 
 #[cfg(test)]
-mod canvas_size_center_offset_tests;
+mod canvas_size_gray_tests;
+
+#[cfg(test)]
+#[path = "crop_delete_forced_modes_tests.rs"]
+mod crop_delete_forced_modes_tests;
+
+#[cfg(test)]
+#[path = "crop_bitmap_fill_tests.rs"]
+mod crop_bitmap_fill_tests;
+
+#[cfg(test)]
+#[path = "crop_multichannel_fill_tests.rs"]
+mod crop_multichannel_fill_tests;
+
+#[cfg(test)]
+#[path = "crop_indexed_palette_tests.rs"]
+mod crop_indexed_palette_tests;
+
+#[cfg(test)]
+#[path = "crop_bitmap_turn_tests.rs"]
+mod crop_bitmap_turn_tests;

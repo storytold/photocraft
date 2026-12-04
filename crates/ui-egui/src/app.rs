@@ -8,6 +8,7 @@ use super::{
 
 mod clipboard;
 mod commands;
+pub(crate) use commands::{refusal_status, translated_refusal};
 #[cfg(not(target_arch = "wasm32"))]
 mod control;
 pub(crate) mod doc_queries;
@@ -92,6 +93,8 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
             live_adjust: None,
+            #[cfg(test)]
+            preview_test_area_multiplier: 1,
             frame: 0,
             notices_live: notices::Live::default(),
             low_memory: crate::memory_warning::Watch::default(),
@@ -116,8 +119,8 @@ impl PhotocraftApp {
             adjust_open: None,
             adjust_session: None,
             properties_hidden: 0,
-            properties_tracked: false,
             dialog_dropper: None,
+            dialog_dropper_tool: None,
             layer_style_child: None,
             color_targets: HashMap::new(),
             color_answers: Vec::new(),
@@ -135,6 +138,7 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             filter_preview_worker: Default::default(),
             redraws: Default::default(),
+            redraw_landed: 0,
             kept: Default::default(),
             color_range: None,
             adjust_preview: None,
@@ -164,6 +168,7 @@ impl PhotocraftApp {
             canvas_hover_layer: None,
             clone_preview: None,
             info_sample: None,
+            info_cmyk_sample: None,
             os_clip_sig: None,
             os_clip_svg: None,
             clip_unmirrored: true,
@@ -268,6 +273,9 @@ impl eframe::App for PhotocraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
+        if let Some(at_exit) = self.services.at_exit.take() {
+            at_exit();
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -278,6 +286,8 @@ impl eframe::App for PhotocraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
         self.framework_before_input(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
             tablet_poll(raw_input.focused);
         }
@@ -351,3 +361,6 @@ mod apply_data_set_alert_tests;
 
 #[cfg(test)]
 mod apply_data_set_missing_file_tests;
+
+#[cfg(test)]
+mod exit_hook_tests;

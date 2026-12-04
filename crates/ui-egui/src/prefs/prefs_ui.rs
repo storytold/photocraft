@@ -26,6 +26,8 @@ pub struct Runtime {
     log_len: usize,
     /// The preferences revision last handed to the settings writer.
     saved_rev: u64,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) saved_colors: Option<Value>,
     /// The open Keyboard Shortcuts and Menus window.
     pub(crate) shortcuts: Option<shortcuts::ShortcutsSession>,
     /// Style last sent to the GPU canvas.
@@ -37,6 +39,7 @@ pub struct Runtime {
     pub(crate) selected_tool: Option<crate::state::Tool>,
     pub(crate) tool_colors: Option<[[[f32; 4]; 2]; 2]>,
     pub(crate) tool_cmyk_picks: crate::tool_memory::CmykPicks,
+    pub(crate) tool_cmyk_roles: Option<crate::tool_memory::CmykRoles>,
     pub(crate) group_tools: Option<Vec<crate::state::Tool>>,
     /// The tool owning the session brush and the other tools' brushes, as last remembered.
     pub(crate) tool_brushes: Option<crate::tool_memory::ToolBrushes>,
@@ -63,7 +66,7 @@ pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_them
 #[cfg(test)]
 pub(crate) use dialogs::set_draft;
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
-pub(crate) use dialogs::{feed, take as take_window};
+pub(crate) use dialogs::{feed, overlay_preview, overlay_preview_key, take as take_window};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
 pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
@@ -82,6 +85,13 @@ mod recovery_tests;
 mod shortcut_capture_tests;
 #[cfg(test)]
 mod shortcut_set_tests;
+#[cfg(test)]
+mod shortcut_undo_tests;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tooltips_off_tests;
+
+#[cfg(test)]
+mod grid_unit_conversion_tests;

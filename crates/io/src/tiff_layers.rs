@@ -206,6 +206,7 @@ pub(crate) fn import_layered(name: &str, img: &Image, plan: LayeredPlan, ctl: &p
     let LayeredPlan { model, flatten_warning, mut warnings, required: _, tiles: _ } = plan;
     let Some(model) = model else {
         let mut r = image_to_document(name, img)?;
+        crate::annotations_map::import_scale_resource(&mut r.document, crate::annotations_map::tiff_scale_resource(img.meta.photoshop_resources.as_deref()));
         if let Some(warning) = flatten_warning {
             r.warnings.push(warning);
         }
@@ -368,6 +369,7 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
         read_linked_files: opts.read_linked_files,
         // The layered TIFF reads the merged image's bytes directly: they stay in memory.
         stage_on_scratch_from: None,
+        embed_icc: opts.encode.embed_icc,
     };
     // TIFF has no palette, bitmap or duotone layout: the PSD model of an Indexed Color, Bitmap
     // or Duotone document is made in its pixel format (RGB or Grayscale), which the PSD exporter
@@ -741,6 +743,7 @@ pub(crate) fn flat_transparency_and_channels(
         }
     }
     warnings.extend(stamp_flat_channels(doc, img, save_transparency == Some(true), preserve_alpha)?);
+    crate::annotations_map::write_tiff_scale(doc, &mut img.meta.photoshop_resources)?;
     Ok(warnings)
 }
 
