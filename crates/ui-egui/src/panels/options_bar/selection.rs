@@ -54,15 +54,27 @@ fn selection_mode_of(operation: SelectionOperation) -> u8 {
 
 /// The New, Add, Subtract and Intersect segments over `app.ui.selection_mode`: the one binding of the
 /// mode for every tool that shows the operations. `enabled` is false while Content-Aware Move's
-/// transform box is up.
+/// transform box is up. While [`shift_adds`], Add shows as chosen; the stored mode stays.
 pub(crate) fn operation_segments(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     let words = Env::of(ui).words::<SelectionOpWords>();
     let entries = selection_operations(&words);
-    let current = operation_of(app.ui.selection_mode);
+    let current = if shift_adds(app) { SelectionOperation::Add } else { operation_of(app.ui.selection_mode) };
     let picked = Segmented::new(label("Selection mode"), Bind::given(current), &entries).enabled(enabled).show(ui).value().copied();
     if let Some(operation) = picked {
         app.ui.selection_mode = selection_mode_of(operation);
     }
+}
+
+/// Whether ⇧ alone is held with a marquee over the active canvas, no dialog open: a drag started now adds to the
+/// selection, so the segments show Add until the key is released (#18124). ⌥ and ⇧⌥, the lassos and the Magic Wand
+/// keep showing the stored mode.
+pub(crate) fn shift_adds(app: &PhotocraftApp) -> bool {
+    let marquee = matches!(app.ui.tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee);
+    let ctx = app.ctx();
+    marquee
+        && ctx.input(|i| i.modifiers) == egui::Modifiers::SHIFT
+        && !app.dialog_open()
+        && ctx.pointer_hover_pos().is_some_and(|at| crate::canvas::document_display::doc_point_at(app, at).is_some())
 }
 
 /// A captioned number cell over `value`; the new value when the user edited it. A body can run more
@@ -412,6 +424,10 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
     }
     true
 }
+
+#[cfg(test)]
+#[path = "marquee_held_shift_mode_tests.rs"]
+mod marquee_held_shift_mode_tests;
 
 #[cfg(test)]
 #[path = "../../marquee_feather_field_tests.rs"]

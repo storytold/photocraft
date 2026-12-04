@@ -46,12 +46,10 @@ fn free_crop_records_the_pre_crop_center_and_replays_the_same_size() {
 }
 
 #[test]
-fn recording_preserves_explicit_center_and_does_not_inject_one_for_sized_crops() {
-    for (options, expected_center, expected_size) in [
-        (json!({"center": [400.0, 250.0]}), Some(json!([400.0, 250.0])), (732, 588)),
-        (json!({"width": 661, "height": null}), None, (661, 375)),
-        (json!({"width": 400, "height": 300}), None, (400, 300)),
-    ] {
+fn recording_preserves_explicit_center_and_omits_it_for_fully_sized_crops() {
+    for (options, expected_center, expected_size) in
+        [(json!({"center": [400.0, 250.0]}), Some(json!([400.0, 250.0])), (732, 588)), (json!({"width": 400, "height": 300}), None, (400, 300))]
+    {
         let mut session = crate::session();
         new_document(&mut session, 1600, 1000);
         let mut params = json!({"corners": SKEWED});
@@ -64,6 +62,24 @@ fn recording_preserves_explicit_center_and_does_not_inject_one_for_sized_crops()
         } else {
             assert_eq!((w, h), expected_size);
         }
+    }
+}
+
+#[test]
+fn one_sided_crop_records_its_center_and_replays_its_free_size_proportions() {
+    for options in [json!({"width": 661, "height": null}), json!({"height": 400})] {
+        let mut session = crate::session();
+        new_document(&mut session, 1600, 1000);
+        let mut params = json!({"corners": SKEWED});
+        params.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
+        let step = recorded_crop(&mut session, params);
+        assert_eq!(step["center"], json!([800.0, 500.0]));
+        let recorded = size(&session);
+
+        new_document(&mut session, 800, 500);
+        let played = session.execute("actions.play", json!({"action": "Crop photograph"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+        assert_eq!(size(&session), recorded);
     }
 }
 
