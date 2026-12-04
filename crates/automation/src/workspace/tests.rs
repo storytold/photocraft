@@ -877,6 +877,7 @@ fn registry_filesystem_path_params_are_classified() {
         "path": "/outside/photocraft-probe",
         "file": "/outside/photocraft-probe.icc",
         "mapPath": "/outside/photocraft-probe.png",
+        "profilePath": "/outside/photocraft-probe.lcp",
         "profile": "/outside/photocraft-probe.icc",
         "workingRgb": "/outside/photocraft-probe.icc",
         "workingCmyk": "/outside/photocraft-probe.icc",
@@ -1623,4 +1624,17 @@ fn csh_import_with_inline_data_ignores_an_unreadable_path() {
     assert_eq!(result["count"], 1, "{result}");
     assert_eq!(result["names"], serde_json::json!(["Inline"]), "{result}");
     assert_eq!(result["group"], "Inline Set", "{result}");
+}
+
+// LCP profiles can be supplied as bounded inline XML in a sandbox. A file path must still
+// pass through the workspace's file capability, including a bare relative file name.
+#[test]
+fn lens_profile_file_paths_are_ambient_reads() {
+    for path in ["outside.lcp", "/outside/profile.lcp", "profile"] {
+        let params = serde_json::json!({"profilePath": path});
+        assert!(authorize_engine_command("filter.lensCorrection", &params).is_err());
+        assert!(authorize_desktop_engine_command("filter.lensCorrection", &params).is_err());
+    }
+    assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profilePath": ""})).is_ok());
+    assert!(authorize_engine_command("filter.lensCorrection", &serde_json::json!({"profileXml": "<CameraProfiles/>"})).is_ok());
 }

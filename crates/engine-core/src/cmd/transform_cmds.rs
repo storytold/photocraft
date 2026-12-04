@@ -1,9 +1,7 @@
 //! Edit › Free Transform / Transform: projective transforms of layers (and the selection).
 
 use photocraft_algo::transform::{Homography, Interp, WARP_REACH, warp_output_clipped, warp_output_size, warp_surface, warp_surface_with};
-use photocraft_color::PixelFormat;
-#[cfg(test)]
-use photocraft_color::{ColorMode, SampleType};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, Locks};
 use photocraft_geom::{Affine, Rect};
 use photocraft_raster::{Interrupt, Surface};
@@ -470,7 +468,29 @@ fn transform_layer_with(
     ctl: &Interrupt,
 ) -> Result<()> {
     check_layer_budget(doc_sel, l, h)?;
-    apply_transform(doc_sel, group, l, h, affine, interp, ctl)
+    apply_transform(doc_sel, group, l, h, affine, LayerInterpolation::uniform(interp), ctl)
+}
+
+/// Free Transform uses bilinear for smooth sampling of 32-bit RGB pixels and masks.
+/// Other layer content and callers such as canvas rotation keep their chosen interpolation.
+#[derive(Clone, Copy)]
+struct LayerInterpolation {
+    pixels: Interp,
+    other: Interp,
+}
+
+impl LayerInterpolation {
+    fn uniform(interp: Interp) -> Self {
+        Self { pixels: interp, other: interp }
+    }
+
+    fn free_transform(doc: &Document, requested: Interp) -> Self {
+        if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 && requested != Interp::Nearest {
+            Self { pixels: Interp::Bilinear, other: requested }
+        } else {
+            Self::uniform(requested)
+        }
+    }
 }
 
 fn apply_transform(
@@ -479,7 +499,7 @@ fn apply_transform(
     l: &mut Layer,
     h: &Homography,
     affine: Option<Affine>,
-    interp: Interp,
+    interp: LayerInterpolation,
     ctl: &Interrupt,
 ) -> Result<()> {
     crate::allocation::checkpoint("transforming pixels")?;
@@ -536,27 +556,29 @@ fn apply_transform(
             // Fallback appearance for sources that can't be re-rendered.
             if let Some(c) = &mut sm.cache {
                 let src = c.content_bounds();
-                *c = warp_surface(c, src, h, interp)?;
+                *c = warp_surface(c, src, h, interp.other)?;
             }
             if let Some(m) = &mut sm.filter_mask {
-                m.surface = warp_gray(&m.surface, h, interp)?;
+                m.surface = warp_gray(&m.surface, h, interp.other)?;
             }
         }
         _ => {
             if let Some(surf) = l.surface_mut() {
+                let format = surf.format();
+                let pixel_interp = if format.mode == ColorMode::Rgb && format.sample == SampleType::F32 { interp.pixels } else { interp.other };
                 *surf = match doc_sel {
                     // Only the selected pixels move: lift them, clear them, warp and paste back. The
                     // lifted pixels' own bounds are the edge a stretch repeats (#3773).
                     Some(sel) => {
                         let (lifted, mut rest) = split_selected(surf, sel)?;
-                        let moved = warp_surface_with(&lifted, lifted.content_bounds(), h, interp, ctl)?.ok_or(EngineError::Cancelled)?;
+                        let moved = warp_surface_with(&lifted, lifted.content_bounds(), h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?;
                         composite_over(&mut rest, &moved);
                         rest.prune();
                         rest
                     }
                     None => {
                         let src = surf.content_bounds();
-                        warp_surface_with(surf, src, h, interp, ctl)?.ok_or(EngineError::Cancelled)?
+                        warp_surface_with(surf, src, h, pixel_interp, ctl)?.ok_or(EngineError::Cancelled)?
                     }
                 };
             }
@@ -566,8 +588,8 @@ fn apply_transform(
         && m.linked
     {
         m.surface = match mask_sel {
-            Some(sel) => warp_gray_selected(&m.surface, sel, h, interp)?,
-            None => warp_gray(&m.surface, h, interp)?,
+            Some(sel) => warp_gray_selected(&m.surface, sel, h, interp.pixels)?,
+            None => warp_gray(&m.surface, h, interp.pixels)?,
         };
     }
     if let Some(vm) = l.vector_mask.as_mut()
@@ -646,7 +668,7 @@ pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, 
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
     check_layer_budget(None, l, h)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
-    apply_transform(None, group, l, h, affine, interp, &Interrupt::NONE)?;
+    apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
     let snapshot = doc.clone();
     if let Some(l) = doc.layer_mut(id) {
         refresh_text(&snapshot, l);
@@ -972,6 +994,7 @@ fn transform_doc(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<()> {
+    let sampling = LayerInterpolation::free_transform(doc, interp);
     let sel = doc.selection.clone();
     // The selection outline moves too: price it before anything is built.
     if let Some(sel) = sel.as_ref().filter(|_| !h.is_identity()) {
@@ -980,6 +1003,11 @@ fn transform_doc(
     if lone {
         // A targeted unlinked mask, alpha channel or Quick Mask transforms by itself.
         if !h.is_identity() {
+            use crate::channel_cmds::{Target, target_of};
+            let interp = match target_of(p) {
+                Target::Mask | Target::Alpha(_) => sampling.pixels,
+                _ => sampling.other,
+            };
             let (surf, _) = crate::channel_cmds::target_surface(doc, id, p)?;
             let src = sel.as_ref().map_or_else(|| surf.content_bounds(), Surface::content_bounds);
             check_budget(src, h, "mask or channel", surf.format())?;
@@ -1013,7 +1041,7 @@ fn transform_doc(
         if !h.is_identity() {
             taken.extend(crate::smart_cmds::take_caches(std::slice::from_mut(l)));
         }
-        apply_transform(doc_sel, group, l, h, affine, interp, ctl)?;
+        apply_transform(doc_sel, group, l, h, affine, sampling, ctl)?;
     }
     if !h.is_identity() {
         // Type layers re-render from their new transform.
@@ -1053,3 +1081,7 @@ mod multi_tests;
 
 #[cfg(test)]
 mod reconciliation_tests;
+
+#[cfg(test)]
+#[path = "transform_cmds/transform_float_bilinear_tests.rs"]
+mod transform_float_bilinear_tests;

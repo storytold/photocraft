@@ -523,11 +523,23 @@ pub(crate) fn clip_key_command(app: &PhotocraftApp, id: String) -> String {
 pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     photocraft_engine::commands::find(id).and_then(|_| app.session.disabled_reason_with(id, &app.with_mask_target(id, serde_json::Value::Null))).unwrap_or_else(
         || match id {
+            _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ => "not available in the current state".into(),
         },
     )
+}
+
+/// The reason a filter greyed on a locked layer gives; the status bar shows it translated
+/// ([`crate::app::translated_refusal`]) and automation gets it in English.
+pub(crate) const LAYER_LOCKED: &str = "the layer is locked";
+
+/// A filter greyed because the active layer's pixels are locked (`enable_rules::locked_layer_blocks`).
+fn locked_filter(app: &PhotocraftApp, id: &str) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let target = crate::canvas::paint_target(app);
+    st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(|l| crate::enable_rules::locked_layer_blocks(id, l, &target))
 }
 
 fn label(id: &str) -> String {
@@ -541,6 +553,20 @@ fn label(id: &str) -> String {
         .unwrap_or(id)
         .trim_end_matches('…')
         .to_string()
+}
+
+/// With document windows in play, unfocused View shortcuts in the main window use the active
+/// document's canvas. The runtime still prefers the actual focused component.
+pub(crate) fn update_view_shortcut_target(app: &PhotocraftApp, ctx: &egui::Context) {
+    use crate::canvas::document_display::CanvasHost;
+
+    let target = app
+        .session
+        .active_index()
+        .filter(|_| !app.ui.document_windows.floating.is_empty())
+        .map(|index| CanvasHost::primary(app, index))
+        .map_or(egui::Id::NULL, CanvasHost::canvas_id);
+    craft::ui::runtime::commands::note_page_root(ctx, egui::ViewportId::ROOT, target);
 }
 
 /// The runtime's command for the row `id` of [`RUNTIME_COMMANDS`], fired as its chord fires it: `None` for any
@@ -698,6 +724,14 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 /// through [`dispatch_as`].
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
+    // A held primary stroke takes the brush size and hardness keys without modifying the stored tip.
+    if f.source == FireSource::Key
+        && matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
+        && crate::canvas::paint_tool::stroking(app).is_some_and(|stroke| matches!(stroke.tool, Tool::Brush | Tool::Pencil | Tool::Eraser | Tool::MixerBrush))
+        && ctx.input(|input| input.pointer.primary_down() && !input.pointer.button_down(egui::PointerButton::Secondary))
+    {
+        return;
+    }
     if f.source == FireSource::Key
         && id == crate::panels::QUICK_MASK
         && app.ui.transform.as_ref().is_some_and(|transform| {
@@ -722,6 +756,10 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             app.ui.tool_options.magnetic.step_width(by, shift);
             return;
         }
+    }
+    // The Eraser's Block mode ignores the brush size and hardness keys (#17695).
+    if crate::eraser_ui::block_mode_ignores_key(app, id) {
+        return;
     }
     if id == EditCommands::Delete.id() {
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
@@ -834,3 +872,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "quick_mask_free_transform_tests.rs"]
 mod quick_mask_free_transform_tests;
+
+#[cfg(test)]
+#[path = "size_keys_during_stroke_tests.rs"]
+mod size_keys_during_stroke_tests;
