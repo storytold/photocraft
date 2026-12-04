@@ -11,8 +11,8 @@ use craft::behavior::geometry::{Constraint, SelectionOperation};
 use craft::behavior::kurbo::{Point, Rect};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{
-    DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectionDrag, SelectionProbe,
-    SelectionShape, drag_kind,
+    DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectSnap, SelectionDrag,
+    SelectionProbe, SelectionShape, drag_kind,
 };
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
@@ -24,6 +24,14 @@ use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::magnetic_lasso_ui::{self, PcEdges};
 use crate::state::Tool;
+
+/// The snap targets of the selection tools: a dragged selection outline snaps to guides, the grid and the canvas edges
+/// but not to other layers' edges or centres (#16863). The Magnetic Lasso drags no selection.
+const SNAP: SelectSnap = {
+    let mut snap = SelectSnap::ALL;
+    snap.moved = SelectSnap::PHOTOSHOP.moved;
+    snap
+};
 
 /// The state of every selection tool, kept across passes in `CanvasTools`.
 pub(crate) struct SelectionTools {
@@ -44,10 +52,16 @@ pub(crate) struct SelectionTools {
 
 impl Default for SelectionTools {
     fn default() -> Self {
+        let mut marquee = MarqueeTool::new(MarqueeKind::Rectangle);
+        marquee.snapping(SNAP);
+        let mut lasso = LassoTool::new();
+        lasso.snapping(SNAP);
+        let mut polygon = PolygonLassoTool::new();
+        polygon.snapping(SNAP);
         Self {
-            marquee: MarqueeTool::new(MarqueeKind::Rectangle),
-            lasso: LassoTool::new(),
-            polygon: PolygonLassoTool::new(),
+            marquee,
+            lasso,
+            polygon,
             // PLAN: assumed `PcEdges: Default` (tools-w64).
             magnetic: MagneticLassoTool::new(PcEdges::default()),
             wand: WandState::default(),
@@ -136,7 +150,9 @@ pub(crate) struct InsideSelectionDrag {
 
 impl Default for InsideSelectionDrag {
     fn default() -> Self {
-        Self { marquee: MarqueeTool::new(MarqueeKind::Rectangle), active: false, lock_prompted: false }
+        let mut marquee = MarqueeTool::new(MarqueeKind::Rectangle);
+        marquee.snapping(SNAP);
+        Self { marquee, active: false, lock_prompted: false }
     }
 }
 
