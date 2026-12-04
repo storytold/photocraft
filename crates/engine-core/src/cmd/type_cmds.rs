@@ -1086,8 +1086,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 if let Some(given) = given {
                     note_typed_name(s, id, &given);
                 }
-                let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| c.content_bounds());
-                let mut out = json!({ "layer": id.0, "bounds": bounds.map(|r| [r.x0, r.y0, r.x1, r.y1]) });
+                let bounds = s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.surface()).map(|c| {
+                    let r = c.content_bounds();
+                    [r.x0, r.y0, r.x1, r.y1]
+                });
+                let mut out = json!({ "layer": id.0, "bounds": bounds, "boundsLTRB": bounds });
                 if let Some(LayerContent::Text(t)) = s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
                     let warnings = crate::type_extra_cmds::missing_font_warnings_for_layer(t);
                     if !warnings.is_empty() {
