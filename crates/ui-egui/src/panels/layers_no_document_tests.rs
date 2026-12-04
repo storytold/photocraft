@@ -1,7 +1,7 @@
 //! #19555: The real Layers panel keeps its controls visible and inactive between documents.
 
-use egui::{Event, Modifiers, PointerButton};
 use egui::accesskit::Role;
+use egui::{Event, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use photocraft_engine::Session;

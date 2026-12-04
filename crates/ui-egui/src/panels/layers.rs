@@ -40,11 +40,8 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 set.id_salt = Some(egui::Id::new("layers-without-document"));
             },
             |ui| {
-                let _ = LayersPanel::new(&TREE)
-                    .settings(&app.ui.layers_settings)
-                    .filter(Bind::given(app.ui.layer_filter.clone()))
-                    .footer(disabled_footer)
-                    .show(ui);
+                let _ =
+                    LayersPanel::new(&TREE).settings(&app.ui.layers_settings).filter(Bind::given(app.ui.layer_filter.clone())).footer(disabled_footer).show(ui);
             },
         );
         return;
