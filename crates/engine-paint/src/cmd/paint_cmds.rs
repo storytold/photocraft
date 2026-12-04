@@ -180,8 +180,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
             // Smooth at 100 % Smoothness bakes the colour and opacity stops apart: the colours by
             // the method, the opacity by Smooth's measured transparency curve (#12010). Merged
-            // stops would take the nearest stop's alpha. The other methods and Smoothness values
-            // were not measured in the Gradient tool and keep the merged stops.
+            // stops would take the nearest stop's alpha. Other Smoothness values keep that path;
+            // the other methods use straight opacity between the merged stops until measured.
             let split = if m == photocraft_io::GradientMethod::Smooth && smoothness >= 1.0 { split_stops(s, p, fg)? } else { None };
             match split {
                 Some(split)
@@ -198,7 +198,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 None => {
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
-                    photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                    let baked = if m == photocraft_io::GradientMethod::Smooth {
+                        photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                    } else {
+                        photocraft_io::gradient_bake::bake_with_linear_alpha(colors, &mids, smoothness, m)
+                    };
+                    baked
                         .into_iter()
                         .map(|(t, c)| {
                             let rgb = c.to_rgb();
@@ -221,12 +226,18 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     let dither = b(p, "dither", true); // Photoshop dithers gradients by default (reduces banding).
     let layer = if p.get("layer").is_some() { Some(crate::commands::layer_param(s, p)?) } else { s.active().and_then(|st| st.active_layer) };
     s.edit(step_name(p), |doc, _| {
-        // At the measured Classic 50% setting, deep RGB and 16-bit CMYK pixels use 8-bit source coverage.
-        let opacity = if target == crate::channel_cmds::Target::Pixels
-            && (method_param.is_none() || method == Some(photocraft_io::GradientMethod::Classic))
-            && p.get("opacity").and_then(Value::as_f64) == Some(50.0)
-            && matches!((doc.mode, doc.depth), (ColorMode::Rgb, SampleType::U16 | SampleType::F32) | (ColorMode::Cmyk, SampleType::U16))
-        {
+        // The measured 50% setting uses 8-bit source coverage for these layer masks and Classic pixel gradients.
+        let opacity = if p.get("opacity").and_then(Value::as_f64) == Some(50.0)
+            && match target {
+                crate::channel_cmds::Target::Mask => {
+                    matches!((doc.mode, doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, _) | (ColorMode::Cmyk | ColorMode::Lab, SampleType::U8))
+                }
+                crate::channel_cmds::Target::Pixels => {
+                    (method_param.is_none() || method == Some(photocraft_io::GradientMethod::Classic))
+                        && matches!((doc.mode, doc.depth), (ColorMode::Rgb, SampleType::U16 | SampleType::F32) | (ColorMode::Cmyk, SampleType::U16))
+                }
+                _ => false,
+            } {
             128.0 / 255.0
         } else {
             opacity
@@ -344,7 +355,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","colors":["#rrggbb",…]? (evenly spaced),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient, see gradient.presets.select),"method":"classic|perceptual|linear|smooth"? (Photoshop's interpolation; omitted: straight stops),"smoothness":0..100=100,"reverse":bool=false,"dither":bool=true,"opacity":1..100=100,"mode":"normal|multiply|…|behind (paints only transparency)"="normal","layer":id? (default: the active layer; a layer name also works),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target,"classic":bool? (the Gradient tool's mode: false = Gradient mode, whose refusals on a hidden or Lock All layer's mask use that mode's texts; true or omitted = the generic refusals)}"##,
             enabled: crate::cmd::has_paintable,
             run: gradient,
             journal: true,
