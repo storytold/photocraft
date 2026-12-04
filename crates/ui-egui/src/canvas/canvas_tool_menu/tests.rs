@@ -807,12 +807,12 @@ fn crop_menu_rows_act_like_the_options_bar() {
     // Clear empties W x H x Resolution, as the bar's Clear.
     choose(&mut app, &ctx, CROP_CLEAR);
     assert_eq!(app.ui.tool_options.crop.size.width, None);
-    // Overlays: another overlay starts at its first orientation; when it shows.
+    // Overlays: another overlay keeps the orientation counter Triangle and Golden Spiral share (#17673); when it shows.
     app.ui.tool_options.crop.guide = CropGuide::GoldenSpiral;
     app.ui.tool_options.crop.guide_orientation = 2;
     reopen(&mut app);
     choose(&mut app, &ctx, "crop.overlay.triangle");
-    assert_eq!((app.ui.tool_options.crop.guide, app.ui.tool_options.crop.guide_orientation), (CropGuide::Triangle, 0));
+    assert_eq!((app.ui.tool_options.crop.guide, app.ui.tool_options.crop.guide_orientation), (CropGuide::Triangle, 2));
     reopen(&mut app);
     choose(&mut app, &ctx, "crop.overlayShow.never");
     assert_eq!(app.ui.tool_options.crop.guide_show, GuideShow::Never);

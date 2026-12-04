@@ -111,6 +111,7 @@ choice!(
 choice!(OtherCursor { Standard = "standard", Precise = "precise" } default Standard);
 choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large = "large" } default Medium);
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
+choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
 choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } default Lines);
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
@@ -508,11 +509,14 @@ pub struct Tools {
     pub zoom_clicked_point_to_center: bool,
     pub enable_flick_panning: bool,
     pub vary_round_brush_hardness_on_hud: bool,
+    pub disable_brush_opacity_on_hud: bool,
     /// Round snapped vector and transform coordinates to whole pixels.
     pub snap_vector_tools_and_transforms_to_pixel_grid: bool,
     /// The size and angle readouts beside the pointer while a marquee or crop frame is drawn,
     /// resized or turned (off: none).
     pub show_transformation_values: bool,
+    /// Show the transform box's reference point, also controlled by its options-bar checkbox.
+    pub show_reference_point: bool,
     /// Move tool with Auto-Select: outline the layer a click would pick under the pointer.
     pub show_highlight_on_rollover: bool,
     pub overscroll: bool,
@@ -521,6 +525,9 @@ pub struct Tools {
     pub right_click_with_painting_tools: RightClickPaint,
     /// Pen tablets: pressure, tilt and rotation reach the brush (off: a pen paints like a mouse).
     pub use_tablet_pressure: bool,
+    /// Use the active painting tool's tip geometry for the stylus eraser end.
+    #[serde(default)]
+    pub erase_with_brush_tip_on_stylus_eraser: bool,
     /// Windows: which pen input supplies pressure. Windows Ink is the default; WinTab needs
     /// Windows Ink turned off in the tablet driver's utility and a restart.
     pub tablet_input: TabletInput,
@@ -532,7 +539,8 @@ pub struct Tools {
     /// History state (#2259). Off: every press is a state.
     pub bundle_nudges: bool,
     /// The longest pause, in milliseconds, between two nudges that still bundle into one state.
-    /// Longer than a key's auto-repeat delay (about half a second), so a held key is one state.
+    /// Longer than a key's auto-repeat delay (about half a second), so a held key is one state,
+    /// and than a few seconds of looking between taps, which still nudge as one state (#18141).
     pub nudge_bundle_pause_ms: u32,
 }
 
@@ -544,17 +552,20 @@ impl Default for Tools {
             zoom_clicked_point_to_center: false,
             enable_flick_panning: true,
             vary_round_brush_hardness_on_hud: true,
+            disable_brush_opacity_on_hud: false,
             snap_vector_tools_and_transforms_to_pixel_grid: true,
             show_transformation_values: true,
+            show_reference_point: false,
             show_highlight_on_rollover: true,
             overscroll: true,
             double_click_layer_mask_launches_select_and_mask: true,
             right_click_with_painting_tools: RightClickPaint::BrushPicker,
             use_tablet_pressure: true,
+            erase_with_brush_tip_on_stylus_eraser: false,
             tablet_input: TabletInput::WindowsInk,
             pressure_curve: vec![[0.0, 0.0], [1.0, 1.0]],
             bundle_nudges: true,
-            nudge_bundle_pause_ms: 1000,
+            nudge_bundle_pause_ms: 5000,
         }
     }
 }
@@ -569,6 +580,7 @@ mod customize;
 mod files;
 #[cfg(test)]
 mod menus_hideable_tests;
+pub mod save_formats;
 mod saved;
 mod shortcuts;
 mod store;
@@ -586,7 +598,7 @@ pub use shortcuts::{
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
-pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, is_color, is_hidden, parse_hex, range};
+pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, parse_hex, range};
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
 use validate::{check_value, get_path, keyed, set_path};
@@ -1054,6 +1066,13 @@ impl UnitsAndRulers {
 pub struct GuidesGridAndSlices {
     pub guide_color: String,
     pub guide_style: LineStyle,
+    #[serde(deserialize_with = "artboard_guide_color")]
+    pub artboard_guide_color: String,
+    pub artboard_guide_style: GuideLineStyle,
+    pub show_inactive_artboard_guides: bool,
+    #[serde(deserialize_with = "artboard_guide_color")]
+    pub inactive_artboard_guide_color: String,
+    pub inactive_artboard_guide_style: GuideLineStyle,
     pub smart_guide_color: String,
     pub grid_color: String,
     pub grid_style: LineStyle,
@@ -1065,11 +1084,22 @@ pub struct GuidesGridAndSlices {
     pub show_slice_numbers: bool,
 }
 
+fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    parse_hex(&value).ok_or_else(|| serde::de::Error::custom("expected an RGB hex colour"))?;
+    Ok(value)
+}
+
 impl Default for GuidesGridAndSlices {
     fn default() -> Self {
         Self {
             guide_color: "#4affff".into(),
             guide_style: LineStyle::Lines,
+            artboard_guide_color: "#4a84ff".into(),
+            artboard_guide_style: GuideLineStyle::Lines,
+            show_inactive_artboard_guides: false,
+            inactive_artboard_guide_color: "#4a84ff".into(),
+            inactive_artboard_guide_style: GuideLineStyle::Dashed,
             smart_guide_color: "#ff00ff".into(),
             grid_color: "#8c8c8c".into(),
             grid_style: LineStyle::Lines,
@@ -1415,9 +1445,10 @@ impl MenuCustomization {
     }
 }
 
-/// Edit › Toolbar: the toolbar's group layout (tool names as in `ui.set {tool}`), plus the older
-/// flat `hidden` list.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Edit › Toolbar: the toolbar's group layout (tool names as in `ui.set {tool}`), the older flat
+/// `hidden` list, and the four Show flags that say which of the toolbar's further items it draws
+/// (#14622).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToolbarCustomization {
     /// Tools taken off the toolbar one by one (the Keyboard Shortcuts dialog's Toolbar tab). The
@@ -1429,6 +1460,24 @@ pub struct ToolbarCustomization {
     /// Extra Tools: groups that get no slot of their own. Like `toolbar`, `null` is the default
     /// (stored as such, so `prefs.reset` of one path finds its default).
     pub extras: Option<Vec<Vec<String>>>,
+    /// Draw the "…" (Edit Toolbar…) slot after the last tool slot, which opens the drawer listing
+    /// the tools that get no slot of their own.
+    pub show_more: bool,
+    /// Draw the foreground/background colour chips in the toolbar's footer.
+    pub show_colors: bool,
+    /// Draw the Quick Mask button in the toolbar's footer.
+    pub show_quick_mask: bool,
+    /// Draw the Screen Mode button in the toolbar's footer.
+    pub show_screen_mode: bool,
+}
+
+impl Default for ToolbarCustomization {
+    /// The default layout with every item shown. The Show flags are on here, so a settings file
+    /// written before they existed loads all-on and `edit.toolbar {"reset": true}` turns them all
+    /// on again (#14622).
+    fn default() -> Self {
+        Self { hidden: Vec::new(), toolbar: None, extras: None, show_more: true, show_colors: true, show_quick_mask: true, show_screen_mode: true }
+    }
 }
 
 /// The default toolbar layout: one group per slot, in toolbar order (the same as the toolbar's
@@ -1654,6 +1703,8 @@ pub struct Preferences {
     pub shortcut_set: String,
     pub menus: MenuCustomization,
     pub toolbar: ToolbarCustomization,
+    /// Edit > Customize Save Dialog File Formats, in the user's order in each list.
+    pub save_formats: save_formats::SaveFormats,
     /// Edit › Check Spelling: words added to the dictionary ("Add").
     pub user_dictionary: Vec<String>,
     /// Saved layouts by name from before the framework's workspace set: read once, when the
@@ -1715,6 +1766,8 @@ pub struct Preferences {
     /// targets that differ from their defaults, saved as the user toggles them and restored at
     /// launch, as Photoshop keeps them between sessions (#3762). JSON owned by the shell.
     pub view_extras: Value,
+    /// View › Show › Artboard Names, remembered across documents and sessions.
+    pub artboard_names_hidden: bool,
     /// Recently Used Colors (`"#rrggbb"`, newest first), shown by the shape Fill and Stroke
     /// popovers and kept between sessions as in Photoshop. Owned by the shell.
     pub recent_colors: Vec<String>,
@@ -1737,6 +1790,11 @@ impl Preferences {
 
     /// Set a value by dotted path, validating it. Unknown paths and wrong types are errors.
     pub fn set(&mut self, path: &str, value: Value) -> std::result::Result<(), String> {
+        self.set_inner(path, value, false)
+    }
+
+    /// The preferences command validates grid spacing after applying the whole batch.
+    fn set_inner(&mut self, path: &str, value: Value, defer_gridline_range: bool) -> std::result::Result<(), String> {
         // `set_path` skips empty segments, so `.alternateShortcuts.x` would reach the typed state
         // below the per-path validators above; refuse such paths instead.
         if path.split('.').any(str::is_empty) {
@@ -1789,6 +1847,12 @@ impl Preferences {
         if let Some(theme) = legacy_theme {
             next.interface.set_legacy_theme(&theme)?;
         }
+        if !defer_gridline_range
+            && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")
+                || self.guides_grid_and_slices.grid_unit != next.guides_grid_and_slices.grid_unit)
+        {
+            validate::check_gridline_range(&next.guides_grid_and_slices)?;
+        }
         *self = next;
         Ok(())
     }
@@ -1831,6 +1895,12 @@ impl Preferences {
         let mut root = self.to_json();
         set_path(&mut root, path, def)?;
         *self = serde_json::from_value(root).map_err(|e| e.to_string())?;
+        if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {
+            // Resetting just one field can pair its default with a unit or spacing outside that unit's range.
+            let grid = &mut self.guides_grid_and_slices;
+            let (lo, hi) = gridline_range(grid.grid_unit);
+            grid.gridline_every = grid.gridline_every.clamp(lo, hi);
+        }
         if let Some(favorites) = favorites {
             self.type_.favorite_fonts = favorites;
         }
@@ -1974,6 +2044,10 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prefs/artboard_guides_prefs_tests.rs"]
+mod artboard_guides_prefs_tests;
 
 #[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]

@@ -114,6 +114,8 @@ struct UiRuleFacts<'a> {
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
     pen: (Option<bool>, Option<bool>),
     crop: (Option<bool>, Option<bool>, bool),
+    /// Perspective Crop blocks File and Window rows once a complete quad exists.
+    perspective_crop: bool,
     /// Mask targets the rules fill into a command's target, and a multi-channel colour target.
     targets: (bool, bool, bool, bool),
     /// Symmetry › Transform.
@@ -136,8 +138,12 @@ struct UiRuleFacts<'a> {
 /// The shell's state the rows show beside the rules: ticks, labels and the lists they name.
 #[derive(MemoProps)]
 struct ShownFacts<'a> {
+    /// Transform menu ticks can change without changing the document or opening a box.
+    last_transform_mode: Option<String>,
+    move_transform_controls: bool,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    artboard_names_hidden: bool,
     /// The options, status, menu and contextual task bars.
     bars: (bool, bool, bool, bool),
     palette: bool,
@@ -171,8 +177,11 @@ impl<'a> MenuFacts<'a> {
                 favorite_themes: &prefs.interface.favorite_themes,
             },
             shown: ShownFacts {
+                last_transform_mode: super::state::last_transform_mode(app),
+                move_transform_controls: ui.tool_options.move_show_transform,
                 extras: ui.extras,
                 view: &ui.view,
+                artboard_names_hidden: prefs.artboard_names_hidden,
                 bars: (ui.panels.options_bar, ui.panels.status_bar, ui.panels.menu_bar, ui.panels.context_task_bar),
                 palette: ui.palette.open,
                 theme: (ui.theme.id().as_str(), ui.theme.is_dark()),
@@ -244,6 +253,7 @@ impl<'a> RuleFacts<'a> {
                 text_edit: ui.text_edit.as_ref(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
+                perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),
                 targets: (app.filter_mask_targeted(), app.vector_mask_targeted(), app.layer_mask_targeted(), crate::canvas::multiple_color_target(app)),
                 symmetry: crate::symmetry_ui::can_transform(app),
                 modal: (
@@ -273,8 +283,10 @@ const OTHER_PANELS: [&str; 6] = ["dock", "tools", "options", "modifierKeys", cra
 fn window_ticks(app: &PhotocraftApp) -> Arc<Vec<bool>> {
     let key = (app.ui.docking.revision(), app.ui.flyout.as_deref());
     craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-window-ticks"), &key, || {
-        let registry = crate::panels::registry::PANELS.iter().map(|panel| crate::panel_docking::is_checked(app, panel.id));
-        let others = OTHER_PANELS.iter().flat_map(|panel| [crate::panel_docking::is_checked(app, panel), crate::panel_docking::is_shown(app, panel)]);
+        let registry = crate::panels::registry::PANELS.iter().map(|panel| crate::panel_docking::window_menu_checked(app, panel.id));
+        let others = OTHER_PANELS.iter().flat_map(|panel| {
+            [crate::panel_docking::is_checked(app, panel), crate::panel_docking::window_menu_checked(app, panel), crate::panel_docking::is_shown(app, panel)]
+        });
         registry.chain(others).collect()
     })
 }

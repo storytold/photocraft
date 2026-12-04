@@ -1,8 +1,8 @@
 //! Reset Tool and Reset All Tools (#2825), as in Photoshop: right-click the tool icon at the far
 //! left of the options bar. Reset Tool puts the current tool's options back to their defaults
 //! (all but the few it keeps, [`kept_by_reset_tool`]);
-//! Reset All Tools asks first ("Reset all tools to their default settings?"), then resets every
-//! tool's options.
+//! Reset All Tools asks first ("Restore the defaults for every tool?", under the app's name with
+//! a warning icon), then resets every tool's options.
 //!
 //! Both are shell commands (`tool.reset`, `tool.resetAll`) that the control channel can run.
 //! `tool.resetAll` opens the confirmation as a hosted prompt (`ui.dialog.confirm` /
@@ -20,6 +20,7 @@
 //! others), keeping the colours. Tools without options (Rotate View, Ruler, Note, …) have
 //! nothing to reset.
 
+use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use serde_json::{Value, json};
 
@@ -45,8 +46,9 @@ pub fn invoke(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Resul
             Some(Ok(json!({"reset": "all"})))
         }
         RESET_ALL => {
-            let prompt = StandardPrompt::custom(tl!("Reset all tools to their default settings?"))
-                .title(tl!("Reset All Tools"))
+            let prompt = StandardPrompt::custom(tl!("Restore the defaults for every tool?"))
+                .title(tl!("PhotoCraft"))
+                .icon(IconId::new("warning"))
                 .button(PromptChoice::Proceed, tl!("OK"))
                 .button(PromptChoice::Cancel, tl!("Cancel"))
                 .tag(ResetAllTools);
@@ -74,6 +76,9 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 
 /// Reset Tool: `tool`'s options, its selection mode and its brush.
 fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
+    if tool == Tool::Move {
+        crate::transform_tool::set_reference_point(app, false);
+    }
     if tool == Tool::Frame {
         crate::frame_tool::clear(app);
         app.ui.frame_tool = Default::default();
@@ -91,9 +96,9 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         crate::paint_mouse::sync_tool_brush(app);
         app.ui.tool_brushes.retain(|(t, _)| *t != tool);
         // Reset the tip but keep Pressure for Size and Pressure for Opacity for the Eraser
-        // (#17700) and Art History Brush (#18335). Background Eraser keeps only Size (#18058).
+        // (#17700), Pencil (#17768) and Art History Brush (#18335). Background Eraser keeps only Size (#18058).
         let brush = &app.session.tools.brush;
-        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush);
+        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush | Tool::Pencil);
         let size = (keep_opacity || tool == Tool::BackgroundEraser).then_some(brush.pressure_size);
         let opacity = keep_opacity.then_some(brush.pressure_opacity);
         reset_session_brush(app);
@@ -108,12 +113,19 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
 
 /// Reset All Tools: every option except Zoom In/Out, the selection mode and every tool's brush.
 fn reset_all(app: &mut PhotocraftApp) {
+    crate::transform_tool::set_reference_point(app, false);
     crate::frame_tool::clear(app);
     app.ui.frame_tool = Default::default();
     let zoom_in = app.ui.tool_options.zoom_in;
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
     app.ui.artboard_tool = Default::default();
     app.ui.selection_mode = 0;
+    // Toolbar slots show each group's default tool again (#18193).
+    app.ui.group_tools.clear();
+    app.prefs_rt.group_tools = Some(Vec::new());
+    if app.session.prefs().group_tools.as_array().is_some_and(|a| !a.is_empty()) {
+        app.session.prefs.remember(|p| p.group_tools = json!([]));
+    }
     reset_session_brush(app);
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
@@ -157,8 +169,8 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
         return;
     };
     // Move's `transform` section also holds Free Transform's Legacy choice, the W/H link and the
-    // size unit, which Reset Tool never touched: only the reference point, relative position and
-    // interpolation go back.
+    // size unit, which Reset Tool never touched: relative position and interpolation go back
+    // here, and reset_tool handles the shared visibility preference.
     let transform_before = (tool == Tool::Move).then(|| o.transform.clone());
     for k in keys.iter().filter(|k| !kept.contains(k)) {
         if let Some(v) = d.get(*k) {
@@ -248,7 +260,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Hand => reset!(hand_scroll_all),
         Tool::SpotHealing => reset!(spot_type),
         Tool::Healing => reset!(clone_aligned, clone_sample, healing_replace),
-        Tool::Patch => reset!(patch_mode, patch_content_aware, patch_structure, patch_color),
+        Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
         Tool::ContentAwareMove => reset!(cam_mode, cam_structure, cam_color, cam_transform_on_drop),
         Tool::RedEye => reset!(red_eye_pupil_size, red_eye_darken),
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
@@ -413,13 +425,16 @@ mod tests {
     /// the `transform` section.
     #[test]
     fn reset_tool_on_move_keeps_the_transform_choices_it_never_reset() {
-        let mut o = ToolOptions::default();
-        o.transform.show_reference_point = true;
-        o.transform.relative_position = true;
-        o.transform.legacy = true;
-        o.transform.aspect_linked = false;
-        reset_options(&mut o, Tool::Move);
-        assert!(!o.transform.show_reference_point && !o.transform.relative_position);
+        let mut app = app();
+        app.ui.tool = Tool::Move;
+        app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": true})).unwrap();
+        app.ui.tool_options.transform.relative_position = true;
+        app.ui.tool_options.transform.legacy = true;
+        app.ui.tool_options.transform.aspect_linked = false;
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, RESET, json!({})).unwrap();
+        let o = &app.ui.tool_options;
+        assert!(!app.session.prefs().tools.show_reference_point && !o.transform.relative_position);
         assert!(o.transform.legacy && !o.transform.aspect_linked);
     }
 
@@ -493,6 +508,10 @@ mod eraser_reset_keeps_pressure_tests;
 mod art_history_reset_keeps_pressure_tests;
 
 #[cfg(test)]
+#[path = "pencil_reset_keeps_pressure_tests.rs"]
+mod pencil_reset_keeps_pressure_tests;
+
+#[cfg(test)]
 #[path = "bg_eraser_reset_pressure_tests.rs"]
 mod bg_eraser_reset_pressure_tests;
 
@@ -503,3 +522,11 @@ mod zoom_reset_all_keeps_mode_tests;
 #[cfg(test)]
 #[path = "pencil_default_pressure_tests.rs"]
 mod pencil_default_pressure_tests;
+
+#[cfg(test)]
+#[path = "../reset_all_tools_alert_tests.rs"]
+mod reset_all_tools_alert_tests;
+
+#[cfg(test)]
+#[path = "reset_all_tools_toolbar_slots_tests.rs"]
+mod reset_all_tools_toolbar_slots_tests;

@@ -543,6 +543,20 @@ fn label(id: &str) -> String {
         .to_string()
 }
 
+/// With document windows in play, unfocused View shortcuts in the main window use the active
+/// document's canvas. The runtime still prefers the actual focused component.
+pub(crate) fn update_view_shortcut_target(app: &PhotocraftApp, ctx: &egui::Context) {
+    use crate::canvas::document_display::CanvasHost;
+
+    let target = app
+        .session
+        .active_index()
+        .filter(|_| !app.ui.document_windows.floating.is_empty())
+        .map(|index| CanvasHost::primary(app, index))
+        .map_or(egui::Id::NULL, CanvasHost::canvas_id);
+    craft::ui::runtime::commands::note_page_root(ctx, egui::ViewportId::ROOT, target);
+}
+
 /// The runtime's command for the row `id` of [`RUNTIME_COMMANDS`], fired as its chord fires it: `None` for any
 /// other id, else whether the runtime took it (a canvas will run a view command).
 pub(crate) fn fire_bridged(ctx: &egui::Context, id: &str) -> Option<bool> {
@@ -730,6 +744,10 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
             app.ui.tool_options.magnetic.step_width(by, shift);
             return;
         }
+    }
+    // The Eraser's Block mode ignores the brush size and hardness keys (#17695).
+    if crate::eraser_ui::block_mode_ignores_key(app, id) {
+        return;
     }
     if id == EditCommands::Delete.id() {
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:

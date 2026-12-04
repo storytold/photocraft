@@ -135,9 +135,32 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
 /// Issue #12: every adjustment kind, on a new document at 8/16/32 bits and in RGB, Grayscale,
 /// CMYK and Lab, opens its Properties editor and takes an edit through real input without
 /// panicking; slider kinds commit exactly one history step per gesture and end the preview with it.
-#[test]
-fn every_adjustment_layer_edits_through_properties() {
-    for (mode, depth) in [("rgb", 8), ("rgb", 16), ("rgb", 32), ("gray", 8), ("cmyk", 8), ("lab", 16)] {
+///
+/// One test per document setting: the 96 cases in one test ran serially for 100 to 240 s on the
+/// loaded Linux gate and hit the 600 s kill when the pod was slower (main runs 46778374176,
+/// 47023295213). Split, the settings run in parallel and each fits; every case still runs.
+mod every_adjustment_layer_edits_through_properties {
+    use super::*;
+
+    macro_rules! settings {
+        ($($name:ident: $mode:literal, $depth:literal;)*) => {$(
+            #[test]
+            fn $name() {
+                every_kind_edits_through_properties($mode, $depth);
+            }
+        )*};
+    }
+
+    settings! {
+        rgb_8: "rgb", 8;
+        rgb_16: "rgb", 16;
+        rgb_32: "rgb", 32;
+        gray_8: "gray", 8;
+        cmyk_8: "cmyk", 8;
+        lab_16: "lab", 16;
+    }
+
+    fn every_kind_edits_through_properties(mode: &str, depth: u32) {
         // One app per document setting, not one per kind: each kind deletes the previous kind's layer and adds its
         // own over the same two-tone background, so its editor opens on the stack a fresh app had (the Properties
         // session is per layer, `PropertiesAdjust::new`). Every kind still runs in every mode and depth: the
