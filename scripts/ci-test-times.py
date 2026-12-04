@@ -19,6 +19,7 @@ the build job plans the other shards with them.
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -151,19 +152,23 @@ def run_id(value):
     return int(value)
 
 
-def gh_run(repo, number):
+def gh_env(repo):
+    # The repository goes to `gh` in its environment, not its argument list.
     owner, name = repo
+    return {**os.environ, 'GH_REPO': f'{owner}/{name}'}
+
+
+def gh_run(repo, number):
     return subprocess.run(
-        ['gh', 'run', 'view', '--repo', f'{owner}/{name}', '--json', 'databaseId,event,headBranch,status,jobs', '--', str(number)],
-        check=True, capture_output=True, text=True,
+        ['gh', 'run', 'view', '--json', 'databaseId,event,headBranch,status,jobs', '--', str(number)],
+        check=True, capture_output=True, text=True, env=gh_env(repo),
     ).stdout
 
 
 def gh_job(repo, number):
-    owner, name = repo
     return subprocess.run(
-        ['gh', 'run', 'view', '--repo', f'{owner}/{name}', '--job', str(number), '--log'],
-        check=True, capture_output=True, text=True,
+        ['gh', 'run', 'view', '--job', str(number), '--log'],
+        check=True, capture_output=True, text=True, env=gh_env(repo),
     ).stdout
 
 
