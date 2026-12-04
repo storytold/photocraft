@@ -6,9 +6,10 @@
 //! edits with the same key into one step, see `Session::execute`) and Undo takes back the run.
 //!
 //! A run lasts while each nudge comes within the Tools › Nudge Bundle Pause of the one before it
-//! (longer than a key's auto-repeat delay, so a held key is one run) and nothing else happened
-//! to the document in between: another edit, an Undo or Redo, a different layer selected or a
-//! save each end it. Tools › Bundle Arrow-Key Nudges off gives every press its own state.
+//! (by default five seconds: longer than a key's auto-repeat delay, so a held key is one run, and
+//! than a look at the picture between taps, #18141) and nothing else happened in between: another
+//! edit, an Undo or Redo, a different layer selected, a save or a click on the canvas each end it.
+//! Tools › Bundle Arrow-Key Nudges off gives every press its own state.
 //!
 //! [`NudgeBundle`] only decides which run a nudge belongs to; it reads the clock from the key
 //! handlers ([`NudgeBundle::now`]) and the document from the caller, so it is tested without egui.
@@ -109,6 +110,16 @@ pub(crate) fn run(app: &mut PhotocraftApp, what: &str, id: &str, mut params: Val
     }
     result
 }
+
+/// A press on the canvas ends the run of nudges, even one that changes nothing in the document
+/// (#18141): the next nudge is a History state of its own.
+pub(crate) fn note_canvas_press(app: &mut PhotocraftApp) {
+    app.nudge_bundle.reset();
+}
+
+#[cfg(test)]
+#[path = "nudge_bundle_pause_tests.rs"]
+mod pause_tests;
 
 #[cfg(test)]
 mod tests {

@@ -112,6 +112,23 @@ pub(crate) fn pane_views(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(ViewKey
     )
 }
 
+/// The inactive document whose main canvas owns a context request in a tiled arrangement.
+pub(super) fn inactive_tiled_document(app: &PhotocraftApp, canvas: egui::Id) -> Option<usize> {
+    let windows = &app.ui.document_windows;
+    let tiled = matches!(windows.arrangement, Some(Arrangement::Tile | Arrangement::TileAllVertically | Arrangement::TileAllHorizontally));
+    if !tiled || windows.docked.len() < 2 {
+        return None;
+    }
+    let active = app.session.active_index()?;
+    windows
+        .docked
+        .iter()
+        .filter_map(|group| group.shown.or_else(|| group.documents.first().copied()))
+        .filter_map(|key| Some((key, document_index(app, key.doc)?)))
+        .find(|&(key, idx)| idx != active && CanvasHost { view: key.view, ..CanvasHost::main(idx) }.canvas_id() == canvas)
+        .map(|(_, idx)| idx)
+}
+
 /// The arranged canvases' display and drop areas, inside any title and status bars.
 pub(crate) fn arranged_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usize, Rect)>> {
     Some(arranged_view_cells(app, rect)?.into_iter().map(|(_, d, cell)| (d, cell)).collect())
@@ -339,6 +356,11 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
         }
     }
     if let Some(key) = selected {
+        // The tiles drew before the press activated another one: run the pass again, so this frame already shows the
+        // contextual task bar on the new active tile and not on the tile that was active.
+        if key != active_key {
+            ui.ctx().request_discard("a pressed tile became the active document");
+        }
         activate_view(app, key);
     }
     // A clean document can leave the session immediately, so close only after the pane indices were used.
@@ -355,3 +377,7 @@ mod arrange_keeps_zoom_tests;
 #[cfg(test)]
 #[path = "arrange_new_window_tab_tests.rs"]
 mod arrange_new_window_tab_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_inactive_right_click_tests.rs"]
+mod eyedropper_inactive_right_click_tests;

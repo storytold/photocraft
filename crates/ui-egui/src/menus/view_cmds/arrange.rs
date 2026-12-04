@@ -197,7 +197,13 @@ fn match_views(app: &mut PhotocraftApp, zoom: bool, loc: bool, rot: bool) -> Res
             v.zoom = ZoomScheme::PHOTOSHOP.clamp(f64::from(src.zoom), craft::behavior::kurbo::Size::new(f64::from(w), f64::from(h))) as f32;
         }
         if loc {
-            v.center = src.center;
+            let source = sizes[i];
+            let target = sizes.get(d).copied().unwrap_or(v.doc_size);
+            v.center = std::array::from_fn(|axis| {
+                let (from, to) = (source[axis], target[axis]);
+                let center = src.center[axis];
+                if from == to || from == 0 || to == 0 { center } else { (f64::from(center) / f64::from(from) * f64::from(to)) as f32 }
+            });
         }
         if rot && !(crop && d == i) {
             v.rotation = rotation;
@@ -225,3 +231,7 @@ pub(crate) fn document_is_floating(app: &PhotocraftApp, doc: DocId) -> bool {
     windows.floating.iter().any(|(group, _)| group.documents.iter().any(|key| key.doc == doc))
         && !windows.docked.iter().any(|group| group.documents.iter().any(|key| key.doc == doc))
 }
+
+#[cfg(test)]
+#[path = "../arrange_match_location_fraction_tests.rs"]
+mod arrange_match_location_fraction_tests;
