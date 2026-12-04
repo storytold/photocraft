@@ -551,7 +551,18 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let w = doc.size.width as usize;
         let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
-        single_layer(doc, active, ColorMode::Indexed, &px, if transparent.is_some() { "Index" } else { "Background" }, transparent.is_none());
+        let index_background = transparent.is_some() && kind == PaletteKind::Exact;
+        single_layer(
+            doc,
+            active,
+            ColorMode::Indexed,
+            &px,
+            if transparent.is_some() { "Index" } else { "Background" },
+            transparent.is_none() || index_background,
+        );
+        if index_background && let Some(layer) = doc.layers.first_mut() {
+            layer.locks.artboard = true;
+        }
         doc.color_table = Some(ColorTable { colors: pal.clone(), transparent: transparent.map(|t| t as u8) });
         // Each pixel's index is known here: keep it for Color Table (#14342).
         let bounds = doc.bounds();
@@ -1007,3 +1018,7 @@ mod color_table_presets_tests;
 #[cfg(test)]
 #[path = "crop_32bit_turn_tests.rs"]
 mod crop_32bit_turn_tests;
+
+#[cfg(test)]
+#[path = "../indexed_index_layer_tests.rs"]
+mod indexed_index_layer_tests;
