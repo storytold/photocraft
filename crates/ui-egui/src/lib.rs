@@ -379,6 +379,8 @@ pub struct PhotocraftApp {
     pub(crate) move_preview: Option<move_ui::MovePreview>,
     /// Move tool › Show Highlight on Rollover: the last hover answer (`move_hover`).
     pub(crate) move_hover: Option<move_hover::Hover>,
+    /// Move tool › Show Previous / Next Layer Boundary: where the keys left the outline (`move_hover`).
+    pub(crate) move_boundary: Option<move_hover::Cycle>,
     /// Smart Guides distances shown with ⌘ held over the canvas: the last answer (`move_distance`).
     pub(crate) move_distance: Option<move_distance::Cache>,
     /// Object Selection › Object Finder: the hover preview (`object_finder`).

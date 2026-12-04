@@ -76,6 +76,7 @@ impl PhotocraftApp {
             preset_art: Default::default(),
             move_preview: None,
             move_hover: None,
+            move_boundary: None,
             move_distance: None,
             object_finder: None,
             blend_preview: None,
