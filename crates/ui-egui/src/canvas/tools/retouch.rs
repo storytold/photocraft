@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use craft::behavior::PointerButton;
-use craft::behavior::cursor::{Cursor, CursorIcon, PaintedCursor};
+use craft::behavior::cursor::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::behavior::geometry::SelectionOperation;
 use craft::behavior::kurbo::Point;
 use craft::behavior::value::CancelReason;
@@ -270,8 +270,11 @@ impl CanvasTool for RetouchTool<'_> {
 
     /// Object Selection's own pointer (`cursor_policy::object_selection_cursor`: no badge for the keys, #12865), and
     /// for Patch and Content-Aware Move the crosshair with the badge of the patch drag or the outline's operation
-    /// (`tool_feedback::patch_badge`). A gesture keeps what its press decided. Where an Object Selection press would
-    /// drag the outline, and while it does, the marquee's move cursor.
+    /// (`tool_feedback::patch_badge`). With no badge they show their own pointer, the arrow with the tool's icon below
+    /// right of it and the hotspot on the arrow's tip (#16823), except Content-Aware Move over the selection it would
+    /// drag, which keeps the plain crosshair; Precise Other Cursors (or Caps Lock) give the crosshair. A gesture keeps
+    /// what its press decided. Where an Object Selection press would drag the outline, and while it does, the
+    /// marquee's move cursor.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
         {
             let mut state = self.state.borrow_mut();
@@ -288,13 +291,24 @@ impl CanvasTool for RetouchTool<'_> {
             let bar = self.scope.with_app(|app| tool_feedback::selection_op(Tool::ObjectSelection, app.ui.selection_mode, Mods::NONE, true).badge());
             return crate::canvas::cursor_policy::object_selection_cursor(bar, cx.precise());
         }
-        let badge = self.scope.with_app(|app| match self.tool {
-            Tool::Patch | Tool::ContentAwareMove => {
-                state.lasso.outline_operation().map_or_else(|| at.and_then(|at| tool_feedback::patch_badge(app, at, press, cx.mods)), |op| op.badge())
-            }
-            _ => None,
+        let (badge, own) = self.scope.with_app(|app| match self.tool {
+            Tool::Patch | Tool::ContentAwareMove => match state.lasso.outline_operation() {
+                Some(op) => (op.badge(), true),
+                None => {
+                    let drags = at.is_some_and(|at| {
+                        let (at, mods) = press.unwrap_or((at, cx.mods));
+                        crate::retouch_ui::patch_drags_selection(app, at, mods)
+                    });
+                    (at.and_then(|at| tool_feedback::patch_badge(app, at, press, cx.mods)), !drags)
+                }
+            },
+            _ => (None, false),
         });
-        badge.map_or(Cursor::Painted(PaintedCursor::Crosshair), |badge| PaintedCursor::badged(CursorIcon::Crosshair, badge).into())
+        match badge {
+            Some(badge) => PaintedCursor::badged(CursorIcon::Crosshair, badge).into(),
+            None if own && !cx.precise() => Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(self.tool))),
+            None => Cursor::Painted(PaintedCursor::Crosshair),
+        }
     }
 
     /// Object Selection's outline drag takes every move from the press, as the marquee's own does; the Patch and
@@ -343,3 +357,7 @@ impl CanvasTool for SourceTool<'_> {
         ToolPath::Freehand("the source is picked with the pointer")
     }
 }
+
+#[cfg(test)]
+#[path = "../tool_icon_cursor_tests.rs"]
+mod tool_icon_cursor_tests;
