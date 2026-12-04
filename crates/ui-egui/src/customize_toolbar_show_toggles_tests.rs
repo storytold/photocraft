@@ -215,9 +215,10 @@ fn control_ok(app: &mut PhotocraftApp, params: Value) -> bool {
 
 /// Open the Edit Toolbar drawer the way the Edit menu does, which is the route left when the rail
 /// draws no "..." slot.
-fn open_drawer_through_the_menu(app: &mut PhotocraftApp) {
-    let ctx = app.ctx().clone();
-    crate::menus::invoke(app, &ctx, "edit.toolbar", json!({})).unwrap();
+/// Opens the Edit Toolbar drawer the way the rail's "..." button does. Edit > Toolbar opens the
+/// Customize Toolbar dialog instead (#14616).
+fn open_drawer(app: &mut PhotocraftApp) {
+    crate::panels::toolbar::open_drawer(app);
 }
 
 /// The rail's kept height, measured `width` wide on every pass after the first.
@@ -288,9 +289,14 @@ fn the_toolbar_column_stays_settable_when_no_extra_item_is_drawn() {
 fn the_drawer_opens_and_closes_with_the_slot_hidden() {
     let mut app = doc_app();
     app.run("edit.toolbar", all_flags(false)).unwrap();
-    open_drawer_through_the_menu(&mut app);
+    let ctx = app.ctx().clone();
+    let reply = crate::menus::invoke(&mut app, &ctx, "edit.toolbar", json!({})).unwrap();
+    let want = reply["dialog"].as_str().expect("Edit > Toolbar still opens the toolbar's editing with no \"...\" slot").to_owned();
+    let dialog = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|d| d.value().to_string() == want).expect("the dialog is open");
+    crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+    open_drawer(&mut app);
     let mut harness = app_harness(app);
-    assert!(harness.state().ui.toolbar_drawer, "Edit > Toolbar opens the drawer with no \"...\" slot to open it");
+    assert!(harness.state().ui.toolbar_drawer, "the drawer opens with no \"...\" slot drawn");
     for probe in ["Edit Toolbar", "All Tools", "Restore Defaults"] {
         assert!(shows(&harness, probe), "{probe}: the drawer is drawn beside the rail");
     }
@@ -304,7 +310,7 @@ fn the_drawer_opens_and_closes_with_the_slot_hidden() {
 fn the_drawer_defaults_button_turns_the_hidden_items_back_on() {
     let mut app = doc_app();
     app.run("edit.toolbar", flag_params("showColors", false)).unwrap();
-    open_drawer_through_the_menu(&mut app);
+    open_drawer(&mut app);
     let mut harness = app_harness(app);
     assert!(!shows(&harness, "Switch Foreground and Background Colors"), "the chips are hidden first");
     assert!(shows(&harness, "All Tools") && shows(&harness, "Restore Defaults"), "the drawer is open and offers its defaults button");
