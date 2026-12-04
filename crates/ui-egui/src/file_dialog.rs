@@ -10,13 +10,16 @@
 //! on macOS, ran AppKit's modal loop inside winit's event handler, which aborts the app when
 //! another event arrives (#673).
 //!
-//! One dialog at a time: asking while one is open is refused.
+//! One dialog at a time: asking while one is open is refused. On Linux, the user can move the
+//! pending request into PhotoCraft if the system dialog is out of sight.
 
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::PickId;
 use craft::host::{PickKind, PickRequest, Picked};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
@@ -91,6 +94,10 @@ pub(crate) struct Pending {
     /// The service's ticket for the pick.
     #[cfg(not(target_arch = "wasm32"))]
     id: PickId,
+    #[cfg(not(target_arch = "wasm32"))]
+    request: PickRequest,
+    #[cfg(not(target_arch = "wasm32"))]
+    recovery: Option<DialogId>,
     /// The web dialog's answer.
     #[cfg(target_arch = "wasm32")]
     answer: std::sync::mpsc::Receiver<Option<FileDialogAnswer>>,
@@ -131,6 +138,10 @@ impl PhotocraftApp {
     /// with its reason, neither reaching `then`.
     pub(crate) fn ask_file(&mut self, request: PickRequest, then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static) -> Result<Value, String> {
         if self.file_dialog.is_some() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if cfg!(target_os = "linux") && self.services.file_panels.is_some() {
+                self.offer_file_dialog_recovery();
+            }
             return Err("a file dialog is already open".into());
         }
         let kind = match request.kind {
@@ -163,8 +174,8 @@ impl PhotocraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn start_pick(&mut self, request: PickRequest, then: Then) -> Result<Pending, String> {
         // PLAN: hub-w1's `Framework` has no accessor for the host's `Files`; `Framework::files(&self) -> &dyn Files` (the host's) is assumed.
-        let id = self.framework.files().pick(request);
-        Ok(Pending { id, then })
+        let id = self.framework.files().pick(request.clone());
+        Ok(Pending { id, request, recovery: None, then })
     }
 
     /// Shows the web dialog of [`Services::file_dialog`](crate::Services::file_dialog) for
@@ -183,6 +194,40 @@ impl PhotocraftApp {
     fn take_picked(&mut self) -> Option<Picked> {
         let id = self.file_dialog.as_ref()?.id;
         self.framework.files().take_answer(id)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offer_file_dialog_recovery(&mut self) {
+        let Some(pending) = self.file_dialog.as_mut() else { return };
+        let dialogs = &mut self.framework.dialogs;
+        if pending.recovery.is_some() || pending.request.fallback || dialogs.is_open::<craft::dialogs::ui::FileChooser>() {
+            return;
+        }
+        let prompt = StandardPrompt::custom(tl!(
+            "If you can't see the system file picker, you can continue in PhotoCraft. Its file picker shows only folders PhotoCraft already has access to."
+        ))
+        .title(tl!("File Picker"))
+        .button(PromptChoice::Proceed, tl!("Use PhotoCraft File Picker"))
+        .button(PromptChoice::Cancel, tl!("Keep Waiting"))
+        .instance(("file-dialog-recovery", pending.id.0));
+        pending.recovery = dialogs.open_unless_open(prompt).ok();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_file_dialog_recovery(&mut self) {
+        let Some(pending) = self.file_dialog.as_mut() else { return };
+        let Some(dialog) = pending.recovery else { return };
+        let Some(answer) = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog) else { return };
+        pending.recovery = None;
+        if let DialogResult::Ok(answer) = answer
+            && answer.choice == PromptChoice::Proceed
+        {
+            // The old picker may still be on screen. Its answer must not run the original action.
+            let files = self.framework.files();
+            files.forget(pending.id);
+            pending.request.fallback = true;
+            pending.id = files.pick(pending.request.clone());
+        }
     }
 
     /// The answer of the web dialog in progress, once it has come.
@@ -534,15 +579,25 @@ impl PhotocraftApp {
     /// Called every frame: continues the action that asked once the file service has the answer.
     /// Its errors go to the status bar.
     pub fn poll_file_dialog(&mut self) {
-        let Some(picked) = self.take_picked() else { return };
-        let _ = self.finish_file_dialog(picked);
+        if let Some(picked) = self.take_picked() {
+            let _ = self.finish_file_dialog(picked);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_file_dialog_recovery();
     }
 
     /// Ends the file dialog in progress: its action continues with `picked`, and its errors go to
     /// the status bar. Returns the action's result.
     fn finish_file_dialog(&mut self, picked: Picked) -> Result<Value, String> {
-        let Some(Pending { then, .. }) = self.file_dialog.take() else { return Err(CANCELLED.into()) };
-        let r = then(self, picked);
+        let Some(pending) = self.file_dialog.take() else { return Err(CANCELLED.into()) };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dialog) = pending.recovery {
+            let ctx = self.ctx().clone();
+            self.framework.dialogs.cancel_by_id(&ctx, dialog);
+            let _ = self.framework.dialogs.take_by_id::<StandardPrompt>(dialog);
+        }
+        let r = (pending.then)(self, picked);
         if let Err(e) = &r
             && e != CANCELLED
         {
