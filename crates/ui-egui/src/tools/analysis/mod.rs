@@ -36,6 +36,9 @@ mod sampler_menu_tests;
 mod data_points_submenu_tests;
 
 #[cfg(test)]
+mod scale_submenu_tests;
+
+#[cfg(test)]
 #[path = "../count_readout_tests.rs"]
 mod count_readout_tests;
 
@@ -96,6 +99,9 @@ pub struct AnalysisUi {
     pub note_color: [f32; 3],
     /// Ruler options bar: show values in the measurement scale's units.
     pub use_measurement_scale: bool,
+    /// The Info panel and canvas hide sampler readouts and marks for this app session.
+    #[serde(skip)]
+    pub(crate) hide_color_samplers: bool,
 }
 
 impl Default for AnalysisUi {
@@ -107,15 +113,18 @@ impl Default for AnalysisUi {
             note_author: String::new(),
             note_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
             use_measurement_scale: false,
+            hide_color_samplers: false,
         }
     }
 }
 
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
+pub(crate) const SET_SCALE: &str = "image.analysis.setMeasurementScale";
+pub(crate) const DEFAULT_SCALE: &str = "image.analysis.setMeasurementScale.default";
 
 /// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
-    PANELS.contains(&id)
+    id == DEFAULT_SCALE || PANELS.contains(&id)
 }
 
 /// Menu state for the Analysis front ends that act differently from their headless commands.
@@ -124,6 +133,7 @@ pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // These menu items choose a tool; their engine counterparts read or edit a document.
         "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
         "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
+        DEFAULT_SCALE => Some(app.session.is_enabled(SET_SCALE)),
         _ if handles(id) => Some(true),
         _ => None,
     }
@@ -132,12 +142,14 @@ pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 /// The check mark of a menu item of this module.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
-        "window.panel.measurementLog" => Some(crate::panel_docking::is_shown(app, MEASUREMENT_LOG)),
-        "window.panel.notes" => Some(crate::panel_docking::is_shown(app, NOTES)),
+        // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
+        "window.panel.measurementLog" => Some(crate::panel_docking::window_menu_checked(app, MEASUREMENT_LOG)),
+        "window.panel.notes" => Some(crate::panel_docking::window_menu_checked(app, NOTES)),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
         // The data point set is always Custom until named presets are supported.
         "image.analysis.selectDataPoints" => Some(true),
+        DEFAULT_SCALE | SET_SCALE => Some(app.session.active().is_some_and(|doc| doc.doc.measurement.scale.is_default() == (id == DEFAULT_SCALE))),
         _ => {
             // View › Proof Setup simulations: checked while that proof is shown.
             // A check item with no document too: an item's kind never changes (native menus).
@@ -175,7 +187,8 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         }
         // PLAN: the dialog names in the reply are assumed; `dialogs::open` is `Result<DialogId, String>` (shared.md) and
         // seeds the scale and marker dialogs from the active document.
-        "image.analysis.setMeasurementScale" => {
+        DEFAULT_SCALE => app.run(SET_SCALE, json!({"preset": "default"})),
+        SET_SCALE => {
             app.session.active()?;
             dialogs::open(app, dialogs::Kind::Scale).map(|_| json!({"dialog": "measurementScale"}))
         }

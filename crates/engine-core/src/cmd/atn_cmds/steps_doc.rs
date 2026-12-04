@@ -57,7 +57,8 @@ fn path_extension(path: &str) -> Option<String> {
 /// `save`: a plain Save, or a Save As (`As` format, `In` destination, `Cpy` As a Copy).
 /// A destination that is a file of the recorded format imports with its path. "Save in
 /// directory" (`DIDr`, recorded when the suggested name was kept) imports as a folder step, so
-/// playback saves each document under its own name in that folder (#5305). Anything else (a
+/// playback saves each document under its own name in that folder (#5305). Photoshop CS6 writes
+/// no `DIDr` there: its `In` is the folder ending with a path separator (#17197). Anything else (a
 /// missing or unknown format, a mismatched extension, a copy into a folder) stays a kept
 /// Photoshop step, so playback stops before writing rather than saving over the played file
 /// (#7102).
@@ -71,7 +72,7 @@ pub(super) fn save_from(d: &Descriptor) -> Mapped {
     let Some(format) = get_obj(d, "As  ") else { return unsupported };
     let Some(path) = d.get("In  ").and_then(path_text) else { return unsupported };
     let class = trimmed(&format.class_id);
-    if get_bool(d, "DIDr") == Some(true) {
+    if get_bool(d, "DIDr") == Some(true) || (d.get("DIDr").is_none() && path.ends_with(['/', '\\'])) {
         // `In` is the folder alone. Save a Copy has no folder step: it stays kept.
         let Some(ext) = SAVE_FORMATS.iter().find(|(c, _)| *c == class).and_then(|(_, exts)| exts.first()) else { return unsupported };
         if get_bool(d, "Cpy ") == Some(true) {
@@ -131,9 +132,12 @@ pub(super) fn conditional_to(_: &str, p: &Value) -> Option<Descriptor> {
     for key in ["then", "else"] {
         if let Some(name) = jstr(p, key) {
             let mut items = vec![ReferenceItem::Name { class: class("Actn"), name: UnicodeString::new_nul(name) }];
-            let scope = if key == "then" { "thenSet" } else { "elseSet" };
-            if let Some(set) = jstr(p, scope).or_else(|| jstr(p, "set")) {
-                items.push(ReferenceItem::Name { class: class("ASet"), name: UnicodeString::new_nul(set) });
+            if let Some(scope) = crate::actions_edit_cmds::conditional_scope(p, key) {
+                items.push(match scope {
+                    Value::String(set) => ReferenceItem::Name { class: class("ASet"), name: UnicodeString::new_nul(set) },
+                    Value::Number(index) => ReferenceItem::Index { class: class("ASet"), index: u32::try_from(index.as_u64()?).ok()? },
+                    _ => return None,
+                });
             }
             d = d.with(key, D::Reference(items));
         }

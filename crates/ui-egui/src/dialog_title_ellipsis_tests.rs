@@ -35,7 +35,7 @@ fn dialog_titles_drop_the_menu_ellipsis() {
         ("New Group from Layers", |app| {
             crate::new_group_ui::open(app, crate::new_group_ui::FROM_LAYERS);
         }),
-        ("New Brush Preset", |app| {
+        ("New Brush", |app| {
             crate::brush_preset_dialog::open(app, None);
         }),
         // Layer › Duplicate Layer… names its window after what is selected (#16349).
