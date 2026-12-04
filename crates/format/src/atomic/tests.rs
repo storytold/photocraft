@@ -161,10 +161,8 @@ fn guarded_publication_keeps_the_writer_when_the_directory_flush_fails() {
     let directory = TempDir::new("guarded-publication-durability");
     let target = directory.0.join("guarded.pcraft");
     let fs = Faulty { fail_sync_dir: Some(Err(io::ErrorKind::Other)), ..Default::default() };
-    let (file, durability) = publish_with(&fs, NO_RETRY, &target, false, Some(&|| Ok(())), true, &mut |temp| {
-        write_bytes_to_new_file(temp, ORIGINAL, &|_| {}, true)
-    })
-    .unwrap();
+    let (file, durability) =
+        publish_with(&fs, NO_RETRY, &target, false, Some(&|| Ok(())), true, &mut |temp| write_bytes_to_new_file(temp, ORIGINAL, &|_| {}, true)).unwrap();
 
     assert!(durability.unwrap_err().to_string().contains("may not survive"));
     assert_eq!(file.metadata().unwrap().len(), ORIGINAL.len() as u64);
