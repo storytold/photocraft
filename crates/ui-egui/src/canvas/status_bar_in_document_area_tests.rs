@@ -1,5 +1,6 @@
 //! The single Status Bar follows the document area's dock bounds (#19805).
 
+use egui::accesskit::Role;
 use egui::{Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -16,7 +17,9 @@ fn invoke(h: &mut AppHarness, command: &str, params: Value) {
 }
 
 fn assert_document_status_bounds(h: &AppHarness) -> Rect {
-    let status = h.query_by_label("Status").expect("the status pane is visible").rect();
+    let pane = h.query_by_role_and_label(Role::Group, "Status").expect("the status pane is visible");
+    assert!(pane.query_by_role_and_label(Role::Status, "Status").is_some(), "the pane contains the accessible status bar");
+    let status = pane.rect();
     let canvas = h.state().last_canvas_rect;
     let window = h.ctx.content_rect();
     assert!((status.left() - canvas.left()).abs() <= 1.0, "Status starts at the document edge: {status:?}, {canvas:?}");

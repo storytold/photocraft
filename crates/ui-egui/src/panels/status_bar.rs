@@ -5,7 +5,7 @@ use craft::ui::bars::{Bar, BarKind, StatusItem, StatusMessage, StatusProgress, S
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PaneEdge, Props as _, ShellPane, ShowContainer as _};
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::commands::CommandRef;
-use craft::ui::runtime::env::{BodyMode, Env, ShellEntry};
+use craft::ui::runtime::env::{BodyMode, Env, Label, ShellEntry};
 use craft::ui::shell::{ShellRegion, ShellWords};
 use craft::ui::text::InvalidZoom;
 
@@ -84,9 +84,34 @@ pub(crate) fn document_area_status(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if !normal_body || !app.ui.panels.status_bar || app.home_screen_up() || uses_shell_slot(app) {
         return;
     }
-    let pane = ShellPane::new("document_status").edge(PaneEdge::Bottom).extent(env.tokens.size.bar.status);
     let label = env.words::<ShellWords>().status.clone();
-    ShellRegion::chrome(pane).label(label).show(ui, |ui, _| status_bar(app, ui));
+    let version = super::region_versions::status_bar(app);
+    // Reserve the bottom pane every pass, even when its chrome and controls replay.
+    egui::Panel::bottom(ui.id().with(("document_status", ui.is_sizing_pass())))
+        .frame(egui::Frame::NONE)
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_size(env.tokens.size.bar.status)
+        .show(ui, |ui| {
+            let props = StatusRegion { version, rect: ui.max_rect(), label, app };
+            let _ = MemoView::new("document_status", props, status_region).show(ui);
+        });
+}
+
+/// The document status pane, versioned like an AppShell status slot and replayable independently of the canvas.
+#[derive(MemoProps)]
+struct StatusRegion<'a> {
+    version: u64,
+    rect: egui::Rect,
+    label: Label,
+    #[memo_props(covered_by = "version", reason = "the status version holds the app data the bar shows")]
+    app: &'a mut PhotocraftApp,
+}
+
+fn status_region(region: &mut StatusRegion<'_>, ui: &mut egui::Ui) {
+    let pane = ShellPane::new("document_status").edge(PaneEdge::Bottom).at(region.rect);
+    ShellRegion::chrome(pane).label(region.label.clone()).show(ui, |ui, _| status_bar(region.app, ui));
+    ui.expand_to_include_rect(region.rect);
 }
 
 /// The status bar: the zoom readout of the active document and the latest status
