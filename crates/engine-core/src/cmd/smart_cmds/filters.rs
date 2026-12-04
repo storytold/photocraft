@@ -181,14 +181,20 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     // negative `mapDocument` (the dialog's "None"), names no map.
     let new_map_asked = crate::filters_ext::map_document(&new).is_some();
     let new_path = crate::filters_ext::map_path(&new).is_some();
-    let (displace, shape_params) = {
+    let (displace, edited_params) = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let sm = smart(doc, layer_param(s, p)?)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
         let nothing = json!({});
         let previous = if replace { &nothing } else { &f.params };
-        let shape_params = if f.command == "filter.blur.shapeBlur" { Some(edited_shape_params(s, previous, &new)?) } else { None };
-        (f.command == DISPLACE, shape_params)
+        let edited_params = if f.command == "filter.blur.shapeBlur" {
+            Some(edited_shape_params(s, previous, &new)?)
+        } else if f.command == crate::lens_cmds::LENS {
+            Some(crate::lens_cmds::edited_lens_params(s, &f.params, &new, replace)?)
+        } else {
+            None
+        };
+        (f.command == DISPLACE, edited_params)
     };
     let new_map = if displace && new_map_asked {
         // The old embedded map, if the edit passed it back, gives way to the one named.
@@ -211,7 +217,7 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         if f.command == photocraft_io::smart_map::UNSUPPORTED_FILTER {
             return Err(bad(CMD, "this smart filter isn't implemented in PhotoCraft: it is kept as is (it can be hidden, moved or deleted)"));
         }
-        if let Some(params) = shape_params {
+        if let Some(params) = edited_params {
             f.params = params;
         } else if replace {
             f.params = new;

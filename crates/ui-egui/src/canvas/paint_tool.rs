@@ -301,6 +301,14 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let secondary = if button == PointerButton::Secondary { secondary_takes(app, tool, mods) } else { SecondaryUse::None };
     // Shift+Alt+right: the HUD stays up until the button comes up.
     if secondary == SecondaryUse::Hud {
+        let on_image = app
+            .session
+            .active()
+            .is_some_and(|st| (0.0..f64::from(st.doc.size.width)).contains(&at[0]) && (0.0..f64::from(st.doc.size.height)).contains(&at[1]));
+        if !on_image {
+            // Spend the chord on the pasteboard without starting a gesture or opening a context menu.
+            return ToolAction::Done;
+        }
         crate::color_hud::open(app, [pointer.pos.x, pointer.pos.y], true);
         return ToolAction::Claimed;
     }
@@ -616,3 +624,7 @@ mod paint_bucket_release_tests;
 #[cfg(test)]
 #[path = "paint_tool_shift_drag_no_connect_tests.rs"]
 mod paint_tool_shift_drag_no_connect_tests;
+
+#[cfg(test)]
+#[path = "color_hud_pasteboard_tests.rs"]
+mod color_hud_pasteboard_tests;
