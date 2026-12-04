@@ -103,8 +103,9 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
                 _ => (0.0, 0.0, false),
             };
             let legacy = r.boolean("legacy", l0)?;
-            let (lo, hi) = if legacy { (-100.0, 100.0) } else { (-50.0, 100.0) };
-            Adjustment::BrightnessContrast { brightness: r.num("brightness", b0, -150.0, 150.0)?, contrast: r.num("contrast", c0, lo, hi)?, legacy }
+            // Use Legacy narrows Brightness to −100..100 and widens Contrast to −100..100.
+            let (b_lo, b_hi, c_lo) = if legacy { (-100.0, 100.0, -100.0) } else { (-150.0, 150.0, -50.0) };
+            Adjustment::BrightnessContrast { brightness: r.num("brightness", b0, b_lo, b_hi)?, contrast: r.num("contrast", c0, c_lo, 100.0)?, legacy }
         }
         "threshold" => {
             let l0 = match base {
@@ -1301,3 +1302,6 @@ pub fn user_keys(p: &Value) -> Map<String, Value> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod brightness_contrast_limits_tests;

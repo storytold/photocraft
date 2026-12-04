@@ -119,6 +119,7 @@ pub(crate) use textures::{damage_since, effect_reach, retain_gpu_documents, show
 use textures::{ensure_gpu, redraw_focus};
 #[cfg(test)]
 pub(crate) use tools::selection::floating_outline;
+pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
 
@@ -177,6 +178,10 @@ pub fn canvas_view(
     primary: bool,
 ) -> (View, craft::ui::canvas::CanvasOutput) {
     let ctx = ui.ctx().clone();
+    // What the canvas shows follows the pointer (the tool's cursor, the rulers' marks, the Info panel and status bar
+    // readouts), so every pointer move over it runs a pass; elsewhere a move that changes nothing runs none (#17148).
+    let on_screen = ctx.layer_transform_to_global(ui.layer_id()).map_or(rect, |to_screen| to_screen * rect);
+    craft::ui::runtime::pointer::follows_pointer(&ctx, on_screen);
     let idx = host.idx;
     // The primary canvas keeps its view in `app.ui.views`: the pass starts from the stored view and stores the one it
     // ends with, unless something stored another view while the pass ran (a tool's commit that moved it), which then
@@ -206,14 +211,6 @@ pub fn canvas_view(
         // A document switched while a button is down ends the gesture of the document it began on.
         tools::end_foreign_gesture(app, &ctx, doc.id.0);
     }
-    // Pen pressure/tilt for this frame's tool events (mouse = 1.0), unless Preferences › Tools › Use Tablet Pressure
-    // is off; the pen's eraser end selects the Eraser.
-    app.stylus.use_pressure = app.session.prefs().tools.use_tablet_pressure;
-    let curve = app.session.prefs().tools.pressure_curve.clone();
-    app.stylus.set_pressure_curve(&curve);
-    crate::stylus::Stylus::sync_eraser_tool(app);
-    // A Properties Levels/Curves eyedropper left behind by a tool or layer switch is dropped.
-    crate::layer_picker::prune(app);
     let flip = app.ui.view.flip_horizontal;
     let pass = document_display::CanvasPass { ctx: &ctx, host, doc: &doc, output, rect, ppp, flip, aspect };
     let shown = document_display::show(app, ui, &mut view, &pass);
@@ -242,10 +239,20 @@ mod pattern_drag_tests;
 mod tabs_tests;
 
 #[cfg(test)]
+#[path = "screen_mode_floating_documents_tests.rs"]
+mod screen_mode_floating_documents_tests;
+
+#[cfg(test)]
+mod canvas_settle_trials;
+
+#[cfg(test)]
 mod doc_window_dialog_tests;
 
 #[cfg(test)]
 mod document_window_title_tests;
+
+#[cfg(test)]
+mod arrange_window_origin_tests;
 
 #[cfg(test)]
 mod tests;
@@ -807,3 +814,6 @@ mod pen_gesture_owner_tests;
 #[cfg(test)]
 #[path = "path_selection_cursor_tests.rs"]
 mod path_selection_cursor_tests;
+
+#[cfg(test)]
+mod define_brush_preset_eraser_block_tests;
