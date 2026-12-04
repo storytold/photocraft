@@ -93,6 +93,17 @@ fn a_dense_nominal_grid_does_not_exhaust_the_background_eraser_stamp_budget() {
 }
 
 #[test]
+fn a_nominal_skip_cannot_run_past_a_turn_toward_the_short_axis() {
+    let points = vec![StrokePoint::new(0.0, 0.0, 1.0), StrokePoint::new(1.0, 0.0, 1.0), StrokePoint::new(1.0, 12.0, 1.0)];
+    let stroke = Stroke { brush: brush(20.0, 0.03, 0.1, 0.0), points };
+    let dabs = background_dabs(&stroke);
+    // Pitch is 0.06. The 68th grid slot travels 4.08 px, one along x and the rest along y.
+    let first_after_turn = dabs[1].center;
+    assert_eq!(first_after_turn.x, 1.0);
+    assert!((first_after_turn.y - 3.08).abs() < 1e-5, "{first_after_turn:?}");
+}
+
+#[test]
 fn varying_pressure_keeps_the_first_eligible_nominal_slot_on_each_side_of_a_turn() {
     let mut tip = brush(20.0, 0.07, 1.0, 0.0);
     tip.pressure_size = true;

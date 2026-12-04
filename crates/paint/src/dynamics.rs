@@ -1050,7 +1050,12 @@ impl BackgroundEraserSpacing {
             let pitch = Self::pitch(brush, &candidate, self.nominal_step);
             let accepted = self.stamp(walker, builder, candidate, dabs);
             let advance = if !accepted && constant {
-                self.last.as_ref().map_or(1, |last| (last.rejected_run(candidate, dx / len, dy / len) / pitch).floor().max(1.0) as u64)
+                // Beyond this segment the pointer direction and pitch can both change.
+                let after_end = (((len + 1e-9 - walker.next_at) / pitch).floor() as u64).saturating_add(1);
+                self.last.as_ref().map_or(1, |last| {
+                    let rejected = (last.rejected_run(candidate, dx / len, dy / len) / pitch).floor().max(1.0) as u64;
+                    rejected.min(after_end)
+                })
             } else {
                 1
             };
