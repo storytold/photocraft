@@ -339,8 +339,7 @@ pub(crate) fn name_edit_history(app: &mut PhotocraftApp) {
 
 /// A context menu pick returns key focus to the Type field before asking for clipboard text.
 pub(crate) fn paste_from_menu(ctx: &egui::Context) -> bool {
-    focus::request(ctx, FocusTarget::Doc(super::controls::TYPE_EDITOR))
-        && crate::shortcut_dispatch::fire_bridged(ctx, "edit.paste") == Some(true)
+    focus::request(ctx, FocusTarget::Doc(super::controls::TYPE_EDITOR)) && crate::shortcut_dispatch::fire_bridged(ctx, "edit.paste") == Some(true)
 }
 
 /// [`commit_with`] in the active document, which is the edit's own.
