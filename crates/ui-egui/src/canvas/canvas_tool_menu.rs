@@ -938,10 +938,10 @@ fn shape_layer_row(command: &str) -> bool {
     )
 }
 
-/// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Rectangle (#13341)
-/// and the Triangle (#13367). The other shape tools join here once measured.
+/// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Rectangle (#13341),
+/// the Triangle (#13367) and the Ellipse (#13232). The other shape tools join here once measured.
 pub fn shape_tool_menu(tool: Tool) -> bool {
-    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle)
+    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::EllipseShape)
 }
 
 /// Shape tools whose menu was measured in Path mode too, over a Work Path with a pixel layer
@@ -954,14 +954,16 @@ fn shape_menu_in_path_mode(tool: Tool) -> bool {
 /// measured: in Shape mode over a pixel or shape layer, and for [`shape_menu_in_path_mode`]'s tools
 /// in Path mode over a pixel layer with the Work Path shown. Pixels mode, Path mode elsewhere and
 /// other layer kinds keep opening nothing; so does the Rectangle's right-click on a shape or on a
-/// corner radius widget, which #13341 left unmeasured.
+/// corner radius widget, which #13341 left unmeasured, and the Ellipse's on a pixel layer with a
+/// path active or being drawn, which #13232 left unmeasured.
 fn shape_menu_measured(app: &PhotocraftApp, tool: Tool, doc: [f64; 2]) -> bool {
     use craft::draw::ui::VectorMode;
     let Some(st) = app.session.active() else { return false };
     let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return false };
     let pixel = matches!(layer.content, LayerContent::Raster(_));
+    let ellipse_path = tool == Tool::EllipseShape && (crate::vector_ui::active_path_name(app).is_some() || pen_pending(app));
     let opens = match app.ui.tool_options.shape_mode {
-        VectorMode::Shape => pixel || matches!(layer.content, LayerContent::Shape(_)),
+        VectorMode::Shape => (pixel && !ellipse_path) || matches!(layer.content, LayerContent::Shape(_)),
         VectorMode::Path => shape_menu_in_path_mode(tool) && pixel && crate::vector_ui::active_path_name(app).as_deref() == Some("work"),
         _ => false,
     };
@@ -2369,3 +2371,6 @@ mod quick_selection_menu_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
+
+#[cfg(test)]
+mod ellipse_menu_tests;
