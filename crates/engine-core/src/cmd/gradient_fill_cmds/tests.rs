@@ -24,6 +24,9 @@ const STYLES: [&str; 5] = ["linear", "radial", "angle", "reflected", "diamond"];
 #[test]
 fn create_makes_a_canvas_aligned_fill_layer_with_the_drag_as_handles() {
     let mut s = session(8, "white");
+    s.edit_prefs(|prefs| {
+        prefs.dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": false}));
+    });
     let r = s
         .execute(
             CREATE,
