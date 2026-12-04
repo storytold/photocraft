@@ -115,7 +115,7 @@ fn typed_compatible_extensions_reach_the_copy_writer() {
 
 #[test]
 fn a_disallowed_suggestion_falls_back_to_psd_in_the_same_folder() {
-    let request = save_request("document", "scans/image.JPG", Some(SaveCopyFormats::Rgb32));
+    let request = save_request("document", "scans/image.JPG", Some(SaveCopyFormats::Rgb32), None);
     assert_eq!(request.file_name.as_deref(), Some("image.psd"));
     assert_eq!(request.suggested_extension.as_deref(), Some("psd"));
     assert_eq!(request.directory.as_deref(), Some(Path::new("scans")));

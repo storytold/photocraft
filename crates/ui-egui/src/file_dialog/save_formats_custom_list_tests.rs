@@ -1,0 +1,140 @@
+//! #18241: Save As and Save a Copy offer only the file types left enabled in Edit › Customize Save
+//! Dialog File Formats, in the user's order, after the filtering by document state. The type the
+//! dialog starts on (the first one: the picker preselects it) stays the suggested one.
+
+use std::sync::Arc;
+
+use craft::host::{PickRequest, ScriptedFiles};
+use serde_json::{Value, json};
+
+use super::filters::SAVE_FILTERS;
+use crate::{PhotocraftApp, Services, menus};
+
+/// An app whose file dialogs stay open until the test answers them, with an untitled flat RGB
+/// 8-bit document.
+fn app() -> (Box<PhotocraftApp>, Arc<ScriptedFiles>) {
+    let files = Arc::new(ScriptedFiles::held());
+    let services = Services { files: Some(files.clone()), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 4, "height": 4, "name": "Sample"})).unwrap();
+    (app, files)
+}
+
+/// Customize Save Dialog File Formats with `enabled` in that order and every other type disabled.
+fn customize(app: &mut PhotocraftApp, enabled: &[&str]) {
+    let disabled: Vec<&str> = SAVE_FILTERS.iter().map(|(_, exts)| exts[0]).filter(|id| !enabled.contains(id)).collect();
+    app.run("edit.customizeSaveFormats", json!({"enabled": enabled, "disabled": disabled})).unwrap();
+}
+
+fn last_request(files: &ScriptedFiles) -> PickRequest {
+    files.requests().pop().expect("a dialog is open")
+}
+
+/// The open dialog's types by their first extension, which is how the format list names them.
+fn types(files: &ScriptedFiles) -> Vec<String> {
+    last_request(files).filters.into_iter().map(|f| f.extensions[0].clone()).collect()
+}
+
+/// The open dialog's suggested name.
+fn name(files: &ScriptedFiles) -> String {
+    last_request(files).file_name.unwrap_or_default()
+}
+
+/// Runs `command` from the menu, reads its dialog's types and suggested name, and cancels it.
+fn ask(app: &mut PhotocraftApp, files: &ScriptedFiles, command: &str) -> (Vec<String>, String) {
+    let ctx = app.ctx().clone();
+    menus::invoke(app, &ctx, command, json!({})).unwrap();
+    let asked = (types(files), name(files));
+    files.answer(craft::host::Picked::Cancelled).expect("a dialog is open");
+    app.poll_file_dialog();
+    asked
+}
+
+#[test]
+fn save_as_and_save_a_copy_offer_only_the_enabled_types_in_the_custom_order() {
+    let (mut app, files) = app();
+    customize(&mut app, &["tif", "psd", "psb"]);
+    for command in ["file.saveAs", "file.saveACopy"] {
+        let (offered, suggested) = ask(&mut app, &files, command);
+        // PSD stays the preselected (first) type of an untitled document; the rest keep the
+        // custom order.
+        assert_eq!(offered, ["psd", "tif", "psb"], "{command}");
+        assert_eq!(suggested, "Sample.psd", "{command}");
+    }
+}
+
+#[test]
+fn the_custom_order_decides_the_order_after_the_preselected_type() {
+    let (mut app, files) = app();
+    customize(&mut app, &["webp", "png", "psb", "jpg", "psd"]);
+    for command in ["file.saveAs", "file.saveACopy"] {
+        assert_eq!(ask(&mut app, &files, command).0, ["psd", "webp", "png", "psb", "jpg"], "{command}");
+    }
+}
+
+#[test]
+fn with_only_psd_and_psb_enabled_the_dialogs_offer_only_those_two() {
+    let (mut app, files) = app();
+    customize(&mut app, &["psd", "psb"]);
+    for command in ["file.saveAs", "file.saveACopy"] {
+        assert_eq!(ask(&mut app, &files, command).0, ["psd", "psb"], "{command}");
+    }
+}
+
+#[test]
+fn a_document_whose_own_format_is_disabled_is_offered_psd_under_its_own_name() {
+    let (mut app, files) = app();
+    app.session.active_mut().unwrap().path = Some("/scans/scan.tif".into());
+    // With TIFF enabled the document's own format is preselected.
+    customize(&mut app, &["psd", "png", "tif", "psb"]);
+    assert_eq!(ask(&mut app, &files, "file.saveAs"), (vec!["tif".into(), "psd".into(), "png".into(), "psb".into()], "scan.tif".into()));
+    // Disabled: PSD, and the name is kept.
+    customize(&mut app, &["psd", "png", "psb"]);
+    assert_eq!(ask(&mut app, &files, "file.saveAs"), (vec!["psd".into(), "png".into(), "psb".into()], "scan.psd".into()));
+    // An alias of a disabled type (.tiff, .jpeg) counts as that type.
+    app.session.active_mut().unwrap().path = Some("/scans/photo.jpeg".into());
+    customize(&mut app, &["psd", "psb", "png"]);
+    assert_eq!(ask(&mut app, &files, "file.saveAs"), (vec!["psd".into(), "psb".into(), "png".into()], "photo.psd".into()));
+}
+
+#[test]
+fn save_a_copy_still_hides_the_types_the_document_cannot_hold() {
+    let (mut app, files) = app();
+    app.run("file.new", json!({"width": 4, "height": 4, "name": "Float", "mode": "rgb", "depth": 32})).unwrap();
+    // JPEG and PNG can't hold 32-bit samples in a copy; OpenEXR and TIFF can.
+    customize(&mut app, &["jpg", "exr", "png", "tif", "psd", "psb"]);
+    assert_eq!(ask(&mut app, &files, "file.saveACopy").0, ["psd", "exr", "tif", "psb"]);
+}
+
+#[test]
+fn the_default_list_leaves_the_type_lists_unchanged() {
+    let (mut app, files) = app();
+    let before: Vec<_> = ["file.saveAs", "file.saveACopy"].map(|command| ask(&mut app, &files, command)).into();
+    let default: Vec<&str> = SAVE_FILTERS.iter().map(|(_, exts)| exts[0]).collect();
+    assert_eq!(before[0].0, default, "Save As offers every type in the catalogue order");
+    customize(&mut app, &["tif", "psd", "psb"]);
+    customize(&mut app, &default);
+    let after: Vec<_> = ["file.saveAs", "file.saveACopy"].map(|command| ask(&mut app, &files, command)).into();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn other_save_dialogs_keep_every_type() {
+    let (mut app, files) = app();
+    let default: Vec<String> = {
+        app.pick_save("Measurements.csv", |_, _| Ok(Value::Null)).unwrap();
+        let t = types(&files);
+        files.answer(craft::host::Picked::Cancelled).unwrap();
+        app.poll_file_dialog();
+        t
+    };
+    customize(&mut app, &["psd", "psb"]);
+    app.pick_save("Measurements.csv", |_, _| Ok(Value::Null)).unwrap();
+    assert_eq!(types(&files), default, "only Save As and Save a Copy follow the list");
+    files.answer(craft::host::Picked::Cancelled).unwrap();
+    app.poll_file_dialog();
+    // File › Save of an untitled document (not measured) keeps today's list too.
+    let ctx = app.ctx().clone();
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(types(&files).len(), SAVE_FILTERS.len());
+}
