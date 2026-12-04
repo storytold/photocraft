@@ -612,6 +612,8 @@ pub struct SmartObject {
     pub source: SmartSource,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
+    /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
+    pub svgz_as_vector: bool,
     pub transform: Affine,
     pub smart_filters: Vec<SmartFilter>,
     /// Rendered appearance.
@@ -644,6 +646,7 @@ impl SmartObject {
             contents_id: SmartContentsId::fresh(),
             source,
             vector_preview: None,
+            svgz_as_vector: false,
             transform,
             smart_filters: Vec::new(),
             cache,
