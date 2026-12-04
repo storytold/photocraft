@@ -49,7 +49,7 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
     Some(match req.method.as_str() {
         "ui.context.choose" => context_choose(app, ctx, &req.params),
         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, req),
-        "engine.commands" => Reply::from_result(app.run("command.list", json!({}))),
+        "engine.commands" => Reply::from_result(engine_commands(app)),
         // Background jobs (#210): running ones with progress, then the last few that ended.
         "jobs.list" => Reply::from_result(app.session.execute("jobs.list", json!({})).map_err(|e| e.to_string())),
         "jobs.cancel" => jobs_cancel(app, &req.params),
@@ -61,6 +61,27 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
         "ui.inspect" => ok(inspect(app, ctx)),
         _ => return None,
     })
+}
+
+fn engine_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {
+    let mut commands = app.run("command.list", json!({}))?;
+    // Free Transform opens an editor session, so its current availability comes from the shell.
+    let Some(&(id, label, menu, shortcut)) = crate::menus::UI_COMMANDS.iter().find(|command| command.0 == "edit.freeTransform") else {
+        return Ok(commands);
+    };
+    if let Some(rows) = commands.as_array_mut() {
+        let enabled = crate::menus::is_enabled(app, id);
+        let reason =
+            (!enabled).then(|| crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id)));
+        let row = json!({"id": id, "label": label, "menu": menu, "shortcut": shortcut, "params": "{}",
+            "enabled": enabled, "disabledReason": reason, "needsDocument": app.session.active().is_none()});
+        if let Some(existing) = rows.iter_mut().find(|entry| entry["id"] == id) {
+            *existing = row;
+        } else {
+            rows.push(row);
+        }
+    }
+    Ok(commands)
 }
 
 /// The menu rows as `ui.menu.list` reports them: one flat entry per row, its menu path in `path`.
