@@ -300,3 +300,17 @@ fn grouped_samples_match_individual_pixels_at_strip_ends_and_large_coordinates()
         }
     }
 }
+
+#[test]
+fn wide_spin_keeps_sample_order_across_arc_boundaries() {
+    let bounds = Rect::new(0, 0, 1024, 1024);
+    let out = Rect::new(704, 704, 768, 768);
+    let format = PixelFormat::new(ColorMode::Rgb, SampleType::U16, true);
+    let source_rect = Rect::new(640, 630, 830, 850);
+    let input = Image::read(&fixture(format, source_rect, false), source_rect);
+    let ctx = Ctx { bounds, mode: format.mode, alpha: true };
+    let plan = Plan::for_area(bounds, 13.0, RadialMethod::Spin, RadialQuality::Good, (0.0, 0.0), out, &Interrupt::NONE).unwrap();
+    let expected = plan.filter(&input, out, &ctx, &Interrupt::NONE).unwrap();
+    let actual = plan.with_source_format(format).filter(&input, out, &ctx, &Interrupt::NONE).unwrap();
+    assert_eq!(actual, expected);
+}

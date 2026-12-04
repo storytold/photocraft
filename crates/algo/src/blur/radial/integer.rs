@@ -19,20 +19,20 @@ impl Range {
     }
 }
 
-pub(super) struct Transforms {
+const ARC_PARTS: usize = 8;
+
+#[derive(Clone, Copy)]
+struct Limits {
     sin: Range,
     cos: Range,
 }
 
-impl Transforms {
-    pub(super) fn new(tables: &[(f32, f32)]) -> Option<Self> {
-        let &(s, c) = tables.first()?;
-        let mut limits = Self { sin: Range(s, s), cos: Range(c, c) };
-        for &(s, c) in tables {
-            limits.sin = Range(limits.sin.0.min(s), limits.sin.1.max(s));
-            limits.cos = Range(limits.cos.0.min(c), limits.cos.1.max(c));
-        }
-        Some(limits)
+impl Limits {
+    const EMPTY: Self = Self { sin: Range(f32::INFINITY, f32::NEG_INFINITY), cos: Range(f32::INFINITY, f32::NEG_INFINITY) };
+
+    fn include(&mut self, (s, c): (f32, f32)) {
+        self.sin = Range(self.sin.0.min(s), self.sin.1.max(s));
+        self.cos = Range(self.cos.0.min(c), self.cos.1.max(c));
     }
 
     fn footprint(&self, plan: &Plan, block: Rect) -> Option<Rect> {
@@ -65,42 +65,111 @@ impl Transforms {
         // block uses at most 512 KiB of scratch on each active worker.
         (sample_len(rect, 1)? <= 8 * sample_len(block, 1)? && !rect.is_empty()).then_some(rect)
     }
+}
 
+pub(super) struct Transforms {
+    full: Limits,
+    arcs: Option<[Limits; ARC_PARTS]>,
+}
+
+#[derive(Clone, Copy)]
+struct Pass {
+    index: usize,
+    count: usize,
+}
+
+impl Pass {
+    fn taps(self, table: &[(f32, f32)]) -> &[(f32, f32)] {
+        if self.count == 1 {
+            return table;
+        }
+        // Partition by angle even when consecutive pixels have different interval counts.
+        // Only the last pass includes the endpoint shared with no subsequent pass.
+        let intervals = table.len() - 1;
+        let start = (self.index * intervals).div_ceil(self.count);
+        let end = if self.index + 1 == self.count { table.len() } else { ((self.index + 1) * intervals).div_ceil(self.count) };
+        &table[start..end]
+    }
+}
+
+impl Transforms {
+    pub(super) fn new(plan: &Plan) -> Option<Self> {
+        let mut full = Limits::EMPTY;
+        for &tap in &plan.tables {
+            full.include(tap);
+        }
+        let arcs = if plan.method == RadialMethod::Spin && plan.max_intervals >= ARC_PARTS {
+            let mut limits = [Limits::EMPTY; ARC_PARTS];
+            let mut tables = plan.tables.as_slice();
+            for intervals in 1..=plan.max_intervals {
+                let (table, rest) = tables.split_at_checked(intervals + 1)?;
+                tables = rest;
+                for (index, part) in limits.iter_mut().enumerate() {
+                    for &tap in (Pass { index, count: ARC_PARTS }).taps(table) {
+                        part.include(tap);
+                    }
+                }
+            }
+            Some(limits)
+        } else {
+            None
+        };
+        Some(Self { full, arcs })
+    }
     pub(super) fn filter(&self, plan: &Plan, src: &Source<'_>, out: Rect, ctl: &Interrupt<'_>, dst: &mut [f32]) -> Option<()> {
         let blocks = || {
             (out.y0..out.y1).step_by(BLOCK as usize).flat_map(|y| {
                 (out.x0..out.x1).step_by(BLOCK as usize).map(move |x| Rect::new(x, y, x.saturating_add(BLOCK).min(out.x1), y.saturating_add(BLOCK).min(out.y1)))
             })
         };
-        // Decline wide arcs before filtering any pixels. Reuse one allocation for every block in this tile.
-        let capacity = blocks().try_fold(0, |largest, b| {
-            if ctl.cancelled() {
-                return None;
-            }
-            Some(largest.max(sample_len(self.footprint(plan, b)?, 1)?))
-        })?;
-        let mut pixels = Vec::new();
-        pixels.try_reserve_exact(capacity).ok()?;
-        for block in blocks() {
-            let rect = self.footprint(plan, block)?;
-            pixels.clear();
-            for y in rect.y0..rect.y1 {
+        let capacity = |limits: &[Limits]| {
+            blocks().try_fold(0, |mut largest: usize, block| {
                 if ctl.cancelled() {
                     return None;
                 }
-                for x in rect.x0..rect.x1 {
-                    let pixel = src.pixel(i64::from(x), i64::from(y)).and_then(|p| p.first_chunk::<4>()).copied().unwrap_or([0.0; 4]);
-                    let [r, g, b, a] = pixel;
-                    pixels.push([r * a, g * a, b * a, a]);
+                for limit in limits {
+                    largest = largest.max(sample_len(limit.footprint(plan, block)?, 1)?);
                 }
+                Some(largest)
+            })
+        };
+        // Prefer a single pass. For wide Spin arcs, preflight every shorter arc
+        // before writing any partial sums into the destination tile.
+        let full = std::slice::from_ref(&self.full);
+        let (limits, capacity) = if let Some(size) = capacity(full) {
+            (full, size)
+        } else {
+            if ctl.cancelled() {
+                return None;
             }
-            let patch = Patch { pixels: &pixels, rect, width: rect.width() as usize };
-            match (plan.method, rect.x0 >= 0 && rect.y0 >= 0) {
-                (RadialMethod::Spin, true) => patch.filter::<true, true>(plan, block, out, ctl, dst),
-                (RadialMethod::Spin, false) => patch.filter::<true, false>(plan, block, out, ctl, dst),
-                (RadialMethod::Zoom, true) => patch.filter::<false, true>(plan, block, out, ctl, dst),
-                (RadialMethod::Zoom, false) => patch.filter::<false, false>(plan, block, out, ctl, dst),
-            }?;
+            let arcs = self.arcs.as_ref()?.as_slice();
+            (arcs, capacity(arcs)?)
+        };
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(capacity).ok()?;
+        for block in blocks() {
+            for (index, limit) in limits.iter().enumerate() {
+                let pass = Pass { index, count: limits.len() };
+                let rect = limit.footprint(plan, block)?;
+                pixels.clear();
+                for y in rect.y0..rect.y1 {
+                    if ctl.cancelled() {
+                        return None;
+                    }
+                    for x in rect.x0..rect.x1 {
+                        let pixel = src.pixel(i64::from(x), i64::from(y)).and_then(|p| p.first_chunk::<4>()).copied().unwrap_or([0.0; 4]);
+                        let [r, g, b, a] = pixel;
+                        pixels.push([r * a, g * a, b * a, a]);
+                    }
+                }
+                let patch = Patch { pixels: &pixels, rect, width: rect.width() as usize };
+                match (plan.method, rect.x0 >= 0 && rect.y0 >= 0) {
+                    (RadialMethod::Spin, true) => patch.filter::<true, true>(plan, block, out, ctl, dst, pass),
+                    (RadialMethod::Spin, false) => patch.filter::<true, false>(plan, block, out, ctl, dst, pass),
+                    (RadialMethod::Zoom, true) => patch.filter::<false, true>(plan, block, out, ctl, dst, pass),
+                    (RadialMethod::Zoom, false) => patch.filter::<false, false>(plan, block, out, ctl, dst, pass),
+                }?;
+            }
         }
         Some(())
     }
@@ -113,7 +182,15 @@ struct Patch<'a> {
 }
 
 impl Patch<'_> {
-    fn filter<const SPIN: bool, const POSITIVE: bool>(&self, plan: &Plan, block: Rect, out: Rect, ctl: &Interrupt<'_>, dst: &mut [f32]) -> Option<()> {
+    fn filter<const SPIN: bool, const POSITIVE: bool>(
+        &self,
+        plan: &Plan,
+        block: Rect,
+        out: Rect,
+        ctl: &Interrupt<'_>,
+        dst: &mut [f32],
+        pass: Pass,
+    ) -> Option<()> {
         let dst = dst.as_chunks_mut::<4>().0;
         for y in block.y0..block.y1 {
             if ctl.cancelled() {
@@ -131,25 +208,31 @@ impl Patch<'_> {
                     end += 1;
                 }
                 let scale = 1.0 / table.len() as f32;
+                let taps = pass.taps(table);
+                let last = pass.index + 1 == pass.count;
                 let (groups, tail) = row[x..end].as_chunks_mut::<LANES>();
                 for group in groups {
                     let ds = std::array::from_fn(|i| dx(x + i));
-                    let mut sums = [[0.0; 4]; LANES];
-                    for &tap in table {
+                    let mut sums = *group;
+                    for &tap in taps {
                         self.sample::<SPIN, POSITIVE, LANES>(plan, ds, dy, tap, &mut sums);
                     }
                     for (dest, mut sum) in group.iter_mut().zip(sums) {
-                        finish(&mut sum, scale, true);
+                        if last {
+                            finish(&mut sum, scale, true);
+                        }
                         *dest = sum;
                     }
                     x += LANES;
                 }
                 for dest in tail {
-                    let mut sums = [[0.0; 4]; 1];
-                    for &tap in table {
+                    let mut sums = [*dest];
+                    for &tap in taps {
                         self.sample::<SPIN, POSITIVE, 1>(plan, [dx(x)], dy, tap, &mut sums);
                     }
-                    finish(&mut sums[0], scale, true);
+                    if last {
+                        finish(&mut sums[0], scale, true);
+                    }
                     *dest = sums[0];
                     x += 1;
                 }
