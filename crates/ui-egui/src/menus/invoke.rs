@@ -786,9 +786,7 @@ fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> bool {
     }
     use craft::behavior::IconId;
     use craft::ui::dialog::{PromptChoice, StandardPrompt};
-    let prompt = StandardPrompt::custom(tl!(
-        "Some of the text does not fit in its box and will be deleted if you convert to point text. Continue?"
-    ).to_owned())
+    let prompt = StandardPrompt::custom(tl!("Some of the text does not fit in its box and will be deleted if you convert to point text. Continue?").to_owned())
         .title(tl!("Convert to Point Text").to_owned())
         .icon(IconId::new("warning"))
         .button(PromptChoice::Proceed, tl!("OK").to_owned())
