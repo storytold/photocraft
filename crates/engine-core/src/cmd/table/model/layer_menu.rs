@@ -408,7 +408,7 @@ fn solid_color_fill() -> Vec<CommandSpec> {
 
 /// Editing an adjustment layer's properties.
 fn adjustments() -> Vec<CommandSpec> {
-    vec![cmd!(
+    let set = cmd!(
         "layer.setAdjustment",
         "Adjustment Properties",
         [],
@@ -444,7 +444,46 @@ fn adjustments() -> Vec<CommandSpec> {
             })?;
             Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
         }
-    )]
+    );
+    let reset_grain = cmd!(
+        "layer.resetGrain",
+        "Reset Grain",
+        [],
+        None,
+        r#"{"layer":id?} (restore Amount, Size and Roughness on a Grain adjustment layer)"#,
+        grain_reset_enabled,
+        |s, p| {
+            let id = layer_param(s, p)?;
+            // Reset is its own step, including when the caller supplies a coalesce key.
+            s.coalesce_request = None;
+            s.edit("Reset Grain", |doc, _| {
+                let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+                let LayerContent::Adjustment(Adjustment::Grain { amount, size, roughness, .. }) = &mut layer.content else {
+                    return Err(EngineError::Other("not a Grain adjustment layer".into()));
+                };
+                (*amount, *size, *roughness) = GRAIN_RESET_VALUES;
+                Ok(())
+            })?;
+            Ok(Value::Null)
+        }
+    );
+    vec![set, reset_grain]
+}
+
+const GRAIN_RESET_VALUES: (f32, f32, f32) = (0.0, 25.0, 50.0);
+
+fn grain_reset_enabled(s: &Session) -> std::result::Result<(), String> {
+    let active = s.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id)));
+    match active.map(|layer| &layer.content) {
+        Some(LayerContent::Adjustment(Adjustment::Grain { amount, size, roughness, .. })) => {
+            if (*amount, *size, *roughness) == GRAIN_RESET_VALUES {
+                Err("Grain already has its default values".into())
+            } else {
+                Ok(())
+            }
+        }
+        _ => Err("not a Grain adjustment layer".into()),
+    }
 }
 
 /// Moving layers in the stack and on the canvas.
