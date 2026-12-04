@@ -168,8 +168,16 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
         }
     };
     let (yaw, pitch, fov) = (num("yaw")?, num("pitch")?, num("fov")?);
-    // A stroke being drawn has its points in the camera it began in: the camera waits for the release.
-    if app.view360_stroke.is_some() && (yaw.is_some() || pitch.is_some() || fov.is_some()) && p.get("on").is_none_or(|v| v.as_bool() != Some(false)) {
+    let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    // A stroke whose button is up (its window closed before the release) has nothing left to wait for.
+    if app.view360_stroke.is_some() && !app.ctx().input(|i| i.pointer.any_down()) {
+        app.view360_stroke = None;
+    }
+    // A stroke being drawn in this document has its points in the camera it began in: the camera waits for the release.
+    if app.view360_stroke.as_ref().is_some_and(|s| Some(s.doc) == doc)
+        && (yaw.is_some() || pitch.is_some() || fov.is_some())
+        && p.get("on").is_none_or(|v| v.as_bool() != Some(false))
+    {
         return Err(tl!("The camera can't change while a stroke is being drawn.").into());
     }
     let view = app.ui.views.get_mut(idx).ok_or("no document open")?;
@@ -187,7 +195,7 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
     });
     let look = view.projection;
     // A stroke being drawn ends with the view it was drawn in.
-    if !on {
+    if !on && app.view360_stroke.as_ref().is_some_and(|s| Some(s.doc) == doc) {
         app.view360_stroke = None;
     }
     if on && !was_on {
@@ -290,7 +298,7 @@ fn take_view_commands(view: &mut View, look: &mut SphereView, iw: f64, h: f64) {
             ViewCommands::ZoomIn => look.scale_fov(1.0 / 1.25),
             ViewCommands::ZoomOut => look.scale_fov(1.25),
             ViewCommands::FitOnScreen | ViewCommands::FillScreen => look.fov = DEFAULT_FOV,
-            ViewCommands::ActualPixels => look.fov = SphereView::actual_pixels_fov(iw, h),
+            ViewCommands::ActualPixels => look.fov = SphereView::actual_pixels_fov(iw, h).clamp(MIN_FOV as f32, MAX_FOV as f32),
             _ => {}
         }
         false
@@ -596,6 +604,16 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
         app.view360_stroke = at.and_then(|p| start(app, to_view(p)));
     }
     if response.dragged_by(PointerButton::Primary)
+        && let Some(p) = response.interact_pointer_pos()
+        && let Some(stroke) = app.view360_stroke.as_mut().filter(|s| s.doc == doc && s.owner == owner)
+    {
+        let [x, y] = to_view(p);
+        if stroke.points.last().is_none_or(|q| (q[0] - x).abs() + (q[1] - y).abs() > 0.25) {
+            stroke.points.push([x, y, pressure]);
+        }
+    }
+    // The release frame's own position: a move and the release can arrive in one input batch.
+    if response.drag_stopped_by(PointerButton::Primary)
         && let Some(p) = response.interact_pointer_pos()
         && let Some(stroke) = app.view360_stroke.as_mut().filter(|s| s.doc == doc && s.owner == owner)
     {

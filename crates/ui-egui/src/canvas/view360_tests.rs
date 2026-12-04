@@ -367,3 +367,38 @@ fn a_grab_drag_stays_on_the_near_pitch() {
         last = l.pitch;
     }
 }
+
+/// Turning the view off in one document leaves another document's stroke alone, and turning off its own cancels it.
+#[test]
+fn turning_off_another_documents_view_keeps_the_stroke() {
+    let mut app = app(800, 400, Tool::Brush);
+    let c = RECT.center();
+    pass(&mut app, vec![Event::PointerMoved(c)]);
+    pass(&mut app, vec![button(c, true)]);
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(20.0, 0.0))]);
+    assert!(app.view360_stroke.is_some());
+    app.run("file.new", json!({"width": 800, "height": 400})).unwrap();
+    app.sync_views();
+    command(&mut app, &json!({"on": false})).unwrap();
+    assert!(app.view360_stroke.is_some(), "the other document's stroke stays");
+    app.session.set_active(0);
+    command(&mut app, &json!({"on": false})).unwrap();
+    assert!(app.view360_stroke.is_none(), "its own view going off ends it");
+}
+
+/// 100% in a very wide panorama asks for less than the narrowest field of view; a Zoom Out in the same pass widens
+/// from the clamped value, as it would a pass later.
+#[test]
+fn actual_pixels_and_zoom_out_in_one_pass_match_separate_passes() {
+    let mut app = app(16384, 150, Tool::Hand);
+    app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ActualPixels));
+    app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ZoomOut));
+    pass(&mut app, vec![]);
+    let batched = look(&app).fov;
+    let mut app = self::app(16384, 150, Tool::Hand);
+    app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ActualPixels));
+    pass(&mut app, vec![]);
+    app.ui.views[0].pending.push(ViewRequest::Command(ViewCommands::ZoomOut));
+    pass(&mut app, vec![]);
+    assert!((batched - look(&app).fov).abs() < 1e-3, "{batched} vs {}", look(&app).fov);
+}
