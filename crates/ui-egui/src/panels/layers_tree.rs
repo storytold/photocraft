@@ -320,8 +320,9 @@ impl LayerTree for PhotoLayers {
     }
 
     fn info(&self, id: &LayerId) -> LayerInfo {
-        let Some(l) = self.layer(id) else { return LayerInfo::new(String::new(), LayerKind::Pixel) };
         let doc = self.doc();
+        let index = doc.layers.index();
+        let Some(l) = index.path(*id).and_then(|path| doc.layer_at(path)) else { return LayerInfo::new(String::new(), LayerKind::Pixel) };
         let kind = if l.frame.is_some() {
             LayerKind::Frame
         } else if l.artboard().is_some() {
@@ -340,10 +341,8 @@ impl LayerTree for PhotoLayers {
         // An Indexed Color document's Background row reads "Index" in italics; the stored name stays (#16763).
         let index_row = doc.mode == ColorMode::Indexed && doc.is_background(l.id);
         let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
-        info.italic = index_row;
+        info.italic = doc.is_background(l.id);
         info.visible = l.visible;
-        let index = doc.layers.index();
-        info.dimmed = !l.visible || std::iter::successors(index.parent(*id), |p| index.parent(*p)).any(|p| self.layer(&p).is_some_and(|g| !g.visible));
         info.label = ui_label(l.label);
         let mut locks = LayerLocks::default();
         locks.transparency = l.locks.transparency;
@@ -992,12 +991,20 @@ pub(crate) fn select_pixels(layer: LayerId) -> Value {
 }
 
 #[cfg(test)]
+#[path = "../layers_hidden_name_tests.rs"]
+mod layers_hidden_name_tests;
+
+#[cfg(test)]
 #[path = "layers_vector_mask_menu_tests.rs"]
 mod layers_vector_mask_menu_tests;
 
 #[cfg(test)]
 #[path = "indexed_background_name_tests.rs"]
 mod indexed_background_name_tests;
+
+#[cfg(test)]
+#[path = "../layers_background_italic_tests.rs"]
+mod layers_background_italic_tests;
 
 #[cfg(test)]
 #[path = "layers_thumbnail_menu_tests.rs"]

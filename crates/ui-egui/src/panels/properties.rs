@@ -13,6 +13,9 @@ use crate::PhotocraftApp;
 
 pub(super) mod adjustments;
 
+#[path = "properties_masks_flyout.rs"]
+pub(super) mod masks_flyout;
+
 #[cfg(test)]
 mod combine_shapes_tests;
 
