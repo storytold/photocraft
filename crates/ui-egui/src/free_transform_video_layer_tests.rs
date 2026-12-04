@@ -1,5 +1,7 @@
 //! The Video Layer conversion warning on the real Edit transform command.
 
+use std::sync::Arc;
+
 use craft::ui::dialog::{DialogId, StackDialog as _, StandardPrompt};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -80,6 +82,33 @@ fn video_transform_prompts_with_convert_as_default_and_cancel_changes_nothing() 
     assert_eq!(active_layer(app).id, id);
     assert!(active_layer(app).video.is_some() && app.ui.transform.is_none());
     assert!(!alerts::dismissed(app, video_transform_prompt::PREF));
+}
+
+#[test]
+fn canceling_the_video_transform_warning_leaves_the_moved_selection_floating() {
+    let mut app = video_app();
+    app.run("select.rect", json!({"x": 8, "y": 4, "width": 14, "height": 12})).unwrap();
+    app.run("select.float", json!({"dx": 4, "dy": 2})).unwrap();
+    let state = app.session.active().unwrap();
+    let document = state.doc.clone();
+    let video = state.active_layer.unwrap();
+    let piece = photocraft_engine::float_cmds::floating(state).unwrap().clone();
+    let before = history(&app);
+    assert_eq!((piece.layer, piece.offset), (video, (4, 2)));
+
+    let reply = invoke(&mut app, "edit.freeTransform");
+    assert_eq!(reply["dialog"], json!(question(&app).unwrap().value().to_string()));
+    assert!(app.ui.transform.is_none());
+    answer(&mut app, "cancel", false);
+
+    let state = app.session.active().unwrap();
+    let remaining = photocraft_engine::float_cmds::floating(state).unwrap();
+    assert!(Arc::ptr_eq(&state.doc, &document));
+    assert!(Arc::ptr_eq(&remaining.parts, &piece.parts));
+    assert_eq!((remaining.layer, remaining.offset), (video, (4, 2)));
+    assert_eq!(history(&app), before);
+    assert_eq!(active_layer(&app).id, video);
+    assert!(active_layer(&app).video.is_some() && app.ui.transform.is_none());
 }
 
 #[test]

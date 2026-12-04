@@ -234,7 +234,6 @@ pub(crate) fn video_layer_to_convert(app: &PhotocraftApp) -> Option<(DocId, u64,
         || photocraft_engine::transform_cmds::locked_for_transform(&state.doc, layer)
         || crate::canvas::paint_target(app).as_str() != Some("pixels")
         || crate::vector_ui::free_transform_path(app).is_some()
-        || photocraft_engine::float_cmds::floating(state).is_some()
     {
         return None;
     }
