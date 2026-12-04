@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use craft::layers::ui::tree::{LayerInfo, LayerProperties, LayerSelection, LayerTree, SubRowGroup, SubRows};
-use craft::ui::contract::{Entry, PlainData, Show as _, Tracked};
+use craft::ui::contract::{Entry, PlainData, Tracked};
 use craft::ui::runtime::env::with_env;
 
 use super::{BlendMode, LayerId, PhotocraftApp};
@@ -37,7 +37,7 @@ pub(super) fn layers(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             ui,
             |set| {
                 set.enabled = Some(false);
-                set.id_salt = Some(egui::Id::new("layers-without-document"));
+                set.id_salt = Some(egui::Id::unique("layers-without-document"));
             },
             |ui| {
                 let _ =
