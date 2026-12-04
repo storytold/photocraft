@@ -207,6 +207,7 @@ pub use menus::view_cmds;
 pub use menus::workspace_ui;
 pub use panels::actions;
 pub use panels::adjust_ui;
+pub(crate) use panels::adjustment_bottom_row;
 pub use panels::apply_color;
 pub(crate) use panels::blend_preview;
 pub use panels::brush_panel;
@@ -388,6 +389,8 @@ pub struct PhotocraftApp {
     pub(crate) object_finder: Option<object_finder::Finder>,
     /// A blend mode hovered in the Layers panel, shown live (`blend_preview`).
     pub(crate) blend_preview: Option<blend_preview::BlendPreview>,
+    /// An adjustment layer's Properties: the settings found and View previous state (`adjustment_bottom_row`).
+    pub(crate) adjust_previous: Option<adjustment_bottom_row::PreviousState>,
     /// Layers panel drag: temporary reordered document displayed until mouse release.
     pub(crate) reorder_preview: Option<layers_panel_ui::ReorderPreview>,
     /// Whether the currently dragged layer is over a valid destination this frame.
