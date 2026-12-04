@@ -585,9 +585,21 @@ impl LayerTree for PhotoLayers {
         }
     }
 
+    fn label_color_menu_title(&self, target: &MenuTarget<LayerId>) -> Option<Label> {
+        // The group menus call it Color, as the reference does; the other layer menus keep Label Color.
+        let MenuKind::Layer(id) = menu_kind(self, target) else { return None };
+        let l = self.layer(&id)?;
+        crate::layer_menu_ui::group_row_menu(l, target.on_selection, selection_has_group(self)).then(|| tl!("Color").to_string().into())
+    }
+
     fn hovered(&self) -> Option<LayerId> {
         self.hovered
     }
+}
+
+/// Whether a plain group is among the selected layers: a multi-selection's row menu is then a group menu (#17357).
+fn selection_has_group(tree: &PhotoLayers) -> bool {
+    tree.selected.iter().filter_map(|id| tree.layer(id)).any(crate::layer_menu_ui::plain_group)
 }
 
 /// Which menu a right-click at a target opens.
@@ -659,6 +671,11 @@ fn thumbnail_sizes() -> [(ThumbSize, &'static str); 4] {
 
 /// Menu values that are no engine command: the panel handles them (`layers_events`).
 pub(crate) const RENAME: &str = "layersPanel:rename";
+/// The group menus' Collapse All Groups: the panel menu's, closing every group.
+pub(crate) const COLLAPSE_ALL: &str = "layersPanel:collapseAll";
+/// The group menus' Layer Cleanup, always greyed: the reference greys it on every group measured and PhotoCraft
+/// has no such command.
+pub(crate) const LAYER_CLEANUP: &str = "layersPanel:layerCleanup";
 /// A vector mask thumbnail's entries: the engine command after the prefix, run on the clicked layer.
 pub(crate) const VECTOR_MASK: &str = "layersPanel:vectorMask:";
 pub(crate) const THUMB_SIZE: &str = "layersPanel:thumbs:";
@@ -715,6 +732,17 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     }
                 }
                 Some((label, id)) => {
+                    // The panel's own entries of the group menus.
+                    let panel = match id {
+                        RENAME => Some(true),
+                        COLLAPSE_ALL => Some(app.session.is_enabled("layer.setExpanded")),
+                        LAYER_CLEANUP => Some(false),
+                        _ => None,
+                    };
+                    if let Some(enabled) = panel {
+                        out.push(Entry::new(id.to_string(), tl!(label).to_string()).enabled(enabled));
+                        continue;
+                    }
                     if photocraft_engine::commands::find(id).is_none() && !crate::menu_catalog::CATALOG.iter().any(|m| m.3 == id) {
                         continue;
                     }
@@ -830,8 +858,16 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             let background = tree.doc().is_background(id);
             let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
-            let mut out =
-                commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, tree.doc().mode), target.on_selection);
+            let with_group = selection_has_group(tree);
+            let mode = tree.doc().mode;
+            let mut out = commands(
+                crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group),
+                target.on_selection,
+            );
+            if crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group) {
+                // The group menus carry Rename in their own place and show the reference's shortcuts.
+                return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
+            }
             if !short_background {
                 out.push(Entry::separator());
                 out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
@@ -852,10 +888,29 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
     entries.into_iter().map(MenuRow::from).collect()
 }
 
-/// The direct entries used by the existing row-menu tests that exercise no submenus.
+/// A group menu's entry with the effective shortcut of its command beside it. Merge Group shows Merge Layers' key,
+/// which merges a selected group.
+fn shortcut_row(app: &PhotocraftApp, entry: Entry<String>) -> MenuRow<String> {
+    let key = entry
+        .value()
+        .map(|id| if id == "layer.mergeGroup" { "layer.mergeLayers" } else { id.as_str() })
+        .and_then(|id| if id.starts_with("layersPanel:") { None } else { crate::shortcuts::shortcut_label(app, id) });
+    match key {
+        Some(key) => MenuRow::Shortcut(entry, key.into()),
+        None => entry.into(),
+    }
+}
+
+/// The direct entries used by the existing row-menu tests that exercise no submenus, with or without a shortcut.
 #[cfg(test)]
 pub(crate) fn row_menu(app: &PhotocraftApp, tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> Vec<Entry<String>> {
-    row_menu_rows(app, tree, target).into_iter().filter_map(|row| if let MenuRow::Entry(entry) = row { Some(entry) } else { None }).collect()
+    row_menu_rows(app, tree, target)
+        .into_iter()
+        .filter_map(|row| match row {
+            MenuRow::Entry(entry) | MenuRow::Shortcut(entry, _) => Some(entry),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The Adjustments panel's kind of `adj`, whose glyph its Layers panel row shows; none for an adjustment kept as
