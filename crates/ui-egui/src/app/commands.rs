@@ -69,9 +69,16 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        // A successful pick ends the Pencil's Auto Erase chain even if it returns the same RGB.
+        let picked_swatch = matches!(id, "tools.swapColors" | "tools.defaultColors" | "swatches.use")
+            || (id == "tools.setColors"
+                && ["foreground", "background", "foregroundCmyk", "backgroundCmyk"].into_iter().any(|role| params.get(role).is_some_and(|v| !v.is_null())));
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        if picked_swatch && r.is_ok() {
+            self.last_pencil_auto_erase = None;
+        }
         r
     }
 

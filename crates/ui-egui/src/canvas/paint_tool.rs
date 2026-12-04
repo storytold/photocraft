@@ -350,11 +350,14 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
     // interpolates size and opacity across the segment.
-    let active = app.session.active().map(|st| st.doc.id);
-    let from = app.last_stroke_end.filter(|(doc, _)| mods.shift && crate::stroke_constraint::connects(tool) && Some(*doc) == active).map(|(_, p)| {
-        let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
-        [sx, sy, p[2]]
-    });
+    let from = if mods.shift && crate::stroke_constraint::connects(tool) {
+        super::strokes::previous_stroke_end(app, tool).map(|p| {
+            let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
+            [sx, sy, p[2]]
+        })
+    } else {
+        None
+    };
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
     // previous stroke, so the live stroke never paints a tentative connecting segment.
     let from = if tool == Tool::BackgroundEraser {
@@ -629,3 +632,7 @@ mod paint_tool_shift_drag_no_connect_tests;
 #[cfg(test)]
 #[path = "color_hud_pasteboard_tests.rs"]
 mod color_hud_pasteboard_tests;
+
+#[cfg(test)]
+#[path = "pencil_auto_erase_chain_end_tests.rs"]
+mod pencil_auto_erase_chain_end_tests;
