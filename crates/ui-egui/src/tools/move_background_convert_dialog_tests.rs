@@ -2,7 +2,7 @@ use craft::ui::dialog::{HostedAlert, StackDialog};
 use egui::{Key, Modifiers};
 use serde_json::json;
 
-use super::{BackgroundTarget, MESSAGE};
+use super::{BackgroundTarget, MESSAGE, background_target};
 use crate::canvas::{ToolEvent, testing, tool_event, tool_event_response};
 use crate::dialogs::alerts;
 use crate::state::Tool;
@@ -93,4 +93,33 @@ fn confirming_after_a_document_edit_does_not_convert_a_stale_target() {
     let state = app.session.active().unwrap();
     assert!(state.doc.background().is_some());
     assert_eq!(state.history.past_len(), before);
+}
+
+#[test]
+fn confirming_after_a_pixel_edit_does_not_convert_the_still_eligible_background() {
+    let mut app = app(8);
+    let original = background_target(&app).expect("the original Background is eligible");
+    let state = app.session.active().unwrap();
+    let original_pixel = state.doc.background().unwrap().surface().unwrap().pixel(20, 20);
+    let before = state.history.past_len();
+
+    let _ = drag_until_held(&mut app);
+    release(&mut app);
+    assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_some());
+    app.session.execute("image.adjustments.invert", json!({})).unwrap();
+
+    let edited = background_target(&app).expect("the pixel edit preserves Background eligibility");
+    assert_eq!((edited.document, edited.layer), (original.document, original.layer));
+    assert_ne!(edited.revision, original.revision);
+    let state = app.session.active().unwrap();
+    let edited_pixel = state.doc.background().unwrap().surface().unwrap().pixel(20, 20);
+    assert_ne!(edited_pixel, original_pixel);
+    assert_eq!(state.history.past_len(), before + 1);
+    assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_some());
+
+    testing::key(&mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(background_target(&app), Some(edited), "the stale prompt leaves the eligible Background untouched");
+    let state = app.session.active().unwrap();
+    assert_eq!(state.doc.background().unwrap().surface().unwrap().pixel(20, 20), edited_pixel);
+    assert_eq!(state.history.past_len(), before + 1);
 }
