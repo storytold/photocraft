@@ -91,6 +91,44 @@ fn record_measurements_refuses_an_area_too_large_to_measure() {
 }
 
 #[test]
+fn a_misspelled_measurement_source_does_not_record_or_consume_a_label() {
+    let mut s = session(20, 20, 8);
+    // Auto would successfully use this selection if the misspelled key were ignored.
+    s.execute("select.rect", json!({"x": 2, "y": 3, "width": 4, "height": 5})).unwrap();
+    let date_time = "2026-10-01T00:00:00Z";
+    let error = s.execute("image.analysis.recordMeasurements", json!({"soruce": "selection", "dateTime": date_time})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `soruce`"), "{error}");
+    assert!(s.analysis.log.is_empty());
+
+    let result = s.execute("image.analysis.recordMeasurements", json!({"source": "selection", "dateTime": date_time})).unwrap();
+    assert_eq!(result["source"], "selection");
+    assert_eq!(result["rows"][0]["values"]["label"], "Measurement 1");
+    assert_eq!(result["rows"][0]["values"]["dateTime"], date_time);
+    assert_eq!(result["rows"][0]["values"]["area"], 20.0);
+    assert_eq!(s.analysis.log.len(), 1);
+}
+
+#[test]
+fn misspelled_measurement_rows_cannot_fall_back_to_clearing_the_log() {
+    let mut s = session(20, 20, 8);
+    s.execute("select.rect", json!({"x": 2, "y": 3, "width": 4, "height": 5})).unwrap();
+    let record = "image.analysis.recordMeasurements";
+    let first = s.execute(record, json!({"dateTime": "first"})).unwrap();
+    let second = s.execute(record, json!({"dateTime": "second"})).unwrap();
+    let before = s.execute("measurementLog.list", json!({})).unwrap();
+    let first_id = &first["rows"][0]["id"];
+
+    let error = s.execute("measurementLog.delete", json!({"rwos": [first_id], "all": true})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `rwos`"), "{error}");
+    assert_eq!(s.execute("measurementLog.list", json!({})).unwrap(), before);
+
+    let result = s.execute("measurementLog.delete", json!({"rows": [first_id], "all": true})).unwrap();
+    assert_eq!(result, json!({"deleted": 1, "remaining": 1}));
+    assert_eq!(s.execute("measurementLog.list", json!({})).unwrap()["rows"], second["rows"]);
+    assert_eq!(s.execute("measurementLog.delete", json!({"all": true})).unwrap(), json!({"deleted": 1, "remaining": 0}));
+}
+
+#[test]
 fn measurement_scale_set_query_default_and_undo() {
     let mut s = session(50, 40, 8);
     let r = s.execute("image.analysis.setMeasurementScale", json!({})).unwrap();
