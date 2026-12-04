@@ -320,8 +320,9 @@ impl LayerTree for PhotoLayers {
     }
 
     fn info(&self, id: &LayerId) -> LayerInfo {
-        let Some(l) = self.layer(id) else { return LayerInfo::new(String::new(), LayerKind::Pixel) };
         let doc = self.doc();
+        let index = doc.layers.index();
+        let Some(l) = index.path(*id).and_then(|path| doc.layer_at(path)) else { return LayerInfo::new(String::new(), LayerKind::Pixel) };
         let kind = if l.frame.is_some() {
             LayerKind::Frame
         } else if l.artboard().is_some() {
@@ -342,8 +343,6 @@ impl LayerTree for PhotoLayers {
         let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
         info.italic = index_row;
         info.visible = l.visible;
-        let index = doc.layers.index();
-        info.dimmed = !l.visible || std::iter::successors(index.parent(*id), |p| index.parent(*p)).any(|p| self.layer(&p).is_some_and(|g| !g.visible));
         info.label = ui_label(l.label);
         let mut locks = LayerLocks::default();
         locks.transparency = l.locks.transparency;
@@ -990,6 +989,10 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
 pub(crate) fn select_pixels(layer: LayerId) -> Value {
     json!({"channel": "transparency", "layer": layer.0, "operation": "new"})
 }
+
+#[cfg(test)]
+#[path = "../layers_hidden_name_tests.rs"]
+mod layers_hidden_name_tests;
 
 #[cfg(test)]
 #[path = "layers_vector_mask_menu_tests.rs"]
