@@ -1,7 +1,7 @@
 //! Point-type origins and unpadded glyph edges as Smart Guides targets (#19858).
 
 use super::{Axis, PhotocraftApp, SnapKind, targets};
-use crate::canvas::{ToolEvent, tool_event, tool_event_response};
+use crate::canvas::{ToolEvent, testing, tool_event, tool_event_response};
 use crate::state::Tool;
 use craft::behavior::kurbo::Rect;
 use egui::Modifiers;
@@ -49,6 +49,7 @@ fn moving_point_type_can_snap_its_baseline_to_another_layers_edge() {
         let id = LayerId(created["layer"].as_u64().expect("the moving layer id"));
         app.sync_views();
         app.ui.views[0].zoom = 1.0;
+        app.ui.views[0].center = [450.0, 350.0];
         app.ui.views[0].clear_pending();
         app.ui.tool = Tool::Move;
         app.ui.tool_options.move_auto_select = false;
@@ -72,13 +73,19 @@ fn moving_point_type_can_snap_its_baseline_to_another_layers_edge() {
         let (_, glyph_lines) = current.snap_rect(Rect::new(left, top + 103.0, right, bottom + 103.0), 3.0);
         assert!(glyph_lines.is_empty(), "the moved glyph box must not supply the nearest alignment: {glyph_lines:?}");
 
-        tool_event(&mut app, ToolEvent::Down { x: 421.0, y: 280.0, pressure: 1.0 }, Modifiers::NONE);
+        let [x, start_y, end_y] = [421.0, 280.0, 383.0];
+        testing::shown(&mut app);
+        let viewport = testing::view(&app).expect("the document's canvas is visible").rect;
+        for y in [start_y, end_y] {
+            assert!(viewport.contains(testing::to_screen(&app, [x, y])), "the pointer must land inside the canvas");
+        }
+        tool_event(&mut app, ToolEvent::Down { x, y: start_y, pressure: 1.0 }, Modifiers::NONE);
         let mods = Modifiers { ctrl: suspended, ..Default::default() };
-        let response = tool_event_response(&mut app, ToolEvent::Move { x: 421.0, y: 383.0, pressure: 1.0 }, mods);
+        let response = tool_event_response(&mut app, ToolEvent::Move { x, y: end_y, pressure: 1.0 }, mods);
         assert!(response.readout.is_some(), "the real Move gesture reports its offset");
         let baseline = response.snapped.iter().any(|line| line.along == Axis::X && line.kind == SnapKind::LayerEdge && line.position == 400.0);
         assert_eq!(baseline, !suspended, "only a real snap draws the baseline guide, got {:?}", response.snapped);
-        tool_event(&mut app, ToolEvent::Up { x: 421.0, y: 383.0 }, mods);
+        tool_event(&mut app, ToolEvent::Up { x, y: end_y }, mods);
         let st = app.session.active().expect("the active document");
         let geometry = point_type_guides(&st.doc, st.doc.layer(id).expect("the moved type")).expect("the moved text geometry");
         assert_eq!(geometry.origin, [400.0, if suspended { 403.0 } else { 400.0 }]);
