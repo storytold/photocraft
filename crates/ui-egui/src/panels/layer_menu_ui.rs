@@ -5,6 +5,8 @@
 use photocraft_doc::text::TextShape;
 use photocraft_doc::{ColorMode, LabelColor, Layer, LayerContent};
 
+use super::layers_tree::{COLLAPSE_ALL, LAYER_CLEANUP, RENAME};
+
 /// One entry: label, command id. `None` = separator.
 pub type Entry = Option<(&'static str, &'static str)>;
 
@@ -69,7 +71,10 @@ pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static s
 /// (#18165). A multi-selection keeps the plain entries. The base of a clip group
 /// (`clip_base`, [`photocraft_engine::layer_multi_cmds::merges_clipping_mask`]) reads Merge Clipping Mask in place of
 /// Merge Down (#18481).
-pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, mode: ColorMode) -> Vec<Entry> {
+///
+/// A plain group's row, and a selection of several layers with a plain group among them
+/// (`selection_has_group`), get the group menus instead ([`group_row_menu`]).
+pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, mode: ColorMode, selection_has_group: bool) -> Vec<Entry> {
     // #18165 measured these single Background rows only; other rows and multi-selections
     // retain the ordinary menu, including the existing command routing.
     if short_background_menu(mode, background, multi) {
@@ -81,6 +86,9 @@ pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool
         }
         v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
         return v;
+    }
+    if group_row_menu(l, multi, selection_has_group) {
+        return if multi { multi_group_entries() } else { group_entries(l) };
     }
     let mut v: Vec<Entry> = Vec::new();
     if background && !multi {
@@ -95,6 +103,124 @@ pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool
         *merge = (tl!("Merge Clipping Mask"), "layer.mergeLayers");
     }
     v
+}
+
+/// A group of layers: not an artboard or a frame, which keep the layer menu.
+pub(crate) fn plain_group(l: &Layer) -> bool {
+    l.is_group() && l.artboard().is_none() && l.frame.is_none()
+}
+
+/// Whether the row menu is one of the group menus: the right-clicked plain group's own, or, with several layers
+/// selected (`multi`), the menu of a selection with a plain group in it (`selection_has_group`). A selection
+/// without a group keeps the layer menu (#17357 measured selections with a group only).
+pub(crate) fn group_row_menu(l: &Layer, multi: bool, selection_has_group: bool) -> bool {
+    if multi { selection_has_group } else { plain_group(l) }
+}
+
+/// A plain group's row menu in the reference's order (#17355), trimmed to its state (#17356): entries that do
+/// not apply are left out, not greyed. An empty group has nothing to export, merge, lock or copy as CSS; a
+/// locked one (Lock All) cannot be deleted, styled or converted; a hidden one is not merged and offers Show
+/// Group; a mask and effects each add their block. Rename Group… is the panel's own entry.
+fn group_entries(l: &Layer) -> Vec<Entry> {
+    let empty = l.children().is_none_or(<[Layer]>::is_empty);
+    let locked = l.locks.all;
+    let hidden = !l.visible;
+    // Layer Cleanup is greyed on every group the reference was measured with; PhotoCraft has no such command.
+    let mut v: Vec<Entry> = vec![Some((tl!("Layer Cleanup"), LAYER_CLEANUP)), None];
+    v.push(Some((tl!("New Layer…"), "layer.new.layer")));
+    v.push(Some((tl!("New Group…"), "layer.new.group")));
+    v.push(Some((tl!("Duplicate Group…"), "layer.duplicate")));
+    if !locked {
+        v.push(Some((tl!("Delete Group"), "layer.delete")));
+    }
+    v.push(Some((tl!("Ungroup Layers"), "layer.ungroupLayers")));
+    v.push(None);
+    if !empty {
+        v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
+        v.push(Some((tl!("Export As…"), "layer.exportAs")));
+        v.push(None);
+    }
+    if !empty && !hidden {
+        v.push(Some((tl!("Merge Group"), "layer.mergeGroup")));
+    }
+    if !hidden {
+        v.push(Some((tl!("Merge Visible"), "layer.mergeVisible")));
+    }
+    v.push(Some((tl!("Flatten Image"), "layer.flattenImage")));
+    v.push(None);
+    if !empty {
+        v.push(Some((tl!("Lock Group"), "layer.lockLayers")));
+    }
+    v.push(Some((tl!("Rename Group…"), RENAME)));
+    // Hide Layers shows the targeted layers when they are all hidden already, so one command serves both.
+    v.push(Some((if hidden { tl!("Show Group") } else { tl!("Hide Group") }, "layer.hideLayers")));
+    v.push(None);
+    if !locked {
+        v.push(Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions")));
+        v.push(None);
+    }
+    v.push(Some((tl!("New Group from Layers…"), "layer.new.groupFromLayers")));
+    v.push(Some((tl!("Collapse All Groups"), COLLAPSE_ALL)));
+    v.push(None);
+    v.push(Some((tl!("New Artboard"), "layer.new.artboard")));
+    v.push(Some((tl!("Artboard from Group"), "layer.new.artboardFromGroup")));
+    v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
+    v.push(None);
+    if !locked {
+        v.push(Some((tl!("Convert to Smart Object"), "layer.smartObjects.convertToSmartObject")));
+    }
+    v.push(Some((tl!("Update All Modified Content"), "layer.smartObjects.updateAllModifiedContent")));
+    v.push(None);
+    if let Some(mask) = &l.mask {
+        v.push(Some((tl!(mask_toggle_label(mask.enabled)), "layer.layerMask.enabled")));
+        v.push(None);
+    }
+    if !l.effects.items.is_empty() {
+        v.push(Some((tl!("Copy Layer Style"), "layer.layerStyle.copyLayerStyle")));
+        v.push(Some((tl!("Clear Layer Style"), "layer.layerStyle.clear")));
+        v.push(None);
+    }
+    // The reference's Copy SVG follows; PhotoCraft has no Copy SVG command yet.
+    if !empty && !hidden {
+        v.push(Some((tl!("Copy CSS"), "layer.copyCSS")));
+    }
+    v
+}
+
+/// The row menu of a selection of several layers with a group among them, in the reference's order (#17357).
+/// Ungroup Layers is listed whatever else is selected. Rename Layer… is the panel's own entry.
+fn multi_group_entries() -> Vec<Entry> {
+    vec![
+        Some((tl!("Layer Cleanup"), LAYER_CLEANUP)),
+        None,
+        Some((tl!("New Layer…"), "layer.new.layer")),
+        Some((tl!("New Group…"), "layer.new.group")),
+        Some((tl!("Duplicate Layers…"), "layer.duplicate")),
+        Some((tl!("Delete Layers"), "layer.delete")),
+        Some((tl!("Ungroup Layers"), "layer.ungroupLayers")),
+        None,
+        Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")),
+        Some((tl!("Export As…"), "layer.exportAs")),
+        None,
+        Some((tl!("Merge Layers"), "layer.mergeLayers")),
+        Some((tl!("Merge Visible"), "layer.mergeVisible")),
+        Some((tl!("Flatten Image"), "layer.flattenImage")),
+        None,
+        Some((tl!("Link Layers"), "layer.linkLayers")),
+        Some((tl!("Lock Layers…"), "layer.lockLayers")),
+        Some((tl!("Rename Layer…"), RENAME)),
+        Some((tl!("Hide Layers"), "layer.hideLayers")),
+        None,
+        Some((tl!("New Group from Layers…"), "layer.new.groupFromLayers")),
+        Some((tl!("Collapse All Groups"), COLLAPSE_ALL)),
+        Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")),
+        None,
+        Some((tl!("New Artboard"), "layer.new.artboard")),
+        Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")),
+        None,
+        Some((tl!("Convert to Smart Object"), "layer.smartObjects.convertToSmartObject")),
+        Some((tl!("Update All Modified Content"), "layer.smartObjects.updateAllModifiedContent")),
+    ]
 }
 
 /// The measured short row menu excludes the host's Rename and Label Color additions too.
@@ -246,3 +372,15 @@ mod background_row_menu_tests;
 #[cfg(test)]
 #[path = "background_row_menu_special_modes_tests.rs"]
 mod background_row_menu_special_modes_tests;
+
+#[cfg(test)]
+#[path = "layers_group_row_menu_tests.rs"]
+mod layers_group_row_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_group_menu_state_tests.rs"]
+mod layers_group_menu_state_tests;
+
+#[cfg(test)]
+#[path = "layers_multi_row_menu_tests.rs"]
+mod layers_multi_row_menu_tests;

@@ -113,7 +113,7 @@ fn ordinary_background_modes_keep_the_existing_entries() {
     let state = app.session.active().unwrap();
     let layer = state.doc.background().unwrap();
     for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Indexed, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Duotone] {
-        let actual = super::row_entries(layer, false, false, true, false, mode);
+        let actual = super::row_entries(layer, false, false, true, false, mode, false);
         let mut expected = vec![Some(("Layer from Background…", "layer.new.layerFromBackground")), None];
         expected.extend(super::entries(layer, false, false));
         assert_eq!(actual, expected, "{mode:?}");
@@ -144,7 +144,7 @@ fn non_background_rows_and_multi_selections_keep_their_menus() {
         let state = app.session.active().unwrap();
         let row = state.doc.layer(other).unwrap();
         assert!(!state.doc.is_background(other));
-        assert_eq!(super::row_entries(row, false, false, false, false, state.doc.mode), super::entries(row, false, false));
+        assert_eq!(super::row_entries(row, false, false, false, false, state.doc.mode, false), super::entries(row, false, false));
         let target_other = target(other);
         assert!(menu(&app, &target_other).iter().any(|entry| entry.label().as_str() == "Rename Layer…"));
         assert!(label_colors(&app, &target_other));
