@@ -65,6 +65,17 @@ pub(crate) struct ShapeTarget {
     pub(crate) solid: bool,
 }
 
+/// The stop and exact paint a Properties picker opened on.
+#[derive(Clone, Debug)]
+pub(crate) struct GradientStopTarget {
+    pub(crate) document: DocId,
+    pub(crate) layer: LayerId,
+    pub(crate) which: Paint,
+    pub(crate) index: usize,
+    paint: Fill,
+    rgb: [f32; 3],
+}
+
 /// The paint `which` of shape layer `layer`: `Some(None)` when the shape has none (No Color),
 /// `None` when the layer is gone or not a shape.
 fn paint_of(doc: &Document, layer: LayerId, which: Paint) -> Option<Option<Fill>> {
@@ -75,6 +86,34 @@ fn paint_of(doc: &Document, layer: LayerId, which: Paint) -> Option<Option<Fill>
         }),
         _ => None,
     }
+}
+
+pub(crate) fn open_gradient_stop(app: &mut PhotocraftApp, layer: LayerId, which: Paint, index: usize) -> Option<DialogId> {
+    let st = app.session.active()?;
+    let paint = paint_of(&st.doc, layer, which)??;
+    let view = photocraft_engine::gradient_fill_cmds::source_view(&paint);
+    let Fill::Gradient { mut stops, .. } = view else { return None };
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let color = stops.get(index)?.1;
+    let rgb = color.to_rgb();
+    let target = GradientStopTarget { document: st.doc.id, layer, which, index, paint, rgb };
+    let title = color_picker_ui::title_for(tl!("Stop Color"));
+    Some(color_picker_ui::open_for(app, &title, Srgba::from_rgb_array(rgb), None, PickTarget::ShapeGradientStop(target)))
+}
+
+pub(crate) fn confirm_gradient_stop(app: &mut PhotocraftApp, target: &GradientStopTarget, picked: &PickedColor) -> Result<Value, String> {
+    let rgb = picked.color.to_rgb_array();
+    let Some(st) = app.session.active().filter(|st| st.doc.id == target.document) else { return Ok(Value::Null) };
+    if rgb == target.rgb || paint_of(&st.doc, target.layer, target.which).flatten().as_ref() != Some(&target.paint) {
+        return Ok(Value::Null);
+    }
+    app.run(
+        COMMAND,
+        json!({
+            "layer": target.layer.0,
+            "gradientStop": {"paint": target.which.key(), "index": target.index, "color": rgb}
+        }),
+    )
 }
 
 /// The solid fill colour of shape layer `layer`, if it has one (not a gradient, pattern or none).

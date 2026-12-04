@@ -526,6 +526,111 @@ fn tool_gradient_paints_reach_the_preview_and_the_next_shape() {
     }
 }
 
+#[test]
+fn a_shape_properties_gradient_color_well_samples_only_the_requested_stop() -> Result<(), String> {
+    use crate::color_picker_ui::{self, PickTarget};
+    use crate::shape_fill_ui::Paint;
+    use egui::accesskit::Role;
+    use photocraft_doc::{Color, ColorMode, GradientStyle, LayerId, effects::GradientInterpolation};
+
+    for (label, which) in [("Fill", Paint::Fill), ("Stroke", Paint::Stroke)] {
+        let mut app = app("rgb", 8);
+        app.run("shape.create", json!({"rect": [0, 0, 120, 100], "fill": "#00ff00"}))?;
+        let shape_result = app.run("shape.create", json!({"rect": [42, 36, 35, 26], "stroke": {"width": 7, "color": "#336699"}}))?;
+        let layer = LayerId(shape_result["layer"].as_u64().ok_or("the target shape has no layer id")?);
+        let [first, last] = [Color::rgba(0.2, 0.2, 0.2, 0.6).in_mode(ColorMode::Grayscale), Color::WHITE];
+        let mut source = GradientInterpolation::new("smooth", 45.0, vec![(0.0, first), (1.0, last)]);
+        source.midpoints = vec![0.35];
+        source.opacity_stops = vec![(0.0, 0.25), (1.0, 0.75)];
+        source.opacity_midpoints = vec![0.7];
+        let mut gradient = Fill::gradient(photocraft_io::gradient_bake::bake_interpolation(&source), 48.0, 0.75, GradientStyle::Radial, true);
+        let Fill::Gradient { opacity_stops, interpolation, .. } = &mut gradient else {
+            return Err("the fixture must create a gradient".into());
+        };
+        *opacity_stops = photocraft_io::gradient_bake::bake_interpolation_opacity(&source).ok_or("the fixture must have baked opacity stops")?;
+        *interpolation = Some(Box::new(source));
+        photocraft_engine::vector_cmds::with_shape(&mut app.session, layer, "Test gradient", |shape, _| {
+            match which {
+                Paint::Fill => shape.fill = Some(gradient.clone()),
+                Paint::Stroke => {
+                    let stroke = shape.stroke.as_mut().ok_or_else(|| photocraft_engine::EngineError::Other("the fixture needs a stroke".into()))?;
+                    stroke.paint = gradient.clone();
+                }
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+        let original = shape(&app).clone();
+        let mut h = harness(app, true);
+        chip(&h, label).click();
+        h.run_steps(3);
+        h.get_by_label("Color stop 1 of 2").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ColorWell, "Color").click();
+        h.run_steps(2);
+        let (dialog, _) = color_picker_ui::find(
+            h.state(),
+            |target| matches!(target, PickTarget::ShapeGradientStop(t) if t.layer == layer && t.which == which && t.index == 0),
+        )
+        .ok_or("the selected stop did not open the existing app picker")?;
+        let title = color_picker_ui::title_for(tl!("Stop Color"));
+        assert!(h.query_all_by_label(&title).next().is_some(), "the stop picker shows its localized title");
+        let start = color_picker_ui::testing::current(h.state(), dialog).ok_or("the picker has no starting color")?;
+        assert_eq!(start.color.to_rgb_array(), first.to_rgb());
+        let before = history(h.state());
+        crate::canvas::testing::clear_of_dialogs(h.state_mut(), [10.0, 10.0]);
+        crate::canvas::testing::click(h.state_mut(), [10.0, 10.0], egui::Modifiers::NONE);
+        let picked = color_picker_ui::testing::current(h.state(), dialog).ok_or("the picker closed before sampling")?.color;
+        assert_eq!(color_picker_ui::rgb_hex(picked), "#00ff00", "the picker sampled the canvas");
+        assert_eq!(shape(h.state()), &original, "sampling does not commit the paint");
+        crate::dialogs::testing::confirm(h.state_mut(), dialog)?;
+        let edited = shape(h.state());
+        let mut expected = gradient;
+        let Fill::Gradient { stops, interpolation: Some(source), .. } = &mut expected else {
+            return Err("the fixture must retain source interpolation".into());
+        };
+        source.stops[0].1 = Color::rgba(0.0, 1.0, 0.0, first.alpha).in_mode(first.mode);
+        *stops = photocraft_io::gradient_bake::bake_interpolation(source);
+        match which {
+            Paint::Fill => {
+                assert_eq!(edited.fill, Some(expected));
+                assert_eq!(edited.stroke, original.stroke);
+            }
+            Paint::Stroke => {
+                let mut stroke = original.stroke.clone().ok_or("the original shape lost its stroke")?;
+                stroke.paint = expected;
+                assert_eq!(edited.stroke, Some(stroke));
+                assert_eq!(edited.fill, original.fill);
+            }
+        }
+        assert_eq!(history(h.state()), before + 1);
+        h.state_mut().run("edit.undo", json!({}))?;
+        assert_eq!(shape(h.state()), &original);
+
+        let dialog = crate::shape_fill_ui::open_gradient_stop(h.state_mut(), layer, which, 0).ok_or("the no-op picker did not open")?;
+        let before = history(h.state());
+        crate::dialogs::testing::confirm(h.state_mut(), dialog)?;
+        assert_eq!(history(h.state()), before, "OK on the unchanged colour doesn't add history");
+
+        let dialog = crate::shape_fill_ui::open_gradient_stop(h.state_mut(), layer, which, 0).ok_or("the Cancel picker did not open")?;
+        color_picker_ui::testing::set_color(h.state_mut(), dialog, "#ff0000");
+        crate::dialogs::testing::cancel(h.state_mut(), dialog)?;
+        assert_eq!(shape(h.state()), &original, "Cancel leaves the gradient unchanged");
+
+        let dialog = crate::shape_fill_ui::open_gradient_stop(h.state_mut(), layer, which, 0).ok_or("the stale-target picker did not open")?;
+        color_picker_ui::testing::set_color(h.state_mut(), dialog, "#ff0000");
+        let stop = json!({"paint": label.to_ascii_lowercase(), "index": 0, "color": [0.0, 0.0, 1.0]});
+        h.state_mut().run("shape.edit", json!({"layer": layer.0, "gradientStop": stop}))?;
+        let changed = shape(h.state()).clone();
+        assert_ne!(changed, original);
+        let before = history(h.state());
+        crate::dialogs::testing::confirm(h.state_mut(), dialog)?;
+        assert_eq!(history(h.state()), before, "a stale stop cannot add history");
+        assert_eq!(shape(h.state()), &changed, "a stale picker can't overwrite a changed gradient");
+    }
+    Ok(())
+}
+
 /// Options bar › Stroke › Gradient: the Rectangle tool's next stroke takes the current gradient,
 /// a preset's colours and a style, without editing the document; the next shape draws with it.
 #[test]
