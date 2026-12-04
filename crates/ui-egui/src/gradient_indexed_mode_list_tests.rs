@@ -3,9 +3,9 @@
 use photocraft_doc::BlendMode;
 use serde_json::json;
 
+use super::mode_entries;
 use crate::PhotocraftApp;
 use crate::state::Tool;
-use super::mode_entries;
 
 fn app(indexed: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -19,10 +19,7 @@ fn app(indexed: bool) -> Box<PhotocraftApp> {
 }
 
 fn labels(app: &PhotocraftApp) -> Vec<(Option<BlendMode>, String, bool)> {
-    mode_entries(app)
-        .iter()
-        .filter_map(|e| e.value().copied().map(|v| (v, e.label().as_str().to_string(), e.is_enabled())))
-        .collect()
+    mode_entries(app).iter().filter_map(|e| e.value().copied().map(|v| (v, e.label().as_str().to_string(), e.is_enabled()))).collect()
 }
 
 #[test]
