@@ -312,7 +312,8 @@ pub fn apply_set(layer: &Layer, f: &Fill, canvas: Rect, p: &Value, fg: [f32; 4],
 
 /// The Gradient Fill layer `gradient.fill.create` adds to `doc` for `p` (also the canvas's live
 /// preview of a Gradient tool drag): laid out on the canvas, so the handles land exactly where
-/// the drag was, and masked by the selection (`create` then drops the selection, #12196).
+/// the drag was. The selection becomes its mask (`create` then drops it, #12196); without a
+/// selection it uses the same default-mask preference as a new fill layer from the Layer menu.
 pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     const CMD: &str = CREATE;
     let from = point(CMD, p, "from")?.ok_or_else(|| bad(CMD, "missing `from` [x, y]"))?;
@@ -350,6 +351,9 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     l.opacity = opacity;
     l.blend = blend;
     l.mask = crate::commands::selection_mask(doc)?;
+    if l.mask.is_none() && crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true) {
+        l.mask = Some(crate::commands::mask_at_depth(photocraft_doc::LayerMask::reveal_all(), doc.depth)?);
+    }
     Ok(l)
 }
 
@@ -656,6 +660,10 @@ pub fn specs() -> Vec<CommandSpec> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "gradient_fill_default_mask_tests.rs"]
+mod gradient_fill_default_mask_tests;
 
 #[cfg(test)]
 mod tests;
