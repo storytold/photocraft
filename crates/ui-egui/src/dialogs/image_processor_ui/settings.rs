@@ -158,10 +158,13 @@ fn xml_error(error: craft_xml::Error) -> String {
     crate::i18n::fmt(tl!("Could not read Image Processor settings: {error}"), &[("error", &error.to_string())])
 }
 
-/// The shared reader accepts bare ampersands even in strict mode. Its event spans let us
-/// check the original text and attributes without treating CDATA, comments or instructions as XML text.
+/// A strict read refuses a bare ampersand only with a generic syntax error, so this scan uses the
+/// lenient reader, which keeps it as text, to name the problem. Its event spans let us check the
+/// original text and attributes without treating CDATA, comments or instructions as XML text.
+/// The strict read afterwards still refuses whatever else the lenient one lets through.
 fn validate_references(text: &str, options: &Options<'_>) -> Result<(), String> {
-    let mut events = options.events(text.as_bytes());
+    let lenient = Options { strict: false, ..*options };
+    let mut events = lenient.events(text.as_bytes());
     while let Some(event) = events.next().map_err(xml_error)? {
         if !matches!(event, Event::Text(_) | Event::Start { .. }) {
             continue;
