@@ -8,6 +8,9 @@ use super::preview::{compute_preview, plan_params};
 use super::*;
 use crate::control::dialogs::workspace_ui;
 
+#[path = "undo_keys_tests.rs"]
+mod undo_keys_tests;
+
 /// A textured layer (a checker of two colours over a gradient) with a 20 px square selected.
 fn app_with_selection() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
