@@ -1,10 +1,13 @@
 use craft::behavior::CanvasView;
+use craft::behavior::dock::Arrangement;
 use craft::behavior::kurbo::Size;
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarKind, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues};
-use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, ShowContainer as _};
+use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PaneEdge, ShellPane, ShowContainer as _};
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::env::{BodyMode, Env, ShellEntry};
+use craft::ui::shell::{ShellRegion, ShellWords};
 use craft::ui::text::InvalidZoom;
 
 use super::{PhotocraftApp, chrome_ui};
@@ -68,11 +71,39 @@ enum StatusEvent {
     CancelJob,
 }
 
-/// The status bar, in the shell's status slot: the zoom readout of the active document and the latest status
+/// Retain the shell status slot for the unmeasured n-up layouts.
+pub(crate) fn uses_shell_slot(app: &PhotocraftApp) -> bool {
+    matches!(
+        app.ui.document_windows.arrangement,
+        Some(
+            Arrangement::TwoUpVertical
+                | Arrangement::TwoUpHorizontal
+                | Arrangement::ThreeUpVertical
+                | Arrangement::ThreeUpHorizontal
+                | Arrangement::ThreeUpStacked
+                | Arrangement::FourUp
+                | Arrangement::SixUp
+        )
+    )
+}
+
+/// Lay out the single status bar at the bottom of the dock's document area.
+pub(crate) fn document_area_status(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let env = Env::of(ui);
+    let normal_body = env.get::<ShellEntry>().0.is_some_and(|shell| shell.body_mode() == BodyMode::Normal);
+    if !normal_body || !app.ui.panels.status_bar || app.home_screen_up() || uses_shell_slot(app) {
+        return;
+    }
+    let pane = ShellPane::new("document_status").edge(PaneEdge::Bottom).extent(env.tokens.size.bar.status);
+    let label = env.words::<ShellWords>().status.clone();
+    ShellRegion::chrome(pane).label(label).show(ui, |ui, _| status_bar(app, ui));
+}
+
+/// The status bar: the zoom readout of the active document and the latest status
 /// message, and at the far end the render-path note, the background redraw and the background jobs' progress with
-/// Cancel (#210). The slot replays while `region_versions::status_bar` holds; when it runs, the body and the trailing
-/// group are a memoized view each, so a frame that changed only one runs only that one. The bar itself stays the slot
-/// pane's direct child: it fills the slot's height and centres its content there, where a memoized view around it
+/// Cancel (#210). The surrounding region replays while its version holds. The body and the trailing group each
+/// replay separately, so a run that changed only one runs only that one. The bar stays the pane's direct child.
+/// It fills the pane's height and centres its content there, where a memoized view around it
 /// would be moved down onto the slot row's line and clipped at the window's bottom edge.
 pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let job = crate::jobs_ui::status_job(app);
