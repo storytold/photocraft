@@ -20,7 +20,7 @@ fn session() -> photocraft_engine::Session {
     session
         .execute("layer.newAdjustmentLayer.levels", json!({"name": TARGET, "clipToPrevious": true, "mode": "multiply", "opacity": 0.45, "gamma": 1.2}))
         .unwrap();
-    session.execute("select.deselect", json!({})).unwrap();
+    assert!(session.active().unwrap().doc.selection.is_none(), "creating the adjustment moves the selection into its layer mask");
     session
 }
 
