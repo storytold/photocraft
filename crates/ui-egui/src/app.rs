@@ -100,6 +100,8 @@ impl PhotocraftApp {
             low_memory: crate::memory_warning::Watch::default(),
             last_canvas_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
             last_canvas_layer: egui::LayerId::background(),
+            document_arrange_area: None,
+            pending_float_placement: Vec::new(),
             ppp: 1.0,
             drop_canvas_rect: None,
             dock_drop_rect: None,
