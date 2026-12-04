@@ -348,7 +348,8 @@ fn minimize_successor(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) 
         }
         None => {
             let main_minimized = WindowHost::of(ctx).facts(egui::ViewportId::ROOT).is_some_and(|facts| facts.state == WindowState::Minimized);
-            if main_minimized { None } else { super::tabs::main_canvas_document(app) }
+            // The main window can be visible while Home or a job preview occupies its document area.
+            if main_minimized || app.drop_canvas_rect.is_none() { None } else { super::tabs::main_canvas_document(app) }
         }
     });
     let mut next = None;

@@ -209,6 +209,22 @@ fn a_minimised_main_window_does_not_keep_its_document_active() {
 }
 
 #[test]
+fn home_does_not_count_as_a_visible_document_view() {
+    let mut desktop = Desktop::new(&["Other", "Docked"], &["Docked"]);
+    let docked = desktop.index("Docked");
+    let second = desktop.new_view();
+    desktop.focus(Some("Other"));
+    desktop.focus_viewport(Some(second));
+    assert_eq!(desktop.active(), Some(docked));
+    let ctx = desktop.h.ctx.clone();
+    crate::menus::invoke(desktop.h.state_mut(), &ctx, "window.home", json!({})).unwrap();
+    desktop.steps(2);
+    assert!(desktop.h.state().drop_canvas_rect.is_none(), "Home covers the docked view");
+    desktop.minimise_viewport(second);
+    assert_eq!(desktop.active(), Some(desktop.index("Other")));
+}
+
+#[test]
 fn minimising_the_active_window_activates_the_window_behind_it() {
     let mut desktop = Desktop::new(&["Back", "Behind", "Front"], &[]);
     for name in ["Behind", "Back", "Front"] {
