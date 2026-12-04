@@ -80,11 +80,6 @@ pub(crate) fn toolbar_position(tool: Tool) -> usize {
     TOOL_SECTIONS.iter().flat_map(|section| section.iter()).flat_map(|slot| slot.iter()).position(|&t| t == tool).unwrap_or(usize::MAX)
 }
 
-/// Opens the Edit Toolbar drawer beside the rail. The rail's "…" button and the `edit.toolbar` command both come here.
-pub(crate) fn open_drawer(app: &mut PhotocraftApp) {
-    app.ui.toolbar_drawer = true;
-}
-
 /// The toolbar's group layout from Edit › Toolbar (`edit.toolbar`), as tools: the slots' groups
 /// in order, then the Extra Tools groups. Names were resolved by the engine
 /// (`ToolbarCustomization::layout`), which writes `Tool` debug names.
@@ -402,8 +397,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     }
+    // The rail's "…" button opens Customize Toolbar, as Edit › Toolbar… does (#14616).
     if out.edit_toolbar.as_ref().is_some_and(clicked) {
-        open_drawer(app);
+        crate::prefs_ui::open_customize_toolbar(app);
     }
     if app.ui.toolbar_drawer {
         show_drawer(app, ui, &ctx, &slots, opens, &out);
