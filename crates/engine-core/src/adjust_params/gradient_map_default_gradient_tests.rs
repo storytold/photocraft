@@ -97,9 +97,10 @@ fn the_smart_filter_rerenders_its_captured_source_and_keeps_legacy_plain_stops()
     colors(&mut s, "#0000ff", "#ff0000");
     s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": captured})).unwrap();
     measured_samples(&mut s);
-    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {"stops": [[0, "#ffffff"], [1, "#000000"]]}})).unwrap();
+    // The actual Smart Filter adjustment editor replaces its complete settings.
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "replace": true, "params": {"stops": [[0, "#ffffff"], [1, "#000000"]]}})).unwrap();
     assert!(sample(&mut s, 0)[0] > sample(&mut s, 1)[0], "legacy explicit stops still render");
-    s.execute("layer.smartFilter.setParams", json!({"index": 0, "params": {}})).unwrap();
+    s.execute("layer.smartFilter.setParams", json!({"index": 0, "replace": true, "params": {}})).unwrap();
     assert_eq!(sample(&mut s, 0), [16; 3], "legacy empty filter keeps the original plain ramp");
 }
 
