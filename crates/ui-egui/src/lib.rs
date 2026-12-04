@@ -933,6 +933,8 @@ mod artboard_from_group_label_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
+mod free_transform_video_layer_tests;
+#[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_text_tests;
@@ -1122,6 +1124,8 @@ mod artboards_to_files_types_tests;
 mod artboards_to_pdf_reverse_tests;
 #[cfg(test)]
 mod browse_field_tests;
+#[cfg(test)]
+mod eraser_history_mask_missing_layer_tests;
 #[cfg(test)]
 mod export_data_sets_missing_image_tests;
 #[cfg(test)]

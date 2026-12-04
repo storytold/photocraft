@@ -113,6 +113,8 @@ pub struct ToolOptions {
     pub patch_mode: String,
     /// Normal Patch option; the pixel operation is unchanged until its effect is measured.
     pub patch_transparent: bool,
+    /// Normal Patch: Diffusion, a whole number from 1 through 7.
+    pub patch_diffusion: f32,
     /// Patch: Content-Aware instead of Normal, with its Structure 1..7 and Color 0..10.
     pub patch_content_aware: bool,
     pub patch_structure: f32,
@@ -525,6 +527,7 @@ impl Default for ToolOptions {
             spot_type: "contentAware".into(),
             patch_mode: "source".into(),
             patch_transparent: false,
+            patch_diffusion: 5.0,
             patch_content_aware: false,
             patch_structure: 4.0,
             patch_color: 0.0,

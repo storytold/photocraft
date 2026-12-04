@@ -7,6 +7,65 @@ use serde_json::json;
 use super::PhotocraftApp;
 use crate::state::Tool;
 
+/// The source of an ordinary Eyedropper gesture in an inactive floating canvas. This is a
+/// scoped read target, not document activation (which also changes mask and tool state).
+#[derive(Clone, Copy)]
+struct FloatingSample {
+    document: photocraft_doc::DocId,
+    zoom: f64,
+}
+
+fn floating_key() -> egui::Id {
+    egui::Id::unique("photocraft.floating-eyedropper-source")
+}
+
+fn floating_source(app: &PhotocraftApp) -> Option<FloatingSample> {
+    app.ctx().data(|data| data.get_temp::<FloatingSample>(floating_key()))
+}
+
+struct FloatingScope {
+    context: egui::Context,
+    previous: Option<FloatingSample>,
+}
+
+impl Drop for FloatingScope {
+    fn drop(&mut self) {
+        self.context.data_mut(|data| {
+            if let Some(previous) = self.previous {
+                data.insert_temp(floating_key(), previous);
+            } else {
+                data.remove::<FloatingSample>(floating_key());
+            }
+        });
+    }
+}
+
+pub(super) fn in_floating_document<R>(app: &mut PhotocraftApp, document: photocraft_doc::DocId, zoom: f64, sample: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
+    let context = app.ctx().clone();
+    let previous = floating_source(app);
+    context.data_mut(|data| data.insert_temp(floating_key(), FloatingSample { document, zoom }));
+    let _scope = FloatingScope { context, previous };
+    sample(app)
+}
+
+/// Reuse the engine's document/layer/size sampler without changing the session's active document.
+/// Unsupported channel/native-color targets leave the swatch alone rather than reading another
+/// document or applying that document's native-ink provenance to the active one's colors.
+fn floating_color(app: &PhotocraftApp, target: FloatingSample, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    use photocraft_engine::sample_cmds::{SampleLayers, sample_color_at};
+    let state = app.session.documents().iter().find(|state| state.doc.id == target.document)?;
+    if state.doc.mode != photocraft_color::ColorMode::Rgb
+        || state.channel_view.target != ChannelTarget::Composite
+        || state.doc.quick_mask.is_some()
+        || photocraft_engine::mask_view_cmds::current(state).is_some()
+    {
+        return None;
+    }
+    let [r, g, b, a] = sample_color_at(&state.doc, state.active_layer, at[0], at[1], size.pixels(), Some(target.zoom), SampleLayers::parse(source.id())?);
+    (a > 0.0).then_some([r, g, b])
+}
+
 /// Native ink sample and its document-profile RGB stand-in, sharing the RGB sampler's box and source.
 pub(crate) fn native_color(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<([f32; 3], [f32; 4])> {
     use photocraft_engine::sample_cmds::{SampleLayers, sample_cmyk_at};
@@ -19,6 +78,9 @@ pub(crate) fn native_color(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, 
 
 /// Pixel picks retain inks; mask, alpha and Quick Mask picks remain grayscale.
 pub(crate) fn native_pick(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<([f32; 3], [f32; 4])> {
+    if floating_source(app).is_some() {
+        return None;
+    }
     if eyedropper_mask_source(app, source).is_some() || super::paint_target(app) != json!("pixels") {
         return None;
     }
@@ -44,6 +106,9 @@ pub fn sample_color(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, sou
 /// What the Eyedropper picks at document point `at`: the targeted raster mask's value when the mask
 /// source applies, else the colour (grey unless the paint target is pixels).
 pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
+    if let Some(target) = floating_source(app) {
+        return floating_color(app, target, at, size, source);
+    }
     if let Some((surface, canvas)) = eyedropper_mask_source(app, source) {
         return sample_layer_mask(surface, canvas, at, size.pixels());
     }
