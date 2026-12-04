@@ -22,6 +22,34 @@ use crate::PhotocraftApp;
 use crate::shortcuts::parse;
 use crate::state::Tool;
 
+#[test]
+fn a_permanent_eyedropper_letter_choice_owns_the_tool_over_the_color_picker() {
+    for plain in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 40, "height": 20})).unwrap();
+        let name = "Picker shortcut Brush";
+        app.run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+        app.ui.tool = Tool::Brush;
+        app.ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+        let dialog = crate::color_picker_ui::open(&mut app, "foreground");
+        crate::dialogs::canvas_input::arm_dropper(&mut app, dialog, "sample".into());
+        assert_eq!(app.ui.tool, Tool::Eyedropper);
+        app.ui.group_tools.push(Tool::Eyedropper);
+        let step = if plain {
+            super::PickStep::Last
+        } else {
+            app.ui.tool = Tool::Count;
+            super::PickStep::Next
+        };
+        super::pick_tool(&mut app, Tool::Eyedropper.key(), step, plain, 0.0);
+        assert_eq!(app.ui.tool, Tool::Eyedropper);
+        assert!(app.ui.spring.is_none());
+        assert!(!app.ui.presets_ui.selected.contains_key("toolPresets"), "plain={plain}");
+        crate::dialogs::canvas_input::disarm_dropper(&mut app);
+        assert_eq!(app.ui.tool, Tool::Eyedropper, "the explicit choice stands after the picker closes");
+    }
+}
+
 /// Background, a filled pixel layer "paint" (active, with a selection), a type layer and a group
 /// holding a layer: what a real layout PSD looks like.
 fn realistic() -> photocraft_engine::Session {
