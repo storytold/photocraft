@@ -1,6 +1,9 @@
-//! Rotate All Windows follows absolute tool angles and Reset View, with local Escape and typed angles (#18739).
+//! Rotate All Windows follows absolute tool angles and Reset View, with local idle Escape and typed angles (#18739).
 
+use craft::behavior::PointerButton;
 use craft::behavior::dock::{Arrangement, DocumentGroup};
+use craft::keymap::Mods;
+use craft::ui::runtime::windows::{Released, WindowHost};
 use egui::{Key, Modifiers, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -54,23 +57,132 @@ fn angles(app: &PhotocraftApp) -> Vec<f32> {
     app.ui.views.iter().map(|view| view.rotation).collect()
 }
 
+#[track_caller]
 fn assert_angles(app: &PhotocraftApp, expected: [f32; 2]) {
     for (actual, expected) in angles(app).into_iter().zip(expected) {
         assert!((actual - expected).abs() < 0.01, "expected {expected}, got {actual}");
     }
 }
 
-fn rotate_by(app: &mut PhotocraftApp, delta: f32) {
+fn begin_rotation(app: &mut PhotocraftApp, delta: f32) -> egui::Pos2 {
+    testing::shown(app);
     let view = testing::view(app).expect("the active canvas");
     let center = view.rect.center();
     let radius = view.rect.width().min(view.rect.height()) * 0.25;
-    let from = view.to_doc(center + vec2(radius, 0.0));
+    let from = center + vec2(radius, 0.0);
     let target = center + vec2(delta.to_radians().cos(), delta.to_radians().sin()) * radius;
-    testing::press(app, [from.x, from.y], Modifiers::NONE);
-    let point = testing::view(app).unwrap().to_doc(target);
-    testing::move_to(app, [point.x, point.y], Modifiers::NONE);
-    let point = testing::view(app).unwrap().to_doc(target);
-    testing::release(app, [point.x, point.y], Modifiers::NONE);
+    let host = WindowHost::of(app.ctx());
+    host.inject_click(egui::ViewportId::ROOT, from, PointerButton::Primary, 1, Mods::NONE, true);
+    deliver_pointer(app, &host);
+    host.inject_move(egui::ViewportId::ROOT, target, Mods::NONE, 0.0);
+    deliver_pointer(app, &host);
+    target
+}
+
+fn rotate_by(app: &mut PhotocraftApp, delta: f32) {
+    let target = begin_rotation(app, delta);
+    release_rotation(app, target);
+}
+
+fn release_rotation(app: &mut PhotocraftApp, target: egui::Pos2) {
+    let host = WindowHost::of(app.ctx());
+    host.inject_release(egui::ViewportId::ROOT, Some(target), Released::Button(PointerButton::Primary));
+    deliver_pointer(app, &host);
+}
+
+fn deliver_pointer(app: &mut PhotocraftApp, host: &WindowHost) {
+    for _ in 0..64 {
+        testing::frame(app);
+        if host.injected_idle() {
+            return;
+        }
+    }
+    panic!("the normal window host did not deliver the queued pointer input");
+}
+
+#[test]
+fn escape_during_a_shared_drag_restores_each_views_own_angle_even_after_disabling_the_option() {
+    for (disable_during_drag, active) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let mut app = app_docs();
+        let starting = [-40.0, 15.0];
+        app.ui.views[1].rotation = starting[1];
+        assert!(app.session.set_active(active));
+        testing::frame(&mut app);
+        let documents = app.session.documents().iter().map(|state| state.doc.clone()).collect::<Vec<_>>();
+        let before = app.ui.views.iter().map(|view| (view.zoom, view.center)).collect::<Vec<_>>();
+        set_all(&mut app, true);
+        let target = begin_rotation(&mut app, -30.0);
+        assert_angles(&app, [starting[active] - 30.0; 2]);
+        if disable_during_drag {
+            set_all(&mut app, false);
+        }
+        testing::key(&mut app, Key::Escape, Modifiers::NONE);
+        assert_angles(&app, starting);
+        release_rotation(&mut app, target);
+        assert_angles(&app, starting);
+        testing::key(&mut app, Key::Escape, Modifiers::NONE);
+        let mut idle = starting;
+        idle[active] = 0.0;
+        assert_angles(&app, idle);
+        // A cancelled gesture must not leave its journal behind for the next drag.
+        set_all(&mut app, true);
+        app.ui.views[0].rotation = 55.0;
+        app.ui.views[1].rotation = 20.0;
+        testing::frame(&mut app);
+        begin_rotation(&mut app, -10.0);
+        assert_angles(&app, [[55.0, 20.0][active] - 10.0; 2]);
+        testing::key(&mut app, Key::Escape, Modifiers::NONE);
+        assert_angles(&app, [55.0, 20.0]);
+        assert_eq!(app.ui.views.iter().map(|view| (view.zoom, view.center)).collect::<Vec<_>>(), before);
+        for (state, before) in app.session.documents().iter().zip(documents) {
+            assert!(std::sync::Arc::ptr_eq(&state.doc, &before));
+            assert_eq!(state.history.past_len(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_committed_shared_drag_does_not_leave_a_rollback_for_a_later_gesture() {
+    let mut app = app_docs();
+    set_all(&mut app, true);
+    rotate_by(&mut app, -30.0);
+    assert_angles(&app, [-30.0, -30.0]);
+    begin_rotation(&mut app, 45.0);
+    assert_angles(&app, [15.0, 15.0]);
+    testing::key(&mut app, Key::Escape, Modifiers::NONE);
+    assert_angles(&app, [-30.0, -30.0]);
+}
+
+#[test]
+fn switching_documents_cancels_the_shared_rotation_and_restores_the_secondary_angle() {
+    let mut app = app_docs();
+    set_all(&mut app, true);
+    begin_rotation(&mut app, -30.0);
+    assert_angles(&app, [-30.0, -30.0]);
+    assert!(app.session.set_active(0));
+    testing::frame(&mut app);
+    assert!((app.ui.views[0].rotation + 40.0).abs() < 0.01);
+}
+
+#[test]
+fn cancelled_shared_rotation_does_not_restore_a_closed_documents_angle_into_a_new_view() {
+    let mut app = app_docs();
+    set_all(&mut app, true);
+    begin_rotation(&mut app, -30.0);
+    assert!(app.session.close(0).is_some());
+    app.sync_views();
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    app.sync_views();
+    app.ui.views[1].rotation = 77.0;
+    let mut outcome = craft::ui::canvas::ToolHostResponse::default();
+    outcome.cancelled = true;
+    let mut tools = std::mem::take(&mut app.canvas_tools);
+    tools::after_run(&mut app, &mut tools, &outcome);
+    assert_angles(&app, [-30.0, 77.0]);
+    app.ui.views[1].rotation = 19.0;
+    tools::after_run(&mut app, &mut tools, &outcome);
+    assert_angles(&app, [-30.0, 19.0]);
+    app.canvas_tools = tools;
 }
 
 fn reset_row(app: &mut PhotocraftApp) {
@@ -108,12 +220,13 @@ fn disabling_rotate_all_keeps_drags_and_both_reset_entry_points_per_document() {
     reset_row(&mut app);
     assert_angles(&app, [-40.0, 0.0]);
     app.ui.views[1].rotation = 25.0;
-    app.run("view.resetView", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "view.resetView", json!({})).unwrap();
     testing::frame(&mut app);
     assert_angles(&app, [-40.0, 0.0]);
     set_all(&mut app, true);
     app.ui.views[1].rotation = 25.0;
-    app.run("view.resetView", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "view.resetView", json!({})).unwrap();
     testing::frame(&mut app);
     assert_angles(&app, [0.0, 0.0]);
     assert!(app.session.documents().iter().all(|state| state.history.past_len() == 0));
