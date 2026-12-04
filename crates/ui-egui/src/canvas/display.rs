@@ -161,8 +161,9 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     if let Some(shown) = crate::patch_preview::display_doc(app, idx) {
         return shown;
     }
-    // Content-Aware Move drag or box: the result, once computed in the background. It comes
-    // before the reorder preview, which is built from the session document and would drop it.
+    // Content-Aware Move drag (the copy at the pointer) or box (the result, once computed in the
+    // background). It comes before the reorder preview, which is built from the session document
+    // and would drop it.
     if let Some(shown) = crate::cam_preview::display_doc(app, idx) {
         return shown;
     }
