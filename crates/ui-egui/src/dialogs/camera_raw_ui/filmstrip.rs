@@ -4,7 +4,6 @@
 //! draws the tiles; this module holds the raws and their thumbnails.
 
 use super::open::{Target, commit_open_raw, open_raw_with, return_on_failure};
-use super::sidecar::read_configured_sidecar;
 use super::{CameraRaw, PhotocraftApp, RawOpen, Rect, Value, hosted, image, json, workspace_demosaic};
 use photocraft_engine::color_cmds::ColorExt;
 
@@ -156,7 +155,7 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
 /// The settings Open develops a never-shown filmstrip raw with, and what they started from:
 /// its sidecar's, else the Camera Raw Defaults' Auto when that is on, else the defaults.
 pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
-    if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
+    if let Some((loaded, report, _)) = super::open::saved_settings(app, raw) {
         raw.crop = report.crop;
         return (loaded.clone(), Some(loaded));
     }

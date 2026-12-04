@@ -2,6 +2,7 @@ use super::convert::{RawStart, apply_raw_conversions, open_pixels, open_raw_pixe
 use super::sidecar::{read_configured_sidecar, write_sidecar};
 use super::{CameraRaw, LayerId, PhotocraftApp, Rect, Value, json};
 use photocraft_engine::color_cmds::ColorExt;
+use photocraft_engine::prefs::RenderedHandling;
 
 /// Opens the dialog on the active layer.
 /// Where OK writes: a new filter on the layer, or an existing smart filter (by index).
@@ -43,6 +44,73 @@ pub struct RawOpen {
 /// the import's: only a raw developed from its sensor data qualifies (not a preview fallback).
 pub fn wants_open_dialog(app: &PhotocraftApp, warnings: &[String]) -> bool {
     app.session.prefs().raw_defaults.open_in_camera_raw && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE))
+}
+
+/// The JPEG and TIFF files the open-time dialog also takes (#17779), told apart by extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rendered {
+    Jpeg,
+    Tiff,
+}
+
+/// Which of [`Rendered`] `name` (a file name or path) is, by its extension; `None` for a raw and every other format.
+pub(crate) fn rendered(name: &str) -> Option<Rendered> {
+    let (_, ext) = name.rsplit_once('.')?;
+    match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" | "jpe" => Some(Rendered::Jpeg),
+        "tif" | "tiff" => Some(Rendered::Tiff),
+        _ => None,
+    }
+}
+
+/// RAW Defaults › JPEG or TIFF Handling for `name`, when it is one of those.
+fn rendered_handling(app: &PhotocraftApp, name: &str) -> Option<RenderedHandling> {
+    let defaults = &app.session.prefs().raw_defaults;
+    Some(match rendered(name)? {
+        Rendered::Jpeg => defaults.jpeg_handling,
+        Rendered::Tiff => defaults.tiff_handling,
+    })
+}
+
+/// The develop settings JPEG or TIFF document `document` carries in its own XMP (the `crs:` properties a raw
+/// editor embeds), when it has any. A JPEG or TIFF never reads a sidecar: `IMG_0001.xmp` belongs to the raw of a
+/// raw + JPEG pair. Its crop is dropped: without sensor data to develop again, Open has no crop step.
+pub(super) fn embedded_settings(app: &PhotocraftApp, document: photocraft_doc::DocId) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport)> {
+    let st = app.session.documents().get(document_index(app, document)?)?;
+    let xmp = st.doc.metadata.xmp.as_deref()?;
+    if xmp.len() > photocraft_io::camera_raw_xmp::MAX_XMP_BYTES || !xmp.contains(photocraft_io::camera_raw_xmp::CRS_NS) {
+        return None;
+    }
+    let mut params = CameraRaw::default();
+    let mut report = photocraft_io::camera_raw_xmp::load(&mut params, xmp.as_bytes()).ok()?;
+    // A crop counts as one applied setting.
+    report.applied -= usize::from(report.crop.take().is_some());
+    (report.applied > 0).then_some((params, report))
+}
+
+/// The settings `raw` opens with: its sidecar's, or for a JPEG or TIFF the ones embedded in it, with what the loader
+/// skipped and where they came from.
+pub(super) fn saved_settings(app: &PhotocraftApp, raw: &RawOpen) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
+    if rendered(&raw.name).is_some() {
+        return embedded_settings(app, raw.document).map(|(params, report)| (params, report, raw.name.clone()));
+    }
+    raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path))
+}
+
+/// Should an interactive open of document `document` (named `name`) show the open-time dialog: a developed raw
+/// ([`wants_open_dialog`]), or a single-layer JPEG or TIFF that RAW Defaults › JPEG / TIFF Handling sends there
+/// (#17779): every one, or only one with develop settings embedded. Automation opens never reach this.
+pub fn wants_dialog_for(app: &PhotocraftApp, document: photocraft_doc::DocId, name: &str, warnings: &[String]) -> bool {
+    if wants_open_dialog(app, warnings) {
+        return true;
+    }
+    let single_layer = document_index(app, document).and_then(|i| app.session.documents().get(i)).is_some_and(|st| st.doc.layers.len() == 1);
+    single_layer
+        && match rendered_handling(app, name) {
+            Some(RenderedHandling::AllSupported) => true,
+            Some(RenderedHandling::WithSettings) => embedded_settings(app, document).is_some(),
+            Some(RenderedHandling::Disable) | None => false,
+        }
 }
 
 /// `warnings` without the "developed with default settings" note: the open-time dialog shows
@@ -105,7 +173,10 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
     app.session.set_active(index);
     let (layer, surf, _) = crate::distort_ui::active_pixels(app)?;
-    attach_decode(&mut raw);
+    // A JPEG or TIFF has no sensor data to decode.
+    if rendered(&raw.name).is_none() {
+        attach_decode(&mut raw);
+    }
     if let Some((params, original)) = kept {
         return open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: Some(original), auto_tone: false });
     }
@@ -113,7 +184,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     // status bar names what it could not apply.
     let mut params = CameraRaw::default();
     let mut from_sidecar = false;
-    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
+    if let Some((loaded, report, file)) = saved_settings(app, &raw) {
         params = loaded;
         raw.crop = report.crop;
         from_sidecar = true;
@@ -227,7 +298,8 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         (None, Some(p)) => Some(photocraft_engine::jobs::OpenSource::Path(p.clone())),
         _ => None,
     };
-    let Some(source) = source.filter(|_| tuning != as_opened) else {
+    // A JPEG or TIFF is never developed again: every setting is the Camera Raw step.
+    let Some(source) = source.filter(|_| tuning != as_opened && rendered(&raw.name).is_none()) else {
         let defaults = app.session.prefs().raw_defaults.clone();
         return finish_open_raw(app, index, params.clone(), None, raw, &defaults);
     };
@@ -361,8 +433,13 @@ fn finish_open_raw(
     app.session.set_active(index);
     app.sync_views();
     let mut result = json!({"document": index, "redeveloped": redeveloped.unwrap_or(false)});
-    let mut applied = output_sharpening(d, &mut rest);
-    applied.extend(raw_conversions(d));
+    // The RAW Defaults' output sharpening and conversions are for developed raws: a JPEG or TIFF keeps its own
+    // space, depth and detail.
+    let is_raw = rendered(&raw.name).is_none();
+    let mut applied = if is_raw { output_sharpening(d, &mut rest) } else { Vec::new() };
+    if is_raw {
+        applied.extend(raw_conversions(d));
+    }
     if !applied.is_empty() {
         result["defaults"] = json!(applied);
     }
@@ -384,7 +461,7 @@ fn finish_open_raw(
     }
     // The Camera Raw step has landed: a failed conversion is reported, and the open still
     // completes (a second Open would apply the step twice).
-    if let Err(e) = apply_raw_conversions(app, index, d) {
+    if is_raw && let Err(e) = apply_raw_conversions(app, index, d) {
         crate::notices::error(app, format!("{}: {e}", raw.name));
     }
     mark_unmodified(app, index);
@@ -475,7 +552,9 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
         // the document still opens in the workflow's colour space and depth.
         if let Some(index) = e.document.and_then(|id| document_index(app, id)) {
             let active = app.session.active_index();
-            if let Err(err) = apply_raw_conversions(app, index, &pending.defaults) {
+            if rendered(&pending.raw.name).is_none()
+                && let Err(err) = apply_raw_conversions(app, index, &pending.defaults)
+            {
                 crate::notices::error(app, format!("{}: {err}", pending.raw.name));
             }
             if let Some(i) = active {
