@@ -1085,6 +1085,9 @@ mod warp_text_dialog_tests;
 mod options_bar_brush_size_tests;
 
 #[cfg(test)]
+mod rotate_view_label_scrub_tests;
+
+#[cfg(test)]
 mod options_bar_lead_centred_tests;
 
 #[cfg(test)]
