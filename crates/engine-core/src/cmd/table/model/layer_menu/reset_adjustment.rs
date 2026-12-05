@@ -51,7 +51,11 @@ fn resettable(s: &Session) -> std::result::Result<(), String> {
 fn run(s: &mut Session, params: &Value) -> Result<Value> {
     let id = layer_param(s, params)?;
     let (current, defaults) = current_and_defaults(s, id)?;
-    s.edit(&format!("Reset {}", current.label()), |doc, _| {
+    let history_name = match current {
+        Adjustment::Vibrance { .. } => "Reset Color and vibrance".to_string(),
+        kind => format!("Reset {}", kind.label()),
+    };
+    s.edit(&history_name, |doc, _| {
         let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         layer.content = LayerContent::Adjustment(defaults);
         Ok(json!({"layer": id.0}))
@@ -82,6 +86,7 @@ mod tests {
         let before = states(&s);
         s.execute(super::ID, json!({"layer": id})).unwrap();
         assert_eq!(states(&s), before + 1, "one history state");
+        assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Reset Color and vibrance"));
         assert!(matches!(s.execute(super::ID, json!({})), Err(EngineError::Disabled(..))), "refused again once reset");
     }
 }
