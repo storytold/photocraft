@@ -161,7 +161,8 @@ fn run_helper_input(cmd: &mut std::process::Command, timeout: std::time::Duratio
 /// Windows PowerShell 5.1 compiles this with the C# 5 compiler (`Add-Type`), so the embedded
 /// program stays on that language. `WcsGetDefaultColorProfileSize` reports the name buffer in
 /// bytes; the call then asks `mscms` for the current user's ICC profile (`CPT_ICC`, `CPST_NONE`)
-/// and, if that is unset, the system-wide one.
+/// and, if that is unset, the system-wide one. When neither is assigned, GDI gives the display's
+/// effective default profile.
 #[cfg(any(test, target_os = "windows"))]
 const WINDOWS_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
@@ -231,6 +232,15 @@ public static class PcDisplay {
   [DllImport("mscms.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
   static extern bool WcsGetUsePerUserProfiles(string device, uint deviceClass, out bool usePerUserProfiles);
 
+  [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateDC(string driver, string device, string port, IntPtr mode);
+
+  [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool GetICMProfile(IntPtr dc, ref uint chars, StringBuilder path);
+
+  [DllImport("gdi32.dll")]
+  static extern bool DeleteDC(IntPtr dc);
+
   public static string Read() {
     StringBuilder primary = new StringBuilder();
     StringBuilder rest = new StringBuilder();
@@ -256,7 +266,7 @@ public static class PcDisplay {
       string icc = "";
       string profile = "";
       try {
-        string path = ProfilePath(MonitorKey(dd.DeviceName));
+        string path = ProfilePath(MonitorKey(dd.DeviceName), dd.DeviceName);
         if (path != null) {
           string encoded = ReadIcc(path);
           if (encoded != null) {
@@ -284,31 +294,54 @@ public static class PcDisplay {
     return adapter;
   }
 
-  static string ProfilePath(string device) {
+  static string ProfilePath(string device, string adapter) {
     const uint CLASS_MONITOR = 0x6D6E7472;
+    const int ERROR_FILE_NOT_FOUND = 2;
+    const int ERROR_PROFILE_NOT_ASSOCIATED_WITH_DEVICE = 2015;
     bool perUser;
     uint[] scopes = WcsGetUsePerUserProfiles(device, CLASS_MONITOR, out perUser) && perUser
         ? new uint[] { 1u, 0u } : new uint[] { 0u };
     for (int s = 0; s < scopes.Length; s++) {
       uint cb;
-      if (!WcsGetDefaultColorProfileSize(scopes[s], device, 0u, 4u, 0u, out cb)) continue;
-      if (cb < 4 || cb > 65536 || (cb % 2) != 0) continue;
+      if (!WcsGetDefaultColorProfileSize(scopes[s], device, 0u, 4u, 0u, out cb)) {
+        int error = Marshal.GetLastWin32Error();
+        // An unprofiled display reports FILE_NOT_FOUND on Windows. Other failures still warn.
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PROFILE_NOT_ASSOCIATED_WITH_DEVICE) continue;
+        return null;
+      }
+      if (cb < 4 || cb > 65536 || (cb % 2) != 0) return null;
       IntPtr mem = Marshal.AllocHGlobal((int)cb);
       try {
-        if (!WcsGetDefaultColorProfile(scopes[s], device, 0u, 4u, 0u, cb, mem)) continue;
+        if (!WcsGetDefaultColorProfile(scopes[s], device, 0u, 4u, 0u, cb, mem)) return null;
         string found = Marshal.PtrToStringUni(mem);
-        if (string.IsNullOrEmpty(found)) continue;
+        if (string.IsNullOrEmpty(found)) return null;
         if (!Path.IsPathRooted(found)) {
           string root = Environment.GetEnvironmentVariable("SystemRoot");
           if (string.IsNullOrEmpty(root)) root = "C:\\Windows";
           found = Path.Combine(Path.Combine(root, "System32\\spool\\drivers\\color"), found);
         }
-        if (File.Exists(found)) return found;
+        // Read the assigned path even if its file is missing, so the shell can warn.
+        return found;
       } finally {
         Marshal.FreeHGlobal(mem);
       }
     }
-    return null;
+    return DeviceContextProfile(adapter);
+  }
+
+  static string DeviceContextProfile(string adapter) {
+    const int ERROR_INSUFFICIENT_BUFFER = 122;
+    IntPtr dc = CreateDC(adapter, null, null, IntPtr.Zero);
+    if (dc == IntPtr.Zero) return null;
+    try {
+      uint chars = 0;
+      if (!GetICMProfile(dc, ref chars, null) && Marshal.GetLastWin32Error() != ERROR_INSUFFICIENT_BUFFER) return null;
+      if (chars < 2 || chars > 32768) return null;
+      StringBuilder path = new StringBuilder((int)chars);
+      return GetICMProfile(dc, ref chars, path) && path.Length > 0 ? path.ToString() : null;
+    } finally {
+      DeleteDC(dc);
+    }
   }
 
   static string ReadIcc(string path) {
@@ -735,6 +768,10 @@ mod tests {
         // Windows chooses whether per-user overrides are active; otherwise use the system profile.
         assert!(script.contains("WcsGetUsePerUserProfiles"), "{script}");
         assert!(script.contains("0u, 4u, 0u"), "{script}");
+        // An unprofiled display uses its own GDI device context's effective default.
+        assert!(script.contains("return DeviceContextProfile(adapter);"), "{script}");
+        assert!(script.contains("CreateDC(adapter, null, null, IntPtr.Zero)") && script.contains("DeleteDC(dc);"), "{script}");
+        assert!(script.contains("GetICMProfile(dc, ref chars, path)"), "{script}");
         // WCS takes the monitor's DeviceKey (second EnumDisplayDevices, EDD_GET_DEVICE_INTERFACE_NAME).
         assert!(script.contains("MonitorKey") && script.contains("EnumDisplayDevices(adapter, 0, ref mon, 1u)"), "{script}");
         // `-Command -` leaves a multiline script unsubmitted unless stdin ends on a blank line.
