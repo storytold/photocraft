@@ -254,10 +254,8 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
 pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<BrushKey>>, rows: &[BrushKey]) {
     for event in events {
         if let Some((id, params)) = command_of(app, event, rows) {
-            if id == "tools.setBrush" {
-                if let Some(name) = params.get("preset").and_then(Value::as_str) {
-                    brush_tool_for_pick(app, name);
-                }
+            if id == "tools.setBrush" && let Some(name) = params.get("preset").and_then(Value::as_str) {
+                brush_tool_for_pick(app, name);
             }
             run_or_status(app, id, params);
         }
