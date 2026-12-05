@@ -521,9 +521,9 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type"], "Convert to Shape", None, "type.convertToShape"),
     (&["Type"], "---", None, "---"),
     (&["Type"], "Rasterize Type Layer", None, "type.rasterizeTypeLayer"),
-    (&["Type"], "---", None, "---"),
-    (&["Type"], "Convert to Paragraph Text", None, "type.convertToParagraphText"),
-    (&["Type"], "Convert to Point Text", None, "type.convertToPointText"),
+    // One Type-menu slot whose label follows the active type layer (#18338). Both engine convert
+    // ids stay registered for automation; the shortcuts list shows this one toggle name.
+    (&["Type"], "Convert Point and Paragraph Text", None, "type.convertTextShape"),
     (&["Type"], "Warp Text…", None, "type.warpText"),
     (&["Type"], "---", None, "---"),
     (&["Type", "Font Preview Size"], "Small", None, "type.fontPreviewSize.small"),
