@@ -495,8 +495,10 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     // Selection on the Background opens Fill (Content-Aware) instead of clearing at once (#18438).
     // Edit › Clear keeps `edit.clear` because it never goes through this remapping. Indexed Color and Bitmap documents,
     // where `edit.fill` refuses Content-Aware, keep clearing to the background colour.
+    // The path tools own Delete: it deletes the selected path or anchors, so it never opens Fill under them.
     if st.doc.selection.is_some()
         && composite
+        && !path_tool_owns_delete(crate::tool_memory::selected(app))
         && !photocraft_engine::fill_cmds::greyed_contents(st.doc.mode).contains(&"contentAware")
         && st.active_layer.and_then(|lid| st.doc.layer(lid)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l))
     {
@@ -506,6 +508,14 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
         return id;
     }
     "layer.delete".into()
+}
+
+/// Whether `tool` is a path tool, whose Delete and Backspace act on the path or its anchors rather than the pixels.
+fn path_tool_owns_delete(tool: Tool) -> bool {
+    matches!(
+        tool,
+        Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::PathSelection | Tool::DirectSelection
+    )
 }
 
 /// Create Clipping Mask's key (⌥⌘G) releases when there is nothing left to clip, as in Photoshop,
