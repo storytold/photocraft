@@ -150,6 +150,11 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>, painting: bool) 
     let arrow = Cursor::System(CursorIcon::Default);
     let Some(space) = cx.space() else { return arrow };
     let tool = app.ui.tool;
+    // "Choose an object" on the Adjustment Brush: the pointer is Object Selection's, the crosshair
+    // with the small dotted square at its lower right, instead of the brush tip (#17619).
+    if tool == Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object {
+        return crate::canvas::cursor_policy::object_selection_cursor(None, cx.precise());
+    }
     let prefs = &app.session.prefs().cursors;
     let options = BrushCursorOptions::new(painting_cursor(prefs.painting))
         .show_only_crosshair_while_painting(prefs.show_only_crosshair_while_painting)
