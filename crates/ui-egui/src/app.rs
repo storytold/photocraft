@@ -3,11 +3,12 @@ use super::{
     DocId, Document, HashMap, PhotocraftApp, Session, UiState, Value, actions, canvas, delete_layer_prompt, discard_ui, file_open, gpu_canvas, gpu_status,
     histogram_panel, i18n, jobs_ui, json, kys_import, last_brush, layers_panel_ui, mask_thumbs_ui, mask_trash_prompt, monitor_status, native_menu, notices,
     open_prompt, paint_mouse, panel_docking, panels, prefs_ui, preset_files_ui, screen_picker, shortcuts, smart_svg_ui, state, stroke_trace, stylus, theme,
-    tool_memory, transform_tool, type_tool, type_transform, updates_ui, vector_ui, view_cmds, work_area,
+    tool_memory, transform_tool, type_tool, type_transform, updates_ui, vector_ui, view_cmds,
 };
 
 mod clipboard;
 mod commands;
+pub(crate) use commands::{refusal_status, translated_refusal};
 #[cfg(not(target_arch = "wasm32"))]
 mod control;
 pub(crate) mod doc_queries;
@@ -75,6 +76,7 @@ impl PhotocraftApp {
             preset_art: Default::default(),
             move_preview: None,
             move_hover: None,
+            move_boundary: None,
             move_distance: None,
             object_finder: None,
             blend_preview: None,
@@ -82,9 +84,11 @@ impl PhotocraftApp {
             reorder_preview_hit: false,
             patch_preview: None,
             cam_preview: None,
+            cam_drag: None,
             data_set_preview: Default::default(),
             held_erase: false,
             last_stroke_end: None,
+            pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
             move_pick: None,
             caps_lock: false,
@@ -92,13 +96,18 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
             live_adjust: None,
+            #[cfg(test)]
+            preview_test_area_multiplier: 1,
             frame: 0,
             notices_live: notices::Live::default(),
             low_memory: crate::memory_warning::Watch::default(),
             last_canvas_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
             last_canvas_layer: egui::LayerId::background(),
+            document_arrange_area: None,
+            pending_float_placement: Vec::new(),
             ppp: 1.0,
             drop_canvas_rect: None,
+            dock_drop_rect: None,
             ctx,
             frame_preview: None,
             drop_places: Default::default(),
@@ -115,8 +124,8 @@ impl PhotocraftApp {
             adjust_open: None,
             adjust_session: None,
             properties_hidden: 0,
-            properties_tracked: false,
             dialog_dropper: None,
+            dialog_dropper_tool: None,
             layer_style_child: None,
             color_targets: HashMap::new(),
             color_answers: Vec::new(),
@@ -134,6 +143,7 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             filter_preview_worker: Default::default(),
             redraws: Default::default(),
+            redraw_landed: 0,
             kept: Default::default(),
             color_range: None,
             adjust_preview: None,
@@ -163,6 +173,7 @@ impl PhotocraftApp {
             canvas_hover_layer: None,
             clone_preview: None,
             info_sample: None,
+            info_cmyk_sample: None,
             os_clip_sig: None,
             os_clip_svg: None,
             clip_unmirrored: true,
@@ -172,6 +183,7 @@ impl PhotocraftApp {
             transform_preview: None,
             transform_area: None,
             transform_preparing: None,
+            placed_box_memo: None,
             move_mods: Default::default(),
             nudge_bundle: Default::default(),
             style_preview: None,
@@ -187,6 +199,7 @@ impl PhotocraftApp {
             wide_angle: None,
             color_picker_live: Vec::new(),
             after_transform_commit: None,
+            raw_options_check: None,
             tone_hist: None,
             doc_hist: None,
             doc_hist_preview: None,
@@ -197,6 +210,8 @@ impl PhotocraftApp {
             window_device: None,
             window_lost: false,
             window_recovery_retry: None,
+            gpu_panic_recovery: None,
+            gpu_panic_attempts: 0,
             gpu_render_state: None,
             gpu_fault: None,
             gpu_oom_retries: 0,
@@ -267,6 +282,9 @@ impl eframe::App for PhotocraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.close_control();
+        if let Some(at_exit) = self.services.at_exit.take() {
+            at_exit();
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -277,6 +295,8 @@ impl eframe::App for PhotocraftApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let frame_start = gpu_canvas::now_ms();
         self.framework_before_input(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::text::installed_fonts::on_input(raw_input);
         if let Some(tablet_poll) = self.services.tablet_poll.as_mut() {
             tablet_poll(raw_input.focused);
         }
@@ -299,6 +319,10 @@ impl eframe::App for PhotocraftApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Hands the runtime the native window (on Windows it answers the window's hit test) and
+        // maximizes a window bigger than its display (1440 × 900 on 1366 × 768) once (#315).
+        #[cfg(not(target_arch = "wasm32"))]
+        craft::ui::shell::embed::before_ui(ui.ctx(), frame);
         #[cfg(test)]
         if let Some(mut body) = self.framework.test_body.take() {
             body(ui, self);
@@ -346,3 +370,6 @@ mod apply_data_set_alert_tests;
 
 #[cfg(test)]
 mod apply_data_set_missing_file_tests;
+
+#[cfg(test)]
+mod exit_hook_tests;

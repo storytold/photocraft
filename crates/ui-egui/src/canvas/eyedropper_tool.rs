@@ -1,17 +1,19 @@
 //! The Eyedropper tool and the Alt stand-in that samples with a painting tool: PhotoCraft's two
 //! uses of the framework's `EyedropperTool`.
 //!
-//! As the Eyedropper tool, a press and each drag sample the foreground (Alt: the background). As
+//! As the Eyedropper tool, a press and each drag sample the foreground (Alt: the background), and a
+//! Shift press places a colour sampler instead (Shift+Alt on a sampler deletes it, #11748). As
 //! the Alt stand-in, every sample goes to the foreground, because Alt is the key that called the
-//! stand-in, and Shift+Alt adds a colour sampler at the clicked pixel instead (#11890). As the
+//! stand-in, and Shift+Alt adds a colour sampler at the clicked pixel instead (#11890), or deletes
+//! the one under it with the Color Sampler tool's scissors cursor (#17570). As the
 //! Triangle or Custom Shape stand-in, a sample also becomes the tool's solid Fill, and Shift+Alt
 //! samples as Alt does (#13364, #15856).
 
-use craft::behavior::{CancelReason, Cursor, PointerButton};
-use craft::color_ui::ui::{EyedropperTool, SampleSize, SampleSource};
+use craft::behavior::{CancelReason, Cursor, IconId, PaintedCursor, PointerButton};
+use craft::color_ui::ui::{EyedropperRing, EyedropperTool, SampleSize, SampleSource};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
-use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer};
+use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHost, ToolHostResponse, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 use serde_json::json;
 
@@ -21,11 +23,26 @@ use super::sampling;
 use super::tools::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
 
+#[cfg(test)]
+#[path = "../eyedropper_cmyk_tests.rs"]
+mod cmyk_tests;
+
+#[cfg(test)]
+#[path = "other_precise_cursor_tests.rs"]
+mod other_precise_cursor_tests;
+
+/// The tip of the Color Sampler tool's pipette in its 24-unit icon box, as the framework places it.
+const SAMPLER_HOTSPOT: [f32; 2] = [2.0, 22.0];
+
 /// The gesture's flags, kept in `CanvasTools::eyedropper`.
 #[derive(Debug, Default)]
 pub(crate) struct EyedropperState {
-    /// The running press added a colour sampler, so its drags sample nothing.
+    /// The running press added (or, with the Eyedropper, deleted) a colour sampler, so its drags
+    /// sample nothing.
     sampler_added: bool,
+    /// The sampling ring the held button shows, with the canvas it shows on. The tool is built anew each pass, so
+    /// the next pass's tool takes it back and a pass with no pointer input still paints it (#17931).
+    ring: Option<(egui::Id, EyedropperRing)>,
 }
 
 /// The Eyedropper over PhotoCraft's sampling, options and colours. A pick applies only in the
@@ -35,21 +52,26 @@ pub(crate) struct PcEyedropper<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut EyedropperState,
     inner: EyedropperTool<'a>,
+    native: std::rc::Rc<std::cell::Cell<Option<[f32; 4]>>>,
     /// Runs as the Alt stand-in of a painting tool.
     stand_in: bool,
     /// Runs as a shape tool's Alt stand-in: a pick also sets the tool's Fill.
     shape_fill: bool,
+    /// The named Eyedropper uses a target for the Precise Other Cursors preference.
+    precise_target: bool,
+    /// The canvas the tool runs on, which keeps the sampling ring.
+    canvas: egui::Id,
 }
 
 /// The Eyedropper tool, for `Tool::Eyedropper`.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, _host: CanvasHost) -> FamilyTool<'a> {
-    Box::new(PcEyedropper::new(scope, state, false))
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, host: CanvasHost) -> FamilyTool<'a> {
+    Box::new(PcEyedropper::new(scope, state, host, false))
 }
 
 /// The Alt stand-in of the tools where `cursor_policy::alt_eyedropper` holds, registered as
 /// `stand_in(StandInKey::Alt, ..)`.
-pub(crate) fn stand_in_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, _host: CanvasHost) -> FamilyTool<'a> {
-    Box::new(PcEyedropper::new(scope, state, true))
+pub(crate) fn stand_in_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, host: CanvasHost) -> FamilyTool<'a> {
+    Box::new(PcEyedropper::new(scope, state, host, true))
 }
 
 /// Nothing to drain: `press`, `release` and `cancel` clear the gesture's flags themselves. Kept for
@@ -57,18 +79,43 @@ pub(crate) fn stand_in_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut Eyedrop
 pub(crate) fn drain(_app: &mut PhotocraftApp, _state: &mut EyedropperState, _response: &ToolHostResponse) {}
 
 impl<'a> PcEyedropper<'a> {
-    fn new(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, stand_in: bool) -> Self {
+    fn new(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, host: CanvasHost, stand_in: bool) -> Self {
         let (mut options, foreground, precise, shape_fill) = scope.with_app(|app| {
             let [r, g, b, _] = app.session.tools.foreground;
             let precise = app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise;
             (app.ui.tool_options.eyedropper, Srgba::rgb(r, g, b), precise, shape_alt_sets_fill(app.ui.tool))
         });
-        // Preferences › Cursors › Other Cursors = Precise wants the plain crosshair, so no ring.
+        // The sampling ring is the colour preview while held, separate from the pointer.
         options.show_ring &= !precise;
+        let native = std::rc::Rc::new(std::cell::Cell::new(None));
+        let sampled_native = native.clone();
         let sample = move |at: [f64; 2], size: SampleSize, source: SampleSource| {
-            scope.with_app(|app| sampling::pick(app, at, size, source)).map(|c| Srgba::rgb(c[0], c[1], c[2]))
+            scope
+                .with_app(|app| {
+                    let picked = sampling::native_pick(app, at, size, source);
+                    sampled_native.set(picked.map(|(_, inks)| inks));
+                    picked.map(|(rgb, _)| rgb).or_else(|| sampling::pick(app, at, size, source))
+                })
+                .map(|c| Srgba::rgb(c[0], c[1], c[2]))
         };
-        PcEyedropper { scope, state, inner: EyedropperTool::new(options, sample).foreground(foreground), stand_in, shape_fill: stand_in && shape_fill }
+        // Only this canvas's running gesture keeps the ring: one that ended without reaching the tool leaves none.
+        let canvas = host.canvas_id();
+        let ring = state.ring.filter(|(on, _)| *on == canvas && ToolHost::in_gesture(scope.ctx(), canvas)).map(|(_, ring)| ring);
+        PcEyedropper {
+            scope,
+            state,
+            inner: EyedropperTool::new(options, sample).foreground(foreground).held(ring),
+            native,
+            stand_in,
+            shape_fill: stand_in && shape_fill,
+            precise_target: precise && !stand_in,
+            canvas,
+        }
+    }
+
+    /// Keeps the ring the inner tool holds after a pointer call, for the next pass's tool.
+    fn keep_ring(&mut self) {
+        self.state.ring = self.inner.ring().map(|ring| (self.canvas, ring));
     }
 
     /// Writes the newest pick to its swatch; as a shape tool's stand-in, also makes the tool's Fill
@@ -78,8 +125,13 @@ impl<'a> PcEyedropper<'a> {
         let key = if !self.stand_in && pick.background { "background" } else { "foreground" };
         let c = pick.color;
         let shape_fill = self.shape_fill;
+        let inks = self.native.get();
         self.scope.with_app(|app| {
-            if app.run("tools.setColors", json!({ key: [c.r, c.g, c.b, 1.0] })).is_ok() && shape_fill {
+            let mut params = json!({ key: [c.r, c.g, c.b, 1.0] });
+            if let Some(inks) = inks {
+                params[format!("{key}Cmyk")] = json!(inks);
+            }
+            if app.run("tools.setColors", params).is_ok() && shape_fill {
                 app.ui.tool_options.shape_fill = true;
                 app.ui.tool_options.shape_fill_gradient = None;
             }
@@ -91,16 +143,33 @@ impl<'a> PcEyedropper<'a> {
         self.stand_in && !self.shape_fill
     }
 
-    /// Shift+Alt: adds a colour sampler at the clicked pixel, as the Color Sampler tool places one.
-    /// Returns whether the press did; a press on an existing point is not measured again and samples
-    /// instead.
+    /// The Eyedropper tool's Shift press places or deletes a colour sampler (#11748).
+    fn shift_edits_samplers(&self) -> bool {
+        !self.stand_in
+    }
+
+    /// The Eyedropper tool's Shift press at the pointer (#11748).
+    fn shift_press(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+        let Some(space) = cx.space() else { return };
+        let p = space.view.to_doc(pointer.pos);
+        let alt = pointer.mods.alt;
+        self.scope.with_app(|app| shift_click(app, p.x, p.y, alt));
+    }
+
+    /// Shift+Alt: adds a colour sampler at the clicked pixel, as the Color Sampler tool places one;
+    /// on an existing sampler it deletes that one, as the Color Sampler tool's Alt+click does
+    /// (#17570). Returns whether the press did either, so it samples and paints nothing.
     fn add_sampler(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
         let Some(space) = cx.space() else { return false };
         let p = space.view.to_doc(pointer.pos);
         let (x, y) = (p.x, p.y);
         self.scope.with_app(|app| {
-            if on_sampler(app, x, y) {
-                return false;
+            if let Some(index) = crate::analysis::sampler_at(app, [x, y]) {
+                if let Err(e) = app.run("view.colorSamplers.delete", json!({"index": index})) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+                return true;
             }
             let size = app.session.active().map(|d| d.doc.size);
             let inside = size.is_some_and(|s| (0.0..f64::from(s.width)).contains(&x) && (0.0..f64::from(s.height)).contains(&y));
@@ -117,49 +186,99 @@ impl<'a> PcEyedropper<'a> {
     }
 }
 
-/// Whether document point (x, y) is on a colour sampler, within the Color Sampler tool's reach of one.
-fn on_sampler(app: &PhotocraftApp, x: f64, y: f64) -> bool {
-    let tol = app.tool_reach();
-    app.session.active().is_some_and(|d| d.color_samplers.iter().any(|q| (q[0] - x).hypot(q[1] - y) <= tol))
+/// An Eyedropper Shift+click at document point (`x`, `y`) (#11748): adds a colour sampler on the
+/// clicked pixel, as the Color Sampler tool places one, and leaves the foreground alone. With Alt
+/// on an existing sampler it deletes that one instead. At the 10-sampler limit the Color Sampler
+/// tool's alert opens and nothing is added; off the canvas nothing happens.
+fn shift_click(app: &mut PhotocraftApp, x: f64, y: f64, alt: bool) {
+    if alt && let Some(index) = crate::analysis::sampler_at(app, [x, y]) {
+        if let Err(e) = app.run("view.colorSamplers.delete", json!({"index": index})) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+        return;
+    }
+    let Some((size, full)) = app.session.active().map(|d| (d.doc.size, d.color_samplers.len() >= photocraft_engine::sampler_cmds::MAX_SAMPLERS)) else {
+        return;
+    };
+    if !((0.0..f64::from(size.width)).contains(&x) && (0.0..f64::from(size.height)).contains(&y)) {
+        return;
+    }
+    if full {
+        crate::analysis::canvas::open_max_samplers_alert(app);
+    } else if let Err(e) = app.run("view.colorSamplers.add", json!({"x": x, "y": y})) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+}
+
+/// Whether the pointer is on a colour sampler, by the Color Sampler tool's hit test.
+fn over_sampler(scope: &ToolScope<'_>, cx: &ToolContext<'_>) -> bool {
+    let (Some(space), Some(pointer)) = (cx.space(), cx.pointer.as_ref()) else { return false };
+    let p = space.view.to_doc(pointer.pos);
+    scope.with_app(|app| crate::analysis::sampler_at(app, [p.x, p.y]).is_some())
 }
 
 impl CanvasTool for PcEyedropper<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.state.sampler_added = false;
+        self.state.ring = None;
+        if self.shift_edits_samplers() && pointer.mods.shift {
+            self.shift_press(pointer, cx);
+            self.state.sampler_added = true;
+            return ToolAction::Claimed;
+        }
         if self.shift_adds_samplers() && pointer.mods.shift && self.add_sampler(pointer, cx) {
             self.state.sampler_added = true;
             return ToolAction::Claimed;
         }
         let action = self.inner.press(pointer, cx);
+        self.keep_ring();
         self.apply();
         action
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        // While Shift+Alt stay held after a press that added a sampler, moves sample nothing.
+        // The moves of a press that added a sampler sample nothing, Shift held or not; Shift
+        // pressed in the middle of a sampling drag keeps the Eyedropper sampling. While Shift+Alt
+        // stay held, the painting tools' stand-in samples nothing either.
         if self.state.sampler_added || (self.shift_adds_samplers() && pointer.mods.shift) {
             return;
         }
         self.inner.drag(pointer, cx);
+        self.keep_ring();
         self.apply();
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         self.state.sampler_added = false;
         self.inner.release(pointer, cx);
+        self.keep_ring();
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         self.state.sampler_added = false;
         self.inner.cancel(reason, cx);
+        self.keep_ring();
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         self.inner.paint(draw, cx);
     }
 
-    /// `EyedropperTool::cursor`: the pipette, the precise crosshair with Caps Lock or the preference.
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        if self.precise_target && cx.precise() {
+            return super::cursor_policy::sample_target();
+        }
+        // With Shift held a click places a colour sampler, so the cursor is the Color Sampler
+        // tool's eyedropper with the target (#11748).
+        if self.shift_edits_samplers() && cx.mods.shift && !cx.precise() {
+            return PaintedCursor::tool(IconId::new("sampler"), egui::Vec2::from(SAMPLER_HOTSPOT), None).into();
+        }
+        // Shift+Alt over a sampler: a click deletes it, so the Color Sampler tool's scissors (#17570).
+        if self.shift_adds_samplers() && cx.mods.shift && cx.mods.alt && over_sampler(self.scope, cx) {
+            return super::cursor_policy::sampler_delete();
+        }
         self.inner.cursor(cx)
     }
 
@@ -183,3 +302,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../brush_shift_alt_sampler_tests.rs"]
 mod brush_shift_alt_sampler_tests;
+
+#[cfg(test)]
+#[path = "../brush_shift_alt_delete_sampler_tests.rs"]
+mod brush_shift_alt_delete_sampler_tests;

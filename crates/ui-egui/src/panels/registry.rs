@@ -7,12 +7,12 @@
 
 use craft::behavior::Axis;
 use craft::behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
-use craft::color_ui::ui::{ColorPanelCommand, ColorPanelMenu};
+use craft::color_ui::ui::{ColorPanelCommand, ColorPanelLayout, ColorPanelMenu, ColorPanelShown};
 use craft::ui::contract::{Scroll, ShowContainer as _};
 use craft::ui::docking::DockHeights;
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::{CommandRef, CommandSet as _};
+use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
 use egui::{Rect, pos2, vec2};
 
 use std::sync::Arc;
@@ -58,6 +58,9 @@ pub(crate) const CANVAS_MIN: [f32; 2] = [200.0, 120.0];
 /// The least width of a panel's body.
 const MIN_WIDTH: f32 = 220.0;
 
+/// The standalone Tool Presets window, one list cell and its scrollbar gutter wide.
+pub(super) const TOOL_PRESETS_FLOAT_WIDTH: f32 = 208.0;
+
 fn no_rows(_: &PhotocraftApp) -> Vec<PanelRow> {
     Vec::new()
 }
@@ -101,11 +104,11 @@ const BRUSHES_HEIGHTS: DockHeights = DockHeights::new(170.0).compact(120.0).fill
 /// Every registered panel: the docked panels in their groups' one tab order, top to bottom, then the panels that
 /// float or open below the canvas.
 pub(crate) static PANELS: &[PanelEntry] = &[
-    PanelEntry { min: [0.0, 0.0], ..panel(TOOLBAR, || tl!("Tools").to_string(), "move", 0.0, drawn_by_group_view) },
+    PanelEntry { min: [0.0, 0.0], states: super::toolbar::source_states, ..panel(TOOLBAR, || tl!("Tools").to_string(), "move", 0.0, drawn_by_group_view) },
     // The Color panel sizes its field to the group and scrolls its slider modes itself (#6000).
     PanelEntry {
         heights: Some(COLOR_HEIGHTS),
-        rows: |_| ColorPanelMenu::rows(),
+        rows: |_| ColorPanelMenu::rows(ColorPanelLayout::ForegroundBackground),
         states: color_source_states,
         run: color_run,
         ..panel("color", || tl!("Color").to_string(), "palette", LEAST, super::color::panel)
@@ -118,7 +121,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     },
     panel("gradients", || tl!("Gradients").to_string(), "blend", LEAST, super::preset_panels::gradients_panel),
     panel("patterns", || tl!("Patterns").to_string(), "grid", LEAST, super::preset_panels::patterns_panel),
-    PanelEntry { heights: Some(PROPERTIES_HEIGHTS), ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel) },
+    PanelEntry {
+        heights: Some(PROPERTIES_HEIGHTS),
+        rows: super::properties::masks_flyout::panel_rows,
+        states: super::properties::masks_flyout::source_states,
+        run: super::properties::masks_flyout::run_fired,
+        ..panel("properties", || tl!("Properties").to_string(), "adjustments", LEAST, super::properties::panel)
+    },
     panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
     PanelEntry {
         heights: Some(CHARACTER_HEIGHTS),
@@ -145,7 +154,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::histogram_panel::run_fired,
         ..panel("histogram", || tl!("Histogram").to_string(), "chart_line", LEAST, |app, ui| scrolled(app, ui, super::histogram_panel::show))
     },
-    panel("info", || tl!("Info").to_string(), "info", LEAST, |app, ui| scrolled(app, ui, super::info::info_panel)),
+    PanelEntry {
+        rows: |_| vec![PanelRow::Command(CommandRef::from(InfoCommand::ColorSamplers))],
+        states: info_source_states,
+        run: info_run,
+        ..panel("info", || tl!("Info").to_string(), "info", LEAST, |app, ui| scrolled(app, ui, super::info::info_panel))
+    },
     PanelEntry {
         heights: Some(HISTORY_HEIGHTS),
         rows: super::history_menu_ui::panel_rows,
@@ -186,7 +200,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..floating("styles", || tl!("Styles").to_string(), "sparkles", [300.0, 420.0], |app, ui| scrolled(app, ui, super::preset_panels::styles_panel))
     },
     floating("shapes", || tl!("Shapes").to_string(), "square", [300.0, 420.0], super::preset_panels::shapes_panel),
-    floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [300.0, 380.0], super::preset_panels::tool_presets_panel),
+    floating("toolPresets", || tl!("Tool Presets").to_string(), "target", [TOOL_PRESETS_FLOAT_WIDTH, 380.0], super::preset_panels::tool_presets_panel),
     floating("cloneSource", || tl!("Clone Source").to_string(), "stamp", [300.0, 360.0], |app, ui| scrolled(app, ui, super::preset_panels::clone_source_panel)),
     PanelEntry {
         rows: super::type_panels_ui::styles::panel_rows,
@@ -226,9 +240,49 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     floating("notes", || tl!("Notes").to_string(), "square_plus", [260.0, 300.0], |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
+#[command(prefix = "info")]
+enum InfoCommand {
+    #[command(label = "Color Samplers")]
+    ColorSamplers,
+}
+
+fn has_color_samplers(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|doc| !doc.color_samplers.is_empty())
+}
+
+#[derive(craft::ui::contract::MemoProps)]
+struct InfoMenuFacts {
+    available: bool,
+    visible: bool,
+}
+
+fn info_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let facts = InfoMenuFacts { available: has_color_samplers(app), visible: !app.ui.analysis.hide_color_samplers };
+    derived_states(app, name, &facts, || {
+        vec![(CommandRef::from(InfoCommand::ColorSamplers), CommandState::new().enabled(facts.available).checked(!facts.available || facts.visible))]
+    })
+}
+
+fn info_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    if InfoCommand::from_ref(command) != Some(InfoCommand::ColorSamplers) {
+        return false;
+    }
+    if has_color_samplers(app) {
+        app.ui.analysis.hide_color_samplers = !app.ui.analysis.hide_color_samplers;
+        ctx.request_repaint();
+    }
+    true
+}
+
 /// The Color panel menu's states, from the panel's own state.
 fn color_states(app: &PhotocraftApp) -> SourceStates {
-    ColorPanelMenu::states(&app.ui.color_panel.panel).into_iter().map(|(command, state)| (command.into(), state)).collect()
+    let state = &app.ui.color_panel.panel;
+    // Photoshop's layout: the views follow the state's mode, and the foreground and background always hold a colour.
+    ColorPanelMenu::states(ColorPanelLayout::ForegroundBackground, state, &ColorPanelShown::Mode(state.mode), true)
+        .into_iter()
+        .map(|(command, state)| (command.into(), state))
+        .collect()
 }
 
 /// [`color_states`], derived from the panel's state.
@@ -276,12 +330,13 @@ pub(crate) fn registered(panel: &str) -> bool {
 }
 
 /// What may happen to `panel`: the canvas stays docked and open and takes no tabs, but panels open beside it; the
-/// toolbar never collapses to icons and never shares its column or tab group; every other panel moves, floats and
-/// closes. A locked workspace narrows these itself.
+/// toolbar never collapses to icons, never shares its column or tab group and docks only in dock columns, so it is
+/// always a vertical strip, never one across the window (#12517); every other panel moves, floats and closes. A
+/// locked workspace narrows these itself.
 pub(crate) fn permissions(panel: &str) -> Permissions {
     match panel {
         CANVAS => Permissions::PROTECTED.accepts_splits(true),
-        TOOLBAR => Permissions::ALL.collapses(false).shares_column(false),
+        TOOLBAR => Permissions::ALL.collapses(false).shares_column(false).docks_outside_columns(false),
         _ => Permissions::ALL,
     }
 }
