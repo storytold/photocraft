@@ -1,0 +1,120 @@
+//! #17684: the Eraser works in an 8-bit Multichannel document. With every channel targeted it
+//! writes the background colour's one grey into each ink channel (RGB 0,200,0 gives 153, 255,0,0
+//! gives 107, 0,0,255 gives 51), blends a soft dab per channel, and is one "Eraser" history step.
+//! One targeted channel still takes the stroke alone, and a Brush stroke is still refused.
+
+use serde_json::{Value, json};
+
+use crate::Session;
+
+fn rgb(c: [u8; 3]) -> [f32; 4] {
+    [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0]
+}
+
+/// A 40x40 RGB document with a red-ish fill, converted to Multichannel (Cyan, Magenta, Yellow).
+fn session(depth: u32) -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "mode": "rgb", "depth": depth, "background": "white"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "color", "color": "#336699"})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s
+}
+
+fn erase(extra: Value) -> Value {
+    let mut p = json!({"points": [[20, 20]], "size": 13, "hardness": 1.0, "opacity": 1.0, "flow": 1.0, "erase": true, "seed": 5});
+    p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    p
+}
+
+/// The tone (0..255, 255 = no ink) of every ink channel at (x, y).
+fn tones(s: &Session, x: i32, y: i32) -> Vec<i32> {
+    let st = s.active().unwrap();
+    st.doc.channels.iter().filter(|c| c.spot.is_some()).map(|c| ((1.0 - c.surface.rgba(x, y)[0]) * 255.0).round() as i32).collect()
+}
+
+fn erased_with(bg: [u8; 3]) -> Vec<i32> {
+    let mut s = session(8);
+    s.tools.background = rgb(bg);
+    s.execute("paint.stroke", erase(json!({}))).unwrap();
+    tones(&s, 20, 20)
+}
+
+#[test]
+fn every_ink_takes_the_background_grey() {
+    for (bg, want) in [([255, 255, 255], 255), ([0, 0, 0], 0), ([0, 200, 0], 153), ([255, 0, 0], 107), ([0, 0, 255], 51), ([128, 128, 128], 105)] {
+        let got = erased_with(bg);
+        assert!(got.len() == 3 && got.iter().all(|v| (v - want).abs() <= 1), "background {bg:?}: want {want} in every ink, got {got:?}");
+    }
+}
+
+#[test]
+fn the_stroke_is_one_eraser_step_and_stays_off_the_stroke_untouched() {
+    let mut s = session(8);
+    let before = tones(&s, 2, 2);
+    s.tools.background = rgb([0, 200, 0]);
+    s.execute("paint.stroke", erase(json!({}))).unwrap();
+    let st = s.active().unwrap();
+    assert_eq!(st.history.entries().last().map(String::as_str), Some("Eraser"));
+    assert_eq!(tones(&s, 2, 2), before, "far from the dab nothing changes");
+    assert_ne!(tones(&s, 20, 20), before);
+}
+
+#[test]
+fn a_soft_dab_blends_the_grey_per_channel() {
+    let mut s = session(8);
+    let before = tones(&s, 20, 20);
+    s.tools.background = rgb([0, 0, 0]);
+    s.execute("paint.stroke", erase(json!({"opacity": 0.5}))).unwrap();
+    let after = tones(&s, 20, 20);
+    for (b, a) in before.iter().zip(&after) {
+        assert!(*a < *b && *a > 0, "half opacity lands between the old tone {b} and 0, got {a}");
+    }
+}
+
+#[test]
+fn the_pencil_eraser_and_block_mode_erase_too() {
+    for extra in [json!({}), json!({"block": true})] {
+        let mut s = session(8);
+        s.tools.background = rgb([0, 0, 0]);
+        s.execute("paint.pencil", erase(extra.clone())).unwrap();
+        assert_eq!(tones(&s, 20, 20), vec![0, 0, 0], "{extra}");
+    }
+}
+
+#[test]
+fn one_targeted_channel_changes_alone() {
+    let mut s = session(8);
+    let before = tones(&s, 20, 20);
+    s.tools.background = rgb([0, 0, 0]);
+    s.execute("paint.stroke", erase(json!({"target": {"channel": 1}}))).unwrap();
+    let after = tones(&s, 20, 20);
+    assert_eq!((after[0], after[2]), (before[0], before[2]));
+    assert_ne!(after[1], before[1]);
+}
+
+#[test]
+fn a_brush_stroke_is_still_refused_and_changes_nothing() {
+    let mut s = session(8);
+    let before = tones(&s, 20, 20);
+    let err = s.execute("paint.stroke", erase(json!({"erase": false}))).unwrap_err();
+    assert!(err.to_string().contains("Multichannel"), "{err}");
+    assert_eq!(tones(&s, 20, 20), before);
+}
+
+#[test]
+fn sixteen_bit_keeps_the_refusal() {
+    let mut s = session(16);
+    assert!(s.execute("paint.stroke", erase(json!({}))).is_err());
+}
+
+#[test]
+fn symmetry_is_refused_not_ignored() {
+    let mut s = session(8);
+    let before = tones(&s, 20, 20);
+    s.execute("paint.setSymmetry", json!({"mode": "vertical"})).unwrap();
+    let err = s.execute("paint.stroke", erase(json!({}))).unwrap_err();
+    assert!(err.to_string().contains("Symmetry"), "{err}");
+    assert_eq!(tones(&s, 20, 20), before);
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    s.execute("paint.stroke", erase(json!({}))).unwrap();
+}
