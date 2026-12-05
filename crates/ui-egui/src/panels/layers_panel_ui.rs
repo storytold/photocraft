@@ -133,6 +133,19 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let any_hidden = app.session.active().is_some_and(|st| st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| !l.visible)));
     // With the Background active the menu starts with Layer from Background…, the Layer › New entry (#16765).
     let background_active = app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.is_background(id)));
+    let st = app.session.active();
+    let active = st.and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id)));
+    let group_active = active.is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Group(_)));
+    let adjustment = active.is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)));
+    let clip_releases = crate::shortcut_dispatch::clip_key_releases(app);
+    let merge_id = "layer.mergeLayers";
+    let merge_live = crate::menus::is_enabled(app, merge_id);
+    // A row that runs its own command and shows the key of the Layer menu command it stands for (#18479): Lock Layers…
+    // opens the dialog and shows Lock Layers' key, Show Layers shows the visibility key. No key: the row shows none.
+    let keyed = |row: CommandRef, key_of: &str| match crate::shortcuts::shortcut_label(app, key_of) {
+        Some(key) => PanelRow::Shortcut(row, key.into()),
+        None => PanelRow::Command(row),
+    };
     let mut rows = if background_active { vec![command("layer.new.layerFromBackground"), PanelRow::Separator] } else { Vec::new() };
     rows.extend([
         command("layer.new.layer"),
@@ -140,12 +153,29 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         // Duplicate Layer… opens the Duplicate Layer dialog, like Layer › Duplicate Layer… (#14615).
         command(DUPLICATE),
         command("layer.new.groupFromLayers"),
-        PanelRow::Separator,
+    ]);
+    // Ungroup Layers, exports, Merge, Merge Visible and Create/Release Clipping Mask (#18480).
+    if group_active {
+        rows.push(command("layer.ungroupLayers"));
+    }
+    if !adjustment {
+        rows.push(command("layer.quickExportAsPng"));
+        rows.push(command("layer.exportAs"));
+    }
+    rows.push(PanelRow::Separator);
+    if merge_live {
+        rows.push(command(merge_id));
+    }
+    rows.extend([
+        command("layer.mergeVisible"),
         command("layer.flattenImage"),
         PanelRow::Separator,
-        PanelRow::Command(CommandRef::from(LayersMenuCommand::LockLayersDialog)),
+        // One Create / Release entry, as the Layer menu's: it reads Release while Create's key would release.
+        if clip_releases { keyed(CommandRef::new("layer.releaseClippingMask"), "layer.createClippingMask") } else { command("layer.createClippingMask") },
+        PanelRow::Separator,
+        keyed(CommandRef::from(LayersMenuCommand::LockLayersDialog), LOCK_LAYERS),
         command("layer.renameLayer"),
-        command(if any_hidden { "layer.showLayers" } else { "layer.hideLayers" }),
+        if any_hidden { keyed(CommandRef::new("layer.showLayers"), "layer.hideLayers") } else { command("layer.hideLayers") },
         PanelRow::Separator,
         command("layer.new.artboard"),
         PanelRow::Separator,
@@ -176,6 +206,24 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
     if app.session.active().is_some_and(|st| st.selected_layers().len() > 1) {
         let duplicate = CommandState::new().enabled(crate::menus::is_enabled(app, DUPLICATE)).title(tl!("Duplicate Layers…"));
         states.push((CommandRef::new(DUPLICATE), duplicate));
+    }
+    // Merge Layers reads as the Layer menu's (#18480): Merge Group with just a group selected (#3832), Merge Clipping
+    // Mask with just the base of a clipping group (#18481).
+    if let Some(st) = app.session.active()
+        && st.selected_layers().len() <= 1
+        && let Some(id) = st.active_layer
+    {
+        let group = st.doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Group(_)));
+        let title = if photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id) {
+            Some(tl!("Merge Clipping Mask"))
+        } else if group {
+            Some(tl!("Merge Group"))
+        } else {
+            None
+        };
+        if let Some(title) = title {
+            states.push((CommandRef::new("layer.mergeLayers"), CommandState::new().enabled(crate::menus::is_enabled(app, "layer.mergeLayers")).title(title)));
+        }
     }
     states
 }
@@ -341,6 +389,14 @@ mod layers_menu_duplicate_tests;
 #[cfg(test)]
 #[path = "flyout_layer_from_background_tests.rs"]
 mod flyout_layer_from_background_tests;
+
+#[cfg(test)]
+#[path = "layers_panel_menu_merge_export_clip_tests.rs"]
+mod layers_panel_menu_merge_export_clip_tests;
+
+#[cfg(test)]
+#[path = "layers_panel_menu_lock_show_hints_tests.rs"]
+mod layers_panel_menu_lock_show_hints_tests;
 
 #[cfg(test)]
 mod tests {

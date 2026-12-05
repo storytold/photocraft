@@ -284,6 +284,16 @@ impl PhotoLayers {
     }
 }
 
+/// The badge in the corner of `l`'s thumbnail: what tells a smart object, a shape or a video layer from a pixel layer.
+fn thumb_badge(l: &Layer) -> Option<ThumbBadge> {
+    match l.content {
+        LayerContent::Smart(_) => Some(ThumbBadge::SmartObject),
+        LayerContent::Shape(_) => Some(ThumbBadge::Shape),
+        _ if l.video.is_some() => Some(ThumbBadge::Video),
+        _ => None,
+    }
+}
+
 fn smart_filter_count(doc: &Document, id: &LayerId) -> usize {
     match doc.layer(*id).map(|l| &l.content) {
         Some(LayerContent::Smart(sm)) => sm.smart_filters.len(),
@@ -374,11 +384,11 @@ impl LayerTree for PhotoLayers {
             info.has_smart_filters = !sm.smart_filters.is_empty();
             info.smart_filters_enabled = sm.filters_enabled;
         }
-        // Smart objects and shape layers show their pixels as any layer does; only the badge tells them apart (#4584).
-        info.thumb_badge = match l.content {
-            LayerContent::Smart(_) => Some(ThumbBadge::SmartObject),
-            LayerContent::Shape(_) => Some(ThumbBadge::Shape),
-            _ => None,
+        // Smart objects, shape and video layers show their pixels as any layer does; only the badge tells them apart
+        // (#4584, #20359). A frame's badge is its content's, on the content cell (#20356).
+        info.thumb_badge = match l.frame {
+            Some(_) => l.children().and_then(<[Layer]>::first).and_then(thumb_badge),
+            None => thumb_badge(l),
         };
         // Each adjustment shows its own glyph, the one its Adjustments panel button has (#9038).
         if let LayerContent::Adjustment(adj) = &l.content {
@@ -387,7 +397,8 @@ impl LayerTree for PhotoLayers {
         if let Some(m) = &l.mask {
             info.masks.push(MaskInfo::new(LayerPart::LayerMask, m.enabled, m.linked));
         }
-        if let Some(m) = &l.vector_mask {
+        // A frame's vector mask is its own shape, which the frame cell shows: the row has no cell for it (#20356).
+        if let Some(m) = l.vector_mask.as_ref().filter(|_| l.frame.is_none()) {
             info.masks.push(MaskInfo::new(LayerPart::VectorMask, m.enabled, m.linked));
         }
         info.has_effects = !l.effects.items.is_empty();
@@ -912,37 +923,43 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group),
                 target.on_selection,
             );
+            // Every entry shows its command's key, as the Layer menu does (#18478).
             if crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group) {
-                // The group menus carry Rename in their own place and show the reference's shortcuts.
+                // The group menus carry Rename in their own place.
                 return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             }
             if !short_background {
                 out.push(Entry::separator());
                 out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
+            let clipping_mask =
+                out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
+            let mut rows: Vec<_> = out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             if !target.on_selection
                 && let LayerContent::Text(text) = &l.content
-                && let Some(clipping_mask) =
-                    out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")))
+                && let Some(clipping_mask) = clipping_mask
             {
-                let mut rows: Vec<_> = out.into_iter().map(MenuRow::from).collect();
                 rows.splice(clipping_mask + 1..clipping_mask + 1, text_formatting_rows(app, text));
-                return rows;
             }
-            out
+            return rows;
         }
         MenuKind::None => Vec::new(),
     };
     entries.into_iter().map(MenuRow::from).collect()
 }
 
-/// A group menu's entry with the effective shortcut of its command beside it. Merge Group shows Merge Layers' key,
-/// which merges a selected group.
+/// A layer or group menu's entry with the effective shortcut of its command beside it (#18478). An entry whose command
+/// has no key of its own shows the key that runs it, as the Layer menu does: Merge Down, Merge Group and Merge Clipping
+/// Mask show Merge Layers' key, Release Clipping Mask shows Create Clipping Mask's while that key releases.
 fn shortcut_row(app: &PhotocraftApp, entry: Entry<String>) -> MenuRow<String> {
-    let key = entry
-        .value()
-        .map(|id| if id == "layer.mergeGroup" { "layer.mergeLayers" } else { id.as_str() })
-        .and_then(|id| if id.starts_with("layersPanel:") { None } else { crate::shortcuts::shortcut_label(app, id) });
+    let key = entry.value().filter(|id| !id.starts_with("layersPanel:")).and_then(|id| {
+        let runs_it = match id.as_str() {
+            "layer.mergeDown" | "layer.mergeGroup" => Some("layer.mergeLayers"),
+            "layer.releaseClippingMask" if crate::shortcut_dispatch::clip_key_releases(app) => Some("layer.createClippingMask"),
+            _ => None,
+        };
+        crate::shortcuts::shortcut_label(app, id).or_else(|| runs_it.and_then(|other| crate::shortcuts::shortcut_label(app, other)))
+    });
     match key {
         Some(key) => MenuRow::Shortcut(entry, key.into()),
         None => entry.into(),
@@ -1090,6 +1107,18 @@ impl<'a> PhotoThumbs<'a> {
         self.display.as_ref().filter(|_| surface.format().mode == self.doc.mode)
     }
 
+    /// The document area of the frame a frame-row key belongs to, also where it runs past the canvas; `None` for
+    /// other layers or an empty frame.
+    fn frame_box(&self, key: &LayerThumb<LayerId>) -> Option<photocraft_geom::Rect> {
+        let frame = self.doc.layer(key.layer)?.frame.as_ref()?;
+        Some(frame.bounds()).filter(|r| !r.is_empty())
+    }
+
+    /// Whether the frame `id` holds content.
+    fn frame_filled(&self, id: LayerId) -> bool {
+        self.doc.layer(id).and_then(Layer::children).is_some_and(|c| !c.is_empty())
+    }
+
     /// The layer whose pixels a key shows: a frame's content is its first child.
     fn source(&self, key: &LayerThumb<LayerId>) -> Option<&'a Layer> {
         let l = self.doc.layer(key.layer)?;
@@ -1130,7 +1159,8 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
         // generation: the scratch read-error generation moves with both (#16252).
         let scratch = crate::scratch_reads::generation();
         let area = crate::app::layer_thumb_area(self.doc, key.layer);
-        let revision = Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, (area.x0, area.y0, area.x1, area.y1), scratch));
+        let framed = self.frame_box(key).map(|r| (r.x0, r.y0, r.x1, r.y1, self.frame_filled(key.layer)));
+        let revision = Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, (area.x0, area.y0, area.x1, area.y1), scratch, framed));
         if matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent)
             && let Some(display) = l.surface().and_then(|surface| self.display_for(surface))
         {
@@ -1166,6 +1196,15 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
                 .vector_mask
                 .as_ref()
                 .map_or(ThumbRender::Blank, |m| ThumbRender::Ready(crate::mask_thumbs_ui::vector_thumb_image(self.doc, m, request.side as usize))),
+            // A frame's own cell: mid grey, with a white rect at the frame's place once it has content (#20356).
+            LayerThumbKind::Pixels if l.frame.is_some() => {
+                let place = self.frame_box(key).filter(|_| self.frame_filled(l.id)).unwrap_or(photocraft_geom::Rect::EMPTY);
+                ThumbRender::Ready(thumb_image(size(area), request.side, |x, y| {
+                    let (x, y) = (area.x0 + x as i32, area.y0 + y as i32);
+                    let inside = x >= place.x0 && x < place.x1 && y >= place.y0 && y < place.y1;
+                    if inside { [255, 255, 255, 255] } else { [128, 128, 128, 255] }
+                }))
+            }
             _ => match &l.content {
                 LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Text(_) if key.kind == LayerThumbKind::Pixels => ThumbRender::Blank,
                 LayerContent::Fill(Fill::Solid(color)) => {
@@ -1178,7 +1217,11 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
                 LayerContent::Fill(_) => ThumbRender::Ready(thumb_image(size(area), request.side, |_, _| [128, 128, 128, 255])),
                 _ => {
                     let Some(surface) = l.surface() else { return ThumbRender::Blank };
-                    let frame = crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds);
+                    // A frame's content shows at the frame's place and aspect (#20356).
+                    let frame = match self.frame_box(key) {
+                        Some(place) if key.kind == LayerThumbKind::FrameContent => place,
+                        _ => crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds),
+                    };
                     if let Some(display) = self.display_for(surface) {
                         return ThumbRender::Ready(display.render(surface, frame, request));
                     }
@@ -1227,3 +1270,19 @@ mod layers_row_menu_type_entries_tests;
 #[cfg(test)]
 #[path = "../layers_thumbnail_display_colours_tests.rs"]
 mod layers_thumbnail_display_colours_tests;
+
+#[cfg(test)]
+#[path = "../layers_frame_row_cells_tests.rs"]
+mod layers_frame_row_cells_tests;
+
+#[cfg(test)]
+#[path = "../layers_video_badge_tests.rs"]
+mod layers_video_badge_tests;
+
+#[cfg(test)]
+#[path = "../layers_no_thumbnails_glyph_tests.rs"]
+mod layers_no_thumbnails_glyph_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_shortcut_hints_tests.rs"]
+mod layers_row_menu_shortcut_hints_tests;
