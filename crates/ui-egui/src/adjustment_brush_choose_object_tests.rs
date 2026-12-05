@@ -237,6 +237,23 @@ fn object_selections_manual_refresh_survives_a_switch_to_the_brush() {
 }
 
 #[test]
+fn object_selections_manual_refresh_survives_brush_hovers() {
+    // The brush's own finder, started by a hover with "Choose an object" on, must not take the
+    // place of Object Selection's Manual Refresh analysis.
+    let mut app = app();
+    app.ui.tool = Tool::ObjectSelection;
+    app.ui.tool_options.object_finder = true;
+    app.ui.tool_options.object_finder_mode = crate::state::ObjectFinderMode::Manual;
+    crate::object_finder::refresh(&mut app);
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "Refresh analysed the pixels");
+    pick(&mut app);
+    app.ui.tool_options.adjustment_brush_choose_object = true;
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "the brush finds the object with its own finder");
+    app.ui.tool = Tool::ObjectSelection;
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "Object Selection's analysis is back without a new Refresh");
+}
+
+#[test]
 fn the_brushs_analysis_does_not_skip_object_selections_manual_refresh() {
     // A shortcut to Object Selection while the pointer stays on the canvas: the brush's finder is
     // not Object Selection's analysis, so Manual Refresh still waits for Refresh (#12857).

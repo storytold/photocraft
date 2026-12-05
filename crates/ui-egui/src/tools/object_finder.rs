@@ -133,6 +133,7 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
         idle(app);
         return Update::default();
     };
+    trade(app, app.ui.tool == Tool::AdjustmentBrush);
     let Some(st) = app.session.active() else { return Update::default() };
     let all_layers = samples_all(app);
     let target = sampled_target(&st.doc, st.active_layer, all_layers);
@@ -245,6 +246,22 @@ fn spawn(doc: Arc<Document>, layer: Option<LayerId>, all_layers: bool, px: [i32;
     #[cfg(target_arch = "wasm32")]
     work();
     Job { at: px, doc, rx }
+}
+
+/// Puts the finder of the tool that is not hovering aside and brings back the hovering tool's:
+/// the Adjustment Brush's own finder never replaces Object Selection's (a Manual Refresh analysis
+/// survives brush hovers), and the brush's is never kept.
+fn trade(app: &mut PhotocraftApp, brush: bool) {
+    if app.object_finder.as_ref().is_some_and(|f| f.brush == brush) {
+        return;
+    }
+    let current = app.object_finder.take();
+    if app.object_finder_kept.as_ref().is_some_and(|f| f.brush == brush) {
+        app.object_finder = app.object_finder_kept.take();
+    }
+    if let Some(f) = current.filter(|f| !f.brush) {
+        app.object_finder_kept = Some(f);
+    }
 }
 
 /// Drops the preview. Auto Refresh forgets the finder; Manual Refresh keeps the analysed
