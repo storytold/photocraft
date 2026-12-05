@@ -141,9 +141,9 @@ fn context_items(tool: Tool, gradient_pixels: bool) -> Vec<Item> {
     if tool == Tool::Gradient && gradient_pixels { blend_items(true, false) } else { items(tool) }
 }
 
-/// The rows' labels on the ordinary RGB canvas, with separators left out.
-pub(crate) fn labels(tool: Tool) -> Vec<&'static str> {
-    context_items(tool, true).into_iter().filter_map(Item::label).collect()
+/// The rows' labels for the active target, separators left out (what `ui.inspect` reports as `choices`).
+pub(crate) fn labels(app: &PhotocraftApp, tool: Tool) -> Vec<&'static str> {
+    context_items(tool, gradient_context_layer(app, tool).is_some()).into_iter().filter_map(Item::label).collect()
 }
 
 /// Whether this Brush target uses the single-channel layer-mask mode list.

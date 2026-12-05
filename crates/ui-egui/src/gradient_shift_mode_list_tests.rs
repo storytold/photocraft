@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{Item, checked, choose, context_enabled, context_items, entries, items};
+use super::{Item, checked, choose, context_enabled, context_items, entries, items, labels};
 use crate::{PhotocraftApp, state::Tool};
 use photocraft_doc::BlendMode;
 
@@ -82,6 +82,7 @@ fn unmeasured_depths_and_mask_targets_keep_the_previous_menu() {
     let entries_have_behind =
         |app: &PhotocraftApp| entries(app, Tool::Gradient, false).iter().any(|entry| entry.value().is_some_and(|value| value == "Behind"));
     assert!(!entries_have_behind(&sixteen));
+    assert!(!labels(&sixteen, Tool::Gradient).contains(&"Behind"), "automation lists only the drawn rows");
     assert_eq!(checked(&sixteen, Tool::Gradient, false), Some(Item::Blend(BlendMode::Normal)));
 
     let mut mask = gradient(8);
@@ -89,5 +90,6 @@ fn unmeasured_depths_and_mask_targets_keep_the_previous_menu() {
     mask.run("layer.layerMask.revealAll", json!({})).unwrap();
     mask.run("channel.target", json!({"channel": "mask"})).unwrap();
     assert!(!entries_have_behind(&mask));
+    assert!(!labels(&mask, Tool::Gradient).contains(&"Behind"), "automation lists only the drawn rows");
     assert_eq!(checked(&mask, Tool::Gradient, false), Some(Item::Blend(BlendMode::Normal)));
 }
