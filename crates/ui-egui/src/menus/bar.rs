@@ -5,7 +5,7 @@ use super::items;
 use super::menu_gate;
 
 /// Mnemonic letters of the top-level menus, followed by the English command-specific letters.
-const PREFERRED: [(&str, char); 11] = [
+const PREFERRED: [(&str, char); 12] = [
     ("File", 'F'),
     ("Edit", 'E'),
     ("Image", 'I'),
@@ -16,11 +16,12 @@ const PREFERRED: [(&str, char); 11] = [
     ("View", 'V'),
     ("Window", 'W'),
     ("Help", 'H'),
+    ("layer.new.layerFromBackground", 'B'),
     ("layer.new.groupFromLayers", 'A'),
 ];
 
 fn mnemonic_letters(language: &str) -> &'static [(&'static str, char)] {
-    // The measured English A belongs to Group from Layers (#18189). Translated menus keep their own letters.
+    // Keep English Background B (#20023) and Group from Layers A (#18189). Translated menus keep their own letters.
     if language == "en" { &PREFERRED } else { &PREFERRED[..super::TOP_MENUS.len()] }
 }
 
@@ -49,6 +50,10 @@ pub(crate) fn help_entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<
     let options = LayoutOptions::new(crate::native_menu::APP_NAME).label(&label).keys(&keys);
     model.source().help_entries(items::target(ctx), &options)
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "layer_from_background_access_key_tests.rs"]
+mod layer_from_background_access_key_tests;
 
 #[cfg(test)]
 #[path = "group_from_layers_access_key_tests.rs"]

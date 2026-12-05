@@ -33,10 +33,26 @@ fn a_belongs_only_to_group_from_layers_in_the_new_submenu() {
     assert_eq!(a[0].0.command.id, GROUP);
     assert_eq!(*a[0].1, Some(('A', Some(12))), "the a in Layers is underlined");
     assert_eq!(a[0].0.label, "Group from Layers…", "the translation key and display text are preserved");
-    let before = mnemonic::assign_with(&labels, &vec![None; labels.len()], &folder);
+    // Remove only this preference: Background's upstream B remains part of the baseline.
+    let before_own: Vec<_> = rows.iter().zip(&own).map(|(row, letter)| if row.command.id == GROUP { None } else { *letter }).collect();
+    let before = mnemonic::assign_with(&labels, &before_own, &folder);
     for ((row, mark), old) in rows.iter().zip(&marks).zip(&before) {
-        if row.command.id != GROUP && row.command.id != "layer.new.artboard" {
+        // A displaces Artboard to R, which displaces Artboard from Group to the freed F.
+        // Keep the complete greedy assignment change explicit; every other sibling stays put.
+        let displaced = match row.command.id.as_str() {
+            GROUP => Some((('F', Some(6)), ('A', Some(12)))),
+            "layer.new.artboard" => Some((('A', Some(0)), ('R', Some(1)))),
+            "layer.new.artboardFromGroup" => Some((('R', Some(1)), ('F', Some(9)))),
+            _ => None,
+        };
+        if let Some((previous, current)) = displaced {
+            assert_eq!(*old, Some(previous), "{} baseline", row.command.id);
+            assert_eq!(*mark, Some(current), "{} assigned letter", row.command.id);
+        } else {
             assert_eq!(mark, old, "{} keeps its previous letter", row.command.id);
+        }
+        if row.command.id == "layer.new.layerFromBackground" {
+            assert_eq!(*mark, Some(('B', Some(11))), "Background keeps its upstream priority");
         }
     }
 }
