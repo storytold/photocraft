@@ -354,8 +354,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         pasteboards(app, ui, body.rect, idx, border, label.clone());
         guides = super::rulers::show(app, ui, host, ruler_guide(&body.env));
         if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
-            // The ordinary Type selection stays visible over the tint.
-            crate::type_tool::mask_tint(app, ui, body.rect, layer);
+            // The ordinary Type selection stays visible over the tint. The glyphs are the shown
+            // document's, so a type preview moves them before it is applied (#20797).
+            let (shown, key) = super::display_doc(app, idx);
+            crate::type_tool::mask_tint_of(app, ui, body.rect, &shown, key, layer);
         }
         selection_controls(app, ui, body.rect, idx, &label);
         // The Levels clipping display, over the picture and under the controls: it joins the canvas's picture slot

@@ -107,16 +107,30 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> (std::sync::Ar
     display_doc_live(app, idx, None)
 }
 
+/// A preview of the open text edit: its colour picked in a Type panel, its transform frame dragged, a font hovered, or
+/// its paragraph box dragged.
+fn type_edit_preview(app: &mut PhotocraftApp, idx: usize) -> Option<(std::sync::Arc<Document>, u64)> {
+    crate::type_panels_ui::color_picker::display_doc(app, idx)
+        .or_else(|| crate::type_transform::display_doc(app, idx))
+        .or_else(|| crate::type_font_preview::display_doc(app, idx))
+        .or_else(|| crate::type_box_preview::display_doc(app, idx))
+}
+
 /// [`display_doc`] with the gradient `live` a tool proposes this pass. Nothing is kept for the next pass.
 pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LiveProposal<'_>) -> (std::sync::Arc<Document>, u64) {
     if let Some(shown) = crate::frame_tool::display_doc(app, idx) {
         return shown;
     }
     if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
-        // The Type Mask overlay reads glyph coverage from the live edit. Only the canvas
+        // The Type Mask overlay reads glyph coverage from the shown document. Only the canvas
         // composite hides the working layer, so commits and the document retain its visibility.
-        let snapshot = app.session.documents()[idx].doc.clone();
-        let key = (1 << 52) | (layer.0 & ((1 << 40) - 1));
+        // A transform, font, box or colour preview of the edit is built first and the layer hidden
+        // in it, so the tint follows the preview before it is applied (#20797).
+        let base = (1 << 52) | (layer.0 & ((1 << 40) - 1));
+        let (snapshot, key) = match type_edit_preview(app, idx) {
+            Some((doc, preview)) => (doc, egui::Id::unique(("type mask preview", preview, layer.0)).value() | 1),
+            None => (app.session.documents()[idx].doc.clone(), base),
+        };
         if let Some(doc) = memo_display(app, &snapshot, key, || {
             let mut shown = (*snapshot).clone();
             shown.layer_mut(layer)?.visible = false;

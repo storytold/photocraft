@@ -101,3 +101,30 @@ fn rgb_vertical_type_and_paragraph_type_keep_their_editing_display() {
         assert!(visible_rows(&app).contains(&id));
     }
 }
+
+/// #20797: the mask preview hides the working layer, and the tint reads the shown document's glyphs. A transform
+/// drag's preview reaches that document, so the cutout follows the drag before it is applied.
+#[test]
+fn point_type_mask_preview_follows_a_transform_drag_before_it_is_applied() {
+    for mode in [ColorMode::Indexed, ColorMode::Bitmap, ColorMode::Multichannel] {
+        let mut app = app(mode, Tool::Type);
+        click(&mut app, 80.0, 120.0, Modifiers::NONE);
+        type_text(&mut app, "Hi");
+        let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+        let glyphs = |doc: &photocraft_doc::Document| super::text_layer(doc, id).unwrap().cache.as_ref().unwrap().content_bounds();
+        let before = glyphs(&app.session.active().unwrap().doc);
+
+        let quad = crate::type_transform::frame(&mut app).unwrap().state.quad;
+        let (x, y) = ((quad[0].x + quad[2].x) / 2.0, (quad[0].y + quad[2].y) / 2.0);
+        let command = Modifiers { command: true, ctrl: true, ..Modifiers::NONE };
+        tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, command);
+        tool_event(&mut app, ToolEvent::Move { x: x + 160.0, y: y + 60.0, pressure: 1.0 }, command);
+
+        let (shown, key) = crate::canvas::display_doc(&mut app, 0);
+        assert_ne!(key, 0);
+        assert!(!shown.layer(id).unwrap().visible, "{mode:?}: the working layer stays hidden under the preview");
+        assert_eq!(glyphs(&app.session.active().unwrap().doc), before, "{mode:?}: the drag is not applied yet");
+        let moved = glyphs(&shown);
+        assert!(moved.x0 > before.x0 && moved.y0 > before.y0, "{mode:?}: the cutout moved with the preview: {before:?} -> {moved:?}");
+    }
+}
