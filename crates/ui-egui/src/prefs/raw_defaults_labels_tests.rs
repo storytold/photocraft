@@ -78,8 +78,8 @@ fn raw_format_handling_rows_name_their_own_format() {
         ];
         assert_eq!(options.len(), expected.len());
         for (id, label) in expected {
-            let entry = options.iter().find(|entry| entry.value().is_some_and(|value| value == id)).expect("the stored choice");
-            assert_eq!(entry.label().as_ref(), label, "{path} {id}");
+            let entry = options.iter().find(|entry| entry.value().copied() == Some(id)).expect("the stored choice");
+            assert_eq!(entry.label().as_str(), label, "{path} {id}");
         }
     }
 }
