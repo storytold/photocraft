@@ -486,7 +486,7 @@ fn open_tool_menu(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool) -> V
     h.state_mut().ui.tool = tool;
     h.run_steps(1);
     mode_right_click(h, Modifiers::SHIFT);
-    if mode_menu_at(h).is_none() { Vec::new() } else { crate::brush_mode_menu::labels(tool) }
+    if mode_menu_at(h).is_none() { Vec::new() } else { crate::brush_mode_menu::labels(h.state(), tool) }
 }
 
 #[test]

@@ -87,8 +87,9 @@ fn an_alpha_channel_keeps_the_rgb_weights() {
     // Only the Quick Mask was measured; a targeted alpha channel keeps what it wrote before.
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 20, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
-    s.tools.foreground = RED;
     s.execute("channel.new", json!({"fill": "white"})).unwrap();
+    assert!(s.tools.mask_swatches_active(), "the targeted alpha uses the mask pair");
+    s.tools.foreground = RED;
     s.execute("edit.fill", foreground()).unwrap();
     let a = s.active().unwrap().doc.channels[0].surface.sample_channel(30, 10, 0);
     assert_eq!((a * 255.0).round() as i32, 81);
