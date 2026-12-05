@@ -146,14 +146,11 @@ fn color_ten_on_green_leaves_the_middle_and_blends_the_edge() {
     for (x, v) in GREEN_MIDDLE {
         assert_near(levels(&fitted, x, 420), [v, v, v], 5, "color 10 middle");
     }
-    // Edge band at Color 10. x 585 matches 55,86,60. x 610 is kept core (200), within ±20 of
-    // 188,197,189. x 615's reference is 134,181,142; the existing fill already misses it at
-    // Color 0 (about 178,190,180 against 143,182,149) and Color 10 lands near 101,160,111.
-    // The range covers that blend and the reference, and rejects the old tint 77,197,97.
+    // Edge band at Color 10: x 585, 610 and 615 match the reference's 55,86,60, 188,197,189 and
+    // 134,181,142 (#12592; x 610 is kept core).
     assert_near(levels(&fitted, 585, 420), [55, 86, 60], 20, "x 585");
     assert_near(levels(&fitted, 610, 420), [188, 197, 189], 20, "x 610");
-    let edge = levels(&fitted, 615, 420);
-    assert!((90..=150).contains(&edge[0]) && (150..=195).contains(&edge[1]) && (100..=155).contains(&edge[2]), "x 615 blends into the green: {edge:?}");
+    assert_near(levels(&fitted, 615, 420), [134, 181, 142], 20, "x 615");
 }
 
 #[test]
@@ -243,4 +240,12 @@ fn a_flat_patch_matches_the_new_surroundings_at_color_ten() {
             assert_eq!(levels(&moved, x, y), levels(&extended, x, y), "move and extend agree at {x},{y}");
         }
     }
+}
+
+#[test]
+fn color_zero_on_green_blends_the_edge_band_as_measured() {
+    // Reference at Color 0: x 585 = 58,78,61 and x 615 = 143,182,149 (#12592).
+    let kept = green_moved(0, "extend");
+    assert_near(levels(&kept, 585, 420), [58, 78, 61], 20, "x 585");
+    assert_near(levels(&kept, 615, 420), [143, 182, 149], 20, "x 615");
 }

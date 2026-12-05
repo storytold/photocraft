@@ -701,10 +701,42 @@ fn land_at(
     if band.iter().any(|b| *b) {
         let allowed: Vec<bool> = avoid.iter().map(|o| !*o).collect();
         let opts = FillOptions { color_adaptation: if color == 0 { color_level("default") } else { color_amount(color) }, ..fill_options() };
-        buf.data = ctx.stage(stage.0, stage.1, label, |ctl| fill_with(w, h, n, &buf.data, &band, &allowed, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
+        let filled =
+            ctx.stage(stage.0, stage.1, label, |ctl| fill_with(w, h, n, &buf.data, &band, &allowed, &opts, ctl)).map_err(|_| EngineError::Cancelled)?;
+        if structure >= 3 {
+            // The reference keeps part of the content through the band: all surroundings at the
+            // selection's outer edge, about 60% of the fill by 5 px in (#12592).
+            let bw = band_width(structure, side);
+            let mut depth = vec![0usize; w * h];
+            for r in 1..=bw {
+                for (d, e) in depth.iter_mut().zip(erode(w, h, selected, r)) {
+                    if e {
+                        *d = r;
+                    }
+                }
+            }
+            for (i, _) in band.iter().enumerate().filter(|(_, b)| **b) {
+                let m = 1.0 - BAND_CONTENT_SHARE * depth[i] as f32;
+                for (c, &(g, b)) in gb.iter().enumerate() {
+                    if Some(c) != alpha {
+                        let kept = g * content.data[i * n + c] + b;
+                        buf.data[i * n + c] = kept + m * (filled[i * n + c] - kept);
+                    } else {
+                        buf.data[i * n + c] = filled[i * n + c];
+                    }
+                }
+            }
+            clamp_samples(&fmt, &mut buf.data);
+        } else {
+            buf.data = filled;
+        }
     }
     replace(doc, t, p, &buf, selected)
 }
+
+/// How much of the fill each pixel of depth in the edge band gives up to the content: the fill's
+/// share is `1 - 0.08 * depth`, so 0.6 at the band's inner pixel (5 px in).
+const BAND_CONTENT_SHARE: f32 = 0.08;
 
 /// The new target surface, the rectangle it changed and (Transform On Drop) the transformed
 /// selection: the content pasted at the offset, then (`move`) its old place filled. Works on `doc`,
