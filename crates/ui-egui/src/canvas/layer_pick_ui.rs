@@ -24,8 +24,9 @@ pub fn row_id(layer: u64) -> String {
 }
 
 /// Does a right-click with `tool` and `mods` open the layer menu (rather than the tool's own)?
+/// Gradient Ctrl+Alt+right-click opens nothing (#17509); other tools keep today's Cmd list.
 pub fn is_gesture(tool: Tool, mods: Mods) -> bool {
-    tool == Tool::Move || tool == Tool::Frame || mods.cmd
+    tool == Tool::Move || tool == Tool::Frame || (mods.cmd && !(tool == Tool::Gradient && mods.alt))
 }
 
 /// The Frame tool's picker (#13885): a separator and Isolate Layers end it.
