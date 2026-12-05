@@ -300,6 +300,83 @@ pub fn local_blur(data: &[f32], w: usize, h: usize, ch: usize, alpha: Option<usi
     out
 }
 
+/// The 3x3 binomial blur (`[1 2 1] × [1 2 1] / 16`) of the window `[x0, x1) × [y0, y1)` of an
+/// interleaved `w × h × ch` buffer: one Blur tool dab (#12640). Neighbours are read from
+/// `bounds` (`[bx0, bx1) × [by0, by1)`, clipped to the buffer), and a neighbour outside it repeats
+/// the nearest pixel inside, so the canvas edge repeats its edge pixel. With an alpha channel
+/// (`alpha = Some(index)`) colour is blurred premultiplied, as in [`local_blur`]: a pixel whose
+/// neighbourhood is fully transparent keeps its colour. Returns the window's blurred pixels
+/// (`(x1−x0) × (y1−y0) × ch`), or the window as it is when `bounds` is empty. The window must lie
+/// inside the buffer.
+///
+/// It costs 9 multiply-adds per channel per pixel: about 58,000 for a 40 px RGBA dab.
+#[allow(clippy::too_many_arguments)]
+pub fn local_blur3x3(
+    data: &[f32],
+    w: usize,
+    h: usize,
+    ch: usize,
+    alpha: Option<usize>,
+    win: (usize, usize, usize, usize),
+    bounds: (usize, usize, usize, usize),
+) -> Vec<f32> {
+    let (x0, y0, x1, y1) = win;
+    let (ow, oh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if ow == 0 || oh == 0 || ch == 0 || x1 > w || y1 > h || data.len() < w * h * ch {
+        return Vec::new();
+    }
+    let stride = ow * ch;
+    let (bx0, by0, bx1, by1) = (bounds.0, bounds.1, bounds.2.min(w), bounds.3.min(h));
+    if bx0 >= bx1 || by0 >= by1 {
+        let mut out = Vec::with_capacity(stride * oh);
+        for y in y0..y1 {
+            out.extend_from_slice(&data[(y * w + x0) * ch..(y * w + x1) * ch]);
+        }
+        return out;
+    }
+    const WEIGHTS: [f32; 3] = [0.25, 0.5, 0.25];
+    let mut out = vec![0.0f32; stride * oh];
+    let row = |(oy, dst): (usize, &mut [f32])| {
+        let y = y0 + oy;
+        for (ox, px) in dst.chunks_exact_mut(ch).enumerate() {
+            let x = x0 + ox;
+            for (dy, wy) in WEIGHTS.iter().enumerate() {
+                let sy = (y + dy).saturating_sub(1).clamp(by0, by1 - 1);
+                for (dx, wx) in WEIGHTS.iter().enumerate() {
+                    let sx = (x + dx).saturating_sub(1).clamp(bx0, bx1 - 1);
+                    let i = (sy * w + sx) * ch;
+                    let src = &data[i..i + ch];
+                    let k = wy * wx;
+                    let k = alpha.map_or(k, |a| k * src[a]);
+                    for (c, (d, s)) in px.iter_mut().zip(src).enumerate() {
+                        // Alpha itself is weighted by the kernel only.
+                        *d += if Some(c) == alpha { wy * wx * s } else { k * s };
+                    }
+                }
+            }
+            if let Some(a) = alpha {
+                let av = px[a];
+                let i = (y * w + x) * ch;
+                for (c, v) in px.iter_mut().enumerate() {
+                    if c != a {
+                        *v = if av > 1e-6 { *v / av } else { data[i + c] };
+                    }
+                }
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        out.par_chunks_mut(stride).enumerate().for_each(row);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        out.chunks_mut(stride).enumerate().for_each(row);
+    }
+    out
+}
+
 /// Gaussian sigma of the Protect Detail sharpen in [`local_sharpen`], in pixels. It reads
 /// `ceil(3·sigma)` pixels around each output pixel.
 pub const PROTECT_DETAIL_SIGMA: f32 = 2.5;

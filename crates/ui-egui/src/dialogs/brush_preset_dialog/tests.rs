@@ -32,8 +32,9 @@ fn dialog(app: &PhotocraftApp) -> Option<DialogId> {
     open.first().copied()
 }
 
-/// The dialog suggests the current brush's name and the next free number, never a name in use; OK
-/// saves under the typed name with the boxes as set, and the next one suggests the next number.
+/// The dialog suggests the current brush's name, its size and the next free number (#19843), never
+/// a name in use; OK saves under the typed name with the boxes as set, and the next one is named
+/// after the brush just saved.
 #[test]
 fn ok_saves_under_the_name_with_the_boxes_as_set() {
     let mut h = harness();
@@ -41,27 +42,28 @@ fn ok_saves_under_the_name_with_the_boxes_as_set() {
     h.state_mut().run("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
     let id = open(h.state_mut(), None);
     h.run_steps(3);
-    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 1"));
+    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 40 1"));
     let f = fields(h.state(), id);
-    assert_eq!((f.bool("captureSize"), f.bool("toolSettings"), f.bool("color")), (Some(true), Some(false), Some(false)));
+    assert_eq!((f.bool("captureSize"), f.bool("toolSettings"), f.bool("color")), (Some(false), Some(true), Some(false)));
     // Include Color waits for Include Tool Settings.
+    set(h.state_mut(), id, "toolSettings", json!(false)).unwrap();
     assert!(set(h.state_mut(), id, "color", json!(true)).is_err(), "Include Color is greyed out");
     set(h.state_mut(), id, "toolSettings", json!(true)).unwrap();
     set(h.state_mut(), id, "color", json!(true)).unwrap();
-    set(h.state_mut(), id, "captureSize", json!(false)).unwrap();
+    set(h.state_mut(), id, "captureSize", json!(true)).unwrap();
     h.run_steps(2);
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
     h.run_steps(3);
     assert!(dialog(h.state()).is_none());
-    let p = h.state().session.tools.presets.iter().find(|p| p.name == "Chalk 1").expect("saved");
-    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: false, tool_settings: true, color: true });
+    let p = h.state().session.tools.presets.iter().find(|p| p.name == "Chalk 40 1").expect("saved");
+    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: true, tool_settings: true, color: true });
     assert!(h.state().session.tools.presets.iter().any(|p| p.name == "Chalk"), "the preset it came from is still there");
-    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Chalk 1"));
+    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Chalk 40 1"));
 
-    // Again: the next number, and a name in use greys OK out.
+    // Again: named after the current brush, now "Chalk 40 1" at its size; and a name in use greys OK out.
     let id = open(h.state_mut(), None);
     h.run_steps(3);
-    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 1 1"), "named after the current brush, now Chalk 1");
+    assert_eq!(fields(h.state(), id).text("name"), Some("Chalk 40 1 40 1"), "named after the current brush, now Chalk 40 1");
     set(h.state_mut(), id, "name", json!("chalk")).unwrap();
     h.run_steps(2);
     let before = h.state().session.tools.presets.len();
@@ -81,5 +83,6 @@ fn include_color_needs_include_tool_settings() {
     set(&mut app, id, "toolSettings", json!(false)).unwrap();
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     let p = app.session.tools.presets.iter().find(|p| p.name == "Mine").unwrap();
-    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: true, tool_settings: false, color: false });
+    // Capture Brush Size starts off (#19843) and stays as it is.
+    assert_eq!(p.captures, photocraft_paint::PresetCaptures { size: false, tool_settings: false, color: false });
 }
