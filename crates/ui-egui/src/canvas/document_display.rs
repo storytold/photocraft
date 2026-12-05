@@ -515,7 +515,9 @@ fn pasteboards(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usiz
     }
     let (shown, revision) = super::display_doc(app, idx);
     let Some(st) = app.session.documents().get(idx) else { return };
-    let uncovered = app.doc_queries.uncovered(&app.session, st, revision, || super::artboard_ui::uncovered(&shown));
+    // A tile that fails to read scans as not opaque, and reads again without moving the revision.
+    let key = crate::scratch_reads::with(revision);
+    let uncovered = app.doc_queries.uncovered(&app.session, st, key, || super::artboard_ui::uncovered(&shown));
     Pasteboard::new(label, &pages).border(border).uncovered(&uncovered).show_at(ui, rect);
 }
 
