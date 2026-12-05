@@ -112,6 +112,19 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     if let Some(shown) = crate::frame_tool::display_doc(app, idx) {
         return shown;
     }
+    if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
+        // The Type Mask overlay reads glyph coverage from the live edit. Only the canvas
+        // composite hides the working layer, so commits and the document retain its visibility.
+        let snapshot = app.session.documents()[idx].doc.clone();
+        let key = (1 << 52) | (layer.0 & ((1 << 40) - 1));
+        if let Some(doc) = memo_display(app, &snapshot, key, || {
+            let mut shown = (*snapshot).clone();
+            shown.layer_mut(layer)?.visible = false;
+            Some(shown)
+        }) {
+            return (doc, key);
+        }
+    }
     if let Some(shown) = crate::type_panels_ui::color_picker::display_doc(app, idx) {
         return shown;
     }
@@ -173,6 +186,10 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     }
     // A blend mode hovered in the Layers panel.
     if let Some(shown) = crate::blend_preview::display_doc(app, idx) {
+        return shown;
+    }
+    // An adjustment layer's View previous state, held in the Properties panel.
+    if let Some(shown) = crate::adjustment_bottom_row::display_doc(app, idx) {
         return shown;
     }
     crate::transform_tool::follow_edits(app);

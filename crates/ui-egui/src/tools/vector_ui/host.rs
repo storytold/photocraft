@@ -6,6 +6,7 @@
 //! `ToolHost::cancel`, which ends it with `PenEnd::Interrupted`; the next `drain` commits the draft.
 
 use craft::behavior::EditEvent;
+use craft::behavior::geometry::{SnapKind, SnapKinds};
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::pen::{AnchorTool, PenDraft, PenEvent, PenTool};
 use craft::draw::ui::{EditSubpath, KnotRef, PathTool, PenEnd, PenMode, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind};
@@ -49,6 +50,10 @@ impl Default for VectorTools {
     }
 }
 
+/// The View › Snap To kinds a Shape-tool drag snaps to: guides, the grid and the canvas centre, not other layers' edges
+/// and centres (#16864) or the canvas edges (#19816), as in the reference application.
+const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds);
+
 /// Which of the family's tools a pass runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Which {
@@ -81,7 +86,7 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
         if tool == Tool::Rectangle {
             options = options.constraints(super::shapes::constraints_of(o));
         }
-        state.shapes.options(options).preview(true);
+        state.shapes.options(options).snapping(SHAPE_SNAP).preview(true);
         return Which::Shapes;
     }
     match tool {
@@ -212,9 +217,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                     state.path_selection.owned_by(owner);
                 }
             }
-            PathSelectionEvent::Release { start, end, owner } => {
+            PathSelectionEvent::Release { start, end, snap, owner } => {
                 if owner.is_none_or(|o| o.valid(app)) {
-                    super::path_selection_finish(app, start, end);
+                    super::path_ops::path_selection_finish_snapped(app, start, end, snap);
                 }
             }
         }
