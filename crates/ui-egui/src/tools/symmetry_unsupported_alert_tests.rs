@@ -167,11 +167,12 @@ fn the_alert_shows_ok_and_dont_show_again_and_a_ticked_box_persists_until_reset(
     assert!(alerts(&next).is_empty(), "a ticked box: no alert");
     assert_eq!(steps(&next), before + 1, "and the stroke paints");
 
-    // Resetting the warning dialogs (the entry removed) brings it back in a new session.
+    // Preferences > General > Reset All Warning Dialogs brings it back in a new session.
     let mut reset = app(Tool::MixerBrush, true);
     reset.session.edit_prefs(|p| {
-        p.dialogs.remove(UNSUPPORTED_TOOL_PREF);
+        p.dialogs.insert(UNSUPPORTED_TOOL_PREF.into(), json!({"skip": true}));
     });
+    reset.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
     stroke(&mut reset);
     assert_eq!(symmetry_alerts(&reset), 1, "back after the reset");
 }
