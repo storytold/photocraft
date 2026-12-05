@@ -204,6 +204,7 @@ fn controls_box(
     bounds: kurbo::Rect,
     view: &craft::behavior::CanvasView,
     pixels_per_point: f32,
+    id: egui::Id,
 ) -> TransformBox<'static> {
     let settings = crate::transform_tool::settings(app);
     let rules = BoxRules::in_mode(TransformMode::Free).with_scale(settings.scale_rule()).with_aspect_linked(settings.aspect_linked);
@@ -213,7 +214,7 @@ fn controls_box(
         .reference_point(true)
         .inside_moves(false)
         .session_arrows(false)
-        .id_salt(crate::transform_tool::BOX_ID_SALT);
+        .id(id);
     if let Some([inside, outside, corner, rotate]) = measured_bands(view, bounds, pixels_per_point) {
         control.control_bands(inside, outside, corner, rotate)
     } else {
@@ -225,7 +226,7 @@ fn controls_box(
 /// (past the corner rotate bands) and arrow keys stay the Move tool's. Its centre is the reference point: a drag there
 /// moves the point in a Free Transform session, not the layer (measured, #18161). Its first `Begin` runs [`begin_controls`]; once
 /// a session starts, this pass's box events go to the session, and from the next pass the session's
-/// `TransformOverlay`, salted with the same [`BOX_ID_SALT`](crate::transform_tool::BOX_ID_SALT), carries the drag on.
+/// `TransformOverlay`, given the same [`box_id`](crate::transform_tool::box_id), carries the drag on.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect, session_box_shown: bool) {
     if session_box_shown {
         return;
@@ -235,7 +236,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect,
     let Some(space) = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()) else { return };
     // The rules a new session starts with (`TransformSession::box_rules` in Free mode), so the drag reads the same
     // before and after the hand-off.
-    let out = controls_box(app, start, state, bounds, &space.view, ui.ctx().pixels_per_point()).show_at(ui, rect);
+    let out = controls_box(app, start, state, bounds, &space.view, ui.ctx().pixels_per_point(), crate::transform_tool::box_id(ui)).show_at(ui, rect);
     if !out.edit.events.iter().any(|event| matches!(event, EditEvent::Begin { .. })) {
         return;
     }
