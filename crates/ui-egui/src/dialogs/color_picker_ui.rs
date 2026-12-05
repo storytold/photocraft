@@ -13,6 +13,7 @@ use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult, PickedColor};
 use craft::theme::{ModelValues, Srgba};
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
+use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
 use photocraft_doc::{DocId, LayerId};
 use photocraft_engine::color_cmds::ColorExt;
@@ -185,6 +186,10 @@ fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<Dia
     id
 }
 
+/// Where the foreground and background pickers open: one place for both, the one the last of them was closed at, as in
+/// the reference application (#19689). Pickers for other colours keep their own placement.
+const TOOL_COLOR_PLACEMENT: SaveKey = SaveKey::new("photocraft.colorPicker.toolColors");
+
 /// Opens the picker for the foreground or background colour.
 pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
     let background = target == "background";
@@ -192,6 +197,7 @@ pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
     let rgb = [c[0], c[1], c[2]];
     let color = Srgba::from_rgb_array(rgb);
     let mut dialog = if background { ColorPickerDialog::background(color) } else { ColorPickerDialog::foreground(color) };
+    dialog = dialog.remember_placement(TOOL_COLOR_PLACEMENT);
     // A colour that was picked as CMYK shows the inks it was picked as, not what its sRGB stand-in converts to (#4196).
     if let Some(inks) = app.session.tools.picked_role_cmyk(usize::from(background)) {
         dialog = dialog.kept(inks_model(inks));
