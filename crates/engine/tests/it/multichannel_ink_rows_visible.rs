@@ -111,6 +111,15 @@ fn a_fill_right_after_the_conversion_changes_every_ink_plate() {
         let mut s = document(mode, depth);
         convert(&mut s);
         assert!(plates(&s, 50, 50).len() >= 3);
+        if depth != 8 {
+            // Fill into every channel is not supported above 8 bit (`multichannel_fill_tests`): refused, no plate changes.
+            let before = plates(&s, 50, 50);
+            let steps = s.active().unwrap().history.past_len();
+            assert!(s.execute("edit.fill", json!({"color": "#000000"})).is_err(), "{mode}/{depth}");
+            assert_eq!(plates(&s, 50, 50), before, "{mode}/{depth}: no ink plate changed");
+            assert_eq!(s.active().unwrap().history.past_len(), steps, "{mode}/{depth}: no history step");
+            continue;
+        }
         // Two different fills: a plate the fill missed holds the same value after both.
         s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
         let white = plates(&s, 50, 50);
@@ -152,4 +161,18 @@ fn targeting_one_ink_edits_that_ink_alone_and_shows_only_it() {
     assert_ne!(before[1], after[1], "Magenta changed");
     assert_eq!(before[0], after[0], "Cyan did not");
     assert_eq!(before[2], after[2], "Yellow did not");
+}
+
+#[test]
+fn a_brush_stroke_right_after_the_conversion_marks_every_ink_plate() {
+    let mut s = document("rgb", 8);
+    convert(&mut s);
+    // Two strokes of opposite tone along the same line: a plate the stroke missed is the same after both.
+    s.execute("paint.stroke", json!({"points": [[20, 50], [80, 50]], "size": 9, "color": "#ffffff"})).unwrap();
+    let white = plates(&s, 50, 50);
+    s.execute("paint.stroke", json!({"points": [[20, 50], [80, 50]], "size": 9, "color": "#000000"})).unwrap();
+    let black = plates(&s, 50, 50);
+    for (i, (w, b)) in white.iter().zip(&black).enumerate() {
+        assert_ne!(w, b, "ink plate {i} follows the stroke");
+    }
 }

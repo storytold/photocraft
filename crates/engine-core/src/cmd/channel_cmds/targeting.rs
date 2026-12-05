@@ -293,6 +293,10 @@ pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
         return params;
     }
     let Some(st) = s.active() else { return params };
+    // Every ink targeted: the commands that don't fan out over the plates see the composite, as they did before.
+    if st.channel_view.all_inks && st.doc.mode == ColorMode::Multichannel && !fans_out_over_inks(id) {
+        return params;
+    }
     let t = match st.channel_view.target {
         ChannelTarget::Alpha(i) if i < st.doc.channels.len() => json!({ "channel": i }),
         ChannelTarget::Composite if st.doc.quick_mask.is_some() => json!("quickMask"),
@@ -330,22 +334,27 @@ pub fn inject_target(s: &Session, id: &str, params: Value) -> Value {
     }
 }
 
+/// The commands that run once per ink plate while every ink of a Multichannel document is
+/// targeted (#19850): the brush-style paint tools, which have no composite behaviour there. Every
+/// other command keeps treating that target as the composite: Edit › Fill writes its grey into
+/// every ink itself (#17479, and refuses 16- and 32-bit), and the filters, adjustments and Clear
+/// stay refused on the empty Background row until a channel is picked
+/// (`pixel_edits_of_the_background_are_refused_and_the_inks_stay`).
+fn fans_out_over_inks(id: &str) -> bool {
+    PAINT_IDS.contains(&id)
+}
+
 /// The ink plates a pixel command runs on, one after the other, when every ink of a Multichannel
 /// document is targeted (#19850): the engine's real target there is all of them, as it is every
 /// colour channel while the composite is targeted in RGB. `None` for any other target, for a
-/// call that names a different one, and for commands that aren't edits of the plates (copy, cut,
-/// paste, transforms, plug-ins, catalogue queries).
+/// call that names a different one, and for commands that don't paint on the plates (see
+/// [`fans_out_over_inks`]).
 pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<usize>> {
     let st = s.active()?;
-    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !routed(id) {
+    if !st.channel_view.all_inks || st.doc.mode != ColorMode::Multichannel || !fans_out_over_inks(id) {
         return None;
     }
-    if matches!(id, "edit.copy" | "edit.cut" | "plugin.run" | "image.applyImage")
-        || PASTE_IDS.contains(&id)
-        || id.starts_with("edit.transform.")
-        || id.ends_with(".list")
-        || params.get("list").and_then(Value::as_bool) == Some(true)
-    {
+    if params.get("list").and_then(Value::as_bool) == Some(true) {
         return None;
     }
     // No target, or the one the panel and canvas send for the first ink.
@@ -454,11 +463,13 @@ pub(crate) fn clear_channel(doc: &mut Document, target: &Value, background: [f32
 }
 
 /// The active document targets an alpha channel or is in Quick Mask mode, so pixel commands
-/// work without a pixel layer.
+/// work without a pixel layer. With every ink of a Multichannel document targeted (#19850) it is
+/// `false`: that target is the composite for the commands that don't fan out over the plates, and
+/// the empty Background still refuses them.
 pub fn edits_channel(s: &Session) -> bool {
     s.active().is_some_and(|st| {
         st.doc.quick_mask.is_some() && st.channel_view.target == ChannelTarget::Composite
-            || matches!(st.channel_view.target, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
+            || !st.channel_view.all_inks && matches!(st.channel_view.target, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
     })
 }
 
