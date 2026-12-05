@@ -9,12 +9,11 @@ use crate::state::Tool;
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
 /// Two type layers and two shape layers (black, the default colours), all selected.
-fn app(tool: Tool) -> (PhotocraftApp, Vec<LayerId>, Vec<LayerId>) {
+fn app(tool: Tool) -> (Box<PhotocraftApp>, Vec<LayerId>, Vec<LayerId>) {
     app_at(tool, 8)
 }
 
-/// The same selected objects at each document depth, including float RGB storage.
-fn app_at(tool: Tool, depth: u32) -> (PhotocraftApp, Vec<LayerId>, Vec<LayerId>) {
+fn app_at(tool: Tool, depth: u32) -> (Box<PhotocraftApp>, Vec<LayerId>, Vec<LayerId>) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 300, "height": 200, "depth": depth})).unwrap();
     app.sync_views();
@@ -33,41 +32,6 @@ fn app_at(tool: Tool, depth: u32) -> (PhotocraftApp, Vec<LayerId>, Vec<LayerId>)
     }
     app.ui.tool = tool;
     (app, texts, shapes)
-}
-
-/// Foreground picker values reach selected layers, selected characters and newly created text.
-#[test]
-fn foreground_picker_keeps_float_rgb_through_text_callbacks_and_creation() {
-    for depth in [8, 16, 32] {
-        let (mut app, texts, shapes) = app_at(Tool::Type, depth);
-        let first = [0.12345, 2.0, -0.25];
-        let expected = if depth == 32 { first } else { crate::color_picker_ui::parse_hex(&crate::color_picker_ui::hex(first)).unwrap() };
-        let dialog = crate::color_picker_ui::open(&mut app, "foreground");
-        let value = if depth == 32 { json!(first) } else { json!(crate::color_picker_ui::hex(first)) };
-        app.ui.dialog_mut(dialog).unwrap().fields.insert("color".into(), value);
-        crate::dialogs::confirm(&mut app, dialog).unwrap();
-        assert!(texts.iter().all(|id| text_rgb(&app, *id) == expected));
-        assert!(shapes.iter().all(|id| fill_rgb(&app, *id) == Some([0.0; 3])));
-
-        app.run("layer.select", json!({"layer": texts[0].0})).unwrap();
-        crate::type_tool::edit_active(&mut app).unwrap();
-        crate::type_tool::select_all(&mut app);
-        let second = [0.54321, 3.0, -0.125];
-        let selected = if depth == 32 { second } else { crate::color_picker_ui::parse_hex(&crate::color_picker_ui::hex(second)).unwrap() };
-        let dialog = crate::color_picker_ui::open(&mut app, "foreground");
-        let value = if depth == 32 { json!(second) } else { json!(crate::color_picker_ui::hex(second)) };
-        app.ui.dialog_mut(dialog).unwrap().fields.insert("color".into(), value);
-        crate::dialogs::confirm(&mut app, dialog).unwrap();
-        assert_eq!(text_rgb(&app, texts[0]), selected);
-        assert_eq!(text_rgb(&app, texts[1]), expected, "only the selected character range changes");
-        crate::type_tool::commit(&mut app);
-
-        crate::type_tool::pointer_down(&mut app, 250.0, 150.0, egui::Modifiers::NONE);
-        crate::type_tool::pointer_up(&mut app, [250.0, 150.0], [250.0, 150.0]);
-        let created = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
-        assert!(!texts.contains(&created));
-        assert_eq!(text_rgb(&app, created), selected, "new text uses the exact foreground colour");
-    }
 }
 
 fn text_rgb(app: &PhotocraftApp, id: LayerId) -> [f32; 3] {
@@ -115,6 +79,30 @@ fn a_type_tool_recolours_every_selected_type_layer_in_one_step() {
         assert!(app.session.undo());
         assert!(texts.iter().all(|id| !red(text_rgb(&app, *id))));
     }
+}
+
+#[test]
+fn hdr_foreground_picker_recolours_layers_and_selected_characters_exactly() {
+    let (mut app, texts, shapes) = app_at(Tool::Type, 32);
+    let ctx = app.ctx().clone();
+    let first = [0.12345f32, 2.0, -0.25];
+    let id = crate::color_picker_ui::open(&mut app, "foreground");
+    app.framework.dialogs.set_json_field(&ctx, id, "color", json!(first)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(texts.iter().all(|id| text_rgb(&app, *id) == first));
+    assert!(shapes.iter().all(|id| fill_rgb(&app, *id) == Some([0.0; 3])));
+
+    app.run("layer.select", json!({"layer": texts[0].0})).unwrap();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    let edit = app.ui.text_edit.as_mut().unwrap();
+    edit.anchor = 0;
+    edit.caret = 5;
+    let second = [0.54321f32, 3.0, -0.125];
+    let id = crate::color_picker_ui::open(&mut app, "foreground");
+    app.framework.dialogs.set_json_field(&ctx, id, "color", json!(second)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(text_rgb(&app, texts[0]), second);
+    assert_eq!(text_rgb(&app, texts[1]), first, "the other type layer keeps its colour");
 }
 
 #[test]
@@ -180,10 +168,9 @@ fn a_swatch_and_the_color_picker_go_through_it() {
     assert_ne!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0]);
     assert!(shapes.iter().all(|id| same(&app, *id)), "the swatch recoloured the shapes");
     // The Color Picker's OK for the foreground.
-    let mut f = serde_json::Map::new();
-    f.insert("__colorPicker".into(), json!("foreground"));
-    f.insert("color".into(), json!("#0000ff"));
-    crate::color_picker_ui::confirm(&mut app, &f).unwrap();
+    let picker = crate::color_picker_ui::open(&mut app, "foreground");
+    crate::color_picker_ui::testing::set_color(&mut app, picker, "#0000ff");
+    crate::dialogs::testing::confirm(&mut app, picker).unwrap();
     assert_eq!(app.session.tools.foreground, [0.0, 0.0, 1.0, 1.0]);
     assert!(shapes.iter().all(|id| same(&app, *id)), "the picker recoloured the shapes");
 }

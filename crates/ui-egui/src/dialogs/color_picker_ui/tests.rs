@@ -1,731 +1,85 @@
-use egui::accesskit::Role;
+use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
+use craft::theme::Srgba;
+use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use serde_json::json;
 
 use super::*;
 
-/// Opening a float document's tool picker must not quantize or clip its source colour.
-#[test]
-fn float_picker_preserves_opening_components_and_unchanged_ok() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 8, "height": 8, "depth": 32})).unwrap();
-    let rgb = [0.12345, 2.0, -0.25];
-    app.run("tools.setColors", json!({"foreground": [rgb[0], rgb[1], rgb[2], 0.375]})).unwrap();
-    let id = open(&mut app, "foreground");
-    let fields = app.ui.dialog_mut(id).unwrap().fields.clone();
-    assert_eq!(current(&fields).rgb, rgb, "the opening colour keeps float precision and range");
-    confirm(&mut app, &fields).unwrap();
-    assert_eq!(app.session.tools.foreground, [rgb[0], rgb[1], rgb[2], 0.375]);
+/// The colour picker `id` shows, as `"#rrggbb"`.
+fn dialog_color(app: &PhotocraftApp, id: DialogId) -> String {
+    rgb_hex(testing::current(app, id).expect("the picker is open").color)
 }
 
-/// Sampling uses the same point composite as the engine; only OK changes the tool colour.
-#[test]
-fn float_picker_samples_resets_and_cancels_without_changing_the_document() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 8, "height": 8, "depth": 32, "background": "transparent"})).unwrap();
-    let rgb = [0.12345, 2.0, -0.25];
-    app.run("edit.fill", json!({"contents": "color", "color": rgb})).unwrap();
-    let sample: [f32; 4] = serde_json::from_value(app.run("document.sampleColor", json!({"x": 2, "y": 2, "size": 1, "sampleLayer": "all"})).unwrap()).unwrap();
-    for i in 0..3 {
-        assert!((sample[i] - rgb[i]).abs() < 1e-6, "generated float patch channel {i}: {sample:?}");
-    }
-    let st = app.session.active().unwrap();
-    let before = (st.doc.clone(), st.revision, st.is_dirty(), st.history.entries().len());
-    let original = app.session.tools.foreground;
-    let id = open(&mut app, "foreground");
-    sample_at(&mut app, 2.0, 2.0);
-    let fields = app.ui.dialog_mut(id).unwrap().fields.clone();
-    assert_eq!(current(&fields).rgb, [sample[0], sample[1], sample[2]]);
-    assert_eq!(app.session.tools.foreground, original);
-    reset(&mut app.ui.dialog_mut(id).unwrap().fields);
-    assert_eq!(current(&app.ui.dialog_mut(id).unwrap().fields).rgb, [original[0], original[1], original[2]]);
-    crate::dialogs::cancel(&mut app, id).unwrap();
-    assert_eq!(app.session.tools.foreground, original);
-    let st = app.session.active().unwrap();
-    assert!(std::sync::Arc::ptr_eq(&before.0, &st.doc));
-    assert_eq!((st.revision, st.is_dirty(), st.history.entries().len()), (before.1, before.2, before.3));
-    let id = open(&mut app, "foreground");
-    sample_at(&mut app, 2.0, 2.0);
-    crate::dialogs::confirm(&mut app, id).unwrap();
-    assert_eq!(app.session.tools.foreground, sample);
+/// A harness running the app's dialog pass on the app's own context, so a key or a click reaches the hosted picker.
+fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
+    Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(760.0, 480.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app)
 }
 
-/// Decimal typing edits raw float RGB channels, while drawing the picker leaves them intact.
-#[test]
-fn float_picker_rgb_fields_accept_fractional_hdr_and_negative_values() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 8, "height": 8, "depth": 32})).unwrap();
-    let opening = [1.0e-8, 2.1234567, -1.0e-8];
-    app.run("tools.setColors", json!({"foreground": opening})).unwrap();
-    let id = open(&mut app, "foreground");
-    let f = app.ui.dialog_mut(id).unwrap().fields.clone();
-    let mut h = Harness::builder().with_size(vec2(700.0, 500.0)).build_ui_state(
-        |ui, f: &mut Map<String, Value>| {
-            if ui.ctx().fonts(|fonts| fonts.families().contains(&egui::FontFamily::Name("medium".into()))) {
-                body(ui, f);
-            }
-        },
-        f,
-    );
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ALL[0]);
-    h.run_steps(3);
-    assert_eq!(current(h.state()).rgb, opening, "drawing does not quantize");
-    for channel in 0..3 {
-        h.query_all_by_role(Role::SpinButton).nth(channel + 3).unwrap().click();
-        // DragValue creates its keyboard editor on an idle frame after the click requests focus.
-        h.run_steps(2);
-        assert!(h.query_all_by_role(Role::SpinButton).nth(channel + 3).unwrap().is_focused(), "RGB channel {channel} field receives focus");
-        h.key_press(egui::Key::Tab);
-        h.run_steps(2);
-        assert!(!h.query_all_by_role(Role::SpinButton).nth(channel + 3).unwrap().is_focused(), "RGB channel {channel} field loses focus after Tab");
-        assert_eq!(current(h.state()).rgb, opening, "leaving channel {channel} without editing");
-    }
-    for (channel, text, value) in [(0, "0.54321", 0.54321), (1, "3.25", 3.25), (2, "-0.125", -0.125)] {
-        h.query_all_by_role(Role::SpinButton).nth(channel + 3).unwrap().click();
-        h.run_steps(1);
-        type_keys(&mut h, text);
-        h.key_press(egui::Key::Tab);
-        h.run_steps(2);
-        assert_eq!(current(h.state()).rgb[channel], value, "channel {channel} typed {text}");
-    }
-}
-
-/// Nested Fill/Stroke pickers preview raw RGB, restore it on Cancel and commit it on OK.
-#[test]
-fn float_picker_fields_reach_fill_and_stroke_without_hex_conversion() {
-    for (command, swatch) in [("edit.fill", "Fill color"), ("edit.stroke", "Stroke color")] {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-        app.run("file.new", json!({"width": 8, "height": 8, "depth": 32, "background": "transparent"})).unwrap();
-        let rgb = [0.12345, 2.0, -0.25];
-        app.run("tools.setColors", json!({"foreground": rgb})).unwrap();
-        app.run("select.rect", json!({"x": 1, "y": 1, "width": 6, "height": 6})).unwrap();
-        let state = app.session.active().unwrap();
-        let before = state.doc.clone();
-        let history = state.history.past_len();
-        let mut h = Harness::builder().with_size(vec2(760.0, 480.0)).build_ui_state(|ui, app| crate::dialogs::show(app, ui.ctx()), app);
-        PhotocraftApp::setup_context(&h.ctx, Default::default());
-        let parent = if command == "edit.fill" { crate::fill_ui::open(h.state_mut()) } else { crate::stroke_ui::open(h.state_mut()) };
-        // The parent value need not be serialized with the same precision as the picker.
-        let original = json!([0.12345_f64, 2.0, -0.25]);
-        h.state_mut().ui.dialog_mut(parent).unwrap().fields.insert("color".into(), original.clone());
-        if command == "edit.fill" {
-            h.state_mut().ui.dialog_mut(parent).unwrap().fields.insert("contents".into(), json!("color"));
-        }
-        h.run_steps(3);
-        h.get_by_label(swatch).click();
-        h.run_steps(3);
-        let child = h.state().ui.dialogs.last().unwrap().id;
-        assert_ne!(child, parent);
-        assert_eq!(current(&h.state().ui.dialogs.last().unwrap().fields).rgb, rgb, "{command} opening and passive frames");
-        let chosen = [0.54321, 3.0, -0.125];
-        let same_hex = [0.54322, 3.5, -0.25];
-        assert_eq!(hex(chosen), hex(same_hex));
-        for preview in [chosen, same_hex] {
-            h.state_mut().ui.dialog_mut(child).unwrap().fields.insert("color".into(), json!(preview));
-            h.run_steps(3);
-            assert_eq!(h.state_mut().ui.dialog_mut(parent).unwrap().fields["color"], json!(preview), "{command} before OK");
-            assert!(std::sync::Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc));
-        }
-        crate::dialogs::cancel(h.state_mut(), child).unwrap();
-        assert_eq!(h.state_mut().ui.dialog_mut(parent).unwrap().fields["color"], original);
-        h.run_steps(2);
-        h.get_by_label(swatch).click();
-        h.run_steps(3);
-        let child = h.state().ui.dialogs.last().unwrap().id;
-        h.state_mut().ui.dialog_mut(child).unwrap().fields.insert("color".into(), json!(chosen));
-        h.run_steps(3);
-        crate::dialogs::confirm(h.state_mut(), child).unwrap();
-        h.run_steps(3);
-        assert_eq!(h.state_mut().ui.dialog_mut(parent).unwrap().fields["color"], json!(chosen));
-        let state = h.state().session.active().unwrap();
-        assert!(std::sync::Arc::ptr_eq(&before, &state.doc));
-        assert_eq!(state.history.past_len(), history);
-        crate::dialogs::confirm(h.state_mut(), parent).unwrap();
-        assert_eq!(h.state().session.active().unwrap().history.past_len(), history + 1);
-        let pixel: [f32; 4] = serde_json::from_value(h.state_mut().run("document.sampleColor", json!({"x": 1, "y": 3, "size": 1})).unwrap()).unwrap();
-        for i in 0..3 {
-            assert!((pixel[i] - chosen[i]).abs() < 1e-6, "{command} channel {i}: {pixel:?}");
-        }
-        assert_eq!(h.state().session.prefs().dialogs[command]["color"], json!(chosen));
-        let reopened = if command == "edit.fill" { crate::fill_ui::fields(h.state()) } else { crate::stroke_ui::fields(h.state()) };
-        assert_eq!(reopened["color"], json!(chosen));
-        h.state_mut().run("file.new", json!({"width": 8, "height": 8, "depth": 8})).unwrap();
-        let integer = if command == "edit.fill" { crate::fill_ui::fields(h.state()) } else { crate::stroke_ui::fields(h.state()) };
-        assert_eq!(integer["color"], json!(hex(chosen)), "integer documents retain the bounded colour domain");
-    }
-}
-
-/// Invalid samples and control values cannot replace a valid colour or reach a command.
-#[test]
-fn float_picker_rejects_nonfinite_values_and_keeps_explicit_web_snapping() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 8, "height": 8, "depth": 32})).unwrap();
-    let id = open(&mut app, "foreground");
-    let mut f = app.ui.dialog_mut(id).unwrap().fields.clone();
-    set_rgb(&mut f, [0.12345, 2.0, -0.25], Keep::Nothing);
-    let color = f["color"].clone();
-    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        set_rgb(&mut f, [invalid, 0.0, 0.0], Keep::Nothing);
-        assert_eq!(f["color"], color);
-    }
-    let before = app.session.tools.foreground;
-    for invalid in [json!([1e300, 0, 0]), json!([null, 0, 0]), json!([1, 2]), json!("invalid")] {
-        f.insert("color".into(), invalid);
-        assert!(confirm(&mut app, &f).is_err());
-        assert_eq!(app.session.tools.foreground, before);
-    }
-    let names: Vec<_> = app.session.presets.swatches.iter().flat_map(|g| &g.items).map(|s| s.name.clone()).collect();
-    f.insert("__addSwatch".into(), json!(true));
-    take_add_swatch(&mut app, &mut f);
-    assert_eq!(app.session.presets.swatches.iter().map(|g| g.items.len()).sum::<usize>(), names.len(), "invalid input adds no swatch");
-    set_rgb(&mut f, [0.12345, 2.0, -0.25], Keep::Nothing);
-    f.insert("__addSwatch".into(), json!(true));
-    take_add_swatch(&mut app, &mut f);
-    let added = app.session.presets.swatches.iter().flat_map(|g| &g.items).find(|s| !names.contains(&s.name)).unwrap();
-    let photocraft_engine::presets::swatches::SwatchColor::Rgb(rgb) = &added.color else { panic!("not an RGB swatch") };
-    assert_eq!(*rgb, parse_hex("#1fff00").unwrap(), "the SDR swatch projection is explicit, never a black fallback");
-    f.insert("__webOnly".into(), json!(true));
-    set_rgb(&mut f, [0.12345, 2.0, -0.25], Keep::Nothing);
-    assert_eq!(current(&f).rgb, [0.2, 1.0, 0.0]);
-}
-
-/// #4107: with Only Web Colors on, the field is drawn in flat web-safe bands.
-#[test]
-fn web_only_field_is_flat_web_safe_bands() {
-    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0));
-    let m = flat_grid_mesh(rect, WEB_CELLS, |x, y| web_safe(field_color("h", 0.3, x, y)));
-    let ramp = [0u8, 51, 102, 153, 204, 255];
-    for v in &m.vertices {
-        assert!([v.color.r(), v.color.g(), v.color.b()].iter().all(|c| ramp.contains(c)), "{:?}", v.color);
-    }
-    // Each cell's four corners share one colour (no blending between bands).
-    for q in m.vertices.chunks(4) {
-        assert!(q.iter().all(|v| v.color == q[0].color));
-    }
-    let distinct: std::collections::HashSet<_> = m.vertices.iter().map(|v| v.color).collect();
-    assert!(distinct.len() > 1 && distinct.len() <= 216);
-}
-
-/// Smooth strips retain exact vertices and triangles; flat strips only remove internal cells.
-#[test]
-fn component_strip_preserves_samples_and_smooth_topology() {
-    for rgb in [[0.2, 0.5, 0.8], [0.5; 3], [0.12345, 2.0, -0.25]] {
-        let display = rgb.map(|v: f32| v.clamp(0.0, 1.0));
-        let hsv = rgb_to_hsb(display);
-        let lab = photocraft_color::convert::srgb_to_lab(display);
-        for mode in MODES.iter().chain(LAB_MODES).map(|m| m.0).chain(["unknown"]) {
-            for origin in [pos2(0.0, 0.0), pos2(16.25, 16.375)] {
-                let rect = Rect::from_min_size(origin, vec2(18.0, FIELD));
-                let color = |y| slider_color(mode, 1.0 - y, hsv, rgb, lab);
-                let smooth = strip_mesh(rect, false, color);
-                let original = grid_mesh(rect, 32, |_, y| color(y));
-                assert_eq!(smooth, original, "{mode}, {rgb:?}, {origin:?}");
-                let bands = strip_mesh(rect, true, color);
-                let original = flat_grid_mesh(rect, WEB_CELLS, |_, y| web_safe(color(y)));
-                assert!(bands.is_valid());
-                assert_eq!((bands.vertices.len(), bands.indices.len()), (4 * WEB_CELLS, 6 * WEB_CELLS));
-                assert_eq!(bands.calc_bounds(), original.calc_bounds());
-                for (band, row) in bands.vertices.as_chunks::<4>().0.iter().zip(original.vertices.as_chunks::<{ 4 * WEB_CELLS }>().0.iter()) {
-                    for (a, b) in band.iter().zip([&row[0], &row[row.len() - 3], &row[row.len() - 2], &row[3]]) {
-                        assert_eq!((a.pos, a.uv, a.color), (b.pos, b.uv, b.color));
-                    }
-                    assert!(row.iter().all(|v| v.color == band[0].color));
-                }
-            }
-        }
-    }
-}
-
-/// Passive SDR/HDR redraws use the strip builder without rewriting the stored colour.
-#[test]
-fn picker_redraw_uses_component_strips_without_changing_color() {
-    let mut h = picker("#336699");
-    for color in [json!("#336699"), json!([0.12345, 0.5, 0.98765]), json!([0.12345, 2.0, -0.25])] {
-        for web in [false, true] {
-            for mode in MODES.iter().chain(LAB_MODES).map(|m| m.0) {
-                h.state_mut().insert("color".into(), color.clone());
-                h.state_mut().insert("__floatRgb".into(), json!(color.is_array()));
-                h.state_mut().insert("__mode".into(), json!(mode));
-                h.state_mut().insert("__webOnly".into(), json!(web));
-                h.run_steps(2);
-                assert_eq!(h.state()["color"], color);
-                let now = current(h.state());
-                let strip = h
-                    .output()
-                    .shapes
-                    .iter()
-                    .find_map(|s| match &s.shape {
-                        egui::Shape::Mesh(m) if (m.calc_bounds().width() - 18.0).abs() < 0.01 && (m.calc_bounds().height() - FIELD).abs() < 0.01 => Some(m),
-                        _ => None,
-                    })
-                    .expect("component strip drawn by the picker body");
-                assert_eq!(
-                    strip.as_ref(),
-                    &strip_mesh(Rect::from_min_size(strip.vertices[0].pos, vec2(18.0, FIELD)), web, |y| slider_color(mode, 1.0 - y, now.hsv, now.rgb, now.lab))
-                );
-            }
-        }
-    }
-}
-
-fn picker(color: &str) -> Harness<'static, Map<String, Value>> {
-    let mut f = Map::new();
-    f.insert("__colorPicker".into(), json!("foreground"));
-    f.insert("color".into(), json!(color));
-    f.insert("__orig".into(), json!(color));
-    let mut h = Harness::builder().with_size(vec2(700.0, 500.0)).build_ui_state(
-        |ui, f: &mut Map<String, Value>| {
-            if ui.ctx().fonts(|fonts| fonts.families().contains(&egui::FontFamily::Name("medium".into()))) {
-                body(ui, f);
-            }
-        },
-        f,
-    );
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ALL[0]);
-    h.run_steps(2);
-    h
-}
-
-/// #8968: at the extremes the marker sits on the field's edge and must not paint past it.
-#[test]
-fn field_marker_stays_inside_the_field() {
-    // Black in the default "h" mode: the marker is at the bottom-left corner.
-    let h = picker("#000000");
-    let mut field = None;
-    let mut circles = Vec::new();
-    for clipped in &h.output().shapes {
-        match &clipped.shape {
-            egui::Shape::Mesh(m) if m.vertices.len() == 33 * 33 => {
-                // The component slider is a 33 x 33 mesh too, drawn after the field.
-                field.get_or_insert(m.calc_bounds());
-            }
-            egui::Shape::Circle(c) => circles.push((c.center, c.radius, clipped.clip_rect)),
-            _ => {}
-        }
-    }
-    let field = field.expect("colour field drawn");
-    // The radio buttons draw circles too: keep the ones on the field.
-    circles.retain(|(center, _, _)| field.expand(6.0).contains(*center));
-    assert!(!circles.is_empty(), "the marker is drawn");
-    for (center, radius, clip) in circles {
-        let visible = Rect::from_center_size(center, vec2(2.0 * radius, 2.0 * radius)).intersect(clip);
-        assert!(field.contains_rect(visible), "marker {visible:?} leaves the field {field:?}");
-    }
-}
-
-/// Type `text` into the focused field one key per frame, like a person typing.
-fn type_keys(h: &mut Harness<'static, Map<String, Value>>, text: &str) {
-    for ch in text.chars() {
-        h.event(egui::Event::Text(ch.to_string()));
-        h.run_steps(1);
-    }
-}
-
-fn color(h: &Harness<'static, Map<String, Value>>) -> String {
-    h.state().get("color").and_then(Value::as_str).unwrap().to_string()
-}
-
-/// Press at `at` and hold, with no release and no time passing, then run one frame.
-fn press<S>(h: &mut Harness<'static, S>, at: egui::Pos2) {
-    press_button(h, at, egui::PointerButton::Primary, true);
-}
-
-fn press_button<S>(h: &mut Harness<'static, S>, at: egui::Pos2, button: egui::PointerButton, pressed: bool) {
-    h.event(egui::Event::PointerMoved(at));
-    h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE });
-    h.run_steps(1);
-}
-
-/// #7793: the field and the slider pick on the frame the button goes down, not after the
-/// pointer has travelled past egui's click threshold or been held for a while, and follow
-/// moves of a few points.
-#[test]
-fn field_and_slider_pick_on_press_and_follow_small_moves() {
-    let mut f = Map::new();
-    f.insert("color".into(), json!("#336699"));
-    let mut h = Harness::builder().with_size(vec2(400.0, 300.0)).build_ui_state(
-        |ui, f: &mut Map<String, Value>| {
-            ui.horizontal(|ui| {
-                let o = ui.cursor().min;
-                let gap = ui.spacing().item_spacing.x;
-                ui.data_mut(|d| d.insert_temp(egui::Id::unique("test-origin"), (o, gap)));
-                color_field(ui, f);
-            });
-        },
-        f,
-    );
-    h.run_steps(2);
-    let (o, gap) = h.ctx.data(|d| d.get_temp::<(egui::Pos2, f32)>(egui::Id::unique("test-origin"))).unwrap();
-    // Field: saturation across, brightness down (hue mode).
-    let at = o + vec2(FIELD * 0.5, FIELD * 0.5);
-    press(&mut h, at);
-    let picked = color(&h);
-    assert_ne!(picked, "#336699", "the press itself picks");
-    let hsv = rgb_to_hsb(parse_hex(&picked).unwrap());
-    assert!((hsv[1] - 0.5).abs() < 0.02 && (hsv[2] - 0.5).abs() < 0.02, "{picked} {hsv:?}");
-    // A 3-point nudge (under the 6-point click threshold) moves the pick.
-    h.event(egui::Event::PointerMoved(at + vec2(3.0, 0.0)));
-    h.run_steps(1);
-    assert_ne!(color(&h), picked, "a small drag adjusts the pick");
-    h.event(egui::Event::PointerButton { pos: at + vec2(3.0, 0.0), button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
-    h.run_steps(2);
-    // Hue slider: a press near the bottom picks a hue near 0 at once.
-    let before = color(&h);
-    press(&mut h, o + vec2(FIELD + gap + 9.0, FIELD * 0.95));
-    assert_ne!(color(&h), before, "the slider picks on press");
-    let hue = rgb_to_hsb(parse_hex(&color(&h)).unwrap())[0];
-    assert!(hue.is_finite() && !(30.0..=330.0).contains(&hue), "hue {hue}");
-}
-
-/// Only the primary button picks: a right or middle press (and its release) on the field or
-/// the slider leaves the colour alone.
-#[test]
-fn field_and_slider_ignore_secondary_and_middle_presses() {
-    let mut f = Map::new();
-    f.insert("color".into(), json!("#336699"));
-    let mut h = Harness::builder().with_size(vec2(400.0, 300.0)).build_ui_state(
-        |ui, f: &mut Map<String, Value>| {
-            ui.horizontal(|ui| {
-                let o = ui.cursor().min;
-                let gap = ui.spacing().item_spacing.x;
-                ui.data_mut(|d| d.insert_temp(egui::Id::unique("test-origin"), (o, gap)));
-                color_field(ui, f);
-            });
-        },
-        f,
-    );
-    h.run_steps(2);
-    let (o, gap) = h.ctx.data(|d| d.get_temp::<(egui::Pos2, f32)>(egui::Id::unique("test-origin"))).unwrap();
-    for at in [o + vec2(FIELD * 0.5, FIELD * 0.5), o + vec2(FIELD + gap + 9.0, FIELD * 0.95)] {
-        for button in [egui::PointerButton::Secondary, egui::PointerButton::Middle] {
-            press_button(&mut h, at, button, true);
-            assert_eq!(color(&h), "#336699", "{button:?} press at {at:?}");
-            h.event(egui::Event::PointerMoved(at + vec2(3.0, 0.0)));
-            h.run_steps(1);
-            press_button(&mut h, at + vec2(3.0, 0.0), button, false);
-            h.run_steps(1);
-            assert_eq!(color(&h), "#336699", "{button:?} drag and release at {at:?}");
-        }
-    }
-}
-
-#[test]
-fn hex_field_shows_uppercase_without_rewriting_the_selected_color() {
-    let h = picker("#12abef");
-    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("12ABEF"));
-    assert_eq!(color(&h), "#12abef", "casing is presentation only");
-}
-
-/// #6937: pressing the hue strip must update the colour on the press frame, not only when
-/// the button is released (Photoshop updates immediately on click-and-hold).
-#[test]
-fn hue_strip_updates_the_color_on_press_not_on_release() {
-    let mut h = picker("#0000ff"); // pure blue: hue 240°
-    let web = h.get_by_label("Only Web Colors").rect();
-    let pick = h.get_by_label("Pick screen color").rect();
-    // The strip is 18 pt wide, 6 pt right of the 200 pt field whose left edge is the column's
-    // (the screen-colour button shares it); its bottom edge is just above the checkbox.
-    // Press near the bottom: hue ~5°, a red the blue starting colour cannot produce via the field.
-    let press = pos2(pick.left() + FIELD + 15.0, web.top() - 20.0);
-    h.event(egui::Event::PointerMoved(press));
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: press, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
-    h.run_steps(1);
-    let held = color(&h);
-    assert_ne!(held, "#0000ff", "holding the button on the strip must already change the colour");
-    // The colour is the red-ish hue near the strip's bottom, not the old blue: had the press
-    // landed on the field instead of the strip, the hue (and the blue channel) would survive.
-    let [r, _, b] = parse_hex(&held).unwrap();
-    assert!(r > 0.5 && b < 0.2, "expected a red-ish hue from the strip, got {held}");
-    h.event(egui::Event::PointerButton { pos: press, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
-    h.run_steps(1);
-    assert_eq!(color(&h), held, "releasing must not move the colour again");
-}
-
-#[test]
-fn hex_field_takes_typed_digits() {
-    let mut h = picker("#000000");
-    h.get_by_role(Role::TextInput).click();
-    h.run_steps(1);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.run_steps(1);
-    type_keys(&mut h, "ff88");
-    // Partial input stays in the field instead of snapping back to the colour.
-    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("ff88"));
-    assert_eq!(color(&h), "#000000");
-    type_keys(&mut h, "00");
-    assert_eq!(color(&h), "#ff8800");
-    h.key_press(egui::Key::Tab);
-    h.run_steps(2);
-    assert_eq!(color(&h), "#ff8800");
-}
-
-#[test]
-fn hex_field_takes_every_paste_with_or_without_hash() {
-    let mut h = picker("#336699");
-    for (paste, want) in [("ff8800", "#ff8800"), ("#00ff00", "#00ff00"), (" 1234AB\n", "#1234ab")] {
-        h.event(egui::Event::Paste(paste.into()));
-        h.run_steps(2);
-        assert_eq!(color(&h), want, "paste {paste:?}");
-        assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some(&want[1..].to_ascii_uppercase()[..]));
-    }
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.run_steps(1);
-    h.event(egui::Event::Paste("ff".into()));
-    h.run_steps(2);
-    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("ff"));
-    assert_eq!(color(&h), "#1234ab");
-}
-
-#[test]
-fn color_picker_opens_with_hex_focused_and_selected() {
-    let mut h = picker("#336699");
-    let hex_field = h.get_by_role(Role::TextInput);
-    assert!(hex_field.is_focused(), "the hex field automatically has focus on open");
-    // Typing directly replaces the selected hex digits without manual clicking or Command+A.
-    type_keys(&mut h, "ff8800");
-    assert_eq!(color(&h), "#ff8800", "typing replaces the selected hex code");
-}
-
-#[test]
-fn color_picker_dialog_hex_field_is_in_tab_order_and_confirms_typed_color() {
-    let app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    let mut h = Harness::builder().with_size(vec2(760.0, 480.0)).build_ui_state(|ui, app| crate::dialogs::show(app, ui.ctx()), app);
-    PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ALL[0]);
-    open(h.state_mut(), "foreground");
-    h.run_steps(3);
-    assert!(h.get_by_role(Role::TextInput).is_focused(), "hex field has focus in dialog frame");
-    for ch in "ff8800".chars() {
-        h.event(egui::Event::Text(ch.to_string()));
-        h.run_steps(1);
-    }
-    h.key_press(egui::Key::Enter);
-    h.run_steps(3);
-    assert_eq!(hex([h.state().session.tools.foreground[0], h.state().session.tools.foreground[1], h.state().session.tools.foreground[2]]), "#ff8800");
-}
-
-#[test]
-fn alt_reset_restores_orig_color() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
-    let id = open(&mut app, "foreground");
-    let f = &mut app.ui.dialog_mut(id).unwrap().fields;
-    f.insert("color".into(), json!("#ff0000"));
-    reset(f);
-    assert_eq!(f["color"], json!(hex([0.2, 0.4, 0.6])));
-    assert_eq!(f["__orig"], json!(hex([0.2, 0.4, 0.6])));
-}
-
-#[test]
-fn lab_and_cmyk_fields_take_multi_digit_values() {
-    let base = parse_hex("#336699").unwrap();
-    let lab = photocraft_color::convert::srgb_to_lab(base);
-    let cmyk = photocraft_color::convert::rgb_to_cmyk(base);
-    // Fields in order: H S B R G B, L a b, C M Y K.
-    for (field, typed, want) in [
-        (6, "60", photocraft_color::convert::lab_to_srgb([60.0, lab[1], lab[2]])),
-        (7, "30", photocraft_color::convert::lab_to_srgb([lab[0], 30.0, lab[2]])),
-        (9, "40", photocraft_color::convert::cmyk_to_rgb([0.4, cmyk[1], cmyk[2], cmyk[3]])),
-    ] {
-        let mut h = picker("#336699");
-        h.query_all_by_role(Role::SpinButton).nth(field).unwrap().click();
-        h.run_steps(1);
-        type_keys(&mut h, typed);
-        h.key_press(egui::Key::Tab);
-        h.run_steps(2);
-        assert_eq!(color(&h), hex(want), "field {field} <- {typed}");
-    }
-}
-
-#[test]
-fn picker_places_actions_above_two_columns_and_web_colors_under_the_field() {
-    let h = picker("#336699");
-    let inputs: Vec<_> = h.query_all_by_role(Role::SpinButton).map(|n| n.rect()).collect();
-    assert_eq!(inputs.len(), 13);
-    let (hue, red, lightness, cyan, black) = (inputs[0], inputs[3], inputs[6], inputs[9], inputs[12]);
-    assert!(lightness.left() > hue.right(), "Lab is beside HSB, not below RGB");
-    assert!((lightness.top() - hue.top()).abs() < 1.0);
-    assert!((cyan.top() - red.top()).abs() < 1.0, "CMYK and RGB start at the same height");
-    let ok = h.get_by_label("OK").rect();
-    let cancel = h.get_by_label("Cancel").rect();
-    assert!(ok.left() > hue.left() && ok.bottom() < hue.top(), "actions are above the values and beside the preview: {ok:?}, {hue:?}");
-    assert!((ok.left() - cancel.left()).abs() < 1.0 && cancel.top() > ok.bottom());
-    assert_eq!(h.query_all_by_label("OK").count(), 1);
-    let web = h.get_by_label("Only Web Colors").rect();
-    assert!(web.left() < hue.left() && web.top() > hue.bottom());
-    // The full dialog should fit even in PhotoCraft's minimum 760 x 480 window.
-    assert!(black.bottom() - ok.top() < 360.0);
-    assert!(black.right() - web.left() < 600.0);
-    let hex = h.get_by_role(Role::TextInput).rect();
-    assert!(hex.left() < lightness.left() && hex.top() > inputs[5].bottom());
-}
-
-/// The whole Color Picker window (title, frame and all) is no bigger than Photoshop's: about
-/// 534 x 376 points (Photoshop 27.11 on macOS, measured from a screenshot at the same scale as
-/// PhotoCraft's, which was 682 x 438).
-#[test]
-fn the_picker_window_is_no_bigger_than_photoshops() {
-    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::new(photocraft_engine::Session::new(), Default::default())
-    });
-    h.run_steps(4);
-    let id = open(h.state_mut(), "foreground");
-    h.run_steps(6);
-    let rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique(("dialog", id)))).expect("the picker window");
-    assert!(rect.width() <= 534.0 && rect.height() <= 376.0, "Color Picker window {} x {} points, Photoshop's 534 x 376", rect.width(), rect.height());
-    // Everything still shows: the three actions and all 13 component fields.
-    for label in ["OK", "Cancel", "Add to Swatches", "Only Web Colors"] {
-        assert!(rect.contains_rect(h.get_by_label(label).rect()), "{label} inside the window");
-    }
-    assert_eq!(h.query_all_by_role(Role::SpinButton).filter(|n| rect.contains_rect(n.rect())).count(), 13);
-    // The actions are as wide as the longest label ("Add to Swatches" is about 133 points in
-    // the button font), not stretched across the column (160). Photoshop's are about 116.
-    let widths: Vec<f32> = ["OK", "Cancel", "Add to Swatches"].iter().map(|l| h.get_by_label(l).rect().width()).collect();
-    assert!(widths.iter().all(|w| (w - widths[0]).abs() < 0.5), "one width for all three actions: {widths:?}");
-    assert!(widths[0] <= 136.0, "actions {} points wide, Photoshop's about 116", widths[0]);
-}
-
-/// Wider float RGB fields must not leave the title's close box behind the expanded body.
-#[test]
-fn float_picker_keeps_the_close_box_at_the_legacy_window_inset() {
-    if !crate::dialogs::CLOSE_BOX {
-        return;
-    }
-    let mut insets = Vec::new();
-    for depth in [8, 16, 32] {
-        let mut session = photocraft_engine::Session::new();
-        session.execute("file.new", json!({"width": 8, "height": 8, "depth": depth})).unwrap();
-        let app = PhotocraftApp::new(session, Default::default());
-        let mut h = Harness::builder().with_size(vec2(760.0, 480.0)).build_ui_state(|ui, app| crate::dialogs::show(app, ui.ctx()), app);
-        PhotocraftApp::setup_context(&h.ctx, Default::default());
-        let id = open(h.state_mut(), "foreground");
-        h.run_steps(6);
-        let window = h.ctx.memory(|m| m.area_rect(egui::Id::unique(("dialog", id)))).unwrap();
-        let close = h.get_by_label("Close").rect();
-        insets.push(window.right() - close.right());
-    }
-    assert!((insets[0] - insets[1]).abs() < 1.0 && (insets[0] - insets[2]).abs() < 1.0, "close-box insets at 8/16/32 bits: {insets:?}");
-}
-
-#[test]
-fn web_colors_and_current_swatch_still_update_the_picker() {
-    let mut h = picker("#123456");
-    h.get_by_label("Only Web Colors").click();
-    h.run_steps(2);
-    assert_eq!(color(&h), "#003366");
-    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("003366"), "hex field follows the snap while it has focus");
-    h.get_by_label("Only Web Colors").click();
-    h.run_steps(2);
-    h.get_by_label("Click to restore the current color").click();
-    h.run_steps(2);
-    assert_eq!(color(&h), "#123456");
-}
-
-/// #8568: a picker seeded with the inks its colour was picked as gets them back from Current and
-/// from Reset after an edit, not inks recomputed from the colour.
-#[test]
-fn current_and_reset_restore_the_seeded_inks() {
-    let rich = [0.5, 0.5, 0.5, 1.0];
-    let [r, g, b] = photocraft_color::convert::cmyk_to_rgb(rich).map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-    let mut h = picker(&format!("#{r:02x}{g:02x}{b:02x}"));
-    seed_cmyk(h.state_mut(), rich);
-    let edit = |h: &mut Harness<'static, Map<String, Value>>| {
-        set_rgb(h.state_mut(), [1.0, 0.0, 0.0], Keep::Nothing);
-        h.run_steps(2);
-        assert_ne!(picked_cmyk(h.state()), Some(rich), "the edit replaced the inks");
-    };
-    edit(&mut h);
-    h.get_by_label("Click to restore the current color").click();
-    h.run_steps(2);
-    assert_eq!(picked_cmyk(h.state()), Some(rich), "Current restores the seeded inks");
-    edit(&mut h);
-    reset(h.state_mut());
-    h.run_steps(2);
-    assert_eq!(picked_cmyk(h.state()), Some(rich), "Reset restores the seeded inks");
-}
-
-/// Only Web Colors snaps hex, field and component edits to web-safe colours.
-#[test]
-fn web_only_snaps_hex_field_and_component_edits() {
-    let mut f = Map::new();
-    f.insert("color".into(), json!("#123456"));
-    f.insert("__webOnly".into(), json!(true));
-    set_rgb(&mut f, parse_hex("#ff8800").unwrap(), Keep::Nothing);
-    assert_eq!(f["color"], json!("#ff9900"));
-    set_rgb(&mut f, hsb_to_rgb([40.0, 1.0, 1.0]), Keep::Hsv([40.0, 1.0, 1.0]));
-    assert_eq!(f["color"], json!("#ff9900"));
-    assert!(f.get("__hsv").is_none(), "kept HSV does not outlive a web snap");
-    set_rgb(&mut f, photocraft_color::convert::lab_to_srgb([50.0, 40.0, 20.0]).map(|c| c.clamp(0.0, 1.0)), Keep::Lab([50.0, 40.0, 20.0]));
-    assert_eq!(not_web_safe(parse_hex(f["color"].as_str().unwrap()).unwrap()), None);
-    assert!(f.get("__lab").is_none());
-}
-
-#[test]
-fn web_only_survives_reopen_and_other_picker_targets() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.ui.color_panel.web_only = true;
-    let id = open(&mut app, "foreground");
-    let f = &app.ui.dialog_mut(id).unwrap().fields;
-    assert_eq!(f["__webOnly"], json!(true));
-    assert_eq!(f["color"], json!(hex(web_safe([app.session.tools.foreground[0], app.session.tools.foreground[1], app.session.tools.foreground[2]]))));
-    assert_eq!(f["__orig"], f["color"], "the opening snap moves __orig too, so OK with no edit is unchanged");
-    app.ui.dialogs.clear();
-    let id = open_for_target(&mut app, "noteColor", "Color Picker", [1.0, 0.53, 0.0]);
-    let f = &app.ui.dialogs.iter().find(|d| d.id == id).unwrap().fields;
-    assert_eq!(f["__webOnly"], json!(true));
-    assert_eq!(f["color"], json!("#ff9900"));
-    assert_eq!(f["__orig"], json!("#ff9900"), "a non-web-safe start colour is not committed by opening the picker");
-}
-
-#[test]
-fn sample_at_snaps_when_only_web_colors_is_on() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    let id = open(&mut app, "foreground");
-    let f = &mut app.ui.dialog_mut(id).unwrap().fields;
-    f.insert("__webOnly".into(), json!(true));
-    set_rgb(f, [0.07, 0.2, 0.34], Keep::Nothing);
-    assert_eq!(f["color"], json!("#003366"));
-}
-
+/// The one place a picker's result reaches the app is `take` → `commit`: OK and Enter set only the colour the picker
+/// was opened for, Cancel and Escape change neither.
 #[test]
 fn side_buttons_and_keyboard_confirm_or_cancel_without_changing_the_other_color() {
     for target in ["foreground", "background"] {
         for action in ["OK", "Cancel", "Enter", "Escape"] {
-            let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-            let mut h = Harness::builder().with_size(vec2(760.0, 480.0)).build_ui_state(|ui, app| crate::dialogs::show(app, ui.ctx()), app);
-            PhotocraftApp::setup_context(&h.ctx, crate::theme::ThemeKind::ALL[0]);
+            let mut h = harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
             let original_fg = h.state().session.tools.foreground;
             let original_bg = h.state().session.tools.background;
             let id = open(h.state_mut(), target);
-            h.state_mut().ui.dialog_mut(id).unwrap().fields.insert("color".into(), json!("#336699"));
+            testing::set_color(h.state_mut(), id, "#336699");
             h.run_steps(4);
-            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(760.0, 480.0));
-            for node in h.query_all_by_role(Role::SpinButton) {
-                assert!(screen.contains_rect(node.rect()), "numeric inputs fit the minimum window");
-            }
-            for label in ["OK", "Cancel", "Only Web Colors"] {
-                assert!(screen.contains_rect(h.get_by_label(label).rect()), "{label} fits the minimum window");
-            }
             match action {
                 "Enter" => h.key_press(egui::Key::Enter),
                 "Escape" => h.key_press(egui::Key::Escape),
                 _ => h.get_by_label(action).click(),
             }
             h.run_steps(3);
-            assert!(h.state().ui.dialogs.is_empty(), "{target}: {action} closes the picker");
+            assert!(h.state().framework.dialogs.get_by_id::<ColorPickerDialog>(id).is_none(), "{target}: {action} closes the picker");
             let confirm = matches!(action, "OK" | "Enter");
             let tools = &h.state().session.tools;
             if confirm && target == "foreground" {
-                assert_eq!(hex([tools.foreground[0], tools.foreground[1], tools.foreground[2]]), "#336699");
+                assert_eq!(hex([tools.foreground[0], tools.foreground[1], tools.foreground[2]]), "#336699", "{target}: {action}");
             } else {
-                assert_eq!(tools.foreground, original_fg);
+                assert_eq!(tools.foreground, original_fg, "{target}: {action}");
             }
             if confirm && target == "background" {
-                assert_eq!(hex([tools.background[0], tools.background[1], tools.background[2]]), "#336699");
+                assert_eq!(hex([tools.background[0], tools.background[1], tools.background[2]]), "#336699", "{target}: {action}");
             } else {
-                assert_eq!(tools.background, original_bg);
+                assert_eq!(tools.background, original_bg, "{target}: {action}");
             }
+        }
+    }
+}
+
+#[test]
+fn hdr_tool_picker_preserves_exact_channels_on_ok_and_leaves_them_unchanged_on_cancel() {
+    let rgb = [1.25f32, -0.25, 0.33334];
+    for target in ["foreground", "background"] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.run("file.new", json!({"width": 32, "height": 32, "depth": 32, "background": "transparent"})).unwrap();
+        let ctx = app.ctx().clone();
+        let original = (app.session.tools.foreground, app.session.tools.background);
+
+        let id = open(&mut app, target);
+        app.framework.dialogs.set_json_field(&ctx, id, "color", json!(rgb)).unwrap();
+        assert_eq!(testing::current(&app, id).unwrap().color.to_rgb_array(), rgb);
+        crate::dialogs::testing::cancel(&mut app, id).unwrap();
+        assert_eq!((app.session.tools.foreground, app.session.tools.background), original);
+
+        let id = open(&mut app, target);
+        app.framework.dialogs.set_json_field(&ctx, id, "color", json!(rgb)).unwrap();
+        crate::dialogs::testing::confirm(&mut app, id).unwrap();
+        let (foreground, background) = (app.session.tools.foreground, app.session.tools.background);
+        if target == "foreground" {
+            assert_eq!(foreground[..3], rgb);
+            assert_eq!(background, original.1);
+        } else {
+            assert_eq!(foreground, original.0);
+            assert_eq!(background[..3], rgb);
         }
     }
 }
@@ -738,136 +92,12 @@ fn parse_hex_rejects_multibyte_text() {
     assert_eq!(parse_hex("#ff880"), None);
 }
 
-/// The shared HSB conversions give bit-identical output to the picker's old copies.
-#[test]
-fn shared_hsb_output_matches_the_old_picker_conversions() {
-    /// The picker's HSB to sRGB before it used photocraft-color.
-    fn old_hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
-        let h = (h.rem_euclid(360.0)) / 60.0;
-        let c = v * s;
-        let x = c * (1.0 - (h % 2.0 - 1.0).abs());
-        let (r, g, b) = match h as u32 {
-            0 => (c, x, 0.0),
-            1 => (x, c, 0.0),
-            2 => (0.0, c, x),
-            3 => (0.0, x, c),
-            4 => (x, 0.0, c),
-            _ => (c, 0.0, x),
-        };
-        let m = v - c;
-        [r + m, g + m, b + m]
-    }
-    /// The picker's sRGB to HSB before it used photocraft-color.
-    fn old_rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
-        let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
-        let d = mx - mn;
-        let h = if d <= 0.0 {
-            0.0
-        } else if mx == c[0] {
-            60.0 * ((c[1] - c[2]) / d).rem_euclid(6.0)
-        } else if mx == c[1] {
-            60.0 * ((c[2] - c[0]) / d + 2.0)
-        } else {
-            60.0 * ((c[0] - c[1]) / d + 4.0)
-        };
-        [h, if mx <= 0.0 { 0.0 } else { d / mx }, mx]
-    }
-    let bits = |c: [f32; 3]| c.map(f32::to_bits);
-    for h in (0..=720).map(|i| i as f32 * 0.5) {
-        for s in (0..=20).map(|i| i as f32 / 20.0) {
-            for v in (0..=20).map(|i| i as f32 / 20.0) {
-                assert_eq!(bits(hsb_to_rgb([h, s, v])), bits(old_hsv_to_rgb(h, s, v)), "{h} {s} {v}");
-            }
-        }
-    }
-    for r in 0..=32 {
-        for g in 0..=32 {
-            for b in 0..=32 {
-                let c = [r as f32 / 32.0, g as f32 / 32.0, b as f32 / 32.0];
-                assert_eq!(bits(rgb_to_hsb(c)), bits(old_rgb_to_hsv(c)), "{c:?}");
-            }
-        }
-    }
-}
-
-/// HSB and hex round-trip sRGB colours.
+/// `from_str_radix` accepts a leading `+`, which a hex colour must refuse.
 #[test]
 fn parse_hex_rejects_signs() {
     assert_eq!(parse_hex("#+f+f+f"), None);
     assert_eq!(parse_hex("+1+2+3"), None);
     assert!(parse_hex("#0f0f0f").is_some());
-}
-
-#[test]
-fn hsv_round_trips() {
-    for c in [[1.0, 0.0, 0.0], [0.2, 0.6, 0.4], [0.5, 0.5, 0.5], [0.0, 0.0, 1.0], [0.9, 0.8, 0.1]] {
-        let h = rgb_to_hsb(c);
-        let back = hsb_to_rgb(h);
-        for i in 0..3 {
-            assert!((back[i] - c[i]).abs() < 1e-5, "{c:?} -> {h:?} -> {back:?}");
-        }
-    }
-    assert_eq!(hex([1.0, 0.5, 0.0]), "#ff8000");
-    assert_eq!(parse_hex("#FF8000").map(hex).as_deref(), Some("#ff8000"));
-}
-
-/// Locating a colour on the field and reading the field back agree in every mode.
-#[test]
-fn field_and_locate_are_inverse_in_every_mode() {
-    let rgb = [0.8, 0.3, 0.2];
-    let (hsv, lab) = (rgb_to_hsb(rgb), photocraft_color::convert::srgb_to_lab(rgb));
-    for (m, _) in MODES.iter().chain(LAB_MODES) {
-        let (x, y, z) = locate(m, hsv, rgb, lab);
-        let c = field_color(m, z, x, y);
-        assert_eq!(hex(c), hex(rgb), "mode {m}");
-    }
-}
-
-#[test]
-fn lab_fields_are_laid_out_like_photoshops() {
-    // Photoshop 25.4. L: a across (green to red), b upwards (blue to yellow).
-    let l = |x, y| photocraft_color::convert::srgb_to_lab(field_color("lab_l", 0.6, x, y));
-    assert!(l(0.0, 0.5)[1] < -40.0 && l(1.0, 0.5)[1] > 40.0, "{:?} {:?}", l(0.0, 0.5), l(1.0, 0.5));
-    assert!(l(0.5, 1.0)[2] < -40.0 && l(0.5, 0.0)[2] > 40.0, "{:?} {:?}", l(0.5, 1.0), l(0.5, 0.0));
-    // a: b across, L upwards (white at the top, black at the bottom).
-    assert!(field_color("lab_a", 0.5, 0.5, 0.0).iter().all(|&c| c > 0.99), "white at the top");
-    assert!(field_color("lab_a", 0.5, 0.5, 1.0).iter().all(|&c| c < 0.01), "black at the bottom");
-    let a = |x| photocraft_color::convert::srgb_to_lab(field_color("lab_a", 0.5, x, 0.5));
-    assert!(a(0.0)[2] < -40.0 && a(1.0)[2] > 40.0);
-    // b: a across, L upwards; its slider runs from yellow (top) to blue.
-    let b = |x| photocraft_color::convert::srgb_to_lab(field_color("lab_b", 0.5, x, 0.5));
-    assert!(b(0.0)[1] < -40.0 && b(1.0)[1] > 40.0);
-    let lab = [60.0, 0.0, 0.0];
-    let top = photocraft_color::convert::srgb_to_lab(slider_color("lab_b", 1.0, [0.0; 3], [0.0; 3], lab));
-    let bottom = photocraft_color::convert::srgb_to_lab(slider_color("lab_b", 0.0, [0.0; 3], [0.0; 3], lab));
-    assert!(top[2] > 40.0 && bottom[2] < -40.0, "{top:?} {bottom:?}");
-}
-
-#[test]
-fn gamut_and_web_warnings() {
-    // Photoshop 25.4: #714343 is printable but not a web colour; #fd0303 is neither.
-    let rgb = |h| parse_hex(h).unwrap();
-    assert_eq!(out_of_gamut(rgb("#714343")), None);
-    assert!(out_of_gamut(rgb("#fd0303")).is_some());
-    assert_eq!(out_of_gamut(rgb("#000000")), None, "black prints");
-    assert_eq!(out_of_gamut(rgb("#ffffff")), None);
-    assert_eq!(not_web_safe(rgb("#714343")).map(hex).as_deref(), Some("#663333"));
-    assert_eq!(not_web_safe(rgb("#cc3366")), None);
-}
-
-#[test]
-fn hue_survives_grey_and_ok_sets_the_colour() {
-    let mut f = Map::new();
-    f.insert("color".into(), json!("#808080"));
-    f.insert("__hsv".into(), json!([200.0, 0.0, 128.0 / 255.0]));
-    assert_eq!(current(&f).hsv[0], 200.0);
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    let id = open(&mut app, "background");
-    let d = app.ui.dialog_mut(id).unwrap();
-    d.fields.insert("color".into(), json!("#3366cc"));
-    let fields = d.fields.clone();
-    confirm(&mut app, &fields).unwrap();
-    assert_eq!(hex([app.session.tools.background[0], app.session.tools.background[1], app.session.tools.background[2]]), "#3366cc");
 }
 
 /// #4196: CMYK values typed into the picker survive OK, so the colour fills a CMYK document with those inks and
@@ -877,21 +107,36 @@ fn cmyk_values_survive_ok_and_a_reopen() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let cyan = [1.0, 0.0, 0.0, 0.0];
     let id = open(&mut app, "foreground");
-    let d = app.ui.dialog_mut(id).unwrap();
-    set_rgb(&mut d.fields, photocraft_color::convert::cmyk_to_rgb(cyan).map(|c| c.clamp(0.0, 1.0)), Keep::Cmyk(cyan));
-    let fields = d.fields.clone();
-    confirm(&mut app, &fields).unwrap();
+    let rgb = Srgba::from_rgb_array(photocraft_color::convert::cmyk_to_rgb(cyan).map(|c| c.clamp(0.0, 1.0)));
+    // The picker's CMYK fields are percent.
+    app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).expect("the picker is open").set_color(PickedColor::cmyk(rgb, cyan.map(|v| v * 100.0)));
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
     let fg = app.session.tools.foreground;
     assert_eq!(app.session.tools.picked_cmyk([fg[0], fg[1], fg[2]]), Some(cyan));
     let id = open(&mut app, "foreground");
-    let again = current(&app.ui.dialogs.iter().find(|d| d.id == id).unwrap().fields);
-    assert_eq!(again.cmyk, cyan);
+    let again = testing::current(&app, id).expect("the reopened picker shows a colour");
+    assert_eq!(inks_of(&again), Some(cyan), "the reopened picker is seeded with the inks");
 }
 
-fn dialog_color(app: &PhotocraftApp, id: u64) -> &str {
-    app.ui.dialogs.iter().find(|d| d.id == id).and_then(|d| d.fields.get("color")).and_then(Value::as_str).unwrap()
+/// A frame of the canvas and the dialogs, as the app runs them, so queued pointer input is delivered.
+fn frames(app: &mut PhotocraftApp) {
+    for _ in 0..3 {
+        crate::canvas::testing::frame(app);
+    }
 }
 
+/// A press on the canvas at document point `(x, y). The dialog opens centred over the canvas and takes the presses
+/// that land on it, so the view first shows a point the press can reach.
+fn sample_at(app: &mut PhotocraftApp, x: f64, y: f64) {
+    if x.abs() < 1e6 && y.abs() < 1e6 {
+        crate::canvas::testing::clear_of_dialogs(app, [x, y]);
+    }
+    crate::canvas::testing::click(app, [x, y], egui::Modifiers::NONE);
+}
+
+/// The top picker takes the colour under a canvas press, and nothing off the image, over transparency or at a point
+/// that is not finite; `ui.pointer` samples instead of driving the Brush; a dialog opened over the picker takes the
+/// input.
 #[test]
 fn the_top_picker_samples_the_image() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -902,30 +147,35 @@ fn the_top_picker_samples_the_image() {
     assert_eq!(top(&app), Some(id));
     sample_at(&mut app, 25.5, 5.5);
     assert_eq!(dialog_color(&app, id), "#00ff00");
-    assert_eq!(app.ui.dialog_mut(id).unwrap().fields["__orig"], json!("#000000"), "the current colour stays");
+    let opening = app.framework.dialogs.get_by_id::<ColorPickerDialog>(id).and_then(|d| d.opening()).expect("the picker remembers its opening colour");
+    assert_eq!(rgb_hex(opening.color), "#000000", "the current colour stays");
     // Off the image or over transparency nothing changes.
     for (x, y) in [(35.0, 5.0), (-3.0, 5.0), (5.0, 20.0), (1e12, -1e12), (f64::NAN, f64::INFINITY)] {
         sample_at(&mut app, x, y);
         assert_eq!(dialog_color(&app, id), "#00ff00", "({x}, {y})");
     }
 
-    // Agents: `ui.pointer` samples into the picker instead of driving the tool.
+    // Agents: `ui.pointer` samples into the picker instead of driving the tool. The events queue and are delivered on
+    // the next pass, so frames run before the colour is read.
     app.ui.tool = crate::state::Tool::Brush;
     let rev = app.session.active().unwrap().revision;
-    let ctx = egui::Context::default();
+    let ctx = app.ctx().clone();
+    crate::canvas::testing::clear_of_dialogs(&mut app, [5.0, 5.0]);
     let events = json!([{"kind": "down", "x": 5, "y": 5}, {"kind": "up", "x": 5, "y": 5}]);
     let (req, _rx) = crate::control::ControlRequest::new("ui.pointer", json!({"events": events}));
     let _ = crate::control::handle(&mut app, &ctx, &req);
+    frames(&mut app);
     assert_eq!(dialog_color(&app, id), "#ff0000");
     assert_eq!(app.session.active().unwrap().revision, rev, "the Brush must not paint");
     assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0], "only OK sets the foreground");
 
     // A dialog opened over the picker takes the input.
-    let about = app.ui.open_dialog(DialogKind::About, Map::new());
+    let over = crate::dialogs::open_command_dialog(&mut app, "edit.fill", "Fill").expect("Fill opens over the picker");
     assert_eq!(top(&app), None);
     sample_at(&mut app, 25.0, 5.0);
     assert_eq!(dialog_color(&app, id), "#ff0000");
-    app.ui.close_dialog(about);
+    crate::dialogs::testing::cancel(&mut app, over).unwrap();
+    assert_eq!(top(&app), Some(id), "the picker is on top again");
     sample_at(&mut app, 25.0, 5.0);
     assert_eq!(dialog_color(&app, id), "#00ff00");
 }

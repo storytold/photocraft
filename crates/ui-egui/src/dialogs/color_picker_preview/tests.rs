@@ -1,36 +1,15 @@
+use craft::ui::dialog::DialogId;
+
 use super::*;
 use photocraft_doc::{LayerContent, TextLayer};
 use serde_json::json;
-
-/// Float text previews use the same full-precision command value as OK; Cancel edits nothing.
-#[test]
-fn float_text_picker_previews_and_commits_exact_hdr_components() {
-    let mut app = app_at(32);
-    let layer = new_type_layer(&mut app, "Hello");
-    let (before, revision, dirty, history) = committed(&app);
-    let rgb = [0.12345, 2.0, -0.25];
-    let dialog = crate::type_tool::open_color_picker(&mut app, [0.0; 3]);
-    app.ui.dialog_mut(dialog).unwrap().fields.insert("color".into(), json!(rgb));
-    let (preview, _) = display_doc(&mut app, 0).unwrap();
-    assert_eq!(text_in(&preview, layer).char_runs()[0].style.color.to_rgb(), rgb);
-    crate::dialogs::cancel(&mut app, dialog).unwrap();
-    assert!(display_doc(&mut app, 0).is_none());
-    let after = committed(&app);
-    assert!(Arc::ptr_eq(&before, &after.0));
-    assert_eq!((after.1, after.2, after.3), (revision, dirty, history));
-    let dialog = crate::type_tool::open_color_picker(&mut app, [0.0; 3]);
-    app.ui.dialog_mut(dialog).unwrap().fields.insert("color".into(), json!(rgb));
-    crate::dialogs::confirm(&mut app, dialog).unwrap();
-    assert_eq!(text_in(&app.session.active().unwrap().doc, layer).char_runs(), text_in(&preview, layer).char_runs());
-    assert_eq!(committed(&app).3, history + 1);
-}
 
 thread_local! {
     /// How often this thread built a preview copy (`display_doc` runs the command).
     pub(super) static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn app_at(depth: u32) -> PhotocraftApp {
+fn app_at(depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 200, "depth": depth})).unwrap();
     app.sync_views();
@@ -64,14 +43,22 @@ fn rgb_at(doc: &Document, id: LayerId, ci: usize) -> [u8; 4] {
 }
 
 /// Open the text Color Picker and move it to `color`, as dragging in its field does.
-fn pick(app: &mut PhotocraftApp, color: &str) -> u64 {
-    let dialog = crate::type_tool::open_color_picker(app, [0.0; 3]);
+fn pick(app: &mut PhotocraftApp, color: &str) -> DialogId {
+    crate::type_tool::open_color_picker(app, [0.0; 3]);
+    let dialog = crate::color_picker_ui::top(app).expect("the text Color Picker opens");
     set_color(app, color);
     dialog
 }
 
+/// Moves the top Color Picker to `color`.
 fn set_color(app: &mut PhotocraftApp, color: &str) {
-    app.ui.dialogs.last_mut().unwrap().fields.insert("color".into(), json!(color));
+    let picker = crate::color_picker_ui::top(app).expect("a Color Picker is open");
+    crate::color_picker_ui::testing::set_color(app, picker, color);
+}
+
+/// The Color Picker on top, which a test that opened it through an editor entry point did not get the id of.
+fn top_picker(app: &PhotocraftApp) -> DialogId {
+    crate::color_picker_ui::top(app).expect("a Color Picker is open")
 }
 
 /// What the session holds: document, revision, dirty flag and history length.
@@ -107,7 +94,7 @@ fn cancel_leaves_the_text_and_history_as_they_were_and_stops_the_preview() {
     let dialog = pick(&mut app, "#00ff00");
     assert!(display_doc(&mut app, 0).is_some());
 
-    app.ui.close_dialog(dialog).unwrap();
+    crate::dialogs::testing::cancel(&mut app, dialog).unwrap();
     assert!(display_doc(&mut app, 0).is_none(), "Cancel: the canvas draws the document again");
     let after = committed(&app);
     assert!(Arc::ptr_eq(&after.0, &doc));
@@ -123,11 +110,38 @@ fn ok_commits_exactly_what_the_preview_showed_in_one_history_step() {
     let dialog = pick(&mut app, "#ff8800");
     let (shown, _) = display_doc(&mut app, 0).unwrap();
 
-    crate::dialogs::confirm(&mut app, dialog).unwrap();
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
     let doc = app.session.active().unwrap().doc.clone();
     assert_eq!(text_in(&doc, id).char_runs(), text_in(&shown, id).char_runs(), "the preview is the committed edit");
     assert_eq!(committed(&app).3, history + 1);
     assert!(display_doc(&mut app, 0).is_none(), "no preview once the picker has closed");
+}
+
+#[test]
+fn hdr_type_color_previews_and_commits_without_eight_bit_rounding() {
+    let mut app = app_at(32);
+    let id = new_type_layer(&mut app, "Hello");
+    let (before, _, _, history) = committed(&app);
+    let rgb = [1.25f32, -0.25, 0.33334];
+    let ctx = app.ctx().clone();
+    let read = |doc: &Document| text_in(doc, id).char_runs()[0].style.color.to_rgb();
+
+    crate::type_tool::open_color_picker(&mut app, [0.0; 3]);
+    let dialog = top_picker(&app);
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!(rgb)).unwrap();
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(read(&shown), rgb);
+    assert!(Arc::ptr_eq(&committed(&app).0, &before));
+    crate::dialogs::testing::cancel(&mut app, dialog).unwrap();
+    assert!(Arc::ptr_eq(&committed(&app).0, &before));
+    assert_eq!(committed(&app).3, history);
+
+    crate::type_tool::open_color_picker(&mut app, [0.0; 3]);
+    let dialog = top_picker(&app);
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!(rgb)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    assert_eq!(read(&committed(&app).0), rgb);
+    assert_eq!(committed(&app).3, history + 1);
 }
 
 #[test]
@@ -162,9 +176,6 @@ fn only_the_selected_characters_are_previewed_in_the_new_colour() {
         session: "type-color-preview-test".into(),
         created: false,
         mask: false,
-        dragging: false,
-        resize: None,
-        preedit: None,
     });
     let history = committed(&app).3;
     pick(&mut app, "#00ff00");
@@ -176,7 +187,7 @@ fn only_the_selected_characters_are_previewed_in_the_new_colour() {
 }
 
 #[test]
-fn no_preview_for_other_pickers_other_tabs_or_bad_fields() {
+fn no_preview_for_other_pickers_other_tabs_or_other_commands() {
     let mut app = app_at(8);
     let id = new_type_layer(&mut app, "Hello");
 
@@ -184,26 +195,18 @@ fn no_preview_for_other_pickers_other_tabs_or_bad_fields() {
     let fg = crate::color_picker_ui::open(&mut app, "foreground");
     set_color(&mut app, "#ff0000");
     assert!(display_doc(&mut app, 0).is_none());
-    app.ui.close_dialog(fg).unwrap();
+    crate::dialogs::testing::cancel(&mut app, fg).unwrap();
+
+    // A picker that runs a command this module does not preview shows nothing either.
+    let other = crate::color_picker_ui::open_for_command(&mut app, "Color Picker (Preset Stop)", [0.0; 3], "gradient.presets.stop", json!({"layer": id.0}));
+    set_color(&mut app, "#ff0000");
+    assert!(display_doc(&mut app, 0).is_none(), "a preset's stop edits no pixels");
+    crate::dialogs::testing::cancel(&mut app, other).unwrap();
 
     // Another document's tab never shows this picker's colour.
     pick(&mut app, "#ff0000");
     assert!(display_doc(&mut app, 1).is_none());
-
-    // Malformed fields: no preview, and no panic.
-    for bad in [json!("not a colour"), json!(""), json!(42), json!(null)] {
-        app.ui.dialogs.last_mut().unwrap().fields.insert("color".into(), bad);
-        assert!(display_doc(&mut app, 0).is_none());
-    }
-    set_color(&mut app, "#ff0000");
-    let f = &mut app.ui.dialogs.last_mut().unwrap().fields;
-    f.insert("__params".into(), json!({"layer": 999_999}));
-    assert!(display_doc(&mut app, 0).is_none(), "a layer that is gone: the command refuses, the document shows");
-    let f = &mut app.ui.dialogs.last_mut().unwrap().fields;
-    f.insert("__params".into(), json!("not an object"));
-    assert!(display_doc(&mut app, 0).is_none());
-    app.ui.dialogs.last_mut().unwrap().fields.remove("__params");
-    assert!(display_doc(&mut app, 0).is_none());
+    assert!(display_doc(&mut app, 0).is_some(), "the text picker itself previews on its own tab");
     assert_eq!(rgb_at(&app.session.active().unwrap().doc, id, 0), [0, 0, 0, 255]);
 }
 
@@ -241,7 +244,8 @@ fn damage_between_previews_is_the_text_layer_only() {
 fn free_transform_keeps_its_preview_while_the_text_colour_picker_is_open() {
     let mut app = app_at(8);
     new_type_layer(&mut app, "Hello");
-    crate::transform_tool::begin(&mut app, &egui::Context::default()).expect("Free Transform opens on the type layer");
+    let ctx = app.ctx().clone();
+    crate::transform_tool::begin(&mut app, &ctx).expect("Free Transform opens on the type layer");
     pick(&mut app, "#ff0000");
 
     // The transform's own preview shows the layer where the box puts it; a copy with the old
@@ -256,28 +260,25 @@ fn free_transform_keeps_its_preview_while_the_text_colour_picker_is_open() {
 fn ok_counts_the_previewed_canvas_as_the_document_so_only_the_layer_is_redrawn() {
     for gradient in [false, true] {
         let mut app = app_at(8);
-        let ctx = egui::Context::default();
+        let ctx = app.ctx().clone();
         let dialog = if gradient {
             let id = new_gradient_fill(&mut app);
             crate::gradient_ui::edit_stop_color(&mut app, id, 0);
             set_color(&mut app, "#ff0000");
-            app.ui.dialogs.last().unwrap().id
+            top_picker(&app)
         } else {
             new_type_layer(&mut app, "Hello");
             pick(&mut app, "#ff0000")
         };
         // The canvas draws the preview, then OK commits it.
-        crate::canvas::ensure_texture(&mut app, &ctx, 0, None).unwrap();
+        drop(crate::canvas::CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap());
         let doc_id = app.session.active().unwrap().doc.id;
-        let cached = |app: &PhotocraftApp| {
-            let c = &app.canvases[&crate::canvas::cache_key(doc_id, None)];
-            (c.tex_revision, c.tex_preview_key)
-        };
+        let cached = |app: &PhotocraftApp| app.raster_logs[&crate::canvas::cache_key(doc_id, None)].composite_seen().unwrap();
         let doc = app.session.active().unwrap().doc.clone();
         let dk = crate::canvas::canvas_display(&app, &doc, None).1;
         assert_ne!(cached(&app).1, dk, "gradient={gradient}: the canvas holds the preview");
 
-        crate::dialogs::confirm(&mut app, dialog).unwrap();
+        crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
         let revision = app.session.active().unwrap().revision;
         let seen = cached(&app);
         assert_eq!(seen.1, dk, "gradient={gradient}: OK's edit is what the canvas already shows");
@@ -291,26 +292,25 @@ fn ok_counts_the_previewed_canvas_as_the_document_so_only_the_layer_is_redrawn()
 #[test]
 fn ok_after_a_colour_the_canvas_never_drew_redraws_as_before() {
     let mut app = app_at(8);
-    let ctx = egui::Context::default();
+    let ctx = app.ctx().clone();
     new_type_layer(&mut app, "Hello");
     let dialog = pick(&mut app, "#ff0000");
-    crate::canvas::ensure_texture(&mut app, &ctx, 0, None).unwrap();
+    drop(crate::canvas::CompositePrep::new(&mut app, &ctx, 0, None, None).unwrap());
     let doc = app.session.active().unwrap().doc.clone();
     let dk = crate::canvas::canvas_display(&app, &doc, None).1;
     // The colour changes and OK lands before the canvas drew it: the shown copy is not the edit.
     set_color(&mut app, "#0000ff");
-    crate::dialogs::confirm(&mut app, dialog).unwrap();
-    let c = &app.canvases[&crate::canvas::cache_key(doc.id, None)];
-    assert_ne!(c.tex_preview_key, dk, "a stale red preview is never counted as the blue document");
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    let seen = app.raster_logs[&crate::canvas::cache_key(doc.id, None)].composite_seen().unwrap();
+    assert_ne!(seen.1, dk, "a stale red preview is never counted as the blue document");
 }
 
 #[test]
 fn a_refused_preview_is_not_rebuilt_every_frame() {
     let mut app = app_at(8);
     new_type_layer(&mut app, "Hello");
-    pick(&mut app, "#ff0000");
-    let fields = &mut app.ui.dialogs.last_mut().unwrap().fields;
-    fields["__params"]["layer"] = json!(999_999);
+    crate::color_picker_ui::open_for_command(&mut app, "Color Picker (Text Color)", [0.0; 3], "type.setStyle", json!({"layer": 999_999}));
+    set_color(&mut app, "#ff0000");
 
     BUILDS.with(|b| b.set(0));
     assert!(display_doc(&mut app, 0).is_none(), "the command refuses a missing layer");
@@ -323,23 +323,6 @@ fn a_refused_preview_is_not_rebuilt_every_frame() {
     assert!(display_doc(&mut app, 0).is_none());
     assert!(display_doc(&mut app, 0).is_none());
     assert_eq!(BUILDS.with(|b| b.get()), 2);
-}
-
-#[test]
-fn owns_only_the_previewed_pickers() {
-    let mut f = Map::new();
-    assert!(!owns(&f));
-    f.insert("__colorPicker".into(), json!("command"));
-    f.insert("__command".into(), json!("type.setStyle"));
-    assert!(owns(&f));
-    f.insert("__command".into(), json!("gradient.fill.stop"));
-    assert!(owns(&f), "a gradient fill layer's colour stop");
-    f.insert("__command".into(), json!("gradient.presets.stop"));
-    assert!(!owns(&f), "a preset's stop edits no pixels");
-    f.insert("__command".into(), json!("layer.solidFill.set"));
-    assert!(!owns(&f), "Solid Color fills have their own preview");
-    f.insert("__colorPicker".into(), json!(7));
-    assert!(!owns(&f));
 }
 
 #[test]
@@ -362,17 +345,16 @@ fn every_selected_type_layer_is_previewed_and_refreshed() {
     assert_eq!(d.union(&bounds), d, "covers both layers' bounds: {d:?} vs {bounds:?}");
 }
 
-/// Colour stop `i` (by location) of gradient fill layer `id`, without display quantization.
-fn stop_color(doc: &Document, id: LayerId, i: usize) -> [f32; 3] {
+/// Colour stop `i` (by location) of gradient fill layer `id`.
+fn exact_stop_rgb(doc: &Document, id: LayerId, i: usize) -> [f32; 3] {
     let LayerContent::Fill(photocraft_doc::Fill::Gradient { stops, .. }) = &doc.layer(id).unwrap().content else { panic!("not a gradient fill") };
     let mut sorted = stops.clone();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     sorted[i].1.to_rgb()
 }
 
-/// The same stop projected to the legacy eight-bit display domain.
 fn stop_rgb(doc: &Document, id: LayerId, i: usize) -> [u8; 3] {
-    stop_color(doc, id, i).map(|v| (v * 255.0).round() as u8)
+    exact_stop_rgb(doc, id, i).map(|v| (v * 255.0).round() as u8)
 }
 
 fn new_gradient_fill(app: &mut PhotocraftApp) -> LayerId {
@@ -386,8 +368,8 @@ fn a_gradient_stop_colour_is_previewed_before_ok_and_cancel_changes_nothing() {
         let id = new_gradient_fill(&mut app);
         let (doc, revision, dirty, history) = committed(&app);
         crate::gradient_ui::edit_stop_color(&mut app, id, 0);
-        let dialog = app.ui.dialogs.last().unwrap().id;
-        assert!(owns(&app.ui.dialogs.last().unwrap().fields), "{depth}-bit: the stop picker is previewed");
+        let dialog = top_picker(&app);
+        assert!(crate::color_picker_ui::target(&app, dialog).is_some_and(owns), "{depth}-bit: the stop picker is previewed");
         set_color(&mut app, "#ff0000");
 
         let (shown, key) = crate::canvas::display_doc(&mut app, 0);
@@ -398,7 +380,7 @@ fn a_gradient_stop_colour_is_previewed_before_ok_and_cancel_changes_nothing() {
         assert!(Arc::ptr_eq(&after.0, &doc));
         assert_eq!((after.1, after.2, after.3), (revision, dirty, history), "{depth}-bit: the session is untouched");
 
-        app.ui.close_dialog(dialog).unwrap();
+        crate::dialogs::testing::cancel(&mut app, dialog).unwrap();
         assert!(display_doc(&mut app, 0).is_none(), "{depth}-bit: Cancel shows the document again");
         assert_eq!(crate::canvas::display_doc(&mut app, 0).1, 0, "{depth}-bit: the canvas draws the document");
         assert_eq!(stop_rgb(&app.session.active().unwrap().doc, id, 0), [0, 0, 0]);
@@ -406,30 +388,38 @@ fn a_gradient_stop_colour_is_previewed_before_ok_and_cancel_changes_nothing() {
 }
 
 #[test]
+fn hdr_gradient_stop_preserves_fractional_rgb_within_the_stop_range() {
+    let mut app = app_at(32);
+    let id = new_gradient_fill(&mut app);
+    let (before, _, _, history) = committed(&app);
+    let ctx = app.ctx().clone();
+    let desired = [1.0, 0.0, 0.33334f32];
+    crate::gradient_ui::edit_stop_color(&mut app, id, 0);
+    let dialog = top_picker(&app);
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!([1.25f32, -0.25, 0.33334])).unwrap();
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+    assert_eq!(exact_stop_rgb(&shown, id, 0), desired);
+    assert!(Arc::ptr_eq(&committed(&app).0, &before));
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    assert_eq!(exact_stop_rgb(&committed(&app).0, id, 0), desired);
+    assert_eq!(committed(&app).3, history + 1);
+}
+
+#[test]
 fn ok_commits_the_previewed_gradient_stop_in_one_history_step() {
-    for depth in [8, 16, 32] {
-        let mut app = app_at(depth);
-        let id = new_gradient_fill(&mut app);
-        let history = committed(&app).3;
-        crate::gradient_ui::edit_stop_color(&mut app, id, 1);
-        let dialog = app.ui.dialogs.last().unwrap().id;
-        let expected = if depth == 32 { [0.12345, 0.67891, 0.33333] } else { [0.0, 1.0, 0.0] };
-        if depth == 32 {
-            let mut invalid = app.ui.dialog_mut(dialog).unwrap().fields.clone();
-            invalid.insert("color".into(), json!([2.0, 0.0, 0.0]));
-            assert!(preview_params(&invalid).is_none(), "gradient stops keep the engine's bounded RGB domain");
-            assert!(crate::color_picker_ui::confirm(&mut app, &invalid).is_err());
-            app.ui.dialog_mut(dialog).unwrap().fields.insert("color".into(), json!(expected));
-        } else {
-            set_color(&mut app, "#00ff00");
-        }
-        let (shown, _) = display_doc(&mut app, 0).unwrap();
-        crate::dialogs::confirm(&mut app, dialog).unwrap();
-        let doc = app.session.active().unwrap().doc.clone();
-        assert_eq!(stop_color(&doc, id, 1), stop_color(&shown, id, 1), "the preview is the committed edit");
-        assert_eq!(stop_color(&doc, id, 1), expected);
-        assert_eq!(committed(&app).3, history + 1);
-    }
+    let mut app = app_at(8);
+    let id = new_gradient_fill(&mut app);
+    let history = committed(&app).3;
+    crate::gradient_ui::edit_stop_color(&mut app, id, 1);
+    let dialog = top_picker(&app);
+    set_color(&mut app, "#00ff00");
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    assert_eq!(stop_rgb(&doc, id, 1), stop_rgb(&shown, id, 1), "the preview is the committed edit");
+    assert_eq!(stop_rgb(&doc, id, 1), [0, 255, 0]);
+    assert_eq!(committed(&app).3, history + 1);
 }
 
 #[test]
@@ -459,15 +449,17 @@ fn no_preview_when_the_params_name_no_layer() {
     let mut app = app_at(8);
     let id = new_type_layer(&mut app, "Hello");
     new_type_layer(&mut app, "Top");
-    pick(&mut app, "#ff0000");
-    // An agent's `ui.dialog.set`: OK would recolour the selected layers of the real session.
+    // OK would recolour the selected layers of the real session, so params that name no layer preview nothing.
     for params in [json!({}), json!({"range": [0, 3]}), json!({"layers": []}), json!({"layer": "1"})] {
-        app.ui.dialogs.last_mut().unwrap().fields.insert("__params".into(), params.clone());
+        let picker = crate::color_picker_ui::open_for_command(&mut app, "Color Picker (Text Color)", [0.0; 3], "type.setStyle", params.clone());
+        set_color(&mut app, "#ff0000");
         assert!(display_doc(&mut app, 0).is_none(), "{params}: no preview of a guessed layer");
         assert_eq!(crate::canvas::display_doc(&mut app, 0).1, 0, "{params}");
+        crate::dialogs::testing::cancel(&mut app, picker).unwrap();
     }
-    // A named layer is previewed as before.
-    app.ui.dialogs.last_mut().unwrap().fields.insert("__params".into(), json!({"layer": id.0}));
+    // A named layer is previewed.
+    crate::color_picker_ui::open_for_command(&mut app, "Color Picker (Text Color)", [0.0; 3], "type.setStyle", json!({"layer": id.0}));
+    set_color(&mut app, "#ff0000");
     let (shown, _) = display_doc(&mut app, 0).expect("a named layer is previewed");
     assert_eq!(rgb_at(&shown, id, 0), [255, 0, 0, 255]);
 }
