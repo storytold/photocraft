@@ -68,6 +68,10 @@ craft-pdf = { workspace = true }
 # This is the same kurbo 0.13 that craft-pdf already links; naming it adds no crate to the graph.
 kurbo = { version = "0.13", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+# Already in Cargo.lock. Read the physical file ID from the decoder's handle.
+winapi-util = "0.1"
+
 [dev-dependencies]
 lopdf = { version = "0.38", default-features = false }
 miniz_oxide = "0.9"
