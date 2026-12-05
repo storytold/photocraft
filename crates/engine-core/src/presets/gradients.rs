@@ -768,8 +768,16 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Find the uppermost visible content at the drop point, including the interior of type bounds.
 fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
+    let canvas = doc.bounds();
+    let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
+    let mask_covers = |layer: &Layer| {
+        photocraft_compose::masks::combined_mask(layer, canvas)
+            .map_or_else(|| layer.mask.as_ref().is_none_or(|mask| mask.value(x, y) > 0.0), |mask| mask.sample_channel(x, y, 0) > 0.0)
+    };
     doc.walk().into_iter().rev().find_map(|(path, _, layer)| {
-        if !(1..=path.len()).all(|depth| doc.layer_at(&path[..depth]).is_some_and(|ancestor| ancestor.visible && ancestor.opacity > 0.0)) {
+        if !(1..=path.len())
+            .all(|depth| doc.layer_at(&path[..depth]).is_some_and(|ancestor| ancestor.visible && ancestor.opacity > 0.0 && mask_covers(ancestor)))
+        {
             return None;
         }
         let board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|top| top.artboard());
@@ -779,15 +787,11 @@ fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Optio
         if layer.artboard().is_some() {
             return Some(layer.id);
         }
-        if layer.mask.as_ref().is_some_and(|mask| mask.value(x, y) <= 0.0) {
-            return None;
-        }
-        let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
         let hit = match &layer.content {
             LayerContent::Group(_) | LayerContent::Adjustment(_) => false,
             LayerContent::Text(text) => text.cache.as_ref().is_some_and(|surface| photocraft_compose::bounds::content_bounds(surface).contains(x, y)),
             LayerContent::Fill(fill @ Fill::Gradient { .. }) => {
-                let frame = photocraft_compose::fill_frame(layer, doc.bounds());
+                let frame = photocraft_compose::fill_frame(layer, canvas);
                 photocraft_compose::gradient_fill::render(fill, at, frame).first().is_some_and(|rgba| rgba[3] > 0.0)
             }
             LayerContent::Fill(_) => true,
@@ -797,7 +801,17 @@ fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Optio
                 pixel[0][3] > 0.0
             }),
         };
-        hit.then_some(layer.id)
+        if !hit {
+            return None;
+        }
+        if layer.clipped
+            && let Some((siblings, index, _)) = photocraft_compose::siblings_of(doc, layer.id)
+            && let Some(base) = siblings[..index].iter().rev().find(|sibling| !sibling.clipped)
+            && photocraft_compose::render_layer_in(doc, base, at).get(x, y)[3] <= 0.0
+        {
+            return None;
+        }
+        Some(layer.id)
     })
 }
 
@@ -815,12 +829,18 @@ fn apply_text_overlay(s: &mut Session, id: LayerId, preset: &GradientPreset) -> 
         };
         let target = doc.layer_mut(id).ok_or(crate::EngineError::NoLayer(id))?;
         target.effects.enabled = true;
-        target.effects.items.push(Effect::GradientOverlay {
-            common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
-            gradient,
-            dither: false,
-            interpolation: Some(source),
-        });
+        let items = &mut target.effects.items;
+        // Overlays paint in reverse list order, so insert before the first existing Gradient Overlay.
+        let index = items.iter().position(|effect| matches!(effect, Effect::GradientOverlay { .. })).unwrap_or(items.len());
+        items.insert(
+            index,
+            Effect::GradientOverlay {
+                common: photocraft_doc::FxCommon::new(photocraft_color::BlendMode::Normal, 1.0),
+                gradient,
+                dither: false,
+                interpolation: Some(source),
+            },
+        );
         Ok(())
     })
 }

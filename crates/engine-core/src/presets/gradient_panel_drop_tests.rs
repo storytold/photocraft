@@ -50,6 +50,13 @@ fn drops_insert_above_the_hit_raster_with_the_measured_clipping() {
         let dropped = doc.layer(fill).unwrap();
         assert_eq!(dropped.clipped, !background_area && !locked);
         assert!(matches!(dropped.content, LayerContent::Fill(Fill::Gradient { .. })));
+        if !background_area && !locked {
+            let second = apply_at(&mut s, 100, 100);
+            let ids = s.active().unwrap().doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>();
+            assert_eq!(ids, [background, second, pixels, fill, top]);
+            s.execute("edit.undo", json!({})).unwrap();
+            assert!(s.active().unwrap().doc.layer(second).is_none());
+        }
         s.execute("edit.undo", json!({})).unwrap();
         assert!(s.active().unwrap().doc.layer(fill).is_none());
         assert_eq!(s.active().unwrap().active_layer, Some(top));
@@ -122,6 +129,13 @@ fn a_drop_between_glyphs_adds_one_smooth_gradient_overlay() {
     assert_eq!((gradient.angle, gradient.scale, gradient.style, gradient.offset), (90.0, 1.0, GradientStyle::Linear, (0.0, 0.0)));
     assert!(gradient.align && !gradient.reverse);
     assert_eq!(source.method, "smooth");
+    s.execute("gradient.presets.apply", json!({"layer": text.0, "stops": ["#ff0000", "#0000ff"]})).unwrap();
+    let layer = s.active().unwrap().doc.layer(text).unwrap();
+    assert_eq!(layer.effects.items.len(), 2);
+    let Effect::GradientOverlay { gradient: newest, .. } = &layer.effects.items[0] else { panic!("new Gradient Overlay") };
+    assert_eq!(newest.stops.first().unwrap().1.to_rgb(), [1.0, 0.0, 0.0]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer(text).unwrap().effects.items.len(), 1);
     s.execute("edit.undo", json!({})).unwrap();
     assert!(s.active().unwrap().doc.layer(text).unwrap().effects.items.is_empty());
 }
