@@ -432,7 +432,10 @@ pub(super) fn rebase_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
     let Some(st) = app.session.active() else { return };
     let stale = app.live_stroke.as_ref().is_some_and(|l| l.doc == st.doc.id && l.revision != st.revision);
     if stale {
-        app.live_stroke = begin_live_stroke(app, d);
+        // The stroke keeps the jitter seed its stale preview showed: a seed taken from the longer
+        // drag would move the dabs already on screen, and the release commit reuses this one.
+        let seed = app.live_stroke.as_ref().and_then(|l| l.seed);
+        app.live_stroke = begin_live_stroke_seeded(app, d, seed);
     }
 }
 
@@ -515,11 +518,20 @@ pub(crate) fn stroke_command(app: &PhotocraftApp, tool: Tool) -> &'static str {
 /// Starts the live preview of `d`, from the params its tool commits. `None` without an active
 /// document, or when the tool's preview can't begin.
 pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<LiveStroke> {
+    begin_live_stroke_seeded(app, d, None)
+}
+
+/// [`begin_live_stroke`] with the jitter `seed` a Brush or Mixer stroke reuses, when it replaces a
+/// preview that already showed dabs placed by that seed.
+fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u64>) -> Option<LiveStroke> {
     static STROKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let st = app.session.active()?;
     let stroke = if d.tool == Tool::MixerBrush {
         let points = app.stylus.stroke_points(&d.points);
-        let p = stroke_params(app, d, points.get(..1)?);
+        let mut p = stroke_params(app, d, points.get(..1)?);
+        if let Some(seed) = seed {
+            p["seed"] = json!(seed);
+        }
         EngineStroke::Mixer(Box::new(photocraft_engine::brush_cmds::mixer_live::LiveMixer::begin(&app.session, &p).ok()?))
     } else if d.tool == Tool::ColorReplacement {
         // The params `retouch_ui::finish_stroke` commits.
@@ -562,7 +574,10 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Retouch(Box::new(photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, cmd, &p).ok()?))
     } else {
-        let p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
+        let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
+        if let Some(seed) = seed {
+            p["seed"] = json!(seed);
+        }
         EngineStroke::Brush(Box::new(photocraft_engine::brush_cmds::LiveStroke::begin_with(&app.session, stroke_command(app, d.tool), &p).ok()?))
     };
     let n = STROKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xff_ffff;

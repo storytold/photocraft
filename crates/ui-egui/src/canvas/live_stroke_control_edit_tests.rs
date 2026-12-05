@@ -53,6 +53,8 @@ fn an_edit_on_another_layer_keeps_the_held_stroke_previewed() {
         h.run_steps(1);
     }
     assert!(live(&h), "the held stroke is previewed");
+    let seed = h.state().live_stroke.as_ref().and_then(|l| l.seed);
+    assert!(seed.is_some(), "a Brush stroke carries the seed its commit reuses");
 
     let other = h.state().session.active().unwrap().doc.layers.iter().find(|l| l.name != "Background").expect("second layer").id;
     h.state_mut().run("paint.stroke", json!({"layer": other.0, "points": [[300.0, 20.0], [340.0, 20.0]], "brush": {"size": 6}})).unwrap();
@@ -64,4 +66,5 @@ fn an_edit_on_another_layer_keeps_the_held_stroke_previewed() {
     assert!(live(&h), "the preview still shows the stroke after the outside edit");
     let shown = h.state().live_stroke.as_ref().map(|l| l.damage_len());
     assert!(shown.is_some_and(|n| n > 1), "and it kept drawing the points held after the edit");
+    assert_eq!(h.state().live_stroke.as_ref().and_then(|l| l.seed), seed, "the restarted preview keeps the seed that placed the dabs already shown");
 }
