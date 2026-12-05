@@ -213,6 +213,7 @@ pub fn open_bytes_as_with_options(
     let mut doc = r.document;
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &r.warnings, &mut doc);
+    let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {
         Some(untitled) => {
             doc.name = untitled;
@@ -234,7 +235,7 @@ pub fn open_bytes_as_with_options(
     if let Some(settings) = raw_settings {
         super::raw_open::finish(s, settings)?;
     }
-    batch_open_notice(s, name, &r.warnings, &color);
+    batch_open_notice(s, notice_path.as_deref().unwrap_or(name), &r.warnings, &color);
     // Import notes (e.g. how a camera raw was developed, or that only its preview opened).
     Ok(json!({"document": i, "color": color, "warnings": r.warnings}))
 }

@@ -216,6 +216,13 @@ pub(crate) fn droplet(a: &DropletArgs, out: &mut dyn Write, err: &mut dyn Write)
     for f in r["files"].as_array().into_iter().flatten() {
         let _ = writeln!(out, "ok    {}", f.as_str().unwrap_or_default());
     }
+    for notice in r["notices"].as_array().into_iter().flatten() {
+        if let Some(file) = notice["file"].as_str() {
+            for warning in notice["warnings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+                let _ = writeln!(err, "warning: {file}: {warning}");
+            }
+        }
+    }
     let errors = r["errors"].as_array().cloned().unwrap_or_default();
     for e in &errors {
         let _ = writeln!(err, "FAIL  {}: {}", e["file"].as_str().unwrap_or_default(), e["error"].as_str().unwrap_or_default());
