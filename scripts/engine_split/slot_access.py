@@ -161,14 +161,14 @@ def writes(masked, start, end, field):
     after = rest[place.end() :]
     if ASSIGN.match(after):
         return True
-    call = re.match(r"\s*\.(\w+)\s*(?:::<[^>]*>)?\s*\(", after)
+    call = re.match(r"\s*+\.(\w++)\s*+(?:::<[^>]*+>\s*+)?\(", after)
     if call and call.group(1) in all_muts():
         return True
     return False
 
 
 # A receiver chain right before `.field`: `s`, `app.session`, `h.state_mut().session`.
-RECEIVER = re.compile(r"(?:\w+(?:\(\))?\.)*\w+(?:\(\))?$")
+RECEIVER = re.compile(r"(?:\w++(?:\(\))?+\.)*+\w++(?:\(\))?+$")
 
 
 def receiver_start(masked, start):
@@ -400,7 +400,7 @@ def fix(stream):
         snippet = text[b0:b1]
         text_msg = d["message"]
         if code in ("E0609", "E0615"):
-            m = re.match(r"(?:no field|attempted to take value of method) `(\w+)` on type `[^`]*Session[^`]*`", text_msg)
+            m = re.match(r"(?:no field|attempted to take value of method) `(\w+)` on type `(?:(?!Session)[^`])*+Session[^`]*+`", text_msg)
             if m and m.group(1) in SLOTS:
                 field = m.group(1)
                 module = enclosing_mod(mask(text), b0)
