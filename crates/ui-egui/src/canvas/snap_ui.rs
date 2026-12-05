@@ -122,9 +122,9 @@ fn start_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
     one_layer.then_some(rect)
 }
 
-/// View › Snap To and View › Show › Smart Guides.
+/// View › Snap To (the active document's targets, #19610) and View › Show › Smart Guides.
 pub(crate) fn options(app: &PhotocraftApp) -> SnapOptions {
-    let st = &app.ui.view.snap_to;
+    let st = &app.ui.view.snap_to_of(app.session.active().map(|doc| doc.doc.id));
     let e = &app.ui.extras;
     let mut o = SnapOptions::default();
     o.on = e.snap;

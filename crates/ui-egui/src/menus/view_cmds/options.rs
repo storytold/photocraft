@@ -113,6 +113,8 @@ fn remembered(app: &PhotocraftApp) -> Value {
 /// pointer (#3762). Cheap: a small JSON compare per frame. Run every frame, so items set by the
 /// control channel or the Show Extras Options dialog are remembered too.
 pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // The remembered Snap To targets are the active document's (#19610).
+    super::sync_snap_to(app);
     if ctx.input(|i| i.pointer.any_down()) {
         return;
     }

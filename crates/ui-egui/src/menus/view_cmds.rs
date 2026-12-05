@@ -7,7 +7,10 @@
 //! control channel reads and drives it). Anything that changes a document is an engine command;
 //! this module only opens its dialog or file picker first.
 
+use std::collections::HashMap;
+
 use craft::ui::shell::ScreenMode;
+use photocraft_doc::DocId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -23,7 +26,7 @@ pub(crate) use arrange::{document_area_laid_out, document_is_floating};
 pub(crate) use dialogs::{nest_artboard_export_options, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
-pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_without_document};
+pub use dispatch::{handles, leave_full_screen_without_document};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
 /// View › Show flags (Photoshop defaults).
@@ -93,7 +96,17 @@ pub struct ViewOptions {
     /// View › Extras (⌘H): master switch for guides, grid, edges and other overlays.
     pub extras: bool,
     pub show: Show,
+    /// The active document's View › Snap To targets; the remembered ones when no document is open.
     pub snap_to: SnapTo,
+    /// The document [`Self::snap_to`] belongs to (#19610): the last active one, kept after it closes
+    /// so the next new document starts with its targets.
+    #[serde(skip)]
+    #[memo_props(covered_by = "snap_to", reason = "only names whose targets `snap_to` holds")]
+    pub snap_to_doc: Option<DocId>,
+    /// Snap To targets of the other open documents, by document (#19610).
+    #[serde(skip)]
+    #[memo_props(covered_by = "snap_to", reason = "the active document's targets are `snap_to`; the others are drawn only once active")]
+    pub snap_to_docs: HashMap<DocId, SnapTo>,
     /// View › Flip Horizontal: mirror the view only (the document is untouched).
     pub flip_horizontal: bool,
     /// View › Pixel Aspect Ratio preset id ("square", "d1DvNtsc", …) and its correction toggle.
@@ -124,6 +137,8 @@ impl Default for ViewOptions {
             extras: true,
             show: Show::default(),
             snap_to: SnapTo::default(),
+            snap_to_doc: None,
+            snap_to_docs: HashMap::new(),
             flip_horizontal: false,
             pixel_aspect: "square".into(),
             // Photoshop shows non-square pixels corrected until the user turns it off.
@@ -140,6 +155,14 @@ impl Default for ViewOptions {
 }
 
 impl ViewOptions {
+    /// The View › Snap To targets of `doc` (#19610): its own once it has been active, else those of
+    /// the last active document, which a new document starts with.
+    pub(crate) fn snap_to_of(&self, doc: Option<DocId>) -> SnapTo {
+        match doc {
+            Some(doc) if self.snap_to_doc != Some(doc) => self.snap_to_docs.get(&doc).copied().unwrap_or(self.snap_to),
+            _ => self.snap_to,
+        }
+    }
     /// Is an overlay with this Show flag visible (Extras on and the flag on)?
     pub fn shows(&self, flag: bool) -> bool {
         self.extras && flag
@@ -163,6 +186,56 @@ impl ViewOptions {
     pub fn shows_scrollbars(&self) -> bool {
         self.screen_mode.tabs_visible()
     }
+}
+
+/// The active document's id.
+fn active_doc(app: &PhotocraftApp) -> Option<DocId> {
+    app.session.active().map(|st| st.doc.id)
+}
+
+/// Make [`ViewOptions::snap_to`] the active document's Snap To targets (#19610): the targets of the
+/// document it held go back to that document, if it is still open. With no document open it keeps
+/// the last ones.
+pub(crate) fn sync_snap_to(app: &mut PhotocraftApp) {
+    let Some(doc) = active_doc(app) else { return };
+    let open: Vec<DocId> = app.session.documents().iter().map(|st| st.doc.id).collect();
+    let v = &mut app.ui.view;
+    if v.snap_to_doc != Some(doc) {
+        let now = v.snap_to_of(Some(doc));
+        if let Some(prev) = v.snap_to_doc {
+            v.snap_to_docs.insert(prev, v.snap_to);
+        }
+        v.snap_to = now;
+        v.snap_to_doc = Some(doc);
+    }
+    v.snap_to_docs.retain(|d, _| *d != doc && open.contains(d));
+}
+
+/// Run a View, Window or Type item ([`dispatch::invoke`]) on the active document's Snap To targets.
+pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if handles(id) {
+        sync_snap_to(app);
+    }
+    dispatch::invoke(app, ctx, id, params)
+}
+
+/// Whether a View item is available ([`dispatch::is_enabled`]). Snap To › None reads the active
+/// document's targets, also before [`sync_snap_to`] has run for it.
+pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    if id == "view.snapTo.none" {
+        let s = app.ui.view.snap_to_of(active_doc(app));
+        return Some(s.guides || s.grid || s.layers || s.slices || s.document_bounds);
+    }
+    dispatch::is_enabled(app, id)
+}
+
+/// Whether a View item is checked ([`dispatch::checked`]), a Snap To target by the active document's targets.
+pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    if let Some(k) = id.strip_prefix("view.snapTo.") {
+        let mut s = app.ui.view.snap_to_of(active_doc(app));
+        return options::snap_slot(&mut s, k).map(|b| *b);
+    }
+    dispatch::checked(app, id)
 }
 
 /// Whether the user hid the editor's chrome with Tab while in Standard Screen Mode (#16841): the shell keeps that
@@ -242,3 +315,7 @@ mod actual_size_tests;
 #[cfg(test)]
 #[path = "view_show_artboard_names_tests.rs"]
 mod view_show_artboard_names_tests;
+
+#[cfg(test)]
+#[path = "view_snap_to_per_document_tests.rs"]
+mod view_snap_to_per_document_tests;
