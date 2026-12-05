@@ -1904,6 +1904,17 @@ impl GeneralTip<'_> {
                     }
                     (sum / (SUBPIXEL.len() * SUBPIXEL.len()) as f32, d2.sqrt() / rm)
                 }
+                // The reference's Pencil keeps a squashed tip at least 3 px across its short axis
+                // (the long axis stays the tip's size), so a thin rotated tip isn't a broken line
+                // (#17759). Sizes 2 and 3, tips already 3 px across and angle 0 (which mostly takes
+                // `rasterize_round`) keep the test below.
+                None if aliased && ro < 1.0 && d.angle != 0.0 && r > 1.5 && r * ro < 1.5 => {
+                    let e2 = (u / r).powi(2) + (v / 1.5).powi(2);
+                    if e2.is_nan() || e2 > 1.0 {
+                        continue;
+                    }
+                    (1.0, e2.sqrt())
+                }
                 None => {
                     let d2 = (u * ro).powi(2) + v * v;
                     if d2 >= reach2 {
