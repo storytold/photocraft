@@ -77,6 +77,14 @@ struct Desktop {
 
 impl Desktop {
     fn new() -> Self {
+        Self::build(false)
+    }
+    /// Where the platform offers no OS windows: the floating windows are drawn on the fallback layer inside the
+    /// root viewport.
+    fn fallback() -> Self {
+        Self::build(true)
+    }
+    fn build(embed: bool) -> Self {
         let host = Rc::new(RefCell::new(Host::default()));
         let shared = host.clone();
         egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
@@ -86,7 +94,7 @@ impl Desktop {
             let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
             let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
             PhotocraftApp::setup_window(&cc.egui_ctx, crate::theme::AppTheme::pro(), Decision { frame, overridden: None, desktop }, None);
-            cc.egui_ctx.set_embed_viewports(false);
+            cc.egui_ctx.set_embed_viewports(embed);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
             app.background_jobs = false;
             app.run("file.new", json!({"name":"Source A","width":800,"height":600,"background":"white"})).unwrap();
@@ -143,7 +151,8 @@ impl Desktop {
         });
         let mut result = Self { h, host, a: ids.0, b: ids.1 };
         result.steps(6);
-        assert_eq!(result.host.borrow().windows.len(), 2, "two actual floating OS viewports");
+        let windows = result.host.borrow().windows.len();
+        assert_eq!(windows, if embed { 0 } else { 2 }, "OS viewports exist only when windows are not embedded");
         result
     }
     fn steps(&mut self, count: usize) {
@@ -366,4 +375,33 @@ fn a_key_from_b_keeps_its_document_when_focus_changes_before_the_drain() {
     assert_eq!(app.session.documents()[0].history.past_len(), before[0].1);
     assert_ne!(app.session.documents()[1].doc.layers.len(), before[1].0.layers.len(), "B's queued edit still applies to B");
     assert_eq!(app.session.documents()[1].history.past_len(), before[1].1 + 1);
+}
+
+#[test]
+fn a_key_after_an_eyedropper_sample_promotes_a_fallback_layer_window() {
+    let mut desktop = Desktop::fallback();
+    let a = desktop.h.state().session.documents()[0].doc.clone();
+    let history = desktop.h.state().session.documents()[0].history.past_len();
+    let at = desktop.at(true, [150.0, 150.0]);
+    for event in [
+        Event::PointerMoved(at),
+        Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ] {
+        desktop.h.input_mut().events.push(event);
+        desktop.steps(1);
+    }
+    desktop.steps(2);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "sampling B in the fallback layer leaves A active");
+    let before_b = desktop.h.state().session.documents()[1].doc.clone();
+    for pressed in [true, false] {
+        desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        desktop.steps(1);
+    }
+    desktop.steps(3);
+    let app = desktop.h.state();
+    assert_eq!(app.session.active_index(), Some(1), "the key after sampling B promotes B");
+    assert!(std::sync::Arc::ptr_eq(&app.session.documents()[0].doc, &a), "the key must not edit A's layers");
+    assert_eq!(app.session.documents()[0].history.past_len(), history);
+    assert_ne!(app.session.documents()[1].doc.layers.len(), before_b.layers.len(), "the key edits B");
 }
