@@ -74,3 +74,20 @@ fn changing_ignore_accents_starts_a_new_search() {
     assert!(c["changed"].is_null(), "{c}");
     assert_eq!(text_of(&s, id), "cafe");
 }
+
+#[test]
+fn the_window_warning_check_ignores_accents_too() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64, "depth": 8})).unwrap();
+    let active = s.execute("type.create", json!({"text": "caf\u{e9}", "x": 2, "y": 12})).unwrap()["layer"].as_u64().unwrap();
+    let hidden = s.execute("type.create", json!({"text": "cafe", "x": 2, "y": 30})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
+    s.execute("layer.select", json!({"layer": active})).unwrap();
+    let warning = |accents: bool| {
+        let p = json!({"action": "find", "find": "cafe", "ignoreAccents": accents});
+        find_replace_warning(&s, &p, None, None, |_, _| false).unwrap().map(|w| w.layer.0)
+    };
+    // The active layer matches only with accents ignored; otherwise the search reaches the hidden layer first.
+    assert_eq!(warning(false), Some(hidden));
+    assert_eq!(warning(true), None);
+}
