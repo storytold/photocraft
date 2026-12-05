@@ -113,6 +113,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Type editing begun with the temporary Type tool keeps it: the edit owns the tool now. So
     // does a tool picked another way while the letter is down.
     if app.ui.text_edit.is_some() || app.ui.tool != s.tool {
+        crate::preset_panels::tool_presets::clear_other_tool_selection(app);
         return;
     }
     let button = ctx.input(|i| i.pointer.any_down());
@@ -128,6 +129,7 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         };
         if !s.used && up - s.since < SPRING_HOLD_SECS {
             // A tap: the switch stands.
+            crate::preset_panels::tool_presets::clear_other_tool_selection(app);
             return;
         }
         s.released = true;
