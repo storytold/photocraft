@@ -316,11 +316,20 @@ pub fn background_among(doc: &Document, ids: &[LayerId]) -> Option<LayerId> {
     ids.iter().copied().find(|id| doc.is_background(*id))
 }
 
-/// Whether any of `ids` is a smart object with smart filters. Free Transform's box previews such an
-/// object without its filters and applies them again on commit, so the box says so before it opens
-/// (#17909). `edit.transform` has no preview: it applies the filters to the result at once.
+/// Whether any of `ids`, or any layer inside a group among them (nested groups included), is a
+/// smart object with smart filters. A box over a group moves the layers in it, and a group selected
+/// with its children keeps only the group as a root, so the children count too. Free Transform's
+/// box says before it opens that the filters are applied again on commit (#17909). `edit.transform`
+/// has no box: it applies the filters to the result at once.
 pub fn smart_filtered_among(doc: &Document, ids: &[LayerId]) -> bool {
-    ids.iter().filter_map(|id| doc.layer(*id)).any(|l| matches!(&l.content, LayerContent::Smart(sm) if !sm.smart_filters.is_empty()))
+    fn filtered(l: &Layer) -> bool {
+        match &l.content {
+            LayerContent::Smart(sm) => !sm.smart_filters.is_empty(),
+            LayerContent::Group(g) => g.children.iter().any(filtered),
+            _ => false,
+        }
+    }
+    ids.iter().filter_map(|id| doc.layer(*id)).any(filtered)
 }
 
 /// The layers one box over `targets` moves: `targets` with the layers linked to them, as the Move

@@ -1,5 +1,5 @@
-//! Free Transform over a smart object with smart filters says first that the filters are off while
-//! the box previews it (#17909).
+//! Free Transform over a smart object with smart filters, alone or inside a group, says first that
+//! the filters are applied again when the transform is committed (#17909).
 
 use craft::ui::dialog::{StackDialog as _, StandardPrompt};
 use egui::accesskit::Role;
@@ -161,4 +161,52 @@ fn enter_and_escape_close_the_notice_and_leave_the_box_open() {
         assert!(notice(h.state()).is_none(), "{key:?} closes the notice");
         assert!(h.state().ui.transform.is_some(), "{key:?} leaves the box open");
     }
+}
+
+/// The selected layer, put in a new group: the group's id.
+fn group_active(app: &mut PhotocraftApp) -> u64 {
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let st = app.session.active().unwrap();
+    let g = st.active_layer.unwrap();
+    assert!(st.doc.layer(g).is_some_and(|l| l.is_group()), "the active layer is the new group");
+    g.0
+}
+
+#[test]
+fn a_group_and_its_filtered_smart_object_selected_together_get_the_notice() {
+    let mut app = smart_app(true);
+    let filtered = app.session.active().unwrap().active_layer.unwrap().0;
+    let group = group_active(&mut app);
+    app.run("layer.select", json!({"layers": [group, filtered]})).unwrap();
+    invoke(&mut app, "edit.freeTransform");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "the box moves the filtered child with its group");
+}
+
+#[test]
+fn a_group_holding_a_filtered_smart_object_gets_the_notice_however_deep() {
+    let mut app = smart_app(true);
+    let group = group_active(&mut app);
+    invoke(&mut app, "edit.freeTransform");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "the group alone");
+    confirm(&mut app, false);
+    crate::transform_tool::cancel(&mut app);
+
+    app.run("layer.select", json!({"layer": group})).unwrap();
+    let outer = group_active(&mut app);
+    assert_ne!(outer, group);
+    invoke(&mut app, "edit.freeTransform");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "a group nested in the selected group");
+}
+
+#[test]
+fn a_group_of_pixel_layers_and_unfiltered_smart_objects_gets_no_notice() {
+    let mut app = smart_app(false);
+    let smart = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#bb5522"})).unwrap();
+    let pixels = app.session.active().unwrap().active_layer.unwrap().0;
+    app.run("layer.select", json!({"layers": [smart, pixels]})).unwrap();
+    group_active(&mut app);
+    invoke(&mut app, "edit.freeTransform");
+    assert!(notice(&app).is_none() && app.ui.transform.is_some());
 }

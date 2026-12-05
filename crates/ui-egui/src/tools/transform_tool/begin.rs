@@ -53,19 +53,20 @@ fn placed_session(app: &PhotocraftApp, source: [f64; 4], quad: [[f64; 2]; 4], al
 /// The "Don't show again" preference of the smart-filter notice.
 pub(crate) const SMART_FILTERS_PREF: &str = "edit.freeTransform.smartFilters";
 /// The smart-filter notice over one smart object.
-pub(crate) const SMART_FILTERS_ONE: &str =
-    "The smart filters on this layer are turned off while you transform it. They are applied again when you commit the transform.";
-/// The smart-filter notice over several layers, one or more of them filtered.
+pub(crate) const SMART_FILTERS_ONE: &str = "This layer has smart filters. They are applied again to the result when you commit the transform.";
+/// The smart-filter notice over several layers or a group, one or more of the layers it moves filtered.
 pub(crate) const SMART_FILTERS_SEVERAL: &str =
-    "The smart filters on the selected layers are turned off while you transform them. They are applied again when you commit the transform.";
+    "Some of the layers you are transforming have smart filters. They are applied again to the result when you commit the transform.";
 
-/// Tells, with OK and "Don't show again", that the box over `ids` previews their smart objects
-/// without their smart filters, when one of them has any (#17909). The notice adds no History step.
+/// Tells, with OK and "Don't show again", that the smart filters of the smart objects the box over
+/// `ids` moves are applied again on commit, when one of them has any (#17909). A group counts the
+/// layers in it. The notice adds no History step.
 fn warn_smart_filters(app: &mut PhotocraftApp, doc: &Document, ids: &[LayerId]) {
     if !photocraft_engine::transform_cmds::smart_filtered_among(doc, ids) {
         return;
     }
-    let message = if ids.len() > 1 { tl!(SMART_FILTERS_SEVERAL) } else { tl!(SMART_FILTERS_ONE) };
+    let one = matches!(ids, [id] if doc.layer(*id).is_some_and(|l| !l.is_group()));
+    let message = if one { tl!(SMART_FILTERS_ONE) } else { tl!(SMART_FILTERS_SEVERAL) };
     let _ = crate::dialogs::alerts::info_once(app, message, SMART_FILTERS_PREF);
 }
 
