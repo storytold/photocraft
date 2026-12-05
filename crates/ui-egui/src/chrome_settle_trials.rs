@@ -17,10 +17,14 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The whole app on a new document, with the pointer resting over the canvas.
 fn harness() -> H {
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+    harness_with_document_size(400, 300)
+}
+
+fn harness_with_document_size(width: u32, height: u32) -> H {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut session = photocraft_engine::Session::new();
-        session.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
+        session.execute("file.new", json!({"width": width, "height": height})).unwrap();
         PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
     });
     h.run_steps(8);
@@ -343,7 +347,8 @@ fn a_tool_option_runs_the_options_bar_once() {
 /// move what the bar's version holds, whichever tool's bar is showing.
 #[test]
 fn an_idle_options_bar_leaves_the_tool_options_revision() {
-    let mut h = harness();
+    // Every tool still gets a full options bar; this check only needs an active document.
+    let mut h = harness_with_document_size(96, 72);
     let mut moved = Vec::new();
     for tool in crate::state::Tool::ALL {
         h.state_mut().ui.tool = tool;
