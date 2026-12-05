@@ -1,4 +1,6 @@
-use crate::cmd::{CommandSpec, Value, always, cmyk_param, color_param};
+use photocraft_doc::SampleType;
+
+use crate::cmd::{CommandSpec, Value, always, cmyk_param, color_param, params::bad};
 
 /// Tool state: foreground and background colors.
 pub fn specs() -> Vec<CommandSpec> {
@@ -8,21 +10,31 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Colors",
             [],
             None,
-            r##"{"foreground":"#rrggbb"|[r,g,b,a?]? (components 0..1; values outside are clamped to 0..1),"background":same?,"foregroundCmyk":[c,m,y,k]? (inks 0..1 the foreground was picked as: a CMYK document is filled with exactly these),"backgroundCmyk":same?}"##,
+            r##"{"foreground":"#rrggbb"|[r,g,b,a?]? (components 0..1; values outside are clamped to 0..1 by default),"background":same?,"foregroundCmyk":[c,m,y,k]? (inks 0..1 the foreground was picked as: a CMYK document is filled with exactly these),"backgroundCmyk":same?,"exactRgb":bool? (preserve finite RGB array components with a 32-bit document active; alpha stays clamped)}"##,
             always,
             |s, p| {
+                let exact_rgb = p.get("exactRgb").and_then(Value::as_bool) == Some(true);
+                if exact_rgb && !s.active().is_some_and(|state| state.doc.depth == SampleType::F32) {
+                    return Err(bad("tools.setColors", "exactRgb requires an active 32-bit document"));
+                }
                 let cmyk = |key: &str| cmyk_param("tools.setColors", p, key);
                 let (fg_cmyk, bg_cmyk) = (cmyk("foregroundCmyk")?, cmyk("backgroundCmyk")?);
-                // A sent array's components are clamped to 0..1 (#19691). Only an array of three or
-                // more is read as a colour (hex is always in range); anything else falls back to the
-                // stored colour, which is kept exactly.
-                let unit = |key: &str, current: [f32; 4]| {
-                    let sent = p.get(key).and_then(Value::as_array).is_some_and(|a| a.len() >= 3);
-                    let c = color_param("tools.setColors", p, key, current)?;
-                    Ok::<_, crate::EngineError>(if sent { c.map(|v| v.clamp(0.0, 1.0)) } else { c })
+                // Clamp sent arrays by default (#19691). Hex is already bounded and an omitted
+                // colour keeps its stored value. An exact picker edit still keeps alpha in range.
+                let parse = |key: &str, current: [f32; 4]| {
+                    let sent_array = p.get(key).and_then(Value::as_array).is_some_and(|a| a.len() >= 3);
+                    let mut color = color_param("tools.setColors", p, key, current)?;
+                    if sent_array {
+                        if exact_rgb {
+                            color[3] = color[3].clamp(0.0, 1.0);
+                        } else {
+                            color = color.map(|v| v.clamp(0.0, 1.0));
+                        }
+                    }
+                    Ok::<_, crate::EngineError>(color)
                 };
-                let foreground = unit("foreground", s.tools.foreground)?;
-                let background = unit("background", s.tools.background)?;
+                let foreground = parse("foreground", s.tools.foreground)?;
+                let background = parse("background", s.tools.background)?;
                 s.tools.foreground = foreground;
                 s.tools.background = background;
                 if p.get("foreground").is_some_and(|v| !v.is_null()) || fg_cmyk.is_some() {

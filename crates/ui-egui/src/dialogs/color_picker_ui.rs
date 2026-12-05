@@ -475,6 +475,9 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
 
 fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor) -> Result<Value, String> {
     let mut params = json!({ which: picked.color.to_rgb_array() });
+    if app.session.active().is_some_and(|state| PickerDomain::for_document(&state.doc) == PickerDomain::Float32) {
+        params["exactRgb"] = Value::Bool(true);
+    }
     // The CMYK values the person entered stay the colour's inks: a CMYK document is filled with them (#4196).
     if let Some(inks) = inks_of(picked) {
         params[format!("{which}Cmyk")] = json!(inks);
