@@ -6989,6 +6989,7 @@ dependencies = [
  "craft-xml",
  "crc32fast",
  "encoding_rs",
+ "fax",
  "flate2",
  "kurbo 0.13.1",
  "lopdf",
