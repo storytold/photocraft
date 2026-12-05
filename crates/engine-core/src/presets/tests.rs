@@ -786,3 +786,41 @@ fn nested_preset_commands_answer_to_the_authorization_gate() {
     super::call(&mut s, "select.all", json!({})).unwrap();
     assert!(s.active().unwrap().doc.selection.is_some());
 }
+
+// ------------------------------------------------------------------ settings file (#20819)
+
+/// The built-in libraries stay out of the settings file, which every launch reads twice.
+#[test]
+fn the_settings_file_leaves_out_built_in_libraries() {
+    let s = crate::session();
+    let saved = s.saved_prefs().presets;
+    for key in ["gradients", "styles", "shapes", "pattern_groups", "tool_presets", "swatches"] {
+        assert!(saved.get(key).is_none_or(Value::is_null), "built-in `{key}` written");
+    }
+    assert!(s.presets().to_json(&s)["shapes"].is_array(), "the full JSON keeps them");
+}
+
+#[test]
+fn a_changed_library_is_written_to_the_settings_file_and_restored() {
+    let mut s = crate::session();
+    s.presets_mut().shapes.clear();
+    let saved = s.saved_prefs();
+    assert!(saved.presets["shapes"].is_array());
+    let mut next = crate::session();
+    next.set_saved_prefs(saved);
+    assert!(next.presets().shapes.is_empty());
+    assert_eq!(next.presets().styles, crate::session().presets().styles);
+}
+
+/// Another instance reset its libraries (or the file never had them): they load as the built-in
+/// sets, not as what this session held.
+#[test]
+fn a_library_the_settings_file_leaves_out_loads_as_the_built_in_set() {
+    let fresh = crate::session().saved_prefs();
+    let mut s = crate::session();
+    s.presets_mut().shapes.clear();
+    s.presets_mut().gradients.clear();
+    s.set_saved_prefs(fresh);
+    assert_eq!(s.presets().shapes, crate::session().presets().shapes);
+    assert_eq!(s.presets().gradients, crate::session().presets().gradients);
+}
