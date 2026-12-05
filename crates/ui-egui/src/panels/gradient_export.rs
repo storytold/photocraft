@@ -80,13 +80,23 @@ fn run(app: &mut PhotocraftApp, target: Option<&PresetKey>) {
     }
 }
 
+/// Automation uses the explicit export command with its workspace decision, never the ambient picker writer.
+fn require_interactive_save(app: &PhotocraftApp) -> Result<(), String> {
+    if app.automation_input || app.session.authorize.is_some() {
+        return Err(tl!("Use the gradient export command with an automation workspace destination.").to_string());
+    }
+    Ok(())
+}
+
 fn save(app: &mut PhotocraftApp, params: Value) -> Result<Value, String> {
+    require_interactive_save(app)?;
     let exported = app.run(COMMAND, params)?;
     let bytes = exported["data"]
         .as_str()
         .and_then(photocraft_engine::paint::tile::b64_decode)
         .ok_or_else(|| tl!("The exported gradient data could not be read.").to_string())?;
     app.ask_file(save_request(), move |app, picked| {
+        require_interactive_save(app)?;
         let path = crate::file_dialog::path_strings(&picked).into_iter().next().ok_or_else(|| tl!("Choose a gradient file to save.").to_string())?;
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
@@ -136,6 +146,20 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn an_automation_input_cannot_open_the_ambient_export_picker() {
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
+        let services = crate::Services { files: Some(files.clone()), ..Default::default() };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        app.automation_input = true;
+
+        let error = save(&mut app, json!({"groups": ["Basics"]})).unwrap_err();
+        assert!(error.contains("automation workspace"));
+        assert!(files.requests().is_empty());
+        assert!(!app.file_dialog_open());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn panel_and_context_saves_write_their_selection_without_changing_history() {
         use craft::host::{Picked, ScriptedFiles};
         use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
@@ -172,6 +196,13 @@ mod tests {
         assert_eq!(files.requests().last(), Some(&save_request()));
         files.answer(Picked::Paths(vec![PathBuf::from("item.grd")])).unwrap();
         app.poll_file_dialog();
+
+        run_context(&mut app, &PresetKey::Item("Outside".into()));
+        files.answer(Picked::Paths(vec![PathBuf::from("declined.grd")])).unwrap();
+        app.automation_input = true;
+        app.poll_file_dialog();
+        app.automation_input = false;
+        assert!(app.ui.status_error);
 
         let written = written.borrow();
         assert_eq!(written.len(), 2);
