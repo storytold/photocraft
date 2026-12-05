@@ -12,7 +12,11 @@ use crate::{Result, Session};
 
 const MAX_PRESETS: usize = 256;
 const MAX_PX: u32 = 300_000;
-const FORMATS: [&str; 6] = ["png", "jpg", "webp", "tif", "tga", "ico"];
+/// File › Export As formats accepted by the dialog, recorded actions and named presets.
+pub fn export_formats() -> impl Iterator<Item = &'static str> {
+    let avif = photocraft_formats::Format::Avif.capabilities().write == photocraft_formats::Availability::Available;
+    ["png", "jpg", "webp", "tif", "tga", "ico", "jxl"].into_iter().chain(avif.then_some("avif"))
+}
 
 /// Export As › Image Size › Resample, in the reference application's menu order (#13737): the
 /// `image.imageSize` method each choice sends, and its menu label. The default is
@@ -71,8 +75,8 @@ pub struct ExportPresetSettings {
 
 impl ExportPresetSettings {
     fn validate(&self) -> std::result::Result<(), String> {
-        if !FORMATS.contains(&self.format.as_str()) {
-            return Err(format!("format must be one of {}", FORMATS.join(", ")));
+        if !export_formats().any(|id| id == self.format) {
+            return Err(format!("format must be one of {}", export_formats().collect::<Vec<_>>().join(", ")));
         }
         if !(1..=100).contains(&self.quality) {
             return Err("quality must be within 1..=100".into());
@@ -248,7 +252,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Save Export Preset",
             menu: &[],
             shortcut: None,
-            params: r#"{"name":str,"settings":{"format":"png|jpg|webp|tif|tga|ico","quality":1..100,"lossless":bool,"transparency":bool,"scale":1..1000,"width":px,"height":px,"lockAspect":bool,"sizing":"scale|pixels","metadata":"none|exif|all","profile":"document|srgb","embedProfile":bool,"tgaBits":"auto|24|32","resample":"bicubic|bicubicAutomatic|bicubicSharper|bicubicSmoother|bilinear|nearest|preserveDetails"="bicubicAutomatic"}} (a saved name is replaced)"#,
+            params: r#"{"name":str,"settings":{"format":"png|jpg|webp|tif|tga|ico|jxl|avif (if built)","quality":1..100,"lossless":bool,"transparency":bool,"scale":1..1000,"width":px,"height":px,"lockAspect":bool,"sizing":"scale|pixels","metadata":"none|exif|all","profile":"document|srgb","embedProfile":bool,"tgaBits":"auto|24|32","resample":"bicubic|bicubicAutomatic|bicubicSharper|bicubicSmoother|bilinear|nearest|preserveDetails"="bicubicAutomatic"}} (a saved name is replaced)"#,
             enabled: always,
             run: save,
             journal: false,
