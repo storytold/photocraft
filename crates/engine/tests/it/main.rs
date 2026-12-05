@@ -111,6 +111,7 @@ mod mask_lock_all;
 mod memory_prefs;
 mod merge_transparent_bounds;
 mod missing_layer_error;
+mod move_bounds_after_erase;
 mod multi_channel_editing;
 mod nonfinite_style;
 mod open_identity;
