@@ -162,9 +162,9 @@ pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
 /// Only an exact face is named: layout picks a named face before weight and italic, so naming a
 /// nearby face would override the requested weight (a variable font's axis, a weight between two
 /// faces) or italic. Without an exact face the style keeps no name and layout matches as before.
-fn installed_postscript(family: &str, weight: u16, italic: bool) -> Option<String> {
+fn installed_postscript(family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<String> {
     let mut shared = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    shared.fonts.postscript_at_weight(family, weight, italic)
+    shared.fonts.postscript_at_weight(family, weight, italic, requested_style)
 }
 
 /// Photoshop's leading range in points.
@@ -318,7 +318,9 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     // A font named by family (or a style that matched no face) has no PostScript name yet: fill in
     // the installed face's real name, so the PSD does not invent "<Family>-Regular" (#3556).
     if font_key && s.postscript_name.is_none() {
-        s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic);
+        // An explicit style is still authoritative unless a different weight or slant cleared it above.
+        let requested_style = p.get("fontStyle").and_then(Value::as_str).filter(|_| !s.font_style.is_empty());
+        s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
     }
     any
 }

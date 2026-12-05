@@ -669,12 +669,13 @@ impl FontDb {
         traits
     }
 
-    /// The PostScript name for an exact weight and slant, preferring Regular when named styles share those attributes.
-    pub fn postscript_at_weight(&mut self, family: &str, weight: u16, italic: bool) -> Option<String> {
+    /// The PostScript name for an exact weight and slant. A matching explicit style takes precedence even if
+    /// that face has no PostScript name. Otherwise prefer Regular when styles share the requested attributes.
+    pub fn postscript_at_weight(&mut self, family: &str, weight: u16, italic: bool, requested_style: Option<&str>) -> Option<String> {
         self.faces(family)
             .into_iter()
             .filter(|face| face.italic == italic && face.weight.round() as u16 == weight)
-            .min_by_key(|face| !face.style.eq_ignore_ascii_case("Regular"))
+            .min_by_key(|face| (requested_style.is_some_and(|name| !face.style.eq_ignore_ascii_case(name)), !face.style.eq_ignore_ascii_case("Regular")))
             .and_then(|face| face.postscript_name)
     }
 
