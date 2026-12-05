@@ -254,6 +254,33 @@ fn object_selections_manual_refresh_survives_brush_hovers() {
 }
 
 #[test]
+fn an_analysis_put_aside_goes_with_its_document_or_auto_refresh() {
+    // Object Selection's analysis waits aside only while it can come back: an Auto Refresh finder
+    // is not kept, and a Manual one goes when its document closes.
+    let mut app = app();
+    app.ui.tool = Tool::ObjectSelection;
+    app.ui.tool_options.object_finder = true;
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some(), "Auto Refresh found the object");
+    pick(&mut app);
+    app.ui.tool_options.adjustment_brush_choose_object = true;
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some());
+    assert!(app.object_finder_kept.is_none(), "an Auto Refresh finder is not put aside");
+
+    app.ui.tool = Tool::ObjectSelection;
+    app.ui.tool_options.object_finder_mode = crate::state::ObjectFinderMode::Manual;
+    crate::object_finder::refresh(&mut app);
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some());
+    pick(&mut app);
+    app.ui.tool_options.adjustment_brush_choose_object = true;
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some());
+    assert!(app.object_finder_kept.is_some(), "the Manual analysis waits aside");
+    drop(app.session.close(0));
+    let ctx = app.ctx().clone();
+    let _ = crate::object_finder::update(&mut app, None, false, 300.0, &ctx);
+    assert!(app.object_finder_kept.is_none(), "and goes with its document");
+}
+
+#[test]
 fn the_brushs_analysis_does_not_skip_object_selections_manual_refresh() {
     // A shortcut to Object Selection while the pointer stays on the canvas: the brush's finder is
     // not Object Selection's analysis, so Manual Refresh still waits for Refresh (#12857).
