@@ -8,7 +8,8 @@ use crate::{EngineError, Result, Session};
 
 const CMD: &str = "layer.new.layer";
 
-/// Internal per-invocation provenance: Alt-footer placement is not part of #19647’s measurement.
+/// Internal per-invocation provenance: the Layers panel footer's Alt+click dialog. It places the
+/// layer as the menu does (#20886); only #19649's neutral-fill nesting, not measured for it, differs.
 pub const FOOTER_ORIGIN: &str = "_fromLayersFooter";
 
 fn bad(msg: impl Into<String>) -> EngineError {
@@ -68,17 +69,17 @@ pub(crate) struct NewLayer {
 }
 
 /// `layer.new.layer`: a pixel layer above the topmost selected layer (or inside it
-/// when it is an open group), joining the clip group it lands in. Explicit below
-/// and the Alt-footer dialog keep their active-layer placement.
+/// when it is an open group), joining the clip group it lands in, from the menu and the Layers
+/// panel's Alt+click dialog alike (#20886). Explicit below keeps its active-layer placement.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name } = parse(p)?;
     check_mode_available(s, mode)?;
-    let top = if below || from_footer { None } else { s.active().and_then(|st| crate::layer_place::new_layer_selection_anchor(&st.doc, st.selected_layers())) };
+    let top = if below { None } else { s.active().and_then(|st| crate::layer_place::new_layer_selection_anchor(&st.doc, st.selected_layers())) };
     let id = s.edit("New Layer", |doc, active| {
         // The edit has saved the original selection for Undo. Use the chosen
         // anchor for placement until the new layer becomes active.
         *active = top.or(*active);
-        let place = crate::layer_place::new_plain_layer(doc, *active, below, from_footer);
+        let place = crate::layer_place::new_plain_layer(doc, *active, below);
         let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());
         let mut layer = Layer::raster(name, doc.pixel_format());
         layer.blend = mode;
@@ -284,3 +285,7 @@ mod new_layer_neutral_fill_artboard_tests;
 #[cfg(test)]
 #[path = "new_layer_neutral_fill_nesting_tests.rs"]
 mod new_layer_neutral_fill_nesting_tests;
+
+#[cfg(test)]
+#[path = "new_layer_footer_alt_click_tests.rs"]
+mod new_layer_footer_alt_click_tests;
