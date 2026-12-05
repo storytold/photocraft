@@ -220,6 +220,23 @@ pub fn windows_auto_backends(plan: &Plan, os: Os, dx12_vendors: impl FnOnce() ->
     (auto && dx12_vendors().contains(&INTEL)).then_some(wgpu::Backends::DX12 | wgpu::Backends::GL)
 }
 
+/// Whether this start draws the window with eframe's OpenGL renderer instead of wgpu: CPU mode on
+/// macOS when Metal lists no adapter at all (a GPU without Metal support, a virtual machine without
+/// Metal passthrough). CPU mode draws the window with a software adapter where the platform has
+/// one, and macOS has none, so a Mac whose Metal can't draw could start in neither mode. OpenGL
+/// draws through CGL instead, and without a wgpu render state the canvas composites on the CPU.
+/// `metal_adapters` is only asked in CPU mode on a Mac.
+pub fn opengl_window(plan: &Plan, os: Os, metal_adapters: impl FnOnce() -> usize) -> bool {
+    os == Os::Mac && plan.backend == GpuBackend::Cpu && metal_adapters() == 0
+}
+
+/// How many adapters a Metal-only instance lists.
+#[cfg(target_os = "macos")]
+pub fn metal_adapters() -> usize {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::METAL, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    crate::services::block_on(instance.enumerate_adapters(wgpu::Backends::METAL)).len()
+}
+
 /// The PCI vendor ids of the DX12 adapters, from a DX12-only instance (DXGI, no Vulkan driver)
 /// with `desc`'s flags and backend options (the shader compiler from [`dx12_compiler`]).
 fn dx12_vendors(desc: &wgpu::InstanceDescriptor) -> Vec<u32> {

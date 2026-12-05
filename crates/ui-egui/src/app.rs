@@ -277,7 +277,8 @@ impl PhotocraftApp {
 }
 
 impl eframe::App for PhotocraftApp {
-    fn on_exit(&mut self) {
+    // eframe's `glow` feature, on for macOS (`Cargo.toml`), adds the OpenGL context to `on_exit`.
+    fn on_exit(&mut self, #[cfg(target_os = "macos")] _gl: Option<&eframe::glow::Context>) {
         if let Err(err) = tool_memory::save_on_exit(self) {
             log::warn!("Preferences: could not save the final tool state: {err}");
         }
@@ -346,6 +347,11 @@ impl eframe::App for PhotocraftApp {
 /// The boxed app is what the test harness holds: the 85 KiB app lives in one heap allocation, not in
 /// every frame between the test and the harness's first pass.
 impl eframe::App for Box<PhotocraftApp> {
+    #[cfg(target_os = "macos")]
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        (**self).on_exit(gl);
+    }
+    #[cfg(not(target_os = "macos"))]
     fn on_exit(&mut self) {
         (**self).on_exit();
     }
