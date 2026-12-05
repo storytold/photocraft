@@ -4,7 +4,7 @@ set -eu
 APPDIR="$(dirname -- "$(readlink -f -- "$0")")"
 
 run_cli() {
-  # Match the nightly distro wrappers. An explicitly empty override disables settings.
+  # Match the nightly distro wrappers and pass explicit overrides through to the CLI.
   if [ "${PHOTOCRAFT_CONFIG_DIR+x}" != x ]; then
     PHOTOCRAFT_CONFIG_DIR="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/photocraft-nightly"
     export PHOTOCRAFT_CONFIG_DIR
