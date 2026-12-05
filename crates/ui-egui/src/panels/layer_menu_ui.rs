@@ -126,9 +126,13 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
         v.push(Some((tl!("Artboard from Group"), "layer.new.artboardFromGroup")));
     }
     v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
-    v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
+    // One frame entry, as in the reference (#17327): type and shape rows convert to a frame,
+    // other rows make one from the layers.
     if !multi && matches!(l.content, LayerContent::Shape(_) | LayerContent::Text(_)) {
-        v.push(Some((tl!("Convert to Frame…"), "layer.frame.convert")));
+        // No dialog from the row, so no ellipsis; the catalogs have the "…" form only.
+        v.push(Some((tl!("Convert to Frame…").trim_end_matches('…'), "layer.frame.convert")));
+    } else {
+        v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
     }
     v.push(None);
     v.push(Some((tl!("Convert to Smart Object"), "layer.smartObjects.convertToSmartObject")));
@@ -238,6 +242,10 @@ mod tests;
 #[cfg(test)]
 #[path = "layer_menu_artboard_group_tests.rs"]
 mod layer_menu_artboard_group_tests;
+
+#[cfg(test)]
+#[path = "layer_menu_frame_entry_tests.rs"]
+mod layer_menu_frame_entry_tests;
 
 #[cfg(test)]
 #[path = "background_row_menu_tests.rs"]
