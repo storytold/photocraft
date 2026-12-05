@@ -28,8 +28,11 @@ use crate::state::{MadeLayer, SessionWarp};
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The bar reads a copy of the session; its edits are applied to the open one after `show`.
     let Some(t) = app.ui.transform.as_mut() else { return };
-    let reference_point = app.session.prefs().tools.show_reference_point;
+    let place = t.made == Some(MadeLayer::Place);
     let now = ui.input(|i| i.time);
+    // A place turns the reference point on for its own box (#14113), so its session keeps its own
+    // state; a toggle there still goes to the preference below. Other boxes follow the preference.
+    let reference_point = if place { t.session.reference_point() } else { app.session.prefs().tools.show_reference_point };
     if t.session.reference_point() != reference_point {
         t.session.apply(TransformEdit::ReferencePoint(reference_point), now);
     }
@@ -45,7 +48,6 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut warp_out = WarpFieldsOutput::default();
     // Held outside the bar's block: the warp slot borrows them for as long as the bar lives.
     let warp = t.session.warp().map(|w| (warp_values(w), w.on_type));
-    let place = t.made == Some(MadeLayer::Place);
     let anti_alias_id = egui::Id::unique("photocraft-place-anti-alias").with(t.id);
     let anti_alias = ctx.data(|d| d.get_temp::<bool>(anti_alias_id)).unwrap_or(true);
     let pdf = place && placed_pdf(app, t.layer);

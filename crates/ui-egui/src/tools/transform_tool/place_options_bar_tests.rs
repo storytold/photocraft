@@ -135,6 +135,7 @@ fn free_transform_after_a_place_keeps_its_bar() {
     cancel(app);
     assert!(app.ui.transform.is_none());
     assert!(!app.ui.tool_options.transform.show_reference_point, "the persisted setting is untouched");
+    assert!(!app.session.prefs().tools.show_reference_point, "Preferences › Tools is untouched");
     let ctx = app.ctx().clone();
     begin(app, &ctx).unwrap();
     assert!(!app.ui.transform.as_ref().unwrap().session.reference_point());
@@ -153,4 +154,6 @@ fn anti_alias_toggles_for_a_pdf_place() {
     h.run_steps(4);
     assert!(!bar(&h).anti_alias_checked, "unticked");
     assert!(!h.state().ui.tool_options.transform.show_reference_point, "the persisted setting is untouched");
+    assert!(!h.state().session.prefs().tools.show_reference_point, "Preferences › Tools is untouched");
+    assert!(bar(&h).show_reference, "the place keeps its reference point after more frames");
 }
