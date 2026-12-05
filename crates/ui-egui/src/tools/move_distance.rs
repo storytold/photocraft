@@ -312,3 +312,7 @@ mod move_distance_ctrl_alt_tests;
 #[cfg(test)]
 #[path = "move_distance_outline_tests.rs"]
 mod move_distance_outline_tests;
+
+#[cfg(test)]
+#[path = "move_distance_one_axis_tests.rs"]
+mod move_distance_one_axis_tests;
