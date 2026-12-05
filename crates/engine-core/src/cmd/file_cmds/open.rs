@@ -482,8 +482,14 @@ impl PlaceInput {
             _ => d.active_layer.and_then(|id| {
                 // Import Image uses implicit Place Embedded. With Lock All on the selected
                 // frame, place beside it at the canvas centre so the place transform can open.
+                // Keep the frame's lock check when a containing group would lock that sibling.
                 let locked_frame = linked.is_none() && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all);
-                if locked_frame {
+                let locked_parent = d.doc.path_of(id).is_some_and(|mut path| {
+                    path.pop();
+                    let locks = d.doc.locks_at(&path);
+                    locks.all || locks.position
+                });
+                if locked_frame && !locked_parent {
                     if let Some(fields) = params.as_object_mut() {
                         fields.remove("center");
                         fields.remove("centerOnSelection");
