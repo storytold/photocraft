@@ -262,3 +262,124 @@ pub fn render_png_with_warnings(doc: &Document, max_side: u32, mut renderer: Opt
     let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).map_err(|e| AutomationError::Other(e.to_string()))?;
     Ok((png, warnings))
 }
+
+/// A layer or channel named by its id (or index) or by its name.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum Ref {
+    /// A layer id from `doc_inspect`, or a channel's position.
+    Id(u64),
+    /// An exact name.
+    Name(String),
+}
+
+/// What a preview shows besides the flattened composite.
+#[derive(Debug)]
+pub enum PreviewPart<'a> {
+    /// One layer on its own, with its mask and effects.
+    Layer(&'a photocraft_doc::Layer),
+    /// One layer's mask as grayscale (white reveals).
+    Mask(&'a photocraft_doc::Layer),
+    /// An alpha or spot channel as grayscale.
+    Channel(&'a photocraft_doc::AlphaChannel),
+    /// The selection's coverage as grayscale.
+    Selection,
+}
+
+/// The layer `layer` names, searched through groups. A name used by several layers is an error
+/// that lists their ids, since a preview of the wrong one would mislead.
+pub fn find_layer<'a>(doc: &'a Document, layer: &Ref) -> Result<&'a photocraft_doc::Layer, AutomationError> {
+    let bad = |m: String| AutomationError::BadRequest(m);
+    match layer {
+        Ref::Id(id) => doc.layer(photocraft_doc::LayerId(*id)).ok_or_else(|| bad(format!("no layer with id {id}"))),
+        Ref::Name(name) => {
+            let found: Vec<&photocraft_doc::Layer> = doc.walk().into_iter().map(|(_, _, l)| l).filter(|l| &l.name == name).collect();
+            match found.as_slice() {
+                [one] => Ok(one),
+                [] => Err(bad(format!("no layer named `{name}`"))),
+                many => Err(bad(format!(
+                    "{} layers are named `{name}` (ids {}); pass `layer` as an id",
+                    many.len(),
+                    many.iter().map(|l| l.id.0.to_string()).collect::<Vec<_>>().join(", ")
+                ))),
+            }
+        }
+    }
+}
+
+/// The channel `channel` names (by position or exact name).
+pub fn find_channel<'a>(doc: &'a Document, channel: &Ref) -> Result<&'a photocraft_doc::AlphaChannel, AutomationError> {
+    let bad = |m: String| AutomationError::BadRequest(m);
+    match channel {
+        Ref::Id(i) => usize::try_from(*i)
+            .ok()
+            .and_then(|i| doc.channels.get(i))
+            .ok_or_else(|| bad(format!("no channel at index {i}; the document has {}", doc.channels.len()))),
+        Ref::Name(name) => doc.channels.iter().find(|c| &c.name == name).ok_or_else(|| bad(format!("no channel named `{name}`"))),
+    }
+}
+
+/// `part` of `doc` as a PNG no larger than `max_side` on its longest side. Layers render in
+/// colour over transparency; masks, channels and the selection render as 8-bit grayscale.
+/// The document is not changed.
+pub fn render_part_png(doc: &Document, part: &PreviewPart<'_>, max_side: u32) -> Result<Vec<u8>, AutomationError> {
+    let other = |e: &dyn std::fmt::Display| AutomationError::Other(e.to_string());
+    let side = if max_side == 0 { doc.size.width.max(doc.size.height) } else { max_side }.max(1);
+    let image = match part {
+        PreviewPart::Layer(layer) => {
+            let mut alone = (*layer).clone();
+            alone.visible = true;
+            alone.blend = if alone.is_group() { photocraft_doc::BlendMode::PassThrough } else { photocraft_doc::BlendMode::Normal };
+            alone.clipped = false;
+            let mut only = doc.clone();
+            only.layers = vec![alone].into();
+            only.selection = None;
+            let img = photocraft_compose::thumbnail(&only, side);
+            photocraft_codecs::Image::from_u8(img.width, img.height, photocraft_codecs::ChannelLayout::Rgba, img.pixels).map_err(|e| other(&e))?
+        }
+        PreviewPart::Mask(layer) => {
+            let mask = layer.mask.as_ref().ok_or_else(|| AutomationError::BadRequest(format!("layer `{}` has no mask", layer.name)))?;
+            gray_image(&mask.surface, doc, side).map_err(|e| other(&e))?
+        }
+        PreviewPart::Channel(channel) => gray_image(&channel.surface, doc, side).map_err(|e| other(&e))?,
+        PreviewPart::Selection => {
+            let selection = doc.selection.as_ref().ok_or_else(|| AutomationError::BadRequest("there is no selection".into()))?;
+            gray_image(selection, doc, side).map_err(|e| other(&e))?
+        }
+    };
+    photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).map_err(|e| other(&e))
+}
+
+/// The first channel of `surface` over `area`, box-averaged down to `side` on the longest side,
+/// as an 8-bit grayscale image. Source rows are read in bands, so a large document never needs
+/// its whole plane in memory at once.
+fn gray_image(surface: &photocraft_raster::Surface, doc: &Document, side: u32) -> Result<photocraft_codecs::Image, String> {
+    let area = doc.bounds();
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    if w == 0 || h == 0 {
+        return Err("the document is empty".into());
+    }
+    let scale = (side as f64 / w.max(h) as f64).min(1.0);
+    let (ow, oh) = (((w as f64 * scale).round() as usize).max(1), ((h as f64 * scale).round() as usize).max(1));
+    let channels = surface.channels().max(1);
+    let mut out = Vec::with_capacity(ow * oh);
+    for oy in 0..oh {
+        let (y0, y1) = (oy * h / oh, ((oy + 1) * h / oh).max(oy * h / oh + 1).min(h));
+        let mut band = area;
+        band.y0 = area.y0 + y0 as i32;
+        band.y1 = area.y0 + y1 as i32;
+        let samples = surface.read_region(band);
+        for ox in 0..ow {
+            let (x0, x1) = (ox * w / ow, ((ox + 1) * w / ow).max(ox * w / ow + 1).min(w));
+            let mut sum = 0.0f64;
+            for row in 0..(y1 - y0) {
+                for x in x0..x1 {
+                    sum += f64::from(samples[(row * w + x) * channels]);
+                }
+            }
+            let mean = sum / ((y1 - y0) * (x1 - x0)) as f64;
+            out.push((mean.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        }
+    }
+    photocraft_codecs::Image::from_u8(ow as u32, oh as u32, photocraft_codecs::ChannelLayout::Gray, out).map_err(|e| e.to_string())
+}

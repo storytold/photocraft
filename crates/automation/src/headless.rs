@@ -495,6 +495,38 @@ impl Headless {
         Ok(png)
     }
 
+    /// A layer, a layer's mask, a channel or the selection of document `index` as a bounded PNG.
+    /// Nothing is made active, selected or recorded in the history.
+    pub fn render_part_png(
+        &mut self,
+        index: Option<usize>,
+        target: &str,
+        layer: Option<&files::Ref>,
+        channel: Option<&files::Ref>,
+        max_side: u32,
+    ) -> Result<Vec<u8>, AutomationError> {
+        let i = self.doc_index(index)?;
+        let doc = &self.session.documents()[i].doc;
+        if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
+            crate::budgets::check_preview(doc.size.width, doc.size.height, max_side)?;
+        }
+        fn need<'a>(target: &str, what: &str, r: Option<&'a files::Ref>) -> Result<&'a files::Ref, AutomationError> {
+            r.ok_or_else(|| AutomationError::BadRequest(format!("target `{target}` needs `{what}`")))
+        }
+        let part = match target {
+            "layer" => files::PreviewPart::Layer(files::find_layer(doc, need(target, "layer", layer)?)?),
+            "mask" => files::PreviewPart::Mask(files::find_layer(doc, need(target, "layer", layer)?)?),
+            "channel" => files::PreviewPart::Channel(files::find_channel(doc, need(target, "channel", channel)?)?),
+            "selection" => files::PreviewPart::Selection,
+            other => return Err(AutomationError::BadRequest(format!("unknown preview target `{other}`; use composite, layer, mask, channel or selection"))),
+        };
+        let png = files::render_part_png(doc, &part, max_side)?;
+        if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
+            crate::budgets::check_png(png.len())?;
+        }
+        Ok(png)
+    }
+
     pub fn session_list(&self) -> Value {
         photocraft_engine::inspect::session(&self.session)
     }
