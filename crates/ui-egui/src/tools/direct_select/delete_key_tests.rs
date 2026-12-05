@@ -178,3 +178,34 @@ fn without_a_targeted_path_delete_keeps_its_usual_route() {
     press(&mut app, egui::Key::Delete);
     assert_eq!(layers(&app), count - 1, "no path: Delete still deletes the active layer");
 }
+
+/// A marquee leaves the keyboard on the canvas, not on an anchor, so Delete reaches the app's key
+/// route; it removes the marqueed anchors there too, never the document's only layer.
+#[test]
+fn delete_after_a_marquee_removes_the_anchors_it_selected() {
+    for key in [egui::Key::Delete, egui::Key::Backspace] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 800, "height": 600, "background": "transparent"})).unwrap();
+        app.sync_views();
+        let line = json!({"subpaths": [{"closed": false, "knots": [[100, 300], [300, 300], [400, 320], [600, 300]]}]});
+        app.run("path.set", json!({"path": line})).unwrap();
+        app.ui.tool = Tool::DirectSelection;
+        let (count, before) = (layers(&app), app.session.active().unwrap().doc.work_path.clone());
+        let (from, to) = ([250.0, 250.0], [450.0, 350.0]);
+        testing::press(&mut app, from, Modifiers::NONE);
+        for i in 1..=6 {
+            let t = f64::from(i) / 6.0;
+            testing::move_to(&mut app, [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t], Modifiers::NONE);
+        }
+        testing::release(&mut app, to, Modifiers::NONE);
+        assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1], [0, 2]], "{key:?}: the marquee selects the two middle anchors");
+        press(&mut app, key);
+        assert_eq!(layers(&app), count, "{key:?}: the only layer stays");
+        let after = app.session.active().unwrap().doc.work_path.clone().unwrap();
+        let left: Vec<[f64; 2]> = (0..after.subpaths.len()).flat_map(|s| anchors(&after, s).0).collect();
+        assert_eq!(left, vec![[100.0, 300.0], [600.0, 300.0]], "{key:?}: only the marqueed anchors go, with their segments");
+        assert!(!app.ui.status_error, "{key:?}: {}", app.ui.status);
+        while app.session.active().unwrap().doc.work_path != before && app.session.undo() {}
+        assert_eq!(app.session.active().unwrap().doc.work_path, before, "{key:?}: Undo brings the anchors back");
+    }
+}
