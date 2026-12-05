@@ -97,9 +97,9 @@ fn flag(p: &Value, k: &str, d: bool) -> Result<bool> {
     }
 }
 
-/// A Multichannel document as the conversion leaves it: ink channels and no layer to fill.
+/// A Multichannel image whose pixels live in the ink channels, including its empty Background row.
 fn inks_only(doc: &photocraft_doc::Document) -> bool {
-    doc.mode == ColorMode::Multichannel && doc.layers.is_empty()
+    doc.is_multichannel_inks_only()
 }
 
 /// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8-bit Multichannel document, whose ink
@@ -121,7 +121,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::QuickMask {
         check_quick_mask(contents, mode, preserve)?;
     }
-    // A Multichannel document has no layer: a fill of its pixels goes into every ink channel (#17479).
+    // The empty Background is structural: image fills still go into every ink channel (#17479).
     let inks = !channel && crate::channel_cmds::gray_target(p).is_none() && s.active().is_some_and(|st| inks_only(&st.doc));
     if inks && s.active().is_some_and(|st| st.doc.depth != SampleType::U8) {
         return Err(EngineError::Other("Fill into every channel of a 16- or 32-bit Multichannel document is not supported yet; target one channel".into()));
