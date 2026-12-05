@@ -19,6 +19,13 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
 pub const TRANSFORM_PATH: &str = "Transform Path";
 pub(crate) const TRANSFORM_AGAIN: &str = "Transform Again";
 
+/// The History step names of Edit › Transform's flips and rotations (`edit.transform` `stepName`).
+pub const FLIP_HORIZONTAL: &str = "Flip Horizontal";
+pub const FLIP_VERTICAL: &str = "Flip Vertical";
+pub const ROTATE: &str = "Rotate";
+
+const STEP_NAMES: [&str; 5] = [TRANSFORM_PATH, TRANSFORM_AGAIN, FLIP_HORIZONTAL, FLIP_VERTICAL, ROTATE];
+
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: "edit.transform".into(), msg: msg.into() }
 }
@@ -95,19 +102,31 @@ pub fn warp_gray(s: &Surface, h: &Homography, interp: Interp) -> Result<Surface>
     }
     tmp.try_write_region(src, &lifted)?;
     let w = warp_surface(&tmp, src, h, interp)?;
+    // Certify the actual bilinear output of an integral move of a proven rectangle.
+    let preserve_proof = interp == Interp::Bilinear
+        && matches!(h.0, [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] if dx.fract() == 0.0 && dy.fract() == 0.0)
+        && s.known_solid_selection().is_some()
+        && default == 0.0;
     // Clear the old content region, then composite the warped content over it. These are written as
     // two sparse regions rather than one dense `src ∪ warped` block: a transform that moves the
     // content far away (e.g. a huge translation) would otherwise allocate a buffer spanning both and
     // hang/OOM. `Surface` is tile-sparse, so distant regions cost only their own tiles.
-    let old_len = (src.width() as usize).checked_mul(src.height() as usize).ok_or_else(|| bad("the mask is too large to transform"))?;
-    let old = crate::allocation::filled(old_len, default, "transforming a mask or channel")?;
-    out.try_write_region(src, &old)?;
+    // The proof path starts with an empty zero-default surface, so it needs no old-area write.
+    if !preserve_proof {
+        let old_len = (src.width() as usize).checked_mul(src.height() as usize).ok_or_else(|| bad("the mask is too large to transform"))?;
+        let old = crate::allocation::filled(old_len, default, "transforming a mask or channel")?;
+        out.try_write_region(src, &old)?;
+    }
     let b = w.content_bounds();
     if !b.is_empty() {
         let px = crate::allocation::read_region(&w, b, "flattening a transformed mask or channel")?;
         let mut flat = crate::allocation::filled(px.len() / 2, 0.0, "flattening a transformed mask or channel")?;
         for (p, f) in px.as_chunks::<2>().0.iter().zip(&mut flat) {
             *f = p[0] * p[1] + default * (1.0 - p[1]);
+        }
+        // A certified solid output contains no all-default tiles to prune.
+        if preserve_proof && out.try_write_solid_selection(b, &flat)? {
+            return Ok(out);
         }
         out.try_write_region(b, &flat)?;
     }
@@ -881,12 +900,14 @@ fn with_panel_target(s: &Session, p: &Value) -> Value {
 }
 
 fn transform(s: &mut Session, p: &Value) -> Result<Value> {
-    // Pass the history label to the edit job so it is used when the transform lands.
+    // The shape tools' bounding box, Transform Again and Edit › Transform's presets run this command and name the
+    // step as the reference does. Passed in, not renamed after: the edit may land later as a job.
     let step_name = match p.get("stepName") {
         None | Some(Value::Null) => "Free Transform",
-        Some(Value::String(n)) if n == TRANSFORM_PATH => TRANSFORM_PATH,
-        Some(Value::String(n)) if n == TRANSFORM_AGAIN => TRANSFORM_AGAIN,
-        Some(_) => return Err(bad("`stepName` must be \"Transform Path\" or \"Transform Again\"")),
+        Some(v) => STEP_NAMES
+            .into_iter()
+            .find(|name| v.as_str() == Some(name))
+            .ok_or_else(|| bad("`stepName` must be \"Transform Path\", \"Transform Again\", \"Flip Horizontal\", \"Flip Vertical\" or \"Rotate\""))?,
     };
     let p = &with_panel_target(s, p);
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -1066,7 +1087,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again"? (History step name; default "Free Transform"),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bicubic" (Photoshop's bicubic variants render as Bicubic),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,

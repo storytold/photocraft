@@ -13,10 +13,16 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(error);
         }
+        if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
+            return result;
+        }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
             return result;
         }
         if let Some(result) = mask_trash_prompt::intercept(self, id, &params) {
+            return result;
+        }
+        if let Some(result) = crate::dialogs::raw_options_ui::intercept(self, id, &params) {
             return result;
         }
         // Automation input also gates every step a command runs on its behalf (`actions.play`).
@@ -47,6 +53,12 @@ impl PhotocraftApp {
             && let Ok(reply) = &result
         {
             crate::layer_filter_ui::find::apply(self, reply);
+        }
+        // A Gradient Map whose method isn't known draws Classic; the reply says so and so does the window.
+        if matches!(id, "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" | "layer.setAdjustment")
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Gradient Map"));
         }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
@@ -127,6 +139,10 @@ impl PhotocraftApp {
             return actions::library::undo(self);
         }
         let t0 = gpu_canvas::now_ms();
+        // Reject an ordinary Paste with no target before reading the operating system clipboard.
+        if id == "edit.paste" && self.session.active().is_none() {
+            return Err(photocraft_engine::EngineError::NoDocument.to_string());
+        }
         // The OS clipboard is read only on an explicit paste, never in the background (privacy, CPU).
         if matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
             let paste_as = if id == "edit.paste" {
@@ -228,6 +244,10 @@ impl PhotocraftApp {
             Err(e) => {
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
+                }
+                let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
+                if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
+                    crate::dialogs::alerts::alert(self, tl!(quick_mask_refusal));
                 }
                 self.ui.status = refusal_status(e);
                 self.ui.status_error = true;

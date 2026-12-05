@@ -65,7 +65,7 @@ pub(crate) mod params {
     use super::{
         PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
         duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, layer_from_background_ui,
-        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
+        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
 
@@ -133,6 +133,7 @@ pub(crate) mod params {
         ParamFamily { check: Some(count_group_name_ui::check), ..ParamFamily::new(count_group_name_ui::owns, count_group_name_ui::run) },
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
+        ParamFamily::new(raw_options_ui::owns, raw_options_ui::run),
         ParamFamily::new(history_options_ui::owns, history_options_ui::run),
         ParamFamily::new(brush_preset_dialog::owns, brush_preset_dialog::run),
         ParamFamily { check: Some(equalize_ui::check), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
@@ -151,7 +152,7 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == contact_sheet_ui::COMMAND, contact_sheet_ui::run)
         },
-        ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, filter_dialog::run) },
+        ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(file_forms::owns, file_forms::run) },
         ParamFamily { listing: Some(stack_dialog::listing), ..ParamFamily::new(stack_dialog::owns, stack_dialog::run) },
         ParamFamily {
             check: Some(crate::canvas_tool_menu::pen_dialogs::check),
@@ -485,6 +486,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::tools::tool_reset::answer,
     crate::analysis::note_alerts::answer,
     crate::analysis::no_data_points_answer,
+    delete_group_alert::answer,
     delete_layer_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
@@ -492,8 +494,11 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     live_shape_prompt::answer,
     video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,
+    replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
+    mode_change_vibrance::answer,
     preset_group_prompt::answer,
+    crate::panels::preset_browser::answer_tool_preset_delete,
     open_prompt::answer_prompt,
     alerts::answer,
     crate::view_cmds::dialogs::data_sets_answer,
@@ -557,6 +562,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     crate::prefs_ui::take_presets,
     save_formats_customize::take,
     crate::prefs_ui::take_window,
+    crate::prefs_ui::take_customize_toolbar,
     crate::layers_panel_ui::take,
     crate::slice_ui::take,
     crate::crop_presets::take,
@@ -576,6 +582,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     // Color Settings' Settings menu follows each pick and edit, a script's `ui.dialog.set` included (#14229).
     crate::filter_dialog::reconcile_color_settings(app, ctx);
+    // Edit › Fade's Opacity typed past its range (#13811).
+    fade_opacity::show_alert(app, ctx);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the palette shows, the filter preview and the Preferences window are fed, the
@@ -590,6 +598,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::filter_dialog::reconcile_match_color(app);
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
+    raw_options_ui::poll(app);
     alerts::feed_restored_warning(app, ui.ctx());
     app.framework.dialogs.run(ui);
     take_results(app, &ui.ctx().clone());
@@ -826,6 +835,8 @@ pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;
 pub mod brush_preset_dialog;
+#[cfg(test)]
+mod brush_preset_dialog_defaults_tests;
 pub mod caf_ui;
 #[cfg(test)]
 mod calculations_preview_tests;
@@ -856,6 +867,7 @@ pub mod dds_options_ui;
 mod define_pattern_dialog;
 #[cfg(test)]
 mod define_pattern_dialog_tests;
+pub mod delete_group_alert;
 pub mod delete_layer_prompt;
 pub mod discard_ui;
 pub mod disk_change_prompt;
@@ -866,6 +878,7 @@ pub mod duplicate_layer_ui;
 pub mod equalize_ui;
 pub mod export_dialog;
 pub(crate) mod fade_modes;
+pub(crate) mod fade_opacity;
 pub mod file_forms;
 pub mod file_ui;
 pub mod fill_script_ui;
@@ -889,6 +902,7 @@ pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub mod mask_trash_prompt;
 pub mod merge_channels_ui;
+pub(crate) mod mode_change_vibrance;
 pub mod new_doc_ui;
 pub mod new_group_ui;
 pub mod new_guide_ui;
@@ -903,7 +917,9 @@ mod paths_export_document_bounds_tests;
 pub(crate) mod pattern_fill_ui;
 pub mod preset_group_prompt;
 pub mod rasterize_prompt;
+pub(crate) mod raw_options_ui;
 pub(crate) mod replace_layer_mask_prompt;
+pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;

@@ -109,6 +109,11 @@ choice!(
     TabletInput { WindowsInk = "windowsInk", WinTab = "winTab" } default WindowsInk
 );
 choice!(OtherCursor { Standard = "standard", Precise = "precise" } default Standard);
+choice!(
+    /// How thick the brush tip's outline is drawn: 1, 2, 2 (heavier on the diagonals) and 3 px at 100 % display
+    /// scale, the outer edge the same for all four.
+    BrushTipOutlineWeight { Thin = "thin", Normal = "normal", Bold = "bold", ExtraBold = "extraBold" } default Bold
+);
 choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large = "large" } default Medium);
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
 choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
@@ -579,6 +584,12 @@ mod cmds;
 mod customize;
 mod files;
 #[cfg(test)]
+mod legacy_channel_tests;
+#[cfg(test)]
+mod legacy_undo_tests;
+#[cfg(test)]
+mod menus_color_list_tests;
+#[cfg(test)]
 mod menus_hideable_tests;
 pub mod save_formats;
 mod saved;
@@ -587,14 +598,16 @@ mod store;
 mod validate;
 
 pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, specs};
+pub use customize::MENU_COLORS;
 #[cfg(test)]
 pub(crate) use files::write_files_atomically;
 pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value};
 #[cfg(not(target_arch = "wasm32"))]
 pub use saved::{read_saved, store_options};
 pub use shortcuts::{
-    ALTERNATE_SHORTCUTS, BindKind, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS, PLAY_SHORTCUT_PREFIX, ShortcutSet, TEMPORARY_TOOLS, alternate_keys, bindable_items,
-    conflicts, default_alternates, is_action_key, normalize_shortcut, reserved_shortcut,
+    ALTERNATE_SHORTCUTS, BindKind, LEGACY_CHANNEL_SHORTCUTS, LEGACY_UNDO_SHORTCUTS, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS, PLAY_SHORTCUT_PREFIX, ShortcutSet,
+    TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key, normalize_shortcut, replaced_by_legacy_channel_keys,
+    reserved_shortcut, undo_key,
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
@@ -932,8 +945,11 @@ impl Default for ScratchDisks {
 #[serde(default, rename_all = "camelCase")]
 pub struct Cursors {
     pub painting: PaintingCursor,
+    /// Brush Tip Outline.
+    pub brush_tip_outline: BrushTipOutlineWeight,
     pub show_crosshair_in_brush_tip: bool,
     pub show_only_crosshair_while_painting: bool,
+    pub no_cursor_while_painting: bool,
     pub other: OtherCursor,
     /// Brush preview (HUD) colour.
     pub brush_preview_color: String,
@@ -943,8 +959,10 @@ impl Default for Cursors {
     fn default() -> Self {
         Self {
             painting: PaintingCursor::NormalTip,
+            brush_tip_outline: BrushTipOutlineWeight::Bold,
             show_crosshair_in_brush_tip: false,
             show_only_crosshair_while_painting: false,
+            no_cursor_while_painting: false,
             other: OtherCursor::Standard,
             brush_preview_color: "#ff0000".into(),
         }
@@ -1701,6 +1719,17 @@ pub struct Preferences {
     pub shortcut_sets: BTreeMap<String, ShortcutSet>,
     /// The saved set in use ("" for the defaults).
     pub shortcut_set: String,
+    /// Edit › Keyboard Shortcuts › Use Legacy Undo Shortcuts (#14319). Read when the
+    /// preferences load at launch, where it picks the undo keys of the run
+    /// ([`Preferences::legacy_undo_keys`]); a change takes effect at the next start.
+    pub use_legacy_undo_shortcuts: bool,
+    /// The undo keys this run uses: [`Preferences::use_legacy_undo_shortcuts`] as it was at
+    /// launch ([`PrefsStore::launch`]). Not saved, and no later edit changes it.
+    #[serde(skip)]
+    pub legacy_undo_keys: bool,
+    /// Edit › Keyboard Shortcuts › Use Legacy Channel Shortcuts (#14325): in an RGB document
+    /// ⌘1…⌘7 target the channels one key lower ([`LEGACY_CHANNEL_SHORTCUTS`]). Takes effect at once.
+    pub use_legacy_channel_shortcuts: bool,
     pub menus: MenuCustomization,
     pub toolbar: ToolbarCustomization,
     /// Edit > Customize Save Dialog File Formats, in the user's order in each list.
@@ -1912,7 +1941,7 @@ impl Preferences {
         match self.shortcuts.get(id) {
             Some(s) if s.is_empty() => None,
             Some(s) => Some(s.as_str()),
-            None => default,
+            None => shortcuts::undo_key(id, default, self.legacy_undo_keys),
         }
     }
 
@@ -1998,10 +2027,7 @@ impl Session {
     pub fn apply_prefs(&mut self) {
         self.scratch_runtime.get_or_insert_with(crate::scratch::Runtime::default);
         let scratch = crate::scratch::Settings::of(self.prefs());
-        if self.scratch_applied.as_ref() != Some(&scratch) {
-            crate::scratch::configure(&scratch);
-            self.scratch_applied = Some(scratch);
-        }
+        crate::scratch::configure(&scratch);
         self.scratch_epoch = photocraft_raster::spill::epoch();
         let n = self.prefs().performance.history_states.max(1) as usize;
         let bytes = self.prefs().performance.history_cap_bytes();

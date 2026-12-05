@@ -3,31 +3,8 @@
 //! that still overlaps its own board stays there. A lock on the layer or on its own board keeps it
 //! in its board, and a lock on a loose layer keeps it loose.
 
+use super::move_board_test_util::{add_rect, doc, into, lock, select, two_boards};
 use super::*;
-
-fn doc(s: &Session) -> &Document {
-    &s.active().unwrap().doc
-}
-
-fn add_rect(s: &mut Session, r: Rect) -> LayerId {
-    s.edit("rect", |doc, active| {
-        let fmt = doc.pixel_format();
-        let mut l = Layer::raster(doc.next_layer_name("Layer"), fmt);
-        l.surface_mut().unwrap().fill_rect(r, &photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]));
-        let id = doc.insert_above(None, l);
-        *active = Some(id);
-        Ok(id)
-    })
-    .unwrap()
-}
-
-fn board(s: &mut Session, rect: [i32; 4], name: &str) -> LayerId {
-    LayerId(s.execute("layer.new.artboard", json!({"rect": rect, "name": name})).unwrap()["layer"].as_u64().unwrap())
-}
-
-fn into(s: &mut Session, id: LayerId, parent: LayerId) {
-    s.execute("layer.moveTo", json!({"layer": id.0, "target": parent.0, "position": "into"})).unwrap();
-}
 
 struct Doc {
     s: Session,
@@ -41,26 +18,13 @@ struct Doc {
 /// The issue's test document: Board1 (50,50-450,450) holds A; Board2 (550,50-950,450) holds C; D
 /// is a loose layer below the boards.
 fn setup() -> Doc {
-    let mut s = crate::session();
-    s.execute("file.new", json!({"width": 1000, "height": 700})).unwrap();
-    let b1 = board(&mut s, [50, 50, 400, 400], "Board1");
-    let b2 = board(&mut s, [550, 50, 400, 400], "Board2");
+    let (mut s, b1, b2) = two_boards();
     let a = add_rect(&mut s, Rect::new(100, 100, 200, 200));
     into(&mut s, a, b1);
     let c = add_rect(&mut s, Rect::new(600, 100, 700, 200));
     into(&mut s, c, b2);
     let d = add_rect(&mut s, Rect::new(100, 550, 200, 630));
     Doc { s, b1, b2, a, c, d }
-}
-
-fn select(s: &mut Session, id: LayerId) {
-    s.execute("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
-}
-
-/// Locks `id` with the Layers panel's lock command (`lock` is its key: "artboard" or "all").
-fn lock(s: &mut Session, id: LayerId, lock: &str) {
-    select(s, id);
-    s.execute("layer.lockLayers", json!({ lock: true })).unwrap();
 }
 
 /// Drags `id` by `dx`,`dy` with the Move tool: one "Move" step with auto-nesting.

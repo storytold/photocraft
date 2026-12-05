@@ -318,40 +318,41 @@ fn anchors_off_the_path_are_an_error() {
     assert_eq!(steps(&app), n, "and no step was added");
 }
 
-/// The box needs an area to work in: one straight anchor spans none, so that selection keeps today's
-/// whole-path transform. The reference application was not measured with a frame-less selection.
+/// One straight anchor spans no area: the box frames its whole component, the square, and OK moves
+/// only that anchor (#19684); the rest of the square and the other subpath stay.
 #[test]
-fn one_anchor_selected_keeps_the_whole_path() {
+fn one_anchor_selected_frames_its_component_and_moves_alone() {
     let mut app = saved_path_app();
     click(&mut app, [300.0, 300.0], Modifiers::NONE);
     assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "one straight anchor is selected");
     let before = steps(&app);
     open_box(&mut app);
-    assert_eq!(box_rect(&app), [100.0, 300.0, 700.0, 500.0], "the box frames the whole path");
-    assert_eq!(box_params(&app), json!({"name": "Path 1"}), "no anchors are named");
-    // Drag the box 20 right and 20 down, OK: every anchor of Path 1 follows.
+    assert_eq!(box_rect(&app), [100.0, 300.0, 300.0, 500.0], "the box frames the anchor's component");
+    assert_eq!(box_params(&app), json!({"name": "Path 1", "anchors": [[0, 1]]}), "the anchor is named");
+    // Drag the box 20 right and 20 down, OK: only the selected anchor follows.
     move_box(&mut app, 20.0, 20.0);
     commit_box(&mut app);
-    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Path")));
-    assert_eq!(anchors(&path1(&app), 0), vec![[120.0, 320.0], [320.0, 320.0], [320.0, 520.0], [120.0, 520.0]]);
-    assert_eq!(anchors(&path1(&app), 1), vec![[420.0, 320.0], [720.0, 320.0]], "the line moved with it");
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")));
+    assert_eq!(anchors(&path1(&app), 0), vec![[100.0, 300.0], [320.0, 320.0], [300.0, 500.0], [100.0, 500.0]]);
+    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]], "the line stayed");
 }
 
-/// Two anchors on one line span an area of nothing either: the same whole-path transform.
+/// Two anchors on one line span no area either: the same component frame, and only they move.
 #[test]
-fn collinear_anchors_keep_the_whole_path() {
+fn collinear_anchors_frame_their_component_and_move_alone() {
     let mut app = saved_path_app();
     click(&mut app, [100.0, 300.0], Modifiers::NONE);
     click(&mut app, [300.0, 300.0], Modifiers::SHIFT);
     assert_eq!(app.ui.direct_selection.anchors, vec![[0, 0], [0, 1]], "both top corners");
     open_box(&mut app);
-    assert_eq!(box_rect(&app), [100.0, 300.0, 700.0, 500.0], "the box frames the whole path");
-    assert_eq!(box_params(&app), json!({"name": "Path 1"}), "no anchors are named");
-    set_box(&mut app, [[250.0, 300.0], [550.0, 300.0], [550.0, 500.0], [250.0, 500.0]]);
+    assert_eq!(box_rect(&app), [100.0, 300.0, 300.0, 500.0], "the box frames the anchors' component");
+    assert_eq!(box_params(&app), json!({"name": "Path 1", "anchors": [[0, 0], [0, 1]]}), "the anchors are named");
+    // Half as wide, on the box's right half.
+    set_box(&mut app, [[200.0, 300.0], [300.0, 300.0], [300.0, 500.0], [200.0, 500.0]]);
     commit_box(&mut app);
-    assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
-    assert_eq!(anchors(&path1(&app), 0), vec![[250.0, 300.0], [350.0, 300.0], [350.0, 500.0], [250.0, 500.0]]);
-    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [550.0, 300.0]]);
+    assert_eq!(last_step(&app).as_deref(), Some("Transform Points"));
+    assert_eq!(anchors(&path1(&app), 0), vec![[200.0, 300.0], [300.0, 300.0], [300.0, 500.0], [100.0, 500.0]]);
+    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]], "the line stayed");
 }
 
 /// Path Selection's component pick fills the same anchor list; the tool is checked first, so Ctrl+T
