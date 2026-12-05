@@ -36,6 +36,7 @@ fn open(app: &mut PhotocraftApp) -> DialogId {
 
 fn confirm(app: &mut PhotocraftApp, dialog: DialogId) {
     let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, dialog, "name", json!("Sampled tip")).expect("brush name is editable");
     crate::dialogs::confirm(app, &ctx, dialog).expect("OK defines a brush");
     frame(app, Default::default());
 }
