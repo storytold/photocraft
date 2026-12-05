@@ -28,8 +28,24 @@ use crate::PhotocraftApp;
 mod cmyk_tests;
 
 #[cfg(test)]
+#[path = "../eyedropper_32bit_tests.rs"]
+mod eyedropper_32bit_tests;
+
+#[cfg(test)]
 #[path = "other_precise_cursor_tests.rs"]
 mod other_precise_cursor_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_ring_drawn_tests.rs"]
+mod ring_drawn_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_ring_no_sample_tests.rs"]
+mod ring_no_sample_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_ring_look_tests.rs"]
+mod ring_look_tests;
 
 /// The tip of the Color Sampler tool's pipette in its 24-unit icon box, as the framework places it.
 const SAMPLER_HOTSPOT: [f32; 2] = [2.0, 22.0];
