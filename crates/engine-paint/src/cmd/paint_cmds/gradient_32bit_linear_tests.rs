@@ -93,3 +93,13 @@ fn colour_stops_and_the_other_documents_hold_what_the_8_bit_document_holds() {
         assert!((got - want).abs() <= 0.002, "the first stop: {got}, expected {want} within 0.002");
     }
 }
+
+#[test]
+fn smoothness_below_100_is_not_given_the_smoothness_100_table() {
+    // The table was measured at Smoothness 100: a lower Smoothness keeps the baked ramp, so it
+    // still differs from the measured one and follows the Smoothness param.
+    let measured = tenths(&surface("rgb", 32, json!({"method": "smooth", "smoothness": 100})));
+    within(measured, SMOOTH, "rgb 32, smooth at 100");
+    let lower = tenths(&surface("rgb", 32, json!({"method": "smooth", "smoothness": 0})));
+    assert!(lower.iter().zip(measured).any(|(a, b)| (a - b).abs() > 0.02), "Smoothness 0 does not repeat the Smoothness 100 ramp: {lower:?}");
+}

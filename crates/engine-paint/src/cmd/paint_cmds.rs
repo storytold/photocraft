@@ -235,7 +235,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
         _ => stops,
     };
     let stops = match (linear_light, method) {
-        (true, Some(photocraft_io::GradientMethod::Smooth)) => smooth_black_to_white_in_linear_light(),
+        // The Smooth table was measured at Smoothness 100 only; lower values keep the baked ramp.
+        (true, Some(photocraft_io::GradientMethod::Smooth)) if f(p, "smoothness", 100.0) >= 100.0 => smooth_black_to_white_in_linear_light(),
         (true, Some(photocraft_io::GradientMethod::Perceptual)) => in_linear_light(&stops),
         // Classic is its curve in linear light already; Linear was baked as Classic.
         _ => stops,
