@@ -8,6 +8,9 @@
 //! [`note_alerts`].
 
 use craft::behavior::Selection;
+use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
+use photocraft_engine::analysis_cmds;
+use photocraft_engine::color_cmds::ColorExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -22,10 +25,18 @@ pub(crate) mod note_alerts;
 pub(crate) mod notes_panel;
 
 #[cfg(test)]
+mod menu_enabled_no_doc_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod sampler_menu_tests;
+
+#[cfg(test)]
+mod data_points_submenu_tests;
+
+#[cfg(test)]
+mod scale_submenu_tests;
 
 #[cfg(test)]
 #[path = "../count_readout_tests.rs"]
@@ -47,9 +58,13 @@ mod count_group_name_tests;
 #[path = "../count_size_alert_tests.rs"]
 mod count_size_alert_tests;
 
+#[cfg(test)]
+#[path = "../count_pixel_centre_tests.rs"]
+mod count_pixel_centre_tests;
+
 /// The registry ids of the two panels the menu items toggle.
-const MEASUREMENT_LOG: &str = "measurementLog";
-const NOTES: &str = "notes";
+pub(crate) const MEASUREMENT_LOG: &str = "measurementLog";
+pub(crate) const NOTES: &str = "notes";
 
 /// The Count tool options bar's number (#11764): with one group (or none), its markers; with two
 /// or more, the markers of the visible groups, then the current group's in brackets (0 while it
@@ -75,12 +90,18 @@ pub struct AnalysisUi {
     pub log_selected: Selection<u64>,
     /// Notes panel: the note shown (index).
     pub note_selected: Option<usize>,
+    /// A note was just made with a click: the panel's text field takes the keyboard when it next shows the note.
+    #[serde(skip)]
+    pub focus_note_text: bool,
     /// Note tool options: author of new notes.
     pub note_author: String,
     /// Note tool options: colour of new notes.
     pub note_color: [f32; 3],
     /// Ruler options bar: show values in the measurement scale's units.
     pub use_measurement_scale: bool,
+    /// The Info panel and canvas hide sampler readouts and marks for this app session.
+    #[serde(skip)]
+    pub(crate) hide_color_samplers: bool,
 }
 
 impl Default for AnalysisUi {
@@ -88,33 +109,53 @@ impl Default for AnalysisUi {
         Self {
             log_selected: Selection::default(),
             note_selected: None,
+            focus_note_text: false,
             note_author: String::new(),
             note_color: photocraft_engine::notes_cmds::DEFAULT_NOTE_COLOR,
             use_measurement_scale: false,
+            hide_color_samplers: false,
         }
     }
 }
 
 const PANELS: [&str; 2] = ["window.panel.measurementLog", "window.panel.notes"];
+pub(crate) const SET_SCALE: &str = "image.analysis.setMeasurementScale";
+pub(crate) const DEFAULT_SCALE: &str = "image.analysis.setMeasurementScale.default";
 
-/// Menu ids handled here (live menu items).
+/// Menu ids implemented by this module rather than engine command specs.
 pub fn handles(id: &str) -> bool {
-    PANELS.contains(&id)
+    id == DEFAULT_SCALE || PANELS.contains(&id)
+}
+
+/// Menu state for the Analysis front ends that act differently from their headless commands.
+pub(crate) fn enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    match id {
+        // These menu items choose a tool; their engine counterparts read or edit a document.
+        "image.analysis.rulerTool" | "image.analysis.countTool" => Some(true),
+        "image.analysis.selectDataPoints" => Some(app.session.active().is_some()),
+        DEFAULT_SCALE => Some(app.session.is_enabled(SET_SCALE)),
+        _ if handles(id) => Some(true),
+        _ => None,
+    }
 }
 
 /// The check mark of a menu item of this module.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
-        "window.panel.measurementLog" => Some(crate::panel_docking::is_shown(app, MEASUREMENT_LOG)),
-        "window.panel.notes" => Some(crate::panel_docking::is_shown(app, NOTES)),
+        // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
+        "window.panel.measurementLog" => Some(crate::panel_docking::window_menu_checked(app, MEASUREMENT_LOG)),
+        "window.panel.notes" => Some(crate::panel_docking::window_menu_checked(app, NOTES)),
         "image.analysis.rulerTool" => Some(app.ui.tool == Tool::Ruler),
         "image.analysis.countTool" => Some(app.ui.tool == Tool::Count),
+        // The data point set is always Custom until named presets are supported.
+        "image.analysis.selectDataPoints" => Some(true),
+        DEFAULT_SCALE | SET_SCALE => Some(app.session.active().is_some_and(|doc| doc.doc.measurement.scale.is_default() == (id == DEFAULT_SCALE))),
         _ => {
             // View › Proof Setup simulations: checked while that proof is shown.
             // A check item with no document too: an item's kind never changes (native menus).
             let kind = id.strip_prefix("view.proofSetup.").and_then(photocraft_engine::proof_sim::ProofKind::from_id)?;
             let Some(d) = app.session.active() else { return Some(false) };
-            let pv = app.session.color.proof(d.doc.id);
+            let pv = app.session.color().proof(d.doc.id);
             Some(pv.enabled && pv.setup.kind == kind)
         }
     }
@@ -146,11 +187,18 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         }
         // PLAN: the dialog names in the reply are assumed; `dialogs::open` is `Result<DialogId, String>` (shared.md) and
         // seeds the scale and marker dialogs from the active document.
-        "image.analysis.setMeasurementScale" => {
+        DEFAULT_SCALE => app.run(SET_SCALE, json!({"preset": "default"})),
+        SET_SCALE => {
             app.session.active()?;
             dialogs::open(app, dialogs::Kind::Scale).map(|_| json!({"dialog": "measurementScale"}))
         }
-        "image.analysis.selectDataPoints" => dialogs::open(app, dialogs::Kind::DataPoints).map(|_| json!({"dialog": "dataPoints"})),
+        "image.analysis.selectDataPoints" => {
+            if app.session.active().is_none() {
+                Err(tl!("no document open").to_string())
+            } else {
+                dialogs::open(app, dialogs::Kind::DataPoints).map(|_| json!({"dialog": "dataPoints"}))
+            }
+        }
         "image.analysis.placeScaleMarker" => {
             app.session.active()?;
             dialogs::open(app, dialogs::Kind::ScaleMarker).map(|_| json!({"dialog": "scaleMarker"}))
@@ -163,8 +211,12 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
                 _ => "auto",
             };
             let r = app.run(id, json!({"source": source}));
-            if r.is_ok() {
-                let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+            match &r {
+                Ok(_) => {
+                    let _ = crate::panel_docking::show_panel(app, MEASUREMENT_LOG, Some(true));
+                }
+                Err(e) if e.starts_with(analysis_cmds::NO_DATA_POINTS) => no_data_points_alert(app, e),
+                Err(_) => {}
             }
             r
         }
@@ -172,9 +224,14 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
             Ok(doc) => app.pick_file_bytes(move |app, name, bytes| {
                 app.refocus(doc)?;
                 let r = photocraft_engine::notes_cmds::import_notes_from(&mut app.session, &name, &bytes).map_err(|e| e.to_string());
-                if r.is_ok() {
-                    let _ = crate::panel_docking::show_panel(app, NOTES, Some(true));
+                if let Ok(v) = &r {
+                    // The imported notes show on the canvas; the Notes panel keeps its state (#13918).
+                    app.ui.view.show.notes = true;
                     app.sync_views();
+                    // Notes whose icon landed off the canvas stay there; the alert says so (#13914).
+                    if v["outside"] == json!(true) {
+                        crate::dialogs::alerts::alert(app, tl!("Some notes are placed outside the canvas."));
+                    }
                 }
                 r
             }),
@@ -183,6 +240,43 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         "measurementLog.export" => export_log(app, None),
         _ => return None,
     })
+}
+
+/// The tag of the alert Record Measurements shows when no data point is enabled for the source (#17407).
+pub(crate) struct NoDataPoints;
+
+/// The reference's warning when Record Measurements has no data point to record for the source named in `error`:
+/// OK, or Set Data Points… to open Select Data Points with the current set. Nothing was recorded.
+fn no_data_points_alert(app: &mut PhotocraftApp, error: &str) {
+    let source = error.strip_prefix(analysis_cmds::NO_DATA_POINTS).and_then(|rest| rest.split_once('.')).map_or("", |(name, _)| name);
+    let name = match source {
+        "Ruler Tool" => tl!("Ruler Tool"),
+        "Count Tool" => tl!("Count Tool"),
+        _ => tl!("Selection"),
+    };
+    let message = crate::i18n::fmt(tl!("There are no measurement data points currently enabled for the {source}."), &[("source", name)]);
+    let prompt = StandardPrompt::custom(message)
+        .title(tl!("PhotoCraft"))
+        .paragraph(tl!("Data points must be set before measurements can be recorded."))
+        .icon(craft::behavior::IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("OK"))
+        .button(PromptChoice::Alternate, tl!("Set Data Points…"))
+        .escape(PromptChoice::Proceed)
+        .tag(NoDataPoints);
+    let _ = crate::dialogs::alerts::open_prompt(app, prompt);
+}
+
+/// The `PROMPTS` entry of that alert: Set Data Points… opens Select Data Points, whose OK only stores the set.
+pub(crate) fn no_data_points_answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    if answer.take_tag::<NoDataPoints>().is_none() {
+        return false;
+    }
+    if answer.choice == PromptChoice::Alternate
+        && let Err(error) = dialogs::open(app, dialogs::Kind::DataPoints)
+    {
+        crate::dialogs::alerts::report_error(app, error);
+    }
+    true
 }
 
 /// Export the Measurement Log (or the given rows) as CSV through the save picker.
@@ -205,6 +299,7 @@ pub(crate) fn create_note(app: &mut PhotocraftApp, x: f64, y: f64) -> Result<Val
     let params = json!({"x": x.round(), "y": y.round(), "author": a.note_author, "color": a.note_color});
     let result = app.run("notes.add", params)?;
     app.ui.analysis.note_selected = result["index"].as_u64().map(|v| v as usize);
+    app.ui.analysis.focus_note_text = app.ui.analysis.note_selected.is_some();
     let _ = crate::panel_docking::show_panel(app, NOTES, Some(true));
     app.ui.view.show.notes = true;
     Ok(result)
@@ -236,3 +331,7 @@ pub(super) fn status_on_err(app: &mut PhotocraftApp, r: Result<Value, String>) {
         app.ui.status_error = false;
     }
 }
+
+#[cfg(test)]
+#[path = "record_no_data_points_alert_tests.rs"]
+mod record_no_data_points_alert_tests;

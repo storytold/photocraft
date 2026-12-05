@@ -9,6 +9,7 @@ use craft::ui::patterns::form_dialogs::HostedFormatOptions;
 use craft::ui::runtime::memory::{saved_value, set_saved_value};
 use egui_kittest::kittest::Queryable;
 use photocraft_codecs::JpegFormat;
+use photocraft_engine::actions_cmds::ActionsExt;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// Each write: the path, and the JPEG quality (1–100) and format the export was asked for.
@@ -73,7 +74,7 @@ pub(super) fn set_field(h: &mut Prompted, field: &str, value: Value) {
 
 /// The steps of the first recorded action.
 pub(super) fn steps(h: &Prompted) -> &Vec<ActionStep> {
-    &h.state().session.actions.list.action(0).unwrap().steps
+    &h.state().session.actions().list.action(0).unwrap().steps
 }
 
 /// Save As to a JPEG asks first, starting at the Export preferences' quality (85 → 10, Maximum)
@@ -93,6 +94,24 @@ fn save_as_to_a_jpeg_asks_for_jpeg_options() {
     assert_eq!(writes.borrow().as_slice(), &[("p.jpg".to_string(), asked(pct(10), JpegFormat::Baseline))]);
     assert!(h.state().parked_save.is_none());
     assert_eq!(h.state().session.active().unwrap().path.as_deref(), Some("p.jpg"));
+}
+
+/// Saving a JPEG is keyboard-ready: the opening key changes Quality, then Enter saves that quality.
+#[test]
+fn jpeg_quality_arrow_keys_work_immediately_and_enter_saves() {
+    for (key, expected) in [(Key::ArrowUp, 11), (Key::ArrowDown, 9)] {
+        let (mut h, writes) = jpeg_app("unused.jpg");
+        h.state_mut().save_as(Some("p.jpg".into())).unwrap();
+        h.run_steps(3);
+        assert_eq!(shown(&h).0, 10);
+        h.key_press(key);
+        h.run_steps(3);
+        assert_eq!(shown(&h).0, u64::from(expected));
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(writes.borrow().as_slice(), &[("p.jpg".to_string(), asked(pct(expected), JpegFormat::Baseline))]);
+        assert!(h.state().parked_save.is_none());
+    }
 }
 
 /// Re-saving an opened JPEG starts at the file's own quality (`file_encoding`, as File › Save

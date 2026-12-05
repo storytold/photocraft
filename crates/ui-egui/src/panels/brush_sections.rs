@@ -5,7 +5,7 @@
 
 use std::ops::RangeInclusive;
 
-use craft::behavior::EditEvents;
+use craft::behavior::{EditEvents, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
 use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
 use craft::ui::choice::Checkbox;
@@ -15,12 +15,12 @@ use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetState, PresetView};
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::{Env, UnitKind};
+use craft::ui::runtime::env::UnitKind;
 use egui::Ui;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::paint::{self, BrushPreset, Control, Dynamic, MAX_BRUSH_SIZE, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brush_panel::brushes::{BrushKey, preset_rows};
+use super::brush_panel::brushes::{BrushKey, brush_source};
 use super::preset_browser::pattern_picker;
 use crate::PhotocraftApp;
 use crate::history_keys;
@@ -194,15 +194,15 @@ impl Pane<'_> {
     /// name.
     fn tip_grid(&mut self, ui: &mut Ui, id: &'static str, selected: Option<BrushKey>) -> Option<String> {
         let parts = BrushCardParts::ALL.set(BrushCardPart::Name, false).set(BrushCardPart::Stroke, false);
-        let rows = preset_rows(self.app, &Env::of(ui), parts);
+        let source = brush_source(&self.app.session.tools.presets, parts);
         let mut state = PresetState::<BrushKey>::new();
-        let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &rows)
+        let mut browser = PresetBrowser::new(tl!("Brush tips"), Bind::bound(&mut state), &source)
             .browser_id(egui::Id::unique(id))
             .view_lock(PresetView::Grid)
             .toolbar(false)
             .room_height(GRID_HEIGHT);
         if let Some(key) = selected {
-            browser = browser.selected(key);
+            browser = browser.selection(Bind::given(Selection::single(key)));
         }
         browser.show(ui).events.into_iter().find_map(|event| match event {
             PresetEvent::Select { key: BrushKey::Preset(name), .. } => Some(name),
@@ -233,7 +233,14 @@ impl Pane<'_> {
     /// `Control: [Off ▾] [25] [~]`, with this dynamic's response curve editor under it while it is open.
     /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
     fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
-        let n = if angle || matches!(d.control, Control::InitialDirection | Control::Direction) { 8 } else { 6 };
+        // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
+        let n = if matches!(id, "brush-opacity-ctl" | "brush-flow-ctl") {
+            5
+        } else if angle || matches!(d.control, Control::InitialDirection | Control::Direction) {
+            8
+        } else {
+            6
+        };
         let controls: Vec<DynamicControl<Control>> = CONTROLS[..n]
             .iter()
             .map(|(control, label)| {
@@ -248,11 +255,29 @@ impl Pane<'_> {
         let open = self.app.ui.brush_curves_open.contains(id);
         let shaped = !d.curve.is_linear();
         let mut steps = f64::from(d.fade_steps);
-        let row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped).show(ui);
-        if self.out.note_events(&row.steps) {
-            d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+        // The chooser restricts new selections, not editing of a loaded Rotation response curve.
+        let legacy_curve = !angle && d.control == Control::Rotation && matches!(id, "brush-opacity-ctl" | "brush-flow-ctl");
+        let mut draw_row = |ui: &mut Ui| {
+            let row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped).show(ui);
+            if self.out.note_events(&row.steps) {
+                d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+            }
+            row.curve_toggled
+        };
+        let mut curve_toggled = false;
+        if legacy_curve {
+            Row::new().show(ui, |ui, _| {
+                curve_toggled |= draw_row(ui);
+                let toggle = craft::ui::buttons::ToggleButton::new(tl!("Response curve"), Bind::given(open || shaped))
+                    .icon(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("spline")))
+                    .icon_only()
+                    .show(ui);
+                curve_toggled |= !toggle.events.is_empty();
+            });
+        } else {
+            curve_toggled = draw_row(ui);
         }
-        let open = if row.curve_toggled {
+        let open = if curve_toggled {
             if !self.app.ui.brush_curves_open.remove(id) {
                 self.app.ui.brush_curves_open.insert(id);
             }
@@ -260,7 +285,7 @@ impl Pane<'_> {
         } else {
             open
         };
-        let shows_curve = controls.iter().any(|entry| entry.value == d.control && entry.curve);
+        let shows_curve = (legacy_curve && d.control == Control::Rotation) || controls.iter().any(|entry| entry.value == d.control && entry.curve);
         if open && shows_curve {
             let mut points = d.curve.points();
             if self.out.note_events(&pressure_curve_ui::editor(ui, tl!("Response curve"), &mut points)) {
@@ -320,7 +345,7 @@ impl Pane<'_> {
         if let Some(name) = self.tip_grid(ui, "brush-tip-grid", selected)
             && let Some((tip, size, hardness, angle, roundness, spacing)) = self.preset_tip(&name)
         {
-            (b.tip, b.size, b.hardness, b.angle, b.roundness, b.spacing) = (tip, size, hardness, angle, roundness, spacing);
+            (b.tip, b.size, b.hardness, b.angle, b.roundness, b.spacing) = (tip.into(), size, hardness, angle, roundness, spacing);
             self.out.picked = Some(name);
             return;
         }
@@ -338,7 +363,7 @@ impl Pane<'_> {
             b.angle = tip.degrees as f32;
             b.roundness = tip.roundness as f32;
         }
-        let round = matches!(b.tip, TipShape::Round);
+        let round = matches!(*b.tip, TipShape::Round);
         self.field(ui, tl!("Hardness"), &mut b.hardness, d.hardness, AMOUNT, round);
         self.spacing(ui, b, d.spacing);
     }
@@ -465,7 +490,9 @@ impl Pane<'_> {
         let (tr, dd) = (&mut b.transfer, &d.transfer);
         let minimum = Some(tl!("Minimum"));
         self.dynamic(ui, DynamicRow { id: "brush-opacity-ctl", label: tl!("Opacity Jitter"), angle: false, minimum }, &mut tr.opacity, &dd.opacity);
-        self.dynamic(ui, DynamicRow { id: "brush-flow-ctl", label: tl!("Flow Jitter"), angle: false, minimum }, &mut tr.flow, &dd.flow);
+        Stack::new().enabled(tool != Tool::Pencil).show(ui, |ui, _| {
+            self.dynamic(ui, DynamicRow { id: "brush-flow-ctl", label: tl!("Flow Jitter"), angle: false, minimum }, &mut tr.flow, &dd.flow);
+        });
         // Wetness and mix only affect the Mixer Brush. Keep their settings visible and saved for other tools, but
         // disable the whole blocks, including controllers and minimums.
         Stack::new().enabled(tool == Tool::MixerBrush).show(ui, |ui, _| {
@@ -497,7 +524,8 @@ impl Pane<'_> {
         self.check(ui, tl!("Override Tilt Y"), &mut p.override_tilt_y);
         self.field(ui, tl!("Rotation"), &mut p.rotation, dd.rotation, Shown::whole(0.0, 360.0, Some(UnitKind::Degrees)), true);
         self.check(ui, tl!("Override Rotation"), &mut p.override_rotation);
-        self.field(ui, tl!("Pressure"), &mut p.pressure, dd.pressure, AMOUNT, true);
+        // 1 to 100 %, as the reference takes it: 0 typed becomes 1 % (#17629).
+        self.field(ui, tl!("Pressure"), &mut p.pressure, dd.pressure, Shown::percent(1.0, 100.0), true);
         self.check(ui, tl!("Override Pressure"), &mut p.override_pressure);
     }
 }
@@ -539,3 +567,7 @@ pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSe
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "brush_pose_pressure_range_tests.rs"]
+mod brush_pose_pressure_range_tests;

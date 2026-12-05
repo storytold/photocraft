@@ -220,6 +220,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                 let Some(rect) = finished(&edit).map(pixel_edges).filter(|r| r[2] > r[0] && r[3] > r[1]) else { continue };
                 let mut params = bar::with_background(app, json!({"rect": xywh(rect)}));
                 params["takeBackground"] = json!(true);
+                // The tool's boards keep the canvas's exact growth (#14565: not measured for the tool).
+                params["exactFit"] = json!(true);
                 app.run("layer.new.artboard", params)
             }
             ArtboardEvent::Place { rect, .. } => {
@@ -227,7 +229,7 @@ pub(crate) fn apply(app: &mut PhotocraftApp, events: Vec<ArtboardEvent>) {
                     continue;
                 }
                 let r = xywh(pixel_edges(rect));
-                let mut params = json!({"rect": r});
+                let mut params = json!({"rect": r, "exactFit": true});
                 // With no board selected the size is the tool option's, so the board keeps its preset name (the engine
                 // stores it, and with an explicit `rect` the rect still decides the size).
                 let preset = bar::preset_name(r[2], r[3]);
@@ -287,9 +289,10 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
     vec![(ArtboardCommand::AddNew.into(), state)]
 }
 
-/// What [`command_states`] reads: whether a document is open, and the placing mode.
-pub(crate) fn command_states_key(app: &PhotocraftApp) -> crate::app::framework::StatesKey {
-    [u64::from(app.session.active().is_some()), u64::from(app.ui.artboard_tool.adding), 0, 0]
+/// [`command_states`], derived from what it reads: whether a document is open, and the placing mode.
+pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
+    let facts = (app.session.active().is_some(), app.ui.artboard_tool.adding);
+    crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
 
 /// Runs a fired Artboard command: Add New Artboard flips the placing mode and adds no board. `ctx` is the shape every
