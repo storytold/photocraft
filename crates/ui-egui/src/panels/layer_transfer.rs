@@ -6,14 +6,15 @@
 //! Where the copies land: a Move-tool drag puts the pixel that was grabbed under the pointer, and
 //! a Layers panel drag centres the layers on it. With ⇧, or when released on the tab itself, they
 //! keep their place when both documents have the same pixel size and are centred otherwise
-//! (Photoshop's ⇧-drag). With Window › Arrange tiling several documents, releasing over another
-//! document's tile drops there.
+//! (Photoshop's ⇧-drag). Dropping onto a floating window's frame centres the layers. With Window › Arrange
+//! tiling several documents, releasing over another document's tile drops there.
 //!
 //! A Move drag with a pixel selection copies only those pixels into a new layer.
 
 use craft::layers::ui::panel::{LayersDrag, document_hash};
 use craft::ui::canvas::ToolHost;
 use craft::ui::runtime::drag;
+use craft::ui::runtime::windows::WindowHost;
 use photocraft_doc::{DocId, LayerId};
 use serde_json::json;
 
@@ -33,7 +34,7 @@ struct Transfer {
     selection_only: bool,
 }
 
-fn key() -> egui::Id {
+pub(super) fn key() -> egui::Id {
     egui::Id::unique("pc-layer-transfer")
 }
 
@@ -114,13 +115,132 @@ fn move_drag(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f64; 2]> {
     plain.then_some(d.start)
 }
 
+fn retired_releases_key() -> egui::Id {
+    egui::Id::unique("pc-layer-transfer-retired-releases")
+}
+
+/// Cross-viewport pointer snapshot for layer transfers.
+struct PointerStatus {
+    pos: Option<egui::Pos2>,
+    released: bool,
+    down: bool,
+    shift: bool,
+    release_vp: Option<egui::ViewportId>,
+}
+
+fn release_info(i: &egui::InputState) -> Option<(Option<egui::Pos2>, bool)> {
+    if !i.pointer.primary_released() {
+        return None;
+    }
+    let from_event = i.raw.events.iter().rev().find_map(|ev| match ev {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers } => Some((Some(*pos), modifiers.shift)),
+        _ => None,
+    });
+    Some(from_event.unwrap_or_else(|| (i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()), i.modifiers.shift)))
+}
+
+/// Records any floating viewport whose `primary_released()` flag is currently set alongside its pass
+/// number so an un-repainted viewport's stale release cannot fire on a later drag.
+fn retire_released_viewports(app: &PhotocraftApp, ctx: &egui::Context) {
+    let mut retired = Vec::new();
+    for (group, _) in &app.ui.document_windows.floating {
+        let key = egui::Id::unique(("floating document viewport", group.id));
+        let Some(vp) = ctx.data(|d| d.get_temp::<egui::ViewportId>(key)) else { continue };
+        if ctx.input_for(vp, |i| i.pointer.primary_released()) {
+            retired.push((vp, ctx.cumulative_pass_nr_for(vp)));
+        }
+    }
+    if retired.is_empty() {
+        ctx.data_mut(|d| d.remove::<Vec<(egui::ViewportId, u64)>>(retired_releases_key()));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(retired_releases_key(), retired));
+    }
+}
+
+/// The latest pointer position (in root window coordinates), whether primary was released this
+/// frame, and whether the primary button is held, checked across the root window and all floating
+/// document viewports.
+fn pointer_status(app: &PhotocraftApp, ctx: &egui::Context) -> PointerStatus {
+    let host = WindowHost::of(ctx);
+    let main_facts = host.facts(egui::ViewportId::ROOT);
+    let retired = ctx.data(|d| d.get_temp::<Vec<(egui::ViewportId, u64)>>(retired_releases_key())).unwrap_or_default();
+
+    let (root_pos, root_release, root_down, root_shift) =
+        ctx.input_for(egui::ViewportId::ROOT, |i| (i.pointer.latest_pos(), release_info(i), i.pointer.primary_down(), i.modifiers.shift));
+
+    let mut pos = root_pos;
+    let mut released = root_release.is_some();
+    let mut down = root_down;
+    let mut shift = root_release.map_or(root_shift, |(_, s)| s);
+    let mut release_vp = root_release.map(|_| egui::ViewportId::ROOT);
+    let mut release_pos = root_release.and_then(|(p, _)| p);
+
+    for (group, window_rect) in &app.ui.document_windows.floating {
+        if crate::canvas::document_windows::is_minimized(ctx, group.id) {
+            continue;
+        }
+        let key = egui::Id::unique(("floating document viewport", group.id));
+        let Some(vp) = ctx.data(|d| d.get_temp::<egui::ViewportId>(key)) else { continue };
+        let (vp_pos, mut vp_release, vp_down) = ctx.input_for(vp, |i| (i.pointer.latest_pos(), release_info(i), i.pointer.primary_down()));
+        if vp_release.is_some() && retired.contains(&(vp, ctx.cumulative_pass_nr_for(vp))) {
+            vp_release = None;
+        }
+        if let Some((rel_p, rel_shift)) = vp_release {
+            released = true;
+            release_vp = Some(vp);
+            release_pos = rel_p;
+            shift = rel_shift;
+        }
+        if vp_down {
+            down = true;
+        }
+        let vp_rect = host.facts(vp).map(|f| f.inner).or_else(|| ctx.input_for(vp, |i| i.viewport().inner_rect)).unwrap_or(*window_rect);
+        if let Some(p) = vp_pos {
+            let desktop_p = p + vp_rect.min.to_vec2();
+            let root_p = main_facts.map_or(desktop_p, |main| desktop_p - main.inner.min.to_vec2());
+            if vp_release.is_some() || (release_vp.is_none() && (vp_down || pos.is_none())) {
+                pos = Some(root_p);
+            }
+        }
+    }
+
+    if let Some(rel_vp) = release_vp {
+        if rel_vp == egui::ViewportId::ROOT {
+            if let Some(rel_p) = release_pos {
+                pos = Some(rel_p);
+            }
+        } else {
+            let rel_rect = host.facts(rel_vp).map(|f| f.inner).or_else(|| ctx.input_for(rel_vp, |i| i.viewport().inner_rect)).or_else(|| {
+                app.ui
+                    .document_windows
+                    .floating
+                    .iter()
+                    .find(|(g, _)| {
+                        let key = egui::Id::unique(("floating document viewport", g.id));
+                        ctx.data(|d| d.get_temp::<egui::ViewportId>(key)) == Some(rel_vp)
+                    })
+                    .map(|(_, r)| *r)
+            });
+            if let Some(rect) = rel_rect
+                && let Some(p) = release_pos
+            {
+                let desktop_p = p + rect.min.to_vec2();
+                let root_p = main_facts.map_or(desktop_p, |main| desktop_p - main.inner.min.to_vec2());
+                pos = Some(root_p);
+            }
+        }
+    }
+
+    PointerStatus { pos, released, down, shift, release_vp }
+}
+
 /// The pointer, while layers are dragged (or a Move drag could become a transfer): tabs only
 /// hit-test it then.
 pub fn pointer_if_armed(app: &PhotocraftApp, ctx: &egui::Context) -> Option<egui::Pos2> {
     if transfer(app, ctx).is_none() && move_drag(app, ctx).is_none() {
         return None;
     }
-    ctx.input(|i| i.pointer.latest_pos())
+    pointer_status(app, ctx).pos
 }
 
 /// The pointer is over document tab `index` while layers are dragged: a Move drag becomes a
@@ -180,10 +300,11 @@ pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize) {
     }
     if app.session.active_index() != Some(index) {
         app.session.set_active(index);
-        app.jobs.focus = None;
     }
-    if ctx.input(|i| i.pointer.any_released()) {
-        drop(app, ctx, index, None);
+    app.jobs.focus = None;
+    let status = pointer_status(app, ctx);
+    if status.released && status.release_vp == Some(egui::ViewportId::ROOT) {
+        drop(app, ctx, index, DropTarget::Tab, status.shift);
     }
 }
 
@@ -194,28 +315,34 @@ pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize) {
 /// A second pass of a frame gets no release event (egui gives a frame's input events to its
 /// first pass), so a release drops once; the first pass also clears the Move-tool transfer.
 pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some(t) = transfer(app, ctx) else { return };
-    let (pos, released, down) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_released(), i.pointer.primary_down()));
-    let target = pos.and_then(|p| target_at(app, p));
-    if !released {
-        if !down {
+    let Some(t) = transfer(app, ctx) else {
+        if move_drag(app, ctx).is_none() {
+            retire_released_viewports(app, ctx);
+        }
+        return;
+    };
+    let status = pointer_status(app, ctx);
+    let target = status.pos.and_then(|p| target_at(app, p));
+    if !status.released {
+        if !status.down {
             clear(ctx);
-        } else if let Some(p) = pos
-            && app.session.active().is_some_and(|st| st.doc.id != t.source)
+            retire_released_viewports(app, ctx);
+        } else if let Some(p) = status.pos
+            && let Some((dest, _)) = target
+            && app.session.documents().get(dest).is_some_and(|st| st.doc.id != t.source)
         {
             if t.grab.is_some() {
                 ghost(ctx, p, &t.label);
             }
-            if target.is_some() {
-                ctx.set_cursor_icon(egui::CursorIcon::Copy);
-            }
+            ctx.set_cursor_icon(egui::CursorIcon::Copy);
         }
         return;
     }
     if let Some((dest, at)) = target {
-        drop(app, ctx, dest, at);
+        drop(app, ctx, dest, at.map_or(DropTarget::Frame, DropTarget::Canvas), status.shift);
     }
     clear(ctx);
+    retire_released_viewports(app, ctx);
 }
 
 /// Run before canvases process release: a tiled destination must take over the
@@ -224,24 +351,68 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if transfer(app, ctx).is_some() {
         return;
     }
+    if move_drag(app, ctx).is_none() {
+        retire_released_viewports(app, ctx);
+        return;
+    }
     // Do not consume a source drag merely because it passes over another tile. On release this
     // runs before canvas input, so a destination can take ownership without the source committing;
     // returning to the source still releases as the original move.
-    if !ctx.input(|i| i.pointer.any_released()) {
+    let status = pointer_status(app, ctx);
+    if !status.released {
         return;
     }
-    let Some(pos) = pointer_if_armed(app, ctx) else { return };
+    let Some(pos) = status.pos else { return };
     let Some((dest, _)) = target_at(app, pos) else { return };
-    if app.session.active_index() != Some(dest) && arm_move_transfer(app, ctx, dest) {
-        app.session.set_active(dest);
+    if arm_move_transfer(app, ctx, dest) {
+        if app.session.active_index() != Some(dest) {
+            app.session.set_active(dest);
+        }
         app.jobs.focus = None;
     }
 }
 
-/// The document under screen point `p` and the document point there. Arranged tiles use their
-/// own view transform, so selected pixels and plain layers both land at the visible drop point.
+/// The document under screen point `p` and the document point there. Arranged tiles and floating
+/// windows use their own view transform, so selected pixels and plain layers both land at the
+/// visible drop point.
 fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
-    if !app.last_canvas_rect.contains(p) {
+    let desktop_p = WindowHost::of(app.ctx()).facts(egui::ViewportId::ROOT).map_or(p, |main| p + main.inner.min.to_vec2());
+    // Full-screen modes put floating document windows away and show the active document in the main canvas.
+    if !crate::canvas::document_windows::full_screen_shows_active(app) {
+        // Floating windows are checked front-to-back by focus stacking order (most recently
+        // focused first, falling back to reverse creation order) without mutating `floating`.
+        for idx in crate::canvas::document_windows::floating_front_to_back(app, app.ctx()) {
+            let (group, window_rect) = &app.ui.document_windows.floating[idx];
+            if crate::canvas::document_windows::is_minimized(app.ctx(), group.id) {
+                continue;
+            }
+            let Some(shown) = group.shown.or_else(|| group.documents.first().copied()) else { continue };
+            let Some(d) = crate::canvas::tabs::document_index(app, shown) else { continue };
+            let host = CanvasHost { idx: d, window: Some(group.id) };
+            if let Some(facts) = crate::canvas::document_windows::viewport_facts(app.ctx(), group.id) {
+                let bounds = facts.outer.unwrap_or(facts.inner);
+                if bounds.contains(desktop_p) {
+                    let local_p = desktop_p - facts.inner.min.to_vec2();
+                    if let Some(space) = ToolHost::shown_space(app.ctx(), host.canvas_id())
+                        && space.view.rect.contains(local_p)
+                    {
+                        let at = space.view.to_doc(local_p);
+                        return Some((d, Some([at.x, at.y])));
+                    }
+                    return Some((d, None));
+                }
+            } else if window_rect.contains(p) {
+                if let Some(space) = ToolHost::shown_space(app.ctx(), host.canvas_id())
+                    && space.view.rect.contains(p)
+                {
+                    let at = space.view.to_doc(p);
+                    return Some((d, Some([at.x, at.y])));
+                }
+                return Some((d, None));
+            }
+        }
+    }
+    if crate::jobs_ui::batch_preview_key(app).is_some() || !app.last_canvas_rect.contains(p) {
         return None;
     }
     // The document point under `p` in the view document `d`'s main canvas showed last, rulers' inset included.
@@ -253,21 +424,36 @@ fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 
     match crate::canvas::arranged_cells(app, app.last_canvas_rect) {
         Some(cells) => cells.into_iter().find(|(_, r)| r.contains(p)).map(|(d, _)| (d, doc_point(d))),
         None => {
-            let d = app.session.active_index()?;
+            let d = crate::canvas::document_area::single_canvas_document(app)?;
             Some((d, doc_point(d)))
         }
     }
 }
 
-/// Copy the dragged layers into document `dest`, at document point `at` (see the module docs).
-fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, at: Option<[f64; 2]>) {
+/// Where a layer drag was released.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DropTarget {
+    /// Dropped on the canvas at document-space coordinate `[x, y]`.
+    Canvas([f64; 2]),
+    /// Dropped on the window chrome/frame of a floating document.
+    Frame,
+    /// Dropped on a document tab.
+    Tab,
+}
+
+/// Copy the dragged layers into document `dest`, at target `target` (see the module docs).
+pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, target: DropTarget, shift: bool) {
     let Some(t) = transfer(app, ctx) else { return };
     clear(ctx);
     let docs = app.session.documents();
     let Some(src) = docs.iter().position(|d| d.doc.id == t.source) else { return };
     if dest == src
-        && let Some(at) = at
+        && let DropTarget::Canvas(at) = target
     {
+        if app.session.active_index() != Some(dest) {
+            app.session.set_active(dest);
+        }
+        app.jobs.focus = None;
         if let Some(frame) = crate::frame_tool::frame_at(app, at)
             && let [source] = t.layers.as_slice()
         {
@@ -285,17 +471,23 @@ fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, at: Option<[f
     let same_size = to.doc.size == docs[src].doc.size;
     let mut p = json!({"document": dest, "source": src, "layers": t.layers});
     p["selectionOnly"] = json!(t.selection_only);
-    match at.filter(|_| !ctx.input(|i| i.modifiers.shift)) {
-        Some(at) => match t.grab {
+    match target {
+        DropTarget::Canvas(at) if !shift => match t.grab {
             Some(g) => p["offset"] = json!([(at[0] - g[0]).round(), (at[1] - g[1]).round()]),
             None => p["at"] = json!(at),
         },
-        None => p["center"] = json!(!same_size),
+        DropTarget::Frame => p["center"] = json!(true),
+        DropTarget::Tab | DropTarget::Canvas(_) => p["center"] = json!(!same_size),
     }
     if let Err(e) = app.run("layer.copyToDocument", p) {
         app.ui.status = e;
         app.ui.status_error = true;
+        return;
     }
+    if app.session.active_index() != Some(dest) {
+        app.session.set_active(dest);
+    }
+    app.jobs.focus = None;
 }
 
 /// The dragged layers' name next to the pointer, for a Move-tool transfer.
