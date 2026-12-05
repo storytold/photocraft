@@ -785,6 +785,8 @@ mod cam_no_pixels_alert_tests;
 #[cfg(test)]
 mod dodge_bar_angle_pressure_tests;
 #[cfg(test)]
+mod exposure_refusal_translation_tests;
+#[cfg(test)]
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
