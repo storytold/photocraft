@@ -348,8 +348,9 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
 }
 
 /// A Selection Brush stroke (#20339): the drag's points painted into the selection with the tool's
-/// own brush, Alt held at the press subtracting. A Bitmap document answers with an alert and nothing
-/// is selected.
+/// own brush (Size, Hardness and the options bar's Opacity, #16848). Alt held at the press does the
+/// other of Add and Subtract than the bar shows, as measured. A Bitmap document answers with an
+/// alert and nothing is selected.
 fn selection_brush_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool) {
     use photocraft_engine::selection_brush_cmds::BITMAP_REFUSAL;
     if app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap) {
@@ -360,14 +361,31 @@ fn selection_brush_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: boo
     let xy: Vec<[f64; 2]> = points.iter().map(|q| [q[0], q[1]]).collect();
     let p = json!({
         "points": xy,
-        "size": brush.size.clamp(1.0, 5000.0),
-        "hardness": (brush.hardness * 100.0).clamp(0.0, 100.0),
-        "opacity": (brush.opacity * 100.0).clamp(1.0, 100.0),
-        "mode": if alt { "subtract" } else { "add" },
+        "size": brush.size.round().clamp(1.0, 5000.0),
+        "hardness": (brush.hardness * 100.0).round().clamp(0.0, 100.0),
+        "opacity": (brush.opacity * 100.0).round().clamp(1.0, 100.0),
+        "mode": if selection_brush_subtracts(app) != alt { "subtract" } else { "add" },
     });
     if let Err(e) = app.run("select.brush", p) {
         app.ui.status = e;
         app.ui.status_error = true;
+    }
+    // A Subtract stroke that removed everything puts the bar back on Add.
+    settle_selection_brush_mode(app);
+}
+
+/// Whether the Selection Brush's options bar is on Subtract (#16848): chosen, and the document has
+/// a selection. Without one Subtract is greyed and the bar shows Add.
+pub(crate) fn selection_brush_subtracts(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.selection_brush_subtract && crate::tool_feedback::has_selection(app)
+}
+
+/// Puts the Selection Brush's bar back on Add once the selection is gone (Deselect, or a Subtract
+/// stroke that removed everything), as the reference application does: a later selection does not
+/// bring Subtract back.
+pub(crate) fn settle_selection_brush_mode(app: &mut PhotocraftApp) {
+    if app.ui.tool_options.selection_brush_subtract && !crate::tool_feedback::has_selection(app) {
+        app.ui.tool_options.selection_brush_subtract = false;
     }
 }
 

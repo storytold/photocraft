@@ -72,6 +72,8 @@ impl PhotocraftApp {
         self.last_frame_time = now;
         self.sync_views();
         crate::brush_picker::note_recent(self);
+        // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
+        crate::retouch_ui::settle_selection_brush_mode(self);
         crate::memory_warning::tick(self, now);
         self.check_gpu(ctx);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]

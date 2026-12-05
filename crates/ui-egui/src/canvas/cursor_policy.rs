@@ -39,10 +39,12 @@ pub(crate) fn brush_tip_centre(tool: Tool, option: bool, show_crosshair: bool) -
 /// from a selection (#16822). ⇧ alone and no selection keep the plain ring, as in the reference;
 /// ⇧⌥, Control+⌥ (the brush-resize drag) and the options bar's mode were not measured and keep it
 /// too. The Selection Brush's ring always has a mark: "+", or "−" while ⌥ subtracts, with or
-/// without a selection; ⇧ doesn't change it (#20339). `None` for any other tool.
+/// without a selection; ⇧ doesn't change it (#20339). On the bar's Subtract the marks swap, as a
+/// stroke does: ⌥ then adds (#16848). `None` for any other tool.
 pub(crate) fn quick_selection_badge(app: &PhotocraftApp, mods: Mods) -> Option<CursorBadge> {
     if app.ui.tool == Tool::SelectionBrush {
-        return Some(if mods.alt { CursorBadge::Subtract } else { CursorBadge::Add });
+        let subtract = crate::retouch_ui::selection_brush_subtracts(app) != mods.alt;
+        return Some(if subtract { CursorBadge::Subtract } else { CursorBadge::Add });
     }
     (app.ui.tool == Tool::QuickSelection && mods.alt && !mods.shift && !mods.ctrl && super::tool_feedback::has_selection(app)).then_some(CursorBadge::Subtract)
 }
