@@ -87,3 +87,44 @@ fn set_brush_keeps_the_one_percent_minimum() {
     a.run("tools.setBrush", json!({"brush": {"opacity": 0}})).unwrap();
     assert_eq!(a.session.tools.brush.opacity, 0.01, "nested brush.opacity 0 floors to 1 %");
 }
+
+fn drag_to_zero(a: &mut Box<PhotocraftApp>) {
+    readout(a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
+    readout(a, ToolEvent::Move { x: 100.0, y: -350.0, pressure: 1.0 });
+    readout(a, ToolEvent::Up { x: 100.0, y: -350.0 });
+    assert_eq!(a.session.tools.brush.opacity, 0.0, "the drag reached 0 %");
+}
+
+#[test]
+fn a_stored_zero_survives_edits_that_do_not_set_opacity() {
+    let mut a = app();
+    drag_to_zero(&mut a);
+    a.run("tools.setBrush", json!({"brush": {"size": 25}})).unwrap();
+    assert_eq!(a.session.tools.brush.opacity, 0.0, "a size edit keeps the stored 0 %");
+    a.run("tools.setBrush", json!({"brush": {"flow": 0.5}, "coalesce": "flow"})).unwrap();
+    assert_eq!(a.session.tools.brush.opacity, 0.0, "a Flow edit keeps the stored 0 %");
+    a.run("tools.setBrush", json!({"opacity": 0})).unwrap();
+    assert!(a.session.tools.brush.opacity > 0.0, "an explicit opacity still floors");
+}
+
+#[test]
+fn escape_restores_a_starting_zero_opacity() {
+    let mut a = app();
+    drag_to_zero(&mut a);
+    readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
+    readout(&mut a, ToolEvent::Move { x: 100.0, y: 90.0, pressure: 1.0 });
+    assert!(a.session.tools.brush.opacity > 0.0, "the drag raised the opacity");
+    testing::key(&mut a, egui::Key::Escape, Modifiers::NONE);
+    assert_eq!(a.session.tools.brush.opacity, 0.0, "Escape puts back 0 %, not the 1 % floor");
+}
+
+#[test]
+fn a_coalesced_drag_that_ends_at_zero_replays_to_zero() {
+    let mut a = app();
+    drag_to_zero(&mut a);
+    let (id, params) = a.session.journal.last().cloned().expect("journal entry");
+    assert_eq!(id, "tools.setBrush");
+    a.run("tools.setBrush", json!({"brush": {"opacity": 1.0}})).unwrap();
+    a.run(&id, params).unwrap();
+    assert_eq!(a.session.tools.brush.opacity, 0.0, "replaying the folded drag lands on 0 %");
+}
