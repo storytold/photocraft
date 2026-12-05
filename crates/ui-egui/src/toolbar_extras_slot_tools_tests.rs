@@ -131,6 +131,18 @@ fn a_right_click_selects_and_lists_edit_toolbar_then_every_extra_tool() {
 }
 
 #[test]
+fn escape_closes_the_flyout() {
+    let mut h = harness(&["Frame", "Count"]);
+    let (at, _) = button(&h, EDIT);
+    press(&mut h, at, PointerButton::Secondary);
+    assert!(!rows(&h).is_empty(), "the right click opens the flyout");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert!(rows(&h).is_empty(), "Escape closes it");
+    assert!(!h.state().ui.toolbar_drawer, "and opens nothing");
+}
+
+#[test]
 fn without_extra_tools_a_click_opens_the_drawer() {
     let mut h = harness(&[]);
     assert!(extra_tools(&h.state().session.prefs().toolbar).is_empty());
