@@ -59,7 +59,8 @@ fn paint_mixer_brush_with_the_content_targeted_returns_an_error() {
     let target = crate::canvas::paint_target(&app);
     assert_eq!(target, json!("pixels"));
     let err = app.session.execute("paint.mixerBrush", json!({"points": [[32.0, 32.0, 1.0]], "target": target})).unwrap_err().to_string();
-    assert!(err.contains("not directly editable") || err.contains("not a pixel layer"), "refusal names the content: {err}");
+    // The engine's own text: "not a pixel layer" on this base, the alert's wording once the engine refusal of #19550 is in.
+    assert!(err == "not a pixel layer" || err == CONTENT_ALERT, "refusal is the engine's exact text: {err}");
     assert_eq!(mask_level(&app, 32, 32), before_mask);
     assert_eq!(steps(&app), before);
 }
