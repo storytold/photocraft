@@ -2,7 +2,7 @@
 //! smart guides and the offset readout of its box as if it moved (snapped), and says "locked" only on release, with
 //! the guides kept until the alert closes. The Background of a document with other layers draws no guides and also
 //! says it on release; a click says nothing, and the linked-layers alert keeps its text. A layer with a mask or effects
-//! was not measured and keeps the message at the first move.
+//! and zooms other than 100 % were not measured and keep the message at the first move.
 
 use craft::behavior::Axis;
 use craft::behavior::geometry::SnapLine;
@@ -28,12 +28,19 @@ fn test_document() -> (Box<PhotocraftApp>, LayerId) {
         app.run("edit.fill", json!({"color": color})).unwrap();
     }
     app.run("select.deselect", json!({})).unwrap();
+    set_zoom(&mut app, 1.0);
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_auto_select = false;
     app.ui.extras.snap = true;
     app.ui.view.show.smart_guides = true;
     let b = app.session.active().unwrap().active_layer.unwrap();
     (app, b)
+}
+
+/// The active view's zoom, `1.0` being 100%.
+fn set_zoom(app: &mut PhotocraftApp, zoom: f32) {
+    let i = app.session.active_index().unwrap();
+    app.ui.views[i].zoom = zoom;
 }
 
 fn lock(app: &mut PhotocraftApp, id: LayerId, all: bool) {
@@ -150,6 +157,15 @@ fn a_locked_group_keeps_no_start_box_guide_the_drag_did_not_show() {
     tool_event(&mut app, ToolEvent::Up { x: 675.0, y: 480.0 }, m);
     let held = idle_lines(&mut app);
     assert!(!vertical_at(&held, 600.0), "the alert keeps only lines the drag showed: {held:?}");
+}
+
+#[test]
+fn other_zooms_keep_the_alert_at_the_first_move() {
+    let (mut app, b) = test_document();
+    lock(&mut app, b, false);
+    set_zoom(&mut app, 2.0);
+    let (_, open) = drag(&mut app, [675.0, 460.0], -100.0);
+    assert_eq!(open, [crate::move_lock::MESSAGE], "measured at 100 % only: elsewhere the message at the first move");
 }
 
 #[test]
