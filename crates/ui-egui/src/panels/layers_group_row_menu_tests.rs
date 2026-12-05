@@ -98,11 +98,15 @@ fn setup() -> Doc {
     painted(&mut app, "Deep");
     app.run("layer.groupLayers", json!({"name": "Nested"})).unwrap();
     let nested = active(&app);
+    // Group Layers opens a one-layer group; the fixture starts from closed groups.
+    app.run("layer.setExpanded", json!({"layer": nested.0, "expanded": false})).unwrap();
     app.run("layer.groupLayers", json!({"name": "Holder"})).unwrap();
     let holder = active(&app);
+    app.run("layer.setExpanded", json!({"layer": holder.0, "expanded": false})).unwrap();
     painted(&mut app, "Inner");
     app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
     let group = active(&app);
+    app.run("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
     let pixel = painted(&mut app, "Pix");
     app.run("type.create", json!({"x": 6, "y": 60, "text": "Hi", "size": 10})).unwrap();
     let typed = active(&app);

@@ -87,9 +87,12 @@ fn setup() -> Doc {
     painted(&mut app, "A");
     app.run("layer.groupLayers", json!({"name": "G1"})).unwrap();
     let first = active(&app);
+    // Group Layers opens a one-layer group; close each so the next layers land at the root.
+    app.run("layer.setExpanded", json!({"layer": first.0, "expanded": false})).unwrap();
     painted(&mut app, "B");
     app.run("layer.groupLayers", json!({"name": "G2"})).unwrap();
     let second = active(&app);
+    app.run("layer.setExpanded", json!({"layer": second.0, "expanded": false})).unwrap();
     let pixel = painted(&mut app, "Pix");
     let other = painted(&mut app, "Other");
     Doc { app, first, second, pixel, other }

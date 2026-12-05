@@ -69,6 +69,8 @@ fn with_group() -> (Box<PhotocraftApp>, LayerId) {
     app.run("select.deselect", json!({})).unwrap();
     app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
     let group = active(&app);
+    // Group Layers opens a one-layer group; the fixture starts from a closed one.
+    app.run("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
     (app, group)
 }
 
