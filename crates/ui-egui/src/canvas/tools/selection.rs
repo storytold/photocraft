@@ -747,7 +747,18 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 Tool::SingleColumnMarquee => (params["line"], params["antiAlias"]) = (json!("column"), json!(false)),
                 _ => {}
             }
-            run(app, "select.rect", params);
+            match app.run("select.rect", params) {
+                Ok(reply) if ellipse && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
+                    // The engine checks the final combined mask once; the warning keeps both
+                    // that selection and its already committed History state.
+                    crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
+                }
+                Err(error) => {
+                    app.ui.status = error;
+                    app.ui.status_error = true;
+                }
+                _ => {}
+            }
         }
         SelectionShape::Polygon(points) => {
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
@@ -771,6 +782,10 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "../../marquee_half_selected_warning_tests.rs"]
+mod marquee_half_selected_warning_tests;
 
 /// Turns what the selection tools reported during the run into engine commands, in order. Each tool's events are
 /// taken once, so a second pass in the same frame finds nothing left to run.
