@@ -17,6 +17,12 @@
 //! above. Manual Refresh keeps the analysed pixels (`Finder::basis`) across the pointer leaving,
 //! a tool switch and selection-only changes; it analyses nothing until Refresh is clicked
 //! ([`refresh`]): not on the first hover, on another document, or after a pixel edit.
+//!
+//! Show all objects (#18430, the bar's square toggle): every object the finder detects is tinted at
+//! once, with no pointer over the canvas needed. `find_all_objects` runs once per finder on a
+//! worker thread, like the hover lookup, and the objects are drawn as one hover mask together with
+//! the object under the pointer. It is a preview only: nothing in the document changes. A switch to
+//! another tool turns the toggle off ([`show_all_ends_with_tool`]).
 
 use photocraft_engine::smartselect_cmds::SmartSelectExt;
 use std::sync::Arc;
@@ -28,7 +34,7 @@ use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_algo::selection::Region;
 use photocraft_doc::{DocId, Document, LayerId};
-use photocraft_engine::smartselect_cmds::{find_object, plain_group_active, point_reports_sampled_pixels_error, sampled_target};
+use photocraft_engine::smartselect_cmds::{find_all_objects, find_object, plain_group_active, point_reports_sampled_pixels_error, sampled_target};
 
 use crate::PhotocraftApp;
 use crate::canvas::tools::in_gesture;
@@ -48,6 +54,15 @@ struct Job {
     rx: std::sync::mpsc::Receiver<Found>,
 }
 
+/// Every object of the sampled pixels (Show all objects, #18430).
+type AllObjects = Arc<[Arc<Region>]>;
+
+/// The Show all objects lookup running off the UI thread.
+struct AllJob {
+    doc: Arc<Document>,
+    rx: std::sync::mpsc::Receiver<Vec<Region>>,
+}
+
 /// The hover state of the active document (`PhotocraftApp::object_finder`).
 pub(crate) struct Finder {
     doc: DocId,
@@ -65,6 +80,11 @@ pub(crate) struct Finder {
     mask: Option<(Arc<Region>, HoverMask)>,
     /// The document whose pixels were last analysed (Manual Refresh compares against it).
     basis: Arc<Document>,
+    /// Show all objects: the lookup of every object while it runs, then what it found.
+    all_job: Option<AllJob>,
+    all: Option<AllObjects>,
+    /// The one hover mask of `all` and the hovered object, with the hovered object it was made with.
+    all_mask: Option<(Option<Arc<Region>>, HoverMask)>,
 }
 
 /// What [`update`] decided.
@@ -72,6 +92,8 @@ pub(crate) struct Finder {
 pub(crate) struct Update {
     /// The object to highlight.
     pub shown: Option<Arc<Region>>,
+    /// Show all objects: every object found, once the lookup is done.
+    pub all: Option<AllObjects>,
     /// A lookup is pending or running: a repaint is already asked for.
     #[cfg(test)]
     pub busy: bool,
@@ -173,27 +195,23 @@ fn mask_of(serials: &mut craft::ui::primitives::Serials, r: &Region) -> HoverMas
 /// While the rest has not yet lasted [`DEBOUNCE`] it asks `ctx` for one repaint at its end.
 pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: bool, now: f64, ctx: &egui::Context) -> Update {
     let at = at.filter(|p| p[0].is_finite() && p[1].is_finite());
-    let (Some(at), true) = (at, active(app, pressed)) else {
+    // Show all objects needs no pointer over the canvas (#18430).
+    let show_all = app.ui.tool_options.object_show_all_objects;
+    if !active(app, pressed) || (at.is_none() && !show_all) {
         idle(app);
         return Update::default();
-    };
+    }
     let Some(st) = app.session.active() else { return Update::default() };
     let all_layers = app.ui.tool_options.sample_all.object_selection;
     let target = sampled_target(&st.doc, st.active_layer, all_layers);
     let (doc, revision, layer) = (st.doc.id, st.revision, st.active_layer);
-    let px = [at[0].floor() as i32, at[1].floor() as i32];
     let fresh = app.object_finder.as_ref().is_some_and(|f| f.doc == doc && f.revision == revision && f.target == target && f.all_layers == all_layers);
     let doc_arc = Arc::clone(&st.doc);
     // A plain group's click commits the whole canvas (#12863): a settled highlight on a
     // composite object under the pointer would name an object the click does not select, so
     // hover shows nothing in exactly that state (#15472 review).
     if plain_group_active(&app.session, all_layers) {
-        return Update {
-            shown: None,
-            #[cfg(test)]
-            busy: false,
-            hint: None,
-        };
+        return Update::default();
     }
     if !fresh {
         let manual = app.ui.tool_options.object_finder_mode == ObjectFinderMode::Manual;
@@ -212,18 +230,42 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
             _ => app.object_finder = start(app),
         }
     }
+    let Some(f) = app.object_finder.as_mut() else { return Update::default() };
+    let all = if show_all {
+        advance_all(f, &doc_arc, layer, all_layers, ctx)
+    } else {
+        f.all_job = None;
+        f.all = None;
+        f.all_mask = None;
+        None
+    };
+    #[cfg(test)]
+    let all_busy = f.all_job.is_some();
+    let Some(at) = at else {
+        // Show all objects with the pointer off the canvas: no object under it.
+        f.shown = None;
+        f.mask = None;
+        f.job = None;
+        return Update {
+            all,
+            #[cfg(test)]
+            busy: all_busy,
+            ..Update::default()
+        };
+    };
+    let px = [at[0].floor() as i32, at[1].floor() as i32];
     // The click answers #5246's error at exactly the points the shared predicate names; the
     // hover hints there, and nowhere else on the canvas (#15472 review).
     let here = photocraft_geom::Rect::from_xywh(px[0], px[1], 1, 1);
     if doc_arc.bounds().contains(px[0], px[1]) && point_reports_sampled_pixels_error(&doc_arc, layer, all_layers, here) {
         return Update {
-            shown: None,
+            all,
             #[cfg(test)]
-            busy: false,
+            busy: all_busy,
             hint: Some(empty_layer_hint()),
+            ..Update::default()
         };
     }
-    let Some(f) = app.object_finder.as_mut() else { return Update::default() };
     if f.at != px {
         f.at = px;
         f.since = now;
@@ -268,12 +310,81 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
         craft::ui::runtime::frame::request_repaint_after(ctx, DEBOUNCE - (now - f.since));
     }
     #[cfg(test)]
-    let busy = f.job.is_some() || resting;
+    let busy = f.job.is_some() || resting || all_busy;
     Update {
         shown: f.shown.clone(),
+        all,
         #[cfg(test)]
         busy,
         hint: None,
+    }
+}
+
+/// Show all objects: takes a finished lookup of every object (only for the pixels it was computed
+/// from) or starts one, and gives what the finder has found so far (`None` while it runs).
+fn advance_all(f: &mut Finder, doc: &Arc<Document>, layer: Option<LayerId>, all_layers: bool, ctx: &egui::Context) -> Option<AllObjects> {
+    if let Some(job) = &f.all_job {
+        match job.rx.try_recv() {
+            Ok(found) => {
+                if photocraft_engine::layer_multi_cmds::same_pixels(&job.doc, doc) {
+                    f.all = Some(found.into_iter().map(Arc::new).collect());
+                    f.all_mask = None;
+                }
+                f.all_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            // No thread, or the lookup failed: show nothing rather than retry every frame.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                f.all = Some(Arc::from([]));
+                f.all_job = None;
+            }
+        }
+    }
+    if f.all.is_none() && f.all_job.is_none() {
+        f.all_job = Some(spawn_all(Arc::clone(doc), layer, all_layers, ctx.clone()));
+    }
+    f.all.clone()
+}
+
+/// Starts the lookup of every object; the job asks `ctx` for a repaint when it has sent its result.
+fn spawn_all(doc: Arc<Document>, layer: Option<LayerId>, all_layers: bool, ctx: egui::Context) -> AllJob {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let work = {
+        let doc = Arc::clone(&doc);
+        move || {
+            let _ = tx.send(find_all_objects(&doc, layer, all_layers));
+            ctx.request_repaint();
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let spawned = std::thread::Builder::new().name("object-finder-all".into()).spawn(work);
+        if spawned.is_err() {
+            // No thread: the receiver reports Disconnected.
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    work();
+    AllJob { doc, rx }
+}
+
+/// The one hover mask of every object in `all` and `hovered`, `None` when there is none.
+fn mask_of_all(serials: &mut craft::ui::primitives::Serials, all: &[Arc<Region>], hovered: Option<&Arc<Region>>) -> Option<HoverMask> {
+    let regions: Vec<&Region> = all.iter().chain(hovered).map(|r| &**r).collect();
+    let b = regions.iter().map(|r| r.bbox).reduce(|a, b| a.union(&b))?;
+    let at = |x: f64, y: f64| {
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        regions.iter().map(|r| r.at(x, y)).fold(0.0, f32::max)
+    };
+    Some(HoverMask::sampled(serials, Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)), at))
+}
+
+/// Show all objects lives with the Object Selection tool (#18430): the frame after another tool is
+/// picked (toolbar, key, automation) finds it off, so coming back to the tool finds it off. A
+/// tool held only while its key is down is no switch.
+pub(crate) fn show_all_ends_with_tool(app: &mut PhotocraftApp) {
+    if app.ui.tool_options.object_show_all_objects && crate::tool_memory::selected(app) != Tool::ObjectSelection {
+        app.ui.tool_options.object_show_all_objects = false;
     }
 }
 
@@ -343,6 +454,9 @@ fn start(app: &PhotocraftApp) -> Option<Finder> {
         shown: None,
         mask: None,
         basis: Arc::clone(&st.doc),
+        all_job: None,
+        all: None,
+        all_mask: None,
     })
 }
 
@@ -361,14 +475,30 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
         None if app.ui.status == empty_layer_hint() => app.ui.status.clear(),
         _ => {}
     }
-    if up.shown.is_none() {
+    if up.shown.is_none() && up.all.is_none() {
         return;
     }
     let Some(look) = overlay_look(&app.ui.tool_options) else { return };
     if !overlay_draws(&look) {
         return;
     }
-    let Some((_, mask)) = app.object_finder.as_ref().and_then(|f| f.mask.as_ref()) else { return };
+    let Some(f) = app.object_finder.as_mut() else { return };
+    let mask = match &up.all {
+        // Show all objects: every object and the one under the pointer, as one mask.
+        Some(all) => {
+            let current = f.all_mask.as_ref().is_some_and(|(h, _)| match (h, &up.shown) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            });
+            if !current {
+                f.all_mask = mask_of_all(&mut app.texture_serials, all, up.shown.as_ref()).map(|m| (up.shown.clone(), m));
+            }
+            f.all_mask.as_ref().map(|(_, m)| m)
+        }
+        None => f.mask.as_ref().map(|(_, m)| m),
+    };
+    let Some(mask) = mask else { return };
     // Shown at the body's rect: the control measures no size of its own, so `show` would place it
     // at an empty rect and the tint would never paint.
     HoverOutline::new(tl!("Object Finder"), Some(HoverShape::Mask(mask.clone())))

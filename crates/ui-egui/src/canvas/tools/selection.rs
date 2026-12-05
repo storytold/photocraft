@@ -39,6 +39,9 @@ pub(crate) struct SelectionTools {
     pub(crate) wand: WandState,
     /// The refusal message of the running pixel drag has been shown (it shows once per drag, at the first move).
     lock_prompted: bool,
+    /// A plain New-mode line press may deselect on a click. Floating pieces keep their drop
+    /// behavior, and the framework's release events still decide whether this was a click.
+    line_click_deselect: bool,
 }
 
 impl Default for SelectionTools {
@@ -51,6 +54,7 @@ impl Default for SelectionTools {
             magnetic: MagneticLassoTool::new(PcEdges::default()),
             wand: WandState::default(),
             lock_prompted: false,
+            line_click_deselect: false,
         }
     }
 }
@@ -348,6 +352,20 @@ impl SelectionPass<'_> {
     }
 }
 
+/// The measured click concerns an already selected complete row/column, not a line merely
+/// crossing another selection. Check only that line once at the press, stopping at its first gap.
+fn selected_line(probe: &PcSelection, kind: MarqueeKind, at: Point) -> bool {
+    let size = probe.size();
+    if !at.x.is_finite() || !at.y.is_finite() || at.x < 0.0 || at.y < 0.0 || at.x >= f64::from(size.width) || at.y >= f64::from(size.height) {
+        return false;
+    }
+    match kind {
+        MarqueeKind::SingleRow => (0..size.width).all(|x| probe.inside_selection(Point::new(f64::from(x) + 0.5, at.y))),
+        MarqueeKind::SingleColumn => (0..size.height).all(|y| probe.inside_selection(Point::new(at.x, f64::from(y) + 0.5))),
+        _ => false,
+    }
+}
+
 impl CanvasTool for SelectionPass<'_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.with(|t| t.each_pass(cx));
@@ -356,6 +374,13 @@ impl CanvasTool for SelectionPass<'_> {
     /// A press that does not drag the piece's pixels drops a floating piece where it is first; the probe is then
     /// taken again, so the tool sees the document without the piece.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        let kind = self.state.borrow().marquee.marquee_kind();
+        self.state.borrow_mut().line_click_deselect = self.which == Which::Marquee
+            && self.bar == SelectionOperation::New
+            && pointer.button == PointerButton::Primary
+            && pointer.mods == Mods::NONE
+            && !self.probe.floating()
+            && cx.space().is_some_and(|space| selected_line(&self.probe, kind, space.view.to_doc(pointer.pos)));
         if pointer.button == PointerButton::Primary
             && self.probe.floating()
             && let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos))
@@ -374,6 +399,7 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.state.borrow_mut().line_click_deselect &= pointer.mods == Mods::NONE;
         self.with(|t| t.release(pointer, cx));
     }
 
@@ -382,6 +408,7 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.state.borrow_mut().line_click_deselect = false;
         self.with(|t| t.cancel(reason, cx));
     }
 
@@ -624,7 +651,21 @@ mod lasso_backspace_drag_tests;
 /// taken once, so a second pass in the same frame finds nothing left to run.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _response: &ToolHostResponse) {
     let marquee = marquee_tool(state.marquee.marquee_kind());
-    for event in state.marquee.take_events() {
+    let mut events = state.marquee.take_events().into_iter().peekable();
+    while let Some(event) = events.next() {
+        // The pinned line marquee identifies an inside click as a dismissed outline drag,
+        // then a line Commit. A real drag returning to its start has only the cancellation;
+        // consume the pair rather than guessing from rounded movement or snapped geometry.
+        if state.line_click_deselect
+            && matches!(&event, SelectEvent::DragSelection(EditEvent::Cancel { reason: CancelReason::Dismissed, .. }))
+            && matches!(events.peek(), Some(SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }))
+        {
+            apply(app, &mut state.lock_prompted, marquee, event);
+            let _ = events.next();
+            deselect(app);
+            state.line_click_deselect = false;
+            continue;
+        }
         apply(app, &mut state.lock_prompted, marquee, event);
     }
     for event in state.lasso.take_events() {
@@ -643,6 +684,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
     // PLAN: assumed `magnetic_lasso_ui::store(app: &mut PhotocraftApp, tool: &MagneticLassoTool<PcEdges>)` (tools-w64).
     magnetic_lasso_ui::store(app, &state.magnetic);
 }
+
+#[cfg(test)]
+#[path = "../../single_line_marquee_click_deselect_tests.rs"]
+mod single_line_marquee_click_deselect_tests;
 
 fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: SelectEvent) {
     match event {

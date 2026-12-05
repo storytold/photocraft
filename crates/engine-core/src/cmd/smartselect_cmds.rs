@@ -404,6 +404,107 @@ pub fn find_object(doc: &Document, layer: Option<LayerId>, all_layers: bool, x: 
     with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_at(smp, doc.bounds(), x, y, grabcut::OBJECT_AT_WORK_PX))
 }
 
+/// Seeds per side of the grid [`find_all_objects`] looks objects up from.
+pub const ALL_OBJECTS_GRID: i32 = 12;
+
+/// Show all objects (#18430): every object the Object Finder detects in the sampled pixels at
+/// once, each as [`find_object`] would find it from a point inside it. The points are the centres
+/// of an [`ALL_OBJECTS_GRID`]-square grid over the canvas; a point inside an object already found,
+/// on a transparent pixel, or of the colour of a point that found nothing (the background) looks
+/// nothing up. Pure, for a worker thread like [`find_object`].
+pub fn find_all_objects(doc: &Document, layer: Option<LayerId>, all_layers: bool) -> Vec<Region> {
+    with_doc_sampler(doc, layer, all_layers, |smp, doc| {
+        let canvas = doc.bounds();
+        let mut found: Vec<Region> = Vec::new();
+        if canvas.width() < 4 || canvas.height() < 4 {
+            return found;
+        }
+        // Every lookup starts with the same whole-canvas working copy: read it once.
+        let smp = CanvasMemo { inner: smp, canvas, scaled: std::sync::Mutex::new(None) };
+        let n = ALL_OBJECTS_GRID;
+        let (cw, ch) = (canvas.width() as f32 / n as f32, canvas.height() as f32 / n as f32);
+        // The colours of the points that found nothing.
+        let mut misses: Vec<[f32; 4]> = Vec::new();
+        for gy in 0..n {
+            for gx in 0..n {
+                let (x, y) = (canvas.x0 as f32 + (gx as f32 + 0.5) * cw, canvas.y0 as f32 + (gy as f32 + 0.5) * ch);
+                let (px, py) = (x.floor() as i32, y.floor() as i32);
+                if found.iter().any(|r| r.at(px, py) >= 0.5) || !grabcut::can_seed_object(&smp, canvas, px, py) {
+                    continue;
+                }
+                let Some(colour) = smp.rgba(Rect::from_xywh(px, py, 1, 1)).first().copied() else { continue };
+                if misses.iter().any(|m| m.iter().zip(&colour).all(|(a, b)| (a - b).abs() <= BACKGROUND_MATCH)) {
+                    continue;
+                }
+                match grabcut::object_at(&smp, canvas, x, y, grabcut::OBJECT_AT_WORK_PX) {
+                    Some(r) if !mostly_found(&r, &found) => found.push(r),
+                    Some(_) => {}
+                    None => misses.push(colour),
+                }
+            }
+        }
+        found
+    })
+}
+
+/// How far apart (per channel, 0..1) two colours may be for a point of the one to count as the
+/// background a point of the other found: about two levels of 255.
+const BACKGROUND_MATCH: f32 = 2.0 / 255.0;
+
+/// Whether `r` is an object already found again: most of it covered by `found`, or a sliver of
+/// an object's soft rim (a point on the rim finds the few pixels just outside the half-covered
+/// ones) lying inside a found object's box and a tenth of its size or less.
+fn mostly_found(r: &Region, found: &[Region]) -> bool {
+    let filled = |r: &Region| r.mask.iter().filter(|m| **m >= 128).count();
+    let rim = |f: &Region| {
+        let b = Rect::new(f.bbox.x0 - 2, f.bbox.y0 - 2, f.bbox.x1 + 2, f.bbox.y1 + 2);
+        b.intersect(&r.bbox) == r.bbox && filled(r) * 10 <= filled(f)
+    };
+    if found.iter().any(rim) {
+        return true;
+    }
+    // Every 4th pixel each way is enough to tell an object found twice from a new one.
+    let (mut inside, mut covered) = (0usize, 0usize);
+    for y in (r.bbox.y0..r.bbox.y1).step_by(4) {
+        for x in (r.bbox.x0..r.bbox.x1).step_by(4) {
+            if r.at(x, y) >= 0.5 {
+                inside += 1;
+                covered += usize::from(found.iter().any(|f| f.at(x, y) >= 0.5));
+            }
+        }
+    }
+    covered * 2 > inside
+}
+
+/// A sampler that keeps the downsampled copy of the whole canvas, which every
+/// [`grabcut::object_at`] of [`find_all_objects`] reads first.
+struct CanvasMemo<'a> {
+    inner: &'a dyn Sampler,
+    canvas: Rect,
+    scaled: std::sync::Mutex<Option<(usize, Vec<[f32; 4]>)>>,
+}
+
+impl Sampler for CanvasMemo<'_> {
+    fn rgba(&self, r: Rect) -> Vec<[f32; 4]> {
+        self.inner.rgba(r)
+    }
+
+    fn rgba_scaled(&self, r: Rect, step: usize) -> Vec<[f32; 4]> {
+        if r != self.canvas {
+            return self.inner.rgba_scaled(r, step);
+        }
+        let Ok(mut memo) = self.scaled.lock() else { return self.inner.rgba_scaled(r, step) };
+        match memo.as_ref() {
+            Some((s, px)) if *s == step => px.clone(),
+            _ => {
+                let px = self.inner.rgba_scaled(r, step);
+                *memo = Some((step, px.clone()));
+                px
+            }
+        }
+    }
+}
+
 /// Most objects remembered by [`ObjectFinderCache`].
 pub const OBJECT_FINDER_ENTRIES: usize = 12;
 
