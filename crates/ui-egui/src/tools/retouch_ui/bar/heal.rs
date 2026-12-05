@@ -6,6 +6,7 @@ use craft::ui::choice::{Checkbox, Radio, RadioGroup, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, bind_tracked};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
+use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::text::RangeAlert;
 use photocraft_engine::presets::PresetsExt;
@@ -52,12 +53,14 @@ pub(super) fn string_entries(items: &[(&str, &str)]) -> Vec<Entry<String>> {
     items.iter().map(|(value, label)| Entry::new((*value).to_owned(), (*label).to_owned())).collect()
 }
 
-/// A radio group over a string option.
+/// A radio group over a string option, laid out on one line so the options bar does not clip the choices (#16337).
 fn radios(ui: &mut egui::Ui, label: &str, value: Bind<'_, String>, items: &[(&str, &str)]) {
     RadioGroup::new(label.to_owned(), value).show(ui, |ui, _| {
-        for (v, l) in items {
-            Radio::new((*v).to_owned()).label((*l).to_owned()).show(ui);
-        }
+        Row::new().show(ui, |ui, _| {
+            for (v, l) in items {
+                Radio::new((*v).to_owned()).label((*l).to_owned()).show(ui);
+            }
+        });
     });
 }
 
@@ -131,13 +134,15 @@ pub(super) fn content_aware_move(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> 
 
 /// Spot Healing's options.
 pub(super) fn spot_healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let (spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_type, sample_all.spot_healing);
-    radios(
-        ui,
-        tl!("Type"),
-        spot_type,
-        &[("contentAware", tl!("Content-Aware")), ("createTexture", tl!("Create Texture")), ("proximityMatch", tl!("Proximity Match"))],
-    );
+    let (mut spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_type, sample_all.spot_healing);
+    Field::new(tl!("Type")).show(ui, |ui, _| {
+        radios(
+            ui,
+            tl!("Type"),
+            spot_type.reborrowed(),
+            &[("contentAware", tl!("Content-Aware")), ("createTexture", tl!("Create Texture")), ("proximityMatch", tl!("Proximity Match"))],
+        );
+    });
     Divider::vertical().show(ui);
     check(ui, tl!("Sample All Layers"), sample_all, true, None);
     None

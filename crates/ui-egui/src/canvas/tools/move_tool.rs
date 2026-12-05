@@ -9,15 +9,18 @@
 
 use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
+use crate::canvas::snap_ui;
 use crate::state::Tool;
-use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds};
+use craft::behavior::geometry::{ConstrainStyle, Directions, EqualGap, MoveGesture, SnapKinds, SnapLine, SnapTargets};
 use craft::behavior::kurbo::{self, Point};
-use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
+use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, Snap, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft::ui::canvas_controls::Measure;
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::float_cmds::Floating;
+use photocraft_engine::snap::{PointTypeGuides, point_type_guides};
 use serde_json::json;
 
 /// What a press of the Move tool started.
@@ -42,6 +45,8 @@ struct Run {
     start: [f64; 2],
     /// The moved layers' (or selected pixels') box at the press, in document units.
     box_rect: Option<[f64; 4]>,
+    /// The baseline origin and fractional glyph edges for a single moving point-type layer.
+    type_guides: Option<PointTypeGuides>,
     /// The whole-pixel offset so far, as a vector.
     delta: [f64; 2],
     /// The same offset as the release commits it.
@@ -59,7 +64,19 @@ struct Run {
 
 impl Run {
     fn plain(kind: Kind, start: [f64; 2]) -> Self {
-        Run { kind, gesture: None, start, box_rect: None, delta: [0.0; 2], offset: (0, 0), moved: false, prompted: false, floating_before: None, picked: false }
+        Run {
+            kind,
+            gesture: None,
+            start,
+            box_rect: None,
+            type_guides: None,
+            delta: [0.0; 2],
+            offset: (0, 0),
+            moved: false,
+            prompted: false,
+            floating_before: None,
+            picked: false,
+        }
     }
 }
 
@@ -178,6 +195,13 @@ fn moving_box(app: &PhotocraftApp, pixels: bool) -> Option<[f64; 4]> {
         .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
 }
 
+fn moving_type_guides(app: &PhotocraftApp) -> Option<PointTypeGuides> {
+    let st = app.session.active()?;
+    let movers = photocraft_engine::layer_multi_cmds::move_targets(&st.doc, st.selected_layers());
+    let [id] = movers.as_slice() else { return None };
+    point_type_guides(&st.doc, st.doc.layer(*id)?)
+}
+
 /// The press: Auto-Select's pick, the refusals, then the kind of drag it starts.
 fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainStyle) -> (ToolAction, Option<Run>) {
     // The Cmd stand-in for a painting tool, or the Move tool itself.
@@ -284,6 +308,7 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
     let mut run = Run::plain(Kind::Layers, p);
     run.gesture = Some(gesture);
     run.box_rect = moving_box(app, false);
+    run.type_guides = moving_type_guides(app);
     run.picked = picked;
     (ToolAction::Claimed, Some(run))
 }
@@ -297,13 +322,99 @@ const EXACT: f64 = 1e-6;
 /// or the suspend key held draws none.
 fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods, moving_pixels: bool) {
     let Some(idx) = app.session.active_index() else { return };
-    let options = crate::canvas::snap_ui::options(app);
+    let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
         return;
     }
     let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, moving_pixels);
     let (_, lines) = targets.snap_rect_of(moved, EXACT, SnapKinds::ALL);
     cx.add_snapped(lines);
+}
+
+/// With View › Snap and Smart Guides on, the equal gaps `moved` (the box at the offset the drag commits) makes with the
+/// layers beside it in a row or a column, as the reference application marks them: an arrow across each gap with its
+/// length in the ruler unit beside it (#16854, #19830). The suspend key held marks none; Snap off is not measured and marks
+/// none either.
+fn equal_gaps(app: &PhotocraftApp, moved: kurbo::Rect, mods: Mods) -> Vec<Measure> {
+    let Some(idx) = app.session.active_index() else { return Vec::new() };
+    let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
+    if !options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
+        return Vec::new();
+    }
+    let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
+    let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
+    let ur = &app.session.prefs().units_and_rulers;
+    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, false);
+    let label = |gap: &EqualGap| {
+        let extent = f64::from(if gap.along == Axis::Y { size.height } else { size.width });
+        format!("{} {}", ur.format(gap.len(), dpi, extent), ur.rulers.suffix())
+    };
+    targets.equal_gaps(moved).iter().map(|gap| Measure::gap(gap).labelled(label(gap))).collect()
+}
+
+/// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
+/// The same target set, view-scaled reach and suspend key as the ordinary Move drag apply.
+fn snap_moving_type(
+    app: &PhotocraftApp,
+    cx: &mut ToolContext<'_>,
+    guides: &PointTypeGuides,
+    box_rect: Option<[f64; 4]>,
+    delta: kurbo::Vec2,
+    mods: Mods,
+) -> kurbo::Vec2 {
+    let (Some(idx), Some(space)) = (app.session.active_index(), cx.space()) else { return kurbo::Vec2::ZERO };
+    let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
+    if !(options.on || options.smart_guides) {
+        return kurbo::Vec2::ZERO;
+    }
+    let Some(reach) = craft::ui::canvas::snap_tolerance(&space.view, mods, craft::keymap::Platform::current(), options.suspend, false) else {
+        return kurbo::Vec2::ZERO;
+    };
+    let (delta, reach) = if options.on { (delta, reach) } else { (kurbo::Vec2::new(delta.x.round(), delta.y.round()), EXACT) };
+    let targets = snap_ui::move_snap_targets(app, idx, options, false);
+    let [x0, y0, x1, y1] = guides.glyphs;
+    let edges = targets.snap_rect_edges_of(kurbo::Rect::new(x0, y0, x1, y1) + delta, reach, SnapKinds::ALL, &[Axis::Y, Axis::X]);
+    let center = box_rect.map(|[x0, y0, x1, y1]| {
+        let rect = kurbo::Rect::new(x0, y0, x1, y1) + delta;
+        let center = rect.center();
+        let mut offset = kurbo::Vec2::ZERO;
+        let mut lines = Vec::new();
+        for (along, at, extent, component) in [(Axis::Y, center.x, (rect.y0, rect.y1), &mut offset.x), (Axis::X, center.y, (rect.x0, rect.x1), &mut offset.y)] {
+            if let Some(target) = targets.nearest_within(along, at, Some(extent), reach, SnapKinds::ALL) {
+                *component = target.position - at;
+                // The SDK constructs guide lines. Keep the selected target and extend its line across the old box.
+                let mut selected = SnapTargets::new().reach_past_spans();
+                selected.add(target);
+                let point = if along == Axis::Y { Point::new(target.position, center.y) } else { Point::new(center.x, target.position) };
+                let (_, mut guide_lines) = selected.snap_point(point, 0.0);
+                if let Some(mut line) = guide_lines.pop() {
+                    line.span = target.span.map(|(lo, hi)| (lo.min(extent.0), hi.max(extent.1)));
+                    lines.push(line);
+                }
+            }
+        }
+        (offset, lines)
+    });
+    let [x, y] = guides.origin;
+    let origin = Point::new(x, y) + delta;
+    let (snapped, origin_lines) = targets.snap_point(origin, reach);
+    let origin_delta = snapped - origin;
+    let candidates = [Some(edges), center, Some((origin_delta, origin_lines))];
+    let mut correction = |along, distance: fn(kurbo::Vec2) -> f64| {
+        let mut best: Option<(f64, &[SnapLine])> = None;
+        for (delta, lines) in candidates.iter().flatten() {
+            let d = distance(*delta);
+            // Keep edges before centers at ties, like the ordinary Move rectangle.
+            if lines.iter().any(|line| line.along == along) && best.is_none_or(|(old, _)| d.abs() < old.abs() - 1e-9) {
+                best = Some((d, lines));
+            }
+        }
+        let Some((d, lines)) = best else { return 0.0 };
+        cx.add_snapped(lines.iter().filter(|line| line.along == along).copied());
+        d
+    };
+    let offset = kurbo::Vec2::new(correction(Axis::Y, |d| d.x), correction(Axis::X, |d| d.y));
+    if options.on { offset } else { kurbo::Vec2::ZERO }
 }
 
 /// Use the host's exact snap reach and modifiers with targets rebuilt after a deferred press.
@@ -329,7 +440,9 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         return;
     }
     let mut delta = gesture.value().delta;
-    if let Some(b) = run.box_rect {
+    if let Some(guides) = &run.type_guides {
+        delta += snap_moving_type(app, cx, guides, run.box_rect, delta, pointer.mods);
+    } else if let Some(b) = run.box_rect {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + delta;
         delta += match pre_pick_snap {
             Some(snap) => snap_after_pick(app, cx, snap, moved, run.kind == Kind::Pixels),
@@ -345,9 +458,14 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     run.offset = (dx, dy);
     run.delta = [f64::from(dx), f64::from(dy)];
     run.moved = true;
-    if let Some(b) = run.box_rect {
+    if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_none()) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
+        // Measured for layers; a floating selection keeps today's lines alone. The host shows only the pass's last
+        // move's marks and keeps them while the drag rests.
+        if run.kind == Kind::Layers {
+            cx.add_measures(equal_gaps(app, moved, pointer.mods));
+        }
     }
     if readout {
         let x_arrow = if dx < 0 { "←" } else { "→" };
@@ -571,6 +689,15 @@ mod move_drag_cursor_tests;
 #[cfg(test)]
 #[path = "move_quick_mask_cursor_tests.rs"]
 mod move_quick_mask_cursor_tests;
+#[cfg(test)]
+#[path = "../snap_distance_tests.rs"]
+mod snap_distance_tests;
+#[cfg(test)]
+#[path = "../snap_equal_spacing_tests.rs"]
+mod snap_equal_spacing_tests;
+#[cfg(test)]
+#[path = "../snap_equal_spacing_vertical_tests.rs"]
+mod snap_equal_spacing_vertical_tests;
 #[cfg(test)]
 #[path = "../snap_off_lines_tests.rs"]
 mod snap_off_lines_tests;
