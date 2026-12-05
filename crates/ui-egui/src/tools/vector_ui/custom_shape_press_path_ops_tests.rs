@@ -19,6 +19,8 @@ fn app() -> Box<PhotocraftApp> {
     app.ui.presets_ui.custom_shape = preset["name"].as_str().unwrap().into();
     app.run("shape.create", json!({"kind": "rect", "rect": [399, 299, 201, 101], "fill": "#000000", "stroke": null, "useAlignedRendering": false})).unwrap();
     app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    // The rectangle's contextual task bar would sit over the lower canvas gestures below.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::CustomShape;
     app.ui.tool_options.shape_mode = super::super::VectorMode::Shape;
     app.ui.tool_options.shape_path_op = "newLayer".into();
@@ -56,6 +58,9 @@ fn covered(app: &mut PhotocraftApp, x: f64, y: f64) -> bool {
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2], press: Modifiers, live: Modifiers) {
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, press);
     tool_event(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, live);
+    if !press.alt || custom_shape_press_target(app) {
+        assert!(crate::canvas::testing::in_gesture(app), "the pointer drag reaches the canvas tool");
+    }
     tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, live);
 }
 fn joined(app: &PhotocraftApp, target: LayerId, layers: usize, history: usize, op: PathOp) {
