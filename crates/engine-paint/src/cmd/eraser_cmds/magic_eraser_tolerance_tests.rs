@@ -189,9 +189,10 @@ fn sixteen_bit_keeps_the_per_channel_limit() {
     }
 }
 
-/// The Magic Wand and the Paint Bucket share the fill and keep the per-channel limit.
+/// The Magic Wand keeps the per-channel limit. The Paint Bucket, on the transparency-locked Background layer as on
+/// any other, measures two opaque colours by channel and by channel pair (#17739).
 #[test]
-fn the_magic_wand_and_paint_bucket_keep_the_per_channel_limit() {
+fn the_magic_wand_keeps_the_per_channel_limit_and_the_bucket_measures_channel_pairs() {
     let (mut s, _) = grey_patches(8);
     s.execute("select.magicWand", json!({"x": 0, "y": 0, "tolerance": 30, "contiguous": false, "antiAlias": false})).unwrap();
     let selected = sel::mask_from_surface(s.active().unwrap().doc.selection.as_ref(), Rect::new(0, 0, 90, 30));
@@ -199,8 +200,13 @@ fn the_magic_wand_and_paint_bucket_keep_the_per_channel_limit() {
 
     let (mut s, _) = grey_patches(8);
     s.execute("paint.bucket", json!({"x": 0, "y": 0, "tolerance": 30, "contiguous": false, "antiAlias": false, "color": "#ff00ff"})).unwrap();
-    let [r, g, b, _] = rgba(&s, 15, 15);
-    assert_eq!([r, g, b], [1.0, 0.0, 1.0], "the bucket fills (130, 100, 70) at 30");
+    // (130, 100, 70) and (70, 130, 100) move two channels apart: the bucket leaves them. (130, 130, 100) and
+    // (70, 70, 70) move together: it takes them, as it takes the seed's own colour.
+    for (x, color, taken) in [(10, [130u8, 100, 70], false), (30, [130, 130, 100], true), (50, [70, 130, 100], false), (70, [70, 70, 70], true)] {
+        let want: Vec<f32> = if taken { vec![1.0, 0.0, 1.0] } else { color.iter().map(|c| f32::from(*c) / 255.0).collect() };
+        assert_eq!(rgba(&s, x + 5, 15)[..3], want[..], "the bucket at 30, patch {color:?}");
+    }
+    assert_eq!(rgba(&s, 5, 25)[..3], [1.0, 0.0, 1.0][..], "the seed's own colour is filled");
 }
 
 /// A transparent seed still matches every transparent pixel, and alpha still limits the match.
