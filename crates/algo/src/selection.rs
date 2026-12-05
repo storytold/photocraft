@@ -333,13 +333,14 @@ pub fn float_rgb_levels_pixel(p: [f32; 4]) -> [i32; 4] {
 /// 8-bit level [`rgba8_image`] gives below `1.0`, unclamped above it. Non-positive and NaN inputs map
 /// to `0`; positive infinity caps at a finite level, as in [`float_rgb_level`].
 pub fn float_gray_level(v: f32) -> i32 {
-    const MAX_LEVEL: f64 = 1_000_000.0;
+    const MAX_LEVEL: f32 = 1_000_000.0;
     if v.is_nan() || v <= 0.0 {
         0
     } else if !v.is_finite() {
         MAX_LEVEL as i32
     } else {
-        (255.0 * f64::from(v) + 0.5).floor().min(MAX_LEVEL) as i32
+        // f32 like the 8-bit read (`v * 255.0 + 0.5`), so 0.7 gives the same level (179) as before.
+        (v * 255.0 + 0.5).floor().min(MAX_LEVEL) as i32
     }
 }
 

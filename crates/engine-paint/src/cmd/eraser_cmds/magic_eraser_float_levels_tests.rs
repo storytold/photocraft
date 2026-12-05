@@ -174,4 +174,10 @@ fn grayscale_32_bit_keeps_values_above_one_apart_and_linear_levels_below() {
     erase(&mut s, 0, 0, false);
     assert!(erased(&s, 1), "same linear level erased");
     assert!(!erased(&s, 2), "next linear level kept");
+
+    // A value off the 8-bit grid takes the level the 8-bit read gives (0.7 -> 179), not one below.
+    let mut s = float_strips_in("grayscale", &[0.7, 179.0 / 255.0, 178.0 / 255.0]);
+    erase(&mut s, 0, 0, false);
+    assert!(erased(&s, 1), "0.7 shares level 179 with 179/255");
+    assert!(!erased(&s, 2), "level 178 kept");
 }
