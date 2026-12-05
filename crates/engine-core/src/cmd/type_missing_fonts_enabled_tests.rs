@@ -28,7 +28,7 @@ fn enabled_in_a_document_without_text_layers_and_changes_nothing() {
     let hist_before = history(&s);
 
     assert_eq!(s.execute("type.replaceAllMissingFonts", json!({})).unwrap(), json!({"missing": [], "replaced": 0}));
-    assert_eq!(s.execute("type.resolveMissingFonts", json!({})).unwrap(), json!({"missing": []}));
+    assert_eq!(s.execute("type.resolveMissingFonts", json!({})).unwrap(), json!({"missing": [], "replaced": 0}));
     assert_eq!(s.execute("type.resolveMissingFonts", json!({"map": {MISSING: "JetBrains Mono"}})).unwrap(), json!({"missing": [], "replaced": 0}));
 
     assert_eq!(s.active().unwrap().doc, doc_before);
@@ -58,7 +58,7 @@ fn documents_with_text_layers_keep_their_behaviour() {
     let hist_before = history(&installed);
     let doc_before = installed.active().unwrap().doc.clone();
     assert_eq!(installed.execute("type.replaceAllMissingFonts", json!({})).unwrap(), json!({"missing": [], "replaced": 0}));
-    assert_eq!(installed.execute("type.resolveMissingFonts", json!({})).unwrap(), json!({"missing": []}));
+    assert_eq!(installed.execute("type.resolveMissingFonts", json!({})).unwrap(), json!({"missing": [], "replaced": 0}));
     assert_eq!(installed.active().unwrap().doc, doc_before);
     assert_eq!(history(&installed), hist_before);
 
