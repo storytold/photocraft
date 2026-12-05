@@ -247,13 +247,19 @@ pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'stat
     use crate::channel_cmds::Target;
 
     let st = s.active()?;
-    let params = crate::channel_cmds::inject_target(s, BACKGROUND_ERASER, p.clone());
-    let target = crate::channel_cmds::target_of(&params);
+    let channel_target;
+    let target_params = if p.get("target").is_some() {
+        p
+    } else {
+        channel_target = crate::channel_cmds::inject_target(s, BACKGROUND_ERASER, json!({}));
+        &channel_target
+    };
+    let target = crate::channel_cmds::target_of(target_params);
     let measured_depth = st.doc.depth != SampleType::F32;
     if measured_depth && matches!(target, Target::Alpha(_) | Target::QuickMask) {
         return Some(ALPHA_TARGET_REFUSED);
     }
-    let layer = st.doc.layer(crate::commands::layer_param(s, &params).ok()?)?;
+    let layer = st.doc.layer(crate::commands::layer_param(s, p).ok()?)?;
     let rgb = measured_depth && st.doc.mode == ColorMode::Rgb;
     match (&layer.content, target) {
         (LayerContent::Raster(_), Target::Mask) => {
@@ -269,7 +275,7 @@ pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'stat
         (LayerContent::Adjustment(_), Target::Pixels) if rgb => Some(ADJUSTMENT_CONTENT_REFUSED),
         (LayerContent::Group(_), Target::Pixels) if rgb => Some(GROUP_COMPOSITE_REFUSED),
         (LayerContent::Raster(_), Target::Pixels) if rgb => {
-            let colors = crate::color_channels::target(s, &params).ok()??;
+            let colors = crate::color_channels::target(s, target_params).ok()??;
             (colors.len() < st.doc.mode.color_channels()).then_some(CHANNEL_TARGET_REFUSED)
         }
         _ => None,
@@ -297,8 +303,8 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
         foreground_cmyk: picked(0, s.tools.foreground),
         background_cmyk: picked(1, s.tools.background),
     };
-    // The live preview shares admission's refusal order: visibility, target kind, then locks.
-    if let Some(why) = photocraft_engine_core::hidden_target::refusal(s, BACKGROUND_ERASER, p).or_else(|| background_eraser_target_refusal(s, p)) {
+    // Like admission, check the target kind before pixel locks.
+    if let Some(why) = background_eraser_target_refusal(s, p) {
         return Err(EngineError::Other(why.into()));
     }
     let id = active_pixel_layer(s, p, CMD)?;
@@ -392,6 +398,10 @@ fn selected_background_effect(
 /// preview at the last point is the committed result.
 pub fn live_background_eraser(s: &Session, p: &Value) -> Result<crate::retouch_cmds::LiveDab> {
     const CMD: &str = "paint.backgroundEraser";
+    // Session admission applies this check to a committed stroke. The preview bypasses admission.
+    if let Some(why) = photocraft_engine_core::hidden_target::refusal(s, CMD, p) {
+        return Err(EngineError::Other(why.into()));
+    }
     let (stroke, bs, id, colors) = background_eraser_setup(s, p)?;
     let mut doc = (*s.active().ok_or(EngineError::NoDocument)?.doc).clone();
     doc.layer(id).ok_or(EngineError::NoLayer(id))?;
