@@ -16,6 +16,15 @@ transaction and no automatic rollback.
 
 GitHub requires the manual workflow on the default branch and at the dispatch
 ref. Merging this PR to main alone does not install it on the protected
-release ref. Do not change the release ref, its protections, or environment
+release ref. Do not cherry-pick the entire PR. On the protected release branch,
+install only these paths, which the release push filter ignores:
+
+- `.github/workflows/release.yml`, retaining the frozen producer pin and inputs
+- `packaging/linux/promote-024-oci.py`
+- `packaging/linux/promote-024-oci-tests.py`
+- `packaging/nightly-release-tests.py`, only the closure fixture for both pinned callers
+
+Keep this runbook, `packaging/nightly-tests.py` and `sonar-project.properties`
+on main only. Do not change the release ref, its protections, or environment
 rules to run it without a separate reviewed rollout decision. The signed
 draft and eventual tag must still point to the frozen build commit above.
