@@ -88,9 +88,17 @@ pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool,
         }
         return;
     }
-    // The current group's own key cycles it (or keeps it), as a tap always has.
+    // H also records a hold when Hand is selected: the canvas needs its press order for Bird's Eye View.
     let tool = app.ui.tool;
-    app.ui.spring = (before.key() != letter).then(|| Spring { previous: before, tool, keys: vec![letter], since: at, up: None, used: false, released: false });
+    app.ui.spring = (before.key() != letter || letter == 'H').then(|| Spring {
+        previous: before,
+        tool,
+        keys: vec![letter],
+        since: at,
+        up: None,
+        used: false,
+        released: false,
+    });
 }
 
 /// Is `tool` in effect only while its letter is held (or its drag finishes)? A tap that turns out
