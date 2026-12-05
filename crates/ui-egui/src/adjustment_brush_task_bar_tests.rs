@@ -92,6 +92,20 @@ fn other_tools_and_the_window_toggle_show_no_adjustment_brush_bar() {
 }
 
 #[test]
+fn a_selected_frame_keeps_its_own_bar_and_the_brush_bar_stays_away() {
+    let mut h = harness(Tool::AdjustmentBrush);
+    assert!(h.query_by_label(TASK_BAR_BUTTON).is_some(), "without a frame the brush bar shows");
+    let frame = h.state_mut().run("layer.new.frame", json!({"x": 50, "y": 50, "width": 100, "height": 100})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": frame["layer"].as_u64().unwrap()})).unwrap();
+    h.state_mut().sync_views();
+    h.run_steps(4);
+    assert!(crate::frame_tool::task_bar::wanted(h.state()).is_some(), "the frame's bar is wanted");
+    assert!(!super::task_bar_eligible(h.state()), "so the brush bar is not");
+    assert!(h.query_by_label(TASK_BAR_BUTTON).is_none(), "only one bar draws");
+    assert!(h.query_by_label("Import Image…").is_some(), "the frame's bar draws");
+}
+
+#[test]
 fn apply_to_object_and_choose_an_object_are_one_state() {
     let mut h = harness(Tool::AdjustmentBrush);
     assert!(!pressed(&h, TASK_BAR_BUTTON) && !pressed(&h, OPTIONS_BUTTON), "both start released");

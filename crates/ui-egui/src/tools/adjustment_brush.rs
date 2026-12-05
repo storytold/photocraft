@@ -143,8 +143,8 @@ fn kind_select(ui: &mut egui::Ui, app: &mut PhotocraftApp, name: &str) {
 }
 
 /// Whether the Adjustment Brush's contextual task bar can show now (#17621): the tool with a document
-/// open, Window › Contextual Task Bar ticked, the chrome shown, no dialog, and no Free Transform box or
-/// shape layer bar in its place.
+/// open, Window › Contextual Task Bar ticked, the chrome shown, no dialog, and no Free Transform box,
+/// shape layer bar or Frame bar in its place.
 pub fn task_bar_eligible(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::AdjustmentBrush
         && app.ui.panels.context_task_bar
@@ -153,6 +153,7 @@ pub fn task_bar_eligible(app: &PhotocraftApp) -> bool {
         && !crate::view_cmds::chrome_hiding(app)
         && !crate::transform_task_bar::eligible(app)
         && !crate::shape_task_bar::eligible(app)
+        && crate::frame_tool::task_bar::wanted(app).is_none()
 }
 
 /// The Adjustment Brush's contextual task bar (#17621), centred under the canvas like the image bar.
