@@ -52,6 +52,8 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn picture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &ContentPainterCx<'_>, rect: Rect) {
     if let Some(params) = crate::canvas::navigator_gpu_view(app, idx, rect, ctx) {
         crate::gpu_canvas::GpuCanvas::paint(&painter.painter, rect, params);
+        // A box that opened this frame is not in the GPU picture yet: its moving pixels go over it too.
+        live_transform(app, ctx, idx, painter, rect);
         return;
     }
     painter.checker(rect);

@@ -264,14 +264,16 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
     if let Some(above) = &pv.above
         && let Some((image, area)) = &above.shown
     {
-        // One texture for the layers over the box, kept until they change.
+        // One texture for the layers over the box, kept until they change or the monitor profile does. The covering
+        // pixels are document values like the moving ones, so they take the same monitor conversion.
         let key = egui::Id::unique(("navigator-above", pv.doc.id.0));
-        let revision = (pv.session, above.composites());
-        let kept: Option<((u64, u64), egui::TextureHandle)> = ctx.data(|d| d.get_temp(key));
+        let revision = (pv.session, above.composites(), display.as_ref().map_or(0, |d| d.key));
+        let kept: Option<((u64, u64, u64), egui::TextureHandle)> = ctx.data(|d| d.get_temp(key));
         let handle = match kept {
             Some((r, handle)) if r == revision => handle,
             _ => {
-                let handle = ctx.load_texture("navigator-above", image.clone(), egui::TextureOptions::LINEAR);
+                let shown = display.as_ref().map_or_else(|| image.clone(), |d| (d.convert)(image));
+                let handle = ctx.load_texture("navigator-above", shown, egui::TextureOptions::LINEAR);
                 ctx.data_mut(|d| d.insert_temp(key, (revision, handle.clone())));
                 handle
             }
