@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 struct BeforeDocument {
     id: DocId,
     doc: Arc<Document>,
+    /// The symmetry in force when this document joined the action: the state a group's undo
+    /// lands on, which tells a delete of the boundary path from one of a path the action made.
+    symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
     history: History,
     layers: LayerTarget,
     coalesce: Option<String>,
@@ -23,6 +26,7 @@ impl BeforeDocument {
         Self {
             id: st.doc.id,
             doc: st.doc.clone(),
+            symmetry: st.symmetry.clone(),
             history: st.history.clone(),
             layers: st.layer_target(),
             coalesce: st.coalesce.clone(),
@@ -124,6 +128,7 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
 fn consolidate(s: &mut Session, group: &ActionHistory) {
     for before in &group.before {
         let Some(st) = s.docs.iter_mut().find(|st| st.doc.id == before.id) else { continue };
+        let mut recorded = false;
         if st.history.was_purged_since(&before.history) {
             st.history.end_visibility_capture();
             continue;
@@ -147,6 +152,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             history.record(format!("Action: {}", group.name), before.doc.clone(), st.layer_target());
             history.add_current_visibility(&visibility);
             st.coalesce = None;
+            recorded = true;
         }
         history.preserve_action_clear(&st.history);
         if let Some(source) = history.preserve_action_brush_source(&st.history) {
@@ -172,6 +178,13 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         }
         st.history = history;
         st.trim_history();
+        // The single row above replaces the steps' rows, so a symmetry entry recorded by a step
+        // ends at that row instead of its discarded one, and starts from the state the group's
+        // undo lands on (#17580).
+        let boundary = before.history.row_id(before.history.past_len());
+        crate::symmetry_cmds::history_consolidated(st, recorded, boundary, &before.history, before.symmetry.as_ref());
+        // An entry the remap could not place names a row no step can reach any more.
+        crate::symmetry_cmds::keep_live_entries(st);
     }
 }
 
