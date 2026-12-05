@@ -396,6 +396,8 @@ const CROP_PRESET: &str = "crop.preset.";
 const CROP_OVERLAY: &str = "crop.overlay.";
 const CROP_SHOW: &str = "crop.overlayShow.";
 pub const CROP_CLEAR: &str = "crop.clear";
+pub const CROP_RESET: &str = "crop.reset";
+pub const CROP_ROTATE: &str = "crop.rotate";
 pub const CROP_NEW: &str = "crop.newPreset";
 pub const CROP_DELETE: &str = "crop.deletePreset";
 pub const CROP_CANCEL: &str = "crop.cancel";
@@ -517,9 +519,9 @@ fn crop_id(choice: CropPresetChoice) -> String {
 }
 
 /// The crop menu (right-click on a pending crop, #6561): the options bar's preset dropdown, in its
-/// order, and its Clear; the overlay and when it shows; then Cancel and Crop, the bar's ⊘ and ✓.
-/// Built from the bar's own entries and words, so the two cannot disagree. The labels are shown
-/// as given. Empty for any other menu.
+/// order, and its Clear; Reset Crop and Rotate Crop Box; the overlay and when it shows; then
+/// Cancel and Crop, the bar's ⊘ and ✓. Built from the bar's own entries and words, so the two
+/// cannot disagree. The labels are shown as given. Empty for any other menu.
 pub fn crop_rows(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Row<String>> {
     use craft::behavior::geometry::{CropGuide, GuideShow};
     let Some(users) = crop_presets(menu) else { return Vec::new() };
@@ -536,6 +538,9 @@ pub fn crop_rows(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Row<String>>
         })
         .collect();
     rows.push(Some((words.clear.as_str().to_owned(), CROP_CLEAR.into())));
+    // The bar's words name the ↺ tooltip and the ⇄ tooltip, not these rows.
+    rows.push(Some((tl!("Reset Crop").to_string(), CROP_RESET.into())));
+    rows.push(Some((tl!("Rotate Crop Box").to_string(), CROP_ROTATE.into())));
     rows.push(None);
     rows.push(Some((words.new_preset.as_str().to_owned(), CROP_NEW.into())));
     rows.push(Some((words.delete_preset.as_str().to_owned(), CROP_DELETE.into())));
@@ -587,6 +592,10 @@ fn crop_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> bo
             app.ui.tool_options.crop.preset_name(&env.words::<CropBarWords>(), &env.units()).is_some()
         }
         CROP_DELETE => crop_presets(menu).is_some_and(|u| !u.is_empty()),
+        // The options bar's ↺: on when the frame, its turn or the ratio differ from the default.
+        CROP_RESET => app.canvas_tools.crop.tool.modified(),
+        // X's swap: grey when X would change nothing.
+        CROP_ROTATE => crate::crop_ui::rotates_box(app),
         c => is_crop(app, menu, c),
     }
 }
@@ -600,6 +609,8 @@ fn choose_crop(app: &mut PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
         CROP_COMMIT => {
             crate::crop_ui::apply(app);
         }
+        CROP_RESET => crate::crop_ui::reset(app),
+        CROP_ROTATE => crate::crop_ui::rotate_box(app),
         CROP_NEW => {
             crate::crop_presets::open_new(app);
         }
