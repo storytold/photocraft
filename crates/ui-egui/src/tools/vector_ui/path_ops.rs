@@ -238,7 +238,7 @@ pub(crate) fn delete_key_deletes_work_path(app: &PhotocraftApp) -> bool {
 /// Curvature Pen or Path Selection is [`delete_key_deletes_work_path`]. With Path Selection on a
 /// shape layer, a saved path or a vector mask, the selected components go
 /// (`path.deleteComponents`), or with none selected the targeted saved path (#13269); the layer
-/// stays. Direct Selection's shape layer path isn't measured: the key keeps deleting the layer.
+/// stays. Direct Selection on a shape layer with nothing selected deletes the layer (#13291).
 pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str, Value)> {
     if delete_key_deletes_work_path(app) {
         return Some(("path.delete", json!({"name": "work"})));
@@ -288,8 +288,9 @@ pub(crate) fn delete_key_edits_path(app: &PhotocraftApp) -> Option<(&'static str
     match target_path(app)?.0 {
         PathRef::Work => Some(("path.delete", json!({"name": "work"}))),
         PathRef::Saved(i) => Some(("path.delete", json!({"name": st.doc.paths.get(i)?.name}))),
-        // As the Paths panel's trash does with a vector mask's row.
-        PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => Some(("layer.vectorMask.delete", json!({"layer": id}))),
+        // One "Delete Path" step; the Paths panel's trash keeps `layer.vectorMask.delete` (#13291).
+        PathRef::Layer(id) if targeted_vector_mask_id(app) == Some(id) => Some(("path.delete", json!({"name": "layer", "layer": id}))),
+        // A shape layer's own path: measured (#13291), the key deletes the whole shape layer ("Delete Layer"), so fall through to the layer delete.
         _ => None,
     }
 }
