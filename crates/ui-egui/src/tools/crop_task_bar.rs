@@ -86,8 +86,10 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
 /// jumping by the drag step for a pass.
 fn shown_corners(app: &PhotocraftApp, ui: &egui::Ui, frame: CropBox) -> [Point; 4] {
     let corners = frame.corners();
-    let Some(moved) = app.canvas_tools.crop.tool.pending_view() else { return corners };
+    let Some(mut moved) = app.canvas_tools.crop.tool.pending_view() else { return corners };
     let Some(space) = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()) else { return corners };
+    // The drag's view comes from the press: it shows in this pass's canvas rect, as the canvas settles it.
+    moved.rect = space.view.rect;
     corners.map(|corner| space.view.to_doc(moved.to_screen(corner)))
 }
 
