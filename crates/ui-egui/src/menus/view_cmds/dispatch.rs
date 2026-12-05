@@ -148,7 +148,14 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
-        return show_slot(&mut s, k).map(|b| *b);
+        // The Show item's mark in the menu (#18536): a plain check while on — kept even while
+        // Extras hides it, since a dash mark is not yet drawable — and an off item keeps its
+        // not-checked mark while Extras is on and shows nothing while Extras is off. The dash
+        // state is exposed only in the automation listing (see `listing_checked`).
+        if let Some(b) = show_slot(&mut s, k) {
+            return if *b { Some(true) } else { o.extras.then_some(false) };
+        }
+        return None;
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         let mut s = o.snap_to;
@@ -195,6 +202,19 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "view.pixelArtPreview" => o.pixel_art_preview,
         _ => return None,
     })
+}
+
+/// The mark a Show item's automation listing reports (#18536): a not-checked mark (a dash) while
+/// on but hidden by Extras; otherwise the menu mark.
+pub fn listing_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let o = &app.ui.view;
+    if let Some(k) = id.strip_prefix("view.show.") {
+        let mut s = o.show;
+        if show_slot(&mut s, k).is_some_and(|b| *b) && !o.extras {
+            return Some(false);
+        }
+    }
+    super::super::state::checked(app, id)
 }
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
