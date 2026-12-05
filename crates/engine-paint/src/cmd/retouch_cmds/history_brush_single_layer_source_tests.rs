@@ -240,13 +240,16 @@ fn a_one_layer_source_that_is_not_a_pixel_layer_keeps_refusing() {
 }
 
 /// Not measured, so refused as before: a one-layer source in another colour mode or bit depth
-/// than the document, painting a layer made after the change.
+/// than the document, painting a layer made after the change. New Layer is not available in
+/// Indexed Color (#17370), so there the painted layer is the Background the conversion makes.
 #[test]
 fn a_one_layer_source_in_another_mode_or_depth_keeps_refusing() {
     for change in ["image.mode.cmyk", "image.mode.lab", "image.mode.bits16", "image.mode.indexedColor"] {
         let Doc { mut s, .. } = issue_document(8);
         s.execute(change, json!({})).unwrap();
-        s.execute("layer.new.layer", json!({})).unwrap();
+        if change != "image.mode.indexedColor" {
+            s.execute("layer.new.layer", json!({})).unwrap();
+        }
         let p = stroke(&json!({"snapshot": 0}), json!([[200, 300]]));
         let before = steps(&s);
         assert!(s.execute("paint.historyBrush", p.clone()).is_err(), "{change}");

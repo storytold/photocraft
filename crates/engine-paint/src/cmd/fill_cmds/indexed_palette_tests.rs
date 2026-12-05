@@ -215,16 +215,19 @@ fn dissolve_takes_a_partly_transparent_colour_alpha_as_its_odds() {
 
 #[test]
 fn a_whole_canvas_fill_keeps_its_shared_solid_tiles() {
-    // Two colours in the table, then black over the white 512 × 512 canvas: every 256 px tile is
-    // the fill's one shared tile, and the table step doesn't copy it per tile.
+    // Black and the transparent entry in the table, then black over the 512 × 512 canvas: every
+    // 256 px tile is the fill's one shared tile, and the table step doesn't copy it per tile.
+    // The shared tile is for a layer whose transparency may change, not the Background. New Layer
+    // is not available in Indexed Color (#17370), so that layer is the one the conversion keeps
+    // when Transparency is on.
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 512, "height": 512, "background": "white"})).unwrap();
+    s.execute("file.new", json!({"width": 512, "height": 512, "background": "transparent"})).unwrap();
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
     s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": false})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": true})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
-    // The shared tile is for a layer whose transparency may change, not the Background.
-    s.execute("layer.new.layer", json!({})).unwrap();
+    let st = s.active().unwrap();
+    assert!(!st.doc.is_background(st.active_layer.unwrap()), "the conversion keeps a layer, not a Background");
     s.execute(CMD, json!({"contents": "black"})).unwrap();
     let st = s.active().unwrap();
     let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
