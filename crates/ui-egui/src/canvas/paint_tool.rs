@@ -413,6 +413,7 @@ impl CanvasTool for PaintTool<'_> {
             // The readout request lasts one pass: a pass without pointer input repeats it.
             app.brush_resize.hud(app, cx);
             let Some(stroke) = state.stroke.as_ref() else { return };
+            crate::adjustment_brush::choose_readout(app, stroke.tool, &stroke.points, cx);
             let stale_mixer =
                 stroke.tool == Tool::MixerBrush && app.live_stroke.is_some() && app.session.active_index().is_none_or(|idx| live_stroke(app, idx).is_none());
             if stale_mixer {
@@ -460,6 +461,11 @@ impl CanvasTool for PaintTool<'_> {
             let moved = stroke.points.last().is_none_or(|p| (p[0] - x).abs() + (p[1] - y).abs() > 0.25);
             if moved || hold_due(app, now_ms) {
                 push_point(app, stroke, [x, y]);
+            }
+            // A "Choose an object" drag shows its rectangle and W/H instead of a trail (#17620).
+            if crate::adjustment_brush::choosing(app, stroke.tool) {
+                crate::adjustment_brush::choose_readout(app, stroke.tool, &stroke.points, cx);
+                return;
             }
             // The canvas shows a live stroke itself; a stroke without one (a retouch tool that
             // paints on release, a live stroke that could not start) shows its footprint trail.
