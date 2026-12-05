@@ -155,3 +155,55 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn open_all_ignores_sidecars_already_loaded_into_shown_raws() {
+    let mut settings = CameraRaw::default();
+    settings.exposure = 1.0;
+    let sidecar = photocraft_io::camera_raw_xmp::save(&settings);
+    let (mut app, dng, dir, first_path, written) = raw_with_sidecar("ignore-shown-open", Some(&sidecar));
+    let ctx = app.ctx().clone();
+    let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&second_path, &dng).unwrap();
+    std::fs::write(sidecar_path(&second_path), &sidecar).unwrap();
+
+    app.open_file(&first_path, &dng).unwrap();
+    app.open_file(&second_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert_eq!(shown(&app).exposure, 1.0);
+    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+    assert_eq!(shown(&app).exposure, 1.0);
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+
+    let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let opened = reply["opened"].as_array().unwrap();
+    assert_eq!(opened.len(), 2);
+    assert!(opened.iter().all(|raw| raw["redeveloped"] == false), "neither cached exposure reaches the raw develop: {reply}");
+    assert!(written.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn revisiting_a_held_raw_with_ignored_sidecars_keeps_its_edits_over_auto() {
+    let mut settings = CameraRaw::default();
+    settings.exposure = 1.0;
+    settings.hsl_hue[0] = 14.0;
+    let sidecar = photocraft_io::camera_raw_xmp::save(&settings);
+    let (mut app, dng, dir, first_path, _) = raw_with_sidecar("ignore-shown-revisit", Some(&sidecar));
+    let ctx = app.ctx().clone();
+    app.open_file(&first_path, &dng).unwrap();
+    app.open_bytes("second.dng", &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    assert_eq!((shown(&app).exposure, shown(&app).hsl_hue[0]), (1.0, 14.0));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 25, "hslHue": [14, 11, 0, 0, 0, 0, 0, 0]}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+    app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.applyAutoTone": true}})).unwrap();
+
+    let mut raw = app.raw_shelf[0].raw.clone();
+    let (mut expected, _) = filmstrip::first_settings(&app, &mut raw);
+    expected.contrast = 25.0;
+    expected.hsl_hue[1] = 11.0;
+    filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+    assert_eq!(shown(&app), expected, "Auto is the baseline and only edited controls survive");
+    let _ = std::fs::remove_dir_all(&dir);
+}
