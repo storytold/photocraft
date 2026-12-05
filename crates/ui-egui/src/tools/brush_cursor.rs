@@ -175,6 +175,11 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>, painting: bool) 
     let arrow = Cursor::System(CursorIcon::Default);
     let Some(space) = cx.space() else { return arrow };
     let tool = app.ui.tool;
+    // "Choose an object" on the Adjustment Brush: the pointer is Object Selection's, the crosshair
+    // with the small dotted square at its lower right, instead of the brush tip (#17619).
+    if tool == Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object {
+        return crate::canvas::cursor_policy::object_selection_cursor(None, cx.precise());
+    }
     let prefs = &app.session.prefs().cursors;
     let options = BrushCursorOptions::new(painting_cursor(prefs.painting))
         .show_only_crosshair_while_painting(prefs.show_only_crosshair_while_painting)
@@ -200,8 +205,10 @@ pub(crate) fn cursor(app: &PhotocraftApp, cx: &ToolContext<'_>, painting: bool) 
         let round = !block && crate::canvas::cursor_policy::pencil_tip_is_round(size);
         let tip = BrushTip::new(f64::from(size), BrushTipOutline::pixels(Rect::new(x0, y0, x1, y1), round));
         // The Eraser's Block square stays as it is with Caps Lock on; Brush and Pencil mode and the Pencil keep
-        // the precise crosshair (#17697).
-        let options = if block { options.caps_lock_precise(false) } else { options };
+        // the precise crosshair (#17697). Under Precise, Caps Lock would swap to the Normal Brush Tip, which hides
+        // the pointer for a pixel tip as wide as the crosshair and leaves the outline to the app, which does not draw
+        // it; so the Pencil and the Eraser's Pencil mode keep Precise's crosshair.
+        let options = if block || prefs.painting == PaintingPref::Precise { options.caps_lock_precise(false) } else { options };
         return BrushCursor::new(&tip).centre(centre).painting(painting).icon(icon).cursor(cx, &options, &space.view);
     }
     let Some((_, tip)) = &app.brush_tip else { return arrow };

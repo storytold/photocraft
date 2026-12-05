@@ -292,6 +292,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
     let (id, brush, zoom) = stroke_target(s, p, brush)?;
     let cmyk = doc_cmyk_space(s);
+    let mut auto_erase_background = None;
     // The live stroke the canvas already rendered for exactly these params: take its pixels
     // instead of rendering the whole stroke again (the hitch at pen-up).
     let live = s.live_commit.take().filter(|l| l.matches(s, cmd, p, &pts));
@@ -322,7 +323,15 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                 // A stroke in the table's colour starts on what the foreground painted as.
                 let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
                 // Not in #11940: Pencil Auto Erase keeps the plain background colour.
-                apply_auto_erase(&mut brush, surf, pts.first(), fg, bitmap_raw_bg.unwrap_or(raw_bg), bg_inks);
+                auto_erase_background = Some(apply_auto_erase(
+                    &mut brush,
+                    surf,
+                    pts.first(),
+                    fg,
+                    bitmap_raw_bg.unwrap_or(raw_bg),
+                    bg_inks,
+                    p.get("autoEraseBackground").and_then(Value::as_bool),
+                ));
             }
             let unpainted = table.as_ref().map(|_| surf.clone());
             let damage = if let Some(axis) = &symmetry {
@@ -359,6 +368,9 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     if from_live {
         r["fromLive"] = json!(true);
     }
+    if let Some(background) = auto_erase_background {
+        r["autoEraseBackground"] = json!(background);
+    }
     Ok(r)
 }
 
@@ -367,8 +379,24 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
 /// layer would store it (its mode and depth) against the pixel, its alpha aside, so one level
 /// off paints the foreground. In a CMYK layer a foreground picked as CMYK is probed as the inks
 /// the stroke paints (#13060), not as its RGB stand-in converted back.
-fn apply_auto_erase(brush: &mut BrushSettings, surf: &Surface, start: Option<&StrokePoint>, fg: [f32; 4], bg: [f32; 4], bg_inks: Option<[f32; 4]>) {
-    let Some(p0) = start else { return };
+fn apply_auto_erase(
+    brush: &mut BrushSettings,
+    surf: &Surface,
+    start: Option<&StrokePoint>,
+    fg: [f32; 4],
+    bg: [f32; 4],
+    bg_inks: Option<[f32; 4]>,
+    background: Option<bool>,
+) -> bool {
+    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, point, fg)));
+    if background {
+        brush.color = bg;
+        brush.color_cmyk = bg_inks.map(|inks| ([bg[0], bg[1], bg[2]], inks));
+    }
+    background
+}
+
+fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, p0: &StrokePoint, fg: [f32; 4]) -> bool {
     let c = surf.rgba(p0.x.floor() as i32, p0.y.floor() as i32);
     let format = surf.format();
     let mut px = photocraft_raster::from_rgba(&format, [fg[0], fg[1], fg[2], 1.0]);
@@ -384,10 +412,7 @@ fn apply_auto_erase(brush: &mut BrushSettings, surf: &Surface, start: Option<&St
     probe.write_pixel(0, 0, &px);
     let stored = probe.rgba(0, 0);
     // Far below one 8-bit level: only the float noise of the conversion.
-    if c[3] > 0.0 && (0..3).all(|i| (c[i] - stored[i]).abs() < 1e-5) {
-        brush.color = bg;
-        brush.color_cmyk = bg_inks.map(|inks| ([bg[0], bg[1], bg[2]], inks));
-    }
+    c[3] > 0.0 && (0..3).all(|i| (c[i] - stored[i]).abs() < 1e-5)
 }
 
 /// The Pencil's brush: the session brush made aliased (every pixel fully painted or untouched,
@@ -750,6 +775,8 @@ pub struct LiveStroke {
     pub doc: std::sync::Arc<photocraft_doc::Document>,
     /// Jitter seed to pass to `paint.stroke`.
     pub seed: u64,
+    /// Whether Pencil Auto Erase chose the background at the start of this stroke.
+    pub auto_erase_background: Option<bool>,
     cmd: String,
     renderer: StrokeRenderer,
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
@@ -816,10 +843,20 @@ impl LiveStroke {
             brush.color = c;
         }
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
-        if pencil && flag(p, "autoErase", false) {
+        let auto_erase_background = if pencil && flag(p, "autoErase", false) {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
-            apply_auto_erase(&mut brush, surf, pts.first(), fg, bitmap_raw_bg.unwrap_or(s.tools.background), bg_inks);
-        }
+            Some(apply_auto_erase(
+                &mut brush,
+                surf,
+                pts.first(),
+                fg,
+                bitmap_raw_bg.unwrap_or(s.tools.background),
+                bg_inks,
+                p.get("autoEraseBackground").and_then(Value::as_bool),
+            ))
+        } else {
+            None
+        };
         let symmetry = s.active().and_then(|st| st.symmetry.clone());
         let renderer = StrokeRenderer::new(&brush, Some(surf.format()), zoom).with_clip(clip);
         let renderer = if symmetry.is_some() { renderer.with_geometric_sampled_anchor() } else { renderer };
@@ -831,6 +868,7 @@ impl LiveStroke {
         let mut live = Self {
             doc: std::sync::Arc::new(doc),
             seed,
+            auto_erase_background,
             cmd: cmd.into(),
             renderer,
             symmetry,
@@ -1628,7 +1666,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "paint.pencil",
             "Pencil",
-            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+            r##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|behind (paints beneath existing pixels)|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"autoEraseBackground":bool? (reuse an Auto Erase choice from an earlier segment),"seed":u64?,"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target}"##,
             has_paintable,
             pencil,
             true

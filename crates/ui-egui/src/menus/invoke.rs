@@ -118,22 +118,54 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     Ok(r)
 }
 
+/// The frame size the Convert to Frame dialog takes, in pixels, as in the reference (#17324).
+const FRAME_SIZE: std::ops::RangeInclusive<f64> = 4.0..=32_000.0;
+
+/// The Add Frame to Layer dialog's rows: the name, and a width and height that take 4 to 32000 px (a value
+/// outside is clamped when the field is left) and read `in`, `cm` and the other length units at
+/// the document's resolution and `%` of the layer's own width or height (#17324).
+fn frame_convert_rows(units: &craft::ui::runtime::env::Units, extent: (f64, f64), ppi: f64) -> Vec<craft::ui::patterns::form_dialogs::Param> {
+    use craft::behavior::NumberCodec;
+    use craft::ui::patterns::form_dialogs::{Param, ParamKind};
+    use craft::ui::runtime::env::UnitKind;
+    let size = |key: &'static str, label: &'static str, extent: f64| {
+        let reader = units.document_reader(UnitKind::Pixels, extent, ppi, units.points_per_inch());
+        Param::new(key, label, ParamKind::number(Some(*FRAME_SIZE.start()), Some(*FRAME_SIZE.end()), 100.0, 1.0, 0))
+            .unit(UnitKind::Pixels)
+            .codec(NumberCodec::new(reader, 0))
+    };
+    vec![Param::new("name", tl!("Name"), ParamKind::text("")), size("width", tl!("Width"), extent.0), size("height", tl!("Height"), extent.1)]
+}
+
 /// Layer › New › Convert to Frame without params: asks for the frame's name and size first.
 fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, String> {
+    use craft::ui::contract::Bind;
+    use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, ParamDialog, ParamLayout};
+    use craft::ui::runtime::env::{Env, Label};
     let st = app.session.active().ok_or("no document")?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("select a shape or type layer")?;
     let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
-    let mut fixed = serde_json::Map::new();
-    fixed.insert("layer".into(), json!(layer.id.0));
-    fixed.insert("name".into(), json!(layer.name));
-    fixed.insert("width".into(), json!(b.width().max(1)));
-    fixed.insert("height".into(), json!(b.height().max(1)));
-    // This command has no preview row. Seed the supported fields before opening so a
-    // failed write to a shell-only field cannot leave the visible defaults in place.
-    let dialog =
-        crate::filter_dialog::open_with_spec(app, id, tl!("Add Frame to Layer"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
+    let (w, h) = (f64::from(b.width().max(1)), f64::from(b.height().max(1)));
+    let ppi = f64::from(st.doc.resolution_dpi);
+    let ppi = if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 };
+    let mut fields = DialogFields::new();
+    fields.set("layer", FieldValue::Json(json!(layer.id.0)));
+    // The layer's own name (#17323); an empty name falls back to it on OK.
+    fields.set("name", FieldValue::Text(layer.name.clone()));
+    // The layer's own size, within the range the fields take.
+    fields.set("width", FieldValue::Number(w.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end())));
+    fields.set("height", FieldValue::Number(h.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end())));
+    let rows = frame_convert_rows(&Env::of_root(app.ctx()).units(), (w, h), ppi);
+    let (key, title) = (id.to_owned(), Label::from(tl!("Add Frame to Layer")));
+    let dialog = crate::dialogs::params::open_param_unsaved(app, id, fields, Value::Null, move |fields| {
+        ParamDialog::command(key.clone(), title.clone(), rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked).alert_title(tl!("PhotoCraft"))
+    });
     Ok(dialog_reply(dialog))
 }
+
+#[cfg(test)]
+#[path = "invoke/frame_dialog_range_tests.rs"]
+mod frame_dialog_range_tests;
 
 /// [`invoke`] without the unsaved-changes prompt, for once the user has already answered it.
 fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -780,12 +812,16 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "view.clearSelectedGuides" => {
             Some(crate::guide_select::delete_selected(app).and_then(|done| if done { Ok(Value::Null) } else { Err("No guide is selected".to_string()) }))
         }
-        "view.rulers" | "view.show.grid" | "view.snap" | "view.lockGuides" => {
+        "view.snap" => {
+            let enabled = !app.active_snap();
+            app.set_snap(enabled);
+            Some(Ok(json!(enabled)))
+        }
+        "view.rulers" | "view.show.grid" | "view.lockGuides" => {
             let extras = &mut app.ui.extras;
             let slot = match id {
                 "view.rulers" => &mut extras.rulers,
                 "view.show.grid" => &mut extras.grid,
-                "view.snap" => &mut extras.snap,
                 _ => &mut extras.lock_guides,
             };
             *slot = !*slot;

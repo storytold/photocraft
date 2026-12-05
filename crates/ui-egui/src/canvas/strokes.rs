@@ -263,6 +263,13 @@ pub(super) enum EngineStroke {
 }
 
 impl EngineStroke {
+    fn auto_erase_background(&self) -> Option<bool> {
+        match self {
+            Self::Brush(stroke) => stroke.auto_erase_background,
+            _ => None,
+        }
+    }
+
     /// The brush engine's strokes can change while the pointer is held still (see
     /// `LiveStroke::wants_time`); the retouch strokes don't.
     pub(super) fn wants_time(&self) -> bool {
@@ -316,6 +323,7 @@ pub(crate) struct LiveStroke {
     pub(super) paint: PaintThread,
     /// The jitter seed the commit must reuse (`EngineStroke::seed`).
     pub(super) seed: Option<u64>,
+    auto_erase_background: Option<bool>,
     pub(super) doc: photocraft_doc::DocId,
     revision: u64,
     /// Preview key of the stroke; step `n` displays as `key + n`.
@@ -324,6 +332,22 @@ pub(crate) struct LiveStroke {
     pub(super) damage: Vec<DRect>,
     /// Drag points rendered so far.
     fed: usize,
+}
+
+/// The previous Pencil decision belongs to the exact paint target that produced its endpoint.
+#[derive(Clone, Debug)]
+pub(crate) struct PencilAutoEraseChain {
+    target: (photocraft_doc::DocId, Option<photocraft_doc::LayerId>, serde_json::Value),
+    background: Option<bool>,
+}
+
+impl PencilAutoEraseChain {
+    pub(super) fn at_press(app: &PhotocraftApp, connecting: bool) -> Option<Self> {
+        let st = app.session.active().filter(|st| st.symmetry.is_none())?;
+        let target = (st.doc.id, st.active_layer, paint_target(app));
+        let background = app.pencil_auto_erase_chain.as_ref().filter(|chain| connecting && chain.target == target).and_then(|chain| chain.background);
+        Some(Self { target, background })
+    }
 }
 
 impl LiveStroke {
@@ -411,6 +435,9 @@ pub(super) fn stroke_params(app: &PhotocraftApp, d: &PaintStroke, points: &[Vec<
     }
     if tool == Tool::Pencil {
         p["autoErase"] = json!(app.ui.tool_options.pencil_auto_erase);
+        if let Some(background) = d.pencil_auto_erase_chain.as_ref().and_then(|chain| chain.background) {
+            p["autoEraseBackground"] = json!(background);
+        }
     }
     // Block mode: the engine sizes the square from the stroke's zoom (16 / zoom px, #2770).
     if crate::eraser_ui::block_mode(app, tool) {
@@ -526,6 +553,7 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
     let damage = vec![stroke.bounds()];
     Some(LiveStroke {
         seed: stroke.seed(),
+        auto_erase_background: stroke.auto_erase_background(),
         paint: PaintThread::start(stroke),
         doc: st.doc.id,
         revision: st.revision,
@@ -699,6 +727,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         && let Some(st) = app.session.active()
     {
         app.last_stroke_end = Some((st.doc.id, end));
+        app.pencil_auto_erase_chain = None;
     }
     if d.tool == Tool::MixerBrush {
         finish_mixer(app, &d);
@@ -711,7 +740,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         app.live_stroke = None;
     }
     let finished = crate::adjustment_brush::finish_stroke(app, d.tool, &d.points, d.line)
-        || crate::eraser_ui::finish_stroke(app, d.tool, &d.points, d.line)
+        || crate::eraser_ui::finish_stroke(app, d.tool, &d.points, d.line, d.background_mouse_line)
         || crate::retouch_ui::finish_stroke_with(app, d.tool, &d.points, d.modifiers, d.line, d.history_params.clone());
     app.session.clear_live_stroke();
     if finished {
@@ -729,7 +758,11 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
         return;
     }
     if matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
-        commit_brush_stroke(app, &d);
+        let background = commit_brush_stroke(app, &d);
+        if let (Some(mut chain), Some(background)) = (d.pencil_auto_erase_chain, background) {
+            chain.background = Some(background);
+            app.pencil_auto_erase_chain = Some(chain);
+        }
     }
 }
 
@@ -777,15 +810,14 @@ fn finish_mixer(app: &mut PhotocraftApp, d: &PaintStroke) {
 /// Commit a Brush, Pencil or Eraser drag. The live stroke already rendered it: its pixels are
 /// offered to the commit (`Session::offer_live_stroke`), so release costs no second render, and
 /// the canvas then refreshes only what it hadn't shown yet (`CommittedStroke`).
-pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
+pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) -> Option<bool> {
     let live = app.live_stroke.take();
     let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
     if let Some(seed) = live.as_ref().and_then(|l| l.seed) {
         p["seed"] = json!(seed);
     }
     let Some(l) = live else {
-        let _ = app.run(stroke_command(app, d.tool), p);
-        return;
+        return app.run(stroke_command(app, d.tool), p).ok()?.get("autoEraseBackground").and_then(serde_json::Value::as_bool);
     };
     // Points the live stroke hasn't rendered yet (the release frame's last moves).
     let rest: Vec<_> = (l.fed..d.points.len())
@@ -795,7 +827,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
         })
         .collect();
     // What the live stroke's thread was still painting, then those points.
-    let LiveStroke { paint, doc, key, mut damage, .. } = l;
+    let LiveStroke { paint, doc, key, mut damage, auto_erase_background, .. } = l;
     let (steps, stroke) = paint.finish();
     let painted = stroke.and_then(|mut stroke| {
         for step in steps.into_iter().chain((!rest.is_empty()).then(|| stroke.push(&rest))) {
@@ -805,8 +837,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
     });
     // The live stroke can't show these points: the commit renders the stroke itself.
     let Some(stroke) = painted else {
-        let _ = app.run(stroke_command(app, d.tool), p);
-        return;
+        return app.run(stroke_command(app, d.tool), p).ok()?.get("autoEraseBackground").and_then(serde_json::Value::as_bool);
     };
     let before = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| st.doc.clone());
     if let EngineStroke::Brush(stroke) = stroke
@@ -818,11 +849,10 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
     let result = app.run(stroke_command(app, d.tool), p);
     app.perf.stage.stroke_ms += crate::gpu_canvas::now_ms() - started;
     app.session.clear_live_stroke();
-    let Ok(r) = result else { return };
+    let r = result.ok()?;
     let after = app.session.documents().iter().find(|st| st.doc.id == doc).map(|st| (st.revision, st.doc.clone()));
-    if r.get("fromLive").and_then(serde_json::Value::as_bool) == Some(true)
-        && let Some((revision, after)) = after
-    {
+    let from_live = r.get("fromLive").and_then(serde_json::Value::as_bool) == Some(true);
+    if from_live && let Some((revision, after)) = after {
         let relayout = before.map_or(DRect::EMPTY, |b| photocraft_compose::relayout_damage(&b, &after));
         app.committed_stroke = Some(CommittedStroke { doc, revision, key, damage, relayout });
     } else {
@@ -831,6 +861,7 @@ pub(super) fn commit_brush_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
         // Raw preview key 0 = the document itself (its colour display folded in).
         shown_as_document(app, doc, |k| shown.since(k).is_some());
     }
+    if from_live { auto_erase_background } else { r.get("autoEraseBackground").and_then(serde_json::Value::as_bool) }
 }
 
 /// Pencil (and a Pencil-mode Eraser) dabs sit on the pixel grid. Clicks anywhere inside one
