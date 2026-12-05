@@ -51,7 +51,7 @@ pub fn specs() -> Vec<CommandSpec> {
         (
             "gradientMap",
             "Gradient Map…",
-            r##"{"stops":json,"source":{"stops":json,"midpoints":json?,"smoothness":0..1=0,"method":"classic|perceptual|linear|smooth"="classic"}?,"reverse":bool=false,"dither":bool=false} (1..64 stops [[location 0..1, "#rrggbb"], …]; one stop maps to a uniform color; unknown source methods use Classic)"##,
+            r##"{"stops":json?,"source":{"stops":json,"midpoints":json?,"smoothness":0..1=0,"method":"classic|perceptual|linear|smooth"="classic"}?,"reverse":bool=false,"dither":bool=false} (1..64 stops [[location 0..1, "#rrggbb"], …]; one stop maps to a uniform color; unknown source methods use Classic; source:null keeps plain stops. Image > Adjustments uses the current foreground and background, Classic, Smoothness 100 when neither stops nor source is given.)"##,
         ),
         (
             "selectiveColor",
