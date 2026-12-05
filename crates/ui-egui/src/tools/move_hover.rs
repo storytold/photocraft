@@ -12,6 +12,7 @@
 use craft::behavior::kurbo;
 use craft::ui::canvas_controls::{HoverOutline, HoverShape};
 use craft::ui::contract::Show as _;
+use craft::ui::style::DataColor;
 use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
@@ -252,6 +253,14 @@ pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, comm
     target(app, at, command, pressed)
 }
 
+/// The RGB of Hover layer bounds › Line Color. A stored value is validated as `#rrggbb` when prefs
+/// load, so the fallback only covers a hand-edited settings file; it mirrors
+/// `prefs::HOVER_LINE_DEFAULT`.
+pub(crate) fn hover_line_rgb(app: &PhotocraftApp) -> [u8; 3] {
+    let saved = &app.session.prefs().guides_grid_and_slices.hover_line_color;
+    photocraft_engine::prefs::parse_hex(saved).unwrap_or([0x4a, 0x84, 0xff])
+}
+
 /// Shows the highlight over the active document's canvas `canvas`; `pointer` is the screen hover
 /// position. The Layers panel reads `canvas_hover_layer`, so a change of it asks for a repaint.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, pointer: Option<egui::Pos2>) {
@@ -264,8 +273,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         ui.ctx().request_repaint();
     }
     let shape = outline.map(|b| HoverShape::Rect(kurbo::Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1))));
-    HoverOutline::new(tl!("Layer rollover"), shape).show_at(ui, canvas);
+    let [r, g, b] = hover_line_rgb(app);
+    HoverOutline::new(tl!("Layer rollover"), shape).color(DataColor::new(egui::Color32::from_rgb(r, g, b))).show_at(ui, canvas);
 }
+
+#[cfg(test)]
+#[path = "move_hover/hover_bounds_prefs_tests.rs"]
+mod hover_bounds_prefs_tests;
 
 #[cfg(test)]
 #[path = "../move_hover_auto_select_off_tests.rs"]

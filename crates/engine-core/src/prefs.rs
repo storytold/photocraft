@@ -610,7 +610,10 @@ pub use shortcuts::{
 };
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
-pub use validate::{HIDDEN_UNTIL_IMPLEMENTED, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, parse_hex, range};
+pub use validate::{
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_PRESETS, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
+    parse_hex, range,
+};
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
 use validate::{check_value, get_path, keyed, set_path};
@@ -1105,6 +1108,12 @@ pub struct GuidesGridAndSlices {
     pub subdivisions: u32,
     pub slice_color: String,
     pub show_slice_numbers: bool,
+    /// Hover layer bounds › Line Color: the colour of the Move tool's rollover outline.
+    pub hover_line_color: String,
+    /// Hover layer bounds › width: the stored width of that outline, in px (0.5-3).
+    pub hover_line_width: f64,
+    /// Hover layer bounds › Panel Color: the tint of the hovered row in the Layers panel.
+    pub hover_panel_color: String,
 }
 
 fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
@@ -1131,9 +1140,17 @@ impl Default for GuidesGridAndSlices {
             subdivisions: 4,
             slice_color: "#38b5ff".into(),
             show_slice_numbers: true,
+            hover_line_color: HOVER_LINE_DEFAULT.into(),
+            hover_line_width: HOVER_WIDTH_DEFAULT,
+            hover_panel_color: HOVER_LINE_DEFAULT.into(),
         }
     }
 }
+
+/// Hover layer bounds › Line Color and Panel Color: the reference's Light Blue.
+pub const HOVER_LINE_DEFAULT: &str = "#4a84ff";
+/// Hover layer bounds › width: the reference's default, in px.
+pub const HOVER_WIDTH_DEFAULT: f64 = 1.0;
 
 impl GuidesGridAndSlices {
     /// Major gridline spacing in document pixels.

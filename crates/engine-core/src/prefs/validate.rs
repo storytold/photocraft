@@ -58,6 +58,11 @@ pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance
 pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 
+/// Hover layer bounds › width: the px range the reference's field takes.
+pub const HOVER_WIDTH_RANGE: (f64, f64) = (0.5, 3.0);
+/// Hover layer bounds › width: the values the reference's combo lists.
+pub const HOVER_WIDTH_PRESETS: [f64; 5] = [0.5, 0.75, 1.0, 2.0, 3.0];
+
 /// Gridline Every bounds depend on the grid unit, independently of the ruler unit.
 pub fn gridline_range(unit: Unit) -> (f64, f64) {
     match unit {
@@ -153,6 +158,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "unitsAndRulers.printResolution" | "unitsAndRulers.screenResolution" => (1.0, 10_000.0),
         "rawDefaults.resolution" => (f64::from(*super::RawDefaults::RESOLUTION.start()), f64::from(*super::RawDefaults::RESOLUTION.end())),
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
+        "guidesGridAndSlices.hoverLineWidth" => HOVER_WIDTH_RANGE,
         "layerMaskOverlay.opacity" => (0.0, 100.0),
         "type.recentFonts" => (0.0, 100.0),
         "integrations.controlPort" => (0.0, 65535.0),
@@ -177,6 +183,8 @@ pub fn is_color(path: &str) -> bool {
             | "smartGuideColor"
             | "gridColor"
             | "sliceColor"
+            | "hoverLineColor"
+            | "hoverPanelColor"
             | "canvasCustomColor"
             | "brushPreviewColor"
             | "brushLeashColor"
