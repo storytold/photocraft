@@ -292,7 +292,7 @@ fn spring_timing_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
                 let env = Env::of(ui);
                 let (low, high) = (env.units().number(f64::from(lo), 0..=0), env.units().number(f64::from(hi), 0..=0));
                 let message = env.words::<TextWords>().range_integer.fill(&[("low", low.as_str()), ("high", high.as_str())]);
-                ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences"), message, ..Default::default() }));
+                ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
                 // Whole-number fields round typed fractions. Timing Sensitivity keeps the previous value instead.
                 if alert.typed.fract() != 0.0 {
                     return;
