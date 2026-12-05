@@ -114,9 +114,10 @@ jobs:
       # The promotion runner's Flatpak job reduces it to contents:read.
       contents: write
       packages: write
-    uses: storytold/craft-common-actions/.github/workflows/release.yml@03868a55f3843446658b471d147a109672270f3d
+    uses: storytold/craft-common-actions/.github/workflows/release.yml@8e10a46cbf727aa8be85aa345bde7f41434892bc
     with:
       photocraft-024-draft-id: ${{ inputs.oci_draft_id }}
+      photocraft-024-publish: ${{ inputs.oci_publish }}
       dry-run: ${{ !inputs.oci_publish }}
       publish: false
       app-name: photocraft
