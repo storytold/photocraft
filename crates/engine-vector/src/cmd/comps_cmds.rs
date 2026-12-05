@@ -240,11 +240,32 @@ fn carried_position(
 /// The history label of a comp application.
 const APPLY_LABEL: &str = "Apply Layer Comp";
 
+/// Whether every step since the last Apply Layer Comp left the layers' visibility, position and appearance alone
+/// (a selection or a view step, say), so the document still holds what that application produced.
+fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
+    let labels = d.history.entries();
+    let Some(current) = labels.len().checked_sub(1) else { return false };
+    if labels[current] == APPLY_LABEL {
+        return true;
+    }
+    let now = capture_states(&d.doc);
+    for at in (0..current).rev() {
+        let Some(earlier) = d.history.state(at) else { return false };
+        if capture_states(&earlier) != now {
+            return false;
+        }
+        if labels[at] == APPLY_LABEL {
+            return true;
+        }
+    }
+    false
+}
+
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
-    // The current document is what applying a comp left: nothing was edited since, so the backup still holds
+    // The layers are as the last application left them: nothing was edited since, so the backup still holds
     // the layout before the comps. The layout alone cannot always tell: a layer the last comp has no state for
     // stays where an earlier comp put it, which the backup does not predict.
-    let just_applied = s.active().is_some_and(|d| d.history.undo_label() == Some(APPLY_LABEL));
+    let just_applied = s.active().is_some_and(layers_as_last_applied);
     s.edit(label, |doc, _| {
         let comp = doc.comp(id).cloned().ok_or_else(|| EngineError::Other(format!("no layer comp with id {id}")))?;
         // Ordinary edits can leave last_applied_comp pointing at an outdated layout (#919).
