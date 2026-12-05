@@ -605,6 +605,14 @@ pub fn wand_region_with_reference(
     region_by_rule(img, area, seed, Some(reference), tolerance, contiguous, anti_alias, within, ColorDistance::LargestChannel, MatchRule::Wand)
 }
 
+/// The Paint Bucket's match rule for callers outside this crate, over a straight 8-bit RGBA picture
+/// whose alpha is as stored: the visible-alpha class of the bucket's rule, as a single-layer RGB/8
+/// fill matches its own pixels. The Paint Bucket uses it on the composite of the visible layers when
+/// it samples all layers (#17734).
+pub fn bucket_region_rgba8(img: &[[u8; 4]], area: Rect, seed: (i32, i32), tolerance: f32, contiguous: bool, anti_alias: bool) -> Option<Region> {
+    wand_region_bucket(img, area, seed, tolerance, contiguous, anti_alias, BucketAlpha::Visible)
+}
+
 /// Which Paint Bucket inputs use the measured visible-alpha class (#17733).
 #[derive(Clone, Copy)]
 pub(crate) enum BucketAlpha<'a> {

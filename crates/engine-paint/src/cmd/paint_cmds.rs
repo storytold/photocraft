@@ -77,7 +77,17 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     // Other visible layers can define the region, but the fill still writes only to the target.
     let region = if all {
         let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
-        let region = photocraft_algo::selection::wand_region(&img, area, (x, y), tol, contiguous, aa);
+        // All Layers matches the composite as a single-layer fill matches its own pixels (#17734),
+        // measured for RGB/8 and taken for RGB/16, whose composite is the same 8-bit sample. The
+        // other modes and depths keep the Magic Wand's rule.
+        let bucket_rule = s.active().is_some_and(|d| {
+            matches!((d.doc.mode, d.doc.depth), (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16))
+        });
+        let region = if bucket_rule {
+            photocraft_algo::selection::bucket_region_rgba8(&img, area, (x, y), tol, contiguous, aa)
+        } else {
+            photocraft_algo::selection::wand_region(&img, area, (x, y), tol, contiguous, aa)
+        };
         drop(img);
         region
     } else {
@@ -375,6 +385,9 @@ mod bucket_no_op_history_tests;
 
 #[cfg(test)]
 mod bucket_bitmap_tests;
+
+#[cfg(test)]
+mod paint_bucket_all_layers_rule_tests;
 
 #[cfg(test)]
 #[path = "gradient_mask_smooth_transparency_tests.rs"]
