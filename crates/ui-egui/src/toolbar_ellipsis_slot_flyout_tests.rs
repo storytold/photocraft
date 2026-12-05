@@ -1,7 +1,7 @@
 //! #17831: without Extra Tools the toolbar's "•••" cell is a flyout slot like the others. A press held past the slots'
 //! flyout hold, or a right click, opens a flyout of the one "Edit Toolbar…" row, checked, to the right of the rail; the
 //! row opens the Edit Toolbar drawer. The release that ends the hold, a release away from the flyout and Escape run
-//! nothing, and the current tool stays. A plain click still opens the drawer (`toolbar_extras_slot_tools_tests`).
+//! nothing, and the current tool stays. A plain click on the empty slot opens the drawer directly.
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, PointerButton, Pos2, vec2};
@@ -83,6 +83,19 @@ fn rows(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, Option<Toggled
         .chain(h.query_all_by_role(Role::MenuItemCheckBox))
         .map(|row| (row.accesskit_node().label().unwrap_or_default(), row.accesskit_node().toggled(), row.rect().center(), row.rect().min.x))
         .collect()
+}
+
+#[test]
+fn a_click_on_the_empty_ellipsis_opens_the_drawer_directly() {
+    let mut h = harness(COLUMN);
+    let (at, _) = cell(&h);
+    assert!(!h.state().ui.toolbar_drawer);
+
+    click(&mut h, at, PointerButton::Primary);
+
+    assert!(h.state().ui.toolbar_drawer, "a click opens Edit Toolbar");
+    assert!(rows(&h).is_empty(), "the hold or context flyout does not open");
+    assert_eq!(h.state().ui.tool, Tool::Move);
 }
 
 #[test]
