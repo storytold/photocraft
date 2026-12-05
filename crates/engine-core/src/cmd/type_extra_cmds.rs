@@ -74,11 +74,6 @@ fn has_box_text(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-fn any_text(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    if d.doc.walk().iter().any(|(_, _, l)| matches!(l.content, LayerContent::Text(_))) { Ok(()) } else { Err("the document has no type layers".into()) }
-}
-
 fn has_defaults(s: &Session) -> std::result::Result<(), String> {
     has_format_target(s)?;
     s.type_defaults.as_ref().map(|_| ()).ok_or_else(|| "no default type styles have been saved".into())
@@ -1180,7 +1175,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("type.detachFromPath", "Release Type from Path", &[], LP, is_path_text, detach_from_path),
         spec!("type.updateAllTextLayers", "Update All Text Layers", &["Type"], "{}", has_doc, |s, _| update_all(s)),
-        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", any_text, |s, _| replace_fonts(
+        spec!("type.replaceAllMissingFonts", "Replace All Missing Fonts", &["Type"], "{} (with the default family)", has_doc, |s, _| replace_fonts(
             s,
             &serde_json::Map::new(),
             true
@@ -1190,7 +1185,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Resolve Missing Fonts…",
             &["Type"],
             r##"{"map":{"Missing Family":"Installed Family"}?} (no map: list the missing families)"##,
-            any_text,
+            has_doc,
             resolve_missing
         ),
         spec!(
@@ -1242,3 +1237,7 @@ mod missing_fonts_history_tests;
 #[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]
 mod type_paste_lorem_selection_tests;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_enabled_tests.rs"]
+mod missing_fonts_enabled_tests;
