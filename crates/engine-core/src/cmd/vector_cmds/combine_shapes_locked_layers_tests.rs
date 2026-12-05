@@ -21,6 +21,20 @@ const POSITION: Locks = Locks { transparency: false, pixels: false, position: tr
 const PIXELS: Locks = Locks { transparency: false, pixels: true, position: false, artboard: false, all: false };
 const TRANSPARENCY: Locks = Locks { transparency: true, pixels: false, position: false, artboard: false, all: false };
 
+#[test]
+fn an_implicit_combine_refuses_a_mixed_selection() {
+    let (mut s, bottom, top) = two_selected_shapes();
+    let pixel = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    select(&mut s, bottom, top);
+    s.execute("layer.select", json!({"layer": pixel, "mode": "add"})).unwrap();
+    let before = doc(&s).clone();
+    for operation in OPERATIONS {
+        let error = s.execute(operation, json!({})).unwrap_err();
+        assert!(error.to_string().contains("shape layers"), "{error}");
+        assert!(*doc(&s) == before);
+    }
+}
+
 /// Two overlapping rectangle shape layers, both selected. Returns the bottom and the top one.
 fn two_selected_shapes() -> (Session, LayerId, LayerId) {
     let mut s = crate::session();
