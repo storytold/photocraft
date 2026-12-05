@@ -31,7 +31,7 @@ bin="$work/installed/bin"
 mv "$bin/photocraft" "$bin/photocraft-nightly"
 mv "$bin/photocraft-cli" "$bin/photocraft-nightly-cli"
 
-test ! -e "$stage/bin/.photocraft-nightly"
+[[ ! -e "$stage/bin/.photocraft-nightly" ]]
 cmp "$stage/bin/photocraft" "$bin/.photocraft-nightly/photocraft"
 cmp "$stage/bin/photocraft-cli" "$bin/photocraft-nightly-cli"
 export HOME="$work/home with space"
