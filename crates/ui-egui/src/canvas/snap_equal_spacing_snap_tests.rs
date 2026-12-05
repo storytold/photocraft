@@ -97,9 +97,12 @@ fn a_nearer_edge_or_centre_wins() {
     assert_eq!(column_top_after(&mut app, 404.0), 400);
 }
 
+/// A view setting a case turns off.
+type Setting = fn(&mut PhotocraftApp);
+
 #[test]
 fn snap_off_layers_off_or_smart_guides_off_pull_nothing() {
-    let cases: [(&str, fn(&mut PhotocraftApp)); 3] = [
+    let cases: [(&str, Setting); 3] = [
         ("Snap off", |app| app.ui.extras.snap = false),
         ("Snap To > Layers off", |app| app.ui.view.snap_to.layers = false),
         // Not measured: keeps today's snapping, which has no equal-gap pull.

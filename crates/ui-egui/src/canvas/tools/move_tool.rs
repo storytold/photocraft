@@ -383,16 +383,20 @@ fn snap_moving_type(
     let on_gap = |along: Axis, d: f64| d != 0.0 && gaps.iter().any(|g| g.along == across_axis(along));
     let candidates = [Some(edges), center, Some((origin_delta, origin_lines))];
     let mut correction = |along, distance: fn(kurbo::Vec2) -> f64| {
-        let mut best: Option<(f64, &[SnapLine])> = None;
+        let mut best: Option<(f64, &[SnapLine], bool)> = None;
         for (i, (delta, lines)) in candidates.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))) {
             let d = distance(*delta);
-            let hit = lines.iter().any(|line| line.along == along) || (i == 0 && on_gap(along, d));
-            // Keep edges before centers at ties, like the ordinary Move rectangle.
-            if hit && best.is_none_or(|(old, _)| d.abs() < old.abs() - 1e-9) {
-                best = Some((d, lines));
+            let lined = lines.iter().any(|line| line.along == along);
+            let gap_only = !lined && i == 0 && on_gap(along, d);
+            // Keep edges before centers at ties, like the ordinary Move rectangle; an equal gap wins only when nearer.
+            let better = |(old, _, old_gap_only): (f64, &[SnapLine], bool)| {
+                d.abs() < old.abs() - 1e-9 || (old_gap_only && !gap_only && (d.abs() - old.abs()).abs() <= 1e-9)
+            };
+            if (lined || gap_only) && best.is_none_or(better) {
+                best = Some((d, lines, gap_only));
             }
         }
-        let Some((d, lines)) = best else { return 0.0 };
+        let Some((d, lines, _)) = best else { return 0.0 };
         cx.add_snapped(lines.iter().filter(|line| line.along == along).copied());
         d
     };
