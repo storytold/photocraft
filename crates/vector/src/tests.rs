@@ -701,3 +701,27 @@ fn flatten_interrupt_stops_during_preparation() {
     assert_eq!(polls.load(Ordering::Relaxed), 6);
     assert_eq!(flatten::flatten_path_with(&path, DEFAULT_TOLERANCE, &Interrupt::NONE), Some(flatten_path(&path, DEFAULT_TOLERANCE)));
 }
+
+#[test]
+fn solid_rgb_rectangle_render_matches_scanlines() {
+    let clip = Rect::new(0, 0, 290, 280);
+    for aligned in [false, true] {
+        let shape = ShapeLayer {
+            path: shapes::rect(-7.0, 3.0, 310.0, 270.0),
+            fill: Some(Fill::Solid(photocraft_doc::Color::rgba(0.13, 0.51, 0.94, 0.63))),
+            use_aligned_rendering: aligned,
+            ..Default::default()
+        };
+        for sample in [photocraft_color::SampleType::U8, photocraft_color::SampleType::U16, photocraft_color::SampleType::F32] {
+            let format = PixelFormat::new(ColorMode::Rgb, sample, true);
+            assert!(solid_rgb_rectangle(&shape, format).is_some());
+            let actual = render_shape(&shape, format, clip);
+            let expected = CompiledShape::new(&shape, DEFAULT_TOLERANCE, clip).render(format, clip);
+            assert_eq!(actual.tile_count(), expected.tile_count());
+            for (coord, tile) in actual.tiles() {
+                let reference = expected.tile(*coord).expect("reference tile");
+                assert_eq!(&*tile.bytes(), &*reference.bytes(), "tile {coord:?}");
+            }
+        }
+    }
+}
