@@ -89,6 +89,17 @@ fn other_tools_and_the_window_toggle_show_no_adjustment_brush_bar() {
     h.run_steps(3);
     assert!(h.query_by_label(TASK_BAR_BUTTON).is_none(), "Window › Contextual Task Bar off: no bar");
     assert_eq!(inspect_task_bar(&mut h)["visible"], json!(false));
+
+    // A Free Transform box has its own bar: the brush bar stays away while it is open.
+    let mut h = harness(Tool::AdjustmentBrush);
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#ff0000"})).unwrap();
+    h.state_mut().sync_views();
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(crate::transform_task_bar::eligible(h.state()), "the transform box shows its bar");
+    assert!(!crate::shape_task_bar::eligible(h.state()), "the shape layer's bar gives way to it");
+    assert!(!super::task_bar_eligible(h.state()) && h.query_by_label(TASK_BAR_BUTTON).is_none(), "and so does the brush bar");
 }
 
 #[test]
