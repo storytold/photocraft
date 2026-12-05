@@ -12,10 +12,8 @@ const BOARD_1: [f64; 4] = [100.0, 100.0, 400.0, 400.0];
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
+    // The view fits the document, so every point these tests press lands on the canvas.
     app.sync_views();
-    app.ui.views[0].zoom = 1.0;
-    app.ui.views[0].center = [500.0, 400.0];
-    app.ui.views[0].clear_pending();
     app.ui.extras.snap = true;
     app.ui.view.show.smart_guides = true;
     app.ui.tool = Tool::Artboard;
