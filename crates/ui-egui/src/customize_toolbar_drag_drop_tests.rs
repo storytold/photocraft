@@ -295,7 +295,7 @@ fn while_dragging_a_see_through_copy_follows_the_pointer_and_the_lists_stay_unti
 fn a_moved_tool_keeps_its_letter_done_stores_the_layout_and_cancel_drops_it() {
     let mut h = harness();
     let id = open(&mut h);
-    let letter = |h: &H| h.state().framework.dialogs.get::<CustomizeToolbarDialog>().unwrap().rows.get(&Tool::EllipseMarquee).map(|(_, letter)| letter.clone());
+    let letter = |h: &H| h.state().framework.dialogs.get::<CustomizeToolbarDialog>().unwrap().letters.get(&Tool::EllipseMarquee).cloned();
     let before = letter(&h).expect("Elliptical Marquee has a letter");
     let (from, to) = (rect(&h, "EllipseMarquee").center(), below(&h, "Lasso"));
     drag(&mut h, from, to);

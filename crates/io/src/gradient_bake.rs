@@ -237,7 +237,7 @@ pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolatio
     let opaque = |o: &[(f32, f32)]| o.iter().all(|s| s.1 >= 1.0 - 1e-4);
     src.stops.len() >= 2
         && interpolation_method(src).is_some()
-        && bake_interpolation(src) == stops
+        && same_stops(&bake_interpolation(src), stops)
         && bake_interpolation_opacity(src).map_or(opaque(opacity), |o| o == opacity || (opaque(&o) && opaque(opacity)))
         && colour_alpha_round_trips(src)
 }
@@ -267,6 +267,12 @@ fn colour_alpha_round_trips(src: &photocraft_doc::effects::GradientInterpolation
         }
     };
     read_back.iter().chain(&rendered).all(|(t, _)| (at(&read_back, *t) - at(&rendered, *t)).abs() < 1e-3)
+}
+
+/// Whether freshly baked (RGB) stops are `stops`, which a non-RGB document holds converted to its
+/// mode (`Color::in_mode` is deterministic, so the comparison stays exact).
+fn same_stops(baked: &[(f32, Color)], stops: &[(f32, Color)]) -> bool {
+    baked.len() == stops.len() && baked.iter().zip(stops).all(|(b, s)| b.0 == s.0 && b.1.in_mode(s.1.mode) == s.1)
 }
 
 /// Dense linear stops reproducing Photoshop's interpolation. Returns the input unchanged when it

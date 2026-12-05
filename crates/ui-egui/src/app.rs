@@ -79,6 +79,7 @@ impl PhotocraftApp {
             move_boundary: None,
             move_distance: None,
             object_finder: None,
+            object_finder_kept: None,
             blend_preview: None,
             adjust_previous: None,
             reorder_preview: None,
