@@ -351,9 +351,12 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
                 p = Param::new(p.key, p.label, kind);
             }
-            // Add Frame to Layer uses plain pixel fields without sliders (#17323).
-            if command == "layer.frame.convert" && matches!(p.key.as_str(), "width" | "height") {
-                p = Param::new(p.key, p.label, ParamKind::int(Some(1), Some(300_000), 100)).unit(UnitKind::Pixels);
+            // Add Frame to Layer's Width and Height, from action playback and Record Again too: the
+            // menu dialog's 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
+            if command == "layer.frame.convert"
+                && let Some(row) = crate::menus::frame_convert_row(app, None, &p.key)
+            {
+                return row;
             }
             // Artboard from Layers' Width and Height take 4 to 32000 px; a value typed outside is
             // clamped when the field is left (#14577).
@@ -821,19 +824,35 @@ pub fn open(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> 
         crate::dialogs::alerts::alert(app, message);
         return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
     }
-    open_as(app, command, previews(command))
+    open_as(app, command, previews(command), None)
+}
+
+/// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read
+/// `%` of that layer, which the step converts, rather than of the active one (#20578).
+pub(crate) fn open_for_layer(app: &mut PhotocraftApp, command: &str, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
+    if layer.is_none() {
+        return open(app, command);
+    }
+    if let Some(message) = crate::enable_rules::locked_dialog_refusal(app, command) {
+        crate::dialogs::alerts::alert(app, message);
+        return Err(crate::shortcut_dispatch::LAYER_LOCKED.into());
+    }
+    open_as(app, command, previews(command), layer)
 }
 
 /// [`open`] with the Preview box whether or not `command`'s dialog has one. Rotate Canvas has none (#14462), but the
 /// canvas still places a preview that changes the document's size (#1436); its tests reach that path through here.
 #[doc(hidden)]
 pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
-    open_as(app, command, true)
+    open_as(app, command, true, None)
 }
 
-fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<DialogId, String> {
+fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool, layer: Option<photocraft_doc::LayerId>) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
-    let params = params(app, command, spec.params);
+    let mut params = params(app, command, spec.params);
+    if command == "layer.frame.convert" && layer.is_some() {
+        params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
+    }
     let fields = fields(app, command, &params);
     let params = if command == "edit.definePattern" { super::define_pattern_dialog::rows(app, &fields, params)? } else { params };
     let captured = if command == MATCH_COLOR {

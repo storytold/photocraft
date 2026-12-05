@@ -137,6 +137,35 @@ fn frame_convert_rows(units: &craft::ui::runtime::env::Units, extent: (f64, f64)
     vec![Param::new("name", tl!("Name"), ParamKind::text("")), size("width", tl!("Width"), extent.0), size("height", tl!("Height"), extent.1)]
 }
 
+/// The layer's frame size in pixels and the document's resolution, which the size rows read
+/// `%` and the length units against.
+fn frame_convert_basis(doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> ((f64, f64), f64) {
+    let b = photocraft_engine::transform_cmds::transform_frame(doc, layer);
+    ((f64::from(b.width().max(1)), f64::from(b.height().max(1))), document_ppi(doc))
+}
+
+/// The document's resolution, or 72 ppi when it has none the length units can read.
+fn document_ppi(doc: &photocraft_doc::Document) -> f64 {
+    let ppi = f64::from(doc.resolution_dpi);
+    if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 }
+}
+
+/// The Convert to Frame dialog's `key` row (`width` or `height`) for `layer`, else the active
+/// layer, so action playback and Record Again open the same 4 to 32000 px fields with units as
+/// the menu (#20578), `%` reading the layer the step converts. `None` for another key; without a
+/// layer `%` reads against a 1 px extent and the length units still at the document's resolution.
+pub(crate) fn frame_convert_row(app: &PhotocraftApp, layer: Option<photocraft_doc::LayerId>, key: &str) -> Option<craft::ui::patterns::form_dialogs::Param> {
+    use craft::ui::runtime::env::Env;
+    let (extent, ppi) = match app.session.active() {
+        Some(st) => match layer.or(st.active_layer).and_then(|id| st.doc.layer(id)) {
+            Some(layer) => frame_convert_basis(&st.doc, layer),
+            None => ((1.0, 1.0), document_ppi(&st.doc)),
+        },
+        None => ((1.0, 1.0), 72.0),
+    };
+    frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key && key != "name")
+}
+
 /// Layer › New › Convert to Frame without params: asks for the frame's name and size first.
 fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, String> {
     use craft::ui::contract::Bind;
@@ -144,10 +173,7 @@ fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, Stri
     use craft::ui::runtime::env::{Env, Label};
     let st = app.session.active().ok_or("no document")?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("select a shape or type layer")?;
-    let b = photocraft_engine::transform_cmds::transform_frame(&st.doc, layer);
-    let (w, h) = (f64::from(b.width().max(1)), f64::from(b.height().max(1)));
-    let ppi = f64::from(st.doc.resolution_dpi);
-    let ppi = if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 };
+    let ((w, h), ppi) = frame_convert_basis(&st.doc, layer);
     let mut fields = DialogFields::new();
     fields.set("layer", FieldValue::Json(json!(layer.id.0)));
     // The layer's own name (#17323); an empty name falls back to it on OK.
