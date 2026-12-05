@@ -51,6 +51,12 @@ pub fn single_layer_only(id: &str) -> bool {
     matches!(id, "layer.layerStyle.blendingOptions" | "layer.layerStyle.copyLayerStyle") || (id.starts_with("layer.layerMask.") && !adds_mask)
 }
 
+/// Entries the row menu leaves out while their command is off instead of greying them: the reference shows Paste
+/// Shape Attributes only once shape attributes were copied (#18487).
+pub(crate) fn hidden_while_off(id: &str) -> bool {
+    id == "layer.pasteShapeAttributes"
+}
+
 /// The untranslated label of a layer row that names one layer or several: Duplicate, Delete and
 /// Rasterize act on every selected layer, so with several selected (`multi`) they read in the
 /// plural, as in Photoshop. `None` for other commands. Shared by this menu and the canvas tools'
@@ -286,6 +292,16 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     if multi || (!matches!(l.content, LayerContent::Text(_)) && !l.effects.items.is_empty()) {
         v.push(Some(("Rasterize Layer Style", "layer.rasterize.layerStyle")));
     }
+    // The shape attributes block (#18487): one shape layer copies and pastes, a selection only pastes (it is off,
+    // and left out, unless every selected layer is a shape layer). Paste is left out until something was copied
+    // ([`hidden_while_off`]).
+    if let LayerContent::Shape(_) = l.content {
+        v.push(None);
+        if !multi {
+            v.push(Some((tl!("Copy Shape Attributes"), "layer.copyShapeAttributes")));
+        }
+        v.push(Some((tl!("Paste Shape Attributes"), "layer.pasteShapeAttributes")));
+    }
     v.push(None);
     // A selection has no single mask to toggle, apply or delete, so its menu offers Add Layer Mask only.
     if let Some(mask) = l.mask.as_ref().filter(|_| !multi) {
@@ -384,3 +400,7 @@ mod layers_group_menu_state_tests;
 #[cfg(test)]
 #[path = "layers_multi_row_menu_tests.rs"]
 mod layers_multi_row_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_copy_shape_attributes_tests.rs"]
+mod layers_row_menu_copy_shape_attributes_tests;

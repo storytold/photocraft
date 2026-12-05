@@ -259,6 +259,9 @@ pub struct Session {
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
     /// Complete stroke and the source layer's Align Edges setting.
     pub path_stroke_clipboard: Option<(photocraft_doc::ShapeStroke, bool)>,
+    /// Layers panel row menu › Copy Shape Attributes (#18487): a shape layer's fill and stroke, each
+    /// `None` when it had none (pasting that clears the target's).
+    pub shape_attributes_clipboard: Option<(Option<photocraft_doc::Fill>, Option<photocraft_doc::ShapeStroke>)>,
     /// Open Edit Contents documents and the smart objects they update.
     pub smart_links: Vec<state::SmartLink>,
     /// Type › Save Default Type Styles: character and paragraph style new type layers start from.
