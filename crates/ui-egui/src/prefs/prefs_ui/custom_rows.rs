@@ -120,7 +120,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
-            GPU_ADAPTER => self.gpu_rows(ui, draft),
+            GPU_BACKEND => self.gpu_rows(ui, draft),
             SCRATCH_DISKS => scratch_disks_row(ui, draft),
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
@@ -233,6 +233,28 @@ fn raw_xmp_sidecars_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 /// The choices a preference path lists, with their shown labels.
 fn choices_of(path: &str) -> Vec<(String, String)> {
     prefs::choices(path).unwrap_or(&[]).iter().map(|o| (o.to_string(), choice_label(o))).collect()
+}
+
+/// Whether this system has the graphics backend `id`: the table startup keeps (`gpu_startup::sanitize` turns the others
+/// into Automatic).
+fn backend_available(id: &str) -> bool {
+    if cfg!(windows) {
+        id != "metal"
+    } else if cfg!(target_os = "macos") {
+        !matches!(id, "vulkan" | "dx12" | "gl")
+    } else {
+        !matches!(id, "dx12" | "metal")
+    }
+}
+
+/// The backends this system can use. A saved one it can't use stays listed, so opening the window doesn't change the
+/// choice.
+fn backend_choices(current: &str) -> Vec<(String, String)> {
+    let mut choices: Vec<(String, String)> = choices_of(GPU_BACKEND).into_iter().filter(|(id, _)| backend_available(id) || id == current).collect();
+    if !choices.iter().any(|(id, _)| id == current) {
+        choices.push((current.to_string(), choice_label(current)));
+    }
+    choices
 }
 
 /// A modal validation message left by a custom numeric row for the dialog host.
@@ -463,7 +485,7 @@ impl PrefsCustom {
         help(ui, tl!("Applies at next launch."));
         Section::new(tl!("Advanced")).initially_open(false).show(ui, |ui, _| {
             let backend: String = draft.get(GPU_BACKEND).unwrap_or_else(|| "auto".into());
-            if let Some(next) = choose(ui, tl!("GPU Backend"), "graphics-backend", backend, &choices_of(GPU_BACKEND)) {
+            if let Some(next) = choose(ui, tl!("GPU Backend"), "graphics-backend", backend.clone(), &backend_choices(&backend)) {
                 draft.set(GPU_BACKEND, &next);
             }
             if prefs::is_hidden(GPU_ADAPTER) {
@@ -662,6 +684,8 @@ const CURSOR_ONLY: &str = "cursors.showOnlyCrosshairWhilePainting";
 const CURSOR_HIDE: &str = "cursors.noCursorWhilePainting";
 const CURSOR_OTHER: &str = "cursors.other";
 const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
+const CURSOR_LEASH: &str = "cursors.showBrushLeashWhileSmoothing";
+const CURSOR_LEASH_COLOR: &str = "cursors.brushLeashColor";
 
 /// Draws only settings already implemented by the engine. Disabled/forced checks are presentation,
 /// never writes to the stored crosshair preference when Standard or Precise is selected.
@@ -726,6 +750,29 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             if hide_enabled && checked != hide {
                 draft.set(CURSOR_HIDE, &checked);
             }
+            // The leash and its colour apply under every painting cursor, and the swatch stays enabled while the
+            // leash is off.
+            let stored: bool = draft.get(CURSOR_LEASH).unwrap_or(false);
+            let mut checked = stored;
+            Checkbox::new(Bind::bound(&mut checked))
+                .label(tl!("Show Brush Leash While Smoothing"))
+                .tooltip(tl!("While smoothing makes the stroke trail behind the pointer, a line joins the stroke to the pointer."))
+                .show(ui);
+            if checked != stored {
+                draft.set(CURSOR_LEASH, &checked);
+            }
+            let value: String = draft.get(CURSOR_LEASH_COLOR).unwrap_or_else(|| "#ff4aff".into());
+            let color = craft::theme::Srgba::from_hex(&value).unwrap_or_else(|| craft::theme::Srgba::from(craft::theme::Rgba([255, 74, 255, 255])));
+            Row::new().show(ui, |ui, _| {
+                Text::new(tl!("Brush Leash Color:")).show(ui);
+                let shown = Swatch::new(tl!("Brush Leash Color"), color)
+                    .picker(CURSOR_LEASH_COLOR)
+                    .tooltip(tl!("The color of the line that joins a smoothed stroke to the pointer."))
+                    .show(ui);
+                if let Some(request) = shown.pick_color {
+                    *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request.title(tl!("Brush Leash Color")));
+                }
+            });
         });
         GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
             let mut other: String = draft.get(CURSOR_OTHER).unwrap_or_else(|| "standard".into());

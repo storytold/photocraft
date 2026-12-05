@@ -207,6 +207,7 @@ pub use menus::view_cmds;
 pub use menus::workspace_ui;
 pub use panels::actions;
 pub use panels::adjust_ui;
+pub(crate) use panels::adjustment_bottom_row;
 pub use panels::apply_color;
 pub(crate) use panels::blend_preview;
 pub use panels::brush_panel;
@@ -386,8 +387,12 @@ pub struct PhotocraftApp {
     pub(crate) move_distance: Option<move_distance::Cache>,
     /// Object Selection › Object Finder: the hover preview (`object_finder`).
     pub(crate) object_finder: Option<object_finder::Finder>,
+    /// Object Selection's finder, set aside while the Adjustment Brush hovers with its own (#17619).
+    pub(crate) object_finder_kept: Option<object_finder::Finder>,
     /// A blend mode hovered in the Layers panel, shown live (`blend_preview`).
     pub(crate) blend_preview: Option<blend_preview::BlendPreview>,
+    /// An adjustment layer's Properties: the settings found and View previous state (`adjustment_bottom_row`).
+    pub(crate) adjust_previous: Option<adjustment_bottom_row::PreviousState>,
     /// Layers panel drag: temporary reordered document displayed until mouse release.
     pub(crate) reorder_preview: Option<layers_panel_ui::ReorderPreview>,
     /// Whether the currently dragged layer is over a valid destination this frame.
@@ -404,6 +409,7 @@ pub struct PhotocraftApp {
     held_erase: bool,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
+    pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
     /// The layer a canvas click picked the Move tool way (its Auto-Select, or a ⌘-click from another
@@ -764,6 +770,8 @@ struct InputTarget {
 }
 
 #[cfg(test)]
+mod alpha_channel_swatch_pair_tests;
+#[cfg(test)]
 mod artboard_add_mode_tests;
 #[cfg(test)]
 mod artboards_to_files_background_tests;
@@ -777,6 +785,8 @@ mod blur_bar_pressure_size_tests;
 mod brush_mode_greyed_tests;
 #[cfg(test)]
 mod brush_picker_escape_tests;
+#[cfg(test)]
+mod brush_preset_tool_switch_tests;
 #[cfg(test)]
 mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
@@ -1019,15 +1029,11 @@ mod move_shift_diagonal_tests;
 #[cfg(test)]
 mod layer_reveal_automation_tests;
 #[cfg(test)]
-mod layers_artboard_child_thumbnail_tests;
+mod layers_artboard_row_ctrl_click_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
 mod layers_rows_tests;
-#[cfg(test)]
-mod layers_thumbnail_layer_bounds_box_tests;
-#[cfg(test)]
-mod layers_thumbnail_sizes_tests;
 #[cfg(test)]
 mod layers_thumbnail_tests;
 
@@ -1106,6 +1112,9 @@ mod field_wheel_app_tests;
 
 #[cfg(test)]
 mod brush_shift_drag_axis_tests;
+
+#[cfg(test)]
+mod marquee_draw_snap_tests;
 
 #[cfg(test)]
 mod marquee_tests;
@@ -1227,6 +1236,9 @@ mod clone_stamp_indexed_bar_tests;
 mod edit_presets_submenu_tests;
 
 #[cfg(test)]
+mod edit_menu_free_transform_path_label_tests;
+
+#[cfg(test)]
 mod place_visible_centre_tests;
 
 #[cfg(test)]
@@ -1241,5 +1253,7 @@ mod quick_mask_exit_alert_tests;
 #[cfg(test)]
 mod brush_transfer_control_entries_tests;
 
+#[cfg(test)]
+mod background_eraser_shift_line_spacing_tests;
 #[cfg(test)]
 mod shape_stroke_width_alert_title_tests;

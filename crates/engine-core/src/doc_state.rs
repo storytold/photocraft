@@ -32,8 +32,8 @@ pub struct DocState {
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
-    /// states New Channel or Calculations started from and made (#14683). View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView)>,
+    /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
+    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
     /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
     /// states Delete Path started from and made, when the path deleted was its source (#17384).
     /// Tool state, not history.
@@ -55,13 +55,6 @@ pub struct DocState {
     /// pixel coordinates. Per-document view state: discarded when the document closes, never saved
     /// to `.pcraft` or PSD, and not a history step.
     pub color_samplers: Vec<[f64; 2]>,
-    /// Layer Mask Display Options (`channel.options {"channel":"mask"}`): this document's rubylith
-    /// colour and opacity, for all its layer masks. Not history: undo leaves it.
-    pub mask_overlay: photocraft_doc::MaskOverlay,
-    /// Whether the document holds [`Self::mask_overlay`] itself: its file had it, or a value was
-    /// confirmed in it or in another document since it opened. `Session::sync_mask_overlays` then
-    /// writes it into the document, so a save keeps it. Until then the document is left as opened.
-    pub mask_overlay_own: bool,
     /// History panel snapshots, oldest first (`history.newSnapshot`, #2966): the first (id 0) is
     /// the document as opened (unless History Options › Automatically Create First Snapshot is
     /// off). Kept for the session only, as in Photoshop: not history states,
@@ -149,8 +142,6 @@ impl DocState {
             alpha_visible: (0..doc.channels.len()).map(|i| photocraft_compose::multichannel::is_overprint_spot(&doc, i)).collect(),
             ..Default::default()
         };
-        let mask_overlay = doc.mask_overlay.unwrap_or_default();
-        let mask_overlay_own = doc.mask_overlay.is_some();
         let doc = Arc::new(doc);
         // Photoshop's first snapshot: the document as opened, named after it, so the History
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
@@ -179,8 +170,6 @@ impl DocState {
             show_only: None,
             floating: None,
             color_samplers: Vec::new(),
-            mask_overlay,
-            mask_overlay_own,
             snapshots: vec![first],
             snapshots_generation: next_snapshots_generation(),
             next_snapshot: 1,
@@ -405,6 +394,8 @@ pub struct ToolState {
     pub brush_saved_rev: u64,
     /// A layer mask is the edit target ([`ToolState::target_mask`]).
     pub mask_targeted: bool,
+    /// A regular alpha channel is using the layer-mask swatch pair without targeting a layer mask.
+    pub alpha_swatches: bool,
     /// The foreground/background pair of the edit target that isn't current: the layer pixels'
     /// colours while a mask is targeted, the mask's while the pixels are (#2166).
     pub other_colors: [[f32; 4]; 2],
@@ -509,28 +500,37 @@ impl ToolState {
         self.brush_rev = self.brush_rev.wrapping_add(1);
     }
 
-    /// Switch the edit target between layer pixels and a layer mask. Like Photoshop, the mask and
-    /// the pixels keep separate app-wide foreground/background pairs: changing the target puts
-    /// the current pair aside and brings back the other one, so colours picked while a mask is
-    /// targeted are remembered for masks (#2166). The mask pair starts at [`Self::MASK_COLORS`].
-    /// Returns whether the target changed.
+    /// Whether the current target uses the shared mask and regular-alpha swatches.
+    pub fn mask_swatches_active(&self) -> bool {
+        self.mask_targeted || self.alpha_swatches
+    }
+
+    /// Switch the layer-mask target. Returns whether it changed.
     pub fn target_mask(&mut self, mask: bool) -> bool {
-        if self.mask_targeted == mask {
-            return false;
-        }
+        let changed = self.mask_targeted != mask;
+        self.target_mask_with_alpha(mask, self.alpha_swatches);
+        changed
+    }
+
+    /// Switch swatch banks atomically when the channel target and layer-mask target change together.
+    pub(crate) fn target_mask_with_alpha(&mut self, mask: bool, alpha: bool) {
+        let was_mask_swatches = self.mask_swatches_active();
         self.mask_targeted = mask;
+        self.alpha_swatches = alpha;
+        if self.mask_swatches_active() == was_mask_swatches {
+            return;
+        }
         // In Quick Mask the pixel or mask pair is the one Quick Mask put aside.
         if self.quick_mask_on {
             let (pair, roles) = &mut self.quick_mask_aside;
             std::mem::swap(&mut self.other_colors, pair);
             std::mem::swap(&mut self.cmyk_roles[1], roles);
-            return true;
+            return;
         }
         self.cmyk_roles.swap(0, 1);
         let [fg, bg] = std::mem::replace(&mut self.other_colors, [self.foreground, self.background]);
         self.foreground = fg;
         self.background = bg;
-        true
     }
 
     /// Enter or leave Quick Mask. As in the reference application, Quick Mask keeps its own
@@ -574,6 +574,7 @@ impl Default for ToolState {
             brush_rev: 0,
             brush_saved_rev: 0,
             mask_targeted: false,
+            alpha_swatches: false,
             other_colors: Self::MASK_COLORS,
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
@@ -599,15 +600,6 @@ pub struct CopiedStyle {
     /// The colour mode it was copied in: Blend If's channel ranges and the channel restrictions
     /// only carry over to a document in the same mode.
     pub mode: photocraft_color::ColorMode,
-}
-
-/// Copy Shape Attributes (#18487): a shape layer's fill and stroke, each `None` when it had none (pasting that
-/// clears the target's), and the document patterns they refer to, which a paste into another document brings along.
-#[derive(Clone, Debug)]
-pub struct CopiedShapeAttributes {
-    pub fill: Option<photocraft_doc::Fill>,
-    pub stroke: Option<photocraft_doc::ShapeStroke>,
-    pub patterns: Vec<photocraft_doc::Pattern>,
 }
 
 /// The commands whose [`Session::precheck`] is complete: it accepts what `execute` does (Free

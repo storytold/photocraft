@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn panel_options_missing_fields_deserialize_with_defaults() {
         let mut app = app_with_document();
-        for (entry, size) in [(json!({}), ThumbSize::Small), (json!({"thumbnailSize": "large"}), ThumbSize::Large)] {
+        for (entry, size) in [(json!({}), ThumbSize::Medium), (json!({"thumbnailSize": "large"}), ThumbSize::Large)] {
             app.session.prefs.edit(|p| {
                 p.dialogs.insert(OPTIONS_PREF.into(), entry.clone());
             });

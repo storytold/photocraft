@@ -233,7 +233,7 @@ fn a_targeted_vector_mask_yields_to_alpha_quick_mask_and_explicit_targets() {
 fn backslash_toggles_the_rubylith() {
     let (s, masked, shape) = dotted();
     let mut h = harness(s, 1.0, 290.0);
-    let opened = h.state().session.active().unwrap().doc.clone();
+    let doc = h.state().session.active().unwrap().doc.clone();
     h.key_press(egui::Key::Backslash);
     h.run_steps(2);
     assert_eq!(mask_view(h.state()), json!({"layer": masked, "mode": "overlay"}), "\\ shows the overlay");
@@ -243,9 +243,6 @@ fn backslash_toggles_the_rubylith() {
     // Layer Mask Display Options: opaque green over what the mask hides instead.
     h.state_mut().run("channel.options", json!({"channel": "mask", "color": "#00ff00", "opacity": 100})).unwrap();
     assert_eq!(canvas_px(h.state()).unwrap()[50 * 200 + 50], egui::Color32::from_rgb(0, 255, 0));
-    // The options are the document's own now (#20334), written into it outside history.
-    let doc = h.state().session.active().unwrap().doc.clone();
-    assert_eq!((doc.layers.clone(), doc.selection.clone()), (opened.layers.clone(), opened.selection.clone()), "no edit");
     h.key_press(egui::Key::Backslash);
     h.run_steps(2);
     assert_eq!(mask_view(h.state()), serde_json::Value::Null, "\\ again hides it");

@@ -554,11 +554,86 @@ fn near_outline(path: &Path, at: [f64; 2], tol: f64) -> bool {
 /// How far a Path Selection drag from `start` to `end` moves its path: whole pixels. `None` for
 /// a click (under half a pixel of travel), which picks a shape layer instead.
 fn path_selection_offset(start: [f64; 2], end: [f64; 2]) -> Option<[f64; 2]> {
+    snapped_offset(start, end, [0.0; 2])
+}
+
+/// [`path_selection_offset`] with the pull of View › Snap To (`snap`) added before the rounding. The
+/// click test reads the pointer's own travel, so a snap never turns a drag into a click.
+fn snapped_offset(start: [f64; 2], end: [f64; 2], snap: [f64; 2]) -> Option<[f64; 2]> {
     let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
     if dx.abs() + dy.abs() < 0.5 {
         return None;
     }
-    Some([dx.round(), dy.round()])
+    Some([(dx + snap[0]).round(), (dy + snap[1]).round()])
+}
+
+/// The bounds of `path`'s outline (its curves, not their handles), which a Path Selection drag snaps.
+fn outline_bounds(path: &Path) -> Option<craft::behavior::kurbo::Rect> {
+    use craft::behavior::kurbo::{CubicBez, ParamCurveExtrema, Rect};
+    let point = |p: photocraft_geom::Point| EditPoint::new(p.x, p.y);
+    let mut bounds: Option<Rect> = None;
+    let mut add = |r: Rect| bounds = Some(bounds.map_or(r, |b| b.union(r)));
+    for sub in &path.subpaths {
+        let n = sub.knots.len();
+        for knot in &sub.knots {
+            add(Rect::from_points(point(knot.anchor), point(knot.anchor)));
+        }
+        let segments = if sub.closed { n } else { n.saturating_sub(1) };
+        for i in 0..segments {
+            let (a, b) = (&sub.knots[i], &sub.knots[(i + 1) % n]);
+            add(CubicBez::new(point(a.anchor), point(a.out_ctrl), point(b.in_ctrl), point(b.anchor)).bounding_box());
+        }
+    }
+    bounds.filter(|b| [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()))
+}
+
+/// The outline a Path Selection drag snaps to View › Snap To targets (#19817): the whole saved
+/// path, or a writable live box shape (rectangle, ellipse, polygon, triangle) moved alone. The
+/// Work Path, selected components of a path, several selected layers, a vector mask, a line, a
+/// shape that is no longer a live box (rotated, skewed, drawn with the Pen) and one with Align
+/// Edges are not measured and move unsnapped, as before.
+fn snapped_outline(app: &PhotocraftApp) -> Option<craft::behavior::kurbo::Rect> {
+    if crate::path_components::moved_selected(app, [0.0; 2]).is_some() {
+        return None;
+    }
+    let st = app.session.active()?;
+    let (target, path) = target_path_ref(app)?;
+    match target {
+        PathRef::Saved(_) => {}
+        PathRef::Layer(id) => {
+            if targeted_vector_mask_id(app) == Some(id) || st.selected_layers().len() > 1 || !crate::direct_select::writable(app, &target) {
+                return None;
+            }
+            let LayerContent::Shape(shape) = &st.doc.layer(photocraft_doc::LayerId(id))?.content else { return None };
+            let live_box = matches!(
+                shape.live,
+                Some(
+                    photocraft_doc::LiveShape::Rect { .. }
+                        | photocraft_doc::LiveShape::Ellipse { .. }
+                        | photocraft_doc::LiveShape::Polygon { .. }
+                        | photocraft_doc::LiveShape::Triangle { .. }
+                )
+            );
+            if !live_box || shape.use_aligned_rendering {
+                return None;
+            }
+        }
+        PathRef::Work | PathRef::Pen | PathRef::TypePath(_) => return None,
+    }
+    outline_bounds(path)
+}
+
+/// The layer whose path a Path Selection drag in progress moves: it is no snap target of that drag
+/// (`snap_ui::moving_set`).
+pub(crate) fn path_selection_moving_layer(app: &PhotocraftApp) -> Option<photocraft_doc::LayerId> {
+    let d = app.canvas_tools.vector.path_selection.drag()?;
+    if !d.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
+        return None;
+    }
+    match target_path_ref(app)? {
+        (PathRef::Layer(id), _) => Some(photocraft_doc::LayerId(id)),
+        _ => None,
+    }
 }
 
 pub(super) fn path_selection_readout(units: &Units, [dx, dy]: [f64; 2]) -> Vec<(Label, String)> {
@@ -574,9 +649,9 @@ pub(super) fn path_selection_readout(units: &Units, [dx, dy]: [f64; 2]) -> Vec<(
 pub(crate) enum PathSelectionEvent {
     /// A press at the document point, with Shift held.
     Press { at: [f64; 2], shift: bool },
-    /// The release: the drag from `start` to `end`, with the press-time owner `drain` set (none
-    /// when no owner was set).
-    Release { start: [f64; 2], end: [f64; 2], owner: Option<super::VectorOwner> },
+    /// The release: the drag from `start` to `end`, pulled `snap` further by View › Snap To, with the
+    /// press-time owner `drain` set (none when no owner was set).
+    Release { start: [f64; 2], end: [f64; 2], snap: [f64; 2], owner: Option<super::VectorOwner> },
 }
 
 /// A Path Selection drag in progress.
@@ -590,6 +665,8 @@ pub(crate) struct PathSelectionDrag {
     pub mods: craft::keymap::Mods,
     /// What the press targeted; a drag whose owner is no longer valid shows and commits nothing.
     pub owner: Option<super::VectorOwner>,
+    /// How far View › Snap To pulls the path at `last`, added to the pointer's travel (#19817).
+    pub snap: [f64; 2],
 }
 
 /// The state of the Path Selection tool (A), kept across passes: the drag in progress and the
@@ -635,8 +712,21 @@ fn doc_point(pointer: &craft::ui::canvas::ToolPointer, cx: &craft::ui::canvas::T
 }
 
 impl PathSelectionPass<'_> {
+    /// How far View › Snap To pulls the drag's outline ([`snapped_outline`]) with the pointer at `end`, with the
+    /// modifiers held now (Control suspends it) and the canvas's pull distance, as a layer move snaps. Nothing for a
+    /// click, an outline that does not snap or a drag whose owner changed.
+    fn snap_at(&self, drag: &PathSelectionDrag, end: [f64; 2], cx: &mut craft::ui::canvas::ToolContext<'_>) -> [f64; 2] {
+        if path_selection_offset(drag.start, end).is_none() {
+            return [0.0; 2];
+        }
+        let outline = self.scope.with_app(|app| drag.owner.as_ref().is_some_and(|owner| owner.valid(app)).then(|| snapped_outline(app)).flatten());
+        let Some(outline) = outline else { return [0.0; 2] };
+        let pull = cx.snap_rect(outline + craft::behavior::kurbo::Vec2::new(end[0] - drag.start[0], end[1] - drag.start[1]));
+        if pull.x.is_finite() && pull.y.is_finite() { [pull.x, pull.y] } else { [0.0; 2] }
+    }
+
     fn show_drag_readout(&self, drag: &PathSelectionDrag, cx: &mut craft::ui::canvas::ToolContext<'_>) {
-        let Some(offset) = path_selection_offset(drag.start, drag.last).filter(|o| o.iter().all(|v| v.is_finite())) else { return };
+        let Some(offset) = snapped_offset(drag.start, drag.last, drag.snap).filter(|o| o.iter().all(|v| v.is_finite())) else { return };
         let can_move = self.scope.with_app(|app| {
             if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
                 return false;
@@ -667,7 +757,7 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
 
     fn press(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) -> craft::ui::canvas::ToolAction {
         let Some(at) = doc_point(pointer, cx) else { return craft::ui::canvas::ToolAction::Ignored };
-        self.tool.drag = Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, owner: None });
+        self.tool.drag = Some(PathSelectionDrag { start: at, last: at, mods: pointer.mods, owner: None, snap: [0.0; 2] });
         self.tool.events.push(PathSelectionEvent::Press { at, shift: pointer.mods.shift });
         craft::ui::canvas::ToolAction::Claimed
     }
@@ -677,6 +767,12 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
             d.last = at;
         }
         if let Some(d) = &self.tool.drag {
+            let snap = self.snap_at(d, d.last, cx);
+            if let Some(d) = &mut self.tool.drag {
+                d.snap = snap;
+            }
+        }
+        if let Some(d) = &self.tool.drag {
             self.show_drag_readout(d, cx);
         }
     }
@@ -684,7 +780,8 @@ impl craft::ui::canvas::CanvasTool for PathSelectionPass<'_> {
     fn release(&mut self, pointer: &craft::ui::canvas::ToolPointer, cx: &mut craft::ui::canvas::ToolContext<'_>) {
         let Some(d) = self.tool.drag.take() else { return };
         let end = doc_point(pointer, cx).unwrap_or(d.last);
-        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, owner: d.owner });
+        let snap = self.snap_at(&d, end, cx);
+        self.tool.events.push(PathSelectionEvent::Release { start: d.start, end, snap, owner: d.owner });
     }
 
     fn cancel(&mut self, _reason: craft::behavior::CancelReason, _cx: &mut craft::ui::canvas::ToolContext<'_>) {
@@ -745,7 +842,7 @@ pub(crate) fn path_selection_preview(app: &PhotocraftApp, doc: &Document) -> Opt
     if app.session.active().is_none_or(|st| st.doc.id != doc.id) {
         return None;
     }
-    let [dx, dy] = path_selection_offset(d.start, d.last).filter(|o| o.iter().all(|v| v.is_finite()))?;
+    let [dx, dy] = snapped_offset(d.start, d.last, d.snap).filter(|o| o.iter().all(|v| v.is_finite()))?;
     if let Some((r, path)) = crate::path_components::moved_selected(app, [dx, dy]) {
         return Some((preview_kind(app, doc, r, &path)?, path));
     }
@@ -778,8 +875,13 @@ fn preview_kind(app: &PhotocraftApp, doc: &Document, target: PathRef, path: &Pat
 }
 
 pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2]) {
+    path_selection_finish_snapped(app, start, end, [0.0; 2]);
+}
+
+/// [`path_selection_finish`] for a drag View › Snap To pulled `snap` further than the pointer went (#19817).
+pub(super) fn path_selection_finish_snapped(app: &mut PhotocraftApp, start: [f64; 2], end: [f64; 2], snap: [f64; 2]) {
     let tol = 6.0 / f64::from(app.point_zoom().max(0.01));
-    let Some([dx, dy]) = path_selection_offset(start, end) else {
+    let Some([dx, dy]) = snapped_offset(start, end, snap) else {
         let Some(st) = app.session.active() else { return };
         if let Some(id) = pick_shape_at(&st.doc, start, tol) {
             let _ = app.run("layer.select", json!({"layer": id.0}));
@@ -791,6 +893,10 @@ pub fn path_selection_finish(app: &mut PhotocraftApp, start: [f64; 2], end: [f64
         if let Some(id) = pick_shape_at(&st.doc, start, tol) {
             let _ = app.run("layer.select", json!({"layer": id.0}));
         }
+    }
+    // A snap that pulls the path back to where it started moves nothing, so it leaves no History step.
+    if snap != [0.0; 2] && dx == 0.0 && dy == 0.0 {
+        return;
     }
     // Selected components move on their own (`path_components`); with none, the whole path.
     if let Some(r) = crate::path_components::move_selected(app, [dx, dy]) {

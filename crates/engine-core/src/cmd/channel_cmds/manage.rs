@@ -2,7 +2,9 @@ use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, pla
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
 use super::targeting::target;
-use super::view::{ChannelTarget, QuickMaskOptions, color_names, composite_name, fix_view, keep_view_for_undo, touch, view_before_step};
+use super::view::{
+    ChannelTarget, QuickMaskOptions, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
+};
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
 };
@@ -168,6 +170,7 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     // `edit` validates the view against the shorter channel list before we can remap it.
     // Keep the original indices and eyes so a surviving final channel is not discarded.
     let view = s.active().ok_or(EngineError::NoDocument)?.channel_view.clone();
+    let before = view_before_step(s);
     s.edit("Delete Channel", |doc, _| {
         doc.channels.remove(i);
         Ok(())
@@ -186,8 +189,14 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
             ChannelTarget::Alpha(t) if t > i => ChannelTarget::Alpha(t - 1),
             t => t,
         };
+        v.before_quick_mask = match v.before_quick_mask {
+            Some(ChannelTarget::Alpha(t)) if t == i => None,
+            Some(ChannelTarget::Alpha(t)) if t > i => Some(ChannelTarget::Alpha(t - 1)),
+            t => t,
+        };
         fix_view_now(st);
     }
+    keep_view_for_undo_and_redo(s, before);
     Ok(Value::Null)
 }
 
@@ -217,6 +226,7 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
     if to == i {
         return Ok(json!({ "channel": i }));
     }
+    let before = view_before_step(s);
     s.edit("Channel Order", |doc, _| {
         let c = doc.channels.remove(i);
         doc.channels.insert(to, c);
@@ -241,8 +251,12 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         if let ChannelTarget::Alpha(t) = v.target {
             v.target = ChannelTarget::Alpha(remap(t));
         }
+        if let Some(ChannelTarget::Alpha(t)) = v.before_quick_mask {
+            v.before_quick_mask = Some(ChannelTarget::Alpha(remap(t)));
+        }
         touch(st);
     }
+    keep_view_for_undo_and_redo(s, before);
     Ok(json!({ "channel": to }))
 }
 
@@ -356,30 +370,23 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         ChanRef::LayerMask => {
-            // Layer Mask Display Options: only the rubylith's colour and opacity, for every mask
-            // of the active document.
+            // Layer Mask Display Options: only the rubylith's colour and opacity, for every mask.
             if !display_only {
                 return Err(bad(cmd, "a layer mask's options are only `color` and `opacity`"));
             }
-            // The document's own, not an undo step; also the value a new document starts with,
-            // kept across restarts.
+            // A preference, kept across restarts; not an undo step.
             if color.is_some() || opacity.is_some() {
-                // The value last confirmed changes, so every open document keeps the one it has.
-                s.own_mask_overlays();
-                let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-                let o = &mut st.mask_overlay;
-                if let Some(c) = color {
-                    o.color = c;
-                }
-                if let Some(a) = opacity {
-                    o.opacity = (a * 100.0).round() / 100.0;
-                }
-                let confirmed = crate::prefs::LayerMaskOverlay::of(*o);
-                s.edit_prefs(|prefs| prefs.layer_mask_overlay = confirmed);
-                s.sync_mask_overlays();
+                s.edit_prefs(|prefs| {
+                    let o = &mut prefs.layer_mask_overlay;
+                    if let Some(c) = color {
+                        o.color = crate::adjust_params::hex(c.to_rgb());
+                    }
+                    if let Some(a) = opacity {
+                        o.opacity = (a * 100.0).round();
+                    }
+                });
             }
-            let current = s.active().map(|st| crate::prefs::LayerMaskOverlay::of(st.mask_overlay));
-            let o = serde_json::to_value(current).unwrap_or(Value::Null);
+            let o = serde_json::to_value(&s.prefs().layer_mask_overlay).unwrap_or(Value::Null);
             let mut out = list(s);
             if let Some(m) = out.as_object_mut() {
                 m.insert("layerMaskOverlay".into(), o);

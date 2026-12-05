@@ -47,7 +47,7 @@ fn transparent_seeds_keep_their_own_class_at_every_tolerance() {
 }
 
 #[test]
-fn varying_visible_alpha_gives_the_same_colour_cube_region_as_opaque_pixels() {
+fn varying_visible_alpha_gives_the_same_colour_cube_region() {
     let mut pixels = vec![[61, 200, 91, 60]];
     for r in [-40, -32, -1, 0, 1, 32, 40] {
         for g in [-40, -32, -1, 0, 1, 32, 40] {
@@ -57,11 +57,15 @@ fn varying_visible_alpha_gives_the_same_colour_cube_region_as_opaque_pixels() {
             }
         }
     }
-    let opaque: Vec<_> = pixels.iter().map(|p| [p[0], p[1], p[2], 255]).collect();
+    // The cube's colours move in opposite directions, which two opaque colours match by the Paint
+    // Bucket's own rule (#17739, `paint_bucket_colour_distance_tests`), not by a semi-transparent
+    // seed's. So the pixels of every visible alpha are compared with pixels of one visible alpha:
+    // the candidates' alpha plays no part.
+    let uniform: Vec<_> = pixels.iter().map(|p| [p[0], p[1], p[2], 60]).collect();
     let area = Rect::new(0, 0, pixels.len() as i32, 1);
     let region = wand_region_bucket(&pixels, area, (0, 0), 32.0, false, false, BucketAlpha::Visible).unwrap();
-    let opaque_region = wand_region_bucket(&opaque, area, (0, 0), 32.0, false, false, BucketAlpha::Visible).unwrap();
-    assert_eq!(region, opaque_region);
+    let uniform_region = wand_region_bucket(&uniform, area, (0, 0), 32.0, false, false, BucketAlpha::Visible).unwrap();
+    assert_eq!(region, uniform_region);
 }
 
 #[test]
@@ -213,7 +217,7 @@ mod surfaces {
     }
 
     #[test]
-    fn unmeasured_modes_float_depth_and_locked_transparency_keep_the_previous_rule() {
+    fn unmeasured_modes_float_depth_and_a_semi_transparent_locked_fill_keep_the_previous_rule() {
         let area = Rect::new(0, 0, 2, 1);
         let bytes = [100, 100, 100, 40, 120, 120, 120, 197];
         let rgb = Surface::from_interleaved(PixelFormat::RGBA8, area, &bytes);

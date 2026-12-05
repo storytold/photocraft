@@ -737,7 +737,6 @@ impl Loader<'_> {
             clipping_path: m.clipping_path.clone(),
             quick_mask,
             quick_mask_unselected: m.quick_mask_unselected,
-            mask_overlay: None,
             patterns,
             color_table: m.color_table.clone(),
             color_indices: None,

@@ -4,17 +4,20 @@
 //! shows as the painting tools' trail while it is drawn and is applied on release.
 
 use craft::behavior::IconId;
-use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::behavior::kurbo::Point;
+use craft::ui::buttons::ToggleButton;
+use craft::ui::canvas_controls::TaskBar;
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, bind_tracked};
 use craft::ui::display::Divider;
 use craft::ui::pickers::Select;
 use photocraft_engine::adjustment_brush_cmds::{self as ab, ENTRIES, INDEXED_ALERT};
+use photocraft_engine::paint::MAX_BRUSH_SIZE;
 use serde_json::json;
 
 use super::option_cells;
 use crate::PhotocraftApp;
-use crate::state::Tool;
+use crate::state::{TaskBarContext, Tool};
 
 /// The kind a stroke paints: the dropdown's entry, or the first offered one when the document's
 /// colour mode or bit depth greys it.
@@ -72,14 +75,33 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
         return false;
     }
     follow_active_layer(app);
+    let choose = app.ui.tool_options.adjustment_brush_choose_object;
     let mut p = json!({
         "kind": kind(app),
         "subtract": app.ui.tool_options.adjustment_brush_subtract,
-        "points": points,
         "zoom": app.point_zoom(),
     });
-    crate::canvas::unsmoothed_line(&mut p, line);
+    if choose {
+        // "Choose an object" (#17619): the release point, where the hover tint was last; the
+        // drag rectangle is #17620. The engine's `point` param does the work, so this is headless too.
+        if let Some(last) = points.last() {
+            p["point"] = json!([last[0], last[1]]);
+        }
+    } else {
+        p["points"] = json!(points);
+        crate::canvas::unsmoothed_line(&mut p, line);
+    }
     match app.run("paint.adjustmentBrush", p) {
+        // An object was applied: the button is a one-shot and the mask is targeted.
+        Ok(r) if choose && r.get("object") == Some(&json!(true)) => {
+            app.ui.tool_options.adjustment_brush_choose_object = false;
+            app.ui.mask_target = true;
+            app.ui.vector_mask_target = false;
+            app.ui.tool_options.adjustment_brush_followed = app.session.active().and_then(|st| st.active_layer).map(|l| l.0);
+        }
+        // A click that found no object: the reference application adds one history state, targets
+        // nothing and keeps the button on.
+        Ok(_) if choose => {}
         Ok(_) => {
             // The layer painted is active with its mask targeted, as after a New Adjustment Layer.
             app.ui.mask_target = true;
@@ -109,6 +131,81 @@ fn kind_entries(mode: photocraft_doc::ColorMode, depth: photocraft_doc::SampleTy
     rows
 }
 
+/// The Adjustment dropdown named `name`, over the tool's kind: the options bar's and the task bar's.
+/// Choosing an entry is no history state; a greyed entry can't be picked.
+fn kind_select(ui: &mut egui::Ui, app: &mut PhotocraftApp, name: &str) {
+    let (mode, depth) = app.session.active().map_or((photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8), |st| (st.doc.mode, st.doc.depth));
+    let entries = kind_entries(mode, depth);
+    let picked = Select::new(name.to_owned(), Bind::given(kind(app)), &entries).show(ui).events.committed().copied();
+    if let Some(k) = picked.filter(|k| ab::enabled_in(k, mode, depth)) {
+        app.ui.tool_options.adjustment_brush_kind = k.into();
+    }
+}
+
+/// Whether the Adjustment Brush's contextual task bar can show now (#17621): the tool with a document
+/// open, Window › Contextual Task Bar ticked, the chrome shown, no dialog, and no Free Transform box,
+/// shape layer bar or Frame bar in its place.
+pub fn task_bar_eligible(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::AdjustmentBrush
+        && app.ui.panels.context_task_bar
+        && app.session.active().is_some()
+        && !app.dialog_open()
+        && !crate::view_cmds::chrome_hiding(app)
+        && !crate::transform_task_bar::eligible(app)
+        && !crate::shape_task_bar::eligible(app)
+        && crate::frame_tool::task_bar::wanted(app).is_none()
+}
+
+/// The Adjustment Brush's contextual task bar (#17621), centred under the canvas like the image bar.
+/// Left to right as in the reference application: the grip, the Adjustment dropdown, "Apply to
+/// object" and the brush size, then the ⋯ menu. All three are the options bar's own state, so a
+/// change in one bar shows in the other. Returns whether it showed.
+pub fn task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
+    if !task_bar_eligible(app) {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
+    let doc = st.doc.id.0;
+    let b = st.doc.bounds();
+    let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
+    let corners = [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)];
+    // Another document is a new context: an unpinned bar goes back to automatic placement.
+    app.ui.enter_task_bar_context(TaskBarContext::AdjustmentBrush { doc });
+    let mut place = app.ui.panels.task_bar;
+    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).show(ui, area, |ui, cx| {
+        task_bar_contents(app, ui);
+        cx.more_menu(ui);
+    });
+    app.ui.panels.task_bar = place;
+    if shown.output.hide {
+        app.ui.panels.context_task_bar = false;
+        return true;
+    }
+    let r = shown.output.rect;
+    app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    true
+}
+
+fn task_bar_contents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    follow_active_layer(app);
+    kind_select(ui, app, tl!("Adjustment"));
+    // The options bar's "Choose an object" under its own visible label: one state, both pressed or both released.
+    ToggleButton::new(tl!("Apply to object").to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_choose_object))
+        .icon(IconId::new("square-dashed-mouse-pointer"))
+        .tooltip(tl!("Choose an object and have the adjustment applied to it").to_owned())
+        .show(ui);
+    Divider::vertical().show(ui);
+    let before = app.session.tools.brush.clone();
+    let mut brush = before.clone();
+    let out = option_cells::number(tl!("Size:"), Bind::bound(&mut brush.size), 1.0..=f64::from(MAX_BRUSH_SIZE)).whole().unit("px").show(ui);
+    let key = out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
+    // The field writes only an edit, and an unchanged brush sends nothing.
+    crate::brush_panel::commit_keyed(app, &before, &brush, key);
+    if let Some(alert) = &out.out_of_range {
+        option_cells::range_alert(app, ui, alert);
+    }
+}
+
 /// The options bar, left to right as in the reference application: (the tool preset picker) ·
 /// Adjustment · Subtract / Add · Brush Preset · Pressure for Size · Choose an object · Overlay ·
 /// Opacity · Pressure for Opacity · Flow · Airbrush. Returns false for another tool.
@@ -117,13 +214,7 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
         return false;
     }
     follow_active_layer(app);
-    let (mode, depth) = app.session.active().map_or((photocraft_doc::ColorMode::Rgb, photocraft_doc::SampleType::U8), |st| (st.doc.mode, st.doc.depth));
-    let entries = kind_entries(mode, depth);
-    // Choosing an entry is no history state; a greyed entry can't be picked.
-    let picked = Select::new(tl!("Adjustment:").to_owned(), Bind::given(kind(app)), &entries).show(ui).events.committed().copied();
-    if let Some(k) = picked.filter(|k| ab::enabled_in(k, mode, depth)) {
-        app.ui.tool_options.adjustment_brush_kind = k.into();
-    }
+    kind_select(ui, app, tl!("Adjustment:"));
     let modes = [
         Entry::new(true, tl!("Subtract from mask areas to remove adjustment from areas of the image").to_owned()).icon(IconId::new("minus")),
         Entry::new(false, tl!("Add to mask areas to apply adjustment to more of the image").to_owned()).icon(IconId::new("plus")),
@@ -148,9 +239,15 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
         key = pressure.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
     }
     Divider::vertical().show(ui);
-    // Present but inert: what it does was not measured.
+    // The "Choose an object" toggle (#17619): on, the cursor becomes Object Selection's, hovering
+    // tints the object the finder shows on the composite, and the click applies the adjustment to
+    // it. It is a one-shot: applying an object turns it off again.
     let choose = tl!("Choose an object and have the adjustment applied to it");
-    IconButton::new(IconId::new("square-dashed-mouse-pointer")).label(choose).tooltip(choose).enabled(false).show(ui);
+    ToggleButton::new(choose.to_owned(), bind_tracked!(app.ui.tool_options => adjustment_brush_choose_object))
+        .icon(IconId::new("square-dashed-mouse-pointer"))
+        .icon_only()
+        .tooltip(choose.to_owned())
+        .show(ui);
     // On, the canvas tints what the active adjustment layer's mask reveals (`raster_source::MaskTint`, #12520).
     Checkbox::new(bind_tracked!(app.ui.tool_options => adjustment_brush_overlay))
         .label(tl!("Overlay").to_owned())
@@ -205,6 +302,14 @@ fn out_unchanged(before: &photocraft_engine::BrushSettings, after: &photocraft_e
         && before.pressure_opacity == after.pressure_opacity
         && before.build_up == after.build_up
 }
+
+#[cfg(test)]
+#[path = "../adjustment_brush_task_bar_tests.rs"]
+mod adjustment_brush_task_bar_tests;
+
+#[cfg(test)]
+#[path = "../adjustment_brush_choose_object_tests.rs"]
+mod adjustment_brush_choose_object_tests;
 
 #[cfg(test)]
 #[path = "../adjustment_brush_tool_tests.rs"]

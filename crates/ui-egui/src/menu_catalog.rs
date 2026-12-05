@@ -735,6 +735,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View", "Snap To"], "Document Bounds", None, "view.snapTo.documentBounds"),
     (&["View", "Snap To"], "---", None, "---"),
     (&["View", "Snap To"], "All", None, "view.snapTo.all"),
+    (&["View", "Snap To"], "None", None, "view.snapTo.none"),
     (&["View"], "---", None, "---"),
     (&["View", "Guides"], "Edit Selected Guides", None, "view.editSelectedGuides"),
     (&["View", "Guides"], "Lock Guides", Some("Cmd+Alt+;"), "view.lockGuides"),

@@ -163,7 +163,7 @@ fn row_menu_entries_follow_the_target() {
     let menu = crate::panels::layers_tree::row_menu(&app, &tree, &target);
     let size = |size: ThumbSize, label: &str| {
         let value = format!("{}{}", crate::panels::layers_tree::THUMB_SIZE, crate::layers_panel_ui::size_key(size));
-        Entry::new(value, label.to_string()).checked(size == ThumbSize::Small)
+        Entry::new(value, label.to_string()).checked(size == ThumbSize::Medium)
     };
     let clip = |to_layer: bool, label: &str| Entry::new(format!("{}{to_layer}", crate::panels::layers_tree::CLIP_THUMBS), label.to_string()).checked(!to_layer);
     let want: Vec<Entry<String>> = vec![
@@ -278,12 +278,7 @@ fn every_entry_is_a_known_command() {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 10, "height": 10})).unwrap();
     let l = s.active().unwrap().doc.layers[0].clone();
-    for (_, id) in entries(&l, false, true).into_iter().chain(entries(&l, false, false)).chain(entries(&l, true, false)).chain(effects_entries(true)).flatten()
-    {
-        // The panel's own entries (Disable Layer Effects) run in `layers_events::menu_pick`, not as a command.
-        if id.starts_with("layersPanel:") {
-            continue;
-        }
+    for (_, id) in entries(&l, false, true).into_iter().chain(entries(&l, false, false)).chain(entries(&l, true, false)).chain(effects_entries()).flatten() {
         assert!(crate::menu_catalog::CATALOG.iter().any(|m| m.3 == id) || photocraft_engine::commands::find(id).is_some(), "{id}");
     }
 }

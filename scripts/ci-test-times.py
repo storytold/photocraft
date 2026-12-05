@@ -19,6 +19,7 @@ the build job plans the other shards with them.
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -34,7 +35,7 @@ JOBS = {
 # Colour codes; `gh run view --log` prints the escape character as the two characters `^[`.
 ANSI = re.compile(r'(?:\x1b|\^\[)\[[0-9;]*m')
 # nextest's final status line of a test: `PASS [   1.673s] (   1/4515) <binary-id> <test name>`.
-RESULT = re.compile(r'\b(?:PASS|FAIL|FLAKY|LEAK|LEAK-FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGBUS|SIGILL|ABORT) \[\s*([\d.]+)s\] (?:\(\s*\d+/\d+\) )?(\S+) (.+?)\s*$')
+RESULT = re.compile(r'\b(?:PASS|FAIL|FLAKY|LEAK|LEAK-FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGBUS|SIGILL|ABORT) \[\s*([\d.]+)s\] (?:\(\s*\d+/\d+\) )?(\S+) (.*\S|.)\s*$')
 BOUNDARY = re.compile(
     r'\b(?:Nextest run ID [a-f0-9-]{36} with nextest profile: (?P<profile>\S+)[ \t]*$'
     r'|Summary\s+\[\s*[\d.]+s\]\s+(?P<total>\d+) tests? run: (?P<passed>\d+) passed\b)', re.MULTILINE
@@ -138,8 +139,27 @@ def vanished(old_text, fresh):
             if old.get(os_name, set()) - new.get(os_name, set())}
 
 
-def gh(*args):
-    return subprocess.run(['gh', *args], check=True, capture_output=True, text=True).stdout
+def repository(value):
+    match = re.fullmatch(r'([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)', value)
+    if match is None or match[2] in ('.', '..'):
+        raise argparse.ArgumentTypeError('expected a GitHub owner/repository')
+    return match[1], match[2]
+
+
+def run_id(value):
+    if re.fullmatch(r'[1-9][0-9]*', value) is None:
+        raise argparse.ArgumentTypeError('expected a positive numeric GitHub Actions ID')
+    return value
+
+
+def gh_env(repo):
+    # The repository goes to `gh` in its environment, not its argument list.
+    owner, name = repo
+    return {**os.environ, 'GH_REPO': f'{owner}/{name}'}
+
+
+def gh(repo, *args):
+    return subprocess.run(['gh', *args], check=True, capture_output=True, text=True, env=gh_env(repo)).stdout
 
 
 def timing_jobs(os_name, jobs):
@@ -171,11 +191,11 @@ def timing_jobs(os_name, jobs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('run')
-    parser.add_argument('--repo', default='storytold/photocraft')
+    parser.add_argument('run', type=run_id)
+    parser.add_argument('--repo', type=repository, default='storytold/photocraft')
     parser.add_argument('--force', action='store_true', help='allow an incomplete run or one other than a main push or nightly run')
     args = parser.parse_args()
-    run = json.loads(gh('run', 'view', args.run, '-R', args.repo, '--json', 'databaseId,event,headBranch,status,jobs'))
+    run = json.loads(gh(args.repo, 'run', 'view', '--json', 'databaseId,event,headBranch,status,jobs', '--', args.run))
     reason = refusal(run)
     if reason and not args.force:
         sys.exit(reason)
@@ -187,7 +207,10 @@ def main():
     for os_name, jobs in selected.items():
         times = {}
         for job in jobs:
-            log = gh('run', 'view', '-R', args.repo, '--job', str(job['databaseId']), '--log')
+            job_id = job['databaseId']
+            if type(job_id) is not int or job_id <= 0:
+                sys.exit('cannot refresh timings: invalid job ID')
+            log = gh(args.repo, 'run', 'view', '--job', str(job_id), '--log')
             try:
                 found = complete_timings(log)
             except ValueError as error:

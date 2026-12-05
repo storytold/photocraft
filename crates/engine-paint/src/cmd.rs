@@ -4,6 +4,8 @@ macro_rules! cmd {
     ($($spec:tt)*) => { photocraft_engine_core::command_spec!($($spec)*) };
 }
 
+#[cfg(test)]
+mod adjustment_brush_choose_object_tests;
 pub mod adjustment_brush_cmds;
 #[cfg(test)]
 mod adjustment_brush_cmds_tests;

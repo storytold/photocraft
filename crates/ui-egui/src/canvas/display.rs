@@ -175,6 +175,10 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     if let Some(shown) = crate::blend_preview::display_doc(app, idx) {
         return shown;
     }
+    // An adjustment layer's View previous state, held in the Properties panel.
+    if let Some(shown) = crate::adjustment_bottom_row::display_doc(app, idx) {
+        return shown;
+    }
     crate::transform_tool::follow_edits(app);
     let st = &app.session.documents()[idx];
     if let Some(l) = live_stroke(app, idx) {
