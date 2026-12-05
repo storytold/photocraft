@@ -114,6 +114,10 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     // Groups the clicked layer, or the whole selection when several layers are selected, after
     // Photoshop's New Group dialog.
     v.push(Some((tl!("Group from Layers…"), "layer.new.groupFromLayers")));
+    // A group's row also takes it apart, as Layer › Ungroup Layers does; the right-click selected it.
+    if l.is_group() {
+        v.push(Some((tl!("Ungroup Layers"), "layer.ungroupLayers")));
+    }
     v.push(None);
     v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
     v.push(Some((tl!("Export As…"), "layer.exportAs")));

@@ -112,3 +112,23 @@ fn picking_artboard_from_group_converts_the_clicked_group() {
     assert!(menu_app.session.active().unwrap().doc.layer(menu_group).unwrap().artboard().is_some());
     assert_eq!(last_step(&app), last_step(&menu_app), "the same history step as the Layer menu");
 }
+
+/// A group's row offers Ungroup Layers next to Group from Layers…; other rows do not. Picking it takes the clicked
+/// group apart, leaving its layers in its place, as Layer > Ungroup Layers does.
+#[test]
+fn a_group_row_offers_ungroup_layers_and_it_ungroups_the_clicked_group() {
+    const UNGROUP: &str = "layer.ungroupLayers";
+    let (mut app, group) = setup();
+    let e = ids(&active(&app), false);
+    let at = e.iter().position(|id| *id == UNGROUP).expect("a group's row offers Ungroup Layers");
+    assert_eq!(e[at - 1], "layer.new.groupFromLayers", "it follows Group from Layers…");
+    let top = active(&app).children().unwrap()[0].id;
+    let pixel = app.session.active().unwrap().doc.layer(top).unwrap().clone();
+    assert!(!ids(&pixel, false).contains(&UNGROUP), "a pixel layer's row has no Ungroup Layers");
+    let ctx = app.ctx().clone();
+    let pick = LayersEvent::menu(MenuTarget::new(Some(LayerRowKey::Layer(group))), UNGROUP);
+    crate::panels::layers_events::apply_layers_events(&mut app, &ctx, vec![pick]);
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.layer(group).is_none(), "the clicked group is gone");
+    assert!(doc.layers.iter().any(|l| l.id == top), "its layer is left at the top level");
+}
