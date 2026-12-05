@@ -42,7 +42,8 @@ fn a_new_layer_goes_inside_an_open_active_group_and_above_a_closed_one() {
     let (mut s, a, b) = session();
     select(&mut s, a);
     let g = id(s.execute("layer.groupLayers", json!({})).unwrap());
-    // A group made from layers starts closed: the new layer goes above it.
+    // Closed, the group keeps the new layer out, so it goes above it.
+    set_expanded(&mut s, g, false);
     let above = id(s.execute("layer.new.layer", json!({})).unwrap());
     assert_eq!(top(&s)[1..], [g, above, b]);
     assert_eq!(children(&s, g), vec![a]);
