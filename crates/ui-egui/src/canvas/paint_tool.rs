@@ -522,10 +522,22 @@ impl CanvasTool for PaintTool<'_> {
         });
     }
 
-    fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         let Self { scope, state } = self;
         scope.with_app(|app| {
-            drop_stroke(app, state);
+            // Escape ends a Selection Brush stroke where it is and keeps it: what was painted up to the
+            // key is one step, and the rest of the drag paints nothing (#20341). Other strokes drop.
+            match state.stroke.take() {
+                Some(stroke) if reason == CancelReason::Escape && stroke.tool == Tool::SelectionBrush => {
+                    state.background_connection = None;
+                    super::strokes::finish(app, stroke);
+                    app.trail = None;
+                }
+                stroke => {
+                    state.stroke = stroke;
+                    drop_stroke(app, state);
+                }
+            }
             state.bucket = None;
             with_resize(app, |r, app| r.cancel(app, cx));
             // A cancelled right-press (Escape) ends the HUD whoever opened it; the held button's release is then no gesture.
@@ -541,8 +553,18 @@ impl CanvasTool for PaintTool<'_> {
         }
     }
 
-    fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        let stroking = self.state.stroke.is_some();
         self.scope.with_app(|app| {
+            // The Selection Brush's plain Enter (#20341): ignored during a stroke, else it puts the
+            // keyboard in the options bar's Opacity field with the value selected.
+            if app.ui.tool == Tool::SelectionBrush && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE {
+                if !stroking {
+                    app.ui.focus_selection_brush_opacity = true;
+                    craft::ui::runtime::frame::request_repaint(app.ctx());
+                }
+                return true;
+            }
             if crate::retouch_ui::bar::pending(app, Tool::Remove).is_none() {
                 return false;
             }
@@ -629,3 +651,7 @@ mod paint_tool_shift_drag_no_connect_tests;
 #[cfg(test)]
 #[path = "color_hud_pasteboard_tests.rs"]
 mod color_hud_pasteboard_tests;
+
+#[cfg(test)]
+#[path = "../selection_brush_keys_tests.rs"]
+mod selection_brush_keys_tests;

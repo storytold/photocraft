@@ -12,6 +12,7 @@ use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::text::{NumberField, RangeAlert};
 
 use crate::PhotocraftApp;
@@ -38,6 +39,8 @@ pub(crate) struct NumberCell<'a> {
     tooltip: Option<Label>,
     enabled: bool,
     icon: Option<IconSpec<'static>>,
+    /// `Some` selects the whole value when the field takes focus; `Some(true)` asks for the focus now.
+    take_focus: Option<bool>,
 }
 
 /// A number cell named `caption` over `value`, held to `range`.
@@ -53,6 +56,7 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
         tooltip: None,
         enabled: true,
         icon: None,
+        take_focus: None,
     }
 }
 
@@ -108,10 +112,18 @@ impl<'a> NumberCell<'a> {
         self
     }
 
+    /// The field selects its whole value when it takes focus, and with `now` it takes the keyboard
+    /// focus in this pass (`FocusRequest::Take`), as a key that jumps to the field asks.
+    #[must_use]
+    pub(crate) fn take_focus(mut self, now: bool) -> Self {
+        self.take_focus = Some(now);
+        self
+    }
+
     /// Shows the cell. Returns the pass's edit events, which a caller keys its history step by
     /// (`history_keys::coalesce`), and the alert of a typed value that was clamped to the range.
     pub(crate) fn show(self, ui: &mut egui::Ui) -> NumberCellOutput {
-        let Self { caption, mut value, range, unit, whole, alert_fractions, popup_slider, tooltip, enabled, icon } = self;
+        let Self { caption, mut value, range, unit, whole, alert_fractions, popup_slider, tooltip, enabled, icon, take_focus } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
             side = side.icon(icon).layout(FieldLayout::Inside);
@@ -136,6 +148,12 @@ impl<'a> NumberCell<'a> {
             }
             if let Some(tooltip) = tooltip.clone() {
                 field = field.tooltip(tooltip);
+            }
+            if let Some(now) = take_focus {
+                field = field.select_on_focus();
+                if now {
+                    field = field.request_focus(FocusRequest::Take);
+                }
             }
             let shown = field.show(ui);
             out = NumberCellOutput { events: shown.edit.events, out_of_range: shown.out_of_range, rounded: false };

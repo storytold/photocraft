@@ -426,6 +426,7 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// The Selection Brush (#16848): Add and Subtract (no New, no Intersect; Subtract is greyed while
 /// there is no selection), Opacity 1-100 % with a pop-up slider, then the brush field, whose picker
 /// holds Size and Hardness alone. Opacity, Size and Hardness are the tool's own brush, kept per tool.
+/// Enter on the canvas with no stroke puts the keyboard in Opacity with its value selected (#20341).
 fn selection_brush(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::retouch_ui::settle_selection_brush_mode(app);
     let selected = crate::tool_feedback::has_selection(app);
@@ -437,7 +438,13 @@ fn selection_brush(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     divider(ui);
     let mut opacity = (app.session.tools.brush.opacity * 100.0).round();
-    let out = crate::tools::option_cells::number(label("Opacity"), Bind::bound(&mut opacity), 1.0..=100.0).whole().unit("%").popup_slider().show(ui);
+    let focus = std::mem::take(&mut app.ui.focus_selection_brush_opacity);
+    let out = crate::tools::option_cells::number(label("Opacity"), Bind::bound(&mut opacity), 1.0..=100.0)
+        .whole()
+        .unit("%")
+        .popup_slider()
+        .take_focus(focus)
+        .show(ui);
     super::edit_brush(app, &out.events.map(|percent| percent / 100.0), |b, v| b.opacity = v);
     if let Some(alert) = &out.out_of_range {
         crate::tools::option_cells::range_alert(app, ui, alert);
