@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         cmd!("select.inverse", "Inverse", ["Select"], Some("Cmd+Shift+I"), "{}", has_selection, |s, _| {
-            s.edit("Inverse", |doc, _| {
+            s.edit("Select Inverse", |doc, _| {
                 let old = doc.selection.take().unwrap_or_else(|| Surface::new(photocraft_color::PixelFormat::GRAY8));
                 doc.selection = Some(photocraft_algo::selection::inverse_surface(&old, doc.bounds()));
                 Ok(())
@@ -120,3 +120,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
     ]
 }
+
+#[cfg(test)]
+#[path = "../../../select_inverse_history_name_tests.rs"]
+mod select_inverse_history_name_tests;
