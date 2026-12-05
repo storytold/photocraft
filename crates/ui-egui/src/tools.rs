@@ -78,6 +78,8 @@ mod crop_mode_tests;
 #[cfg(test)]
 mod freeform_shift_tests;
 #[cfg(test)]
+mod gradient_enter_picker_tests;
+#[cfg(test)]
 mod gradient_options_bar_mode_tests;
 #[cfg(test)]
 mod gradient_preset_picker_tests;

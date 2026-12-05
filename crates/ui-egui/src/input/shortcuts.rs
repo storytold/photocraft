@@ -306,6 +306,8 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // However the tool was picked (toolbar, flyout, shortcut, automation), its group's key and its
     // toolbar slot bring it back later (#2608). A temporary tool is no choice, so it isn't noted.
     app.ui.remember_group_tool(crate::tool_memory::selected(app));
+    // Gradient tool: bare Enter opens or closes the preset picker at the pointer (#17545).
+    super::gradient_enter::handle(app, ctx);
 }
 
 /// Esc and the view keys. The UI pass runs it last (`ui_body`), so the canvas's

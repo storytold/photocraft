@@ -22,6 +22,7 @@ use crate::state::Tool;
 
 mod bar;
 pub(crate) mod editor;
+pub(crate) mod enter_picker;
 pub(crate) mod live_overlay;
 mod properties_panel;
 pub(crate) mod stops;
@@ -55,6 +56,8 @@ pub struct LiveGradient {
     preset: Option<craft::color_ui::ui::gradient::GradientStops>,
     /// Cached preview document by key.
     preview: Option<(u64, Arc<Document>)>,
+    /// Screen point of the Enter-opened gradient preset picker while it is open (#17545).
+    pub(crate) enter_picker: Option<[f32; 2]>,
 }
 
 /// Whether an uncommitted gradient gesture must finish before applying a saved vector.
