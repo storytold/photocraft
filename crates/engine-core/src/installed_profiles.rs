@@ -65,7 +65,8 @@ pub fn profile_dirs() -> Vec<PathBuf> {
         }
     }
     if let Some(dir) = user_dir() {
-        v.push(dir);
+        // The system catalog can consume the entire scan budget. Keep imported profiles discoverable.
+        v.insert(0, dir);
     }
     v
 }
@@ -122,10 +123,7 @@ fn collect(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
 }
 
 fn read_one(path: &Path) -> Option<InstalledProfile> {
-    if std::fs::metadata(path).ok()?.len() > MAX_BYTES {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = photocraft_format::read_file_limited(path, MAX_BYTES).ok()?;
     let p = Profile::parse(&bytes).ok()?;
     let path = path.to_string_lossy().into_owned();
     let description = if p.description.trim().is_empty() {
@@ -260,24 +258,15 @@ fn store_profile(dir: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf> {
     for n in 0..100u32 {
         let name = if n == 0 { format!("{stem}.icc") } else { format!("{stem} {}.icc", n + 1) };
         let path = dir.join(&name);
-        match std::fs::read(&path) {
+        match photocraft_format::read_file_limited(&path, MAX_BYTES) {
             Ok(existing) if existing == bytes => return Ok(path),
             Ok(_) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let tmp = dir.join(format!(".{name}.tmp"));
-                if let Err(e) = std::fs::write(&tmp, bytes) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(import_err(format!("{}: {e}", tmp.display())));
-                }
-                if let Err(e) = std::fs::rename(&tmp, &path) {
-                    let _ = std::fs::remove_file(&tmp);
-                    if path.is_file() {
-                        continue;
-                    }
-                    return Err(import_err(format!("{}: {e}", path.display())));
-                }
-                return Ok(path);
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(import_err(format!("{}: {e}", path.display()))),
+        }
+        match photocraft_format::write_noreplace(&path, bytes) {
+            Ok(()) => return Ok(path),
+            Err(e) if !e.published && e.error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(import_err(format!("{}: {e}", path.display()))),
         }
     }
@@ -321,11 +310,7 @@ fn profile_bytes(p: &Value) -> Result<Vec<u8>> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| bad("give `path` (an .icc or .icm file) or `data` (base64)".into()))?;
-    let len = std::fs::metadata(path).map_err(|e| bad(format!("{path}: {e}")))?.len();
-    if len > MAX_BYTES {
-        return Err(bad(format!("{path}: file is larger than {} MiB", MAX_BYTES >> 20)));
-    }
-    std::fs::read(path).map_err(|e| bad(format!("{path}: {e}")))
+    photocraft_format::read_file_limited(Path::new(path), MAX_BYTES).map_err(|e| bad(format!("{path}: {e}")))
 }
 
 fn class_id(c: ProfileClass) -> &'static str {

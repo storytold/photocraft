@@ -204,6 +204,16 @@ public static class PcDisplay {
     public int dmBitsPerPel;
     public int dmPelsWidth;
     public int dmPelsHeight;
+    public uint dmDisplayFlags;
+    public uint dmDisplayFrequency;
+    public uint dmICMMethod;
+    public uint dmICMIntent;
+    public uint dmMediaType;
+    public uint dmDitherType;
+    public uint dmReserved1;
+    public uint dmReserved2;
+    public uint dmPanningWidth;
+    public uint dmPanningHeight;
   }
 
   [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -217,6 +227,9 @@ public static class PcDisplay {
 
   [DllImport("mscms.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern bool WcsGetDefaultColorProfile(uint scope, string device, uint cpt, uint cpst, uint id, uint cb, IntPtr name);
+
+  [DllImport("mscms.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+  static extern bool WcsGetUsePerUserProfiles(string device, uint deviceClass, out bool usePerUserProfiles);
 
   public static string Read() {
     StringBuilder primary = new StringBuilder();
@@ -272,7 +285,10 @@ public static class PcDisplay {
   }
 
   static string ProfilePath(string device) {
-    uint[] scopes = new uint[] { 1u, 0u };
+    const uint CLASS_MONITOR = 0x6D6E7472;
+    bool perUser;
+    uint[] scopes = WcsGetUsePerUserProfiles(device, CLASS_MONITOR, out perUser) && perUser
+        ? new uint[] { 1u, 0u } : new uint[] { 0u };
     for (int s = 0; s < scopes.Length; s++) {
       uint cb;
       if (!WcsGetDefaultColorProfileSize(scopes[s], device, 0u, 4u, 0u, out cb)) continue;
@@ -331,16 +347,20 @@ public static class PcDisplay {
 
 #[cfg(target_os = "windows")]
 fn detect() -> Detection {
+    parse_reply_top_left(&windows_reply()?)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_reply() -> Result<String, String> {
     let mut cmd = std::process::Command::new(powershell());
-    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-"]);
-    parse_reply_top_left(&run_helper_input(&mut cmd, HELPER_TIMEOUT, Some(WINDOWS_SCRIPT.as_bytes()))?)
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", "-"]);
+    run_helper_input(&mut cmd, HELPER_TIMEOUT, Some(WINDOWS_SCRIPT.as_bytes()))
 }
 
 #[cfg(target_os = "windows")]
 fn powershell() -> std::path::PathBuf {
     let root = std::env::var_os("SystemRoot").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), std::path::PathBuf::from);
-    let full = root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    if full.is_file() { full } else { std::path::PathBuf::from("powershell.exe") }
+    root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
 }
 
 #[cfg(target_os = "linux")]
@@ -694,14 +714,26 @@ mod tests {
         photocraft_engine::paint::tile::b64_encode(b)
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_reader_starts_and_returns_display_rows_or_a_headless_result() {
+        // Exercise PowerShell input, C# compilation, and native display enumeration without
+        // assuming the runner has a physical monitor or any assigned profile.
+        let reply = windows_reply().expect("the native Windows profile helper must start and finish");
+        if !reply.trim().is_empty() {
+            let displays = parse_reply_top_left(&reply).expect("Windows returned display rows");
+            assert!(displays.iter().all(|d| d.frame.iter().all(|v| v.is_finite())));
+        }
+    }
+
     #[test]
     fn windows_reader_uses_the_display_profile_api_and_keeps_top_left_frames() {
         let script = WINDOWS_SCRIPT;
         for needle in ["WcsGetDefaultColorProfile", "WcsGetDefaultColorProfileSize", "EnumDisplayDevices", "EnumDisplaySettings", "mscms.dll"] {
             assert!(script.contains(needle), "{needle}");
         }
-        // Current user (1), then system-wide (0); CPT_ICC is 0 and CPST_NONE is 4.
-        assert!(script.contains("new uint[] { 1u, 0u }"), "{script}");
+        // Windows chooses whether per-user overrides are active; otherwise use the system profile.
+        assert!(script.contains("WcsGetUsePerUserProfiles"), "{script}");
         assert!(script.contains("0u, 4u, 0u"), "{script}");
         // WCS takes the monitor's DeviceKey (second EnumDisplayDevices, EDD_GET_DEVICE_INTERFACE_NAME).
         assert!(script.contains("MonitorKey") && script.contains("EnumDisplayDevices(adapter, 0, ref mon, 1u)"), "{script}");
