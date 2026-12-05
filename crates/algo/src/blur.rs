@@ -69,29 +69,37 @@ pub(crate) fn gaussian_blur_kernel(radius: f32) -> Vec<f32> {
 }
 
 /// Separable convolution of `src` (premultiplied internally) for `out`.
-/// `src` must cover `out` grown by the kernel radii.
+/// Samples outside `src` are transparent.
 pub(crate) fn conv_sep(src: &Image, out: Rect, kx: &[f32], ky: &[f32], alpha: bool) -> Vec<f32> {
     let n = src.ch;
     let (rx, ry) = ((kx.len() / 2) as i32, (ky.len() / 2) as i32);
     let (ow, oh) = (out.width() as usize, out.height() as usize);
     let th = oh + 2 * ry as usize;
-    // Premultiplied copy of the needed source window.
-    let win = Rect::new(out.x0 - rx, out.y0 - ry, out.x1 + rx, out.y1 + ry);
-    let ww = win.width() as usize;
-    let mut p = scratch::Buf::new(ww * win.height() as usize * n, 0.0f32);
-    for y in win.y0..win.y1 {
-        for x in win.x0..win.x1 {
-            let o = ((y - win.y0) as usize * ww + (x - win.x0) as usize) * n;
-            for c in 0..n {
-                p[o + c] = src.get(x, y, c);
-            }
-        }
+    if out.is_empty() {
+        return Vec::new();
     }
-    premultiply(&mut p, n, alpha);
-    // Horizontal pass: (ow × th).
+    let win = Rect::new(out.x0 - rx, out.y0 - ry, out.x1 + rx, out.y1 + ry);
+    let mut input = scratch::Buf::new(win.width() as usize * n, 0.0f32);
+    // The horizontal pass consumes one source row at a time.
     let mut tmp = scratch::Buf::new(ow * th * n, 0.0f32);
     for ty in 0..th {
-        let row = &p[ty * ww * n..(ty + 1) * ww * n];
+        let y = win.y0 + ty as i32;
+        let span = Rect::new(win.x0, y, win.x1, y + 1);
+        let row = if src.rect.contains_rect(&span) && !alpha {
+            src.row(span)
+        } else {
+            let covered = src.rect.intersect(&span);
+            if covered != span {
+                input.fill(0.0);
+            }
+            if !covered.is_empty() {
+                let start = (covered.x0 - span.x0) as usize * n;
+                let samples = src.row(covered);
+                input[start..start + samples.len()].copy_from_slice(samples);
+            }
+            premultiply(&mut input, n, alpha);
+            &input[..]
+        };
         let dst = &mut tmp[ty * ow * n..(ty + 1) * ow * n];
         match n {
             1 => conv_row::<1>(row, dst, kx),
