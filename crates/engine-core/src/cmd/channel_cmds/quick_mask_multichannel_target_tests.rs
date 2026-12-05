@@ -149,3 +149,21 @@ fn redoing_the_exit_targets_the_ink_again() {
     assert!(s.active().unwrap().doc.quick_mask.is_none());
     assert_eq!(view(&s).target, ink);
 }
+
+/// Redo of Enter Quick Mask saves the ink targeted after the undo and keeps the eyes set then
+/// (#20748).
+#[test]
+fn redoing_the_enter_keeps_the_target_and_eyes_picked_after_undo() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    assert!(s.undo());
+    s.execute("channel.target", json!({"channel": "Yellow"})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": "Magenta", "visible": false})).unwrap();
+    let picked = view(&s);
+    assert!(s.redo());
+    assert_eq!(view(&s).target, ChannelTarget::Composite, "painting goes to the Quick Mask");
+    assert_eq!(view(&s).alpha_visible, picked.alpha_visible, "eyes kept");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(view(&s).target, picked.target, "the ink picked after the undo");
+}

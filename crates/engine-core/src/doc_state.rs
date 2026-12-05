@@ -32,8 +32,8 @@ pub struct DocState {
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
-    /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
+    /// states New Channel or Calculations started from and made (#14683), and the change to the view redo makes again. View state, not history.
+    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::RedoView>)>,
     /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
     /// states Delete Path started from and made, when the path deleted was its source (#17384).
     /// Tool state, not history.

@@ -3,7 +3,7 @@ use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{uniform, unselected_surface};
 use super::targeting::target;
 use super::view::{
-    ChannelTarget, QuickMaskOptions, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
+    ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
 };
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, Layer, PixelFormat, Result, Session, Surface, Value, json, list, sel,
@@ -177,26 +177,10 @@ pub(super) fn delete_channel(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     if let Some(st) = s.active_mut() {
         st.channel_view = view;
-        let v = &mut st.channel_view;
-        if i < v.alpha_visible.len() {
-            v.alpha_visible.remove(i);
-        }
-        v.target = match v.target {
-            ChannelTarget::Alpha(t) if t == i => {
-                v.color_hidden.clear();
-                ChannelTarget::Composite
-            }
-            ChannelTarget::Alpha(t) if t > i => ChannelTarget::Alpha(t - 1),
-            t => t,
-        };
-        v.before_quick_mask = match v.before_quick_mask {
-            Some(ChannelTarget::Alpha(t)) if t == i => None,
-            Some(ChannelTarget::Alpha(t)) if t > i => Some(ChannelTarget::Alpha(t - 1)),
-            t => t,
-        };
+        st.channel_view.remove_alpha(i);
         fix_view_now(st);
     }
-    keep_view_for_undo_and_redo(s, before);
+    keep_view_for_undo_and_redo(s, before, RedoView::DeleteAlpha(i));
     Ok(Value::Null)
 }
 
@@ -233,30 +217,10 @@ pub(super) fn move_channel(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     if let Some(st) = s.active_mut() {
-        let v = &mut st.channel_view;
-        v.alpha_visible.resize(n, false);
-        let vis = v.alpha_visible.remove(i);
-        v.alpha_visible.insert(to, vis);
-        let remap = |t: usize| {
-            if t == i {
-                to
-            } else if i < t && t <= to {
-                t - 1
-            } else if to <= t && t < i {
-                t + 1
-            } else {
-                t
-            }
-        };
-        if let ChannelTarget::Alpha(t) = v.target {
-            v.target = ChannelTarget::Alpha(remap(t));
-        }
-        if let Some(ChannelTarget::Alpha(t)) = v.before_quick_mask {
-            v.before_quick_mask = Some(ChannelTarget::Alpha(remap(t)));
-        }
+        st.channel_view.move_alpha(i, to, n);
         touch(st);
     }
-    keep_view_for_undo_and_redo(s, before);
+    keep_view_for_undo_and_redo(s, before, RedoView::MoveAlpha { from: i, to, n });
     Ok(json!({ "channel": to }))
 }
 
