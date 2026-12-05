@@ -1023,6 +1023,10 @@ mod layers_artboard_child_thumbnail_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
+mod layers_hidden_eye_box_tests;
+#[cfg(test)]
+mod layers_lock_icon_tests;
+#[cfg(test)]
 mod layers_rows_tests;
 #[cfg(test)]
 mod layers_thumbnail_layer_bounds_box_tests;
