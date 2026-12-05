@@ -696,6 +696,58 @@ fn fresh_point_text_object(frame: usize, text: &str) -> E {
     E::Dict(vec![("0".into(), model), ("1".into(), view)])
 }
 
+/// Keep the rendered baseline in the resized paragraph box's text space, or discard the
+/// cached layout when its font metrics have changed. Keep the frame used for placement.
+fn sync_first_baseline(object: &mut E, layer: &TextLayer) {
+    let TextShape::Box { y, height, .. } = layer.shape else { return };
+    let Some(hint) = layer.psd_first_baseline.as_ref() else { return };
+    if layer.orientation != Orientation::Horizontal
+        || !y.is_finite()
+        || !height.is_finite()
+        || height <= 0.0
+        || !(-0.5..=height + 0.5).contains(&hint.offset_px)
+    {
+        return;
+    }
+    let Some(E::Array(strikes)) = object.get_mut("1").and_then(|v| v.get_mut("2")) else { return };
+    if !layer.char_runs().first().is_some_and(|r| hint.matches(&r.style)) {
+        // Otherwise a PSD reopen would pair the old rendered baseline with the new style.
+        for strike in strikes {
+            let Some(E::Array(parts)) = strike.get_mut("6") else { continue };
+            for frame in parts.iter_mut().filter(|part| part.get("99").and_then(E::as_str) == Some("F")) {
+                if let E::Dict(items) = frame {
+                    items.retain(|(key, _)| key != "6");
+                }
+            }
+        }
+        if let E::Dict(items) = object {
+            items.retain(|(key, _)| key != "21");
+        }
+        return;
+    }
+    let target = f64::from(y) + f64::from(hint.offset_px);
+    let Some(mut node) = strikes.first_mut() else { return };
+    for _ in 0..8 {
+        if node.get("99").and_then(E::as_str) == Some("L") {
+            let Some(old) = node.get("10").and_then(E::as_f64) else { return };
+            let Some(origin) = node.get("0").and_then(|v| v.get("0")).and_then(E::as_array).and_then(|a| a.get(1)).and_then(E::as_f64) else {
+                return;
+            };
+            if (old - origin).abs() > 0.02 || ((old - target).abs() <= 0.02 && (origin - target).abs() <= 0.02) {
+                return;
+            }
+            let Some(E::Array(values)) = node.get_mut("0").and_then(|v| v.get_mut("0")) else { return };
+            let Some(value) = values.get_mut(1) else { return };
+            *value = E::Real(target);
+            node.set("10", E::Real(target));
+            return;
+        }
+        let Some(E::Array(children)) = node.get_mut("6") else { return };
+        let Some(next) = children.first_mut() else { return };
+        node = next;
+    }
+}
+
 /// The document's `Txt2` block for `objects`: `(TextIndex, layer)` pairs, one text object each
 /// at the slot its `TextIndex` names (see [`set_text_index`] and [`text_index`]; unused slots are
 /// empty dictionaries), carrying the automatic kerning mode of every pair (`/11`: 0 manual,
@@ -897,6 +949,7 @@ pub fn build_txt2_at(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi
             _ => model.set("6", E::Dict(vec![("0".into(), E::Array(runs))])),
         }
         object.set("0", model);
+        sync_first_baseline(&mut object, layer);
         if let Some(frame) = object_frame(&object, true) {
             frame_shapes.push((frame, &layer.shape));
         }
