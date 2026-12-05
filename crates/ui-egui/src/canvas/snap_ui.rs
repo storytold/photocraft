@@ -123,11 +123,11 @@ fn start_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
 }
 
 /// View › Snap To and View › Show › Smart Guides.
-pub(crate) fn options(app: &PhotocraftApp) -> SnapOptions {
+pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     let st = &app.ui.view.snap_to;
     let e = &app.ui.extras;
     let mut o = SnapOptions::default();
-    o.on = e.snap;
+    o.on = app.document_snap(doc);
     o.guides = st.guides && e.guides && app.ui.view.shows(app.ui.view.show.canvas_guides);
     o.grid = st.grid && e.grid;
     o.layers = st.layers;
@@ -183,7 +183,8 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
 
 #[cfg(test)]
 fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTargets> {
-    targets_with_options(app, idx, exclude, options(app))
+    let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    targets_with_options(app, idx, exclude, options(app, doc))
 }
 
 /// Once a Move gesture owns the press, use its actual kind and selection to exclude targets.
@@ -214,7 +215,8 @@ fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], op
 pub(crate) fn snap(app: &PhotocraftApp, idx: usize) -> Snap {
     let active = app.session.active_index() == Some(idx);
     let exclude = if active { moving_set(app) } else { Vec::new() };
-    let options = options(app);
+    let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    let options = options(app, doc);
     Snap::new(targets_with_options(app, idx, &exclude, options), options).whole_pixels(active && pixel_grid(app))
 }
 
@@ -264,6 +266,9 @@ pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {
         .map(|c| DataColor::new(Color32::from_rgb(c[0], c[1], c[2])))
 }
 
+#[cfg(test)]
+#[path = "snap_centre_line_tests.rs"]
+mod snap_centre_line_tests;
 #[cfg(test)]
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
