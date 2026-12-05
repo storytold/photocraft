@@ -632,6 +632,33 @@ async fn open_png_and_inspect() {
     cleanup(&dir);
 }
 
+/// #19192: `metadata: "none"` on `doc_save` and `doc_export` leaves the document's XMP packet out
+/// of a flat export, as the CLI's `--metadata none` does; the default keeps it, and an unknown
+/// value is refused rather than ignored.
+#[tokio::test(flavor = "multi_thread")]
+async fn save_and_export_take_a_metadata_choice() {
+    let dir = tmp("metadata");
+    write_image(&dir, "in.png", photocraft_codecs::Format::Png);
+    let client = connect(headless_in(&dir)).await;
+    json_of(&call(&client, "doc_open", json!({"path": "in.png"})).await);
+    json_of(&call(&client, "command_run", json!({"id": "file.fileInfo", "params": {"title": "Private caption 19192"}})).await);
+    let has_title = |name: &str| {
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        bytes.windows(b"Private caption 19192".len()).any(|w| w == b"Private caption 19192")
+    };
+    json_of(&call(&client, "doc_export", json!({"path": "kept.png"})).await);
+    json_of(&call(&client, "doc_export", json!({"path": "all.png", "metadata": "all"})).await);
+    json_of(&call(&client, "doc_export", json!({"path": "none.png", "metadata": "none"})).await);
+    json_of(&call(&client, "doc_save", json!({"path": "saved-none.jpg", "metadata": "none"})).await);
+    assert!(has_title("kept.png") && has_title("all.png"), "the default and \"all\" keep the XMP packet");
+    assert!(!has_title("none.png") && !has_title("saved-none.jpg"), "\"none\" leaves it out");
+    let refused = call(&client, "doc_export", json!({"path": "bad.png", "metadata": "exif"})).await;
+    assert_eq!(refused.is_error, Some(true), "an unknown metadata choice is refused: {refused:?}");
+    assert!(!dir.join("bad.png").exists());
+    client.cancel().await.unwrap();
+    cleanup(&dir);
+}
+
 /// #518, #523: `doc_open` returns why an opened image is incomplete.
 #[tokio::test(flavor = "multi_thread")]
 async fn open_reports_decode_warnings() {
