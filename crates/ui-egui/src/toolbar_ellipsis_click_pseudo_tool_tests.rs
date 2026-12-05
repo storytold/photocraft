@@ -183,3 +183,14 @@ fn the_canvas_does_nothing_with_it_under_an_arrow_cursor() {
     h.run_steps(2);
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default, "the cursor over the canvas is the arrow");
 }
+
+/// A tool preset made while the pseudo-tool is current stores its id; choosing that preset with another tool current
+/// makes the pseudo-tool current again.
+#[test]
+fn a_tool_preset_of_the_edit_toolbar_tool_reads_back() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("tool.presets.new", json!({"name": "Toolbar", "tool": Tool::EditToolbar.id(), "options": {"toolOptions": {}}})).expect("the preset is stored");
+    app.ui.tool = Tool::Brush;
+    crate::preset_panels::tool_presets::select(&mut app, "Toolbar");
+    assert_eq!(app.ui.tool, Tool::EditToolbar, "choosing the preset selects the pseudo-tool");
+}

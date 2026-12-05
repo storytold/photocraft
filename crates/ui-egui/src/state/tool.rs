@@ -419,14 +419,15 @@ impl Tool {
         }
     }
     /// The tool `s` names: its variant name, that name without "marquee", or its label, in any case and with spaces,
-    /// `_` and `-` ignored. The first tool of [`Tool::ALL`] a spelling names wins.
+    /// `_` and `-` ignored. The first tool of [`Tool::ALL`] a spelling names wins; the Edit Toolbar pseudo-tool resolves
+    /// too, after them, so a tool preset made while it is current reads back (#17833).
     pub fn from_name(s: &str) -> Option<Tool> {
         // Panels resolve tool names per row as they draw, and the command gate per tool command: one table instead of
         // formatting every tool's names per lookup.
         static NAMES: std::sync::OnceLock<std::collections::HashMap<String, Tool>> = std::sync::OnceLock::new();
         let names = NAMES.get_or_init(|| {
             let mut names = std::collections::HashMap::new();
-            for t in Tool::ALL {
+            for t in Tool::ALL.into_iter().chain([Tool::EditToolbar]) {
                 let a = format!("{t:?}").to_ascii_lowercase();
                 for spelling in [a.replace("marquee", ""), t.label().to_ascii_lowercase().replace(' ', ""), a] {
                     names.entry(spelling).or_insert(t);
