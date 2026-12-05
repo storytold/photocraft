@@ -30,9 +30,12 @@ fn drops_insert_above_the_hit_raster_with_the_measured_clipping() {
         let background = s.active().unwrap().active_layer.unwrap();
         s.execute("layer.new.layer", json!({})).unwrap();
         let pixels = s.active().unwrap().active_layer.unwrap();
-        s.execute("select.rect", json!({"x": 0, "y": 90, "width": 20, "height": 20})).unwrap();
-        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
+        s.edit("raster fixture", |doc, _| {
+            let surface = doc.layer_mut(pixels).unwrap().surface_mut().unwrap();
+            surface.fill_rect(photocraft_geom::Rect::from_xywh(0, 90, 20, 20), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
         if locked {
             s.execute("layer.lockLayers", json!({"all": true})).unwrap();
         }
