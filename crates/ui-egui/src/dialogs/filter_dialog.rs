@@ -1804,13 +1804,13 @@ pub struct FilterPreviewKey {
 #[cfg(test)]
 mod artboard_from_layers_size_range_tests;
 #[cfg(test)]
+mod convert_profile_memory_tests;
+#[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
 #[cfg(test)]
 #[path = "fade_layout_tests.rs"]
 mod fade_layout_tests;
-#[cfg(test)]
-mod convert_profile_memory_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
 #[cfg(test)]
