@@ -28,8 +28,7 @@ fn app(mode: ColorMode, tool: Tool) -> Box<PhotocraftApp> {
         ColorMode::Multichannel => {
             app.run("image.mode.multichannel", json!({})).unwrap();
         }
-        ColorMode::Rgb => {}
-        _ => unreachable!(),
+        _ => assert_eq!(mode, ColorMode::Rgb, "the fixture creates RGB directly"),
     }
     assert_eq!(app.session.active().unwrap().doc.mode, mode);
     app.run("select.rect", json!({"x": 270, "y": 150, "width": 40, "height": 30})).unwrap();
