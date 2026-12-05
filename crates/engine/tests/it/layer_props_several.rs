@@ -25,7 +25,7 @@ fn one_change_reaches_every_listed_layer_in_one_step() {
     let steps = s.active().unwrap().history.entries().len();
     s.execute("layer.setProps", json!({"layers": [ids[0], ids[2]], "opacity": 0.4})).unwrap();
     assert_eq!(s.active().unwrap().history.entries().len(), steps + 1, "one step");
-    assert_eq!(last_step(&s), "Opacity Change");
+    assert_eq!(last_step(&s), "Master Opacity Change");
     assert_eq!((layer(&s, ids[0]).opacity, layer(&s, ids[1]).opacity, layer(&s, ids[2]).opacity), (0.4, 1.0, 0.4));
     s.execute("layer.setProps", json!({"layers": ids, "blend": "Multiply"})).unwrap();
     assert_eq!(last_step(&s), "Blending Change");
