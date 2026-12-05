@@ -228,6 +228,25 @@ impl PaintResize {
         if cancel && self.opacity_changed {
             after.opacity = self.start_opacity;
         }
+        // #17618: the HUD opacity drag can reach 0 % while `tools.setBrush` keeps its 1 % floor for
+        // typed input, digit keys and default command callers (#11812). A cancel that restores a start
+        // value of 0 % takes the same path, so Escape does not raise it to 1 %.
+        if !vary && !tolerance && after.opacity < 0.01 {
+            if before != after {
+                let p = serde_json::json!({
+                    "brush": {"size": after.size, "opacity": after.opacity},
+                    "coalesce": format!("brush-resize:{}", self.key),
+                    "allowZeroOpacity": true,
+                });
+                if let Err(e) = app.run("tools.setBrush", p) {
+                    app.ui.status = e;
+                }
+            }
+            if !cancel {
+                self.opacity_changed |= app.session.tools.brush.opacity.to_bits() != before.opacity.to_bits();
+            }
+            return;
+        }
         crate::panels::brush_panel::commit_keyed(app, &before, &after, Some(format!("brush-resize:{}", self.key)));
         if !cancel {
             self.opacity_changed |= app.session.tools.brush.opacity.to_bits() != before.opacity.to_bits();
@@ -265,3 +284,7 @@ mod brush_resize_opacity_rate_tests;
 #[cfg(test)]
 #[path = "mixer_hud_opacity_row_tests.rs"]
 mod mixer_hud_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_opacity_zero_tests.rs"]
+mod brush_resize_opacity_zero_tests;
