@@ -4,7 +4,8 @@ use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, testing, tool_event};
 use crate::control::{ControlRequest, Reply, handle};
 use crate::state::Tool;
-use egui::{Key, Modifiers, vec2};
+use egui::accesskit::{Action, ActionRequest, Role};
+use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -60,15 +61,10 @@ fn assert_restart(app: &mut PhotocraftApp, color: [u8; 4]) {
     assert_eq!(pixel(app, 92)[3], 255, "the fresh dot starts its own chain");
 }
 
-fn toggle_auto_erase(app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
-    let mut h = Harness::builder()
-        .with_context(app.ctx().clone())
-        .with_size(vec2(1050.0, 120.0))
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::options_bar::options_bar(app, ui), app);
+fn toggle_auto_erase(h: &mut Harness<'_, Box<PhotocraftApp>>) {
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::CheckBox, "Auto Erase").accesskit_node().locate();
+    h.event(Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_node, target_tree, data: None }));
     h.run_steps(3);
-    h.get_by_label("Auto Erase").click();
-    h.run_steps(3);
-    h.into_state()
 }
 
 fn script(app: &mut PhotocraftApp, command: &str, params: Value) {
@@ -85,13 +81,18 @@ fn toggling_the_checkbox_on_or_back_on_starts_from_the_new_press() {
         // The new press is on the foreground pixel, so a fresh Auto Erase probe chooses green.
         app.run("paint.pencil", json!({"points": [[75.5, 36.5]], "size": 3})).unwrap();
         click(&mut app, 20.0, Modifiers::NONE);
+        let mut h = Harness::builder()
+            .with_context(app.ctx().clone())
+            .with_size(vec2(1050.0, 120.0))
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::options_bar::options_bar(app, ui), app);
+        h.run_steps(3);
         if initially_on {
-            app = toggle_auto_erase(app);
-            assert!(!app.ui.tool_options.pencil_auto_erase);
+            toggle_auto_erase(&mut h);
+            assert!(!h.state().ui.tool_options.pencil_auto_erase);
         }
-        app = toggle_auto_erase(app);
-        assert!(app.ui.tool_options.pencil_auto_erase);
-        assert_restart(&mut app, GREEN);
+        toggle_auto_erase(&mut h);
+        assert!(h.state().ui.tool_options.pencil_auto_erase);
+        assert_restart(h.state_mut(), GREEN);
     }
 }
 
@@ -111,7 +112,7 @@ fn swapping_or_scripting_either_swatch_ends_the_chain() {
 }
 
 #[test]
-fn alt_picking_the_same_foreground_and_adding_a_sampler_end_the_chain() {
+fn alt_picking_the_same_foreground_ends_the_chain() {
     let mut app = scene(true);
     click(&mut app, 20.0, Modifiers::NONE);
     let before = app.session.journal.len();
@@ -119,11 +120,26 @@ fn alt_picking_the_same_foreground_and_adding_a_sampler_end_the_chain() {
     assert!(app.session.journal[before..].iter().any(|(id, _)| id == "tools.setColors"));
     assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0]);
     assert_restart(&mut app, BLACK);
+}
 
+#[test]
+fn adding_a_sampler_ends_the_chain_without_changing_history() {
     let mut app = scene(true);
     click(&mut app, 20.0, Modifiers::NONE);
     let generation = app.session.active().unwrap().history.generation();
     script(&mut app, "view.colorSamplers.add", json!({"x": 42, "y": 10}));
+    let state = app.session.active().unwrap();
+    assert_eq!(state.color_samplers.len(), 1);
+    assert_eq!(state.history.generation(), generation);
+    assert_restart(&mut app, BLACK);
+}
+
+#[test]
+fn a_new_history_state_ends_the_chain() {
+    let mut app = scene(true);
+    click(&mut app, 20.0, Modifiers::NONE);
+    let generation = app.session.active().unwrap().history.generation();
+    script(&mut app, "layer.renameLayer", json!({"name": "Renamed during Pencil chain"}));
     assert_ne!(app.session.active().unwrap().history.generation(), generation);
     assert_restart(&mut app, BLACK);
 }
