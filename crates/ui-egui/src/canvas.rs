@@ -55,6 +55,8 @@ pub mod patch_preview;
 pub mod quick_pick;
 mod raster_source;
 pub(crate) mod rectangle_classifier;
+#[cfg(test)]
+mod rotate_all_windows_tests;
 pub mod rulers;
 #[cfg(test)]
 mod rulers_guide_outside_canvas_tests;

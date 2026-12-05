@@ -163,6 +163,7 @@ pub(crate) fn navigation(app: &PhotocraftApp) -> NavigationOptions {
     options.pinch_zooms = p.enhanced_controls.zoom_with_trackpad_pinch;
     options.trackpad_rotate = p.enhanced_controls.rotate_view_with_trackpad;
     options.touch_gestures = p.enhanced_controls.touch_gestures;
+    options.rotate_all_windows = app.ui.tool_options.rotate_all_windows;
     options
 }
 
