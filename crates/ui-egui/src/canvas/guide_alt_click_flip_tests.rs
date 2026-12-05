@@ -1,5 +1,5 @@
 //! #19588: ⌥-click turns a guide to the other orientation at its own number, wherever along the guide the click
-//! lands, and leaves the turned guide selected. The single "Edit Guide" step is in `guide_select`'s tests.
+//! lands, and leaves the turned guide selected. The single "Drag Guide" step is in `guide_select`'s tests.
 
 use egui::Modifiers;
 use serde_json::json;

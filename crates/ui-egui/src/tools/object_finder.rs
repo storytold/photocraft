@@ -267,8 +267,10 @@ fn trade(app: &mut PhotocraftApp, brush: bool) {
 }
 
 /// Drops the analysis put aside for Object Selection once it can't come back: Auto Refresh, or its
-/// document closed. Runs before [`trade`] could restore it and on every idle pass.
-fn drop_stale_kept(app: &mut PhotocraftApp) {
+/// document closed. Runs before [`trade`] could restore it, on every idle pass and when the open
+/// documents change (`sync_views`), so closing the last document, which leaves no canvas to pass
+/// over, drops it too.
+pub(crate) fn drop_stale_kept(app: &mut PhotocraftApp) {
     let manual = app.ui.tool_options.object_finder_mode == ObjectFinderMode::Manual;
     if app.object_finder_kept.as_ref().is_some_and(|f| !manual || !app.session.documents().iter().any(|st| st.doc.id == f.doc)) {
         app.object_finder_kept = None;
