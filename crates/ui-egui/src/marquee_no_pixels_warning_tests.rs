@@ -54,7 +54,7 @@ fn drag_from(app: &mut PhotocraftApp, origin: f64, width: f64, height: f64, mods
         crate::canvas::testing::in_gesture(app),
         "the threshold-crossing move captures a real canvas drag: tool={tool:?}, origin={origin}, status={:?}, last command={:?}",
         app.ui.status,
-        app.session.journal.last().map(|(command, params)| (command, params))
+        app.session.journal.last()
     );
     tool_event(app, ToolEvent::Move { x: origin + width, y: origin + height, pressure: 1.0 }, mods);
     assert_eq!(alerts(app), 0, "the warning waits for release");
