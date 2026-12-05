@@ -5,13 +5,6 @@ fn pixels(name: &str) -> Layer {
     Layer::raster(name, PixelFormat::RGBA8)
 }
 
-fn group(name: &str, children: Vec<Layer>) -> Layer {
-    let mut layer = Layer::group(name, children);
-    let LayerContent::Group(contents) = &mut layer.content else { unreachable!() };
-    contents.expanded = true;
-    layer
-}
-
 fn session(layers: Vec<Layer>) -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -38,11 +31,11 @@ fn collapse_promotes_hidden_members_and_undo_of_new_layer_restores_the_visible_s
     for nested in [false, true] {
         let child = pixels("Child");
         let child_id = child.id;
-        let branch = group("To collapse", vec![child, pixels("Another child")]);
+        let branch = Layer::group("To collapse", vec![child, pixels("Another child")]);
         let group_id = branch.id;
         let outside = pixels("Outside");
         let outside_id = outside.id;
-        let layers = if nested { vec![group("Outer", vec![outside, branch, pixels("Top")])] } else { vec![outside, branch, pixels("Top")] };
+        let layers = if nested { vec![Layer::group("Outer", vec![outside, branch, pixels("Top")])] } else { vec![outside, branch, pixels("Top")] };
         let mut s = session(layers);
         select(&mut s, &[outside_id, child_id]);
         let history = s.active().unwrap().history.past_len();
@@ -71,7 +64,7 @@ fn collapse_retains_an_active_layer_outside_the_group() {
     let child = pixels("Child");
     let outside = pixels("Outside");
     let (child_id, outside_id) = (child.id, outside.id);
-    let branch = group("To collapse", vec![child]);
+    let branch = Layer::group("To collapse", vec![child]);
     let group_id = branch.id;
     let mut s = session(vec![branch, outside]);
 
@@ -86,7 +79,7 @@ fn collapse_leaves_outside_only_and_child_only_selections_and_collapse_all_uncha
     let child = pixels("Child");
     let outside = pixels("Outside");
     let (child_id, outside_id) = (child.id, outside.id);
-    let branch = group("To collapse", vec![child]);
+    let branch = Layer::group("To collapse", vec![child]);
     let group_id = branch.id;
     let mut s = session(vec![branch, outside]);
 
