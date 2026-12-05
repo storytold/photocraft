@@ -164,6 +164,8 @@ fn read_only_roots_can_reopen_exported_work_without_acquiring_write_authority() 
         let error = reader.save(None, Some(Path::new("review.pcraft")), None, &Default::default()).unwrap_err().to_string();
         assert!(error.contains("write authority is absent"), "{error}");
         assert_eq!(snapshot(&mut reader), before);
+        // Each spelling opens the file afresh: an open file would be returned as it is (#19193).
+        reader.close(None).unwrap();
     }
     assert_eq!(std::fs::read(roots.work.join("review.pcraft")).unwrap(), exported);
     assert_eq!(std::fs::read(roots.library.join("same.pcraft")).unwrap(), library);

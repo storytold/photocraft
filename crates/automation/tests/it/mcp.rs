@@ -632,6 +632,39 @@ async fn open_png_and_inspect() {
     cleanup(&dir);
 }
 
+/// #19193: `doc_open` of a file that is already open returns that document, unsaved edits
+/// included, instead of a second, clean copy. Also from a read-only root, where the document
+/// has no save path, and when the path is spelled another way.
+#[tokio::test(flavor = "multi_thread")]
+async fn doc_open_of_an_open_file_returns_that_document() {
+    let dir = tmp("open-again");
+    write_image(&dir, "in.png", photocraft_codecs::Format::Png);
+    write_image(&dir, "other.png", photocraft_codecs::Format::Png);
+    let read_only = AuthorizedWorkspace::with_read_roots([dir.as_path()], None).unwrap();
+    for mcp in [headless_in(&dir), PhotocraftMcp::headless_with_workspace(read_only)] {
+        let client = connect(mcp).await;
+        let first = json_of(&call(&client, "doc_open", json!({"path": "in.png"})).await);
+        assert_eq!(first["index"], 0);
+        assert_ne!(first["alreadyOpen"], true);
+        json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {"name": "Unsaved edit"}})).await);
+        assert_eq!(json_of(&call(&client, "doc_open", json!({"path": "other.png"})).await)["index"], 1);
+
+        let absolute = dir.join("in.png").to_string_lossy().into_owned();
+        for spelling in ["in.png", absolute.as_str()] {
+            let again = json_of(&call(&client, "doc_open", json!({"path": spelling})).await);
+            assert_eq!((again["index"].as_u64(), again["alreadyOpen"].as_bool()), (Some(0), Some(true)), "{spelling}: {again}");
+            let list = json_of(&call(&client, "session_list", json!({})).await);
+            assert_eq!(list["documents"].as_array().map(Vec::len), Some(2), "{spelling}: {list}");
+            assert_eq!(list["documents"][0]["dirty"], true, "{spelling}");
+            let layers = json_of(&call(&client, "doc_inspect", json!({})).await)["layers"].to_string();
+            assert!(layers.contains("Unsaved edit"), "{spelling}: the open document is active again: {layers}");
+            json_of(&call(&client, "doc_open", json!({"path": "other.png"})).await);
+        }
+        client.cancel().await.unwrap();
+    }
+    cleanup(&dir);
+}
+
 /// #518, #523: `doc_open` returns why an opened image is incomplete.
 #[tokio::test(flavor = "multi_thread")]
 async fn open_reports_decode_warnings() {
