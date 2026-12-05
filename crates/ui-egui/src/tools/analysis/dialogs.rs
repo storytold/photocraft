@@ -207,7 +207,6 @@ fn report(app: &mut PhotocraftApp, outcome: Result<Value, String>) {
         app.ui.status_error = true;
     }
 }
-}
 
 /// The tag of the question Place Scale Marker asks when the document already holds a marker: the marker settings the
 /// dialog's OK gave, for the document `doc` under the measurement scale `scale` (its `length` is in those units).
