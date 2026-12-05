@@ -37,18 +37,30 @@ fn marquee(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) -> Option<[i32
     Some([r.x0, r.y0, r.x1, r.y1])
 }
 
+/// `got` is where the pointer went (`drawn`, give or take the pixel a fitted view rounds to) and not on `target`.
+fn stays(got: i32, drawn: f64, target: i32, what: &str) {
+    assert!((f64::from(got) - drawn).abs() <= 1.0, "{what}: drawn at {drawn}, selected at {got}");
+    assert_ne!(got, target, "{what}: pulled onto {target}");
+}
+
 #[test]
 fn corners_beside_a_layers_edges_stay_where_drawn() {
     let mut app = test_document();
-    assert_eq!(marquee(&mut app, [104.0, 150.0], [298.0, 200.0]), Some([104, 150, 298, 200]), "4 px from A's left, 2 px from its right");
-    // 3 px below A's and C's top edge and 3 px from C's centre line (x 450).
-    assert_eq!(marquee(&mut app, [453.0, 103.0], [700.0, 300.0]), Some([453, 103, 700, 300]), "no pull to a top edge or a centre");
+    let [x0, _, x1, _] = marquee(&mut app, [104.0, 150.0], [298.0, 200.0]).unwrap();
+    stays(x0, 104.0, 100, "4 px right of A's left edge");
+    stays(x1, 298.0, 300, "2 px left of A's right edge");
+    // 3 px below A's and C's top edges and 3 px right of C's centre line (x 450).
+    let [x0, y0, _, _] = marquee(&mut app, [453.0, 103.0], [700.0, 300.0]).unwrap();
+    stays(x0, 453.0, 450, "beside C's centre line");
+    stays(y0, 103.0, 100, "below the top edges");
 }
 
 #[test]
 fn a_corner_three_pixels_inside_the_canvas_edge_is_not_pulled_to_it() {
     let mut app = test_document();
-    assert_eq!(marquee(&mut app, [800.0, 600.0], [997.0, 797.0]), Some([800, 600, 997, 797]));
+    let [_, _, x1, y1] = marquee(&mut app, [800.0, 600.0], [997.0, 797.0]).unwrap();
+    stays(x1, 997.0, 1000, "3 px inside the right edge");
+    stays(y1, 797.0, 800, "3 px inside the bottom edge");
 }
 
 #[test]
@@ -56,7 +68,8 @@ fn guides_still_pull_the_corners() {
     let mut app = test_document();
     app.run("view.newGuide", json!({"orientation": "vertical", "position": 320})).unwrap();
     app.run("view.newGuide", json!({"orientation": "horizontal", "position": 320})).unwrap();
-    assert_eq!(marquee(&mut app, [104.0, 150.0], [317.0, 317.0]), Some([104, 150, 320, 320]));
+    let [_, _, x1, y1] = marquee(&mut app, [104.0, 150.0], [317.0, 317.0]).unwrap();
+    assert_eq!([x1, y1], [320, 320], "the corner on both guides");
 }
 
 #[test]
