@@ -267,17 +267,16 @@ pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
     commit_ending(app, true);
 }
 
-/// The commit a Layers panel row click makes before it selects `selected` (#5584): a click on
-/// another layer's row is a layer switch (#6483), so an unchanged session records nothing (#12050);
-/// a click on the edited layer's own row ends the edit like any other commit. A multi-row selection
-/// names all its rows, so it is a switch too unless the edited layer is one of them.
+/// A Layers panel row click commits the edit before selecting the row (#19595), whether or not
+/// it was the edited layer. A multi-row selection still behaves as a layer switch when it leaves
+/// the edited layer out.
 pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64]) {
-    let switches = app.ui.text_edit.as_ref().is_some_and(|ed| !selected.is_empty() && !selected.contains(&ed.layer));
+    let switches = selected.len() > 1 && app.ui.text_edit.as_ref().is_some_and(|ed| !selected.contains(&ed.layer));
     commit_ending(app, !switches);
 }
 
 /// [`commit_with`]'s body. `by_user`: the user ended the edit (a commit gesture), rather than a
-/// switch to another layer or document taking the work over, which records nothing for an
+/// layer or document change that takes the work over implicitly and records nothing for an
 /// unchanged session (#12050).
 fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
     app.ui.type_insertion_style = None;
@@ -318,6 +317,25 @@ pub(super) fn edit_home(app: &PhotocraftApp, ed: &TextEdit) -> Option<usize> {
     }
 }
 
+/// A horizontal point edit in a mode that uses the Type Mask look for ordinary Type.
+pub(crate) fn special_mode_mask_layer(app: &PhotocraftApp, document: usize) -> Option<LayerId> {
+    let ed = app.ui.text_edit.as_ref()?;
+    if ed.mask || !ed.created || app.session.active_index() != Some(document) || edit_home(app, ed) != Some(document) {
+        return None;
+    }
+    let doc = &app.session.documents().get(document)?.doc;
+    let id = LayerId(ed.layer);
+    let text = text_layer(doc, id)?;
+    use photocraft_doc::{
+        ColorMode,
+        text::{Orientation, TextShape},
+    };
+    (matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel)
+        && text.orientation == Orientation::Horizontal
+        && matches!(text.shape, TextShape::Point))
+    .then_some(id)
+}
+
 /// [`commit_with`] in the active document, which is the edit's own.
 fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     // Read before the tool and the layer move on below: #12050 measures the commits the user
@@ -351,10 +369,8 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         return;
     }
     // #12041: an Indexed Color or Bitmap document has no type layer to keep. The session's working
-    // layer is still edited and shown while typing, as the reference application shows it, and the
-    // commit makes what a Type Mask tool's commit makes: the glyphs become the selection and the
-    // layer goes, in the typing session's one history step - which keeps the "New Type Layer" name
-    // it was opened with, as Photoshop's state there is named.
+    // layer remains available to the editor while typing. The commit turns the glyphs into the
+    // selection and removes that layer in the typing session's one "New Type Layer" history step.
     // `photocraft_engine::type_cmds::commits_as_selection` holds the ticket's scope - the two modes
     // and the measured horizontal point text - and why the check belongs to the commit and not to
     // the `type.create` command. Three cases are not measured in these modes and keep today's

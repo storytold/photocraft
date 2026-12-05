@@ -20,12 +20,35 @@ pub(crate) fn topmost_ungrouped_selection(doc: &Document, selected: &[LayerId]) 
     (root.count() + 1 == ids.len()).then_some(top.id)
 }
 
+/// New Layer follows the topmost selected panel row. A selected group header is
+/// above its own selected descendants. Selections spanning separate ordinary
+/// groups keep the active-layer placement.
+pub(crate) fn new_layer_selection_anchor(doc: &Document, selected: &[LayerId]) -> Option<LayerId> {
+    if selected.len() < 2 {
+        return None;
+    }
+    let index = doc.layers.index();
+    let mut groups = selected
+        .iter()
+        .filter_map(|&id| index.parent(id))
+        .filter(|&id| doc.layer(id).is_some_and(|parent| parent.artboard().is_none() && parent.frame.is_none()));
+    if let Some(first) = groups.next()
+        && groups.any(|id| id != first)
+    {
+        return None;
+    }
+    index.roots(selected).last().copied()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     /// New Layer, New Group, new adjustment and fill layers: inside the anchor when it is an open
     /// group (or an artboard the content is on), else directly above it. A locked group takes the
     /// layer too, as in Photoshop (checked with Lock All): the layer is locked through it.
     Auto,
+    /// Canonical New Layer inside an expanded, visible, unlocked artboard: its optional neutral
+    /// fill covers the document, so its centre must not disqualify that board.
+    NewPlain,
     /// [`Place::Auto`] for a layer that is edited right after it is made (Type, Shape, Place's
     /// transform box, Paste, the Gradient tool's live gradient, video layers, Render and Vanishing
     /// Point drawing, a new frame): never inside a group with a lock of its own (all, pixels,
@@ -41,7 +64,7 @@ pub enum Place {
     Below,
 }
 
-/// Placement only for the canonical New Layer command. Its measured collapsed-artboard rule
+/// Placement only for the canonical New Layer command. Its expanded/collapsed-artboard rules
 /// must not change shared Auto callers, or the unmeasured locked/hidden and Alt-footer cases.
 pub(crate) fn new_plain_layer(doc: &Document, anchor: Option<LayerId>, below: bool, from_footer: bool) -> Place {
     if below {
@@ -50,10 +73,17 @@ pub(crate) fn new_plain_layer(doc: &Document, anchor: Option<LayerId>, below: bo
     if from_footer {
         return Place::Auto;
     }
-    let collapsed_board = anchor.and_then(|id| doc.layers.iter().find(|layer| layer.id == id)).is_some_and(|layer| {
-        layer.visible && !layer.locks.any() && matches!(&layer.content, LayerContent::Group(group) if group.artboard.is_some() && !group.expanded)
-    });
-    if collapsed_board { Place::Above } else { Place::Auto }
+    let board = anchor.and_then(|id| doc.layers.iter().find(|layer| layer.id == id)).filter(|layer| layer.visible && !layer.locks.any());
+    match board.map(|layer| &layer.content) {
+        Some(LayerContent::Group(group)) if group.artboard.is_some() => {
+            if group.expanded {
+                Place::NewPlain
+            } else {
+                Place::Above
+            }
+        }
+        _ => Place::Auto,
+    }
 }
 
 /// The slot `layer` would take: its parent's path (empty for the root) and its index among the
@@ -77,7 +107,9 @@ pub fn insertion_point(doc: &Document, anchor: Option<LayerId>, layer: &Layer, p
     let locks = &target.locks;
     let editable = !(locks.all || locks.pixels || locks.transparency || locks.position);
     match place {
-        Place::Auto | Place::AutoEditable if takes_new_layers(target, path.len(), layer) && (place == Place::Auto || editable) => {
+        Place::Auto | Place::AutoEditable | Place::NewPlain
+            if takes_new_layers(target, path.len(), layer, place == Place::NewPlain) && (place != Place::AutoEditable || editable) =>
+        {
             (path.clone(), target.children().map_or(0, <[Layer]>::len))
         }
         Place::Below if crate::background_cmds::background_id(doc) != Some(target.id) => (parent.to_vec(), k),
@@ -156,10 +188,11 @@ pub(crate) fn centre(bounds: photocraft_geom::Rect) -> (i32, i32) {
 /// group locked with Lock All), unless nesting would pass [`MAX_GROUP_DEPTH`]. An artboard
 /// takes a layer with content only when that content is centred on the board, as callers place
 /// it for the canvas (Place, Paste, a Type or Shape click): elsewhere the board would clip it.
-fn takes_new_layers(target: &Layer, depth: usize, layer: &Layer) -> bool {
+/// Only canonical New Layer opts out of that centre test for its full-canvas neutral fill.
+fn takes_new_layers(target: &Layer, depth: usize, layer: &Layer, new_plain: bool) -> bool {
     let LayerContent::Group(g) = &target.content else { return false };
     let open = match &g.artboard {
-        Some(board) => on_board(layer, board.rect),
+        Some(board) => new_plain || on_board(layer, board.rect),
         None => g.expanded,
     };
     // A frame holds its image only (`layer.frame.set`/`setContent`), never new layers.

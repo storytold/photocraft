@@ -154,6 +154,9 @@ struct ShownFacts<'a> {
     ticks: Arc<Vec<bool>>,
     recent_files: &'a Tracked<Vec<String>>,
     workspaces: &'a Tracked<crate::workspace_ui::Workspaces>,
+    /// Edit › Free Transform's Path label: it follows the targeted path and the anchors selected on it, UI state no
+    /// document revision moves with (#19685).
+    free_transform_path: bool,
 }
 
 impl<'a> MenuFacts<'a> {
@@ -189,6 +192,7 @@ impl<'a> MenuFacts<'a> {
                 ticks: window_ticks(app),
                 recent_files: &ui.recent_files,
                 workspaces: &app.workspaces,
+                free_transform_path: super::items::free_transform_reads_path(app),
             },
         }
     }
@@ -283,8 +287,10 @@ const OTHER_PANELS: [&str; 6] = ["dock", "tools", "options", "modifierKeys", cra
 fn window_ticks(app: &PhotocraftApp) -> Arc<Vec<bool>> {
     let key = (app.ui.docking.revision(), app.ui.flyout.as_deref());
     craft::ui::runtime::derived::derived(app.ctx(), egui::Id::unique("photocraft-window-ticks"), &key, || {
-        let registry = crate::panels::registry::PANELS.iter().map(|panel| crate::panel_docking::is_checked(app, panel.id));
-        let others = OTHER_PANELS.iter().flat_map(|panel| [crate::panel_docking::is_checked(app, panel), crate::panel_docking::is_shown(app, panel)]);
+        let registry = crate::panels::registry::PANELS.iter().map(|panel| crate::panel_docking::window_menu_checked(app, panel.id));
+        let others = OTHER_PANELS.iter().flat_map(|panel| {
+            [crate::panel_docking::is_checked(app, panel), crate::panel_docking::window_menu_checked(app, panel), crate::panel_docking::is_shown(app, panel)]
+        });
         registry.chain(others).collect()
     })
 }

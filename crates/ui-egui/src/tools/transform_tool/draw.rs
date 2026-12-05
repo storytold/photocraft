@@ -71,11 +71,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     }
     let mut need_warp = false;
     if let Some(t) = app.ui.transform.as_mut() {
-        for edit in edits.iter().cloned() {
-            if matches!(t.session.apply(edit, now), Some(TransformRequest::NeedWarp { .. })) {
-                need_warp = true;
-            }
-        }
+        need_warp = apply_edits(t, &edits, now);
     }
     if need_warp {
         begin::enter_warp(app, ui.ctx());
@@ -103,6 +99,22 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     // with it the picture.
     let picture = if app.transform_preview.is_some() { picture } else { Vec::new() };
     SessionShown { shown: true, snapped, picture }
+}
+
+/// Applies the edits the box's controls reported, in order, and whether one asked for the warp. The right-click
+/// menu's flips come as presets: they mirror the box as it lies on screen, like the task bar's (#19621).
+pub(super) fn apply_edits(t: &mut FreeTransform, edits: &[TransformEdit<SessionWarp>], now: f64) -> bool {
+    let mut need_warp = false;
+    for edit in edits.iter().cloned() {
+        let edit = match edit {
+            TransformEdit::Preset(preset) => TransformEdit::Preset(commit::on_screen(preset, t.session.state().angle())),
+            other => other,
+        };
+        if matches!(t.session.apply(edit, now), Some(TransformRequest::NeedWarp { .. })) {
+            need_warp = true;
+        }
+    }
+    need_warp
 }
 
 /// The pass's shows, in paint order.
@@ -259,6 +271,12 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 /// transform takes the texture's rect.
 pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
     let quad = t.session.quad();
+    // A smart object's box is over its source: the texture is the layer's pixels over the document
+    // rect it opened on, carried by what the box did since.
+    if let (Some(p), Some(m)) = (t.placed, t.doc_map()) {
+        let b = p.frame;
+        return [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| m.apply(Point::new(x, y)));
+    }
     let Some(sv) = pv.several.as_ref().filter(|sv| sv.rect != sv.frame) else { return quad };
     let Some(h) = t.session.homography() else { return quad };
     let r = sv.rect;
@@ -315,11 +333,14 @@ fn path_outline(t: &FreeTransform, pv: &OpenPreview) -> Option<EditPath> {
             }),
             true,
         ),
-        None => {
-            let h = t.session.homography()?;
-            let rect: Rect = t.session.rect();
-            (Box::new(move |p| h.apply_in_front(p, rect)), false)
-        }
+        None => match t.doc_map() {
+            Some(m) => (Box::new(move |p| m.apply_in_front(p)), false),
+            None => {
+                let h = t.session.homography()?;
+                let rect: Rect = t.session.rect();
+                (Box::new(move |p| h.apply_in_front(p, rect)), false)
+            }
+        },
     };
     // Free Transform Points (#13209): the box carries only the anchors it was opened on, so those
     // points go through its map here and the outline of the whole path is drawn where it then stands.
@@ -440,6 +461,12 @@ pub(crate) fn selection_map(app: &PhotocraftApp, document: DocId) -> Option<Poin
         );
     }
     let rect = t.session.rect();
+    if t.placed.is_some() {
+        return Some(match t.doc_map() {
+            Some(m) => PointMap::new(move |p| m.apply_in_front(p)).bends(),
+            None => PointMap::new(|_| None),
+        });
+    }
     Some(match t.session.homography() {
         Some(h) => PointMap::new(move |p| h.apply_in_front(p, rect)).bends(),
         None => PointMap::new(|_| None),
