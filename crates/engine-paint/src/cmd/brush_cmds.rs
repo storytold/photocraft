@@ -1260,6 +1260,11 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => name_param(p, cmd)?,
         None => s.tools.current_preset.clone().ok_or_else(|| bad(cmd, "the current brush was not picked from a preset"))?,
     };
+    // Checked before the preset is touched, so a wrong type changes nothing.
+    let tool_settings = match p.get("toolSettings").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(cmd, "`toolSettings` must be true or false"))?),
+    };
     let brush = match p.get("brush").filter(|v| v.is_object()) {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
         None => (*s.tools.brush).clone(),
@@ -1270,7 +1275,7 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))?;
     pr.brush = brush;
     pr.builtin = false;
-    pr.captures.tool_settings = flag(p, "toolSettings", pr.captures.tool_settings);
+    pr.captures.tool_settings = tool_settings.unwrap_or(pr.captures.tool_settings);
     let (name, group, tool_settings) = (pr.name.clone(), pr.group.clone(), pr.captures.tool_settings);
     s.brush_presets_changed();
     Ok(json!({ "name": name, "group": group, "toolSettings": tool_settings }))
@@ -1965,5 +1970,18 @@ mod preset_tool_options_tests {
         s.execute("tools.setBrush", json!({"opacity": 0.9})).unwrap();
         s.execute("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
         assert_eq!(s.tools.brush.opacity, 0.5);
+    }
+
+    #[test]
+    fn update_rejects_a_non_boolean_tool_settings_and_leaves_the_preset_alone() {
+        let mut s = crate::session();
+        s.execute("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        let before = s.tools.presets.iter().find(|x| x.name == "Chalk").unwrap().brush.clone();
+        s.execute("tools.setBrush", json!({"opacity": 0.5})).unwrap();
+        let err = s.execute("brush.presets.update", json!({"toolSettings": "false"})).unwrap_err();
+        assert!(matches!(err, crate::EngineError::BadParams { .. }), "{err:?}");
+        let pr = s.tools.presets.iter().find(|x| x.name == "Chalk").unwrap();
+        assert_eq!(pr.brush, before, "a rejected update must not overwrite the preset's brush");
+        assert!(pr.builtin);
     }
 }
