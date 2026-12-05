@@ -36,7 +36,8 @@ pub fn specs() -> Vec<CommandSpec> {
                         s.tools.remember_role_model(0, RoleModel::Lab, lab);
                     }
                 }
-                if p.get("foreground").is_some_and(|v| !v.is_null()) || fg_cmyk.is_some() {
+                // A colour picked as HSB or Lab replaces the inks it was picked as before.
+                if p.get("foreground").is_some_and(|v| !v.is_null()) || fg_cmyk.is_some() || fg_hsb.is_some() || fg_lab.is_some() {
                     s.tools.clear_role_cmyk(0);
                     if let Some(inks) = fg_cmyk {
                         s.tools.remember_role_cmyk(0, inks);
@@ -51,7 +52,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         s.tools.remember_role_model(1, RoleModel::Lab, lab);
                     }
                 }
-                if p.get("background").is_some_and(|v| !v.is_null()) || bg_cmyk.is_some() {
+                if p.get("background").is_some_and(|v| !v.is_null()) || bg_cmyk.is_some() || bg_hsb.is_some() || bg_lab.is_some() {
                     s.tools.clear_role_cmyk(1);
                     if let Some(inks) = bg_cmyk {
                         s.tools.remember_role_cmyk(1, inks);

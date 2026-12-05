@@ -51,8 +51,9 @@ pub(crate) fn chosen(app: &PhotocraftApp) -> bool {
 pub(crate) fn open(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<DialogId>) -> DialogId {
     let system = chosen(app);
     let start = dialog.current().or(dialog.opening()).map_or([0; 3], |picked| rgb8(picked.color));
-    // No dropper and no canvas samples: the system dialog is modal over the whole window.
-    let dialog = if system { dialog.external(true).canvas_samples(false).eyedropper(false) } else { dialog };
+    // An external picker files no canvas eyedropper request, so nothing samples while the system dialog is up; its
+    // own sampling settings stay for the built-in picker shown when the system dialog cannot open.
+    let dialog = if system { dialog.external(true) } else { dialog };
     let id = match parent {
         Some(parent) => app.framework.dialogs.open_child(dialog, parent),
         None => app.framework.dialogs.open(dialog),

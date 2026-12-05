@@ -178,7 +178,7 @@ fn pass_pasteboard_secondary(app: &PhotocraftApp) {
         && let Some(idx) = app.session.active_index()
     {
         let host = CanvasHost::primary(app, idx);
-        if host.window.is_none() && crate::canvas::active_view(app).is_some() {
+        if crate::canvas::active_view(app).is_some() {
             pass_tool_gesture(app.ctx(), host.canvas_id(), CanvasGesture::press(PointerButton::Secondary));
         }
     }

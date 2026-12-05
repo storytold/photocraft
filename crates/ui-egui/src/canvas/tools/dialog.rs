@@ -45,7 +45,10 @@ pub(super) fn doc_point(pointer: &ToolPointer, cx: &ToolContext<'_>) -> [f64; 2]
 /// (the dialog edits the active document). `None` leaves the selected tool in charge.
 pub(crate) fn dialog_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut DialogTools, host: CanvasHost) -> Option<FamilyTool<'a>> {
     let pick = scope.with_app(|app| (app.session.active_index() == Some(host.idx)).then(|| canvas_input::armed(app)).flatten())?;
-    Some(Box::new(DialogTool { scope, state, pick, sample_pasteboard: pick == DialogPick::Color && host.window.is_none() }))
+    // The document's own canvas samples its pasteboard, in the main area or a floating window; a New Window for
+    // Document view does not.
+    let sample_pasteboard = pick == DialogPick::Color && scope.with_app(|app| host.is_primary(app));
+    Some(Box::new(DialogTool { scope, state, pick, sample_pasteboard }))
 }
 
 /// Ends the gesture of a dialog's pick when a pass of its press runs without that pick: a dialog opened above the one

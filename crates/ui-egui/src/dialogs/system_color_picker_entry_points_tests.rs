@@ -191,9 +191,11 @@ fn a_system_dialog_that_cannot_open_shows_the_own_picker() {
     let mut h = app_harness(true, |_| {});
     let id = color_picker_ui::open(h.state_mut(), "foreground");
     h.run_steps(4);
+    assert!(h.state().dialog_dropper.is_none(), "the system dialog does not sample the canvas");
     answer(&mut h, Err("no dialog".into()));
     h.run_steps(4);
     assert!(picker_open(&h, id) && own_picker_shown(&h), "the own picker is shown instead");
+    assert!(h.state().dialog_dropper.is_some(), "and samples the canvas as the own picker does");
     assert!(h.state().ui.status_error, "the status line says the system picker could not open");
 }
 
