@@ -14,6 +14,11 @@ fn apply(s: &mut Session, target: LayerId) -> LayerId {
     LayerId(r["layer"].as_u64().unwrap())
 }
 
+fn apply_at(s: &mut Session, x: i32, y: i32) -> LayerId {
+    let r = s.execute("gradient.presets.apply", json!({"preset": "Black, White", "at": [x, y]})).unwrap();
+    LayerId(r["layer"].as_u64().unwrap())
+}
+
 fn history(s: &Session, label: &str) {
     assert_eq!(s.active().unwrap().history.undo_label(), Some(label));
 }
@@ -25,13 +30,16 @@ fn drops_insert_above_the_hit_raster_with_the_measured_clipping() {
         let background = s.active().unwrap().active_layer.unwrap();
         s.execute("layer.new.layer", json!({})).unwrap();
         let pixels = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.rect", json!({"x": 0, "y": 90, "width": 20, "height": 20})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
         if locked {
             s.execute("layer.lockLayers", json!({"all": true})).unwrap();
         }
         s.execute("type.create", json!({"text": "Top", "x": 12, "y": 30})).unwrap();
         let top = s.active().unwrap().active_layer.unwrap();
-        let target = if background_area { background } else { pixels };
-        let fill = apply(&mut s, target);
+        let x = if background_area { 100 } else { 5 };
+        let fill = apply_at(&mut s, x, 100);
         history(&s, "New Gradient Fill Layer");
         let doc = &s.active().unwrap().doc;
         let ids = doc.layers.iter().map(|l| l.id).collect::<Vec<_>>();
@@ -74,7 +82,7 @@ fn drops_edit_shape_and_gradient_fill_in_place() {
         stops.iter().map(|(_, c)| c.to_rgb()).collect::<Vec<_>>()
     };
     let before = colors(&s);
-    assert_eq!(apply(&mut s, fill), fill);
+    assert_eq!(apply_at(&mut s, 130, 90), fill);
     assert_eq!(colors(&s), [[0.0; 3], [1.0; 3]]);
     history(&s, "Change gradient preset");
     s.execute("edit.undo", json!({})).unwrap();
@@ -82,11 +90,25 @@ fn drops_edit_shape_and_gradient_fill_in_place() {
 }
 
 #[test]
-fn a_drop_on_type_adds_one_smooth_gradient_overlay() {
+fn a_drop_between_glyphs_adds_one_smooth_gradient_overlay() {
     let mut s = session();
-    let text = s.execute("type.create", json!({"text": "Top", "x": 12, "y": 30})).unwrap();
-    let text = LayerId(text["layer"].as_u64().unwrap());
-    assert_eq!(apply(&mut s, text), text);
+    let text = s
+        .edit("two glyphs with a gap", |doc, _| {
+            use photocraft_doc::{Layer, TextLayer};
+            use photocraft_geom::Rect;
+            use photocraft_raster::Surface;
+
+            let mut cache = Surface::new(doc.pixel_format());
+            for x in [10, 20] {
+                cache.fill_rect(Rect::new(x, 10, x + 4, 20), &[0.0, 0.0, 0.0, 1.0]);
+            }
+            let layer = Layer::new("Type", LayerContent::Text(TextLayer { cache: Some(cache), ..Default::default() }));
+            let id = layer.id;
+            doc.layers.push(layer);
+            Ok(id)
+        })
+        .unwrap();
+    assert_eq!(apply_at(&mut s, 17, 15), text);
     history(&s, "Gradient Overlay");
     let layer = s.active().unwrap().doc.layer(text).unwrap();
     let [Effect::GradientOverlay { common, gradient, dither, interpolation: Some(source) }] = layer.effects.items.as_slice() else {
