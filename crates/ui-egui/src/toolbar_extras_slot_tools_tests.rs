@@ -26,7 +26,7 @@ fn harness(extras: &[&str]) -> Harness<'static, Box<PhotocraftApp>> {
     }
     app.ui.tool = Tool::Brush;
     let mut ready = false;
-    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(400.0, 1800.0)).build_ui_state(
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(400.0, 1800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         move |ui, app: &mut Box<PhotocraftApp>| {
             if !ready {
                 egui_extras::install_image_loaders(ui.ctx());
