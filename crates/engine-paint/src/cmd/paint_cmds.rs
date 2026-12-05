@@ -386,3 +386,7 @@ mod bucket_behind_tests;
 #[cfg(test)]
 #[path = "gradient_opacity_step_tests.rs"]
 mod gradient_opacity_step_tests;
+
+#[cfg(test)]
+#[path = "gradient_dissolve_tests.rs"]
+mod gradient_dissolve_tests;
