@@ -250,6 +250,33 @@ fn the_page_shows_its_three_rows_in_order() {
     assert_eq!(texts.iter().filter(|(text, _)| text == "Set your notification preferences.").count(), 1, "the intro line is painted once, not label plus help");
 }
 
+/// The intro line follows the interface language like every other word on the page: under a
+/// non-English language it paints that language's words, not the English literal. The page's own row
+/// draws it, in a pass that sets the language the way the app's frame does each frame.
+#[test]
+fn the_intro_line_follows_the_interface_language() {
+    const ENGLISH: &str = "Set your notification preferences.";
+    const OTHER: &str = "Configurez vos preferences de notification";
+    const CATALOG: &str = "\tSet your notification preferences.\tConfigurez vos preferences de notification\n";
+    let (app, _) = app_with_json(&json!({}));
+    let french = crate::i18n::fixture_lang("fr", CATALOG);
+    let mut h = Harness::builder().with_size(vec2(600.0, 120.0)).build_app(
+        move |ui, app: &mut PhotocraftApp| {
+            let previous = crate::i18n::current();
+            crate::i18n::set_current(french);
+            let mut custom = super::super::custom_rows::PrefsCustom::new(app, false);
+            let mut draft = SettingsDraft::default();
+            craft::ui::patterns::preferences::CustomSettings::<PrefPages>::row(&mut custom, ui, super::super::fields::NOTIFICATIONS_INTRO, &mut draft);
+            crate::i18n::set_current(previous);
+        },
+        app,
+    );
+    h.run_steps(4);
+    let painted: Vec<String> = visible_texts(&h).into_iter().map(|(text, _)| text).collect();
+    assert!(!painted.iter().any(|text| text.as_str() == ENGLISH), "the English literal is not what the row paints: {painted:?}");
+    assert_eq!(painted.iter().filter(|text| text.as_str() == OTHER).count(), 1, "the intro line paints once in the page's language: {painted:?}");
+}
+
 /// The System alerts row carries no control: the page holds exactly one check box, Tooltips, and
 /// neither info line renders as an entry box (the window's own search field aside).
 #[test]

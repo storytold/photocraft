@@ -126,8 +126,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
             "tools.tabletInput" => tablet_input_row(ui, draft),
-            // The Notifications page's intro line (#17388): one caption, no control and no second label.
-            NOTIFICATIONS_INTRO => help(ui, "Set your notification preferences."),
+            // The Notifications page's intro line (#17388): one caption, no control and no second
+            // label, and the same translate-then-draw path as every other line in this file, so a
+            // non-English interface shows its own words instead of the English literal.
+            NOTIFICATIONS_INTRO => help(ui, tl!("Set your notification preferences.")),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),
