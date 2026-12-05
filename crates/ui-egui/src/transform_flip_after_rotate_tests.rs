@@ -88,3 +88,18 @@ fn a_flip_on_an_unrotated_box_is_unchanged() {
         assert_eq!((near(after[0], before[0]), near(after[1], before[1])), (vertical, !vertical), "{flip}: {before:?} to {after:?}");
     }
 }
+
+/// The right-click menu hands its flips to the session as presets, and they mirror on screen too.
+#[test]
+fn the_right_click_menus_flips_mirror_the_box_on_screen() {
+    use craft::draw::ui::transform::{TransformEdit, TransformPreset};
+    for (preset, vertical) in [(TransformPreset::FlipVertical, true), (TransformPreset::FlipHorizontal, false)] {
+        let mut app = app();
+        menu(&mut app, "edit.transform.rotate90Cw");
+        let before = top_left(&app);
+        let t = app.ui.transform.as_mut().expect("a box is open");
+        super::super::draw::apply_edits(t, &[TransformEdit::Preset(preset)], 0.0);
+        let after = top_left(&app);
+        assert_eq!((near(after[0], before[0]), near(after[1], before[1])), (vertical, !vertical), "{preset:?}: {before:?} to {after:?}");
+    }
+}

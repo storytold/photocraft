@@ -568,7 +568,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
 /// A flip mirrors the box as it lies on screen (#19621). With the box's top edge upright (a
 /// quarter turn either way), Flip Vertical mirrors along the box's own X axis and Flip Horizontal
 /// along its Y; other angles flip along the box's own axes as before.
-fn on_screen(preset: TransformPreset, angle: f64) -> TransformPreset {
+pub(super) fn on_screen(preset: TransformPreset, angle: f64) -> TransformPreset {
     let upright = (angle.abs() - 90.0).abs() < 1e-6;
     match preset {
         TransformPreset::FlipVertical if upright => TransformPreset::FlipHorizontal,
