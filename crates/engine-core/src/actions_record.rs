@@ -79,7 +79,7 @@ impl Before {
 
 /// Commands whose explicit `layer` names source content rather than a default target.
 pub(crate) fn needs_source_layer(id: &str) -> bool {
-    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling")
+    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling" | "layer.vectorMask.moveTo")
 }
 
 /// `params` with its `layer` id made portable (see the module doc).
@@ -116,7 +116,7 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
             object.insert("yPercent".into(), serde_json::json!(y_percent));
         }
     }
-    if id == "layer.layerMask.moveTo" {
+    if matches!(id, "layer.layerMask.moveTo" | "layer.vectorMask.moveTo") {
         portable_mask_destination(doc, &mut params);
     }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
