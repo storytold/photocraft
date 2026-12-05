@@ -32,8 +32,8 @@ pub struct DocState {
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
-    /// states New Channel or Calculations started from and made (#14683). View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView)>,
+    /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
+    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
     /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
     /// states Delete Path started from and made, when the path deleted was its source (#17384).
     /// Tool state, not history.
@@ -68,8 +68,18 @@ pub struct DocState {
     /// When Saving), so saving an unchanged document again doesn't add a duplicate row.
     pub(crate) save_snapshot: Option<u64>,
     /// The snapshot set as the History Brush's source (`history.setSource {snapshot}`); `None`:
-    /// the source is a state, kept by the history ([`photocraft_ops::History::brush_source`]).
+    /// the source is a state ([`DocState::source_state_id`]) or the default
+    /// ([`crate::history_source_cmds::source`]).
     pub(crate) source_snapshot: Option<u64>,
+    /// The state id chosen as the History Brush's source (`history.setSource {state}`, or the state
+    /// `image.duplicate` starts its copy on, which is not the document as opened); `None`: no state
+    /// was set, so the default applies (#12845). The history keeps the state it names past its
+    /// own time; Edit › Purge › Histories clears it along with the states it removed.
+    pub(crate) source_state_id: Option<u64>,
+    /// The snapshot holding the document as opened (`DocState::new`), `None` when History Options ›
+    /// Automatically Create First Snapshot was off when the document was admitted. It is the
+    /// History Brush's default source (#12845); deleting that snapshot leaves the default empty.
+    pub(crate) open_snapshot: Option<u64>,
     /// Names the user gave layers (Rename Layer, Duplicate Layer's Name, `type.edit`'s name): a
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
@@ -134,7 +144,8 @@ impl DocState {
         };
         let doc = Arc::new(doc);
         // Photoshop's first snapshot: the document as opened, named after it, so the History
-        // panel's top row can always bring it back (#2966).
+        // panel's top row can always bring it back (#2966). It is also the History Brush's default
+        // source (#12845).
         let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target };
         Self {
             inputs: DocStateInputs { doc, active_layer, selected_layers: active_layer.into_iter().collect() },
@@ -164,6 +175,10 @@ impl DocState {
             next_snapshot: 1,
             save_snapshot: None,
             source_snapshot: None,
+            source_state_id: None,
+            // The id `DocState::new` gives the document-as-opened snapshot above; session's
+            // `add_document` clears it when Automatically Create First Snapshot is off.
+            open_snapshot: Some(0),
             typed_names: Default::default(),
             pixel_revision: 0,
         }
@@ -379,6 +394,8 @@ pub struct ToolState {
     pub brush_saved_rev: u64,
     /// A layer mask is the edit target ([`ToolState::target_mask`]).
     pub mask_targeted: bool,
+    /// A regular alpha channel is using the layer-mask swatch pair without targeting a layer mask.
+    pub alpha_swatches: bool,
     /// The foreground/background pair of the edit target that isn't current: the layer pixels'
     /// colours while a mask is targeted, the mask's while the pixels are (#2166).
     pub other_colors: [[f32; 4]; 2],
@@ -392,10 +409,20 @@ pub struct ToolState {
     /// and the alternate pair used while targeting masks.
     /// Each association also records its RGB stand-in.
     pub cmyk_roles: CmykRoles,
+    /// The active document is in Quick Mask ([`ToolState::quick_mask`]).
+    pub quick_mask_on: bool,
+    /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
+    /// Mask, the pixel (or layer mask) pair inside it (#17490).
+    pub quick_mask_aside: ([[f32; 4]; 2], CmykPair),
+    /// How many "Sampled Brush N" defaults Define Brush Preset stored in this session, which gives the next N. Deleting
+    /// or renaming those presets doesn't lower it, and is not saved to settings (#18228).
+    pub sampled_brushes: u32,
 }
 
 /// Native CMYK inks associated with each color role.
-pub type CmykRoles = [[Option<([f32; 3], [f32; 4])>; 2]; 2];
+pub type CmykRoles = [CmykPair; 2];
+/// Native CMYK inks of one foreground/background pair.
+pub type CmykPair = [Option<([f32; 3], [f32; 4])>; 2];
 impl ToolState {
     /// How many CMYK picks are remembered.
     pub const CMYK_PICKS: usize = 8;
@@ -473,21 +500,59 @@ impl ToolState {
         self.brush_rev = self.brush_rev.wrapping_add(1);
     }
 
-    /// Switch the edit target between layer pixels and a layer mask. Like Photoshop, the mask and
-    /// the pixels keep separate app-wide foreground/background pairs: changing the target puts
-    /// the current pair aside and brings back the other one, so colours picked while a mask is
-    /// targeted are remembered for masks (#2166). The mask pair starts at [`Self::MASK_COLORS`].
-    /// Returns whether the target changed.
+    /// Whether the current target uses the shared mask and regular-alpha swatches.
+    pub fn mask_swatches_active(&self) -> bool {
+        self.mask_targeted || self.alpha_swatches
+    }
+
+    /// Switch the layer-mask target. Returns whether it changed.
     pub fn target_mask(&mut self, mask: bool) -> bool {
-        if self.mask_targeted == mask {
-            return false;
-        }
+        let changed = self.mask_targeted != mask;
+        self.target_mask_with_alpha(mask, self.alpha_swatches);
+        changed
+    }
+
+    /// Switch swatch banks atomically when the channel target and layer-mask target change together.
+    pub(crate) fn target_mask_with_alpha(&mut self, mask: bool, alpha: bool) {
+        let was_mask_swatches = self.mask_swatches_active();
         self.mask_targeted = mask;
+        self.alpha_swatches = alpha;
+        if self.mask_swatches_active() == was_mask_swatches {
+            return;
+        }
+        // In Quick Mask the pixel or mask pair is the one Quick Mask put aside.
+        if self.quick_mask_on {
+            let (pair, roles) = &mut self.quick_mask_aside;
+            std::mem::swap(&mut self.other_colors, pair);
+            std::mem::swap(&mut self.cmyk_roles[1], roles);
+            return;
+        }
         self.cmyk_roles.swap(0, 1);
         let [fg, bg] = std::mem::replace(&mut self.other_colors, [self.foreground, self.background]);
         self.foreground = fg;
         self.background = bg;
+    }
+
+    /// Enter or leave Quick Mask. As in the reference application, Quick Mask keeps its own
+    /// app-wide foreground/background pair (white / black until one is picked): entering puts
+    /// the current pair aside and brings the Quick Mask pair back, leaving restores the pair
+    /// unchanged (#17490). Not kept between sessions. Returns whether the state changed.
+    pub fn quick_mask(&mut self, on: bool) -> bool {
+        if self.quick_mask_on == on {
+            return false;
+        }
+        self.quick_mask_on = on;
+        let (pair, roles) = &mut self.quick_mask_aside;
+        std::mem::swap(&mut self.foreground, &mut pair[0]);
+        std::mem::swap(&mut self.background, &mut pair[1]);
+        std::mem::swap(&mut self.cmyk_roles[0], roles);
         true
+    }
+
+    /// The current pair and its CMYK roles as they are outside Quick Mask: the pair Quick Mask
+    /// put aside while it is on, for what stores the swatches.
+    pub fn outer_pair(&self) -> ([[f32; 4]; 2], CmykPair) {
+        if self.quick_mask_on { self.quick_mask_aside } else { ([self.foreground, self.background], self.cmyk_roles[0]) }
     }
 }
 
@@ -509,9 +574,13 @@ impl Default for ToolState {
             brush_rev: 0,
             brush_saved_rev: 0,
             mask_targeted: false,
+            alpha_swatches: false,
             other_colors: Self::MASK_COLORS,
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
+            quick_mask_on: false,
+            quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
+            sampled_brushes: 0,
         }
     }
 }
@@ -522,6 +591,8 @@ impl Default for ToolState {
 pub struct CopiedStyle {
     pub effects: photocraft_doc::Effects,
     pub blend: photocraft_color::BlendMode,
+    /// The layer opacity set by Paste Layer Style.
+    pub opacity: f32,
     pub fill: f32,
     pub advanced: photocraft_doc::AdvancedBlending,
     pub blend_if: photocraft_doc::BlendIf,
@@ -551,6 +622,10 @@ pub fn selected_in(doc: &Document, active: Option<LayerId>, selected: &[LayerId]
     ids.dedup();
     ids
 }
+
+#[cfg(test)]
+#[path = "quick_mask_swatch_pair_tests.rs"]
+mod quick_mask_swatch_pair_tests;
 
 #[cfg(test)]
 mod selected_tests {
