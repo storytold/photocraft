@@ -92,9 +92,9 @@ impl<'a> PcEyedropper<'a> {
         let sample = move |at: [f64; 2], size: SampleSize, source: SampleSource| {
             scope
                 .with_app(|app| {
-                    let picked = sampling::native_pick(app, at, size, source);
-                    sampled_native.set(picked.map(|(_, inks)| inks));
-                    picked.map(|(rgb, _)| rgb).or_else(|| sampling::pick(app, at, size, source))
+                    let picked = sampling::eyedropper_pick(app, at, size, source);
+                    sampled_native.set(picked.and_then(|(_, inks)| inks));
+                    picked.map(|(rgb, _)| rgb)
                 })
                 .map(|c| Srgba::rgb(c[0], c[1], c[2]))
         };
