@@ -703,13 +703,10 @@ fn f5_edits_the_default_brush_with_every_section() {
     // The rest of the brush is untouched.
     let b = &h.state().session.tools.brush;
     assert_eq!((b.size, b.hardness, &b.tip), (fresh.size, fresh.hardness, &fresh.tip));
-    // F5 again closes the iconic flyout; Brush Settings stays in the Brushes tab group (#17659).
+    // F5 again hides the panel.
     h.key_press(egui::Key::F5);
     h.run_steps(2);
-    assert!(
-        crate::panels::panel_docking::is_shown(h.state(), "brushSettings") && !crate::panels::panel_docking::is_front(h.state(), "brushSettings"),
-        "F5 closes the flyout without removing Brush Settings from the iconic Brushes group"
-    );
+    assert!(!crate::panels::panel_docking::is_shown(h.state(), "brushSettings"));
 }
 
 #[test]

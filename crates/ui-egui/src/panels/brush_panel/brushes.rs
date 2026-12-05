@@ -245,8 +245,9 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
             }
             BrushPick::OpenSettings => {
                 let ctx = app.ctx().clone();
-                if let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.brushSettings", serde_json::json!({})) {
+                if let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.brushSettings", serde_json::json!({"show": true})) {
                     app.ui.status = e;
+                    app.ui.status_error = true;
                 }
             }
             _ => {}
