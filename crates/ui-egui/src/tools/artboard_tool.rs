@@ -179,10 +179,11 @@ pub(crate) fn show_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egu
         return;
     }
     let boards = items(app);
-    let overlay = ArtboardOverlay::new(tl!("Artboards"), &boards.items, &boards.selected)
-        .rules(ArtboardRules::PHOTOSHOP)
-        .smart_guide_color(crate::canvas::snap_ui::smart_guide_color(app))
-        .show_at(ui, rect);
+    let mut overlay = ArtboardOverlay::new(tl!("Artboards"), &boards.items, &boards.selected).rules(ArtboardRules::PHOTOSHOP);
+    if let Some(color) = crate::canvas::snap_ui::smart_guide_color(app) {
+        overlay = overlay.smart_guide_color(color);
+    }
+    let overlay = overlay.show_at(ui, rect);
     app.canvas_tools.artboard.overlay_snapped(overlay.snapped);
     let added = boards.selected.first().filter(|_| !overlay.dragging).and_then(|&i| boards.items.get(i)).and_then(|item| {
         let shown = AddBesideHandles::new(tl!("Add artboard"), item.rect.abs()).show_at(ui, rect);
