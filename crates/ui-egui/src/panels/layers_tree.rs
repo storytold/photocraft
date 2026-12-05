@@ -928,7 +928,8 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 // The group menus carry Rename in their own place.
                 return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             }
-            if !short_background {
+            // Rows with the Lock/Rename/Hide block carry Rename in it (#18483).
+            if !short_background && !out.iter().any(|entry| entry.value().is_some_and(|v| v == RENAME)) {
                 out.push(Entry::separator());
                 out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
