@@ -190,6 +190,12 @@ pub(crate) mod params {
         crate::actions::menu_item::FAMILY,
         crate::smart_svg_ui::family(),
         ParamFamily { check: Some(crate::workspace_ui::check_param), ..ParamFamily::new(crate::workspace_ui::owns_param, crate::workspace_ui::run_param) },
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            footer: Some(filter_dialog::profile_load),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(filter_dialog::offers_profile_load, filter_dialog::run)
+        },
         ParamFamily { check: Some(filter_dialog::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(filter_dialog::owns, filter_dialog::run) },
     ];
 
@@ -596,6 +602,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::type_panels_ui::color_picker::check(app, ui.ctx());
     palette::show(app, ui);
     crate::filter_dialog::reconcile_match_color(app);
+    adjust_dialog::feed_gradient_map_reset(app);
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);

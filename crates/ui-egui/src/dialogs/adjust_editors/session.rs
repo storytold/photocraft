@@ -58,6 +58,12 @@ fn uses_session_reset(kind: &str) -> bool {
     kind == "colorBalance"
 }
 
+/// Kinds whose Properties Reset is a history step of its own, "Reset <kind>", apart from the
+/// layer's edit step (#19660, measured for Vibrance).
+fn reset_is_own_step(kind: &str) -> bool {
+    kind == "vibrance"
+}
+
 /// Kinds that draw a histogram behind their controls.
 fn has_histogram(kind: &str) -> bool {
     matches!(kind, "levels" | "curves" | "threshold")
@@ -126,8 +132,10 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };
     params["layer"] = json!(id.0);
+    if reset_is_own_step(kind) {
+        params["historyName"] = json!("Reset");
     // These kinds have no settings handled by this editor.
-    if !matches!(adj, Adjustment::ColorLookup { .. } | Adjustment::Invert | Adjustment::Unsupported { .. }) {
+    } else if !matches!(adj, Adjustment::ColorLookup { .. } | Adjustment::Invert | Adjustment::Unsupported { .. }) {
         params["coalesce"] = json!(layer_key(app, id, kind));
     }
     params
