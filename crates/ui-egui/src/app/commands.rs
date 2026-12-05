@@ -30,7 +30,11 @@ impl PhotocraftApp {
         if gate.is_some() {
             self.session.authorize = gate;
         }
+        let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         let result = self.run_command(id, params);
+        if let (Some(documents), Ok(reply)) = (hint, &result) {
+            crate::smart_objects_edit_contents_hint::after(self, documents, reply);
+        }
         if gate.is_some() {
             self.session.authorize = None;
         }
