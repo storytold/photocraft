@@ -32,6 +32,9 @@ mod toolbar_add_image_slot_tests;
 #[path = "toolbar_docking_tests.rs"]
 mod toolbar_docking_tests;
 #[cfg(test)]
+#[path = "toolbar_double_click_flyout_tests.rs"]
+mod toolbar_double_click_flyout_tests;
+#[cfg(test)]
 #[path = "toolbar_flyout_mark_tests.rs"]
 mod toolbar_flyout_mark_tests;
 #[cfg(test)]
@@ -322,7 +325,9 @@ fn rail<'a>(
     editing: bool,
     show_more: bool,
 ) -> ToolRail<'a, Tool> {
-    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens);
+    // A double-click on a tool's button opens its group's flyout, as in the reference application (#17745); Hand,
+    // Zoom and Rotate View keep their view actions below as well.
+    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens).double_click_flyouts();
     // Without the "…" slot the rail lays out its tool slots alone (#14622), the Extra Tools with it.
     let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
     // The drawer's open flag is the one source of "editing".
