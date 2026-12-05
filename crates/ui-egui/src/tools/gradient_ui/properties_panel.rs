@@ -1,17 +1,50 @@
 //! The Gradient section of Properties and of the Gradient Editor panel for a gradient fill layer: the framework's
-//! `GradientFillEditor` over the layer's fill.
+//! stop editor and fill rows over the layer's fill.
+//!
+//! The selected stop is shared with the live canvas overlay ([`super::live_overlay::shared_selection`]): a click in
+//! either place selects the same stop in both.
 
-use craft::behavior::EditEvent;
-use craft::draw::ui::gradient::{GradientFill, GradientFillEditor, GradientRef};
-use craft::ui::contract::{Bind, ShowContainer as _};
-use craft::ui::patterns::presets::PresetState;
-use craft::ui::runtime::env::with_env;
+use std::sync::Arc;
+
+use craft::behavior::{EditEvent, EditEvents, Mixed};
+use craft::color_ui::ui::gradient::GradientEditor;
+use craft::draw::ui::gradient::{GradientFill, GradientFillWords, GradientStyle};
+use craft::ui::buttons::Button;
+use craft::ui::choice::{Checkbox, Segmented};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
+use craft::ui::runtime::env::{Env, UnitKind, with_env};
 use craft::ui::sections::Section;
+use craft::ui::text::NumberField;
+use craft::ui::value_drag::AngleDial;
 use photocraft_doc::Layer;
 use serde_json::json;
 
+use super::live_overlay::{set_shared_selection, shared_selection};
 use super::{cmds, edit_stop_color, edited_fill, fill_of, stops};
 use crate::PhotocraftApp;
+
+/// The range of the Angle rows, in degrees.
+const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+/// The range of the Scale field, in percent (Photoshop's).
+const SCALE_RANGE: std::ops::RangeInclusive<f64> = 10.0..=150.0;
+
+/// `events` of one field as events of the whole fill: each carried value is `base` with the field set by `set`.
+fn lift<T>(events: EditEvents<T>, base: &GradientFill, set: impl Fn(&mut GradientFill, T)) -> EditEvents<GradientFill> {
+    events.map(|field| {
+        let mut fill = base.clone();
+        set(&mut fill, field);
+        fill
+    })
+}
+
+/// Adds `lifted` to the pass's `events`.
+fn absorb(events: &mut EditEvents<GradientFill>, lifted: EditEvents<GradientFill>) {
+    for event in lifted.iter() {
+        events.push(event.clone());
+    }
+}
 
 /// The Gradient section for `layer`. An edit is one `gradient.fill.set` on commit, and only for the fields it changed. A
 /// drag in progress previews through `LiveGradient::panel` and is dropped on cancel. The editor reads no input in a second
@@ -20,7 +53,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let Some(fill) = fill_of(layer) else { return };
     let committed = stops::fill_value(fill);
     let preview = app.gradient.panel.clone().filter(|(id, _)| *id == layer.id);
-    let mut value = match &preview {
+    let value = match &preview {
         Some((_, params)) => {
             let shown = app.session.active().and_then(|st| edited_fill(app, layer, st.doc.bounds(), cmds::SET, params));
             shown.map_or_else(|| committed.clone(), |f| stops::fill_value(&f))
@@ -28,34 +61,77 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         None => committed.clone(),
     };
 
-    // The editor applies a sampled colour to the stop it has selected (`GradientFillEditorOutput::selected`), so the
-    // pick is owned by the layer's fill alone.
+    // The editor applies a sampled colour to the stop shared with the canvas overlay.
     let owner = ("gradient-fill", layer.id.0);
     let sampled = crate::screen_picker::take(app, owner);
     let document = app.session.active().map(|s| s.doc.id);
     let mut events: Vec<EditEvent<GradientFill>> = Vec::new();
     let mut requested = None;
     let mut pick = None;
+    let mut selection = shared_selection(layer.id);
     with_env(
         ui,
         |set| set.id_salt = Some(egui::Id::unique(("gradient-properties", document, layer.id.0))),
         |ui| {
             // The body can run twice in a pass; only the run that read the input has events, and they are kept.
             let _ = Section::new(tl!("Gradient").to_string()).show(ui, |ui, _| {
-                let mut state = PresetState::<GradientRef>::default();
-                let out = GradientFillEditor::new(tl!("Gradient").to_string(), Bind::bound(&mut value), &[], Bind::bound(&mut state)).sampled(sampled).show(ui);
-                if out.events.iter().next().is_some() {
-                    events = out.events.iter().cloned().collect();
+                let now = value.clone();
+                let mut pass = EditEvents::<GradientFill>::new();
+                let mut editor = GradientEditor::new(tl!("Gradient").to_string(), Bind::given(now.stops.clone())).shared_selection(Bind::bound(&mut selection));
+                if let Some(color) = sampled {
+                    editor = editor.sampled(color);
                 }
-                if out.color_requested.is_some() {
-                    requested = out.color_requested;
+                let stops_out = editor.show(ui);
+                absorb(&mut pass, lift(stops_out.edit.events, &now, |fill, stops| fill.stops = stops));
+                if stops_out.color_requested.is_some() {
+                    requested = stops_out.color_requested;
                 }
-                if out.screen_pick.is_some() {
-                    pick = out.screen_pick;
+                if stops_out.screen_pick.is_some() {
+                    pick = stops_out.screen_pick;
+                }
+
+                let words = Env::of(ui).words::<GradientFillWords>();
+                Text::new(words.options.clone()).show(ui);
+                Row::new().show(ui, |ui, _| {
+                    Text::new(words.style.clone()).show(ui);
+                    let entries: Vec<Entry<GradientStyle>> =
+                        GradientStyle::ALL.iter().map(|style| Entry::new(*style, style.label(&words)).icon(style.icon())).collect();
+                    let style_pick = Segmented::new(words.style.clone(), Bind::given(now.style), &entries).show(ui);
+                    absorb(&mut pass, lift(style_pick.events, &now, |fill, style| fill.style = style));
+                });
+                Row::new().show(ui, |ui, _| {
+                    Text::new(words.angle.clone()).show(ui);
+                    let dial = AngleDial::new(Bind::given(now.angle)).label(words.angle.clone()).range(ANGLE_RANGE).show(ui);
+                    absorb(&mut pass, lift(dial.events, &now, |fill, angle| fill.angle = angle));
+                    let field = NumberField::new(words.angle.clone(), Bind::given(Some(now.angle))).unit_kind(UnitKind::Degrees).range(ANGLE_RANGE).show(ui);
+                    absorb(&mut pass, lift(field.edit.events.filter_map(|angle| angle), &now, |fill, angle| fill.angle = angle));
+                });
+                Row::new().show(ui, |ui, _| {
+                    Text::new(words.scale.clone()).show(ui);
+                    let field = NumberField::new(words.scale.clone(), Bind::given(Some(now.scale * 100.0))).range(SCALE_RANGE).unit("%").show(ui);
+                    absorb(&mut pass, lift(field.edit.events.filter_map(|percent| percent), &now, |fill, percent| fill.scale = percent / 100.0));
+                });
+                Row::new().show(ui, |ui, _| {
+                    let reverse = Checkbox::new(Bind::given(now.reverse)).label(words.reverse.clone()).show(ui);
+                    absorb(&mut pass, lift(reverse.events, &now, |fill, on| fill.reverse = on));
+                    let dither = Checkbox::new(Bind::given(now.dither)).label(words.dither.clone()).show(ui);
+                    absorb(&mut pass, lift(dither.events, &now, |fill, on| fill.dither = on));
+                });
+                let align = Checkbox::new(Bind::given(now.align)).label(words.align.clone()).show(ui);
+                absorb(&mut pass, lift(align.events, &now, |fill, on| fill.align = on));
+                let reset = Button::new(words.reset_alignment.clone()).enabled(now.offset != craft::behavior::kurbo::Vec2::ZERO).show(ui);
+                if clicked(&reset) {
+                    let mut centred = now.clone();
+                    centred.offset = craft::behavior::kurbo::Vec2::ZERO;
+                    pass.push(EditEvent::set(Mixed::Same(now.clone()), centred, Arc::from(words.reset_alignment.as_str()), None));
+                }
+                if pass.iter().next().is_some() {
+                    events = pass.iter().cloned().collect();
                 }
             });
         },
     );
+    set_shared_selection(layer.id, selection);
     for event in &events {
         match event {
             EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
