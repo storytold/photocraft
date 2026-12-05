@@ -26,6 +26,7 @@ use super::{PhotocraftApp, canvas_view};
 /// dock's column around the area replays with that version too: the app work every pass needs ([`each_pass`]) runs
 /// outside both, before the window's body.
 pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    crate::transform_tool::poll_preview(app, ui.ctx());
     // Files the OS drops on the main window outside the tab strip: the Home screen has no other target (#16588).
     let dropped = super::window_drop::take(ui, ui.max_rect());
     if crate::jobs_ui::batch_preview(app, ui) {
@@ -66,6 +67,7 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     retain_gpu_documents(app);
     publish_shown(app);
+    crate::transform_tool::poll_preview(app, ctx);
     crate::cas_transform::tick(app, ctx);
     crate::background_redraw::poll_all(app);
     // Pen pressure/tilt for the tools' events (mouse = 1.0), unless Preferences › Tools › Use Tablet Pressure is off;
