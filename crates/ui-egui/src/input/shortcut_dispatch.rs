@@ -709,6 +709,9 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         // The Swatches and Workspace commands run through their sets' handlers (`run_pressed`).
         if let Some((id, bridged)) = bridge_of(&f.command).filter(|(_, bridged)| !matches!(bridged, Bridged::Swatches(_) | Bridged::Workspace(_))) {
             if matches!(bridged, Bridged::Chrome(_) | Bridged::Edit(_) | Bridged::Stack(_)) && f.phase == FirePhase::Press {
+                // The Layers panel refreshes `hover_layer` from its current row hover each frame.
+                let layers_row = f.source == FireSource::Key && app.hover_layer.is_some() && crate::panel_docking::is_front(app, "layers");
+                let id = if id == "select.all" && layers_row { "select.allLayers" } else { id };
                 dispatch(app, ctx, id);
             }
             continue;
