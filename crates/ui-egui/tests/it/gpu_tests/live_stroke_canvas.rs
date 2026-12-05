@@ -141,7 +141,6 @@ fn frames(h: &mut Harness, c: Case) -> (Pixels, Pixels, Pixels, bool) {
     // The smoothing tool option syncs on the first frame with the Brush: set it after.
     h.state_mut().session.tools.brush.smoothing.amount = c.smoothing;
     let canvas = |h: &mut Harness| {
-        h.run_steps(3);
         let r = h.state().last_canvas_rect.shrink(4.0);
         let img = h.render().expect("render");
         let mut px = Vec::new();
@@ -152,10 +151,13 @@ fn frames(h: &mut Harness, c: Case) -> (Pixels, Pixels, Pixels, bool) {
         }
         px
     };
+    h.run_steps(3);
     let before = canvas(h);
     let pressure = |t: f64| if c.pressure { 0.3 + 0.7 * t } else { 1.0 };
     control(h, "ui.pointer", json!({"events": [{"kind": "down", "x": 100, "y": 100, "pressure": pressure(0.0)}]}));
-    let n = 14;
+    // Keep the whole curved path and both ends of the pressure ramp. The full
+    // sweep also exercises the original denser sequence of pointer events.
+    let n = if photocraft_testkit::full_sweep() { 14 } else { 8 };
     let mut last = (100.0, 100.0);
     for i in 1..=n {
         let t = f64::from(i) / f64::from(n);
@@ -168,11 +170,12 @@ fn frames(h: &mut Harness, c: Case) -> (Pixels, Pixels, Pixels, bool) {
     // The pointer stays held at its last point, as a mouse held still repeats its position.
     let held = |h: &mut Harness| {
         control(h, "ui.pointer", json!({"events": [{"kind": "move", "x": last.0, "y": last.1, "pressure": pressure(1.0)}]}));
-        canvas(h)
+        h.run_steps(3);
     };
-    let drawing = settled(h, held);
+    let drawing = settled(h, held, canvas);
     let gpu = h.state().perf.gpu && !c.flip;
     control(h, "ui.pointer", json!({"events": [{"kind": "up", "x": last.0, "y": last.1}]}));
+    h.run_steps(3);
     let done = canvas(h);
     (before, drawing, done, gpu)
 }
@@ -180,22 +183,28 @@ fn frames(h: &mut Harness, c: Case) -> (Pixels, Pixels, Pixels, bool) {
 /// The canvas once the live stroke has stopped changing (#13477). The stroke paints on its own
 /// thread and a frame waits only a few real ms for it, so on a slow machine its newest step
 /// arrives late, and only a later pointer event shows it; release would then paint the rest.
-/// `picture` holds the pointer still and takes a picture, with short real waits between them,
-/// until the stroke is idle and three pictures in a row match (matching pixels alone don't prove
-/// a slow step has finished): at most `TRIES` times, so a canvas that never settles fails
-/// instead of hanging or comparing an unsettled picture.
-fn settled(h: &mut Harness, picture: impl Fn(&mut Harness) -> Pixels) -> Pixels {
+/// Keep feeding the held pointer until the stroke is idle and three pictures in a row match.
+/// A busy stroke can't be stable, so advance those frames without a GPU readback.
+fn settled(h: &mut Harness, held: impl Fn(&mut Harness), picture: impl Fn(&mut Harness) -> Pixels) -> Pixels {
     const TRIES: usize = 80;
-    let mut last = picture(h);
+    let mut last = None;
     let mut unchanged = 0;
-    for _ in 0..TRIES {
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        let next = picture(h);
-        unchanged = if next == last { unchanged + 1 } else { 0 };
-        last = next;
-        if unchanged >= 2 && !h.state().live_stroke_busy() {
-            return last;
+    for attempt in 0..=TRIES {
+        if attempt != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
+        held(h);
+        if h.state().live_stroke_busy() {
+            last = None;
+            unchanged = 0;
+            continue;
+        }
+        let next = picture(h);
+        unchanged = if last.as_ref() == Some(&next) { unchanged + 1 } else { 0 };
+        if unchanged >= 2 {
+            return next;
+        }
+        last = Some(next);
     }
     panic!("the live stroke did not settle before release");
 }
