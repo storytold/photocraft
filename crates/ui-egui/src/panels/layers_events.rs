@@ -604,6 +604,13 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
         }
         return;
     }
+    if command == layers_tree::COLLAPSE_ALL {
+        actions.push(("layer.setExpanded".into(), json!({"all": true, "expanded": false})));
+        return;
+    }
+    if command == layers_tree::LAYER_CLEANUP {
+        return;
+    }
     if let Some(size) = command.strip_prefix(layers_tree::THUMB_SIZE) {
         if let Some(size) = crate::layers_panel_ui::size_of_key(size) {
             app.ui.layers_settings.options.thumbnail_size = size;
