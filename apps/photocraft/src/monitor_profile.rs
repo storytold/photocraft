@@ -352,9 +352,18 @@ fn detect() -> Detection {
 
 #[cfg(target_os = "windows")]
 fn windows_reply() -> Result<String, String> {
+    run_helper_input(&mut windows_reader_command(), HELPER_TIMEOUT, Some(WINDOWS_SCRIPT.as_bytes()))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_reader_command() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+
+    // The desktop app has no console. Its background profile reads use pipes for all I/O.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = std::process::Command::new(powershell());
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", "-"]);
-    run_helper_input(&mut cmd, HELPER_TIMEOUT, Some(WINDOWS_SCRIPT.as_bytes()))
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", "-"]).creation_flags(CREATE_NO_WINDOW);
+    cmd
 }
 
 #[cfg(target_os = "windows")]
@@ -724,6 +733,18 @@ mod tests {
             let displays = parse_reply_top_left(&reply).expect("Windows returned display rows");
             assert!(displays.iter().all(|d| d.frame.iter().all(|v| v.is_finite())));
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_reader_runs_without_a_console_window() {
+        let probe = br#"Add-Type -Name ConsoleProbe -Namespace PhotoCraft -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();'
+[PhotoCraft.ConsoleProbe]::GetConsoleWindow().ToInt64()
+
+"#;
+        let reply = run_helper_input(&mut windows_reader_command(), HELPER_TIMEOUT, Some(probe))
+            .expect("the Windows reader's stdin and stdout must work without a console");
+        assert_eq!(reply.trim(), "0", "the background reader must not have a console window");
     }
 
     #[test]
