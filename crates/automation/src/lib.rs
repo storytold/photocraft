@@ -29,7 +29,6 @@ pub mod live;
 pub mod rpc;
 pub mod security;
 pub mod server;
-pub mod type_edit_paste;
 pub mod workspace;
 
 pub use bridge::BridgeClient;

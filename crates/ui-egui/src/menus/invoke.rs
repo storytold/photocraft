@@ -566,9 +566,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
         // While editing type, Paste inserts clipboard text at the caret (#18254), not an image layer.
-        "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
-            paste_into_type_edit(app, ctx)
-        }
+        "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|o| o.is_empty()) => paste_into_type_edit(app, ctx),
         "edit.paste" if params.as_object().is_none_or(|o| o.is_empty()) => {
             // Photoshop: paste in place when the copied area is visible, else centred in the view;
             // images from other apps are always centred.
@@ -727,26 +725,28 @@ fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
     Some(params)
 }
 
-/// Insert clipboard text into the open type edit (#18254). Reads text now when a host, the craft
-/// clipboard or the OS can; otherwise asks the window (as a real Ctrl+V does) and leaves the image
-/// paste path alone — no `pasted: false` / "clipboard holds no image" status for a text paste.
+/// Insert clipboard text into the open type edit (#18254). Reads text now when the craft clipboard or the OS
+/// can, and replies `{"pasted": true}`. Otherwise it asks the window (as a real Ctrl+V does), whose text
+/// arrives as a Paste event on a later frame, and replies `{"pasted": false, "pending": true}`: nothing is
+/// pasted yet. Either way the image paste path is left alone, so no "clipboard holds no image" status.
 fn paste_into_type_edit(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    paste_clipboard_text_into_type_edit(app, ctx).unwrap_or_else(|| {
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        Ok(json!({"pasted": false, "pending": true}))
+    })
+}
+
+/// Insert the clipboard's text at the open type edit's caret now: `None` when there is no text to read here (the
+/// caller then asks the window for it), else the paste's reply. Reads the clipboard, so call it only for a paste.
+pub(crate) fn paste_clipboard_text_into_type_edit(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
     use craft::text::ui::editor::TextEditorHost as _;
 
-    let Some(text) = crate::shortcuts::type_edit_clipboard_text(ctx) else {
-        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-        return Ok(Value::Null);
-    };
-    let ed = app.ui.text_edit.as_ref().ok_or_else(|| "no type is being edited".to_string())?;
+    let text = crate::shortcuts::type_edit_clipboard_text(ctx)?;
+    let Some(ed) = app.ui.text_edit.as_ref() else { return Some(Err("no type is being edited".into())) };
     let layer = photocraft_doc::LayerId(ed.layer);
     let range = ed.caret.min(ed.anchor)..ed.caret.max(ed.anchor);
-    if crate::type_tool::LayerHost::new(app, layer)
-        .replace(range, &text, craft::text::ui::editor::EditKind::Pasted)
-        .is_none()
-    {
-        return Err("the paste was not taken".into());
-    }
-    Ok(json!({"pasted": true}))
+    let taken = crate::type_tool::LayerHost::new(app, layer).replace(range, &text, craft::text::ui::editor::EditKind::Pasted).is_some();
+    Some(if taken { Ok(json!({"pasted": true})) } else { Err("the paste was not taken".into()) })
 }
 
 fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
