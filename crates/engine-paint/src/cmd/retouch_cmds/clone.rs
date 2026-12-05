@@ -315,6 +315,18 @@ pub struct LiveRetouch {
     brush: Box<BrushSettings>,
     /// Every point rendered so far, in order.
     points: Vec<StrokePoint>,
+    /// When the History Brush paints as Threshold (#17837) in an Indexed Color or Bitmap
+    /// document: always (Flow 100 %), or only while the stroke is a single click (lower Flow).
+    threshold: Threshold,
+}
+
+/// Which strokes of a live History Brush paint as Threshold, as `heal::history_brush` commits them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Threshold {
+    Never,
+    /// A single click; a drag keeps the blended restore.
+    Click,
+    Always,
 }
 
 impl LiveRetouch {
@@ -359,8 +371,17 @@ impl LiveRetouch {
         let sel = doc.selection.clone();
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, id, p)?;
         let pre_surf = surf.clone();
+        let threshold = if cmd != "paint.historyBrush" || !super::heal::threshold_eligible(s, p, mode) {
+            Threshold::Never
+        } else if stroke.brush.flow >= 1.0 {
+            Threshold::Always
+        } else {
+            Threshold::Click
+        };
         // Use the same coverage policy as the command's replay path.
-        let renderer = if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
+        let renderer = if threshold == Threshold::Always {
+            photocraft_paint::StrokeRenderer::for_history_brush(&super::heal::threshold_brush(&stroke.brush, false))
+        } else if cmd == "paint.historyBrush" && !flag(p, "eraseToHistory", false) {
             photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush)
         } else {
             photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0)
@@ -389,6 +410,7 @@ impl LiveRetouch {
             base,
             brush,
             points: Vec::new(),
+            threshold,
         };
         live.push(&stroke.points)?;
         Ok(live)
@@ -471,11 +493,24 @@ impl LiveRetouch {
         }
         let r = self.renderer.take_dirty_rect();
         let cov = self.renderer.coverage_in(r);
-        dmg = dmg.union(&self.composite(r, &cov)?);
+        let hard = self.threshold == Threshold::Always;
+        dmg = dmg.union(&self.composite(r, &cov, hard)?);
         if let Some(mut tail) = self.renderer.tail_preview() {
             let r = tail.take_dirty_rect();
             let cov = tail.coverage_in(r);
-            self.tail = self.composite(r, &cov)?;
+            self.tail = self.composite(r, &cov, hard)?;
+            dmg = dmg.union(&self.tail);
+        }
+        if self.threshold == Threshold::Click && self.points.len() == 1 {
+            // Released now, the click commits as a full-Flow hard dab (#17837): show that over
+            // everything the low-Flow renderer drew. It is the tail, so the next point puts the
+            // blended drag back.
+            let mut click = photocraft_paint::StrokeRenderer::for_history_brush(&super::heal::threshold_brush(&self.brush, true));
+            click.push(&self.points);
+            click.finish();
+            let r = click.bounds().union(&self.renderer.bounds()).union(&self.tail);
+            let cov = click.coverage_in(r);
+            self.tail = self.composite(r, &cov, true)?;
             dmg = dmg.union(&self.tail);
         }
         Ok(dmg)
@@ -507,7 +542,8 @@ impl LiveRetouch {
     }
 
     /// Redraw `r` from the pre-stroke pixels with the clone source through coverage `cov`.
-    fn composite(&mut self, r: Rect, cov: &[f32]) -> Result<Rect> {
+    /// `hard`: the History Brush's Threshold (#17837), painted as `heal::history_brush` commits it.
+    fn composite(&mut self, r: Rect, cov: &[f32], hard: bool) -> Result<Rect> {
         if r.is_empty() {
             return Ok(r);
         }
@@ -524,7 +560,11 @@ impl LiveRetouch {
         let history = matches!(self.paint, LivePaint::History(_));
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         surf.write_region(r, &self.pre_surf.read_region(r));
-        let damage = if clone {
+        let damage = if history && hard {
+            let mix =
+                photocraft_paint::retouch::CoverageMix { rect: r, cov, opacity: self.opacity, selection: self.sel.as_ref(), lock_transparency: self.lock };
+            super::heal::restore_threshold(&self.pre, &self.pre_surf, surf, &mix, &paint, self.mode)
+        } else if clone {
             apply_clone_coverage(surf, r, cov, self.opacity, self.sel.as_ref(), self.lock, &paint, self.mode)
         } else if history {
             // As the commit paints it (`heal::history_brush`): the source state replaces the pixels.
