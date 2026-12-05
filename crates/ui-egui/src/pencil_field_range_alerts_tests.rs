@@ -1,6 +1,6 @@
 //! #11965: on the Pencil's bar, Opacity (1-100) and Smoothing (0-100) typed out of range keep the
 //! closest value and show the "Closest value inserted" alert, once, with OK; values in range show
-//! none. The Brush keeps clamping silently (#11938).
+//! none. The Brush also alerts when clamping typed opacity (#16809).
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -94,9 +94,11 @@ fn values_in_range_show_no_alert_and_the_field_still_works_after_one() {
 }
 
 #[test]
-fn the_brush_still_clamps_without_an_alert() {
+fn the_brush_clamps_opacity_with_one_alert() {
     let mut h = bar(Tool::Brush);
     type_into(&mut h, "Opacity", "150");
     assert_eq!(percents(&h).0, 100.0);
-    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
+    let shown = alerts(&h);
+    assert_eq!(shown.len(), 1, "one alert, got {shown:?}");
+    assert!(shown[0].contains("Closest value inserted"), "{shown:?}");
 }
