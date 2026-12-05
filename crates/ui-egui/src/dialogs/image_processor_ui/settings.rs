@@ -158,9 +158,9 @@ fn xml_error(error: craft_xml::Error) -> String {
     crate::i18n::fmt(tl!("Could not read Image Processor settings: {error}"), &[("error", &error.to_string())])
 }
 
-/// A strict read rejects bare ampersands only with a generic syntax error, so a lenient pass names
-/// them first. Its event spans let us check the original text and attributes without treating
-/// CDATA, comments or instructions as XML text.
+/// A strict read rejects bare ampersands with the XML reader's own message, so a lenient pass names
+/// them first in the dialog's wording. Its event spans let us check the original text and
+/// attributes without treating CDATA, comments or instructions as XML text.
 fn validate_references(text: &str, options: &Options<'_>) -> Result<(), String> {
     let lenient = Options { strict: false, ..*options };
     let mut events = lenient.events(text.as_bytes());
