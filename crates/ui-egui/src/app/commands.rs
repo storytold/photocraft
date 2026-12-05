@@ -13,10 +13,16 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(error);
         }
+        if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
+            return result;
+        }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
             return result;
         }
         if let Some(result) = mask_trash_prompt::intercept(self, id, &params) {
+            return result;
+        }
+        if let Some(result) = crate::dialogs::raw_options_ui::intercept(self, id, &params) {
             return result;
         }
         // Automation input also gates every step a command runs on its behalf (`actions.play`).
@@ -48,6 +54,17 @@ impl PhotocraftApp {
         {
             crate::layer_filter_ui::find::apply(self, reply);
         }
+        // A Gradient Map whose method isn't known draws Classic; the reply says so and so does the window.
+        if matches!(id, "image.adjustments.gradientMap" | "layer.newAdjustmentLayer.gradientMap" | "layer.setAdjustment")
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Gradient Map"));
+        }
+        if id == "file.automate.batch"
+            && let Ok(reply) = &result
+        {
+            crate::dialogs::batch_result(self, reply);
+        }
         result
     }
 
@@ -59,6 +76,7 @@ impl PhotocraftApp {
     }
 
     fn run_command_at_depth(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.sync_document_snap();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
         // it). The dialog shows it again on the next frame.
         crate::panels::apply_data_set_ui::end_preview(self);
@@ -122,6 +140,10 @@ impl PhotocraftApp {
             return actions::library::undo(self);
         }
         let t0 = gpu_canvas::now_ms();
+        // Reject an ordinary Paste with no target before reading the operating system clipboard.
+        if id == "edit.paste" && self.session.active().is_none() {
+            return Err(photocraft_engine::EngineError::NoDocument.to_string());
+        }
         // The OS clipboard is read only on an explicit paste, never in the background (privacy, CPU).
         if matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
             let paste_as = if id == "edit.paste" {
@@ -223,6 +245,10 @@ impl PhotocraftApp {
             Err(e) => {
                 if id == "file.scripts.imageProcessor" && e == "There were no source files that could be opened by PhotoCraft." {
                     crate::dialogs::alerts::alert(self, e.clone());
+                }
+                let quick_mask_refusal = photocraft_engine::channel_cmds::BITMAP_QUICK_MASK_REFUSAL;
+                if id == crate::panels::QUICK_MASK && e == quick_mask_refusal {
+                    crate::dialogs::alerts::alert(self, tl!(quick_mask_refusal));
                 }
                 self.ui.status = refusal_status(e);
                 self.ui.status_error = true;
@@ -354,12 +380,59 @@ impl PhotocraftApp {
         }
     }
 
+    /// Reconciles the active Snap flag and initialises newly attached documents.
+    pub(crate) fn sync_document_snap(&mut self) {
+        let active = self.session.active().map(|st| st.doc.id);
+        let generation = self.session.documents_generation();
+        let snap = &mut self.ui.document_snap;
+        if snap.active == active && snap.generation == generation {
+            return;
+        }
+        let inherited = self.ui.extras.snap;
+        if let Some(previous) = snap.active {
+            snap.values.insert(previous, self.ui.extras.snap);
+        }
+        let docs = self.session.documents();
+        snap.values.retain(|id, _| docs.iter().any(|st| st.doc.id == *id));
+        for st in docs {
+            snap.values.entry(st.doc.id).or_insert(inherited);
+        }
+        self.ui.extras.snap = active.and_then(|id| snap.values.get(&id).copied()).unwrap_or(snap.last_toggle);
+        snap.active = active;
+        snap.generation = generation;
+    }
+
+    pub(crate) fn document_snap(&self, document: Option<DocId>) -> bool {
+        let snap = &self.ui.document_snap;
+        let inherited = self.ui.extras.snap;
+        match document {
+            Some(id) if snap.active == Some(id) => self.ui.extras.snap,
+            Some(id) => snap.values.get(&id).copied().unwrap_or(inherited),
+            None => snap.last_toggle,
+        }
+    }
+
+    pub(crate) fn active_snap(&self) -> bool {
+        self.document_snap(self.session.active().map(|st| st.doc.id))
+    }
+
+    pub(crate) fn set_snap(&mut self, on: bool) {
+        self.sync_document_snap();
+        if self.active_snap() != on {
+            self.ui.extras.snap = on;
+            self.ui.document_snap.last_toggle = on;
+        }
+    }
+
     /// Reconciles canvas view state with open documents in the session.
     pub fn sync_views(&mut self) {
+        self.sync_document_snap();
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
         // without a newer revision is a reopened document, even with the same ID.
         let document = self.session.active().map(|st| (st.doc.id, st.revision, std::sync::Arc::downgrade(&st.doc)));
+        // The document that was active before this sync, which a new document opens next to (#19797).
+        let previous = self.path_document.as_ref().map(|(id, ..)| *id);
         // Crop's Fill goes back to its default entry when another document that was already open
         // becomes active (a tab switch, or closing the active one), as in the reference
         // application. A new or opened document isn't in `view_docs` yet, so it keeps the setting,
@@ -368,6 +441,11 @@ impl PhotocraftApp {
             && id != old_id
             && self.view_docs.contains(id)
         {
+            self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
+        }
+        // So does Content-Aware Fill once a layer that can't use it is active (a smart object, a type layer, the
+        // Background among other layers); it stays on the default after a pixel layer is active again (#17687).
+        if self.ui.tool_options.crop.fill == craft::draw::ui::crop::CropFill::ContentAware && crate::crop_ui::content_aware_fill_greyed(self) {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
         }
         let same_document = match (&self.path_document, &document) {
@@ -387,6 +465,8 @@ impl PhotocraftApp {
         crate::distort_ui::cancel_stale(self);
         // A pen path under construction belongs to the document it was started on too.
         vector_ui::cancel_stale(self);
+        // Object Selection's analysis put aside by an Adjustment Brush hover goes with its document (#17619).
+        crate::object_finder::drop_stale_kept(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
         crate::menus::retain_transform_modes(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
@@ -402,6 +482,12 @@ impl PhotocraftApp {
         }
         self.ui.views = views.into_iter().map(Option::unwrap_or_default).collect();
         canvas::document_windows::sync_documents(self, &ids);
+        if self.session.prefs().workspace.open_documents_as_tabs
+            && let Some(previous) = previous
+        {
+            let new_docs: Vec<DocId> = ids.iter().filter(|id| !self.view_docs.contains(id)).copied().collect();
+            canvas::document_windows::join_active_window(self, previous, &new_docs);
+        }
         if !self.session.prefs().workspace.open_documents_as_tabs {
             let new_docs: Vec<DocId> = ids.iter().filter(|id| !self.view_docs.contains(id)).copied().collect();
             let ctx = self.ctx().clone();
@@ -457,20 +543,31 @@ fn without_wrapper(before: &str) -> &str {
 }
 
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
-/// Contrast's hidden and empty layer alerts (#14359) and Global Light's Background-only reason (#14681),
+/// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
+/// filter greyed on a locked layer and Content-Aware Fill's output into a locked layer (#20560),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
-/// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. Global Light's reason
-/// is spelled out so `cargo xtask i18n-coverage` lists it; the Brightness/Contrast alerts are the engine's
+/// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. Global Light's and the
+/// locked layer's reasons are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the engine's
 /// constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
+    use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
+    use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
-    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY].into_iter().find_map(|reason| {
-        let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
-        let text = if reason == GLOBAL_LIGHT_BACKGROUND_ONLY { tl!("the document has only the Background layer") } else { tl!(reason) };
-        Some(format!("{}{text}", without_wrapper(before)))
-    })
+    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED, CAF_LOCKED_OUTPUT, CAF_LOCKED_GROUP]
+        .into_iter()
+        .find_map(|reason| {
+            let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
+            let text = match reason {
+                GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
+                LAYER_LOCKED => tl!("the layer is locked"),
+                CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill can only output to a new layer"),
+                CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
+                _ => tl!(reason),
+            };
+            Some(format!("{}{text}", without_wrapper(before)))
+        })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

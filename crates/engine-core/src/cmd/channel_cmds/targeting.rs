@@ -165,25 +165,31 @@ pub const FILL_KEY_IDS: [&str; 5] =
     ["edit.fillForeground", "edit.fillBackground", "edit.fillForegroundPreserve", "edit.fillBackgroundPreserve", "edit.fillHistory"];
 
 /// Commands that edit a targeted layer mask in place of the layer: the Image › Adjustments table,
-/// the filters and the fills (Edit › Fill and its keys). A mask target enables them on any layer
-/// with a mask, so ⌘I inverts an adjustment layer's mask (#780) and Fill fills it (#2456) as in
-/// Photoshop.
+/// the filters, the fills (Edit › Fill and its keys) and Edit › Stroke. A mask target enables them
+/// on any layer with a mask, so ⌘I inverts an adjustment layer's mask (#780), Fill fills it (#2456)
+/// and Stroke strokes it (#20560) as in Photoshop.
 fn edits_mask(id: &str) -> bool {
     id.strip_prefix("image.adjustments.").is_some_and(|kind| crate::adjust_params::default_for(kind, ColorMode::Rgb).is_ok())
         || crate::filters::params_for(id, &Value::Null).is_some()
-        || id == "edit.fill"
+        || matches!(id, "edit.fill" | "edit.stroke")
         // Copying a targeted mask (#2928).
         || matches!(id, "edit.copy" | "edit.cut" | "edit.clear")
         || FILL_KEY_IDS.contains(&id)
 }
 
 /// The precondition of `id` when `p` targets the active layer's mask (`"target":"mask"`): the
-/// layer needs a mask. None when another precondition applies.
+/// layer needs a mask. None when another precondition applies. Channel Mixer checks every target
+/// but the filter mask itself, a layer mask included (#14406).
 pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
     // Brightness/Contrast refuses a hidden pixel layer, judged on the call's own params so that a
     // channel target or a `"layer"` they name counts, not only the active layer (#14359).
     if id == crate::adjust_cmds::BRIGHTNESS_CONTRAST_ID
         && let Some(r) = crate::adjust_cmds::brightness_contrast_enabled_with(s, p)
+    {
+        return Some(r);
+    }
+    if id == crate::adjust_cmds::CHANNEL_MIXER_ID
+        && let Some(r) = crate::adjust_cmds::channel_mixer_enabled_with(s, p)
     {
         return Some(r);
     }
@@ -484,7 +490,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         }
         fix_view_now(st);
     }
-    s.tools.target_mask(t == ChannelTarget::LayerMask);
+    s.set_tools_mask_target(t == ChannelTarget::LayerMask);
 }
 
 fn parse_target(s: &Session, p: &Value, cmd: &str) -> Result<ChannelTarget> {

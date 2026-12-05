@@ -490,7 +490,9 @@ impl Pane<'_> {
         let (tr, dd) = (&mut b.transfer, &d.transfer);
         let minimum = Some(tl!("Minimum"));
         self.dynamic(ui, DynamicRow { id: "brush-opacity-ctl", label: tl!("Opacity Jitter"), angle: false, minimum }, &mut tr.opacity, &dd.opacity);
-        self.dynamic(ui, DynamicRow { id: "brush-flow-ctl", label: tl!("Flow Jitter"), angle: false, minimum }, &mut tr.flow, &dd.flow);
+        Stack::new().enabled(tool != Tool::Pencil).show(ui, |ui, _| {
+            self.dynamic(ui, DynamicRow { id: "brush-flow-ctl", label: tl!("Flow Jitter"), angle: false, minimum }, &mut tr.flow, &dd.flow);
+        });
         // Wetness and mix only affect the Mixer Brush. Keep their settings visible and saved for other tools, but
         // disable the whole blocks, including controllers and minimums.
         Stack::new().enabled(tool == Tool::MixerBrush).show(ui, |ui, _| {

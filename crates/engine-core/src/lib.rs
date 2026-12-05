@@ -238,6 +238,11 @@ pub struct Session {
     typed_layer: Option<(photocraft_doc::DocId, LayerId)>,
     /// Coalescing key of the command being executed.
     pub coalesce_request: Option<String>,
+    /// Set by the Type tools only while their gesture makes the layer a typing session edits
+    /// (#17921). `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but
+    /// the tools still edit and show their text on that working layer there, and their commit
+    /// decides what it becomes. No command, action, script or automation request sets it.
+    pub type_tool_working_layer: bool,
     /// The outer action's original document/history states, independent of command transactions.
     action_history: Option<action_history::ActionHistory>,
     /// Weak leases expire when every copy of a suspended continuation is abandoned.
@@ -248,7 +253,7 @@ pub struct Session {
     /// Pixels copied with Edit › Copy / Cut (shared by all documents, like Photoshop).
     pub clipboard: craft_tracked::Tracked<Option<state::Clip>>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
-    /// ([`CopiedStyle`]: blend mode, fill opacity, Advanced Blending, Blend If, channels).
+    /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,
     /// Shape path context menu: copied vector fill and stroke styles.
     pub path_fill_clipboard: Option<photocraft_doc::Fill>,
@@ -322,9 +327,6 @@ pub struct Session {
     next_pending_preflight: u64,
     /// Shared native memory supervision, owned and stopped by the last session using it.
     scratch_runtime: Option<scratch::Runtime>,
-    /// The scratch disk and memory settings [`Session::apply_prefs`] last configured: an edit of
-    /// other preferences configures nothing again.
-    scratch_applied: Option<scratch::Settings>,
     /// [`photocraft_raster::spill::epoch`] when History's byte limits were last applied: a
     /// scratch disk that pauses or resumes changes the limit ([`Session::sync_scratch_state`]).
     scratch_epoch: u64,
@@ -344,6 +346,8 @@ pub struct Session {
 
 #[cfg(test)]
 mod bitmap_new_channel_tests;
+#[cfg(test)]
+mod bitmap_quick_mask_tests;
 #[cfg(test)]
 mod embed_all_linked_tests;
 #[cfg(test)]

@@ -1,8 +1,8 @@
 //! Reset Tool and Reset All Tools (#2825), as in Photoshop: right-click the tool icon at the far
 //! left of the options bar. Reset Tool puts the current tool's options back to their defaults
 //! (all but the few it keeps, [`kept_by_reset_tool`]);
-//! Reset All Tools asks first ("Reset all tools to their default settings?"), then resets every
-//! tool's options.
+//! Reset All Tools asks first ("Restore the defaults for every tool?", under the app's name with
+//! a warning icon), then resets every tool's options.
 //!
 //! Both are shell commands (`tool.reset`, `tool.resetAll`) that the control channel can run.
 //! `tool.resetAll` opens the confirmation as a hosted prompt (`ui.dialog.confirm` /
@@ -20,6 +20,7 @@
 //! others), keeping the colours. Tools without options (Rotate View, Ruler, Note, …) have
 //! nothing to reset.
 
+use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use serde_json::{Value, json};
 
@@ -45,8 +46,9 @@ pub fn invoke(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Resul
             Some(Ok(json!({"reset": "all"})))
         }
         RESET_ALL => {
-            let prompt = StandardPrompt::custom(tl!("Reset all tools to their default settings?"))
-                .title(tl!("Reset All Tools"))
+            let prompt = StandardPrompt::custom(tl!("Restore the defaults for every tool?"))
+                .title(tl!("PhotoCraft"))
+                .icon(IconId::new("warning"))
                 .button(PromptChoice::Proceed, tl!("OK"))
                 .button(PromptChoice::Cancel, tl!("Cancel"))
                 .tag(ResetAllTools);
@@ -94,9 +96,10 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         crate::paint_mouse::sync_tool_brush(app);
         app.ui.tool_brushes.retain(|(t, _)| *t != tool);
         // Reset the tip but keep Pressure for Size and Pressure for Opacity for the Eraser
-        // (#17700), Pencil (#17768) and Art History Brush (#18335). Background Eraser keeps only Size (#18058).
+        // (#17700), Pencil (#17768), Art History Brush (#18335) and History Brush (#17825).
+        // Background Eraser keeps only Size (#18058).
         let brush = &app.session.tools.brush;
-        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush | Tool::Pencil);
+        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush | Tool::Pencil | Tool::HistoryBrush);
         let size = (keep_opacity || tool == Tool::BackgroundEraser).then_some(brush.pressure_size);
         let opacity = keep_opacity.then_some(brush.pressure_opacity);
         reset_session_brush(app);
@@ -118,6 +121,12 @@ fn reset_all(app: &mut PhotocraftApp) {
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
     app.ui.artboard_tool = Default::default();
     app.ui.selection_mode = 0;
+    // Toolbar slots show each group's default tool again (#18193).
+    app.ui.group_tools.clear();
+    app.prefs_rt.group_tools = Some(Vec::new());
+    if app.session.prefs().group_tools.as_array().is_some_and(|a| !a.is_empty()) {
+        app.session.prefs.remember(|p| p.group_tools = json!([]));
+    }
     reset_session_brush(app);
     // Every other painting tool gets its own starting brush. Left without one, it would take the
     // live brush when picked (`sync_tool_brush`), and the tools' starting tips differ (#11810).
@@ -146,6 +155,8 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::Zoom => &["zoom_in"],
         Tool::Patch => &["patch_structure", "patch_color"],
         Tool::ContentAwareMove => &["cam_mode"],
+        // "Choose an object" stays as the user left it, as the reference application's does (#17619).
+        Tool::AdjustmentBrush => &["adjustment_brush_choose_object"],
         _ => &[],
     }
 }
@@ -238,8 +249,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Brush => reset!(brush_clear),
         Tool::Pencil => reset!(pencil_auto_erase, pencil_clear),
         Tool::Eraser => reset!(eraser_mode, erase_to_history),
-        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke),
-        Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay),
+        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract),
+        Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay, adjustment_brush_choose_object),
         Tool::BackgroundEraser => reset!(bg_sampling, bg_limits, bg_tolerance, bg_protect_fg, bg_tolerance_control),
         Tool::ColorReplacement => reset!(cr_mode, cr_sampling, cr_limits, cr_tolerance, cr_anti_alias, cr_tolerance_control),
         Tool::MagicEraser => reset!(tolerance, anti_alias, contiguous, magic_eraser_opacity),
@@ -251,8 +262,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Zoom => reset!(zoom_scrubby, zoom_in),
         Tool::Hand => reset!(hand_scroll_all),
         Tool::SpotHealing => reset!(spot_type),
-        Tool::Healing => reset!(clone_aligned, clone_sample, healing_replace),
-        Tool::Patch => reset!(patch_mode, patch_content_aware, patch_structure, patch_color),
+        Tool::Healing => reset!(healing_aligned, clone_sample, healing_replace),
+        Tool::Patch => reset!(patch_mode, patch_transparent, patch_diffusion, patch_content_aware, patch_structure, patch_color),
         Tool::ContentAwareMove => reset!(cam_mode, cam_structure, cam_color, cam_transform_on_drop),
         Tool::RedEye => reset!(red_eye_pupil_size, red_eye_darken),
         Tool::CloneStamp => reset!(clone_aligned, clone_sample),
@@ -304,7 +315,23 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             rect_ratio_height,
             rect_from_center,
         ),
-        Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::CustomShape => {
+        // The Triangle tool's own radius (#13355) resets with that tool only, not with its siblings.
+        Tool::Triangle => reset!(
+            shape_mode,
+            shape_path_op,
+            shape_fill,
+            stroke_width,
+            shape_stroke,
+            shape_fill_gradient,
+            shape_stroke_gradient,
+            align_edges,
+            polygon_sides,
+            star_points,
+            polygon_corner_radius,
+            triangle_corner_radius,
+            line_weight
+        ),
+        Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
             reset!(
                 shape_mode,
                 shape_path_op,
@@ -508,9 +535,21 @@ mod pencil_reset_keeps_pressure_tests;
 mod bg_eraser_reset_pressure_tests;
 
 #[cfg(test)]
+#[path = "history_brush_reset_keeps_pressure_tests.rs"]
+mod history_brush_reset_keeps_pressure_tests;
+
+#[cfg(test)]
 #[path = "zoom_reset_all_keeps_mode_tests.rs"]
 mod zoom_reset_all_keeps_mode_tests;
 
 #[cfg(test)]
 #[path = "pencil_default_pressure_tests.rs"]
 mod pencil_default_pressure_tests;
+
+#[cfg(test)]
+#[path = "../reset_all_tools_alert_tests.rs"]
+mod reset_all_tools_alert_tests;
+
+#[cfg(test)]
+#[path = "reset_all_tools_toolbar_slots_tests.rs"]
+mod reset_all_tools_toolbar_slots_tests;
