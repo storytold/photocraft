@@ -114,8 +114,9 @@ fn a_right_click_in_the_replace_field_focuses_it_and_its_menu_is_that_fields() {
     assert!(row_enabled(&h, "Undo"), "Undo is offered after typing in Replace");
 }
 
-/// Picks the edit menu's `row` and returns what the frames after it put on the clipboard.
-fn pick(h: &mut H, row: &str) -> Vec<String> {
+/// Picks the edit menu's `row` and returns what the frames after it put on the clipboard, and whether they asked the
+/// platform for the clipboard's text.
+fn pick(h: &mut H, row: &str) -> (Vec<String>, bool) {
     let at = h
         .query_all_by_label(row)
         .find(|node| node.accesskit_node().role() == Role::MenuItem)
@@ -127,15 +128,17 @@ fn pick(h: &mut H, row: &str) -> Vec<String> {
     h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.run_steps(1);
     h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-    let mut copied = Vec::new();
+    let (mut copied, mut requested) = (Vec::new(), false);
     for _ in 0..6 {
         h.step();
-        copied.extend(h.output().platform_output.commands.iter().filter_map(|command| match command {
+        let output = h.output();
+        copied.extend(output.platform_output.commands.iter().filter_map(|command| match command {
             egui::OutputCommand::CopyText(text) => Some(text.clone()),
             _ => None,
         }));
+        requested |= output.viewport_output.values().any(|viewport| viewport.commands.contains(&egui::ViewportCommand::RequestPaste));
     }
-    copied
+    (copied, requested)
 }
 
 #[test]
@@ -146,15 +149,33 @@ fn copy_and_paste_from_the_menu_move_text_between_the_fields() {
     type_text(&mut h, "cat");
     key(&mut h, Key::A, Modifiers::COMMAND);
     right_click(&mut h, "Find");
-    assert_eq!(pick(&mut h, "Copy"), ["cat"], "Copy puts Find's selection on the clipboard");
+    assert_eq!(pick(&mut h, "Copy").0, ["cat"], "Copy puts Find's selection on the clipboard");
     let replace = field_center(&h, "Replace");
     click(&mut h, replace, PointerButton::Primary);
     type_text(&mut h, "dog");
     right_click(&mut h, "Replace");
-    pick(&mut h, "Paste");
+    assert!(pick(&mut h, "Paste").1, "Paste asks the platform for the clipboard's text");
     // The platform answers the paste request with the clipboard's text.
     h.event(Event::Paste("cat".into()));
     h.run_steps(4);
     assert_eq!(field(&h, "replace"), "dogcat", "Paste inserts the clipboard text at the caret");
     assert_eq!(field(&h, "find"), "cat", "and leaves Find alone");
+}
+
+/// An Undo or Redo the focused field has no step for never reaches the document under the dialog.
+#[test]
+fn undo_in_a_field_with_nothing_to_undo_leaves_the_document_alone() {
+    let mut h = harness();
+    let before = h.state().session.active().expect("a document").doc.clone();
+    let history = h.state().session.active().expect("a document").history.entries();
+    let find = field_center(&h, "Find");
+    click(&mut h, find, PointerButton::Primary);
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    key(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    right_click(&mut h, "Find");
+    pick(&mut h, "Undo");
+    let doc = h.state().session.active().expect("a document");
+    assert!(std::sync::Arc::ptr_eq(&before, &doc.doc), "the document is unchanged");
+    assert_eq!(doc.history.entries(), history, "and so is its history");
+    assert!(h.state().dialog_open(), "the dialog stays open");
 }
