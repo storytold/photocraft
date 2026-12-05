@@ -580,7 +580,13 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
                 && craft::ui::runtime::keys::keyed(ui.ctx())
         });
         let mut focused = focused;
-        if (!scoped || keyed)
+        // A root mark waits for keyed input alone: holding a modifier clears `scoped` without any key having been
+        // pressed, and a modified press elsewhere reaches this branch before the mark is dropped for it.
+        let promote = match deferred {
+            Some(pending) if pending.viewport == egui::ViewportId::ROOT => keyed,
+            _ => !scoped || keyed,
+        };
+        if promote
             && app.session.active_index() != Some(doc)
             && !app.dialog_open()
             && deferred.is_some_and(|pending| pending.window == window)
