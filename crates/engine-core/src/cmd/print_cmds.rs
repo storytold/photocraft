@@ -9,7 +9,7 @@
 //! explicit output path. Shared spooler transport files are private and automatically removed.
 //!
 //! Where `lp` is not on the path (a Flatpak has none), the job goes to CUPS over IPP in-process
-//! (`photocraft-ipp`, through the sandbox's `--socket=cups`), and when no print server or no
+//! through `craft-print`, and when no print server or no
 //! printer is reachable, to the app's spooler, the XDG Print portal (`PrintExt::print_spooler`;
 //! `PHOTOCRAFT_PRINT_PORTAL=1` prefers it, `=0` removes it). `"printServer"` names a server for
 //! one job and always takes the IPP route; `file.printers` lists the queues (#2728).
@@ -19,6 +19,7 @@
 //! compound paths), following the public PostScript Language Reference and the AI3 format notes.
 
 use std::io::Write as _;
+use std::sync::Arc;
 
 mod windows_marks;
 
@@ -29,6 +30,45 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::file_cmds::{file_name, join, native_doc, read_file, stem, write_file};
 use crate::{EngineError, Result, Session};
+
+/// Result of the operating system's print confirmation dialog.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SystemPrintOutcome {
+    Printed,
+    Cancelled,
+    /// The desktop cannot show its native confirmation; use the normal spooler instead.
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SystemPrintDuplex {
+    Simplex,
+    LongEdge,
+    ShortEdge,
+}
+
+/// Initial values for the operating system's print dialog. The system dialog remains
+/// authoritative: the user can change these values before submitting the job.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SystemPrintSettings {
+    pub title: String,
+    pub printer: Option<String>,
+    pub copies: u32,
+    pub collate: bool,
+    pub duplex: Option<SystemPrintDuplex>,
+    pub paper: (f64, f64),
+    pub landscape: bool,
+    pub driver_options: Vec<(String, String)>,
+    /// Windows DEVMODE selected through Print Settings, encoded as hexadecimal.
+    pub driver_settings: Option<String>,
+    /// Whether the rendered job should be treated as grayscale by the printer driver.
+    pub grayscale: bool,
+    /// Target resolution for desktop adapters that must rasterize the composed PDF.
+    pub raster_dpi: f64,
+}
+
+/// Desktop-shell bridge used after PhotoCraft has composed the print-ready PDF.
+pub type SystemPrintDialog = Arc<dyn Fn(&[u8], &SystemPrintSettings) -> std::result::Result<SystemPrintOutcome, String> + Send + Sync>;
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -53,6 +93,9 @@ pub struct PrintJob {
     /// The page size in points, as laid out (landscape already applied).
     pub paper: (f64, f64),
     pub landscape: bool,
+    pub collate: bool,
+    pub duplex: Option<craft_print::Duplex>,
+    pub options: Vec<(String, String)>,
 }
 
 /// A spooler's work: the job in, where it went out.
@@ -91,6 +134,8 @@ pub trait PrintExt {
     fn printer_source(&self) -> Option<&PrinterSource>;
     /// The printer source slot, to install one.
     fn printer_source_mut(&mut self) -> &mut Option<PrinterSource>;
+    fn system_print_dialog(&self) -> Option<&SystemPrintDialog>;
+    fn system_print_dialog_mut(&mut self) -> &mut Option<SystemPrintDialog>;
 }
 
 impl PrintExt for Session {
@@ -105,6 +150,12 @@ impl PrintExt for Session {
     }
     fn printer_source_mut(&mut self) -> &mut Option<PrinterSource> {
         self.slot_or_default_mut::<Option<PrinterSource>>()
+    }
+    fn system_print_dialog(&self) -> Option<&SystemPrintDialog> {
+        self.slot_or_default::<Option<SystemPrintDialog>>().as_ref()
+    }
+    fn system_print_dialog_mut(&mut self) -> &mut Option<SystemPrintDialog> {
+        self.slot_or_default_mut::<Option<SystemPrintDialog>>()
     }
 }
 
@@ -290,6 +341,10 @@ enum SpoolError {
     Failed(String),
 }
 
+fn ipp_has_unsupported_controls(job: &PrintJob) -> bool {
+    job.options.iter().any(|(key, _)| !matches!(key.as_str(), "media" | "orientation-requested")) || job.duplex.is_some() || !job.collate
+}
+
 /// Sends the job and says where it went and through what. A named print server takes the IPP
 /// route. Otherwise: the app's spooler when it is preferred; else `craft-print` (`lp`, or the
 /// Windows spooler) when it is there, or the app's spooler when CUPS lists no printer for `lp`;
@@ -316,6 +371,13 @@ fn spool_job(spooler: Option<&Spooler>, job: &PrintJob, lp: &craft_print::Job) -
                 (None, Some(sp)) => app(sp),
                 (None, None) => Err(other("no printers found; set one up in the system's printer settings, or print to PDF")),
             };
+        }
+    }
+    // The raw IPP fallback has no option-bearing job API. If the app spooler is available,
+    // use it for jobs whose controls would otherwise be silently dropped by IPP.
+    if job.server.is_none() && ipp_has_unsupported_controls(job) {
+        if let Some(sp) = spooler {
+            return app(sp);
         }
     }
     match cups_spool(job) {
@@ -388,7 +450,7 @@ fn output_by(mut command: std::process::Command, deadline: std::time::Instant) -
 /// nowhere to send it, and the portal still may (a Flatpak bundles `lp`). A printer asked for by
 /// name always goes to `lp`, which knows it even where CUPS won't list it, and the portal could
 /// not honour the name. With no printer asked for, no default and one printer, that printer, as
-/// `resolve_printer` picks for IPP.
+/// `resolve_destination` picks for IPP.
 fn lp_route(lp: &craft_print::Job, printers: &[craft_print::Printer]) -> Option<craft_print::Job> {
     let mut lp = lp.clone();
     if lp.printer.is_none()
@@ -416,18 +478,45 @@ fn system_spooler() -> Option<&'static str> {
 /// The printer a job goes to: the one asked for when the server knows it, else the default,
 /// else the only one; otherwise an error that names what there is.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
-fn resolve_printer(requested: Option<&str>, default: Option<&str>, printers: &[photocraft_ipp::Printer]) -> std::result::Result<String, SpoolError> {
+fn resolve_destination(
+    requested: Option<&str>,
+    default: Option<&str>,
+    printers: &[craft_print::cups::Queue],
+) -> std::result::Result<craft_print::cups::Destination, SpoolError> {
     let names: Vec<&str> = printers.iter().map(|p| p.name.as_str()).collect();
     let known = |n: &str| names.iter().find(|k| k.eq_ignore_ascii_case(n)).map(|k| (*k).to_string());
     if let Some(r) = requested {
         let choices = if names.is_empty() { "none".to_string() } else { names.join(", ") };
-        return known(r).ok_or_else(|| SpoolError::Failed(format!("no printer called `{r}`; the print server knows: {choices}")));
+        let name = known(r).ok_or_else(|| SpoolError::Failed(format!("no printer called `{r}`; the print server knows: {choices}")))?;
+        let is_class = printers.iter().any(|printer| printer.name == name && printer.is_class);
+        return Ok(craft_print::cups::Destination { name, is_class });
     }
     if printers.is_empty() {
         return Err(SpoolError::NoRoute("no printer is set up on this computer; add one in the system settings, or print to PDF".into()));
     }
-    if let Some(d) = default.and_then(known) {
-        return Ok(d);
+    if let Some(name) = default.and_then(known) {
+        let is_class = printers.iter().any(|printer| printer.name == name && printer.is_class);
+        return Ok(craft_print::cups::Destination { name, is_class });
+    }
+    match names.as_slice() {
+        [only] => Ok(craft_print::cups::Destination { name: (*only).to_string(), is_class: printers[0].is_class }),
+        _ => Err(SpoolError::Failed(format!("no default printer; choose one in the Printer field: {}", names.join(", ")))),
+    }
+}
+
+#[cfg(test)]
+fn resolve_printer(requested: Option<&str>, default: Option<&str>, printers: &[photocraft_ipp::Printer]) -> std::result::Result<String, SpoolError> {
+    let names: Vec<&str> = printers.iter().map(|printer| printer.name.as_str()).collect();
+    let known = |name: &str| names.iter().find(|candidate| candidate.eq_ignore_ascii_case(name)).map(|candidate| (*candidate).to_string());
+    if let Some(requested) = requested {
+        let choices = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+        return known(requested).ok_or_else(|| SpoolError::Failed(format!("no printer called `{requested}`; the print server knows: {choices}")));
+    }
+    if printers.is_empty() {
+        return Err(SpoolError::NoRoute("no printer is set up on this computer; add one in the system settings, or print to PDF".into()));
+    }
+    if let Some(default) = default.and_then(known) {
+        return Ok(default);
     }
     match names.as_slice() {
         [only] => Ok((*only).to_string()),
@@ -436,36 +525,46 @@ fn resolve_printer(requested: Option<&str>, default: Option<&str>, printers: &[p
 }
 
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
-fn cups_server(named: Option<&str>) -> std::result::Result<photocraft_ipp::Endpoint, SpoolError> {
+fn cups_servers(named: Option<&str>) -> std::result::Result<Vec<craft_print::cups::Server>, SpoolError> {
     match named {
         Some(server) => {
-            let ep = photocraft_ipp::Endpoint::parse(server);
-            if !ep.reachable() {
-                return Err(SpoolError::Failed(format!("no print server at {ep}")));
+            let endpoint = craft_print::cups::Server::parse(server).map_err(|error| SpoolError::Failed(error.to_string()))?;
+            if !craft_print::cups::reachable(&endpoint) {
+                return Err(SpoolError::Failed(format!("no print server at {server}")));
             }
-            Ok(ep)
+            Ok(vec![endpoint])
         }
-        None => photocraft_ipp::Endpoint::detect()
-            .ok_or_else(|| SpoolError::NoRoute("no print server: CUPS is not running, or not reachable from this sandbox; print to PDF instead".into())),
+        None => {
+            let endpoints = craft_print::cups::configured_servers().map_err(|error| SpoolError::Failed(error.to_string()))?;
+            let reachable: Vec<_> = endpoints.into_iter().filter(craft_print::cups::reachable).collect();
+            if reachable.is_empty() {
+                Err(SpoolError::NoRoute("no print server: CUPS is not running, or not reachable from this sandbox; print to PDF instead".into()))
+            } else {
+                Ok(reachable)
+            }
+        }
     }
 }
 
 /// The IPP route: the job to the system's (or the named) CUPS server.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
 fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
-    let failed = |e: photocraft_ipp::Error| SpoolError::Failed(e.to_string());
-    let ep = cups_server(job.server.as_deref())?;
-    let printers = photocraft_ipp::printers(&ep).map_err(failed)?;
-    let default = printers.iter().find(|p| p.is_default).map(|p| p.name.clone());
-    let printer = resolve_printer(job.printer.as_deref(), default.as_deref(), &printers)?;
-    let is_class = printers.iter().any(|p| p.name == printer && p.is_class);
+    if ipp_has_unsupported_controls(job) {
+        return Err(SpoolError::Failed(
+            "the IPP fallback cannot apply driver options, duplex, or collation; use the system print dialog or the local print queue".into(),
+        ));
+    }
+    let endpoints = cups_servers(job.server.as_deref())?;
+    let printers = craft_print::cups::destinations_at(&endpoints).map_err(|error| SpoolError::Failed(error.to_string()))?;
+    let default = printers.iter().find(|printer| printer.is_default).map(|printer| printer.name.clone());
+    let destination = resolve_destination(job.printer.as_deref(), default.as_deref(), &printers)?;
     let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "photocraft".into());
-    let id = photocraft_ipp::print_job(
-        &ep,
-        &photocraft_ipp::Job { printer: &printer, is_class, title: &job.title, user: &user, copies: job.copies, document: &job.pdf, format: "application/pdf" },
-    )
-    .map_err(failed)?;
-    Ok(format!("job {id} on {printer}"))
+    let mut print_job =
+        craft_print::Job { printer: Some(destination.name.clone()), title: job.title.clone(), copies: job.copies, ..craft_print::Job::default() };
+    print_job.collate = job.collate;
+    print_job.duplex = job.duplex;
+    let id = craft_print::cups::submit_as_at(&endpoints, &destination, &job.pdf, &print_job, &user).map_err(|error| SpoolError::Failed(error.to_string()))?;
+    Ok(format!("job {id} on {}", destination.name))
 }
 
 /// No IPP route here: a named server is a failure, the system's a missing route (the app's
@@ -493,13 +592,13 @@ fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
     }
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
     {
-        let ep = match cups_server(named) {
-            Ok(ep) => ep,
+        let endpoints = match cups_servers(named) {
+            Ok(endpoints) => endpoints,
             Err(SpoolError::NoRoute(why) | SpoolError::Failed(why)) => {
                 return Ok(json!({"server": Value::Null, "default": Value::Null, "printers": [], "note": why}));
             }
         };
-        let list = photocraft_ipp::printers(&ep).map_err(other)?;
+        let list = craft_print::cups::destinations_at(&endpoints).map_err(other)?;
         let default = list.iter().find(|p| p.is_default).map(|p| p.name.clone());
         let printers: Vec<Value> = list
             .iter()
@@ -507,7 +606,7 @@ fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
                 json!({"name": p.name, "info": p.info, "state": match p.state { 4 => "printing", 5 => "stopped", _ => "idle" }, "acceptingJobs": p.accepting_jobs, "default": p.is_default, "class": p.is_class})
             })
             .collect();
-        Ok(json!({"server": ep.to_string(), "default": default, "printers": printers}))
+        Ok(json!({"server": named.unwrap_or("CUPS"), "default": default, "printers": printers}))
     }
     #[cfg(not(all(not(target_arch = "wasm32"), not(target_os = "windows"))))]
     {
@@ -529,6 +628,7 @@ pub const PAPERS: &[(&str, f64, f64)] = &[
     ("a5", 419.53, 595.28),
     ("4x6", 288.0, 432.0),
     ("5x7", 360.0, 504.0),
+    ("c5", 459.21, 649.13),
     // Japanese postcards (はがき and 往復はがき), the JIS B series that Japanese printing and
     // Excel use (B5 182×257, B4 257×364 mm), A6 and the photo sizes L判, 2L判, KG判, 六切, 四切.
     ("postcard", 283.46, 419.53),
@@ -599,6 +699,36 @@ pub fn paper_size(name: &str) -> Option<(f64, f64)> {
     PAPERS.iter().find(|p| p.0 == canonical).map(|p| (p.1, p.2))
 }
 
+/// The system printers available to the desktop print dialog.
+pub fn print_dialog_printers() -> Value {
+    json!(
+        craft_print::printers()
+            .into_iter()
+            .map(|printer| json!({"name": printer.name, "default": printer.default, "twoSided": printer.two_sided}))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// Driver-provided print choices for a selected system printer.
+pub fn system_printer_options(printer: &str) -> Value {
+    json!(
+        craft_print::printer_options(printer)
+            .into_iter()
+            .map(|option| json!({"key": option.key, "label": option.label, "group": option.group, "choices": option.choices, "default": option.default}))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// Open the selected Windows printer's saved driver preferences.
+pub fn open_system_printer_preferences(printer: &str) -> std::result::Result<(), String> {
+    craft_print::open_printer_preferences(printer).map_err(|error| error.to_string())
+}
+
+/// Whether the platform backend can open a printer driver's saved preferences window.
+pub const fn has_system_printer_preferences() -> bool {
+    craft_print::HAS_PRINTER_PREFERENCES
+}
+
 /// The image placed on a print page.
 pub struct PrintImage {
     pub width: u32,
@@ -644,6 +774,7 @@ pub struct PrintPage {
     pub image: PrintImage,
     pub rect: (f64, f64, f64, f64),
     pub marks: Marks,
+    pub rotate_image: bool,
     pub description: Option<String>,
     pub label: Option<String>,
     /// Photoshop's Functions › Emulsion Down: the whole page mirrored left to right, for transfer
@@ -746,6 +877,39 @@ fn marks_ops(m: Marks, (x, y, w, h): (f64, f64, f64, f64)) -> String {
     s
 }
 
+/// Rotate interleaved print samples counterclockwise for the native PDF path.
+///
+/// Native PDF viewers do not all agree on the orientation of an image XObject's
+/// rows when a page-level matrix is used. Baking the rotation into the samples
+/// The compositor's rows use a top-left document origin, while PDF's image
+/// coordinate system is bottom-left; account for that vertical origin here.
+fn rotated_print_image(image: &PrintImage) -> Option<PrintImage> {
+    let width = usize::try_from(image.width).ok()?;
+    let height = usize::try_from(image.height).ok()?;
+    let channels = image.channels;
+    if width == 0 || height == 0 || channels == 0 {
+        return None;
+    }
+    let pixels = width.checked_mul(height)?;
+    let expected = pixels.checked_mul(channels)?;
+    if image.data.len() != expected {
+        return None;
+    }
+    let mut data = vec![0; expected];
+    for y in 0..height {
+        for x in 0..width {
+            let source_pixel = y.checked_mul(width)?.checked_add(x)?;
+            let target_pixel = x.checked_mul(height)?.checked_add(height.checked_sub(1)?.checked_sub(y)?)?;
+            let source = source_pixel.checked_mul(channels)?;
+            let target = target_pixel.checked_mul(channels)?;
+            let source_samples = image.data.get(source..source.checked_add(channels)?)?;
+            let target_samples = data.get_mut(target..target.checked_add(channels)?)?;
+            target_samples.copy_from_slice(source_samples);
+        }
+    }
+    Some(PrintImage { width: image.height, height: image.width, channels, data, icc: image.icc.clone() })
+}
+
 /// A one-page PDF.
 pub fn print_pdf(page: &PrintPage) -> Vec<u8> {
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
@@ -756,7 +920,8 @@ pub fn print_pdf(page: &PrintPage) -> Vec<u8> {
         out.extend_from_slice(body);
         out.extend_from_slice(b"\nendobj\n");
     };
-    let img = &page.image;
+    let rotated = page.rotate_image.then(|| rotated_print_image(&page.image)).flatten();
+    let img = rotated.as_ref().unwrap_or(&page.image);
     let (pw, ph) = page.paper;
     let (x, y, w, h) = page.rect;
     // 1 catalog, 2 pages, 3 page, 4 contents, 5 image, 6 font, 7 ICC (optional).
@@ -774,7 +939,12 @@ pub fn print_pdf(page: &PrintPage) -> Vec<u8> {
     if page.emulsion_down {
         content.push_str(&format!("q -1 0 0 1 {pw:.2} 0 cm\n"));
     }
-    content.push_str(&format!("q {w:.3} 0 0 {h:.3} {x:.3} {y:.3} cm /Im0 Do Q\n"));
+    if page.rotate_image && rotated.is_none() {
+        // Keep a safe fallback for malformed image buffers; valid print images are baked above.
+        content.push_str(&format!("q 0 {h:.3} -{w:.3} 0 {:.3} {y:.3} cm /Im0 Do Q\n", x + w));
+    } else {
+        content.push_str(&format!("q {w:.3} 0 0 {h:.3} {x:.3} {y:.3} cm /Im0 Do Q\n"));
+    }
     content.push_str(&marks_ops(page.marks, page.rect));
     let any_marks = page.marks.corner_crop || page.marks.center_crop || page.marks.registration;
     let pad = if any_marks { 30.0 } else { 6.0 };
@@ -853,6 +1023,11 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
     }
     let d = &t.active().ok_or(EngineError::NoDocument)?.doc;
     let icc = if handling == "noColorManagement" { None } else { d.icc_profile.as_ref().map(|v| v.to_vec()) };
+    if p.get("grayscale").and_then(Value::as_bool).unwrap_or(false) {
+        let buf = photocraft_compose::flatten(d).over_background([1.0, 1.0, 1.0]);
+        let data = buf.px.iter().map(|px| linear_gray_u8(px[0], px[1], px[2])).collect();
+        return Ok((PrintImage { width: d.size.width, height: d.size.height, channels: 1, data, icc: None }, info));
+    }
     // RGB and Grayscale: the composite over white is the print image (no layer flatten).
     if matches!(d.mode, ColorMode::Rgb | ColorMode::Grayscale) {
         let gray = d.mode == ColorMode::Grayscale;
@@ -878,19 +1053,48 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
     Ok((PrintImage { width: d.size.width, height: d.size.height, channels: k, data, icc }, info))
 }
 
+/// Small composited image for the print dialog. Driver grayscale is represented here too, so
+/// changing a print-only setting does not leave a stale colour thumbnail on screen.
+pub fn preview_thumbnail(doc: &Document, grayscale: bool, max_side: u32) -> photocraft_raster::Rgba8Image {
+    let mut image = photocraft_compose::thumbnail(doc, max_side);
+    if grayscale {
+        let (pixels, _) = image.pixels.as_chunks_mut::<4>();
+        for px in pixels {
+            let gray = linear_gray_u8(f32::from(px[0]) / 255.0, f32::from(px[1]) / 255.0, f32::from(px[2]) / 255.0);
+            px[0] = gray;
+            px[1] = gray;
+            px[2] = gray;
+        }
+    }
+    image
+}
+
+/// Converts linear RGB to an encoded grayscale preview sample.
+fn linear_gray_u8(r: f32, g: f32, b: f32) -> u8 {
+    ((0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
 fn paper(p: &Value, cmd: &str) -> Result<(f64, f64)> {
     let (w, h) = match p.get("paper") {
         None => (612.0, 792.0),
         Some(Value::String(name)) => {
             paper_size(name).ok_or_else(|| bad(cmd, format!("unknown paper `{name}` ({})", PAPERS.iter().map(|p| p.0).collect::<Vec<_>>().join("|"))))?
         }
-        Some(Value::Array(a)) if a.len() == 2 => (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)),
+        Some(Value::Array(a)) if a.len() == 2 => (a.first().and_then(Value::as_f64).unwrap_or(0.0), a.get(1).and_then(Value::as_f64).unwrap_or(0.0)),
         _ => return Err(bad(cmd, "paper is a name or [width, height] in points")),
     };
     if !(w > 36.0 && h > 36.0) {
         return Err(bad(cmd, "paper is too small"));
     }
-    Ok(if p.get("orientation").and_then(Value::as_str) == Some("landscape") { (h.max(w), w.min(h)) } else { (w, h) })
+    // PDF 1.4 page dimensions cannot exceed 200 inches. Also keeps preview casts finite.
+    if !w.is_finite() || !h.is_finite() || w > 14400.0 || h > 14400.0 {
+        return Err(bad(cmd, "paper dimensions must be finite and at most 14400 points"));
+    }
+    match p.get("orientation").and_then(Value::as_str).unwrap_or("portrait") {
+        "portrait" => Ok((w.min(h), h.max(w))),
+        "landscape" => Ok((w.max(h), h.min(w))),
+        _ => Err(bad(cmd, "orientation must be portrait or landscape")),
+    }
 }
 
 /// The driver's printable area (`printable`: [x, y, width, height] pt from the paper's top-left,
@@ -925,12 +1129,20 @@ pub struct PrintLayout {
     /// Print scale (1.0 = 100 %).
     pub scale: f64,
     pub marks: Marks,
+    pub rotate_image: bool,
     /// Emulsion Down: the page prints mirrored (`rect` is where the image is before mirroring).
     pub emulsion_down: bool,
 }
 
 /// Symmetric safety bound for manual Top/Left offsets, shared with the dialog (inches).
 pub const MAX_POSITION_INCHES: f64 = 10000.0;
+
+impl PrintLayout {
+    /// Scaling changes print resolution without resampling, including when the image rotates.
+    pub fn resolution_ppi(&self, doc: &Document) -> f64 {
+        f64::from(doc.resolution_dpi) / self.scale
+    }
+}
 
 /// Resolves the shared preview/PDF layout without changing `doc`.
 ///
@@ -944,8 +1156,15 @@ pub const MAX_POSITION_INCHES: f64 = 10000.0;
 /// nonfinite geometry, geometry magnitudes above 1e9, or nonpositive image dimensions.
 pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
     let (pw, ph) = paper(p, cmd)?;
-    let dpi = f64::from(doc.resolution_dpi.max(1.0));
-    let (iw, ih) = (f64::from(doc.size.width) * 72.0 / dpi, f64::from(doc.size.height) * 72.0 / dpi);
+    let dpi = f64::from(doc.resolution_dpi);
+    if !dpi.is_finite() || dpi <= 0.0 || doc.size.width == 0 || doc.size.height == 0 {
+        return Err(bad(cmd, "printing needs nonempty dimensions and a finite positive document resolution"));
+    }
+    let (mut iw, mut ih) = (f64::from(doc.size.width) * 72.0 / dpi, f64::from(doc.size.height) * 72.0 / dpi);
+    let rotate_image = p.get("autoRotate").and_then(Value::as_bool).unwrap_or(true) && ((iw > ih && pw < ph) || (iw < ih && pw > ph));
+    if rotate_image {
+        std::mem::swap(&mut iw, &mut ih);
+    }
     // Bleed in inches, like Photoshop's Position fields; the marks need it in points.
     let bleed = match p.get("bleed") {
         None | Some(Value::Null) => 0.0,
@@ -982,8 +1201,22 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
             (margin, margin, pw - 2.0 * margin, ph - 2.0 * margin)
         }
     };
-    let scale = if fit { (fit_box.2 / iw).min(fit_box.3 / ih) } else { p.get("scale").and_then(Value::as_f64).filter(|v| *v > 0.0).unwrap_or(100.0) / 100.0 };
+    let scale = if fit {
+        (fit_box.2 / iw).min(fit_box.3 / ih)
+    } else {
+        let percent = match p.get("scale") {
+            None => 100.0,
+            Some(value) => value.as_f64().filter(|value| value.is_finite()).ok_or_else(|| bad(cmd, "scale must be a finite number"))?,
+        };
+        if percent <= 0.0 {
+            return Err(bad(cmd, "scale must be greater than zero"));
+        }
+        percent / 100.0
+    };
     let (w, h) = (iw * scale, ih * scale);
+    if !scale.is_finite() || scale <= 0.0 || !w.is_finite() || !h.is_finite() || w > 1e9 || h > 1e9 {
+        return Err(bad(cmd, "image cannot fit this paper or print dimensions are too large"));
+    }
     // The trim box must keep some area, or the marks of opposite corners would cross.
     if 2.0 * marks.bleed >= w.min(h) {
         return Err(bad(cmd, format!("bleed {:.3} in leaves no image inside the trim ({:.2} × {:.2} in printed)", marks.bleed / 72.0, w / 72.0, h / 72.0)));
@@ -1018,7 +1251,7 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
     if ![pw, ph, x, y, w, h, scale].into_iter().all(|v| v.is_finite() && v.abs() <= 1.0e9) || w <= 0.0 || h <= 0.0 {
         return Err(bad(cmd, "print layout must have finite geometry within 1000000000 points and positive image dimensions"));
     }
-    Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down })
+    Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, rotate_image, emulsion_down })
 }
 
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
@@ -1026,6 +1259,10 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+    let system_dialog = p.get("systemDialog").and_then(Value::as_bool).unwrap_or(false);
+    if system_dialog && !dry && s.system_print_dialog().is_none() {
+        return Err(other("the system print dialog is unavailable in this environment"));
+    }
     if !dry && !send && output.is_none() {
         return Err(bad(cmd, "send: false needs an output path or dryRun: true"));
     }
@@ -1036,7 +1273,8 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let worker_params = params.clone();
     let command = cmd.to_string();
     let spooler = s.print_spooler().cloned();
-    if send && !dry {
+    let dialog = s.system_print_dialog().cloned();
+    if (send || system_dialog) && !dry {
         // Session::execute remains synchronous; the desktop's Session::start snapshots here
         // and runs PDF composition and the potentially slow driver on a worker.
         return crate::jobs::run(
@@ -1045,14 +1283,17 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             false,
             move |ctx| {
                 ctx.progress(0.0, "Print");
-                render_and_spool(&doc, &worker_params, &command, spooler.as_ref())
+                render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), dialog.as_ref())
             },
             move |s, result| {
-                remember_print(s, &params);
+                let cancelled = result.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+                if !cancelled {
+                    remember_print(s, &params);
+                }
                 // A user can switch tabs while printing. Hooks belong to the source document;
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
-                if let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
+                if !cancelled && let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
                     s.set_active(index);
                     crate::automate_cmds::fire_event(s, "print");
                     if let Some(index) = viewed.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
@@ -1063,9 +1304,11 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             },
         );
     }
-    let result = render_and_spool(&doc, p, cmd, spooler.as_ref())?;
-    remember_print(s, p);
-    crate::automate_cmds::fire_event(s, "print");
+    let result = render_and_spool(&doc, p, cmd, s.print_spooler(), s.system_print_dialog())?;
+    if result.get("cancelled").and_then(Value::as_bool) != Some(true) {
+        remember_print(s, p);
+        crate::automate_cmds::fire_event(s, "print");
+    }
     Ok(result)
 }
 
@@ -1079,7 +1322,8 @@ fn native_route(p: &Value, spooler: Option<&Spooler>) -> bool {
     let output = p.get("output").and_then(Value::as_str).is_some_and(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(!output);
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
-    cfg!(windows) && !skip_native && send && !dry && !output
+    let system_dialog = p.get("systemDialog").and_then(Value::as_bool).unwrap_or(false);
+    cfg!(windows) && !system_dialog && !skip_native && send && !dry && !output
 }
 
 /// `p` with the driver's printable area, read from the printer itself, so Print One Copy, the
@@ -1110,12 +1354,17 @@ fn driver_printable(p: &Value) -> Option<Value> {
 }
 
 /// Lays out and renders the print page as a PDF for `cmd` and, when the params ask for it, sends
-/// it to the printer through `spooler`; returns the job summary (paper, image rect, spooler).
-fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spooler>) -> Result<Value> {
+/// it through the desktop dialog or `spooler`; returns the job summary.
+fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spooler>, dialog: Option<&SystemPrintDialog>) -> Result<Value> {
     let fit = p.get("scaleToFit").and_then(Value::as_bool).unwrap_or(false);
     let driver = (fit && native_route(p, spooler)).then(|| with_driver_printable(p));
     let p = driver.as_ref().unwrap_or(p);
-    let PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down } = layout(doc, p, cmd)?;
+    let PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, rotate_image, emulsion_down } = layout(doc, p, cmd)?;
+    let send = p.get("send").and_then(Value::as_bool).unwrap_or_else(|| p.get("output").and_then(Value::as_str).is_none_or(str::is_empty));
+    let system_dialog = p.get("systemDialog").and_then(Value::as_bool).unwrap_or(false);
+    if send || system_dialog {
+        validate_spool_paper((pw, ph), craft_print::backend(), cmd)?;
+    }
     let (img, color) = print_image(doc, p, cmd)?;
     let description = p
         .get("description")
@@ -1123,7 +1372,7 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
         .unwrap_or(false)
         .then(|| crate::file_cmds::read_file_info(doc.metadata.xmp.as_deref())["description"].as_str().unwrap_or_default().to_string());
     let label = p.get("labels").and_then(Value::as_bool).unwrap_or(false).then(|| doc.name.clone());
-    let page = PrintPage { paper: (pw, ph), image: img, rect: (x, y, w, h), marks, description, label, emulsion_down };
+    let page = PrintPage { paper: (pw, ph), image: img, rect: (x, y, w, h), marks, rotate_image, description, label, emulsion_down };
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let copies = crate::commands::int(p, "copies").unwrap_or(1).clamp(1, 999) as u32;
@@ -1133,7 +1382,11 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
     // The worker returns its result before repeat settings and hooks are applied once.
     let handling = p.get("colorHandling").and_then(Value::as_str).unwrap_or("printerManages");
     let native = native_route(p, spooler);
-    if native && native_rgb_compatible(&page, handling) {
+    let duplex = requested_duplex(p);
+    // craft-print's RGB/GDI route does not accept a per-job duplex choice. Keep it for the
+    // printer default, but route explicit simplex/duplex requests through the PDF transport that
+    // validates and applies them instead of silently ignoring the caller.
+    if native && duplex.is_none() && native_rgb_compatible(&page, handling) {
         require_printing_enabled()?;
         let printed = print_windows(&page, p, &doc.name, copies)?;
         return Ok(json!({
@@ -1141,7 +1394,7 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
             "copies": copies, "command": Value::Null, "sent": true, "spooler": printed, "color": color,
         }));
     }
-    if native && printer_settings(p)?.is_some() {
+    if native && !native_rgb_compatible(&page, handling) && printer_settings(p)?.is_some() {
         return Err(other("the selected color profile or page text requires PDF printing. Save as PDF, or clear Print Settings to use PDF printing."));
     }
     let pdf = print_pdf(&page);
@@ -1153,18 +1406,54 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
         Some("shortEdge") => Some(craft_print::Duplex::ShortEdge),
         Some(v) => return Err(bad(cmd, format!("duplex is off, longEdge or shortEdge, not {v}"))),
     };
+    let mut options: Vec<(String, String)> = p
+        .get("driverOptions")
+        .and_then(Value::as_object)
+        .map(|options| options.iter().filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string()))).collect())
+        .unwrap_or_default();
+    // A PDF MediaBox alone does not select the loaded sheet in CUPS. Keep one paper source
+    // of truth: driver defaults (notably PageSize) must not override the dialog's paper.
+    let media = match p.get("paper").and_then(Value::as_str).unwrap_or("letter").to_ascii_lowercase().as_str() {
+        _ if p.get("paper").is_some_and(Value::is_array) => format!("Custom.{:.2}x{:.2}pt", pw.min(ph), pw.max(ph)),
+        "letter" => "na_letter_8.5x11in".into(),
+        "legal" => "na_legal_8.5x14in".into(),
+        "tabloid" => "na_ledger_11x17in".into(),
+        "a3" => "iso_a3_297x420mm".into(),
+        "a4" => "iso_a4_210x297mm".into(),
+        "a5" => "iso_a5_148x210mm".into(),
+        "4x6" => "na_index-4x6_4x6in".into(),
+        "5x7" => "na_5x7_5x7in".into(),
+        "c5" => "iso_c5_162x229mm".into(),
+        // `paper()` has already validated named presets and aliases. Presets without a PWG media
+        // keyword still need to reach CUPS (for example Japanese and JIS papers), so describe the
+        // exact validated sheet instead of rejecting a paper that the PDF renderer supports.
+        _ => format!("Custom.{:.2}x{:.2}pt", pw.min(ph), pw.max(ph)),
+    };
+    options.retain(|(key, _)| !matches!(key.as_str(), "media" | "PageSize" | "PageRegion"));
+    options.push(("media".into(), media));
+    options.retain(|(key, _)| key != "orientation-requested");
+    options.push(("orientation-requested".into(), if p.get("orientation").and_then(Value::as_str) == Some("landscape") { "4" } else { "3" }.into()));
+    let selected_printer = p.get("printer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+    let driver_settings = match (selected_printer.as_deref(), printer_settings(p)?) {
+        (Some(printer), Some(settings)) => Some(craft_print::DriverSettings::new(printer, settings)),
+        _ => None,
+    };
+    let grayscale = p.get("grayscale").and_then(Value::as_bool).unwrap_or(false);
     let job = craft_print::Job {
         duplex,
-        grayscale: p.get("grayscale").and_then(Value::as_bool).unwrap_or(false),
-        printer: p.get("printer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string),
+        printer: selected_printer,
         copies,
+        collate: p.get("collate").and_then(Value::as_bool).unwrap_or(true),
         title: doc.name.clone(),
         // PhotoCraft already placed and scaled the image on its physical sheet. Scaling again
         // in the driver would change the preview, print resolution and crop-mark positions.
         scaling: craft_print::Scaling::Exact,
-        ..Default::default()
+        grayscale,
+        grey_pages: grayscale,
+        options,
+        driver_settings,
     };
-    let command = if send { json!(craft_print::command_preview(&job).map_err(other)?) } else { Value::Null };
+    let command = if send && !system_dialog { json!(craft_print::command_preview(&job).map_err(other)?) } else { Value::Null };
     let pdf_path = match output {
         Some(path) => {
             write_file(&path, &pdf)?;
@@ -1173,27 +1462,113 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
         None => None,
     };
     let mut sent = false;
+    let mut cancelled = false;
+    let mut used_system_dialog = system_dialog;
     let mut spool = Value::Null;
     let mut backend = Value::Null;
-    if send && !dry {
-        require_printing_enabled()?;
-        let print_job = PrintJob {
-            printer: job.printer.clone(),
-            copies,
-            title: doc.name.clone(),
-            server: p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string),
-            paper: (pw, ph),
-            landscape: p.get("orientation").and_then(Value::as_str) == Some("landscape"),
-            pdf,
-        };
-        let (where_, via) = spool_job(spooler, &print_job, &job)?;
-        spool = json!(where_);
-        backend = json!(via);
-        sent = true;
+    if (send || system_dialog) && !dry {
+        if system_dialog {
+            let open = dialog.ok_or_else(|| other("the system print dialog is unavailable in this environment"))?;
+            let settings = SystemPrintSettings {
+                title: job.title.clone(),
+                printer: job.printer.clone(),
+                copies: job.copies,
+                collate: job.collate,
+                duplex: job.duplex.map(|duplex| match duplex {
+                    craft_print::Duplex::Off => SystemPrintDuplex::Simplex,
+                    craft_print::Duplex::LongEdge => SystemPrintDuplex::LongEdge,
+                    craft_print::Duplex::ShortEdge => SystemPrintDuplex::ShortEdge,
+                }),
+                paper: (pw, ph),
+                landscape: p.get("orientation").and_then(Value::as_str) == Some("landscape"),
+                driver_options: job.options.clone(),
+                driver_settings: p.get("printerSettings").and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_string),
+                grayscale: job.grayscale,
+                raster_dpi: (f64::from(doc.resolution_dpi) / scale).clamp(96.0, 600.0),
+            };
+            match open(&pdf, &settings).map_err(other)? {
+                SystemPrintOutcome::Printed => {
+                    spool = json!("system-dialog");
+                    backend = json!("system-dialog");
+                    sent = true;
+                }
+                SystemPrintOutcome::Cancelled => cancelled = true,
+                SystemPrintOutcome::Unavailable => {
+                    require_printing_enabled()?;
+                    let print_job = PrintJob {
+                        printer: job.printer.clone(),
+                        copies,
+                        title: doc.name.clone(),
+                        server: p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string),
+                        paper: (pw, ph),
+                        landscape: p.get("orientation").and_then(Value::as_str) == Some("landscape"),
+                        collate: job.collate,
+                        duplex: job.duplex,
+                        options: job.options.clone(),
+                        pdf: pdf.clone(),
+                    };
+                    let (where_, via) = spool_job(spooler, &print_job, &job)?;
+                    spool = json!(where_);
+                    backend = json!(via);
+                    sent = true;
+                    used_system_dialog = false;
+                }
+            }
+        } else if send {
+            require_printing_enabled()?;
+            let print_job = PrintJob {
+                printer: job.printer.clone(),
+                copies,
+                title: doc.name.clone(),
+                server: p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string),
+                paper: (pw, ph),
+                landscape: p.get("orientation").and_then(Value::as_str) == Some("landscape"),
+                collate: job.collate,
+                duplex: job.duplex,
+                options: job.options.clone(),
+                pdf,
+            };
+            let (where_, via) = spool_job(spooler, &print_job, &job)?;
+            spool = json!(where_);
+            backend = json!(via);
+            sent = true;
+        }
     }
-    Ok(
-        json!({"pdf": pdf_path, "bytes": pdf_len, "paper": [pw, ph], "imageRect": [x, y, w, h], "emulsionDown": emulsion_down, "bleed": marks.bleed / 72.0, "scale": scale * 100.0, "copies": copies, "command": command, "sent": sent, "spooler": spool, "backend": backend, "color": color}),
-    )
+    let duplex_name = match job.duplex {
+        None => "printerDefault",
+        Some(craft_print::Duplex::Off) => "simplex",
+        Some(craft_print::Duplex::LongEdge) => "longEdge",
+        Some(craft_print::Duplex::ShortEdge) => "shortEdge",
+    };
+    Ok(json!({
+        "pdf": pdf_path,
+        "bytes": pdf_len,
+        "paper": [pw, ph],
+        "imageRect": [x, y, w, h],
+        "emulsionDown": emulsion_down,
+        "bleed": marks.bleed / 72.0,
+        "rotateImage": rotate_image,
+        "scale": scale * 100.0,
+        // The system dialog is authoritative and does not report its final choices back on every
+        // platform. Avoid presenting PhotoCraft's initial values as the settings that printed.
+        "printer": if used_system_dialog { Value::Null } else { json!(job.printer) },
+        "copies": if used_system_dialog { Value::Null } else { json!(copies) },
+        "collate": if used_system_dialog { Value::Null } else { json!(job.collate) },
+        "duplex": if used_system_dialog { Value::Null } else { json!(duplex_name) },
+        "grayscale": job.grayscale,
+        "driverOptions": if used_system_dialog {
+            Value::Null
+        } else {
+            json!(job.options.iter().map(|(key, value)| json!([key, value])).collect::<Vec<_>>())
+        },
+        "command": command,
+        "systemDialog": used_system_dialog,
+        "cancelled": cancelled,
+        "sent": sent,
+        "spooler": spool,
+        "backend": backend,
+        "color": color
+    }))
 }
 
 /// Windows prints a PDF through Windows.Data.Pdf.dll and sets its options through the Print
@@ -1269,11 +1644,29 @@ fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
         && page.label.as_deref().is_none_or(str::is_empty)
 }
 
+/// An explicit simplex/duplex request; `None` preserves the printer's default.
+fn requested_duplex(p: &Value) -> Option<craft_print::Duplex> {
+    match p.get("duplex").and_then(Value::as_str) {
+        Some("simplex") => Some(craft_print::Duplex::Off),
+        Some("longEdge") => Some(craft_print::Duplex::LongEdge),
+        Some("shortEdge") => Some(craft_print::Duplex::ShortEdge),
+        _ => None,
+    }
+}
+
 /// Where the settings of the last print are kept in Preferences' remembered dialog settings.
 pub const REMEMBERED: &str = "file.print";
 
-/// Print One Copy repeats these, and Print opens with them. They are kept in the preferences as
-/// well, so they survive a relaunch, as Photoshop's do (#7410).
+/// Applies the tighter Windows direct-print paper limit without reducing portable PDF exports.
+fn validate_spool_paper(paper: (f64, f64), backend: Option<craft_print::Backend>, cmd: &str) -> Result<()> {
+    // craft-print's Windows DEVMODE transport is bounded to 128 inches per side.
+    // Saving a PDF still allows the PDF 1.4 limit of 200 inches on every platform.
+    if backend == Some(craft_print::Backend::WindowsPdf) && (paper.0 > 9216.0 || paper.1 > 9216.0) {
+        return Err(bad(cmd, "Windows direct printing supports paper up to 128 inches per side; save a PDF instead"));
+    }
+    Ok(())
+}
+
 pub fn remember_print(s: &mut Session, p: &Value) {
     let mut remembered = p.clone();
     if let Some(o) = remembered.as_object_mut() {
@@ -1284,6 +1677,7 @@ pub fn remember_print(s: &mut Session, p: &Value) {
         // The driver's printable area belongs to the printer and paper chosen now: the dialog
         // reads it again, and a later print to PDF or another printer must not inherit it.
         o.remove("printable");
+        o.remove("systemDialog");
     }
     let kept = remembered.clone();
     s.prefs.edit(|prefs| {
@@ -1381,7 +1775,7 @@ fn settings_for_layout(
     Ok((Some(turned), page))
 }
 
-/// The page's image as 8-bit RGB rows (gray expanded), mirrored for Emulsion Down.
+/// The page's image as 8-bit RGB rows (gray expanded), rotated and mirrored as previewed.
 pub fn page_rgb(page: &PrintPage) -> Result<Vec<u8>> {
     let img = &page.image;
     let (w, h) = (img.width as usize, img.height as usize);
@@ -1394,8 +1788,27 @@ pub fn page_rgb(page: &PrintPage) -> Result<Vec<u8>> {
     if row == 0 || row.checked_mul(h) != Some(rgb.len()) {
         return Err(other("nothing to print"));
     }
+    if page.rotate_image {
+        let len = rgb.len();
+        let mut rotated = vec![0; len];
+        for (y, source_row) in rgb.chunks_exact(row).enumerate() {
+            for (x, pixel) in source_row.chunks_exact(3).enumerate() {
+                let target = ((w - 1 - x) * h + y) * 3;
+                let Some(end) = target.checked_add(3) else {
+                    return Err(other("print image is too large"));
+                };
+                let Some(slot) = rotated.get_mut(target..end) else {
+                    return Err(other("print image is too large"));
+                };
+                slot.copy_from_slice(pixel);
+            }
+        }
+        rgb = rotated;
+    }
     if page.emulsion_down {
-        for row in rgb.chunks_exact_mut(row) {
+        let output_width = if page.rotate_image { h } else { w };
+        let output_row = output_width.checked_mul(3).ok_or_else(|| other("print image is too large"))?;
+        for row in rgb.chunks_exact_mut(output_row) {
             row.as_chunks_mut::<3>().0.reverse();
         }
     }
@@ -1420,7 +1833,8 @@ fn print_windows(page: &PrintPage, p: &Value, title: &str, copies: u32) -> Resul
         return Err(other("the driver paper or orientation differs from the print layout; choose the matching paper in Print Settings before printing"));
     }
     let rgb = page_rgb(page)?;
-    let image = craft_print::rgb::RgbImage { width: page.image.width, height: page.image.height, data: &rgb };
+    let (image_width, image_height) = if page.rotate_image { (page.image.height, page.image.width) } else { (page.image.width, page.image.height) };
+    let image = craft_print::rgb::RgbImage { width: image_width, height: image_height, data: &rgb };
     let rect = page_rect_top_left(page);
     let primitives = windows_marks::primitives(page.marks, rect);
     let color_policy = match p.get("colorHandling").and_then(Value::as_str) {
@@ -1533,6 +1947,7 @@ fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     q["copies"] = json!(1);
+    q["systemDialog"] = json!(false);
     do_print(s, &q, "file.printOneCopy")
 }
 
@@ -1816,8 +2231,7 @@ pub fn specs() -> Vec<CommandSpec> {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: $sc, params: $params, enabled: $enabled, journal: true, run: $run }
         };
     }
-    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
-
+    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (system default),"copies":1..999=1,"collate":bool=true,"duplex":"printerDefault|simplex|longEdge|shortEdge"="printerDefault","grayscale":bool=false,"driverOptions":{PPD keyword:string}? (CUPS driver settings),"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7|c5"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","autoRotate":bool=true (rotate artwork counterclockwise by 90 degrees when its orientation differs from the page),"center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"systemDialog":bool=false (desktop shell only; confirm in the OS dialog),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, rotateImage, printer, copies, collate, duplex, grayscale, driverOptions, command:diagnostic array|null, systemDialog, cancelled, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal|system-dialog"|null}"##;
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
         CommandSpec {
