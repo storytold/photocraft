@@ -90,9 +90,11 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     {
         return Some(crate::i18n::fmt(tl!(template), &[("tool", name)]));
     }
-    // Classic gradient in an Indexed Color document (#17536): alert on press, nothing drawn.
+    // Classic gradient on pixels in an Indexed Color document (#17536): alert on press, nothing drawn. A mask or
+    // channel target is not measured and keeps today's behaviour.
     if tool == Tool::Gradient
         && app.ui.tool_options.gradient_classic
+        && pixels_target(&crate::canvas::paint_target(app))
         && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
     {
         return Some(crate::i18n::fmt(tl!(INDEXED), &[("tool", tl!("gradient tool"))]));
@@ -439,5 +441,21 @@ mod gradient_classic_indexed_alert_tests {
         refused(&mut app, ALERT);
         assert!(alerts(&app).is_empty());
         assert_eq!(steps(&app), 0, "no History state added");
+    }
+
+    #[test]
+    fn classic_gradient_on_a_targeted_mask_in_indexed_gets_no_alert() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let mut doc = Document::with_background("idx", Size::new(64, 64), ColorMode::Indexed, SampleType::U8, Color::WHITE);
+        doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+        app.session.add_document(doc, None);
+        app.run("layer.new.layer", serde_json::json!({})).unwrap();
+        app.ui.tool = Tool::Gradient;
+        app.ui.tool_options.gradient_classic = true;
+        app.sync_views();
+        assert_eq!(alert(&app, Tool::Gradient, false).as_deref(), Some(ALERT), "pixels are refused");
+        app.run("layer.layerMask.revealAll", serde_json::json!({})).unwrap();
+        app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
+        assert_eq!(alert(&app, Tool::Gradient, false), None, "a mask target keeps today's behaviour");
     }
 }
