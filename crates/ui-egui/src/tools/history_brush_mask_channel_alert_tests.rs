@@ -2,9 +2,9 @@ use egui::Modifiers;
 use photocraft_engine::retouch_cmds::{HISTORY_BRUSH_MISSING_CHANNEL, HISTORY_BRUSH_MISSING_LAYER};
 use serde_json::{Value, json};
 
-use super::brush_refusal_alert_tests::{alerts, app, steps};
 use crate::canvas::{ToolEvent, tool_event};
 use crate::control::{ControlRequest, Reply, handle};
+use crate::tools::brush_refusal::brush_refusal_alert_tests::{alerts, app, steps};
 use crate::{PhotocraftApp, Tool};
 
 fn assert_canvas_alert(app: &mut PhotocraftApp, expected: &str) {
