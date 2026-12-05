@@ -107,6 +107,8 @@ pub(crate) struct CanvasTools {
     /// The document and canvas a running gesture began on: the canvas pass ends it with `tool_changed` once another
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
+    /// The active document which an inactive Eyedropper gesture deliberately left active.
+    inactive_eyedropper_from: Option<u64>,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -140,6 +142,7 @@ impl Default for CanvasTools {
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
+            inactive_eyedropper_from: None,
             #[cfg(test)]
             frames: None,
             #[cfg(test)]
@@ -719,6 +722,12 @@ fn with_rig<R>(
 /// the picture of the same pass. Tools are active only on the document's own canvas (`CanvasHost::primary`).
 pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out: &ToolPass, shown: BodyShown) -> ToolHostResponse {
     let ctx = ui.ctx().clone();
+    let scoped_eyedropper = super::sampling::has_inactive_source(app);
+    if app.ui.tool == Tool::Eyedropper && app.session.active_index() != Some(host.idx) && !scoped_eyedropper {
+        // Let the pane or window activate the document without running the Eyedropper.
+        // The host still records the view and reports ordinary secondary context requests.
+        return ToolHost::new().run(ui, out, &mut NoTool);
+    }
     let primary = host.is_primary(app);
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
@@ -764,8 +773,14 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         craft::ui::runtime::frame::request_repaint(&ctx);
     }
     match response.gesture {
-        Some(GesturePhase::Begin) => tools.gesture_on = app.session.documents().get(host.idx).map(|state| (state.doc.id.0, host)),
-        Some(GesturePhase::Commit | GesturePhase::Cancel) => tools.gesture_on = None,
+        Some(GesturePhase::Begin) => {
+            tools.gesture_on = app.session.documents().get(host.idx).map(|state| (state.doc.id.0, host));
+            tools.inactive_eyedropper_from = if scoped_eyedropper { app.session.active().map(|state| state.doc.id.0) } else { None };
+        }
+        Some(GesturePhase::Commit | GesturePhase::Cancel) if tools.gesture_on.is_none_or(|(_, owner)| owner == host) => {
+            tools.gesture_on = None;
+            tools.inactive_eyedropper_from = None;
+        }
         _ => {}
     }
     after_run(app, &mut tools, &response);
@@ -795,10 +810,27 @@ pub(crate) fn claimed_regions(app: &mut PhotocraftApp, ctx: &egui::Context, host
 /// button is down. Call it at the start of the canvas pass of the active document.
 pub(crate) fn end_foreign_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, shown: u64) {
     let Some((started, host)) = app.canvas_tools.gesture_on else { return };
+    if app.canvas_tools.inactive_eyedropper_from == Some(shown) && inactive_eyedropper_owns(app, host) {
+        return;
+    }
     if started != shown {
         app.canvas_tools.gesture_on = None;
+        app.canvas_tools.inactive_eyedropper_from = None;
         tool_changed(app, ctx, host);
     }
+}
+
+/// A held inactive Eyedropper drag retains its source even after the pointer or modifiers move.
+pub(super) fn inactive_eyedropper_owns(app: &PhotocraftApp, host: CanvasHost) -> bool {
+    app.ui.tool == Tool::Eyedropper
+        && !app.dialog_open()
+        && app.canvas_tools.inactive_eyedropper_from.is_some()
+        && app.canvas_tools.inactive_eyedropper_from == app.session.active().map(|state| state.doc.id.0)
+        && app
+            .canvas_tools
+            .gesture_on
+            .is_some_and(|(doc, owner)| owner == host && app.session.documents().get(host.idx).is_some_and(|state| state.doc.id.0 == doc))
+        && ToolHost::in_gesture(app.ctx(), host.canvas_id())
 }
 
 /// What the app does with a finished pass of the host: each family takes its gesture's events (the painting family
@@ -847,6 +879,7 @@ pub(crate) fn tool_changed(app: &mut PhotocraftApp, ctx: &egui::Context, host: C
 pub(crate) fn cancel_document_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, doc: photocraft_doc::DocId) {
     let Some((_, host)) = app.canvas_tools.gesture_on.filter(|(owner, _)| *owner == doc.0) else { return };
     app.canvas_tools.gesture_on = None;
+    app.canvas_tools.inactive_eyedropper_from = None;
     if ToolHost::in_gesture(ctx, host.canvas_id()) {
         tool_changed(app, ctx, host);
     }
