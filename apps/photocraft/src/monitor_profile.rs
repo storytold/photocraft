@@ -268,14 +268,17 @@ public static class PcDisplay {
       string icc = "";
       string profile = "";
       try {
-        string path = ProfilePath(MonitorKey(dd.DeviceName));
-        if (path == null) path = DefaultProfilePath(dd.DeviceName);
+        string assigned;
+        string path = ProfilePath(MonitorKey(dd.DeviceName), out assigned);
+        // Only a display with no profile assigned takes the Windows default: an assigned one
+        // that is missing must still show as unusable.
+        if (path == null && assigned == null) path = DefaultProfilePath(dd.DeviceName);
+        if (path == null) path = assigned;
         if (path != null) {
-          string encoded = ReadIcc(path);
-          if (encoded != null) {
-            icc = encoded;
-            profile = Path.GetFileName(path);
-          }
+          // Named even when it can't be read, so the fallback says which profile failed.
+          profile = Path.GetFileName(path);
+          string encoded = File.Exists(path) ? ReadIcc(path) : null;
+          if (encoded != null) icc = encoded;
         }
       } catch {
       }
@@ -297,7 +300,10 @@ public static class PcDisplay {
     return adapter;
   }
 
-  static string ProfilePath(string device) {
+  // The assigned profile's file, if it exists; `assigned` is the first profile WCS names, even
+  // when its file is missing.
+  static string ProfilePath(string device, out string assigned) {
+    assigned = null;
     const uint CLASS_MONITOR = 0x6D6E7472;
     bool perUser;
     uint[] scopes = WcsGetUsePerUserProfiles(device, CLASS_MONITOR, out perUser) && perUser
@@ -316,6 +322,7 @@ public static class PcDisplay {
           if (string.IsNullOrEmpty(root)) root = "C:\\Windows";
           found = Path.Combine(Path.Combine(root, "System32\\spool\\drivers\\color"), found);
         }
+        if (assigned == null) assigned = found;
         if (File.Exists(found)) return found;
       } finally {
         Marshal.FreeHGlobal(mem);
@@ -753,14 +760,18 @@ mod tests {
             let displays = parse_reply_top_left(&reply).expect("Windows returned display rows");
             assert!(displays.iter().all(|d| d.frame.iter().all(|v| v.is_finite())));
             // A display with no profile of its own is shown in the profile Windows uses for it,
-            // not reported as unprofiled (#20939); the canvas must be able to use that profile.
+            // not reported as unprofiled (#20939), and the canvas can use the Windows default. A
+            // display whose assigned profile can't be read still names it (and falls back).
             use photocraft_engine::color_cmds::ColorExt;
-            let ids: Vec<u32> = displays.iter().map(|d| d.id).collect();
+            let rows: Vec<(u32, Option<String>, bool)> = displays.iter().map(|d| (d.id, d.profile_name.clone(), d.icc.is_some())).collect();
             let mut session = photocraft_engine::Session::new();
             session.color_mut().set_displays(Ok(displays));
-            for id in ids {
-                let st = session.color().monitor_status_for(Some(id));
-                assert_eq!(st.source, "auto", "display {id}: {:?}", st.reason);
+            for (id, profile, has_icc) in rows {
+                let profile = profile.unwrap_or_else(|| panic!("display {id} has no profile, not even the Windows default"));
+                if has_icc && profile.eq_ignore_ascii_case("sRGB Color Space Profile.icm") {
+                    let st = session.color().monitor_status_for(Some(id));
+                    assert_eq!(st.source, "auto", "display {id}: {:?}", st.reason);
+                }
             }
         }
     }
