@@ -15,6 +15,7 @@
 //! and Smoothing treat them like any other stroke points.
 
 use craft::behavior::kurbo::{Point, Rect};
+use craft::behavior::{Cursor, PaintedCursor};
 use craft::ui::canvas_controls::StraightLinePreview;
 use craft::ui::canvas_controls::brush::TipCell;
 use craft::ui::contract::Show as _;
@@ -217,11 +218,24 @@ pub(crate) fn show_line_preview(ui: &mut egui::Ui, app: &crate::PhotocraftApp, p
         return;
     }
     StraightLinePreview::new(tl!("Line preview"), Point::new(from[0], from[1]), pointer).show(ui);
-    if preview_shows_footprint(app.session.prefs().cursors.painting, app.caps_lock) {
+    if line_preview_footprint(app) {
         let half = f64::from(app.session.tools.brush.size) / 2.0;
         let cell = Rect::new(pointer.x - half, pointer.y - half, pointer.x + half, pointer.y + half);
         TipCell::new(cell, true).show(ui);
     }
+}
+
+/// Whether the line preview draws the brush footprint at the pointer. Precise + Caps Lock normally shows the tip ring,
+/// but the cursor falls back to the crosshair when the tip's outline fits inside the crosshair's reach on screen (a
+/// small round tip, #20752); the footprint then follows the cursor the canvas actually shows, so the two cannot
+/// disagree.
+fn line_preview_footprint(app: &crate::PhotocraftApp) -> bool {
+    use photocraft_engine::prefs::PaintingCursor;
+    let painting = app.session.prefs().cursors.painting;
+    if painting == PaintingCursor::Precise && app.caps_lock {
+        return matches!(app.canvas_tools.shown_cursor.as_ref(), Some(Cursor::Painted(PaintedCursor::PreciseCrosshair | PaintedCursor::Crosshair)));
+    }
+    preview_shows_footprint(painting, app.caps_lock)
 }
 
 /// Whether the line preview draws the brush footprint: only while the painting cursor shows no tip. Caps Lock swaps
@@ -255,6 +269,30 @@ mod tests {
         assert!(!preview_shows_footprint(PaintingCursor::Precise, true), "the cursor already shows the tip");
         assert!(preview_shows_footprint(PaintingCursor::Standard, true), "Standard + Caps Lock is the crosshair");
         assert!(!preview_shows_footprint(PaintingCursor::NormalTip, true));
+    }
+
+    /// Under Precise + Caps Lock a round brush shows the ring unless its outline fits inside the crosshair's reach, and
+    /// the line preview draws the footprint exactly when the cursor shows no ring (#20752).
+    #[test]
+    fn precise_caps_lock_footprint_follows_the_round_tip_cursor() {
+        use crate::guide_cursor_tests::{harness, hover};
+        use craft::ui::runtime::windows::WindowHost;
+        let mut shown = Vec::new();
+        for size in [2.0_f32, 400.0] {
+            let mut h = harness(Tool::Brush);
+            h.state_mut().run("prefs.set", json!({"path": "cursors.painting", "value": "precise"})).unwrap();
+            h.state_mut().session.tools.brush.size = size;
+            WindowHost::of(&h.ctx).set_caps_lock(Some(true));
+            hover(&mut h, 90.0, 150.0, egui::Modifiers::NONE);
+            hover(&mut h, 100.0, 150.0, egui::Modifiers::NONE);
+            let app = h.state();
+            assert!(app.caps_lock, "Caps Lock reaches the app");
+            let cursor = app.canvas_tools.last_response.as_ref().and_then(|r| r.cursor.clone()).expect("the tool cursor over the canvas");
+            let ring = matches!(cursor, Cursor::Painted(PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. }));
+            assert_eq!(line_preview_footprint(app), !ring, "size {size}: footprint shown iff the cursor shows no ring ({cursor:?})");
+            shown.push(ring);
+        }
+        assert_eq!(shown, [false, true], "the small tip falls back to the crosshair, the big one keeps its ring");
     }
 
     #[test]
