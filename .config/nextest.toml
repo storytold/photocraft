@@ -145,7 +145,7 @@ filter = '''
   (package(photocraft-gpu) & test(=camera_raw::clarity_texture_and_dehaze_with_shadows_highlights_and_per_pixel_stages)) |
   (package(photocraft-engine-paint) & test(=cmd::retouch_cmds::content_aware_move::tests::a_coarse_preview_keeps_a_faint_sparse_selection)) |
   (package(photocraft-engine) & test(=crop_content_aware_layers::unmeasured_active_targets_and_delete_off_keep_the_legacy_target)) |
-  (package(photocraft-engine-paint) & test(/^cmd::retouch_cmds::content_aware_move::color_tests::/)) |
+  (package(photocraft-engine-paint) & test(/^cmd::retouch_cmds::content_aware_move::color_tests::(color_|a_brightness_change_|a_flat_patch_)/)) |
   (package(photocraft-ui-egui) & test(=tools::type_tool::canvas_tests::every_paragraph_box_handle_resizes_the_box_with_snapping_on)) |
   (package(photocraft-ui-egui) & test(=gpu_tests::checker_canvas::pixel_grid_is_solid_and_visible_gpu_2x)) |
   (package(photocraft-engine-paint) & test(=cmd::retouch_cmds::tests::content_aware_move_coarse_preview_handles_transform_extend_and_limits)) |
