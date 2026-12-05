@@ -431,6 +431,8 @@ impl PhotocraftApp {
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
         // without a newer revision is a reopened document, even with the same ID.
         let document = self.session.active().map(|st| (st.doc.id, st.revision, std::sync::Arc::downgrade(&st.doc)));
+        // The document that was active before this sync, which a new document opens next to (#19797).
+        let previous = self.path_document.as_ref().map(|(id, ..)| *id);
         // Crop's Fill goes back to its default entry when another document that was already open
         // becomes active (a tab switch, or closing the active one), as in the reference
         // application. A new or opened document isn't in `view_docs` yet, so it keeps the setting,
@@ -478,6 +480,12 @@ impl PhotocraftApp {
         }
         self.ui.views = views.into_iter().map(Option::unwrap_or_default).collect();
         canvas::document_windows::sync_documents(self, &ids);
+        if self.session.prefs().workspace.open_documents_as_tabs
+            && let Some(previous) = previous
+        {
+            let new_docs: Vec<DocId> = ids.iter().filter(|id| !self.view_docs.contains(id)).copied().collect();
+            canvas::document_windows::join_active_window(self, previous, &new_docs);
+        }
         if !self.session.prefs().workspace.open_documents_as_tabs {
             let new_docs: Vec<DocId> = ids.iter().filter(|id| !self.view_docs.contains(id)).copied().collect();
             let ctx = self.ctx().clone();
@@ -533,8 +541,8 @@ fn without_wrapper(before: &str) -> &str {
 }
 
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
-/// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681) and a
-/// filter greyed on a locked layer,
+/// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
+/// filter greyed on a locked layer and Content-Aware Fill's output into a locked layer (#20560),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
 /// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. Global Light's and the
@@ -543,16 +551,21 @@ fn without_wrapper(before: &str) -> &str {
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
+    use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
-    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED].into_iter().find_map(|reason| {
-        let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
-        let text = match reason {
-            GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
-            LAYER_LOCKED => tl!("the layer is locked"),
-            _ => tl!(reason),
-        };
-        Some(format!("{}{text}", without_wrapper(before)))
-    })
+    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED, CAF_LOCKED_OUTPUT, CAF_LOCKED_GROUP]
+        .into_iter()
+        .find_map(|reason| {
+            let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
+            let text = match reason {
+                GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
+                LAYER_LOCKED => tl!("the layer is locked"),
+                CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill can only output to a new layer"),
+                CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
+                _ => tl!(reason),
+            };
+            Some(format!("{}{text}", without_wrapper(before)))
+        })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
