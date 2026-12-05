@@ -110,8 +110,8 @@ fn the_line_reads_against_the_highlighted_row_in_every_theme() {
         let at = row(&h, "Upper");
         let backdrop = rects(&h)
             .into_iter()
-            .filter(|r| r.fill.a() == 255 && r.rect.contains_rect(active) && at.expand(2.0).contains_rect(r.rect.shrink(1.0)))
-            .last()
+            .rev()
+            .find(|r| r.fill.a() == 255 && r.rect.contains_rect(active) && at.expand(2.0).contains_rect(r.rect.shrink(1.0)))
             .map(|r| r.fill)
             .unwrap_or_else(|| panic!("{}: no row fill under the thumbnail", theme.id().as_str()));
         let ratio = contrast(line, backdrop);
