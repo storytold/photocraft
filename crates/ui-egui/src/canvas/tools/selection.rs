@@ -607,8 +607,12 @@ impl CanvasTool for SelectionPass<'_> {
         self.with(|t| t.autoscrolls())
     }
 
+    /// The Magnetic Lasso traces with no button down, so while its outline is open a hover near the canvas edge scrolls
+    /// toward it, as the Polygonal Lasso's does (#17239). craft-libs' Magnetic Lasso does not ask for it yet; this goes
+    /// once it does.
     fn autoscrolls_on_hover(&self) -> bool {
-        self.with(|t| t.autoscrolls_on_hover())
+        let magnetic_open = self.which == Which::Magnetic && matches!(self.state.borrow().magnetic.phase(), SelectPhase::Outline { .. });
+        magnetic_open || self.with(|t| t.autoscrolls_on_hover())
     }
 
     fn view_only(&self) -> bool {
