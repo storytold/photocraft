@@ -164,6 +164,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "paragraph" => version(app, (type_defaults(app), text_target(app))),
         "glyphs" => version(app, (text_target(app), crate::type_tool::families_key())),
         "color" | "swatches" | "gradients" | "gradientEditor" => version(app, colours(app)),
+        #[cfg(not(target_arch = "wasm32"))]
+        "timelapse" => version(app, crate::timelapse::ui_rev(app)),
         _ => version(app, ()),
     }
 }

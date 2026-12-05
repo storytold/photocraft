@@ -42,6 +42,7 @@ pub mod new_layer;
 mod param_check;
 pub use param_check::is_incomplete;
 pub mod param_schema;
+pub mod pixel_commits;
 pub mod pixel_fill;
 mod pixels;
 pub mod prefs;
@@ -218,6 +219,10 @@ pub struct Session {
     /// Admitted document identities in opening order, independent of visual-tab reordering.
     open_document_order: Vec<photocraft_doc::DocId>,
     active: Option<usize>,
+    /// Opt-in commit-time pixel notifications for observers such as the timelapse recorder.
+    pixel_commits_enabled: bool,
+    pixel_commits: std::collections::VecDeque<crate::pixel_commits::PixelCommit>,
+    pixel_commits_last: std::collections::HashMap<photocraft_doc::DocId, u64>,
     /// Monotonic counter, bumped whenever a different document becomes active (including a
     /// switch away and back inside one pass). UI work that must not cross documents (control
     /// screenshots, automation input) binds to it.
