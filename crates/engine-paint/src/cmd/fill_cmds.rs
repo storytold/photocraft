@@ -293,7 +293,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             s.edit("Fill", |doc, _| {
                 let sel = doc.selection.clone();
                 if inks {
-                    let blend = Blend { mode, opacity, keep_alpha: false, restore, threshold: false };
+                    let blend = Blend { mode, opacity, keep_alpha: false, restore, threshold: false, mask_target: false };
                     // A pattern reaches the first ink only; the others come out white, as the reference fills them.
                     let white = Source::Color([1.0; 4]);
                     for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
@@ -303,8 +303,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                     return Ok(());
                 }
                 let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
+                let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
                 let pre = table.as_ref().map(|_| surf.clone());
-                blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore, threshold })?;
+                blend_into(surf, area, &source, sel.as_ref(), Blend { mode, opacity, keep_alpha: preserve || lock, restore, threshold, mask_target })?;
                 if bitmap {
                     snap_black_white(surf, area, sel.as_ref())?;
                 }
@@ -576,6 +577,9 @@ mod duotone_grey_value_tests;
 #[cfg(test)]
 #[path = "../fill_quick_mask_mode_gray_tests.rs"]
 mod fill_quick_mask_mode_gray_tests;
+
+#[cfg(test)]
+mod target_kind_rounding_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
