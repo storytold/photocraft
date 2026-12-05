@@ -7,10 +7,11 @@ use super::{
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
-pub const SECTIONS: [(&str, &str); 18] = [
+pub const SECTIONS: [(&str, &str); 19] = [
     ("general", "General"),
     ("interface", "Interface"),
     ("workspace", "Workspace"),
+    ("notifications", "Notifications"),
     ("tools", "Tools"),
     ("historyLog", "History Log"),
     ("fileHandling", "File Handling"),

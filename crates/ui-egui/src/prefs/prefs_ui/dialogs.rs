@@ -293,7 +293,11 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
             return;
         }
     };
-    let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
+    // The reference application's page order, with Notifications between Workspace and Tools (#17388); the
+    // framework has no such standard page, so the app adds it to its list.
+    let mut pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
+    let after = pages.iter().position(|page| page.id == "workspace").unwrap_or(pages.len());
+    pages.insert(after + 1, PageInfo::new("notifications", "Notifications"));
     let doc = doc.pages(pages).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
@@ -477,3 +481,7 @@ mod find_replace_empty_tests {
 #[cfg(test)]
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
+
+#[cfg(test)]
+#[path = "notifications_page_tests.rs"]
+mod notifications_page_tests;
