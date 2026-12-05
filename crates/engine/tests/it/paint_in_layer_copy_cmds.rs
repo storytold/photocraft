@@ -339,7 +339,7 @@ fn a_copied_group_cannot_nest_the_destination_past_the_group_depth_limit() {
     use photocraft_doc::{Layer, MAX_GROUP_DEPTH};
     let (mut s, paint) = two_docs(40, 30, 8);
     // A group in the source, and a destination whose active layer sits at the deepest legal level.
-    s.execute("layer.groupLayers", json!({"layers": [paint.0]})).unwrap();
+    s.execute("layer.groupLayers", json!({"layer": paint.0})).unwrap();
     let group = s.active().unwrap().active_layer.unwrap();
     s.set_active(1);
     let mut inner = None;
