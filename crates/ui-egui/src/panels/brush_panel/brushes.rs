@@ -243,7 +243,12 @@ pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>
             BrushPick::Import => {
                 let _ = crate::preset_files_ui::import_brushes(app);
             }
-            BrushPick::OpenSettings => {}
+            BrushPick::OpenSettings => {
+                let ctx = app.ctx().clone();
+                if let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.brushSettings", serde_json::json!({})) {
+                    app.ui.status = e;
+                }
+            }
             _ => {}
         }
     }
@@ -369,3 +374,7 @@ fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[
         }
     }
 }
+
+#[cfg(test)]
+#[path = "brushes_settings_tab_tests.rs"]
+mod brushes_settings_tab_tests;
