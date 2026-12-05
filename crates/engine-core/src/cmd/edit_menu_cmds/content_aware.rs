@@ -18,11 +18,26 @@ pub(super) fn can_caf(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Content-Aware Fill (#20560): a selection on a pixel layer, locked or not. A locked layer
-/// samples as any other; [`content_aware_fill`] refuses only an output that writes to it.
+/// samples as any other; [`content_aware_fill`] refuses only an output that writes to it. A layer
+/// in a locked group takes no output at all (#20772): the lock also covers the layer, and a new
+/// layer would land inside the group, so the row is greyed.
 pub(super) fn can_caf_workspace(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    any_pixel_layer_id(s, d.active_layer.ok_or("no active layer")?)?;
+    let id = any_pixel_layer_id(s, d.active_layer.ok_or("no active layer")?)?;
+    if group_locked(&d.doc, id) {
+        return Err(CAF_LOCKED_GROUP.into());
+    }
     has_fill_area(s)
+}
+
+/// Whether the group holding `id` has Lock All or lock pixels, its own or inherited.
+fn group_locked(doc: &Document, id: LayerId) -> bool {
+    let parent = doc.path_of(id).map(|mut path| {
+        path.pop();
+        path
+    });
+    let group = doc.locks_at(&parent.unwrap_or_default());
+    group.all || group.pixels
 }
 
 fn has_fill_area(s: &Session) -> std::result::Result<(), String> {
@@ -422,12 +437,7 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
         return Err(EngineError::Other(CAF_LOCKED_OUTPUT.into()));
     }
     // The new layer goes in the source's group, which a lock there keeps closed, as other insertions do.
-    let parent = doc.path_of(id).map(|mut path| {
-        path.pop();
-        path
-    });
-    let group = doc.locks_at(&parent.unwrap_or_default());
-    if output == "new" && (group.all || group.pixels) {
+    if output == "new" && group_locked(&doc, id) {
         return Err(EngineError::Other(CAF_LOCKED_GROUP.into()));
     }
     let p = p.clone();
