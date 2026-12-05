@@ -71,11 +71,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     }
     let mut need_warp = false;
     if let Some(t) = app.ui.transform.as_mut() {
-        for edit in edits.iter().cloned() {
-            if matches!(t.session.apply(edit, now), Some(TransformRequest::NeedWarp { .. })) {
-                need_warp = true;
-            }
-        }
+        need_warp = apply_edits(t, &edits, now);
     }
     if need_warp {
         begin::enter_warp(app, ui.ctx());
@@ -103,6 +99,22 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     // with it the picture.
     let picture = if app.transform_preview.is_some() { picture } else { Vec::new() };
     SessionShown { shown: true, snapped, picture }
+}
+
+/// Applies the edits the box's controls reported, in order, and whether one asked for the warp. The right-click
+/// menu's flips come as presets: they mirror the box as it lies on screen, like the task bar's (#19621).
+pub(super) fn apply_edits(t: &mut FreeTransform, edits: &[TransformEdit<SessionWarp>], now: f64) -> bool {
+    let mut need_warp = false;
+    for edit in edits.iter().cloned() {
+        let edit = match edit {
+            TransformEdit::Preset(preset) => TransformEdit::Preset(commit::on_screen(preset, t.session.state().angle())),
+            other => other,
+        };
+        if matches!(t.session.apply(edit, now), Some(TransformRequest::NeedWarp { .. })) {
+            need_warp = true;
+        }
+    }
+    need_warp
 }
 
 /// The pass's shows, in paint order.
