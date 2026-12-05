@@ -151,7 +151,12 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     let resolution = crate::i18n::fmt(tl!("Resolution: {dpi} pixels/inch"), &[("dpi", &f.dpi_text)]);
     Text::new(resolution).shade(Shade::Muted).show(ui);
     let modes: Vec<Entry<ColorMode>> = MODES.iter().map(|(m, label, _)| Entry::new(*m, *label)).collect();
-    let picked = Field::new(tl!("Mode")).show(ui, |ui, _| Select::new(tl!("Mode"), Bind::given(f.mode), &modes).show(ui).events).inner.unwrap_or_default();
+    // "Mode" shows in the label column; the name says which mode, so it doesn't repeat the options bar's blend Mode.
+    let picked = Field::new(tl!("Color Mode"))
+        .side(SideLabel::new().kind(LabelKind::Short(tl!("Mode").into())))
+        .show(ui, |ui, _| Select::new(tl!("Color Mode"), Bind::given(f.mode), &modes).show(ui).events)
+        .inner
+        .unwrap_or_default();
     if let Some(m) = picked.committed().cloned()
         && let Some((_, _, id)) = MODES.iter().find(|(x, _, _)| *x == m)
     {
@@ -277,7 +282,7 @@ mod tests {
     fn canvas_rows_share_the_control_column_and_fill_the_row() {
         use egui::accesskit::Role;
         let h = harness(300.0);
-        let mode = h.get_by_role_and_label(Role::ComboBox, "Mode").rect();
+        let mode = h.get_by_role_and_label(Role::ComboBox, "Color Mode").rect();
         let depth = h.get_by_role_and_label(Role::ComboBox, "Depth").rect();
         let fill = h.get_by_role_and_label(Role::ComboBox, "Fill").rect();
         for (name, r) in [("Depth", depth), ("Fill", fill)] {
@@ -289,7 +294,7 @@ mod tests {
         let y = h.get_all_by_label("Y").map(|n| n.rect()).max_by(|a, b| a.right().total_cmp(&b.right())).expect("the Y field");
         assert!((y.right() - mode.right()).abs() < 0.5, "Y ends at {} but Mode at {}", y.right(), mode.right());
         // A wider panel widens the rows instead of leaving room after them.
-        let wide = harness(420.0).get_by_role_and_label(Role::ComboBox, "Mode").rect();
+        let wide = harness(420.0).get_by_role_and_label(Role::ComboBox, "Color Mode").rect();
         assert!(wide.width() > mode.width(), "Mode stays {} wide in a wider panel", mode.width());
     }
 
