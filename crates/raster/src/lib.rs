@@ -510,16 +510,18 @@ fn copy_tile(tc: TileCoord, t: &mut Arc<Tile>, r: Rect, bytes: &[u8], w: usize, 
     Ok(())
 }
 
-/// The tiles of an interleaved write, on all cores: each writes only its own bytes.
-#[cfg(not(target_arch = "wasm32"))]
+/// Write small tile sets on the caller so they can make progress when the Rayon pool is busy.
 fn copy_tiles(tiles: &mut [(TileCoord, Arc<Tile>)], r: Rect, bytes: &[u8], w: usize, bpp: usize) -> Result<(), AllocationError> {
-    use rayon::prelude::*;
-    tiles.par_iter_mut().try_for_each(|(tc, t)| copy_tile(*tc, t, r, bytes, w, bpp))
-}
-
-/// Serial counterpart, for the web build.
-#[cfg(target_arch = "wasm32")]
-fn copy_tiles(tiles: &mut [(TileCoord, Arc<Tile>)], r: Rect, bytes: &[u8], w: usize, bpp: usize) -> Result<(), AllocationError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        // A partial tile can still need a full copy when its backing storage is shared.
+        const INLINE_TILE_BYTES: usize = 2 << 20;
+        let tile_bytes = (TILE_SIZE as usize).pow(2) * bpp;
+        if tiles.len().saturating_mul(tile_bytes) > INLINE_TILE_BYTES {
+            return tiles.par_iter_mut().try_for_each(|(tc, t)| copy_tile(*tc, t, r, bytes, w, bpp));
+        }
+    }
     tiles.iter_mut().try_for_each(|(tc, t)| copy_tile(*tc, t, r, bytes, w, bpp))
 }
 
@@ -1439,8 +1441,8 @@ impl Surface {
         }
     }
 
-    /// Fallible counterpart to [`Surface::write_interleaved`], writing the tiles on all cores
-    /// (native targets): a length that doesn't match `r` is [`AllocationError::LengthMismatch`],
+    /// Fallible counterpart to [`Surface::write_interleaved`], parallelizing larger native writes.
+    /// A length that doesn't match `r` is [`AllocationError::LengthMismatch`],
     /// not a panic, and a tile that can't be allocated stops the write with
     /// [`AllocationError::NotEnoughMemory`] (the tiles written so far keep their new pixels).
     ///
