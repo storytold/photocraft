@@ -149,6 +149,8 @@ pub struct Stylus {
     peak: f32,
     /// The pen's touch contacts in the raw input, so a held pen is no press-and-hold right click.
     pub(crate) pen_contacts: PenContacts,
+    /// Pen presses made with the barrel button become right presses (`pen_barrel`).
+    pub(crate) barrel: crate::pen_barrel::BarrelRightClick,
     /// Tilt X, tilt Y, rotation of each point of the current drag (parallel to its points).
     pub(crate) stroke: Vec<[f32; 3]>,
     /// Whether each drag point carried pen pressure, independent of its numeric value.
@@ -178,6 +180,7 @@ impl Stylus {
             time_ms: 0.0,
             peak: 0.0,
             pen_contacts: PenContacts::default(),
+            barrel: Default::default(),
             stroke: Vec::new(),
             pressure_present: Vec::new(),
             times: Vec::new(),
