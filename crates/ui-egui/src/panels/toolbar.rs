@@ -498,8 +498,9 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     }
-    // The Edit Toolbar button, or the Edit Toolbar row of the Extra Tools slot's flyout.
-    if out.edit_toolbar.as_ref().is_some_and(clicked) || out.edit_toolbar_row {
+    // A click on the Edit Toolbar button (not the release ending a hold, which opens its flyout, #17831), or the Edit
+    // Toolbar row of its flyout or of the Extra Tools slot's flyout.
+    if out.edit_toolbar_clicked || out.edit_toolbar_row {
         open_drawer(app);
     }
     if app.ui.toolbar_drawer {
