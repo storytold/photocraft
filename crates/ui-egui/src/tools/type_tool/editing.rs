@@ -317,6 +317,25 @@ pub(super) fn edit_home(app: &PhotocraftApp, ed: &TextEdit) -> Option<usize> {
     }
 }
 
+/// A horizontal point edit in a mode that uses the Type Mask look for ordinary Type.
+pub(crate) fn special_mode_mask_layer(app: &PhotocraftApp, document: usize) -> Option<LayerId> {
+    let ed = app.ui.text_edit.as_ref()?;
+    if ed.mask || !ed.created || app.session.active_index() != Some(document) || edit_home(app, ed) != Some(document) {
+        return None;
+    }
+    let doc = &app.session.documents().get(document)?.doc;
+    let id = LayerId(ed.layer);
+    let text = text_layer(doc, id)?;
+    use photocraft_doc::{
+        ColorMode,
+        text::{Orientation, TextShape},
+    };
+    (matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel)
+        && text.orientation == Orientation::Horizontal
+        && matches!(text.shape, TextShape::Point))
+    .then_some(id)
+}
+
 /// [`commit_with`] in the active document, which is the edit's own.
 fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     // Read before the tool and the layer move on below: #12050 measures the commits the user
@@ -350,10 +369,8 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         return;
     }
     // #12041: an Indexed Color or Bitmap document has no type layer to keep. The session's working
-    // layer is still edited and shown while typing, as the reference application shows it, and the
-    // commit makes what a Type Mask tool's commit makes: the glyphs become the selection and the
-    // layer goes, in the typing session's one history step - which keeps the "New Type Layer" name
-    // it was opened with, as Photoshop's state there is named.
+    // layer remains available to the editor while typing. The commit turns the glyphs into the
+    // selection and removes that layer in the typing session's one "New Type Layer" history step.
     // `photocraft_engine::type_cmds::commits_as_selection` holds the ticket's scope - the two modes
     // and the measured horizontal point text - and why the check belongs to the commit and not to
     // the `type.create` command. Three cases are not measured in these modes and keep today's
