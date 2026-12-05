@@ -97,6 +97,30 @@ fn a_layer_locked_by_its_group_gets_no_new_layer_inside_the_group() {
     }
 }
 
+/// #20772: in a locked group no output can run (the lock covers the layer, and a new layer would
+/// land in the group), so the row is greyed. A layer locked on its own keeps the row
+/// (`a_locked_pixel_layer_offers_content_aware_fill_which_fills_a_new_layer`).
+#[test]
+fn content_aware_fill_is_offered_only_when_an_output_can_run() {
+    for lock in ["all", "pixels"] {
+        for tool in [Tool::RectMarquee, Tool::Lasso] {
+            let (mut app, pixels) = document();
+            app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
+            app.run("layer.lockLayers", json!({lock: true})).unwrap();
+            app.run("layer.select", json!({"layer": pixels.0})).unwrap();
+            let before = read(&app, pixels, false);
+            let layers = app.session.active().unwrap().doc.walk().len();
+            open_menu(&mut app, tool);
+            let refusals: Vec<String> =
+                ["new", "current", "duplicate"].iter().filter_map(|output| app.run("edit.contentAwareFill", json!({"output": output})).err()).collect();
+            assert_eq!(refusals.len(), 3, "{lock} {tool:?}: no output runs in a locked group");
+            assert!(!offered(&app, "edit.contentAwareFill"), "{lock} {tool:?}: so the row is greyed");
+            assert_eq!(app.session.active().unwrap().doc.walk().len(), layers, "{lock} {tool:?}: no layer is added");
+            assert_eq!(read(&app, pixels, false), before, "{lock} {tool:?}: and the layer is unchanged");
+        }
+    }
+}
+
 #[test]
 fn a_levels_layer_offers_stroke_which_strokes_its_mask_as_fill_fills_it() {
     for tool in [Tool::RectMarquee, Tool::Lasso] {
