@@ -209,7 +209,26 @@ fn an_answer_for_a_closed_picker_is_dropped() {
     h.state_mut().framework.dialogs.cancel_by_id(&ctx, parent);
     h.run_steps(4);
     let fg = h.state().session.tools.foreground;
-    answer(&mut h, Ok(Some([1, 2, 3])));
+    // The app may have stopped listening already (the picker is gone); the late answer must change nothing either way.
+    let (_, sender) = h.state().system_picks.fake.as_ref().and_then(|fake| fake.last()).expect("a system dialog was opened");
+    let _ = sender.send(Ok(Some([1, 2, 3])));
+    h.run_steps(4);
     assert_eq!(h.state().session.tools.foreground, fg);
     assert!(h.state().framework.dialogs.stack().top().is_none(), "no dialog is left open");
+}
+
+/// A picker that closes while its system dialog is still open is not waited for: the app stops looking for the
+/// answer, so it schedules no more repaints for it.
+#[test]
+fn a_closed_pickers_open_system_dialog_is_not_waited_for() {
+    let mut h = app_harness(true, |_| {});
+    let parent = crate::layer_style::open(h.state_mut(), Some("colorOverlay")).expect("the Layer Style dialog opens");
+    h.run_steps(4);
+    crate::dialogs::layer_style::color_picker::open(h.state_mut(), parent.value(), "fx1", "color", None).expect("the picker opens");
+    h.run_steps(4);
+    assert!(!h.state().system_picks.pending.is_empty(), "the app waits for the system dialog");
+    let ctx = h.state().ctx().clone();
+    h.state_mut().framework.dialogs.cancel_by_id(&ctx, parent);
+    h.run_steps(4);
+    assert!(h.state().system_picks.pending.is_empty(), "the app still waits for a closed picker's system dialog");
 }
