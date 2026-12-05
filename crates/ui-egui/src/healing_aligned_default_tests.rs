@@ -206,6 +206,7 @@ fn pending_retouch_stroke_keeps_its_alignment_after_selection_changes() {
                 clear: false,
                 constrain: None,
                 line: false,
+                background_mouse_line: false,
             };
             crate::canvas::strokes::finish(&mut app, drag);
             assert!(!app.ui.status_error, "{}", app.ui.status);
