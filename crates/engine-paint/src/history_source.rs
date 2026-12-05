@@ -73,6 +73,9 @@ pub fn same_mode_and_depth(st: &DocState, source: &Document) -> bool {
     source.mode == st.doc.mode && source.depth == st.doc.depth
 }
 
+/// Shown by the Eraser when its history source is in another document colour mode.
+pub const ERASER_MODE_MISMATCH: &str = "Choose a history source in the current color mode to use Erase to History.";
+
 /// The History Brush's refusals after Image › Mode, with Photoshop's alert texts (#12842): only
 /// the History Brush's pairs were measured (RGB to Grayscale, a depth change, and any other mode
 /// in an Indexed Color or Bitmap document, #17841), so any other change, or both at once,
@@ -103,3 +106,7 @@ mod fill_history_mode_depth_tests;
 #[cfg(test)]
 #[path = "history_brush_indexed_bitmap_mode_alert_tests.rs"]
 mod history_brush_indexed_bitmap_mode_alert_tests;
+
+#[cfg(test)]
+#[path = "eraser_history_mode_mismatch_tests.rs"]
+mod eraser_history_mode_mismatch_tests;

@@ -14,6 +14,9 @@ pub(super) fn has_layer(s: &Session) -> std::result::Result<(), String> {
 }
 
 pub(super) fn has_pixel_layer(s: &Session) -> std::result::Result<(), String> {
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
     let l = crate::active_layer_of(s)?;
     if matches!(l.content, LayerContent::Raster(_)) {
         Ok(())
