@@ -1018,12 +1018,14 @@ class NightlySignerBranchTrustClosure(unittest.TestCase):
 
     def test_trust_closure_scan_refuses_each_route_into_an_environment(self):
         tree = app_workflows()
-        stable_branch_ref, replacements = re.subn(
-            re.escape(SHARED + "release.yml@") + r"(?:main|[0-9a-f]{40})(?=\s|$)",
-            SHARED + "release.yml@v1",
-            tree["release.yml"],
-        )
-        self.assertEqual(replacements, 1, "the negative fixture must replace the real stable caller")
+        release_yml = tree["release.yml"]
+        pattern = re.escape(SHARED + "release.yml@") + r"(?:main|[0-9a-f]{40})(?=\s|$)"
+        stable_calls = list(re.finditer(pattern, release_yml))
+        self.assertEqual(len(stable_calls), 2, "frozen producer and promotion each call stable release")
+        for call in stable_calls:
+            with self.subTest(stable_ref=call.group()):
+                unpinned = release_yml[:call.start()] + SHARED + "release.yml@v1" + release_yml[call.end():]
+                self.assertTrue(trust_closure_problems({**tree, "release.yml": unpinned}))
         bad = {
             "a workflow binds an environment": {**tree, "extra.yml": "jobs:\n  x:\n    runs-on: ubuntu-latest\n    environment: release\n"},
             "a double-quoted environment key": {**tree, "extra.yml": 'jobs:\n  x:\n    runs-on: ubuntu-latest\n    "environment": release\n'},
@@ -1052,7 +1054,6 @@ class NightlySignerBranchTrustClosure(unittest.TestCase):
             "another caller of the signer": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "nightly-release.yml@" + "a" * 40 + "\n"},
             "a signer caller on a non-main branch or tag ref": {**tree, "nightly-sign.yml": tree["nightly-sign.yml"].replace("nightly-release.yml@main", "nightly-release.yml@v1")},
             "a new stable release caller": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "release.yml@main\n"},
-            "a stable caller on a branch or tag ref": {**tree, "release.yml": stable_branch_ref},
         }
         for label, workflows in bad.items():
             with self.subTest(case=label):
