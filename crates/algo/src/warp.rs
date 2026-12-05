@@ -322,7 +322,7 @@ pub fn warp_triangles_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Option<Surface> {
-    let out = triangles(src, src_rect, verts, tris, interp, ctl, None);
+    let out = triangles(src, src_rect, verts, tris, (interp, Outline::Antialiased), ctl, None);
     (!ctl.cancelled()).then_some(out)
 }
 
