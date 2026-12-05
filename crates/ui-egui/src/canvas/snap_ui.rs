@@ -33,6 +33,8 @@ struct Key {
     /// The box a live Move-tool layer drag started from, while it runs: it joins the targets
     /// (#16855), and it changes with the drag rather than with the document.
     start: Option<[f64; 4]>,
+    /// Whether a moved box snaps to equal spacing too (#19831).
+    equal_gaps: bool,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -122,6 +124,13 @@ fn start_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
     one_layer.then_some(rect)
 }
 
+/// Whether a moved box also snaps to where it makes equal gaps with the layers beside it (#19831): a Move-tool drag of
+/// layers with Smart Guides on, as measured. A floating selection, an open Free Transform and the other tools keep
+/// today's snapping, and with Snap To › Layers off there is no layer to space from.
+fn pulls_to_equal_gaps(app: &PhotocraftApp, options: &SnapOptions, moving_pixels: Option<bool>) -> bool {
+    options.smart_guides && moving_pixels == Some(false) && app.ui.transform.is_none()
+}
+
 /// View › Snap To and View › Show › Smart Guides.
 pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     let st = &app.ui.view.snap_to;
@@ -147,13 +156,23 @@ fn grid(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> (Point, Vec2) 
     (Point::ORIGIN, Vec2::new(x, y))
 }
 
-fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[LayerId], grid: (Point, Vec2), start: Option<[f64; 4]>) -> SnapTargets {
+fn build(
+    st: &photocraft_engine::DocState,
+    options: &SnapOptions,
+    exclude: &[LayerId],
+    grid: (Point, Vec2),
+    start: Option<[f64; 4]>,
+    equal_gaps: bool,
+) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
     let guides = doc.guides.vertical.iter().map(|g| (Axis::Y, *g)).chain(doc.guides.horizontal.iter().map(|g| (Axis::X, *g)));
     // Layer and selection edges snap a box beside them too, as in the reference application: their spans only shape
     // the drawn smart guide.
     let mut t = SnapTargets::new().reach_past_spans().with_document(options, bounds, guides, Some(grid));
+    if equal_gaps {
+        t = t.pull_to_equal_gaps();
+    }
     if options.layers {
         for (_, _, l) in doc.walk() {
             if !l.visible || exclude.contains(&l.id) {
@@ -184,28 +203,38 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
 #[cfg(test)]
 fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTargets> {
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
-    targets_with_options(app, idx, exclude, options(app, doc))
+    let options = options(app, doc);
+    targets_with_options(app, idx, exclude, options, pulls_to_equal_gaps(app, &options, moving_pixels(app)))
 }
 
 /// Once a Move gesture owns the press, use its actual kind and selection to exclude targets.
 pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: SnapOptions, moving_pixels: bool) -> Arc<SnapTargets> {
     options.selection = !selection_moves(app, moving_pixels);
     let exclude = moving_set_for(app, Some(moving_pixels));
-    targets_with_options(app, idx, &exclude, options)
+    let equal_gaps = pulls_to_equal_gaps(app, &options, Some(moving_pixels));
+    targets_with_options(app, idx, &exclude, options, equal_gaps)
 }
 
 /// Build or reuse the snap targets for a document revision, options, grid and excluded layers. The
-/// same `Arc` comes back while those stay, plus a live drag's start box.
-fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions) -> Arc<SnapTargets> {
+/// same `Arc` comes back while those stay, plus a live drag's start box and whether a moved box snaps to equal spacing.
+fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions, equal_gaps: bool) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let grid = grid(app, st);
     let start = if app.session.active_index() == Some(idx) { start_box(app) } else { None };
-    let key = Key { doc: st.doc.id, revision: st.revision, options, exclude: exclude.to_vec(), grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]), start };
+    let key = Key {
+        doc: st.doc.id,
+        revision: st.revision,
+        options,
+        exclude: exclude.to_vec(),
+        grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]),
+        start,
+        equal_gaps,
+    };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
         return c.targets.clone();
     }
-    let targets = Arc::new(build(st, &options, exclude, grid, start));
+    let targets = Arc::new(build(st, &options, exclude, grid, start, equal_gaps));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
@@ -217,7 +246,8 @@ pub(crate) fn snap(app: &PhotocraftApp, idx: usize) -> Snap {
     let exclude = if active { moving_set(app) } else { Vec::new() };
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
     let options = options(app, doc);
-    Snap::new(targets_with_options(app, idx, &exclude, options), options).whole_pixels(active && pixel_grid(app))
+    let equal_gaps = active && pulls_to_equal_gaps(app, &options, moving_pixels(app));
+    Snap::new(targets_with_options(app, idx, &exclude, options, equal_gaps), options).whole_pixels(active && pixel_grid(app))
 }
 
 /// Whether the active document's points round to whole pixels: Preferences › Tools › Snap Vector Tools and
@@ -269,6 +299,9 @@ pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {
 #[cfg(test)]
 #[path = "snap_centre_line_tests.rs"]
 mod snap_centre_line_tests;
+#[cfg(test)]
+#[path = "snap_equal_spacing_snap_tests.rs"]
+mod snap_equal_spacing_snap_tests;
 #[cfg(test)]
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
