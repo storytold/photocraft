@@ -190,6 +190,12 @@ pub(crate) mod params {
         crate::actions::menu_item::FAMILY,
         crate::smart_svg_ui::family(),
         ParamFamily { check: Some(crate::workspace_ui::check_param), ..ParamFamily::new(crate::workspace_ui::owns_param, crate::workspace_ui::run_param) },
+        ParamFamily {
+            check: Some(filter_dialog::check),
+            footer: Some(filter_dialog::profile_load),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(filter_dialog::offers_profile_load, filter_dialog::run)
+        },
         ParamFamily { check: Some(filter_dialog::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(filter_dialog::owns, filter_dialog::run) },
     ];
 
@@ -313,7 +319,9 @@ pub(crate) mod params {
                 // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
                 // values OK runs.
                 let params = crate::filter_dialog::command_params(&result.key, &result.fields);
-                crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from)
+                // Refuse blank Define Pattern and Brush Preset names before checking the step.
+                let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
+                named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
             } else {
                 match family_for(&result.key).and_then(|family| family.check) {
                     Some(check) => check(app, &result),
@@ -494,7 +502,9 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     live_shape_prompt::answer,
     video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,
+    replace_vector_mask_prompt::answer,
     assign_profile_layers_alert::answer,
+    mode_change_vibrance::answer,
     preset_group_prompt::answer,
     crate::panels::preset_browser::answer_tool_preset_delete,
     open_prompt::answer_prompt,
@@ -594,6 +604,7 @@ pub fn run(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::type_panels_ui::color_picker::check(app, ui.ctx());
     palette::show(app, ui);
     crate::filter_dialog::reconcile_match_color(app);
+    adjust_dialog::feed_gradient_map_reset(app);
     filter_preview_ui::feed(app, ui.ctx());
     crate::prefs_ui::feed(app);
     raw_options_ui::poll(app);
@@ -833,6 +844,8 @@ pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;
 pub mod brush_preset_dialog;
+#[cfg(test)]
+mod brush_preset_dialog_defaults_tests;
 pub mod caf_ui;
 #[cfg(test)]
 mod calculations_preview_tests;
@@ -860,9 +873,12 @@ pub(crate) mod contact_sheet_ui;
 pub mod count_group_name_ui;
 pub mod credits;
 pub mod dds_options_ui;
+mod define_name;
 mod define_pattern_dialog;
 #[cfg(test)]
 mod define_pattern_dialog_tests;
+#[cfg(test)]
+mod define_pattern_empty_name_tests;
 pub mod delete_group_alert;
 pub mod delete_layer_prompt;
 pub mod discard_ui;
@@ -898,6 +914,7 @@ pub mod liquify_ui;
 pub mod live_shape_prompt;
 pub mod mask_trash_prompt;
 pub mod merge_channels_ui;
+pub(crate) mod mode_change_vibrance;
 pub mod new_doc_ui;
 pub mod new_group_ui;
 pub mod new_guide_ui;
@@ -914,6 +931,7 @@ pub mod preset_group_prompt;
 pub mod rasterize_prompt;
 pub(crate) mod raw_options_ui;
 pub(crate) mod replace_layer_mask_prompt;
+pub(crate) mod replace_vector_mask_prompt;
 #[cfg(test)]
 mod rotate_canvas_layout_tests;
 pub(crate) mod rotate_canvas_ui;

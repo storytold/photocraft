@@ -79,7 +79,8 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
     let face = values::face_axes(app);
     let mut font_state = fonts::font_state(app);
     let digits = values::digit_entries();
-    let mut controls = CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).digits(&digits);
+    let languages = values::language_entries();
+    let mut controls = CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).digits(&digits).languages(&languages);
     controls = controls.font_picker(font_state.source());
     if let Some(face) = &face {
         controls = controls.axes(face.view());
@@ -155,3 +156,7 @@ mod character_panel_digits_tests;
 #[cfg(test)]
 #[path = "character_panel_anti_alias_tests.rs"]
 mod character_panel_anti_alias_tests;
+
+#[cfg(test)]
+#[path = "character_panel_language_tests.rs"]
+mod character_panel_language_tests;

@@ -170,10 +170,15 @@ pub const GROUP: &str = "Could not use the art history brush because the pixels 
 pub const LACKS_LAYER: &str = "Could not use the art history brush because the history state lacks a corresponding layer.";
 pub const CANVAS_SIZE: &str = "Could not use the art history brush because the current canvas size does not match that of the history state.";
 pub const NO_SOURCE: &str = "Could not use the art history brush because no history state has been designated as the source for painting.";
+pub const MULTICHANNEL: &str = "Could not use the art history brush because it paints only when either all default channels or any single channel is selected.";
 
 /// The command's precondition: a pixel layer, as the other retouching tools, with the alert text
-/// when a group is active.
+/// when a group is active. An 8-bit Multichannel document with every channel targeted passes, so
+/// the stroke can answer with [`MULTICHANNEL`] (#18510).
 pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
+    if inks_only_8_bit(s) && !crate::channel_cmds::edits_channel(s) {
+        return Ok(());
+    }
     super::has_pixel_layer(s).map_err(|why| if crate::active_layer_of(s).is_ok_and(|l| l.is_group()) { GROUP.into() } else { why })
 }
 
@@ -192,6 +197,12 @@ fn refuse_layer(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -> 
 
 fn pixel_target(p: &Value) -> bool {
     crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+}
+
+/// An 8-bit Multichannel image whose pixels live in its ink channels (other depths were not
+/// measured and keep the earlier precondition).
+fn inks_only_8_bit(s: &Session) -> bool {
+    s.active().is_some_and(|st| st.doc.depth == photocraft_color::SampleType::U8 && st.doc.is_multichannel_inks_only())
 }
 
 /// True when the document is RGB, 16-bit and its only layer is a Background: the Art History
@@ -305,6 +316,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (stroke, id) = parse_brush(s, p, CMD)?;
     let _ = stroke;
+    // The params carry the Channels panel's target by now: none means every ink channel.
+    if pixel_target(p) && inks_only_8_bit(s) {
+        return Err(EngineError::Other(MULTICHANNEL.into()));
+    }
     refuse_layer(s, id, p)?;
     // Compare document modes: the pixel format reads Indexed and Multichannel as RGB (#12826).
     let src_surface = source_surface(s, id, p)?;
@@ -666,3 +681,7 @@ mod art_history_indexed_bitmap_tests;
 #[cfg(test)]
 #[path = "art_history_refusal_tests.rs"]
 mod refusal_tests;
+
+#[cfg(test)]
+#[path = "art_history_multichannel_tests.rs"]
+mod art_history_multichannel_tests;

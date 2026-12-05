@@ -126,6 +126,10 @@ pub struct CanvasToolMenu {
     /// the entry expires once either moves on.
     #[serde(default)]
     pub point: Option<(String, Value, (u64, u64))>,
+    /// The shape of the text being edited when a type edit menu opened, which picks its Convert
+    /// row (#19575). `None` for other menus.
+    #[serde(default)]
+    pub edit_shape: Option<TypeShape>,
 }
 
 /// A misspelled word in the type layer being edited (`edit.checkSpelling`'s `list` entry).
@@ -182,12 +186,59 @@ pub const PASTEBOARD_MOVE_MENU: &[Row] = &[
     Some(("Select Custom Color…", PASTEBOARD_PICK)),
 ];
 
-/// Photoshop's right-click menu inside text being edited: the edit rows act on the text (its
-/// selection, the OS clipboard), the type rows on the layer, as the Type menu's do. Faux Bold and
-/// Faux Italic are the Character panel's toggles (this menu's own ids, run as `type.setStyle`).
-/// Convert to Paragraph Text and Convert to Point Text are both listed; the one that doesn't apply
-/// greys out. The exact Photoshop placement is inferred (docs/context-menu-parity.md).
-pub const TYPE_EDIT_MENU: &[Row] = &[
+/// The right-click menu inside text being edited with the Type or Vertical Type tool, in the
+/// measured reference order (#19575): the edit rows act on the text (its selection, the OS
+/// clipboard), the type rows on the layer, as the Type menu's do. Faux Bold and Faux Italic are the
+/// Character panel's toggles (this menu's own ids, run as `type.setStyle`). Clear deletes the
+/// selected characters. Only the Convert row the edited text's shape allows is listed. The layer
+/// rows (Rasterize Type, Create Work Path, Convert to Shape, the orientation) stay in the type
+/// layer menu.
+macro_rules! type_edit_menu {
+    ($($convert:expr),*) => {
+        &[
+            Some(("Select All", "select.all")),
+            None,
+            Some(("Cut", "edit.cut")),
+            Some(("Copy", "edit.copy")),
+            Some(("Paste", "edit.paste")),
+            Some(("Clear", EDIT_CLEAR)),
+            None,
+            Some(("Check Spelling…", "edit.checkSpelling")),
+            Some(("Find and Replace Text…", "edit.findAndReplaceText")),
+            None,
+            Some(("None", "type.antiAlias.none")),
+            Some(("Sharp", "type.antiAlias.sharp")),
+            Some(("Crisp", "type.antiAlias.crisp")),
+            Some(("Strong", "type.antiAlias.strong")),
+            Some(("Smooth", "type.antiAlias.smooth")),
+            Some(("Windows LCD", "type.antiAlias.windowsLcd")),
+            Some(("Windows", "type.antiAlias.windows")),
+            None,
+            Some(("Faux Bold", FAUX_BOLD)),
+            Some(("Faux Italic", FAUX_ITALIC)),
+            None,
+            $($convert,)*
+            None,
+            Some(("Warp Text…", "type.warpText")),
+        ]
+    };
+}
+
+/// Editing point text: the only Convert row is Convert to Paragraph Text.
+pub const TYPE_EDIT_MENU: &[Row] = type_edit_menu!(Some(("Convert to Paragraph Text", "type.convertToParagraphText")));
+/// Editing paragraph (box) text: the only Convert row is Convert to Point Text.
+pub const TYPE_EDIT_MENU_PARAGRAPH: &[Row] = type_edit_menu!(Some(("Convert to Point Text", "type.convertToPointText")));
+/// Editing path or area text: not measured, so both Convert rows stay, each greyed unless the
+/// engine takes the layer.
+pub const TYPE_EDIT_MENU_OTHER: &[Row] =
+    type_edit_menu!(Some(("Convert to Paragraph Text", "type.convertToParagraphText")), Some(("Convert to Point Text", "type.convertToPointText")));
+
+/// The type edit menu's Clear row: deletes the selected characters of the running edit (#19575).
+pub const EDIT_CLEAR: &str = "edit.clear";
+
+/// The right-click menu while a Type Mask tool edits its mask text (#12084): its own rows, which
+/// the reference measurement of the type edit menu (#19575) did not cover.
+pub const TYPE_MASK_EDIT_MENU: &[Row] = &[
     Some(("Undo", "edit.undo")),
     None,
     Some(("Cut", "edit.cut")),
@@ -220,6 +271,19 @@ pub const TYPE_EDIT_MENU: &[Row] = &[
     Some(("Convert to Point Text", "type.convertToPointText")),
     Some(("Warp Text…", "type.warpText")),
 ];
+
+/// The type edit menu's rows: a Type Mask edit keeps its own, a Type edit lists the Convert row
+/// of the shape captured when the menu opened.
+fn type_edit_rows(menu: &CanvasToolMenu) -> &'static [Row] {
+    if menu.tool.is_type_mask() {
+        return TYPE_MASK_EDIT_MENU;
+    }
+    match menu.edit_shape {
+        Some(TypeShape::Point) => TYPE_EDIT_MENU,
+        Some(TypeShape::Paragraph) => TYPE_EDIT_MENU_PARAGRAPH,
+        _ => TYPE_EDIT_MENU_OTHER,
+    }
+}
 
 /// Right-click with a Type tool over type that isn't being edited (#7324): the type layer rows,
 /// in the reference menu's order (#12043) — Edit Type… on top, Faux Bold and Faux Italic for the
@@ -312,8 +376,8 @@ pub const GUIDE_EDIT: &str = "view.editSelectedGuides";
 /// The guide menu's Clear Selected Guides row.
 pub const GUIDE_CLEAR: &str = "view.clearSelectedGuides";
 
-/// Photoshop's guide menu (right-click on a guide), in its order. Its two Selected Guides rows act
-/// on the guide the right-click selected; the rest are the View menu's.
+/// The guide menu (right-click on a guide), in its order. Its two Selected Guides rows act
+/// on the existing selection; the rest are the View menu's.
 pub const GUIDE_MENU: &[Row] = &[
     Some(("Edit Selected Guides", GUIDE_EDIT)),
     None,
@@ -939,9 +1003,9 @@ fn shape_layer_row(command: &str) -> bool {
 }
 
 /// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Rectangle (#13341)
-/// and the Triangle (#13367). The other shape tools join here once measured.
+/// the Triangle (#13367), and the Star (#16874).
 pub fn shape_tool_menu(tool: Tool) -> bool {
-    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle)
+    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Star)
 }
 
 /// Shape tools whose menu was measured in Path mode too, over a Work Path with a pixel layer
@@ -1323,7 +1387,7 @@ pub fn rows(menu: &CanvasToolMenu) -> &'static [Row] {
                 VIEW_MENU
             }
         }
-        MenuKind::TypeEdit { .. } => TYPE_EDIT_MENU,
+        MenuKind::TypeEdit { .. } => type_edit_rows(menu),
         MenuKind::TypeLayer { .. } => type_layer_rows(menu),
         MenuKind::Tool => {
             if path_menu(menu.tool) {
@@ -1456,6 +1520,20 @@ fn active_type_shape(app: &PhotocraftApp) -> TypeShape {
             _ => TypeShape::Other,
         },
         None => TypeShape::Other,
+    }
+}
+
+/// The text shape of the layer being edited: point or paragraph text get their single Convert
+/// row in the type edit menu, anything else the pair (#19575).
+fn edited_type_shape(app: &PhotocraftApp) -> Option<TypeShape> {
+    let layer = photocraft_doc::LayerId(app.ui.text_edit.as_ref()?.layer);
+    match &app.session.active()?.doc.layer(layer)?.content {
+        LayerContent::Text(t) => Some(match t.shape {
+            photocraft_doc::text::TextShape::Point => TypeShape::Point,
+            photocraft_doc::text::TextShape::Box { .. } => TypeShape::Paragraph,
+            _ => TypeShape::Other,
+        }),
+        _ => None,
     }
 }
 
@@ -1604,7 +1682,9 @@ pub fn entry_enabled(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) 
                 SPELLING_NONE => false,
                 c if is_spelling(menu, c) => app.ui.text_edit.is_some(),
                 FAUX_BOLD | FAUX_ITALIC => app.ui.text_edit.is_some(),
-                c => TYPE_EDIT_MENU.iter().flatten().any(|(_, id)| *id == c) && crate::menus::is_enabled(app, c),
+                // #19575: Clear deletes the selected characters; with only a caret it greys.
+                EDIT_CLEAR if listed(menu, EDIT_CLEAR) => crate::type_tool::selected_range(app).is_some(),
+                c => listed(menu, c) && crate::menus::is_enabled(app, c),
             };
         }
         MenuKind::TypeLayer { .. } => {
@@ -1741,7 +1821,16 @@ pub fn open_at(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [
 fn open_at_from(app: &mut PhotocraftApp, tool: Tool, mods: Mods, at: Pos2, doc: [f64; 2], point: Option<(PathRef, BezierHit)>, source: ContextSource) -> bool {
     use crate::paint_mouse::ContextPopup;
     match crate::paint_mouse::context_popup(app, tool, mods, doc, source) {
-        Some(ContextPopup::Menu(kind)) => open(app, tool, kind, at, doc, point),
+        Some(ContextPopup::Menu(kind)) => {
+            let opened = open(app, tool, kind, at, doc, point);
+            if opened
+                && crate::layer_pick_ui::selection_isolate(tool, mods)
+                && let Some(CanvasToolMenu { kind: MenuKind::Layers { isolate, .. }, .. }) = &mut app.ui.canvas_tool_menu
+            {
+                *isolate = true;
+            }
+            opened
+        }
         Some(ContextPopup::BrushPicker) => {
             crate::brush_picker::open(app, [at.x, at.y]);
             true
@@ -1781,6 +1870,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
         inside_selection: false,
         pixel_layer: false,
         point: None,
+        edit_shape: None,
     };
     match kind {
         MenuKind::BrushMode { .. } if crate::brush_mode_menu::items(tool).is_empty() => {
@@ -1828,6 +1918,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
                 return false;
             }
             menu.kind = MenuKind::TypeEdit { spelling: spelling_at(app, doc) };
+            menu.edit_shape = edited_type_shape(app);
             capture(app, &mut menu, doc, None);
         }
         MenuKind::TypeLayer { .. } => {
@@ -2041,6 +2132,8 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<
             p[if bold { "fauxBold" } else { "fauxItalic" }] = json!(on);
             app.run("type.setStyle", p)?;
         }
+        // #19575: Clear deletes the selected characters as the Delete key does; the edit stays live.
+        EDIT_CLEAR if app.ui.text_edit.is_some() => clear_selected_text(app)?,
         _ => {
             if ENDS_TYPE_EDIT.contains(&command) {
                 crate::type_tool::commit(app);
@@ -2049,6 +2142,20 @@ fn choose_type(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<
         }
     }
     Ok(())
+}
+
+/// Deletes the running edit's selected characters, one `type.edit` in the edit's history state.
+fn clear_selected_text(app: &mut PhotocraftApp) -> Result<(), String> {
+    let [start, end] = crate::type_tool::selected_range(app).ok_or_else(|| tl!("No characters are selected").to_string())?;
+    let layer = photocraft_doc::LayerId(app.ui.text_edit.as_ref().ok_or_else(|| tl!("No text is being edited").to_string())?.layer);
+    use craft::text::ui::editor::{EditKind, TextEditorHost};
+    let cleared = crate::type_tool::LayerHost::new(app, layer).replace(start..end, "", EditKind::Deleted).is_some();
+    if cleared { Ok(()) } else { Err(app.ui.status.clone()) }
+}
+
+/// Whether the open menu lists a row running `command`.
+fn listed(menu: &CanvasToolMenu, command: &str) -> bool {
+    rows(menu).iter().flatten().any(|(_, id)| *id == command)
 }
 
 fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, command: &str) -> Result<(), String> {
@@ -2256,11 +2363,9 @@ pub(crate) fn run(
             open_at_from(app, tool, request.mods, request.at, [doc.x, doc.y], None, request.source);
         }
     }
-    if let Some((key, at)) = guides.and_then(|g| g.context)
+    if let Some((_, at)) = guides.and_then(|g| g.context)
         && let Some(view) = crate::canvas::document_display::active_view(app)
     {
-        let (vertical, index) = crate::guide_select::unkey(key);
-        crate::guide_select::select(app, vertical, index);
         let doc = view.to_doc(at);
         open(app, app.ui.tool, MenuKind::Guide, at, [doc.x, doc.y], None);
     }
@@ -2294,8 +2399,15 @@ mod cam_menu_tests;
 pub(crate) mod tests;
 
 #[cfg(test)]
+#[path = "canvas_selection_menu_locked_and_adjustment_tests.rs"]
+mod canvas_selection_menu_locked_and_adjustment_tests;
+#[cfg(test)]
 #[path = "canvas_selection_menu_mode_greying_tests.rs"]
 mod canvas_selection_menu_mode_greying_tests;
+
+#[cfg(test)]
+#[path = "type_edit_menu_rows_tests.rs"]
+mod type_edit_menu_rows_tests;
 
 #[cfg(test)]
 mod patch_menu_tests;
@@ -2358,7 +2470,15 @@ mod wand_menu_tests;
 mod line_menu_tests;
 
 #[cfg(test)]
+#[path = "star_canvas_menu_tests.rs"]
+mod star_canvas_menu_tests;
+
+#[cfg(test)]
 mod quick_selection_menu_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_copy_hex_32bit_tests.rs"]
+mod eyedropper_copy_hex_32bit_tests;

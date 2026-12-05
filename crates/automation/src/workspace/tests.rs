@@ -699,9 +699,9 @@ fn filesystem_commands_fail_closed() {
         "layer.smartObjects.replaceContents",
         "layer.smartObjects.relinkToFile",
         "layer.smartObjects.convertToLinked",
-        "measurementLog.export",
         "layer.videoLayers.reloadFrame",
         "edit.colorSettings",
+        "edit.importProfile",
     ] {
         assert!(authorize_engine_command(id, &serde_json::json!({})).is_err());
     }
@@ -713,6 +713,20 @@ fn filesystem_commands_fail_closed() {
     }
     for id in ["layer.smartObjects.editContents", "layer.smartObjects.convertToLayers"] {
         assert!(authorize_engine_command(id, &serde_json::json!({"path": "/outside/source.psb"})).is_err(), "{id}");
+    }
+}
+
+#[test]
+fn measurement_log_export_authorization_requires_a_path_free_headless_request() {
+    const ID: &str = "measurementLog.export";
+    for params in [serde_json::Value::Null, serde_json::json!({}), serde_json::json!({"rows": []})] {
+        assert!(authorize_engine_command(ID, &params).is_ok(), "{params}");
+        assert!(authorize_desktop_engine_command(ID, &params).is_err(), "{params}");
+    }
+    for path in [serde_json::json!("measurements.csv"), serde_json::Value::Null, serde_json::json!(42)] {
+        let params = serde_json::json!({"path": path});
+        assert!(authorize_engine_command(ID, &params).is_err(), "{params}");
+        assert!(authorize_desktop_engine_command(ID, &params).is_err(), "{params}");
     }
 }
 
@@ -815,6 +829,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("style.presets.exportAsl", serde_json::json!({"path": 5})),
         ("layer.layerStyle.contours.load", serde_json::json!({"path": "/outside/set.shc"})),
         ("layer.layerStyle.contours.save", serde_json::json!({"path": "/outside/set.shc"})),
+        ("curves.presets.save", serde_json::json!({"path": "/outside/Curve.pcrv", "curves": {"points": [[0, 0], [255, 255]]}})),
+        ("curves.presets.load", serde_json::json!({"path": "/outside/Curve.pcrv"})),
     ] {
         assert!(authorize_engine_command(id, &params).is_err(), "{id}: {params}");
     }
@@ -832,6 +848,8 @@ fn automation_rejects_ambient_path_commands_and_preferences() {
         ("style.presets.exportAsl", serde_json::json!({"group": "Basics"})),
         ("layer.layerStyle.contours.load", serde_json::json!({"data": "QUJD"})),
         ("layer.layerStyle.contours.save", serde_json::json!({"names": ["a"]})),
+        ("curves.presets.load", serde_json::json!({"data": "QUJD"})),
+        ("curves.presets.save", serde_json::json!({"curves": {"points": [[0, 0], [255, 255]]}})),
     ] {
         assert!(authorize_engine_command(id, &params).is_ok(), "{id}: {params}");
     }
@@ -1084,6 +1102,7 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "select.toWorkPath"
             | "layer.vectorMask.add"
             | "layer.vectorMask.edit"
+            | "layer.vectorMask.moveTo"
             | "layer.vectorMask.info"
             | "layer.vectorMask.currentPath"
             | "paint.symmetryFromPath"

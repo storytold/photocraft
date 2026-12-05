@@ -2,7 +2,7 @@
 //! which let ⌥ sample or load paint, the Pencil's tip shape, and the pointers of the tools whose
 //! cursor is no brush tip.
 
-use craft::behavior::{Cursor, CursorBadge, PaintedCursor, PointerGlyph};
+use craft::behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::Mods;
 use photocraft_engine::prefs::PaintingCursor as PaintingPref;
 
@@ -54,6 +54,12 @@ pub(crate) fn source_target(tool: Tool, option: bool, painting: PaintingPref, ca
 /// The sample target [`source_target`] and the Mixer Brush's ⌥ load show.
 pub(crate) fn sample_target() -> Cursor {
     Cursor::Painted(PaintedCursor::circle(5.0).marked(true, None))
+}
+
+/// The Color Sampler tool's delete pointer over a sampler with Alt (an arrow with scissors), which
+/// a painting tool's Shift+Alt shows over a colour sampler, where a click deletes it (#17570).
+pub(crate) fn sampler_delete() -> Cursor {
+    PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into()
 }
 
 /// The pointer of a painting tool that acts on a click and has no brush tip: the Paint Bucket's
@@ -166,6 +172,35 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     use photocraft_doc::LayerContent;
 
     let tool = app.ui.tool;
+    // These tools need a raster layer when painting the content of a Smart Object or fill layer
+    // (#19625). A mask is a different target and keeps each tool's existing cursor rule.
+    if matches!(
+        tool,
+        Tool::Brush
+            | Tool::Pencil
+            | Tool::Eraser
+            | Tool::PaintBucket
+            | Tool::CloneStamp
+            | Tool::HistoryBrush
+            | Tool::Blur
+            | Tool::Dodge
+            | Tool::Smudge
+            | Tool::SpotHealing
+            | Tool::MixerBrush
+            | Tool::BackgroundEraser
+            | Tool::MagicEraser
+            | Tool::ColorReplacement
+    ) && let Some(state) = app.session.active()
+        && state.doc.mode == photocraft_doc::ColorMode::Rgb
+        && state.doc.depth == photocraft_color::SampleType::U8
+        && let Some(path) = state.active_layer.and_then(|id| state.doc.layers.index().path(id))
+        && state.doc.layer_at(path).is_some_and(|layer| matches!(layer.content, LayerContent::Smart(_) | LayerContent::Fill(_)))
+        && state.doc.shown_at(path)
+        && state.selected_layers().len() == 1
+        && super::paint_target(app).as_str() == Some("pixels")
+    {
+        return true;
+    }
     if tool == Tool::ArtHistoryBrush {
         return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
     }
@@ -291,12 +326,20 @@ mod healing_alt_cursor_tests;
 mod paint_bucket_cursor_tests;
 
 #[cfg(test)]
+#[path = "marquee_outline_drag_cursor_tests.rs"]
+mod marquee_outline_drag_cursor_tests;
+
+#[cfg(test)]
 #[path = "quick_selection_cursor_tests.rs"]
 mod quick_selection_cursor_tests;
 
 #[cfg(test)]
 #[path = "object_selection_cursor_tests.rs"]
 mod object_selection_cursor_tests;
+
+#[cfg(test)]
+#[path = "smart_fill_cursor_tests.rs"]
+mod smart_fill_cursor_tests;
 
 #[cfg(test)]
 #[path = "rectangle_alt_eyedropper_tests.rs"]

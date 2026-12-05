@@ -9,16 +9,18 @@ use crate::PhotocraftApp;
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// The page's controls: the group they sit in, their role (`None`: the only node with that label) and their label.
-const CONTROLS: [(&str, Option<Role>, &str); 9] = [
+const CONTROLS: [(&str, Option<Role>, &str); 11] = [
     ("Painting Cursors", Some(Role::RadioButton), "Standard"),
     ("Painting Cursors", Some(Role::RadioButton), "Precise"),
     ("Painting Cursors", Some(Role::RadioButton), "Normal Brush Tip"),
     ("Painting Cursors", Some(Role::RadioButton), "Full Size Brush Tip"),
     ("Painting Cursors", Some(Role::CheckBox), "Show Crosshair in Brush Tip"),
     ("Painting Cursors", Some(Role::CheckBox), "Show Only Crosshair While Painting"),
+    ("Painting Cursors", Some(Role::CheckBox), "No Cursor While Painting"),
     ("Other Cursors", Some(Role::RadioButton), "Standard"),
     ("Other Cursors", Some(Role::RadioButton), "Precise"),
     ("Brush Preview", None, "Brush Preview Color"),
+    ("Painting Cursors", Some(Role::ComboBox), "Brush Tip Outline"),
 ];
 
 fn harness(show_tooltips: bool) -> H {
@@ -72,7 +74,7 @@ fn every_control_shows_its_own_tooltip_on_hover_and_none_at_rest() {
 #[test]
 fn show_tooltips_off_hides_the_cursors_tooltips() {
     let mut h = harness(false);
-    for control in [CONTROLS[0], CONTROLS[4], CONTROLS[8]] {
+    for control in [CONTROLS[0], CONTROLS[4], CONTROLS[9]] {
         let (_, shown) = hover(&mut h, control);
         assert!(shown.is_empty(), "{control:?} shows no tooltip with Show Tooltips off: {shown:?}");
     }

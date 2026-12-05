@@ -114,11 +114,84 @@ pub(crate) fn digit_entries() -> Vec<(String, String)> {
     .collect()
 }
 
+/// The Character panel's Language choices: the BCP 47 tag the type command's `language` key takes and the language's
+/// name in the interface language, in alphabetical order of the name.
+pub(crate) fn language_entries() -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = [
+        ("ar", tl!("Arabic")),
+        ("bg", tl!("Bulgarian")),
+        ("bn", tl!("Bengali")),
+        ("ca", tl!("Catalan")),
+        ("cs", tl!("Czech")),
+        ("da", tl!("Danish")),
+        ("de-DE", tl!("German")),
+        ("de-CH", tl!("German (Switzerland)")),
+        ("el", tl!("Greek")),
+        ("en-US", tl!("English (US)")),
+        ("en-GB", tl!("English (UK)")),
+        ("es", tl!("Spanish")),
+        ("et", tl!("Estonian")),
+        ("fa", tl!("Persian")),
+        ("fi", tl!("Finnish")),
+        ("fr", tl!("French")),
+        ("fr-CA", tl!("French (Canada)")),
+        ("gu", tl!("Gujarati")),
+        ("he", tl!("Hebrew")),
+        ("hi", tl!("Hindi")),
+        ("hr", tl!("Croatian")),
+        ("hu", tl!("Hungarian")),
+        ("id", tl!("Indonesian")),
+        ("it", tl!("Italian")),
+        ("ja", tl!("Japanese")),
+        ("ka", tl!("Georgian")),
+        ("kn", tl!("Kannada")),
+        ("ko", tl!("Korean")),
+        ("lt", tl!("Lithuanian")),
+        ("lv", tl!("Latvian")),
+        ("ml", tl!("Malayalam")),
+        ("mr", tl!("Marathi")),
+        ("nb", tl!("Norwegian (Bokmål)")),
+        ("nn", tl!("Norwegian (Nynorsk)")),
+        ("nl", tl!("Dutch")),
+        ("or", tl!("Odia")),
+        ("pa", tl!("Punjabi")),
+        ("pl", tl!("Polish")),
+        ("pt-BR", tl!("Portuguese (Brazil)")),
+        ("pt-PT", tl!("Portuguese (Portugal)")),
+        ("ro", tl!("Romanian")),
+        ("ru", tl!("Russian")),
+        ("sk", tl!("Slovak")),
+        ("sl", tl!("Slovenian")),
+        ("sr", tl!("Serbian")),
+        ("sv", tl!("Swedish")),
+        ("ta", tl!("Tamil")),
+        ("te", tl!("Telugu")),
+        ("th", tl!("Thai")),
+        ("tr", tl!("Turkish")),
+        ("uk", tl!("Ukrainian")),
+        ("ur", tl!("Urdu")),
+        ("vi", tl!("Vietnamese")),
+        ("zh-Hans", tl!("Chinese (Simplified)")),
+        ("zh-Hant", tl!("Chinese (Traditional)")),
+    ]
+    .into_iter()
+    .map(|(tag, name)| (tag.to_string(), name.to_string()))
+    .collect();
+    entries.sort_by_cached_key(|(_, name)| name.to_lowercase());
+    entries
+}
+
 /// The character values at the target: equal values shown, differing ones mixed. Sizes show as the layer appears
 /// (a 12 pt layer scaled 200 % reads 24 pt).
 pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
-    let mut values = chars.iter().map(style_character_values);
+    let mut values = chars.iter().map(|style| {
+        let mut v = style_character_values(style);
+        // A run with no language reads as an unlisted tag, so the Language select shows its blank face rather than
+        // `Mixed`, and mixes only where the runs' languages differ.
+        v.language.get_or_insert_with(String::new);
+        v
+    });
     let first = values.next().unwrap_or_default();
     let mut v = values.fold(first, |a, b| a.mixed_with(&b));
     let k = shown_scale(app);
