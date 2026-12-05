@@ -549,10 +549,22 @@ impl CanvasTool for PaintTool<'_> {
         });
     }
 
-    fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         let Self { scope, state } = self;
         scope.with_app(|app| {
-            drop_stroke(app, state);
+            // Escape during a Brush stroke keeps it (#17608): commit as if the button were released there.
+            // Mixer Brush and other tools keep today's discard; other cancel reasons still drop.
+            let keep_brush = reason == CancelReason::Escape && state.stroke.as_ref().is_some_and(|s| s.tool == Tool::Brush);
+            if keep_brush {
+                if let Some(stroke) = state.stroke.take() {
+                    app.live_stroke = None;
+                    app.session.clear_live_stroke();
+                    super::strokes::finish(app, stroke);
+                    app.trail = None;
+                }
+            } else {
+                drop_stroke(app, state);
+            }
             state.bucket = None;
             with_resize(app, |r, app| r.cancel(app, cx));
             // A cancelled right-press (Escape) ends the HUD whoever opened it; the held button's release is then no gesture.
@@ -660,3 +672,7 @@ mod paint_tool_shift_drag_no_connect_tests;
 #[cfg(test)]
 #[path = "color_hud_pasteboard_tests.rs"]
 mod color_hud_pasteboard_tests;
+
+#[cfg(test)]
+#[path = "brush_escape_keeps_stroke_tests.rs"]
+mod brush_escape_keeps_stroke_tests;

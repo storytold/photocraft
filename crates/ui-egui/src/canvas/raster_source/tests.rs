@@ -409,7 +409,9 @@ fn channel_views_show_live_strokes_and_drop_discarded_ones() {
         setup(&mut app);
         app.run("tools.setColors", json!({"foreground": [0.0, 0.0, 0.0, 1.0]})).unwrap();
         app.run("tools.setBrush", json!({"brush": {"size": 12, "hardness": 1.0, "smoothing": {"amount": 0.0}}})).unwrap();
-        app.ui.tool = crate::state::Tool::Brush;
+        // Mixer Brush still discards on Escape; Brush keeps its stroke (#17608), so this
+        // channel-view test drops the live stroke with the tool that still drops.
+        app.ui.tool = crate::state::Tool::MixerBrush;
         let ctx = app.ctx().clone();
         let original = app.session.documents()[0].doc.clone();
         let view = |app: &PhotocraftApp, doc: &Document| {
