@@ -277,7 +277,7 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
         spec = spec.float_size(egui::vec2(width, height));
     }
     if panel == TOOLBAR {
-        // The toolbar floats in the main window, as production's: its tooltips, tool flyouts and Edit Toolbar drawer
+        // The toolbar floats in the main window, as production's: its tooltips and tool flyouts
         // open beside the one-button-wide rail, which its own OS window would clip.
         spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false).allow_float_resize(false);
     }
