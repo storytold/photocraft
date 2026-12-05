@@ -473,9 +473,6 @@ pub struct UiState {
     /// The History row to scroll into view on the next pass (`history::reveal`).
     #[serde(skip)]
     pub history_reveal: Option<craft::ui::patterns::panels::HistoryKey>,
-    /// The toolbar's Edit Toolbar drawer is open.
-    #[serde(skip)]
-    pub toolbar_drawer: bool,
     /// The Properties panel's Transform link: W and H change together. On at start; not saved.
     #[serde(skip, default = "yes")]
     pub properties_linked: bool,
@@ -609,7 +606,6 @@ impl Default for UiState {
             histogram: ScopePanelState::default(),
             history_snapshot: None,
             history_reveal: None,
-            toolbar_drawer: false,
             properties_linked: true,
             brush_section: 0,
             brush_curves_open: BTreeSet::new(),
