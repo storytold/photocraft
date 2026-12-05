@@ -814,6 +814,8 @@ mod paths_scroll_tests;
 #[cfg(test)]
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
+mod rasterize_prompt_smart_fill_history_name_tests;
+#[cfg(test)]
 mod smudge_alt_finger_tests;
 
 #[cfg(test)]
