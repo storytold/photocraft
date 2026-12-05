@@ -111,7 +111,7 @@ fn varying_pressure_keeps_the_first_eligible_nominal_slot_on_each_side_of_a_turn
     let stroke = Stroke { brush: tip, points: points.to_vec() };
     let mut expected = vec![Point::new(0.0, 0.0)];
     let mut radius = f64::from(stroke.brush.size * points[0].pressure / 2.0);
-    let pitch = |pressure| f64::from((stroke.brush.size * pressure).max(1.0) * stroke.brush.spacing);
+    let pitch = |pressure: f32| f64::from((stroke.brush.size * pressure).max(1.0) * stroke.brush.spacing);
     let mut next = pitch(points[0].pressure);
     for [from, to] in [[points[0], points[1]], [points[1], points[2]]] {
         let (dx, dy) = (to.x - from.x, to.y - from.y);
