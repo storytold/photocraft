@@ -106,7 +106,7 @@ pub(crate) struct MoveTool {
     pending_drag: Option<([f64; 2], Mods)>,
     /// A locked drag's guides on the canvas it ran on (its document and window, which a tab opened before it does not
     /// change), shown there until its alert closes (#19855).
-    held: Option<((photocraft_doc::DocId, Option<u64>), DialogId, Vec<SnapLine>)>,
+    held: Option<(CanvasKey, DialogId, Vec<SnapLine>)>,
 }
 
 impl MoveTool {
@@ -148,8 +148,11 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut MoveTool, host: 
     Box::new(MoveRun { scope, state, host, drag_only, pass_snap, refresh_snap: false })
 }
 
-/// The document and window of canvas `host`: unlike its tab index, they stay when a tab opens before it.
-fn canvas_of(app: &PhotocraftApp, host: CanvasHost) -> Option<(photocraft_doc::DocId, Option<u64>)> {
+/// A canvas by its document and window: unlike its tab index, they stay when a tab opens before it.
+type CanvasKey = (photocraft_doc::DocId, Option<u64>);
+
+/// The document and window of canvas `host`.
+fn canvas_of(app: &PhotocraftApp, host: CanvasHost) -> Option<CanvasKey> {
     app.session.documents().get(host.idx).map(|st| (st.doc.id, host.window))
 }
 
