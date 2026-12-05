@@ -249,6 +249,9 @@ const RESAMPLE_CHOICES: [Resample; 7] = [
 fn preset_library(app: &PhotocraftApp) -> PresetLibrary<ExportOptions> {
     let mut library = PresetLibrary::new();
     for preset in &app.session.presets().export_presets {
+        if !export_formats().any(|id| id == preset.settings.format) {
+            continue;
+        }
         if let Ok(Value::Object(settings)) = serde_json::to_value(&preset.settings) {
             // A name the library refuses (a duplicate ignoring case) is one the engine would not have kept.
             let _ = library.add(&GroupPath::root(), &preset.name, options_of(&settings));

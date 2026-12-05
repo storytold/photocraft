@@ -12,10 +12,12 @@ use crate::{Result, Session};
 
 const MAX_PRESETS: usize = 256;
 const MAX_PX: u32 = 300_000;
+const KNOWN_FORMATS: [&str; 8] = ["png", "jpg", "webp", "tif", "tga", "ico", "jxl", "avif"];
+
 /// File › Export As formats accepted by the dialog, recorded actions and named presets.
-pub fn export_formats() -> impl Iterator<Item = &'static str> {
+pub fn export_formats() -> impl Iterator<Item = &'static str> + Clone {
     let avif = photocraft_formats::Format::Avif.capabilities().write == photocraft_formats::Availability::Available;
-    ["png", "jpg", "webp", "tif", "tga", "ico", "jxl"].into_iter().chain(avif.then_some("avif"))
+    KNOWN_FORMATS.into_iter().filter(move |id| *id != "avif" || avif)
 }
 
 /// Export As › Image Size › Resample, in the reference application's menu order (#13737): the
@@ -74,9 +76,9 @@ pub struct ExportPresetSettings {
 }
 
 impl ExportPresetSettings {
-    fn validate(&self) -> std::result::Result<(), String> {
-        if !export_formats().any(|id| id == self.format) {
-            return Err(format!("format must be one of {}", export_formats().collect::<Vec<_>>().join(", ")));
+    fn validate(&self, formats: impl Iterator<Item = &'static str> + Clone) -> std::result::Result<(), String> {
+        if !formats.clone().any(|id| id == self.format) {
+            return Err(format!("format must be one of {}", formats.collect::<Vec<_>>().join(", ")));
         }
         if !(1..=100).contains(&self.quality) {
             return Err("quality must be within 1..=100".into());
@@ -141,7 +143,7 @@ impl ExportPresetSettings {
             fields.insert("quality".into(), json!(q.round() as u8));
         }
         let settings: Self = serde_json::from_value(Value::Object(fields)).map_err(|e| bad(cmd, format!("invalid settings: {e}")))?;
-        settings.validate().map_err(|e| bad(cmd, e))?;
+        settings.validate(export_formats()).map_err(|e| bad(cmd, e))?;
         Ok(settings)
     }
 }
@@ -167,7 +169,8 @@ pub(crate) fn load(value: Value) -> Vec<ExportPreset> {
     for entry in entries.iter().take(MAX_PRESETS) {
         let Ok(mut preset) = serde_json::from_value::<ExportPreset>(entry.clone()) else { continue };
         let Ok(name) = checked_name(&preset.name) else { continue };
-        if preset.settings.validate().is_err() || presets.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
+        // Switching to a build without an optional encoder must not delete its saved presets.
+        if preset.settings.validate(KNOWN_FORMATS.into_iter()).is_err() || presets.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
             continue;
         }
         preset.name = name;
@@ -375,5 +378,8 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].name, "ok");
         assert_eq!(loaded[0].settings.resample, DEFAULT_RESAMPLE, "a preset saved before Resample existed loads with the default");
+        let mut avif = loaded[0].clone();
+        avif.settings.format = "avif".into();
+        assert_eq!(load(json!([avif])), vec![avif], "an AVIF preset survives reopening the profile in a build without its encoder");
     }
 }
