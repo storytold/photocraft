@@ -351,7 +351,10 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
                 .sampler(values::curve_sampler)
                 .pickers(Bind::bound(&mut *cx.picker))
                 .channel(Bind::bound(&mut *cx.channel))
-                .context(context);
+                .context(context)
+                // Ctrl+Tab steps through the points, and Delete on an end point deselects it (#14438).
+                .tab_steps()
+                .end_delete_deselects();
             if let Some(canvas) = cx.canvas {
                 panel = panel.canvas(canvas);
             }
@@ -632,3 +635,6 @@ mod tests {
 
 #[cfg(test)]
 mod ui_tests;
+
+#[cfg(test)]
+mod curve_point_keys_tests;
