@@ -1,7 +1,7 @@
-//! The frame's contextual task bar: Import or Replace Image and Fit Content to Frame. It shares the crop bar's
-//! place, pin and Hide setting.
+//! The frame's contextual task bar: Import or Replace Image, Fit Content to Frame, and the selected frame's stroke
+//! swatch, width and alignment (#19676). It shares the crop bar's place, pin and Hide setting.
 
-use super::{Target, report, select, selected, visible};
+use super::{Target, report, select, selected, stroke, visible};
 use crate::PhotocraftApp;
 use crate::state::{TaskBarContext, Tool};
 use craft::behavior::kurbo::Point;
@@ -26,6 +26,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
     let Some(l) = wanted(app) else { return false };
     let (id, empty) = (l.id, l.children().is_none_or(|c| c.is_empty()));
     let Some(f) = &l.frame else { return false };
+    let frame_stroke = f.stroke.clone();
+    let locked = app.session.active().is_some_and(|st| {
+        let locks = st.doc.effective_locks(id);
+        locks.all || locks.position
+    });
     let b = f.bounds();
     let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
     let anchor = [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)];
@@ -35,12 +40,17 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
     }
     let mut import = false;
     let mut fit = false;
-    let shown = TaskBar::new(tl!("Frame"), &anchor, Bind::bound(&mut app.ui.panels.task_bar)).show(ui, at, |ui, _| {
+    let mut edit = None;
+    let mut place = app.ui.panels.task_bar;
+    let key = format!("frame-task-bar:{}:stroke", id.0);
+    let shown = TaskBar::new(tl!("Frame"), &anchor, Bind::bound(&mut place)).show(ui, at, |ui, _| {
         import |= Button::new(if empty { tl!("Import Image…") } else { tl!("Replace Image…") }).show(ui).clicks > 0;
         if !empty {
             fit |= Button::new(tl!("Fit Content to Frame")).show(ui).clicks > 0;
         }
+        edit = stroke::bar_cells(app, ui, frame_stroke.as_ref(), locked, &key);
     });
+    app.ui.panels.task_bar = place;
     let hide = shown.output.hide;
     if hide {
         app.ui.panels.context_task_bar = false;
@@ -53,6 +63,15 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -
     }
     if fit {
         let r = app.run("layer.frame.fit", json!({"layer":id.0,"mode":"contentToFrame"}));
+        report(app, r);
+    }
+    // Only the selected frame's stroke changes, not the Frame tool's options, one "Set Frame Stroke" step a change.
+    if let Some(e) = edit {
+        let mut p = json!({"layer":id.0,"stroke":stroke::param(&e.stroke),"historyName":photocraft_engine::frame_cmds::SET_FRAME_STROKE});
+        if let Some(k) = e.change.coalesce {
+            p["coalesce"] = json!(k);
+        }
+        let r = app.run("layer.frame.set", p);
         report(app, r);
     }
     true

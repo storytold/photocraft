@@ -424,6 +424,41 @@ mod tests {
         assert_eq!(sel_bounds(&s), Some(Rect::new(50, 20, 70, 30)));
     }
 
+    /// A plain outline move should retain the proof needed for the next immediate marquee press.
+    #[test]
+    fn moving_a_solid_selection_preserves_its_rectangle_proof() {
+        let mut s = rect_sel();
+        let before = Rect::new(20, 30, 40, 40);
+        assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().known_solid_selection(), Some(before));
+        s.execute("select.transformSelection", json!({"dx": 30, "dy": -10, "stepName": "Move Selection"})).unwrap();
+        let after = Rect::new(50, 20, 70, 30);
+        let selection = s.active().unwrap().doc.selection.as_ref().unwrap();
+        assert_eq!(selection.content_bounds(), after);
+        assert_eq!(selection.known_solid_selection(), Some(after), "an immediate second press has an exact proof");
+        s.undo();
+        assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().known_solid_selection(), Some(before));
+    }
+
+    #[test]
+    fn proven_translation_matches_the_existing_warp_and_does_not_certify_irregular_masks() {
+        let session = rect_sel();
+        let selection = session.active().unwrap().doc.selection.as_ref().unwrap();
+        let bounds = selection.content_bounds();
+        let mut unproven = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+        unproven.try_write_region(bounds, &selection.read_region(bounds)).unwrap();
+        let h = Homography([1.0, 0.0, 30.0, 0.0, 1.0, -10.0, 0.0, 0.0, 1.0]);
+        let fast = crate::transform_cmds::warp_gray(selection, &h, Interp::Bilinear).unwrap();
+        let ordinary = crate::transform_cmds::warp_gray(&unproven, &h, Interp::Bilinear).unwrap();
+        let area = Rect::new(0, 0, 100, 100);
+        assert_eq!(fast.read_region(area), ordinary.read_region(area));
+        assert_eq!(fast.known_solid_selection(), Some(Rect::new(50, 20, 70, 30)));
+        assert_eq!(ordinary.known_solid_selection(), None);
+        let mut holed = selection.clone();
+        holed.write_pixel(25, 35, &[0.0]);
+        assert_eq!(crate::transform_cmds::warp_gray(&holed, &h, Interp::Bilinear).unwrap().known_solid_selection(), None);
+        assert_eq!(crate::transform_cmds::warp_gray(selection, &h, Interp::Nearest).unwrap().known_solid_selection(), None);
+    }
+
     /// A misspelt or malformed `reference` is an error, not a silent scale about the centre.
     #[test]
     fn transform_selection_rejects_an_unknown_reference() {

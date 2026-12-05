@@ -67,6 +67,7 @@ pub use paths::{
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
 use processing::{conditional_mode_change, fit_image, flatten_all_effects, flatten_all_masks, image_processor, load_files_into_stack};
+pub use raw_open::apply_raw_color_space;
 pub use save::SaveOpts;
 pub(crate) use save::encode;
 use save::save_a_copy;
@@ -367,7 +368,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
             has_doc,
             file_info
         ),
@@ -469,6 +470,10 @@ mod place_selection_centre_tests;
 #[cfg(test)]
 #[path = "file_cmds/new_document_xmp_tests.rs"]
 mod new_document_xmp_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_history_page_tests.rs"]
+mod file_info_history_page_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/tests.rs"]
