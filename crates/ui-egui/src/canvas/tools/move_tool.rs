@@ -16,6 +16,7 @@ use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, Snap, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft::ui::dialog::DialogId;
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::float_cmds::Floating;
@@ -33,6 +34,9 @@ enum Kind {
     Marquee,
     /// The press met a locked layer: nothing moves, and the first drag shows the message.
     Refused,
+    /// The press met one locked layer whose drag runs to the release (`move_lock::released_drag`, #19855): nothing
+    /// moves, the drag shows where the box would snap (with a gesture), and the release shows the message.
+    LockedDrag,
 }
 
 /// The gesture in progress, from the press to the release.
@@ -59,6 +63,8 @@ struct Run {
     /// Auto-Select (or a ⌘-click) made another layer active at the press: the drag shows the solid arrowhead, not
     /// the hollow one of a drag of the layer that was already active.
     picked: bool,
+    /// The guides of a locked drag's box at its last offset, kept on the canvas while the alert is open.
+    lines: Vec<SnapLine>,
 }
 
 impl Run {
@@ -75,6 +81,7 @@ impl Run {
             prompted: false,
             floating_before: None,
             picked: false,
+            lines: Vec::new(),
         }
     }
 }
@@ -95,6 +102,8 @@ pub(crate) struct MoveTool {
     run: Option<Run>,
     /// Rotate View hands over drags while retaining its own click behavior.
     pending_drag: Option<([f64; 2], Mods)>,
+    /// A locked drag's guides, shown until its alert closes (#19855).
+    held: Option<(DialogId, Vec<SnapLine>)>,
 }
 
 impl MoveTool {
@@ -120,7 +129,7 @@ impl MoveTool {
 
     /// The moved layers' box at the press and the drag offset so far; `None` outside a layer drag.
     pub(crate) fn dragged_box(&self) -> Option<([f64; 4], [f64; 2])> {
-        let r = self.run.as_ref().filter(|r| r.kind == Kind::Layers)?;
+        let r = self.run.as_ref().filter(|r| matches!(r.kind, Kind::Layers | Kind::LockedDrag))?;
         Some((r.box_rect?, r.delta))
     }
 
@@ -282,9 +291,18 @@ fn press_at(app: &mut PhotocraftApp, p: [f64; 2], mods: Mods, style: ConstrainSt
             }
         }
     }
-    // A locked layer: no drag, and the message once the pointer moves.
+    // A locked layer: no drag, and the message once the pointer moves, or on release for the drag of one locked layer,
+    // which still snaps and reads its offset where Smart Guides would show it (#19855).
     if crate::move_lock::blocked(app, standing_in) {
-        return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
+        let Some(guides) = crate::move_lock::released_drag(app, standing_in) else {
+            return (ToolAction::Claimed, Some(Run::plain(Kind::Refused, p)));
+        };
+        let mut run = Run::plain(Kind::LockedDrag, p);
+        if guides {
+            run.gesture = Some(MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight));
+            run.box_rect = moving_box(app, false);
+        }
+        return (ToolAction::Claimed, Some(run));
     }
     let gesture = MoveGesture::press(&style, Point::new(p[0], p[1]), mods, Directions::Eight);
     // With a selection: cut the selected pixels (⌥ copies them) and drag them as a floating piece,
@@ -328,6 +346,17 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
     let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, moving_pixels);
     let (_, lines) = targets.snap_rect_of(moved, EXACT, SnapKinds::ALL);
     cx.add_snapped(lines);
+}
+
+/// The lines a locked drag keeps on the canvas while its alert is open (#19855): those the box at the offset it reached
+/// lines up with exactly, under the drag's Snap, Smart Guides and suspend-key rules.
+fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, mods: Mods) -> Vec<SnapLine> {
+    let Some(idx) = app.session.active_index() else { return Vec::new() };
+    let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
+    if !(options.on || options.smart_guides) || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
+        return Vec::new();
+    }
+    snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1
 }
 
 /// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
@@ -439,6 +468,9 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_none()) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
+        if run.kind == Kind::LockedDrag {
+            run.lines = held_lines(app, moved, pointer.mods);
+        }
     }
     if readout {
         let x_arrow = if dx < 0 { "←" } else { "→" };
@@ -499,7 +531,8 @@ impl CanvasTool for MoveRun<'_> {
                     self.scope.with_app(crate::move_lock::prompt);
                 }
             }
-            Kind::Layers | Kind::Pixels => self.scope.with_app(|app| follow(run, app, pointer, cx, true, pre_pick_snap)),
+            Kind::LockedDrag if run.gesture.is_none() => run.moved = true,
+            Kind::Layers | Kind::Pixels | Kind::LockedDrag => self.scope.with_app(|app| follow(run, app, pointer, cx, true, pre_pick_snap)),
         }
     }
 
@@ -519,11 +552,21 @@ impl CanvasTool for MoveRun<'_> {
         let pre_pick_snap = self.pass_snap.filter(|_| self.refresh_snap);
         let Some(space) = cx.space() else { return };
         let at = space.view.to_doc(pointer.pos);
+        if run.kind == Kind::LockedDrag {
+            // The layer stays and no history step is added: the drag ends with the message, its guides kept until the
+            // alert closes.
+            if run.moved {
+                let id = self.scope.with_app(crate::move_lock::prompt);
+                cx.add_snapped(run.lines.iter().copied());
+                self.state.held = (!run.lines.is_empty()).then(|| (id, std::mem::take(&mut run.lines)));
+            }
+            return;
+        }
         self.scope.with_app(|app| match run.kind {
             Kind::Marquee => {
                 crate::move_box::release(app, [at.x, at.y]);
             }
-            Kind::Refused => {}
+            Kind::Refused | Kind::LockedDrag => {}
             Kind::Layers | Kind::Pixels => {
                 // A click (released without leaving its press) never moves: `follow` snaps nothing inside the press.
                 follow(&mut run, app, pointer, cx, false, pre_pick_snap);
@@ -553,9 +596,19 @@ impl CanvasTool for MoveRun<'_> {
         });
     }
 
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        let Some((id, lines)) = self.state.held.as_ref() else { return };
+        if self.scope.with_app(|app| crate::move_lock::open(app, *id)) {
+            cx.add_snapped(lines.iter().copied());
+        } else {
+            self.state.held = None;
+        }
+    }
+
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
         self.state.run = None;
         self.state.pending_drag = None;
+        self.state.held = None;
         self.scope.with_app(|app| {
             crate::move_box::cancel(app);
             crate::move_mods::abandon(app);
@@ -617,7 +670,7 @@ impl CanvasTool for MoveRun<'_> {
         let at = cx.pointer.as_ref().zip(cx.space()).map(|(pointer, space)| space.view.to_doc(pointer.pos));
         match self.state.run.as_ref().map(|r| (r.kind, r.picked)) {
             Some((Kind::Layers | Kind::Pixels, picked)) => return Cursor::Painted(PaintedCursor::arrow(!picked)),
-            Some((Kind::Refused, _)) => return Cursor::System(CursorIcon::Default),
+            Some((Kind::Refused | Kind::LockedDrag, _)) => return Cursor::System(CursorIcon::Default),
             Some((Kind::Marquee, _)) | None => {}
         }
         self.scope.with_app(|app| {
@@ -645,7 +698,7 @@ impl CanvasTool for MoveRun<'_> {
     /// A layer or pixel move takes every move from the press, so a move of a few pixels moves; its click is decided by
     /// [`MoveGesture::left_press`] alone.
     fn takes_every_move(&self) -> bool {
-        self.state.run.as_ref().is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels))
+        self.state.run.as_ref().is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels) || (run.kind == Kind::LockedDrag && run.gesture.is_some()))
     }
 
     fn command_form(&self) -> ToolPath {
@@ -659,6 +712,9 @@ mod move_cursor_cross_tests;
 #[cfg(test)]
 #[path = "move_drag_cursor_tests.rs"]
 mod move_drag_cursor_tests;
+#[cfg(test)]
+#[path = "../move_locked_drag_guides_tests.rs"]
+mod move_locked_drag_guides_tests;
 #[cfg(test)]
 #[path = "move_quick_mask_cursor_tests.rs"]
 mod move_quick_mask_cursor_tests;
