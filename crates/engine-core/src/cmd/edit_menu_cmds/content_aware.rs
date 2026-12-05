@@ -453,14 +453,24 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
                     *allowed &= pixel.get(alpha).is_some_and(|a| *a != 0.0);
                 });
             }
-            // Colour adaptation also adjusts alpha. When every usable sample has the same
-            // coverage, copying those samples must retain that coverage (opaque or partial).
-            // Mixed-alpha sources keep the existing synthesis behavior.
+            // Colour adaptation also adjusts alpha. When more than half the usable samples share
+            // one coverage, the fill keeps that coverage (opaque or partial), so a soft or
+            // anti-aliased edge does not make the fill see-through (#20157). Sources with no such
+            // majority keep the existing synthesis behavior.
             let source_alpha = if deselect && fmt.alpha {
                 let alpha = fmt.mode.color_channels();
-                let mut samples =
-                    source.iter().zip(img.chunks(fmt.channels().max(1))).filter_map(|(allowed, pixel)| allowed.then(|| pixel.get(alpha).copied()).flatten());
-                samples.next().filter(|first| first.is_finite() && samples.all(|sample| sample == *first))
+                let samples =
+                    || source.iter().zip(img.chunks(fmt.channels().max(1))).filter_map(|(allowed, pixel)| allowed.then(|| pixel.get(alpha).copied()).flatten());
+                // Boyer-Moore majority vote: the only value that can be shared by more than half.
+                let (candidate, _) = samples().fold((None, 0usize), |(candidate, votes), sample| match candidate {
+                    _ if votes == 0 => (Some(sample), 1),
+                    Some(value) if value == sample => (candidate, votes + 1),
+                    _ => (candidate, votes - 1),
+                });
+                candidate.filter(|value| {
+                    let (same, total) = samples().fold((0usize, 0usize), |(same, total), sample| (same + usize::from(sample == *value), total + 1));
+                    value.is_finite() && same * 2 > total
+                })
             } else {
                 None
             };
