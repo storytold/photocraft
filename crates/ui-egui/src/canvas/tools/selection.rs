@@ -540,6 +540,25 @@ fn piece_offset(app: &PhotocraftApp) -> Option<(i32, i32)> {
     app.session.active().and_then(photocraft_engine::float_cmds::floating).map(|f| f.offset)
 }
 
+/// A Fixed Size box moved inside the `width` x `height` canvas at full size, as the reference application places one
+/// clicked or released near the edge (#18143); on an axis where it is larger than the canvas it covers the canvas.
+fn inside_canvas(rect: Rect, width: u32, height: u32) -> Rect {
+    let fit = |lo: f64, hi: f64, size: f64| {
+        if hi - lo >= size {
+            (0.0, size)
+        } else if lo < 0.0 {
+            (0.0, hi - lo)
+        } else if hi > size {
+            (size - (hi - lo), size)
+        } else {
+            (lo, hi)
+        }
+    };
+    let (x0, x1) = fit(rect.x0, rect.x1, f64::from(width));
+    let (y0, y1) = fit(rect.y0, rect.y1, f64::from(height));
+    Rect::new(x0, y0, x1, y1)
+}
+
 /// The engine command of a selection a tool made: the one `SelectEvent::Commit` mapping. `tool` names the History
 /// step (Single Row, Polygonal Lasso, Patch Tool) and picks the options the bar has for it.
 pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionShape, op: SelectionOperation) {
@@ -557,6 +576,11 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
     let r = |v: f64| v.round() as i64;
     match shape {
         SelectionShape::Rectangle(rect) | SelectionShape::Ellipse(rect) => {
+            let rect = if tool == Tool::RectMarquee && app.ui.tool_options.marquee_style == "fixedSize" {
+                app.session.active().map_or(rect, |st| inside_canvas(rect, st.doc.size.width, st.doc.size.height))
+            } else {
+                rect
+            };
             let ellipse = tool == Tool::EllipseMarquee;
             let mut params = json!({"x": r(rect.x0), "y": r(rect.y0), "width": r(rect.x1 - rect.x0), "height": r(rect.y1 - rect.y0), "mode": mode, "ellipse": ellipse, "antiAlias": anti_alias, "feather": feather});
             // `line` names the History step after the tool; a line has no anti-aliasing.
@@ -688,6 +712,10 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
 #[cfg(test)]
 #[path = "../../single_line_marquee_click_deselect_tests.rs"]
 mod single_line_marquee_click_deselect_tests;
+
+#[cfg(test)]
+#[path = "marquee_fixed_size_edge_tests.rs"]
+mod marquee_fixed_size_edge_tests;
 
 fn apply(app: &mut PhotocraftApp, prompted: &mut bool, tool: Tool, event: SelectEvent) {
     match event {
