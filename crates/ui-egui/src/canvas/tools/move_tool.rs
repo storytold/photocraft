@@ -379,15 +379,17 @@ fn snap_moving_type(
     let origin_delta = snapped - origin;
     // An equal-gap pull of the glyphs (#19831) draws no snap line: the edges' offset counts on an axis where it lands
     // them on equal gaps.
-    let gaps = targets.equal_gaps(kurbo::Rect::new(x0, y0, x1, y1) + delta + edges.0);
+    let glyphs = kurbo::Rect::new(x0, y0, x1, y1) + delta;
+    let gaps = targets.equal_gaps(glyphs + edges.0);
     let on_gap = |along: Axis, d: f64| d != 0.0 && gaps.iter().any(|g| g.along == across_axis(along));
     let candidates = [Some(edges), center, Some((origin_delta, origin_lines))];
-    let mut correction = |along, distance: fn(kurbo::Vec2) -> f64| {
+    // Each axis's correction and whether it is an equal gap alone; `gaps` false leaves those out.
+    let mut correction = |along, distance: fn(kurbo::Vec2) -> f64, gaps: bool| {
         let mut best: Option<(f64, &[SnapLine], bool)> = None;
         for (i, (delta, lines)) in candidates.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))) {
             let d = distance(*delta);
             let lined = lines.iter().any(|line| line.along == along);
-            let gap_only = !lined && i == 0 && on_gap(along, d);
+            let gap_only = gaps && !lined && i == 0 && on_gap(along, d);
             // Keep edges before centers at ties, like the ordinary Move rectangle; an equal gap wins only when nearer.
             let better = |(old, _, old_gap_only): (f64, &[SnapLine], bool)| {
                 d.abs() < old.abs() - 1e-9 || (old_gap_only && !gap_only && (d.abs() - old.abs()).abs() <= 1e-9)
@@ -396,11 +398,26 @@ fn snap_moving_type(
                 best = Some((d, lines, gap_only));
             }
         }
-        let Some((d, lines, _)) = best else { return 0.0 };
+        let Some((d, lines, gap_only)) = best else { return (0.0, false) };
+        // An equal gap alone draws no line.
         cx.add_snapped(lines.iter().filter(|line| line.along == along).copied());
-        d
+        (d, gap_only)
     };
-    let offset = kurbo::Vec2::new(correction(Axis::Y, |d| d.x), correction(Axis::X, |d| d.y));
+    let (mut x, x_gap) = correction(Axis::Y, |d| d.x, true);
+    let (mut y, y_gap) = correction(Axis::X, |d| d.y, true);
+    // An equal gap counts only where the glyphs land with both corrections: the other axis's can bring a nearer
+    // neighbour back. One that no longer holds takes the axis's nearest lined candidate, or none.
+    if x_gap || y_gap {
+        let landed = targets.equal_gaps(glyphs + kurbo::Vec2::new(x, y));
+        let holds = |along: Axis| landed.iter().any(|g| g.along == across_axis(along));
+        if x_gap && !holds(Axis::Y) {
+            x = correction(Axis::Y, |d| d.x, false).0;
+        }
+        if y_gap && !holds(Axis::X) {
+            y = correction(Axis::X, |d| d.y, false).0;
+        }
+    }
+    let offset = kurbo::Vec2::new(x, y);
     if options.on { offset } else { kurbo::Vec2::ZERO }
 }
 
