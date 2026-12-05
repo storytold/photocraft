@@ -107,6 +107,10 @@ pub(crate) struct CanvasTools {
     /// The document and canvas a running gesture began on: the canvas pass ends it with `tool_changed` once another
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
+    /// The painting stroke being drawn, by where it began, and whether its press came from automation (injected
+    /// input) rather than the person's pointer; `None` while no stroke is drawn. While the person holds a stroke, the
+    /// control channel refuses what would change the document or drive the pointer (#17589).
+    stroke_origin: Option<([f64; 2], StrokeOrigin)>,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -140,11 +144,42 @@ impl Default for CanvasTools {
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
+            stroke_origin: None,
             #[cfg(test)]
             frames: None,
             #[cfg(test)]
             last_response: None,
         }
+    }
+}
+
+/// Who began the painting stroke being drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StrokeOrigin {
+    /// The person's pointer or pen.
+    Person,
+    /// Automation's injected input (`ui.pointer`, `ui.click`), which may drive its stroke over several requests.
+    Automation,
+}
+
+impl CanvasTools {
+    /// Whether the person holds a painting stroke now (not one automation drives).
+    pub(crate) fn person_stroking(&self) -> bool {
+        self.paint.stroke.is_some() && self.stroke_origin.is_some_and(|(_, origin)| origin == StrokeOrigin::Person)
+    }
+
+    /// Records who began the painting stroke, at the pass that runs its press: a pass whose input carries injected
+    /// input acts for automation. A stroke that began at another point is a new one.
+    fn note_stroke_origin(&mut self, ctx: &egui::Context) {
+        let Some(start) = self.paint.stroke.as_ref().map(|stroke| stroke.start) else {
+            self.stroke_origin = None;
+            return;
+        };
+        if self.stroke_origin.is_some_and(|(at, _)| at == start) {
+            return;
+        }
+        let injected = craft::ui::runtime::windows::WindowHost::of(ctx).injected_pass();
+        self.stroke_origin = Some((start, if injected { StrokeOrigin::Automation } else { StrokeOrigin::Person }));
     }
 }
 
@@ -806,6 +841,7 @@ pub(crate) fn end_foreign_gesture(app: &mut PhotocraftApp, ctx: &egui::Context, 
 /// Windows asks.
 pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, response: &ToolHostResponse) {
     super::paint_tool::drain(app, &mut tools.paint, response);
+    tools.note_stroke_origin(&app.ctx().clone());
     selection::drain(app, &mut tools.selection, response);
     super::eyedropper_tool::drain(app, &mut tools.eyedropper, response);
     crate::vector_ui::host::drain(app, &mut tools.vector, response);

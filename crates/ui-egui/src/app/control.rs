@@ -31,7 +31,10 @@ impl PhotocraftApp {
         self.finish_captures(&mut channel, finished);
         let settle = settle_ms(ctx.global_style().animation_time);
         while let Some(req) = channel.next_request() {
-            let reply = crate::control::handle(self, ctx, &req);
+            let reply = match refused_during_stroke(self, &req) {
+                Some(refusal) => craft::automation::Reply::from_result(Err(refusal)),
+                None => crate::control::handle(self, ctx, &req),
+            };
             channel.settle(req, reply, self.document_identity(), settle);
             // `ui.set` may have changed the edit target: the next request sees its colours.
             self.sync_mask_targets();
@@ -130,4 +133,27 @@ impl PhotocraftApp {
     pub(crate) fn document_identity(&self) -> Option<DocumentId> {
         self.session.active().map(|st| DocumentId::new(self.session.active_generation(), st.revision))
     }
+}
+
+/// The control methods that only read: they answer while the person holds a painting stroke.
+const READS: &[&str] = &["engine.commands", "jobs.list", "ui.inspect", "ui.menu.list", "ui.screenshot"];
+
+/// The last part of the ids of the engine's query commands (`document.inspect`, `path.info`, `notes.list`,
+/// `actions.get`): `engine.execute` runs them while the person holds a painting stroke.
+const QUERY_VERBS: &[&str] = &["inspect", "info", "list", "get"];
+
+/// Why `req` is refused now: while the person holds a painting stroke, a request that could change the document or
+/// drive the pointer would land in the middle of it (a selection erased the stroke, a layer change moved it, an
+/// injected pointer took it over: #17589, #17590, #17593). Reads still answer, and a stroke automation drives itself
+/// is not gated.
+fn refused_during_stroke(app: &PhotocraftApp, req: &ControlRequest) -> Option<String> {
+    if !app.canvas_tools.person_stroking() || READS.contains(&req.method.as_str()) {
+        return None;
+    }
+    let command = req.params.get("command").and_then(serde_json::Value::as_str);
+    if req.method == "engine.execute" && command.and_then(|id| id.rsplit('.').next()).is_some_and(|verb| QUERY_VERBS.contains(&verb)) {
+        return None;
+    }
+    let what = command.unwrap_or(&req.method);
+    Some(format!("{what} is refused while a painting stroke is held: retry after the stroke ends"))
 }
