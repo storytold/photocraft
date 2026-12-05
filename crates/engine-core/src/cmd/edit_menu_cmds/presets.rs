@@ -5,14 +5,20 @@ use photocraft_doc::vector::PathOp;
 // ------------------------------------------------------------------ Define Brush / Custom Shape
 
 pub(super) fn define_brush_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = match p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()) {
-        Some(n) => n.to_string(),
-        None => {
-            let n = s.tools.presets.iter().filter(|b| b.name.starts_with("Sampled Brush")).count() + 1;
-            format!("Sampled Brush {n}")
-        }
-    };
-    s.execute("brush.defineFromSelection", json!({"name": name}))
+    let typed = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
+    // The default counts the defaults stored this session; presets that merely share the name don't raise it (#18228). A
+    // number a preset already uses is skipped, since storing under that name would replace that preset; the store matches
+    // names ignoring ASCII case, so this does too.
+    let mut number = s.tools.sampled_brushes.saturating_add(1);
+    while typed.is_none() && s.tools.presets.iter().any(|b| b.name.eq_ignore_ascii_case(&format!("Sampled Brush {number}"))) {
+        number = number.saturating_add(1);
+    }
+    let name = typed.map_or_else(|| format!("Sampled Brush {number}"), str::to_string);
+    let defined = s.execute("brush.defineFromSelection", json!({"name": name}))?;
+    if typed.is_none() {
+        s.tools.sampled_brushes = number;
+    }
+    Ok(defined)
 }
 
 /// The path Define Custom Shape uses: `"work"`, a saved path name, else the work path, the
@@ -96,6 +102,22 @@ pub fn custom_shape_name(typed: &str) -> Option<String> {
     (!name.trim().is_empty()).then_some(name)
 }
 
+/// Resolve exactly the path Define Custom Shape will store, including an explicitly
+/// targeted path combined with the active layer's shape or vector mask.
+pub fn custom_shape_path(doc: &Document, active: Option<LayerId>, spec: Option<&str>) -> Result<Path> {
+    let path = current_path(doc, active, spec).ok_or_else(|| bad("edit.defineCustomShape", "no such path"))?;
+    // A targeted path is stored together with the active shape layer's path or vector mask.
+    Ok(match spec.and(layer_path(doc, active)) {
+        Some(layer) => with_layer_path(layer, path).ok_or_else(|| {
+            bad(
+                "edit.defineCustomShape",
+                "the targeted path and the active layer's path can't be stored as one shape: both subtract, intersect or exclude, one is inverted, or their fill rules differ",
+            )
+        })?,
+        None => path,
+    })
+}
+
 /// Stores the path as a new custom shape, after any of the same name (a taken name adds a second shape, #14291).
 /// Without a `name` the shape is "Shape N"; an empty or spaces-only one is refused with [`SHAPE_NAME_REQUIRED`].
 pub(super) fn define_custom_shape(s: &mut Session, p: &Value) -> Result<Value> {
@@ -107,17 +129,7 @@ pub(super) fn define_custom_shape(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let spec = p.get("path").and_then(Value::as_str);
-    let path = current_path(&st.doc, st.active_layer, spec).ok_or_else(|| bad(CMD, "no such path"))?;
-    // A targeted path is stored together with the active shape layer's path or vector mask.
-    let path = match spec.and(layer_path(&st.doc, st.active_layer)) {
-        Some(layer) => with_layer_path(layer, path).ok_or_else(|| {
-            bad(
-                CMD,
-                "the targeted path and the active layer's path can't be stored as one shape: both subtract, intersect or exclude, one is inverted, or their fill rules differ",
-            )
-        })?,
-        None => path,
-    };
+    let path = custom_shape_path(&st.doc, st.active_layer, spec)?;
     let name = name.unwrap_or_else(|| format!("Shape {}", s.edit_state.custom_shapes.len() + 1));
     let shapes = &mut s.edit_state.custom_shapes;
     shapes.push(CustomShape { name: name.clone(), path });
