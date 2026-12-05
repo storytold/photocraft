@@ -2399,6 +2399,9 @@ mod cam_menu_tests;
 pub(crate) mod tests;
 
 #[cfg(test)]
+#[path = "canvas_selection_menu_locked_and_adjustment_tests.rs"]
+mod canvas_selection_menu_locked_and_adjustment_tests;
+#[cfg(test)]
 #[path = "canvas_selection_menu_mode_greying_tests.rs"]
 mod canvas_selection_menu_mode_greying_tests;
 
