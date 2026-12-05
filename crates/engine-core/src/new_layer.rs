@@ -1,6 +1,7 @@
 //! Layer › New › Layer: Photoshop's New Layer options (name, Use Previous Layer to Create Clipping
 //! Mask, color label, mode, opacity, and Fill with neutral color), applied in one history step.
 
+use photocraft_color::ColorMode;
 use photocraft_doc::{BlendMode, Document, LabelColor, Layer, LayerId};
 use serde_json::{Value, json};
 
