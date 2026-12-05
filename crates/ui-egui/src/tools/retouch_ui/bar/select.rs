@@ -148,14 +148,12 @@ fn overlay_options(app: &mut PhotocraftApp, ui: &mut egui::Ui, alert: &mut Optio
     }
 }
 
-/// The bar's Show all objects toggle (#12860): off by default, square icon, and N flips what it
-/// shows while it is held without changing the stored setting. What the mode shows on the canvas is
-/// not measured, so the preview itself stays as it is today.
+/// The bar's Show all objects toggle (#12860): off by default, square icon. On, every object the
+/// finder detects is tinted at once (`object_finder`, #18430). The held Toggle Preview Mode key
+/// turns it on while down and off on release (`tool_shortcuts::preview_mode_key`, #18431).
 fn show_all_objects(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    let held = ui.input(|i| i.key_down(egui::Key::N));
     let o = &mut app.ui.tool_options;
-    let on = o.object_show_all_objects != held;
-    let out = ToggleButton::new(tl!("Show all objects").to_string(), Bind::given(on))
+    let out = ToggleButton::new(tl!("Show all objects").to_string(), Bind::given(o.object_show_all_objects))
         .icon(IconId::new("square"))
         .icon_only()
         .tooltip(tl!("Show all objects (hold N to toggle preview mode)"))
