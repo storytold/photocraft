@@ -154,6 +154,8 @@ mod type_create_special_modes_refused_tests;
 pub mod type_extra_cmds;
 #[cfg(test)]
 mod type_indexed_mode_tests;
+#[cfg(test)]
+mod type_size_step_tests;
 pub mod type_spell_cmds;
 pub mod variables_cmds;
 mod vector_clipboard;
