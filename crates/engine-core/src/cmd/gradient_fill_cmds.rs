@@ -406,49 +406,47 @@ pub enum Gesture {
 }
 
 impl Gesture {
-    /// Each gesture with its `gesture` param.
-    const PARAMS: [(Self, &'static str); 7] = [
-        (Self::MoveEndpoint, "moveEndpoint"),
-        (Self::MoveGradient, "moveGradient"),
-        (Self::NewColorStop, "newColorStop"),
-        (Self::MoveColorStop, "moveColorStop"),
-        (Self::DeleteColorStop, "deleteColorStop"),
-        (Self::ChangeColorSpread, "changeColorSpread"),
-        (Self::ChangeStopColor, "changeStopColor"),
+    /// Every gesture.
+    const ALL: [Self; 7] = [
+        Self::MoveEndpoint,
+        Self::MoveGradient,
+        Self::NewColorStop,
+        Self::MoveColorStop,
+        Self::DeleteColorStop,
+        Self::ChangeColorSpread,
+        Self::ChangeStopColor,
     ];
 
-    /// The `gesture` param that names the gesture.
-    pub const fn param(self) -> &'static str {
+    /// The gesture's `gesture` param and the name of the History state it records (the reference application's),
+    /// the one place that lists them.
+    const fn names(self) -> (&'static str, &'static str) {
         match self {
-            Self::MoveEndpoint => "moveEndpoint",
-            Self::MoveGradient => "moveGradient",
-            Self::NewColorStop => "newColorStop",
-            Self::MoveColorStop => "moveColorStop",
-            Self::DeleteColorStop => "deleteColorStop",
-            Self::ChangeColorSpread => "changeColorSpread",
-            Self::ChangeStopColor => "changeStopColor",
+            Self::MoveEndpoint => ("moveEndpoint", "Move endpoint"),
+            Self::MoveGradient => ("moveGradient", "Move gradient"),
+            Self::NewColorStop => ("newColorStop", "New color stop"),
+            Self::MoveColorStop => ("moveColorStop", "Move color stop"),
+            Self::DeleteColorStop => ("deleteColorStop", "Delete color stop"),
+            Self::ChangeColorSpread => ("changeColorSpread", "Change gradient color spread"),
+            Self::ChangeStopColor => ("changeStopColor", "Change color stop color"),
         }
     }
 
-    /// The reference application's name of the state the gesture records.
+    /// The `gesture` param that names the gesture.
+    pub const fn param(self) -> &'static str {
+        self.names().0
+    }
+
+    /// The name of the state the gesture records.
     const fn label(self) -> &'static str {
-        match self {
-            Self::MoveEndpoint => "Move endpoint",
-            Self::MoveGradient => "Move gradient",
-            Self::NewColorStop => "New color stop",
-            Self::MoveColorStop => "Move color stop",
-            Self::DeleteColorStop => "Delete color stop",
-            Self::ChangeColorSpread => "Change gradient color spread",
-            Self::ChangeStopColor => "Change color stop color",
-        }
+        self.names().1
     }
 
     /// The `gesture` param of `p`: `None` when the call names none.
     fn of(cmd: &str, p: &Value) -> Result<Option<Self>> {
         match p.get("gesture") {
             None | Some(Value::Null) => Ok(None),
-            Some(Value::String(g)) => Self::PARAMS.iter().find(|(_, name)| name == g).map(|(gesture, _)| Some(*gesture)).ok_or_else(|| {
-                let names = Self::PARAMS.iter().map(|(_, name)| *name).collect::<Vec<_>>().join("|");
+            Some(Value::String(g)) => Self::ALL.into_iter().find(|gesture| gesture.param() == g).map(Some).ok_or_else(|| {
+                let names = Self::ALL.map(Self::param).join("|");
                 bad(cmd, format!("unknown `gesture` `{g}` ({names})"))
             }),
             Some(_) => Err(bad(cmd, "`gesture` is a string")),

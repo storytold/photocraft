@@ -47,20 +47,29 @@ fn set_params(layer: LayerId, value: &LineGradient, gesture: Option<cmds::Gestur
 
 /// The gesture an ended edit of the gradient was made by, as the reference names its History state (#17495): read
 /// from what changed between the value the edit began with and the one it ended with. `picked` is the part the keys
-/// act on: a drag of a midpoint is that gesture even where it leaves the gradient as it was. `None` for an edit that
-/// is none of them; its state keeps the name it had.
-fn gesture(event: &EditEvent<LineGradient>, picked: Option<LinePart>) -> Option<cmds::Gesture> {
+/// act on: a drag of a midpoint is that gesture even where it leaves the gradient as it was. A `Set` is a key, or a
+/// click on the line that adds a stop (`clicked`: the pass has a pointer press or release). Only that click and Delete
+/// or Backspace on a stop were measured, so any other `Set` (Insert and Cmd/Ctrl+Enter add a stop, the arrows move a
+/// part) is `None`, as is an edit that is none of the gestures; its state keeps the name it had.
+fn gesture(event: &EditEvent<LineGradient>, picked: Option<LinePart>, clicked: bool) -> Option<cmds::Gesture> {
     let (before, after, dragged) = match event {
         EditEvent::Commit { before, after, .. } => (before.same()?, after, true),
         EditEvent::Set { before, after, .. } => (before.same()?, after, false),
         _ => return None,
     };
-    // A stop dragged off the line is removed by its drag: still a move.
-    if after.stops.color.len() > before.stops.color.len() {
+    let (more, fewer) = (after.stops.color.len() > before.stops.color.len(), after.stops.color.len() < before.stops.color.len());
+    if !dragged && more && !clicked {
+        return None;
+    }
+    if more {
         return Some(cmds::Gesture::NewColorStop);
     }
-    if after.stops.color.len() < before.stops.color.len() {
+    // A stop dragged off the line is removed by its drag: still a move.
+    if fewer {
         return Some(if dragged { cmds::Gesture::MoveColorStop } else { cmds::Gesture::DeleteColorStop });
+    }
+    if !dragged {
+        return None;
     }
     let (start, end) = (after.line.start != before.line.start, after.line.end != before.line.end);
     match (start, end) {
@@ -75,7 +84,7 @@ fn gesture(event: &EditEvent<LineGradient>, picked: Option<LinePart>) -> Option<
     if pairs.any(|(a, b)| a.midpoint != b.midpoint) {
         return Some(cmds::Gesture::ChangeColorSpread);
     }
-    (dragged && picked.is_some_and(|part| matches!(part, LinePart::Midpoint(_)))).then_some(cmds::Gesture::ChangeColorSpread)
+    picked.is_some_and(|part| matches!(part, LinePart::Midpoint(_))).then_some(cmds::Gesture::ChangeColorSpread)
 }
 
 fn fill_of(layer: &Layer) -> Option<&Fill> {
@@ -109,6 +118,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     if *reverse {
         overlay = overlay.reverse();
     }
+    let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
     if let Some(requested) = &out.color_requested {
         edit_canvas_stop_color(app, layer.id, requested.index);
@@ -116,7 +126,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     let events = &out.edit.events;
     match events.ended() {
         Some(event @ (EditEvent::Commit { after, .. } | EditEvent::Set { after, .. })) => {
-            if let Err(error) = app.run(cmds::SET, set_params(layer.id, after, gesture(event, out.picked))) {
+            if let Err(error) = app.run(cmds::SET, set_params(layer.id, after, gesture(event, out.picked, clicked))) {
                 app.ui.status = error;
                 app.ui.status_error = true;
             }
