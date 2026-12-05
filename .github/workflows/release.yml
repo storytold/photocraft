@@ -7,30 +7,59 @@ on:
     - cron: "28 2 * * *"
   push:
     branches: [release]
+    # Installing only the frozen OCI promotion wiring must not rebuild its producer.
+    paths-ignore:
+      - .github/workflows/release.yml
+      - packaging/linux/promote-024-oci.py
+      - packaging/linux/promote-024-oci-tests.py
+      - packaging/nightly-release-tests.py
+      - docs/photocraft-024-oci-promotion.md
   workflow_dispatch:
     inputs:
+      oci_draft_id:
+        description: "PhotoCraft 0.24.0 signed draft ID for OCI promotion; empty builds normally."
+        type: string
+        default: ""
+      oci_publish:
+        description: "Move stable Flatpak tags. Leave false for verification only."
+        type: boolean
+        default: false
       version:
         description: "Version override for a test run, e.g. 0.2.0-rc.1 (empty: Cargo.toml)"
         type: string
         default: ""
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  reject-missing-oci-draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.oci_publish && inputs.oci_draft_id == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Reject incomplete OCI publish request
+        run: |
+          echo "::error::oci_publish requires oci_draft_id."
+          exit 1
+
   # Regenerates contributors/contributors.json for the release commit; every build bundles it.
   credits:
+    if: inputs.oci_draft_id == '' && !inputs.oci_publish
     permissions:
       contents: read
       pull-requests: read
     uses: storytold/craft-common-actions/.github/workflows/refresh-contributors.yml@main
   release:
+    if: inputs.oci_draft_id == '' && !inputs.oci_publish
     needs: credits
+    permissions:
+      contents: write
+      packages: write
     # Intentionally tracked at @main (not SHA-pinned) so org-wide CI improvements, security fixes, and build optimizations propagate without PR churn across all craftapp repos.
     uses: storytold/craft-common-actions/.github/workflows/release.yml@main
     with:
@@ -57,3 +86,52 @@ jobs:
       AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
       LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}
       ARTCRAFT_SERVICES_DISPATCH_TOKEN: ${{ secrets.ARTCRAFT_SERVICES_DISPATCH_TOKEN }}
+
+  stage-frozen-flatpak:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release' &&
+      github.repository == 'storytold/photocraft' && inputs.oci_draft_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get both exact layouts from the frozen producer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.oci_draft_id }}
+        run: python3 packaging/linux/promote-024-oci.py --stage-only
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: photocraft-024-frozen-oci-input
+          path: frozen-oci/*/*.oci-layout.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  promote-frozen-flatpak:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release' &&
+      github.repository == 'storytold/photocraft' && inputs.oci_draft_id != ''
+    needs: stage-frozen-flatpak
+    permissions:
+      # Existing shared release job (skipped in this mode) needs this ceiling.
+      # The promotion runner's Flatpak job reduces it to contents:read.
+      contents: write
+      packages: write
+    uses: storytold/craft-common-actions/.github/workflows/release.yml@8e10a46cbf727aa8be85aa345bde7f41434892bc
+    with:
+      photocraft-024-draft-id: ${{ inputs.oci_draft_id }}
+      photocraft-024-publish: ${{ inputs.oci_publish }}
+      dry-run: ${{ !inputs.oci_publish }}
+      publish: false
+      app-name: photocraft
+      app-title: PhotoCraft
