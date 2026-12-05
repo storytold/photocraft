@@ -7,8 +7,22 @@ on:
     - cron: "28 2 * * *"
   push:
     branches: [release]
+    # Installing only the frozen OCI promotion wiring must not rebuild its producer.
+    paths-ignore:
+      - .github/workflows/release.yml
+      - packaging/linux/promote-024-oci.py
+      - packaging/linux/promote-024-oci-tests.py
+      - packaging/nightly-release-tests.py
   workflow_dispatch:
     inputs:
+      oci_draft_id:
+        description: "PhotoCraft 0.24.0 signed draft ID for OCI promotion; empty builds normally."
+        type: string
+        default: ""
+      oci_publish:
+        description: "Move stable Flatpak tags. Leave false for verification only."
+        type: boolean
+        default: false
       version:
         description: "Version override for a test run, e.g. 0.2.0-rc.1 (empty: Cargo.toml)"
         type: string
@@ -25,11 +39,13 @@ concurrency:
 jobs:
   # Regenerates contributors/contributors.json for the release commit; every build bundles it.
   credits:
+    if: inputs.oci_draft_id == '' && !inputs.oci_publish
     permissions:
       contents: read
       pull-requests: read
     uses: storytold/craft-common-actions/.github/workflows/refresh-contributors.yml@main
   release:
+    if: inputs.oci_draft_id == '' && !inputs.oci_publish
     needs: credits
     # Intentionally tracked at @main (not SHA-pinned) so org-wide CI improvements, security fixes, and build optimizations propagate without PR churn across all craftapp repos.
     uses: storytold/craft-common-actions/.github/workflows/release.yml@main
@@ -57,3 +73,19 @@ jobs:
       AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
       LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}
       ARTCRAFT_SERVICES_DISPATCH_TOKEN: ${{ secrets.ARTCRAFT_SERVICES_DISPATCH_TOKEN }}
+
+  promote-frozen-flatpak:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release' &&
+      github.repository == 'storytold/photocraft' && inputs.oci_draft_id != ''
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    uses: storytold/craft-common-actions/.github/workflows/release.yml@bb33132420f78a4c70e8718078e47a0cd65056ed
+    with:
+      photocraft-024-draft-id: ${{ inputs.oci_draft_id }}
+      dry-run: ${{ !inputs.oci_publish }}
+      publish: false
+      app-name: photocraft
+      app-title: PhotoCraft

@@ -1000,8 +1000,7 @@ def trust_closure_problems(workflows):
                 if name != "nightly-sign.yml" or ref != "main":
                     problems.append(name + " calls nightly-release.yml@" + ref)
             if workflow.lower() == "promote-photocraft-024-oci.yml":
-                if name != "promote-photocraft-024-oci.yml" or not re.fullmatch(r"[0-9a-f]{40}", ref):
-                    problems.append(name + " is not a pinned PhotoCraft stable OCI promotion caller")
+                problems.append(name + " calls retired standalone OCI promotion workflow")
             if workflow.lower() in ("release.yml", "release.yaml"):
                 stable_callers.add(name)
                 if ref != "main" and not re.fullmatch(r"[0-9a-f]{40}", ref):
@@ -1049,7 +1048,7 @@ class NightlySignerBranchTrustClosure(unittest.TestCase):
             "another caller of the signer": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "nightly-release.yml@" + "a" * 40 + "\n"},
             "a signer caller on a non-main branch or tag ref": {**tree, "nightly-sign.yml": tree["nightly-sign.yml"].replace("nightly-release.yml@main", "nightly-release.yml@v1")},
             "a promo caller on a mutable ref": {**tree, "promote-photocraft-024-oci.yml": "jobs:\n  x:\n    uses: " + SHARED + "promote-photocraft-024-oci.yml@main\n"},
-            "an extra app promo caller": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "promote-photocraft-024-oci.yml@" + "a" * 40 + "\n"},
+            "a standalone promo caller even at a pinned ref": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "promote-photocraft-024-oci.yml@" + "a" * 40 + "\n"},
             "a new stable release caller": {**tree, "extra.yml": "jobs:\n  x:\n    uses: " + SHARED + "release.yml@main\n"},
             "a stable caller on a branch or tag ref": {**tree, "release.yml": tree["release.yml"].replace(SHARED + "release.yml@main", SHARED + "release.yml@v1")},
         }
