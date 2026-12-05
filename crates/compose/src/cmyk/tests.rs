@@ -266,8 +266,11 @@ fn ref_clip(clipped: &[Layer], mut content: Cmyka, x: i32, y: i32) -> Cmyka {
 
 /// Rounding to an 8-bit document's levels: stored channel brightness, and coverage.
 fn ref_round(p: Cmyka) -> Cmyka {
-    let r = |v: f32| (v * 255.0 + 0.5).floor() / 255.0;
-    [1.0 - r(1.0 - p[0]), 1.0 - r(1.0 - p[1]), 1.0 - r(1.0 - p[2]), 1.0 - r(1.0 - p[3]), r(p[4])]
+    let level = |v: f32| (v * 255.0 + 0.5).floor();
+    // Complement the whole brightness level before normalizing to keep the stored ink
+    // exact. Otherwise a later blend can turn the rounding error into a whole level.
+    let ink = |v: f32| (255.0 - level(1.0 - v)) / 255.0;
+    [ink(p[0]), ink(p[1]), ink(p[2]), ink(p[3]), level(p[4]) / 255.0]
 }
 
 fn ref_stack(layers: &[Layer], x: i32, y: i32, mut b: Cmyka) -> Cmyka {
@@ -828,6 +831,27 @@ fn posterize_in_paint_net_color_burn_on_a_rounding_tie_matches_the_reference() {
     let s = Spec { w: 8, h: 6, layers: vec![group] };
     let mut d = doc(s.w as u32, s.h as u32);
     d.layers = s.layers.iter().map(build).collect();
+    assert_matches_reference(&d);
+}
+
+/// The shrunk #20543 stack: an adjustment that leaves the ink alone, followed by
+/// Posterize in Divide mode at an 8-bit rounding boundary.
+#[test]
+fn posterize_in_divide_after_a_zero_opacity_adjustment_matches_the_reference() {
+    let mut pixels = layer(&[(Rect::new(0, 0, 1, 1), [0.0, 0.2553632, 0.0, 0.0, 1.0])]);
+    pixels.clipped = true;
+    let mut invert = adjustment(Adjustment::Invert);
+    invert.opacity = 0.0;
+    invert.fill_opacity = 0.0;
+    let mut inner = Layer::group("inner", vec![pixels, invert]);
+    inner.blend = BlendMode::Normal;
+    let mut outer = Layer::group("outer", vec![inner]);
+    outer.blend = BlendMode::Normal;
+    let mut posterize = adjustment(Adjustment::Posterize { levels: 6 });
+    posterize.blend = BlendMode::Divide;
+
+    let mut d = doc(2, 3);
+    d.layers.extend([outer, posterize]);
     assert_matches_reference(&d);
 }
 
