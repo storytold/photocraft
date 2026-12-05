@@ -1,0 +1,143 @@
+use super::{app_with_square, begin, cancel, commit, move_box, open, quad_of};
+use crate::PhotocraftApp;
+use photocraft_doc::{LayerContent, LayerId, SmartObject};
+use photocraft_geom::Rect;
+use serde_json::json;
+
+fn convert_and_blur(app: &mut PhotocraftApp) -> LayerId {
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    app.session.active().unwrap().active_layer.unwrap()
+}
+
+fn smart(app: &PhotocraftApp, id: LayerId) -> &SmartObject {
+    let LayerContent::Smart(smart) = &app.session.active().unwrap().doc.layer(id).unwrap().content else { panic!("expected a Smart Object") };
+    smart
+}
+
+fn cached_alpha(app: &PhotocraftApp, id: LayerId, [x, y]: [i32; 2]) -> f32 {
+    smart(app, id).cache.as_ref().unwrap().rgba(x, y)[3]
+}
+
+fn preview_color(app: &PhotocraftApp, [x, y]: [i32; 2]) -> egui::Color32 {
+    let t = open(app);
+    let preview = app.transform_preview.as_ref().unwrap();
+    let (left, top) = match (t.placed, preview.several.as_ref()) {
+        (Some(p), _) => (p.frame.x0 as i32, p.frame.y0 as i32),
+        (_, Some(s)) => (s.rect.x0, s.rect.y0),
+        _ => {
+            let frame = t.session.rect();
+            (frame.x0 as i32, frame.y0 as i32)
+        }
+    };
+    let (image, _) = preview.textures.level_image(0).unwrap();
+    let (x, y) = (x - left, y - top);
+    if x < 0 || y < 0 || x as usize >= image.size[0] || y as usize >= image.size[1] {
+        return egui::Color32::TRANSPARENT;
+    }
+    image.pixels[y as usize * image.size[0] + x as usize]
+}
+
+#[test]
+fn a_filtered_smart_object_previews_sharp_and_stays_filtered_on_cancel_and_commit() {
+    let mut app = app_with_square(80, Rect::new(16, 16, 40, 40));
+    app.background_jobs = false;
+    let id = convert_and_blur(&mut app);
+    let state = app.session.active().unwrap();
+    let doc = state.doc.clone();
+    let original = smart(&app, id).smart_filters.clone();
+    let history = state.history.past_len();
+    let blur = cached_alpha(&app, id, [16, 26]);
+    assert!(blur > 0.0 && blur < 0.95, "the committed edge is blurred");
+
+    let expected_quad = photocraft_engine::smart_cmds::placed_box(&doc, doc.layer(id).unwrap()).unwrap().1;
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(quad_of(open(&app)), expected_quad);
+    assert_eq!(preview_color(&app, [16, 26]), egui::Color32::RED);
+    assert_eq!(preview_color(&app, [15, 26]).a(), 0, "no blur extends outside the source");
+    move_box(&mut app, 12.0, 0.0);
+    cancel(&mut app);
+    assert!(std::sync::Arc::ptr_eq(&app.session.active().unwrap().doc, &doc));
+    assert_eq!(app.session.active().unwrap().history.past_len(), history);
+
+    begin(&mut app, &ctx).unwrap();
+    move_box(&mut app, 12.0, 0.0);
+    commit(&mut app);
+    assert!(app.ui.transform.is_none());
+    assert_eq!(smart(&app, id).smart_filters, original);
+    assert!((cached_alpha(&app, id, [28, 26]) - blur).abs() < 0.02, "the same blur follows the object");
+    assert_eq!(app.session.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
+fn several_layers_use_unfiltered_pixels_for_each_smart_object() {
+    let mut app = app_with_square(80, Rect::new(8, 12, 26, 36));
+    let red = convert_and_blur(&mut app);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(44, 12, 62, 36), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    let blue = convert_and_blur(&mut app);
+    assert!(cached_alpha(&app, red, [8, 20]) < 0.95);
+    assert!(cached_alpha(&app, blue, [44, 20]) < 0.95);
+    app.session.execute("layer.select", json!({"layer": red.0, "mode": "add"})).unwrap();
+
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(preview_color(&app, [8, 20]), egui::Color32::RED);
+    assert_eq!(preview_color(&app, [44, 20]), egui::Color32::BLUE);
+    assert_eq!(preview_color(&app, [43, 20]).a(), 0);
+    cancel(&mut app);
+    assert!(cached_alpha(&app, red, [8, 20]) < 0.95);
+    assert!(cached_alpha(&app, blue, [44, 20]) < 0.95);
+}
+
+#[test]
+fn a_filter_that_offsets_the_layer_does_not_crop_the_source_preview() {
+    let mut app = app_with_square(128, Rect::new(16, 16, 36, 36));
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("filter.other.offset", json!({"horizontal": 40, "undefinedAreas": "transparent"})).unwrap();
+    assert_eq!(cached_alpha(&app, id, [20, 26]), 0.0, "the filter moved the source away");
+
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED);
+    assert_eq!(preview_color(&app, [60, 26]).a(), 0, "the preview skips the offset");
+}
+
+#[test]
+fn a_missing_link_retains_its_last_rendering_during_preview() {
+    let mut app = app_with_square(80, Rect::new(16, 16, 40, 40));
+    let id = convert_and_blur(&mut app);
+    app.session
+        .edit("missing source fixture", |doc, _| {
+            let LayerContent::Smart(smart) = &mut doc.layer_mut(id).unwrap().content else { panic!("expected a Smart Object") };
+            smart.source = photocraft_doc::SmartSource::Linked { path: "unavailable-transform-preview-source.psd".into() };
+            Ok(())
+        })
+        .unwrap();
+    let blur = cached_alpha(&app, id, [16, 26]);
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert!((f32::from(preview_color(&app, [16, 26]).a()) / 255.0 - blur).abs() < 0.02);
+    cancel(&mut app);
+    assert!(!smart(&app, id).smart_filters.is_empty());
+}
+
+#[test]
+fn a_filter_that_moves_all_pixels_off_canvas_still_has_a_preview() {
+    let mut app = app_with_square(80, Rect::new(16, 16, 36, 36));
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("filter.other.offset", json!({"horizontal": 80, "undefinedAreas": "transparent"})).unwrap();
+    assert!(smart(&app, id).cache.as_ref().unwrap().content_bounds().is_empty());
+
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED);
+}

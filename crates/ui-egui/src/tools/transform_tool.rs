@@ -116,6 +116,8 @@ pub struct OpenPreview {
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
+    /// The file policy of the request that opened the preview, including across later frames.
+    source_authorize: Option<crate::services::AutomationAuthorizeFn>,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
     /// A layer with a style: its pixels composited with the style as the box has them now,
@@ -157,6 +159,7 @@ impl OpenPreview {
             doc,
             textures,
             opacity: 1.0,
+            source_authorize: None,
             above: None,
             styled: None,
             split: None,
@@ -193,6 +196,12 @@ struct Several {
     rect: photocraft_geom::Rect,
 }
 
+/// Preview preparation can outlive the automation request that opened the box. Respect the
+/// session's file access policy whenever a preview needs to read a linked source.
+fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::AutomationAuthorizeFn> {
+    app.session.authorize.or_else(|| if app.automation_input { app.session.automation_gate.or(app.services.automation_authorize) } else { None })
+}
+
 impl Several {
     /// `live` showing only the layers `ids`, with the `lifted` pixels in place of their layers'.
     /// Unclipped: a clipping base that isn't moving would clip them away (#5239).
@@ -209,6 +218,9 @@ impl Several {
             }
             if let Some(l) = d.layer_mut(*id) {
                 l.clipped = false;
+                if l.visible {
+                    let _ = preview::use_unfiltered_smart_pixels(live, l);
+                }
             }
         }
         for (id, surf) in lifted {
@@ -221,7 +233,19 @@ impl Several {
 
     /// Composite the moving layers over their frame and their styles' reach.
     fn render(&mut self, serials: &mut craft::ui::primitives::Serials) -> PreviewTextures {
-        self.rect = self.frame.inflate(style_reach(&self.moving, &self.ids));
+        // The frame still uses the live layer bounds. An unfiltered source can extend past
+        // that frame, for example when a filter offsets or crops the rendered layer.
+        let contents = self.ids.iter().filter_map(|&id| {
+            let layer = self.moving.layer(id)?;
+            match &layer.content {
+                LayerContent::Smart(smart) if layer.visible && !smart.filters_enabled && !smart.smart_filters.is_empty() => {
+                    smart.cache.as_ref().map(photocraft_raster::Surface::content_bounds)
+                }
+                _ => None,
+            }
+        });
+        let extent = contents.filter(|bounds| !bounds.is_empty()).fold(self.frame, |rect, bounds| rect.union(&bounds));
+        self.rect = extent.inflate(style_reach(&self.moving, &self.ids));
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
         PreviewTextures::new(serials, self.name.clone(), PreviewPixels::new(image, uv))
     }

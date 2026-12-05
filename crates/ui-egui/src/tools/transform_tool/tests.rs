@@ -2401,3 +2401,6 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
+
+#[path = "../../free_transform_smart_filter_preview_tests.rs"]
+mod free_transform_smart_filter_preview_tests;
