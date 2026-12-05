@@ -6,6 +6,7 @@
 //! `ToolHost::cancel`, which ends it with `PenEnd::Interrupted`; the next `drain` commits the draft.
 
 use craft::behavior::EditEvent;
+use craft::behavior::geometry::SnapKinds;
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::pen::{AnchorTool, PenDraft, PenEvent, PenTool};
 use craft::draw::ui::{EditSubpath, KnotRef, PathTool, PenEnd, PenMode, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind};
@@ -81,7 +82,10 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
         if tool == Tool::Rectangle {
             options = options.constraints(super::shapes::constraints_of(o));
         }
-        state.shapes.options(options).preview(true);
+        // A drawn rectangle's corners snap to no other layer's edges or centre, as in the reference application
+        // (#16864); the other shape tools are not measured and keep every kind.
+        let snap = if tool == Tool::Rectangle { ShapeDragTool::PHOTOSHOP_SNAP } else { SnapKinds::ALL };
+        state.shapes.options(options).snapping(snap).preview(true);
         return Which::Shapes;
     }
     match tool {
