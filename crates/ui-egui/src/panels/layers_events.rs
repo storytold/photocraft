@@ -254,7 +254,9 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                         let filled = frame.children().is_some_and(|c| !c.is_empty());
                         let pixels = layer(content).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
                         if !(filled && pixels) {
-                            let p = json!({"layer": mv.target.0, "content": content.0, "copy": mv.copy, "replace": filled});
+                            // A plain move into an empty frame is centred on it (#17322); Alt-drag copies were not measured.
+                            let center = !filled && !mv.copy;
+                            let p = json!({"layer": mv.target.0, "content": content.0, "copy": mv.copy, "replace": filled, "center": center});
                             actions.push(("layer.frame.setContent".into(), p));
                         }
                     } else {

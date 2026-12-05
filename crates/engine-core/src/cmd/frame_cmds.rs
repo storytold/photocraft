@@ -409,7 +409,9 @@ fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
     let source = LayerId(p.get("content").and_then(Value::as_u64).ok_or_else(|| bad("content must name an image layer"))?);
     let copy = p.get("copy").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("copy must be a boolean"))?;
     let replace = p.get("replace").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("replace must be a boolean"))?;
-    let child_id = s.edit("Replace Frame Content", |doc, active| {
+    let center = p.get("center").map_or(Some(false), Value::as_bool).ok_or_else(|| bad("center must be a boolean"))?;
+    let name = if center { "Layer Order" } else { "Replace Frame Content" };
+    let child_id = s.edit(name, |doc, active| {
         check_lock(doc, source)?;
         let src = doc.layer(source).ok_or(EngineError::NoLayer(source))?;
         if !matches!(src.content, LayerContent::Raster(_) | LayerContent::Smart(_)) || frame_of(doc, source) == Some(source) {
@@ -426,9 +428,18 @@ fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
             child.id = source;
             doc.remove(source).ok_or(EngineError::NoLayer(source))?;
         }
+        if center {
+            let frame = doc.layer(id).and_then(|l| l.frame.as_ref()).ok_or_else(|| bad("not a frame"))?.bounds();
+            let b = crate::transform_cmds::transform_bounds(doc, &child);
+            if !b.is_empty() {
+                let left = (f64::from(frame.x0 + frame.x1) / 2.0 - f64::from(b.width()) / 2.0).floor() as i32;
+                let top = (f64::from(frame.y0 + frame.y1) / 2.0 - f64::from(b.height()) / 2.0).floor() as i32;
+                crate::commands::translate_layer(doc, &mut child, left - b.x0, top - b.y0);
+            }
+        }
         let child_id = child.id;
         put_content(doc, id, child)?;
-        *active = Some(id);
+        *active = Some(if center { child_id } else { id });
         Ok(child_id)
     })?;
     Ok(json!({"layer":id.0,"content":child_id.0}))
@@ -530,7 +541,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "layer.frame.setContent",
             "Replace Frame Content",
-            r#"{"layer":id?,"content":id,"copy":bool=false,"replace":bool=false}: a layer dragged into a frame keeps its original size; a frame that has content keeps it unless replace is true"#,
+            r#"{"layer":id?,"content":id,"copy":bool=false,"replace":bool=false,"center":bool=false}: a layer dragged into a frame keeps its original size; a frame that has content keeps it unless replace is true; center (the Layers panel drop into an empty frame) moves the image's centre onto the frame's, makes it the active layer and names the step Layer Order"#,
             has_doc,
             set_content,
         ),
@@ -541,6 +552,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod content_name_tests;
 #[cfg(test)]
 mod convert_resize_tests;
+#[cfg(test)]
+mod drop_centre_tests;
 #[cfg(test)]
 mod from_layers_background_tests;
 #[cfg(test)]
