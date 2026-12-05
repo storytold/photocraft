@@ -20,6 +20,9 @@ fn setup() -> (Session, LayerId, LayerId) {
     (session, source, destination)
 }
 
+/// A layer kind to drop on, and how to create it as the active layer.
+type MakeLayer = (&'static str, fn(&mut Session));
+
 fn mask(session: &Session, layer: LayerId) -> Option<VectorMask> {
     session.active().unwrap().doc.layer(layer).unwrap().vector_mask.clone()
 }
@@ -107,7 +110,7 @@ fn vector_mask_drop_on_type_keeps_the_text_and_records_both_layer_names() {
 
 #[test]
 fn vector_mask_drops_on_groups_adjustments_fills_and_smart_objects_like_add() {
-    let kinds: [(&str, fn(&mut Session)); 4] = [
+    let kinds: [MakeLayer; 4] = [
         ("group", |s| {
             s.execute("layer.new.group", json!({"name": "Group"})).unwrap();
         }),
