@@ -25,7 +25,7 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
     app.run("select.rect", line(tool, 30, "replace")).unwrap();
     app.run("select.rect", line(tool, 70, "add")).unwrap();
     app.ui.tool = tool;
-    app.ui.selection_mode = 0;
+    app.ui.tool_options.set_selection_mode(tool, 0);
     app.ui.extras.snap = false;
     app
 }
@@ -104,7 +104,7 @@ fn modified_clicks_and_other_bar_modes_keep_the_existing_combination() {
             (3, Modifiers::NONE, "intersect"),
         ] {
             let mut actual = app(tool);
-            actual.ui.selection_mode = bar;
+            actual.ui.tool_options.set_selection_mode(tool, bar);
             click(&mut actual, tool, 70.5, mods);
             let mut expected = app(tool);
             expected.run("select.rect", line(tool, 70, mode)).unwrap();
