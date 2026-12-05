@@ -194,6 +194,12 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             let Some(id) = single else { return };
             let Some(l) = layer(&id) else { return };
             target_on_click(app, l, active == Some(id), select.part, actions);
+            // A row click on an artboard with the Move tool current makes the Artboard tool current, as in the
+            // reference application (#19671). Every other tool, a layer or group row, a multi-row selection and a
+            // `layer.select` run by a command keep the tool.
+            if l.artboard().is_some() && app.ui.tool == crate::state::Tool::Move {
+                crate::tool_memory::select(app, crate::state::Tool::Artboard);
+            }
         }
         LayersEvent::Toggle(toggle) => toggle_actions(&doc, toggle, actions),
         LayersEvent::ShowOnly(row) | LayersEvent::UndoShowOnly(row) => {
@@ -721,3 +727,7 @@ mod layers_vector_mask_click_tests;
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]
 mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_artboard_row_tool_tests.rs"]
+mod layers_artboard_row_tool_tests;
