@@ -244,6 +244,10 @@ impl Session {
             st.snapshots_mut().clear();
             st.open_snapshot = None;
         }
+        let svg_rgb = self.svg_working_rgb();
+        if st.doc.svg_working_rgb != svg_rgb {
+            std::sync::Arc::make_mut(st.doc_mut()).svg_working_rgb = svg_rgb;
+        }
         self.pcraft_caches.insert(st.doc.id, Default::default());
         self.docs.push(craft_tracked::Tracked::new(st));
         self.documents_generation = self.documents_generation.wrapping_add(1);
@@ -306,6 +310,25 @@ impl Session {
         // The swatches follow the document now active, in or out of Quick Mask (#17490).
         self.sync_tools_quick_mask();
         Some(d)
+    }
+
+    /// The RGB working space SVG Smart Objects are read in, from Color Settings: `None` for sRGB
+    /// (the SVG default), else its ICC bytes.
+    pub(crate) fn svg_working_rgb(&self) -> Option<std::sync::Arc<Vec<u8>>> {
+        use crate::cmd::color_cmds::ColorExt;
+        let p = self.color().working(photocraft_color::ColorMode::Rgb);
+        let bytes = p.to_bytes();
+        (bytes.as_ref() != craft_cms::Builtin::Srgb.profile().to_bytes().as_ref()).then(|| std::sync::Arc::new(bytes.to_vec()))
+    }
+
+    /// Give every open document the current [`Self::svg_working_rgb`] (after Color Settings change).
+    pub(crate) fn sync_svg_working_rgb(&mut self) {
+        let w = self.svg_working_rgb();
+        for d in self.docs.iter_mut() {
+            if d.doc.svg_working_rgb != w {
+                std::sync::Arc::make_mut((**d).doc_mut()).svg_working_rgb = w.clone();
+            }
+        }
     }
 }
 

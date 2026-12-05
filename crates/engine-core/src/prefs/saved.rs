@@ -275,6 +275,7 @@ impl SavedPrefsExt for Session {
         }
         photocraft_compose::psblend::set_text_gamma(self.color().settings.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(self.color().settings.spot_dot_gain);
+        self.sync_svg_working_rgb();
         self.prefs.edit(|p| *p = prefs);
         self.load_presets_json(presets);
         self.apply_prefs();
