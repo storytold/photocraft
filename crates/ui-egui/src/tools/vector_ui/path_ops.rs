@@ -591,8 +591,9 @@ fn outline_bounds(path: &Path) -> Option<craft::behavior::kurbo::Rect> {
 /// path, or a writable live box shape (rectangle, ellipse, polygon, triangle) moved alone. The
 /// Work Path, selected components of a path, several selected layers, a vector mask, a line, a
 /// shape that is no longer a live box (rotated, skewed, drawn with the Pen) and one with Align
-/// Edges are not measured and move unsnapped, as before.
-fn snapped_outline(app: &PhotocraftApp) -> Option<craft::behavior::kurbo::Rect> {
+/// Edges are not measured and move unsnapped, as before. With its bounds come the path and the
+/// shape layer it belongs to: a shape's snap draws smart guides, a saved path snaps with none (#19818).
+fn snapped_outline(app: &PhotocraftApp) -> Option<(craft::behavior::kurbo::Rect, &Path, Option<photocraft_doc::LayerId>)> {
     if crate::path_components::moved_selected(app, [0.0; 2]).is_some() {
         return None;
     }
@@ -620,7 +621,100 @@ fn snapped_outline(app: &PhotocraftApp) -> Option<craft::behavior::kurbo::Rect> 
         }
         PathRef::Work | PathRef::Pen | PathRef::TypePath(_) => return None,
     }
-    outline_bounds(path)
+    let shape = match target {
+        PathRef::Layer(id) => Some(photocraft_doc::LayerId(id)),
+        _ => None,
+    };
+    Some((outline_bounds(path)?, path, shape))
+}
+
+/// How far View › Snap To pulls `moved`, the bounds of `path` after the pointer's `travel`, with the modifiers held
+/// now (Control suspends it) and the canvas's pull distance, as `ToolContext::snap_rect` pulls a layer move; the
+/// `shape` it belongs to is no target. For a shape with View › Show › Smart Guides on, the snap's smart guides go to
+/// the host, each ending where the moved outline meets its line ([`meeting_line`]); a saved path snaps with none
+/// (#19818).
+fn outline_snap(
+    app: &PhotocraftApp,
+    cx: &mut craft::ui::canvas::ToolContext<'_>,
+    path: &Path,
+    moved: craft::behavior::kurbo::Rect,
+    travel: craft::behavior::kurbo::Vec2,
+    shape: Option<photocraft_doc::LayerId>,
+) -> craft::behavior::kurbo::Vec2 {
+    use craft::behavior::geometry::{SNAP_PX, SnapKinds};
+    use craft::behavior::kurbo::Vec2;
+    let (Some(idx), Some(reach)) = (app.session.active_index(), cx.space().map(|space| space.view.doc_len(SNAP_PX as f32))) else { return Vec2::ZERO };
+    let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
+    if !options.on || craft::ui::canvas::snap_suspended(cx.mods, craft::keymap::Platform::current(), options.suspend, false) {
+        return Vec2::ZERO;
+    }
+    let targets = crate::canvas::snap_ui::canvas_targets(app, idx, shape);
+    let (pull, lines) = targets.snap_rect_of(moved, reach, SnapKinds::ALL);
+    if shape.is_some() && options.smart_guides {
+        let at = path.transform(&Affine::translate(travel.x + pull.x, travel.y + pull.y));
+        cx.add_snapped(lines.into_iter().map(|line| meeting_line(&targets, &at, line)));
+    }
+    pull
+}
+
+/// `line`, a smart guide of the snap of the moved outline `path`, reaching from the far end of its target to where
+/// `path` meets the line, as in the reference application: an ellipse's edge line ends at its anchor on that edge,
+/// not at the corner of its bounds. A line over the whole canvas (guides, the canvas centre and edges) stays.
+fn meeting_line(
+    targets: &craft::behavior::geometry::SnapTargets,
+    path: &Path,
+    line: craft::behavior::geometry::SnapLine,
+) -> craft::behavior::geometry::SnapLine {
+    use craft::behavior::geometry::SnapKinds;
+    let Some(touch) = line.span.and(meets(path, line.along, line.position)) else { return line };
+    // The target the snap drew the line for: the first of its kind on that line, as `snap_rect_of` takes it.
+    let Some((lo, hi)) = targets.nearest_within(line.along, line.position, Some(touch), 1e-9, SnapKinds::only(line.kind)).and_then(|t| t.span) else {
+        return line;
+    };
+    let mut ended = line;
+    ended.span = Some((lo.min(touch.0), hi.max(touch.1)));
+    ended
+}
+
+/// Where the outline of `path` meets the line at `position` that runs `along` an axis, as the extent along that line:
+/// its anchors, curve extremes and crossings on the line. `None` when it does not reach the line.
+fn meets(path: &Path, along: craft::behavior::Axis, position: f64) -> Option<(f64, f64)> {
+    use craft::behavior::Axis;
+    use craft::behavior::geometry::{across_axis, coordinate_across};
+    use craft::behavior::kurbo::{CubicBez, Line, ParamCurve, ParamCurveExtrema, PathSeg};
+    // Snapped offsets are whole pixels; this only absorbs the rounding of a curve's extreme.
+    const ON_LINE: f64 = 1e-3;
+    let point = |p: photocraft_geom::Point| EditPoint::new(p.x, p.y);
+    let across = |p: EditPoint| coordinate_across(along, p);
+    let on = |p: EditPoint| coordinate_across(across_axis(along), p);
+    let b = outline_bounds(path)?;
+    let probe =
+        if along == Axis::X { Line::new((b.x0 - 1.0, position), (b.x1 + 1.0, position)) } else { Line::new((position, b.y0 - 1.0), (position, b.y1 + 1.0)) };
+    let mut extent: Option<(f64, f64)> = None;
+    let mut add = |p: EditPoint| {
+        if (across(p) - position).abs() <= ON_LINE {
+            let v = on(p);
+            extent = Some(extent.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
+        }
+    };
+    for sub in &path.subpaths {
+        let n = sub.knots.len();
+        for knot in &sub.knots {
+            add(point(knot.anchor));
+        }
+        let segments = if sub.closed { n } else { n.saturating_sub(1) };
+        for i in 0..segments {
+            let (a, c) = (&sub.knots[i], &sub.knots[(i + 1) % n]);
+            let curve = CubicBez::new(point(a.anchor), point(a.out_ctrl), point(c.in_ctrl), point(c.anchor));
+            for t in curve.extrema() {
+                add(curve.eval(t));
+            }
+            for hit in PathSeg::Cubic(curve).intersect_line(probe) {
+                add(probe.eval(hit.line_t));
+            }
+        }
+    }
+    extent
 }
 
 /// The layer whose path a Path Selection drag in progress moves: it is no snap target of that drag
@@ -712,16 +806,21 @@ fn doc_point(pointer: &craft::ui::canvas::ToolPointer, cx: &craft::ui::canvas::T
 }
 
 impl PathSelectionPass<'_> {
-    /// How far View › Snap To pulls the drag's outline ([`snapped_outline`]) with the pointer at `end`, with the
-    /// modifiers held now (Control suspends it) and the canvas's pull distance, as a layer move snaps. Nothing for a
-    /// click, an outline that does not snap or a drag whose owner changed.
+    /// How far View › Snap To pulls the drag's outline ([`snapped_outline`]) with the pointer at `end`
+    /// ([`outline_snap`], which also hands the host its smart guides). Nothing for a click, an outline that does not
+    /// snap or a drag whose owner changed.
     fn snap_at(&self, drag: &PathSelectionDrag, end: [f64; 2], cx: &mut craft::ui::canvas::ToolContext<'_>) -> [f64; 2] {
         if path_selection_offset(drag.start, end).is_none() {
             return [0.0; 2];
         }
-        let outline = self.scope.with_app(|app| drag.owner.as_ref().is_some_and(|owner| owner.valid(app)).then(|| snapped_outline(app)).flatten());
-        let Some(outline) = outline else { return [0.0; 2] };
-        let pull = cx.snap_rect(outline + craft::behavior::kurbo::Vec2::new(end[0] - drag.start[0], end[1] - drag.start[1]));
+        let travel = craft::behavior::kurbo::Vec2::new(end[0] - drag.start[0], end[1] - drag.start[1]);
+        let pull = self.scope.with_app(|app| {
+            if !drag.owner.as_ref().is_some_and(|owner| owner.valid(app)) {
+                return craft::behavior::kurbo::Vec2::ZERO;
+            }
+            let Some((outline, path, shape)) = snapped_outline(app) else { return craft::behavior::kurbo::Vec2::ZERO };
+            outline_snap(app, cx, path, outline + travel, travel, shape)
+        });
         if pull.x.is_finite() && pull.y.is_finite() { [pull.x, pull.y] } else { [0.0; 2] }
     }
 

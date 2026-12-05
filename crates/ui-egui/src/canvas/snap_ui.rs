@@ -250,10 +250,21 @@ fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], op
 /// pixel grid where `pixel_grid` says.
 pub(crate) fn snap(app: &PhotocraftApp, idx: usize) -> Snap {
     let active = app.session.active_index() == Some(idx);
-    let exclude = if active { moving_set(app) } else { Vec::new() };
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
-    let options = options(app, doc);
-    Snap::new(targets_with_options(app, idx, &exclude, options), options).whole_pixels(active && pixel_grid(app))
+    Snap::new(canvas_targets(app, idx, None), options(app, doc)).whole_pixels(active && pixel_grid(app))
+}
+
+/// The targets [`snap`] gives the canvas for document `idx`, the same cached `Arc`, also without `moving`: a Path
+/// Selection drag snaps its outline over them itself, to end its smart guides at the outline and to draw none for a
+/// saved path (#19818). It names the shape it moves, since its release pass has already ended the drag
+/// `moving_set` reads.
+pub(crate) fn canvas_targets(app: &PhotocraftApp, idx: usize, moving: Option<LayerId>) -> Arc<SnapTargets> {
+    let mut exclude = if app.session.active_index() == Some(idx) { moving_set(app) } else { Vec::new() };
+    if let Some(id) = moving.filter(|id| !exclude.contains(id)) {
+        exclude.push(id);
+    }
+    let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    targets_with_options(app, idx, &exclude, options(app, doc))
 }
 
 /// Whether the active document's points round to whole pixels: Preferences › Tools › Snap Vector Tools and
