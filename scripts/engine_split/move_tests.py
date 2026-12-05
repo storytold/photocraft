@@ -422,20 +422,63 @@ def prune_tree(t, used, parent=""):
     return (seg, None, nk)
 
 
+def find_use(text):
+    """The first `use` item: (start, attributes, `pub(..) use `, body), or None. Found from the
+    `use` keyword and read backwards, so no pattern has to try every start."""
+    pos = 0
+    while True:
+        u = text.find("use", pos)
+        if u < 0:
+            return None
+        pos = u + 1
+        i = u + 3
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i == u + 3:
+            continue
+        end = text.find(";", i)
+        if end < 0:
+            return None
+        break
+    head = u
+    j = u
+    while j > 0 and text[j - 1].isspace():
+        j -= 1
+    if j < u:
+        if j > 0 and text[j - 1] == ")":
+            p = text.rfind("pub(", 0, j - 1)
+            if p >= 0 and ")" not in text[p + 4 : j - 1]:
+                head = p
+        elif text.endswith("pub", 0, j):
+            head = j - 3
+    start = head
+    while True:
+        j = start
+        while j > 0 and text[j - 1].isspace():
+            j -= 1
+        if j == 0 or text[j - 1] != "]":
+            break
+        p = text.find("#[", text.rfind("]", 0, j - 1) + 1, j - 1)
+        if p < 0:
+            break
+        start = p
+    return start, text[start:head], text[head:i], text[i:end]
+
+
 def prune_use(text, used):
-    m = re.search(r"((?:#\[[^\]]*+\]\s*+)*+)((?:pub(?:\([^)]*+\))?+\s++)?+use\s++)([^;]*+);", text, re.S)
-    if not m:
+    found = find_use(text)
+    if not found:
         return text
-    body = m.group(3).strip()
-    if "cfg(" in m.group(1):
+    start, attrs, head, body = found
+    if "cfg(" in attrs:
         return text
-    tree, _ = parse_use_tree(body + ";")
+    tree, _ = parse_use_tree(body.strip() + ";")
     p = prune_tree(tree, used)
     if not p:
         return ""
     # keep leading comments of the original text
-    lead = text[: m.start()]
-    return lead + m.group(1) + m.group(2) + print_use_tree(p) + ";"
+    lead = text[:start]
+    return lead + attrs + head + print_use_tree(p) + ";"
 
 
 # ---- main -------------------------------------------------------------------------------------
