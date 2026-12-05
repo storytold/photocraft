@@ -35,7 +35,10 @@ pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTrans
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panels {
+    /// A save without this flag shows the bar, as one that holds only the task bar's fields does (#20163).
+    #[serde(default = "yes")]
     pub options_bar: bool,
+    #[serde(default = "yes")]
     pub status_bar: bool,
     /// The title bar with the in-window menus. An app that embeds PhotoCraft's UI and draws its own
     /// bar can hide it; the caption buttons of a custom title bar go with it.
