@@ -10,14 +10,12 @@ use crate::canvas::{ToolEvent, tool_event, tool_event_response};
 use crate::state::Tool;
 
 /// The measured test document: 1000 × 800 with layers A (100,100 to 300,260), C (400,100 to 500,200) and B
-/// (600,400 to 750,520, top and active), at 100 %, with Snap, Snap To › Layers and Smart Guides on and the Rectangle
+/// (600,400 to 750,520, top and active), fitted in the window, with Snap, Snap To › Layers and Smart Guides on and the Rectangle
 /// tool picked.
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
     app.sync_views();
-    app.ui.views[0].zoom = 1.0;
-    app.ui.views[0].clear_pending();
     for (name, [x, y, width, height]) in [("A", [100, 100, 200, 160]), ("C", [400, 100, 100, 100]), ("B", [600, 400, 150, 120])] {
         app.run("layer.new.layer", json!({"name": name})).unwrap();
         app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
@@ -72,8 +70,8 @@ fn a_drawn_shape_stays_off_other_layers_centres() {
 fn a_drawn_shape_still_snaps_to_a_guide() {
     let mut app = app();
     app.run("view.newGuide", json!({"orientation": "vertical", "position": 650})).unwrap();
-    drag(&mut app, [503.0, 600.0], [646.0, 703.0]);
-    assert_eq!(drawn_box(&mut app), [503.0, 600.0, 650.0, 703.0], "the right edge snaps to the guide");
+    drag(&mut app, [520.0, 600.0], [646.0, 703.0]);
+    assert_eq!(drawn_box(&mut app), [520.0, 600.0, 650.0, 703.0], "the right edge snaps to the guide");
 }
 
 /// The grid still pulls the corners onto its lines.
