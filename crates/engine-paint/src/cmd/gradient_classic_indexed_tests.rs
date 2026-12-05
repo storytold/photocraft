@@ -49,3 +49,17 @@ fn other_colour_modes_keep_todays_behaviour() {
     let err = rgb.execute("paint.gradient", json!({})).unwrap_err().to_string();
     assert_ne!(err, GRADIENT_INDEXED_ERROR, "RGB incomplete params fail on params, not colour mode");
 }
+
+#[test]
+fn a_mask_target_in_an_indexed_document_keeps_painting_the_gradient() {
+    let mut s = crate::session();
+    let mut doc = Document::with_background("idx", Size::new(64, 32), ColorMode::Indexed, SampleType::U8, Color::WHITE);
+    doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+    s.add_document(doc, None);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let params = json!({"from": [0, 16], "to": [64, 16], "colors": ["#000000", "#ffffff"], "dither": false, "target": "mask"});
+    s.execute("paint.gradient", params).unwrap_or_else(|e| panic!("a mask target is not refused: {e}"));
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the mask took the gradient as one History state");
+}
