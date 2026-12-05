@@ -9,6 +9,7 @@
 
 use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
+use crate::canvas::document_display::CanvasHost;
 use crate::canvas::snap_ui;
 use crate::state::Tool;
 use craft::behavior::geometry::{ConstrainStyle, Directions, EqualGap, MoveGesture, SnapKinds, SnapLine, SnapTargets};
@@ -103,8 +104,8 @@ pub(crate) struct MoveTool {
     run: Option<Run>,
     /// Rotate View hands over drags while retaining its own click behavior.
     pending_drag: Option<([f64; 2], Mods)>,
-    /// A locked drag's guides, shown until its alert closes (#19855).
-    held: Option<(DialogId, Vec<SnapLine>)>,
+    /// A locked drag's guides on the canvas it ran on, shown there until its alert closes (#19855).
+    held: Option<(CanvasHost, DialogId, Vec<SnapLine>)>,
 }
 
 impl MoveTool {
@@ -142,8 +143,8 @@ impl MoveTool {
 }
 
 /// The Move family's tool for a pass (`tools::run`), and the ⌘ stand-in of the families that refuse ⌘.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut MoveTool, drag_only: bool, pass_snap: Option<&'a Snap>) -> FamilyTool<'a> {
-    Box::new(MoveRun { scope, state, drag_only, pass_snap, refresh_snap: false })
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut MoveTool, host: CanvasHost, drag_only: bool, pass_snap: Option<&'a Snap>) -> FamilyTool<'a> {
+    Box::new(MoveRun { scope, state, host, drag_only, pass_snap, refresh_snap: false })
 }
 
 /// The Move tool as the host runs it: the pass's scope over the app, and the tool's own state.
@@ -157,6 +158,8 @@ fn floating(app: &PhotocraftApp) -> bool {
 pub(crate) struct MoveRun<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut MoveTool,
+    /// The canvas of this pass.
+    host: CanvasHost,
     drag_only: bool,
     pass_snap: Option<&'a Snap>,
     /// A deferred press ran after the canvas already built this pass's targets.
@@ -587,7 +590,7 @@ impl CanvasTool for MoveRun<'_> {
             if run.moved {
                 let id = self.scope.with_app(crate::move_lock::prompt);
                 cx.add_snapped(run.lines.iter().copied());
-                self.state.held = (!run.lines.is_empty()).then(|| (id, std::mem::take(&mut run.lines)));
+                self.state.held = (!run.lines.is_empty()).then(|| (self.host, id, std::mem::take(&mut run.lines)));
             }
             return;
         }
@@ -626,7 +629,8 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
-        let Some((id, lines)) = self.state.held.as_ref() else { return };
+        // Another canvas's pass neither shows nor drops them.
+        let Some((_, id, lines)) = self.state.held.as_ref().filter(|(host, ..)| *host == self.host) else { return };
         if self.scope.with_app(|app| crate::move_lock::open(app, *id)) {
             cx.add_snapped(lines.iter().copied());
         } else {
