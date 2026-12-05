@@ -278,6 +278,8 @@ impl PresetsExt for Session {
         st.pattern_groups = b.pattern_groups.clone();
         st.tool_presets = b.tool_presets.clone();
         st.swatches = b.swatches.clone();
+        // The file can't hold the null that selects the Default curve: no key selects it here.
+        st.curves_preset = None;
         self.load_presets_json(v);
     }
     fn load_presets_json(&mut self, v: Value) {

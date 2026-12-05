@@ -177,6 +177,21 @@ pub fn read_saved(dir: Option<&std::path::Path>) -> SavedPrefs {
     craft::settings::SettingsStore::read(&store_options(dir)).0
 }
 
+/// Writes `session`'s settings to `store` right away when they differ from what the store loaded
+/// only in form, such as built-in preset libraries an older version spelled out (#20819). Call it
+/// once the launch took the store's values into the session. Settling at once keeps the store's
+/// merge base in the new form: otherwise its first unrelated save would remove the libraries the
+/// base still holds from the file, also one that another instance changed meanwhile.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn settle_loaded(store: &mut craft::settings::SettingsStore<SavedPrefs>, session: &Session) -> std::result::Result<(), craft::settings::SettingsError> {
+    let saved = session.saved_prefs();
+    if *store.get() == saved {
+        return Ok(());
+    }
+    store.update(|p| *p = saved);
+    store.flush()
+}
+
 /// A value the load reset, in the form the settings store reports it: the dotted key path as the
 /// section, the value the file held as the message.
 pub fn reset_value(bad: &InvalidPref) -> craft::settings::SectionError {
