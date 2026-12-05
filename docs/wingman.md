@@ -4,6 +4,8 @@
 
 Enable **Show Wingman pane** in **Preferences → Interface**, then select the labeled **Wingman** tile at the right of the top bar. Drag the pane’s left edge to resize it. On Home, chat and provider setup remain available; document tools and previews require a visible image.
 
+To change the size of the whole interface, including Wingman, use **Preferences → Interface → Presentation → UI scale**. Choose **Auto** for the display’s scale or a percentage from 75% to 300%. The choice is saved for the next launch and does not change the document’s zoom.
+
 Use `@document` for canvas dimensions, `@layer` for the active layer, `@layers` for the stack, or `@selection` for the active layer IDs, pixel bounds and a compact map of the mask. Layer lists run bottom to top. Coordinates are document pixels from the top left; opacity runs from 0 to 1, and type sizes are points. A layer selection chooses independent objects (including Ctrl-click toggles); a pixel mask chooses what part of an image an edit touches.
 
 For example: “Find the ‘Labels’ group, create a type layer reading ‘Draft’ at (48, 72), set its opacity to 60%, and tell me its layer ID.”
