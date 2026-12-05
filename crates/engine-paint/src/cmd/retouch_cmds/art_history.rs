@@ -1,6 +1,6 @@
 //! Art History Brush: stylized, oriented dabs sampled from a history state.
 
-use photocraft_algo::art_history::{self, Dab, MAX_COVERAGE, MAX_DABS, RNG_SEED, StampError, StampParams, Style};
+use photocraft_algo::art_history::{self, Dab, MAX_COVERAGE, MAX_DABS, NativeBlend, RNG_SEED, StampError, StampParams, Style};
 use photocraft_color::BlendMode;
 use photocraft_geom::Rect;
 use photocraft_paint::MAX_BRUSH_SIZE;
@@ -123,6 +123,7 @@ fn stamp_region(
     sel: Option<&[f32]>,
     lock: bool,
     alpha: Option<usize>,
+    blend: Option<NativeBlend>,
 ) -> Result<u32> {
     if dest.ch != src.ch {
         return Err(err("source and destination do not match"));
@@ -154,7 +155,7 @@ fn stamp_region(
         lock_transparent: lock,
         alpha,
     };
-    match art_history::stamp(&mut p) {
+    match art_history::stamp_blended(&mut p, blend) {
         Ok(n) => Ok(n),
         Err(StampError::Empty) => Err(err("no stroke points")),
         Err(StampError::Mismatched) => Err(err("source and destination do not match")),
@@ -318,9 +319,12 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // Percent of the channel range; 0 (paint everywhere) is the default, as in Photoshop.
     let tolerance = ranged(p, "tolerance", 0.0, 0.0, 100.0)? / 100.0;
     let style = style_of(p)?;
-    // The stamp mixes the source in by coverage, so only Normal is right; other modes need a
-    // stroke buffer (blending each dab with the already-mixed result rings every dab edge).
-    if blend_param(p, CMD)? != BlendMode::Normal {
+    // The stamp mixes the source in by coverage, so only Normal is right elsewhere; other modes
+    // need a stroke buffer (blending each dab with the already-mixed result rings every dab edge).
+    // Hue, Saturation, Color and Luminosity work on a Lab or CMYK document's own channels (#18330).
+    let mode = blend_param(p, CMD)?;
+    let blend = s.active().and_then(|st| NativeBlend::new(mode, st.doc.mode));
+    if mode != BlendMode::Normal && blend.is_none() {
         return Err(err("only the Normal mode is supported"));
     }
     let (stroke, id) = parse_brush(s, p, CMD)?;
@@ -365,10 +369,12 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(err("source and destination do not match"));
         }
         let sel_mask = selection_mask(sel, outer);
-        let n = stamp_region(&mut dest, &src_reg, &dabs, hardness, opacity, flow, tolerance, sel_mask.as_deref(), lock, alpha_index(&fmt))?;
+        let n = stamp_region(&mut dest, &src_reg, &dabs, hardness, opacity, flow, tolerance, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)?;
         if n == 0 {
             // `dest` is unchanged, so the same stroke at tolerance 0 tells whether it would paint.
-            if tolerance > 0.0 && stamp_region(&mut dest, &src_reg, &dabs, hardness, opacity, flow, 0.0, sel_mask.as_deref(), lock, alpha_index(&fmt))? > 0 {
+            if tolerance > 0.0
+                && stamp_region(&mut dest, &src_reg, &dabs, hardness, opacity, flow, 0.0, sel_mask.as_deref(), lock, alpha_index(&fmt), blend)? > 0
+            {
                 return Ok(Rect::EMPTY);
             }
             nothing_written = true;
@@ -694,3 +700,7 @@ mod refusal_tests;
 #[cfg(test)]
 #[path = "art_history_multichannel_tests.rs"]
 mod art_history_multichannel_tests;
+
+#[cfg(test)]
+#[path = "art_history_hsl_lab_cmyk_tests.rs"]
+mod art_history_hsl_lab_cmyk_tests;
