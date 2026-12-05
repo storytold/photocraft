@@ -391,6 +391,33 @@ fn properties_white_point_eyedropper_edits_the_layer() {
     }
 }
 
+/// An all-black adjustment mask excludes every sample even when the underlying image has data.
+#[test]
+fn levels_auto_with_an_all_black_mask_keeps_settings_and_history() {
+    let mut h = app_harness("levels", "rgb", 8);
+    let (id, start) = layer(&h);
+    let auto = h.query_all_by_label("Auto").last().map(|n| n.rect().center()).expect("an Auto button");
+    click(&mut h, auto);
+    assert_ne!(layer(&h).1, start, "the unmasked image has samples");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(layer(&h).1, start, "restored the original Levels settings");
+
+    h.state_mut()
+        .session
+        .edit("Hide all in adjustment mask", |doc, _| {
+            doc.layer_mut(id).unwrap().mask = Some(photocraft_doc::LayerMask::hide_all());
+            Ok(())
+        })
+        .unwrap();
+    h.run_steps(4);
+    let before = layer(&h).1;
+    let steps = history_len(&h);
+    let auto = h.query_all_by_label("Auto").last().map(|n| n.rect().center()).expect("an Auto button");
+    click(&mut h, auto);
+    assert_eq!(layer(&h).1, before, "Auto has no samples to measure");
+    assert_eq!(history_len(&h), steps, "Auto records no edit");
+}
+
 fn photo_filter_color(a: &Adjustment) -> [f32; 3] {
     match a {
         Adjustment::PhotoFilter { color, .. } => *color,
