@@ -272,6 +272,35 @@ fn lifted<T>(events: EditEvents<T>, wrap: impl Fn(T) -> AdjustValue) -> AdjustOu
     AdjustOut { ask: None, edit: events.map(wrap), tone: None }
 }
 
+/// The label of a `Set` that applies one of an editor's named presets: Black & White's Preset, Photo Filter's Filter
+/// and Gradient Map's preset picker. Properties records such a pick as a History step of its own, whatever the kind.
+pub fn preset_pick_label() -> &'static str {
+    tl!("Preset")
+}
+
+/// `event` relabelled as a preset pick ([`preset_pick_label`]); any event but a `Set` is unchanged.
+fn preset_pick(event: EditEvent<AdjustValue>) -> EditEvent<AdjustValue> {
+    match event {
+        EditEvent::Set { before, after, doc_key, .. } => EditEvent::set(before, after, Arc::from(preset_pick_label()), doc_key),
+        other => other,
+    }
+}
+
+/// Whether `after` is what the Gradient Map preset picker makes of `before`: only the stops changed, to one of
+/// `presets`' colour stops at their locations (the picker drops opacity, midpoints and tags, and keeps at most the
+/// first 64). The editor names a pick the same as its stop bar and options, so the value tells them apart.
+fn is_gradient_preset_pick(presets: &[GradientGroup], before: &GradientMap, after: &GradientMap) -> bool {
+    let rgb = |stop: &ColorStop| (stop.location, stop.color.r, stop.color.g, stop.color.b);
+    let picked = &after.stops.color;
+    after.reverse == before.reverse
+        && after.dither == before.dither
+        && *picked != before.stops.color
+        && presets.iter().flat_map(|group| &group.items).any(|item| {
+            let colors = &item.stops.color;
+            colors.len().min(64) == picked.len() && colors.iter().zip(picked).all(|(preset, stop)| rgb(preset) == rgb(stop))
+        })
+}
+
 /// A button or menu label from a translated string.
 fn word(text: &str) -> Label {
     Label::from(text.to_string())
@@ -406,7 +435,19 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
         ("blackWhite", AdjustValue::BlackWhite { value }) => black_white_presets::show(ui, value, context),
         ("photoFilter", AdjustValue::PhotoFilter { value }) => {
             let out = PhotoFilterEditor::new("Photo Filter", Bind::bound(value)).context(context).show(ui);
-            AdjustOut { ask: out.pick_color.map(AdjustAsk::PickColor), edit: out.edit.events.map(|value| AdjustValue::PhotoFilter { value }), tone: None }
+            // The editor names a pick from its Filter select after the select.
+            let filter = Env::of(ui).words::<AdjustWords>().filter.clone();
+            let edit = out
+                .edit
+                .events
+                .into_iter()
+                .map(|event| {
+                    let picked = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == filter.as_str());
+                    let event = event.map(|value| AdjustValue::PhotoFilter { value });
+                    if picked { preset_pick(event) } else { event }
+                })
+                .collect();
+            AdjustOut { ask: out.pick_color.map(AdjustAsk::PickColor), edit, tone: None }
         }
         ("channelMixer", AdjustValue::ChannelMixer { value }) => {
             let out = ChannelMixerEditor::new("Channel Mixer", Bind::bound(value)).context(context).show(ui);
@@ -426,8 +467,10 @@ fn show(kind: &str, setup: &EditorSetup, ui: &mut Ui, value: &mut AdjustValue, c
             let mut edit = EditEvents::new();
             if let Some(event) = event {
                 // The editor reports the edit; it does not write the value.
+                let picked = matches!(&event, EditEvent::Set { after, .. } if is_gradient_preset_pick(&setup.gradients, value, after));
                 event.apply(value);
-                edit.push(event.map(|value| AdjustValue::GradientMap { value }));
+                let event = event.map(|value| AdjustValue::GradientMap { value });
+                edit.push(if picked { preset_pick(event) } else { event });
             }
             let ask = if import {
                 Some(AdjustAsk::ImportGradients)

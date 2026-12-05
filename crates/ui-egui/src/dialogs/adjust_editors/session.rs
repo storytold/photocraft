@@ -13,7 +13,9 @@ use photocraft_engine::adjust_params;
 use serde_json::{Value, json};
 
 use super::values::{self, ValueCx};
-use super::{AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, editor, gradient_presets, is_gray, swatches};
+use super::{
+    AdjustAsk, AdjustValue, EditorSetup, answer_color, black_white_auto, black_white_presets, editor, gradient_presets, is_gray, preset_pick_label, swatches,
+};
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
 use crate::theme::Tokens;
@@ -235,10 +237,10 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         match &event {
             EditEvent::Update { value: proposed, .. } => app.live_adjust = Some((id, values::to_params(proposed, &vcx, true))),
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
-                // Choosing a named Black & White preset, or an editor's Auto button (the Levels
-                // panel sends it as a `Set` labelled "Auto"), is a separate History action, just
-                // like accepting a colour picker.
-                let preset = kind == "blackWhite" && matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == tl!("Preset"));
+                // Choosing a named preset (any kind's, labelled by `preset_pick_label`), or an editor's
+                // Auto button (the Levels panel sends it as a `Set` labelled "Auto"), is a separate
+                // History action, just like accepting a colour picker.
+                let preset = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == preset_pick_label());
                 let auto = matches!(&event, EditEvent::Set { label, .. } if label.as_ref() == "Auto");
                 let key = (!(preset || auto)).then(|| layer_key(app, id, kind));
                 commit(app, id, &mut record, &committed, after, &vcx, key);
