@@ -252,7 +252,11 @@ impl Session {
             st.open_snapshot = None;
         }
         self.pcraft_caches.insert(st.doc.id, Default::default());
+        let opened = (st.doc.id, st.pixel_revision);
         self.docs.push(craft_tracked::Tracked::new(st));
+        if self.pixel_commits_enabled {
+            self.pixel_commits_last.insert(opened.0, opened.1);
+        }
         self.documents_generation = self.documents_generation.wrapping_add(1);
         let i = self.docs.len() - 1;
         self.active = Some(i);

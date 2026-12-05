@@ -16,10 +16,18 @@ use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::state::{checked, is_enabled, reveal_label, translated_menu_label};
 use super::{DOCUMENT_ITEM, PhotocraftApp, TOP_MENUS, UI_COMMANDS};
 
-/// Is `id` implemented by the engine or the shell (a live menu item)? Shared by the menus and
-/// the parity report ([`crate::parity`]). The command gate asks this for every command a pass
-/// resolves, framework commands included, so the hash lookups and prefix tests come first and
-/// the scans of the bridged rows and the workspace commands last.
+/// Whether the native timelapse module owns `id`.
+#[cfg(not(target_arch = "wasm32"))]
+fn timelapse_live(id: &str) -> bool {
+    crate::timelapse::handles(id)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn timelapse_live(_id: &str) -> bool {
+    false
+}
+
+/// Is `id` implemented by the engine or the shell (a live menu item)?
 pub fn is_live(id: &str) -> bool {
     static UI_IDS: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
     photocraft_engine::commands::find(id).is_some()
@@ -35,6 +43,7 @@ pub fn is_live(id: &str) -> bool {
         || crate::view_cmds::handles(id)
         || crate::shortcut_dispatch::is_bridged(id)
         || crate::workspace_ui::handles(id)
+        || timelapse_live(id)
 }
 
 /// Commands outside the catalogue that belong right after a catalogue item: `(id, after)`.
@@ -47,6 +56,8 @@ const PLACE_AFTER: &[(&str, &str)] = &[
     ("view.rotateRight", "view.rotateLeft"),
     ("view.resetView", "view.rotateRight"),
     ("filter.other.colorToAlpha", "filter.other.offset"),
+    ("window.panel.timelapse", "window.panel.timeline"),
+    ("timelapse.exportWorkbench", "window.panel.timelapse"),
 ];
 
 /// The menu rows of one state of the app, built once and kept until a fact they show changes

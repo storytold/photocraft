@@ -703,7 +703,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    if id.starts_with("image.mode.") || id == "measurementLog.export" {
+    if id.starts_with("image.mode.") || id == "measurementLog.export" || id == "window.timelapse" || id.starts_with("timelapse.") {
         return Err(command_error(id));
     }
     Ok(())

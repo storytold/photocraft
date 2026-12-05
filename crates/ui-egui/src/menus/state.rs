@@ -47,6 +47,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::perspective_crop_ui::blocks_menu(app, id) {
         return false;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::timelapse::handles(id) {
+        return true;
+    }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
         return app.session.active().is_some() && !app.brush_resize.active();
@@ -142,6 +146,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         // open there is nothing behind Home.
         "window.home" => !app.session.documents().is_empty(),
         i if panel_alias(i).is_some() || workspace_id(i).is_some() => true,
+        #[cfg(not(target_arch = "wasm32"))]
+        "window.panel.timelapse" => true,
         i if proof_preset(i).is_some() => app.session.active().is_some(),
         // "Custom…" is the full Proof Setup dialog.
         "view.proofSetup.custom" => app.session.active().is_some(),

@@ -174,11 +174,13 @@ pub fn register(install: &mut Install) {
     hooks.check_params.push(|_, id, p| crate::filters::validate_params(id, p));
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
     hooks.after_edit.push(crate::edit_menu_cmds::after_command);
+    hooks.after_edit.push(|session, _, _| crate::pixel_commits::record(session));
     hooks.prefs_applied.push(|s| crate::plugin_cmds::sync_prefs(s));
     hooks.document_closing.push(|s, index| {
         if let Some(id) = s.docs.get(index).map(|d| d.doc.id) {
             s.slot_or_default_mut::<SubjectCache>().forget_doc(id);
             s.object_finder_mut().forget_doc(id);
+            s.pixel_commits_last.remove(&id);
         }
     });
     // Select Subject's and Object Finder's results are keyed by pixels: free them early.
