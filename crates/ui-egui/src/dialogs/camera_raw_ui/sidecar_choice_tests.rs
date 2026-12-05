@@ -83,16 +83,31 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
     assert_eq!((st.doc.size.width, st.doc.size.height), (48, 32), "the no-dialog path ignores the crop too");
     assert_eq!(st.saved_revision, st.revision);
 
-    // Explicit Done is still a user-requested sidecar write in the legacy modes, but Ignore blocks it
-    // before checking whether an adjacent file belongs to PhotoCraft.
+    // Done cannot save in Ignore mode. Keep both edited raws in the filmstrip so Open can still apply the edits.
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": true})).unwrap();
     let fourth_path = dir.join("IMG_0103.cr2").to_string_lossy().into_owned();
     std::fs::write(&fourth_path, &dng).unwrap();
-    open_dialog_at(&mut app, &ctx, &dng, &fourth_path);
+    let fifth_path = dir.join("IMG_0104.cr2").to_string_lossy().into_owned();
+    std::fs::write(&fifth_path, &dng).unwrap();
+    app.open_file(&fourth_path, &dng).unwrap();
+    app.open_file(&fifth_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
-    let done = done(&mut app, &ctx).unwrap();
-    assert_eq!(done["saved"], json!([]));
+    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 35}}})).unwrap().unwrap();
+    let docs = app.session.documents().len();
+    let refused = done(&mut app, &ctx).unwrap_err();
+    assert_eq!(refused, tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits."));
+    assert_eq!(app.ui.status, refused);
+    assert!(app.ui.status_error);
+    assert_eq!(app.session.documents().len(), docs);
+    assert_eq!(app.raw_shelf.len(), 2);
+    assert_eq!(shown(&app).contrast, 35.0, "the shown raw keeps its edit");
+    filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+    assert_eq!(shown(&app).contrast, 20.0, "the held raw keeps its edit");
     assert!(written.lock().unwrap().is_empty(), "Done cannot write in Ignore mode");
+    assert!(!std::path::Path::new(&sidecar_path(&fourth_path)).exists());
+    assert!(!std::path::Path::new(&sidecar_path(&fifth_path)).exists());
 
     // The explicit Load Settings picker remains available even though automatic sidecar reads are ignored.
     files.queue(Picked::Contents(vec![("Manual.xmp".into(), {
@@ -100,15 +115,16 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
         settings.exposure = 0.75;
         photocraft_io::camera_raw_xmp::save(&settings).into_bytes()
     })]));
-    let manual_path = dir.join("IMG_0104.cr2").to_string_lossy().into_owned();
-    std::fs::write(&manual_path, &dng).unwrap();
-    open_dialog_at(&mut app, &ctx, &dng, &manual_path);
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"loadSettings": true}})).unwrap().unwrap();
     frame(&mut app);
     app.poll_file_dialog();
     frame(&mut app);
     assert!(matches!(files.requests().as_slice(), [request] if request.kind == PickKind::Open), "Load Settings asks for one file");
     assert_eq!(shown(&app).exposure, 0.75, "explicit file import remains available");
+    let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2), "Open still opens both retained raws");
+    assert!(app.raw.is_none() && app.raw_shelf.is_empty());
+    assert!(written.lock().unwrap().is_empty(), "Open still cannot write in Ignore mode");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
