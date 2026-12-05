@@ -245,7 +245,7 @@ fn the_page_shows_its_three_rows_in_order() {
 fn the_system_alerts_row_has_no_control() {
     let (app, files) = app_with_json(&json!({}));
     drop(app);
-    let mut h = prefs_harness(&files, "notifications");
+    let h = prefs_harness(&files, "notifications");
     let boxes: Vec<String> = h.query_all_by_role(Role::CheckBox).map(|node| node.accesskit_node().label().unwrap_or_default().to_string()).collect();
     assert_eq!(boxes, ["Tooltips"], "the page holds one check box");
 }
