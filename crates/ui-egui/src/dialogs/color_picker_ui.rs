@@ -343,11 +343,23 @@ pub(crate) fn find(app: &PhotocraftApp, matches: impl Fn(&PickTarget) -> bool) -
         .last()
 }
 
-/// Once per pass: serves each open picker's Add to Swatches and canvas eyedropper request, opens the
-/// "Closest value inserted" alert for a value typed past its field's range (#16741, #16739) over the
-/// picker, previews the picked colours in their parents, and commits the pickers that finished. A second pass in
-/// one frame finds nothing new: every request is taken from the dialog once.
+/// Opens the "Closest value inserted" alert over every open picker that holds a value typed past its field's range
+/// (#16741, #16739): this module's pickers and the ones other dialogs open on their own (Layer Style, text styles).
+fn show_range_alerts(app: &mut PhotocraftApp) {
+    let dialogs = &app.framework.dialogs;
+    let ids: Vec<DialogId> = dialogs.stack().ids().filter(|id| dialogs.get_by_id::<ColorPickerDialog>(*id).is_some()).collect();
+    for id in ids {
+        if let Some(alert) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).and_then(ColorPickerDialog::take_range_alert) {
+            let _ = crate::dialogs::alerts::show(app, alert);
+        }
+    }
+}
+
+/// Once per pass: opens the range alerts of all open pickers, serves each of this module's pickers' Add to Swatches
+/// and canvas eyedropper request, previews the picked colours in their parents, and commits the pickers that
+/// finished. A second pass in one frame finds nothing new: every request is taken from the dialog once.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    show_range_alerts(app);
     if app.color_targets.is_empty() {
         return;
     }
@@ -356,10 +368,6 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         let Some(d) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { continue };
         let swatch = d.take_add_to_swatches();
         let dropper = d.requests().take_eyedropper();
-        let range_alert = d.take_range_alert();
-        if let Some(alert) = range_alert {
-            let _ = crate::dialogs::alerts::show(app, alert);
-        }
         if let Some(picked) = swatch {
             crate::swatches_ui::add_from_picker(app, picked);
         }

@@ -112,3 +112,48 @@ fn in_range_input_opens_no_alert() {
     assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
     assert_eq!(hex(&h, id).as_deref(), Some("#aabbcc"));
 }
+
+/// [`harness`] on a 160 x 120 document, with `setup` run on the session first.
+fn doc_harness(setup: impl FnOnce(&mut photocraft_engine::Session)) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width":160,"height":120})).unwrap();
+    setup(&mut session);
+    let app = PhotocraftApp::new(session, Default::default());
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(900.0, 640.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::studio());
+    h.run_steps(2);
+    h
+}
+
+/// The pickers other dialogs open on their own, outside this module's targets (Layer Style, text styles), give the
+/// alert too, and stay open on the closest value.
+#[test]
+fn the_layer_style_and_text_style_pickers_give_the_alert_too() {
+    let message = "An integer between 0 and 255 is required. Closest value inserted.";
+    let mut h = doc_harness(|_| {});
+    let parent = crate::layer_style::open(h.state_mut(), Some("colorOverlay")).expect("the Layer Style dialog opens");
+    h.run_steps(4);
+    let id = crate::dialogs::layer_style::color_picker::open(h.state_mut(), parent.value(), "fx1", "color", None).expect("the picker opens");
+    h.run_steps(6);
+    type_into(&mut h, Role::SpinButton, "Red", "300");
+    assert_eq!(alerts(&h), [message], "Layer Style");
+    assert!(h.state().framework.dialogs.get_by_id::<ColorPickerDialog>(id).is_some(), "Layer Style: the picker stays open");
+
+    let style = std::rc::Rc::new(std::cell::Cell::new(0));
+    let created = style.clone();
+    let mut h = doc_harness(move |session| {
+        let layer = session.execute("type.create", json!({"x":10,"y":55,"text":"Shared color","size":30})).unwrap()["layer"].as_u64().unwrap();
+        let id = session.execute("type.characterStyle.new", json!({"fromSelection":false,"attrs":{"color":"#ff0000"}})).unwrap()["id"].as_u64().unwrap();
+        session.execute("type.characterStyle.apply", json!({"id":id,"layer":layer})).unwrap();
+        created.set(u32::try_from(id).unwrap());
+    });
+    let kind = crate::type_panels_ui::color_picker::Kind::Character;
+    let id = crate::type_panels_ui::color_picker::open(h.state_mut(), kind, style.get()).expect("the text style picker opens");
+    h.run_steps(6);
+    type_into(&mut h, Role::SpinButton, "Red", "300");
+    assert_eq!(alerts(&h), [message], "text style");
+    assert!(h.state().framework.dialogs.get_by_id::<ColorPickerDialog>(id).is_some(), "text style: the picker stays open");
+}
