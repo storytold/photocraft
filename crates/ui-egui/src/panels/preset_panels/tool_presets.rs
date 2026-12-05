@@ -123,9 +123,9 @@ mod tests {
         select(&mut app, "Radial Gradient");
         assert_eq!(app.ui.tool, Tool::Gradient);
         assert_eq!(app.ui.tool_options.gradient_style, "radial");
-        select(&mut app, "Soft Eraser 60 px");
-        assert_eq!(app.ui.tool, Tool::Eraser);
-        assert_eq!(app.session.tools.brush.size, 60.0);
+        select(&mut app, "Background Eraser Once 40 px");
+        assert_eq!(app.ui.tool, Tool::BackgroundEraser);
+        assert_eq!(app.session.tools.brush.size, 40.0);
         assert_eq!(Tool::CloneStamp.id(), "cloneStamp");
         assert_eq!(Tool::PatternStamp.id(), "patternStamp");
         assert_eq!(Tool::from_name(Tool::CustomShape.id()), Some(Tool::CustomShape));

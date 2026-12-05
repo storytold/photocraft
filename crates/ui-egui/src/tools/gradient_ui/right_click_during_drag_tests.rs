@@ -3,13 +3,17 @@
 //! step and with no menu; moving on and releasing the left button afterwards changes nothing. A drag still too short
 //! makes nothing, and with a modifier held (not measured) the right press keeps today's behaviour.
 
-use egui::Modifiers;
+use craft::host::target::Os;
+use craft::keymap::{Key, Mods};
+use craft::ui::canvas::ContextSource;
+use craft::ui::runtime::windows::WindowHost;
+use egui::{Modifiers, ViewportId};
 use photocraft_color::{Color, ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerId, Size};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::testing::{move_to, press, release, secondary_click};
+use crate::canvas::testing::{frame, move_to, press, release, secondary_click};
 use crate::state::Tool;
 
 const A: [f64; 2] = [40.0, 60.0];
@@ -53,11 +57,11 @@ fn drag_to_b(app: &mut PhotocraftApp) {
     move_to(app, B, Modifiers::NONE);
 }
 
-/// The layers and newest step of a plain drag from A released at B.
-fn released_at_b(classic: bool) -> (Vec<Layer>, Option<String>) {
+/// The layers and newest step of a plain drag from A through B, released at `end`.
+fn released_at(classic: bool, end: [f64; 2]) -> (Vec<Layer>, Option<String>) {
     let mut app = app(classic);
     drag_to_b(&mut app);
-    release(&mut app, B, Modifiers::NONE);
+    release(&mut app, end, Modifiers::NONE);
     (layers(&app), newest(&app))
 }
 
@@ -71,7 +75,7 @@ fn a_right_press_mid_drag_makes_the_gradient_there_and_the_release_adds_nothing(
         assert_eq!(steps(&app), before + 1, "the right press makes the gradient as one step (classic: {classic})");
         assert!(app.ui.canvas_tool_menu.is_none(), "no menu opens (classic: {classic})");
         let made = layers(&app);
-        let (reference, step) = released_at_b(classic);
+        let (reference, step) = released_at(classic, B);
         assert_eq!(newest(&app), step, "the step a release at B makes (classic: {classic})");
         assert!(made == reference, "the gradient a release at B makes (classic: {classic})");
 
@@ -152,6 +156,30 @@ fn either_drag_ending_refuses_new_and_existing_fills_in_unsupported_modes() {
                 unchanged(&app);
             }
         }
+    }
+}
+
+#[test]
+fn the_menu_key_during_a_drag_leaves_the_gradient_for_the_left_release() {
+    for classic in [true, false] {
+        let mut app = app(classic);
+        craft::ui::testing::windows::set_os(app.ctx(), Os::Windows);
+        let (before, original) = (steps(&app), layers(&app));
+        drag_to_b(&mut app);
+
+        WindowHost::of(app.ctx()).inject_key(ViewportId::ROOT, Key::Menu, Mods::NONE, false);
+        frame(&mut app);
+        let request = app.canvas_tools.last_response.as_ref().and_then(|response| response.context).expect("a canvas context request");
+        assert_eq!(request.source, ContextSource::Key);
+        assert!(request.mods.is_none() && request.momentary.is_none());
+        assert_eq!(steps(&app), before, "the Menu key adds no history step (classic: {classic})");
+        assert!(layers(&app) == original, "the Menu key changes no layers (classic: {classic})");
+
+        release(&mut app, C, Modifiers::NONE);
+        assert_eq!(steps(&app), before + 1, "the left release adds one step (classic: {classic})");
+        let (reference, step) = released_at(classic, C);
+        assert_eq!(newest(&app), step, "the step a plain release at C makes (classic: {classic})");
+        assert!(layers(&app) == reference, "the gradient a plain release at C makes (classic: {classic})");
     }
 }
 

@@ -10,10 +10,11 @@
 //! state. The hovered layer is the one a click there would Auto-Select
 //! (`pick_cmds::move_auto_select_target`), cached per document revision, selection and pointer pixel,
 //! so a pointer resting on the canvas costs nothing per frame. The snapped lines of a move are the
-//! tool host's; this overlay draws only the distances and their dashed extension lines.
+//! tool host's; this overlay draws only the distances, their dotted extension lines and the outlines of
+//! what they measure (the hovered layer or the canvas, or the ⌥-drag's original and copy, #16860).
 
 use craft::behavior::Axis;
-use craft::behavior::kurbo::Rect;
+use craft::behavior::kurbo::{Point, Rect};
 use craft::draw::ui::measure::box_distances;
 use craft::ui::canvas::{CanvasSpace, tool_pass};
 use craft::ui::canvas_controls::SmartGuides;
@@ -129,6 +130,25 @@ fn selected_outline_bounds(app: &PhotocraftApp, space: CanvasSpace, canvas: egui
     bounds.is_positive().then_some(bounds)
 }
 
+/// The outline of a measured object's bounds `r` (document px) on the canvas `space`: a hairline on the pixels each
+/// edge's coordinate falls in, as the measuring lines through them, so the right and bottom edges sit on the pixels
+/// just outside the object. A turned view outlines the turned box.
+fn measured_outline(space: &CanvasSpace, r: Rect, color: egui::Color32) -> Vec<egui::Shape> {
+    let ppp = space.pixels_per_point;
+    if !(ppp.is_finite() && ppp > 0.0) {
+        return Vec::new();
+    }
+    if space.view.rotation.abs() >= 1e-8 {
+        return vec![egui::Shape::closed_line(space.view.quad(r).to_vec(), egui::Stroke::new(1.0 / ppp, color))];
+    }
+    let [p0, p1] = [Point::new(r.x0, r.y0), Point::new(r.x1, r.y1)].map(|p| space.view.to_screen(p));
+    // The physical pixels the edges fall in, the far ones included.
+    let pixel = |v: f32| (v * ppp).floor();
+    let pixels = egui::Rect::from_min_max(egui::pos2(pixel(p0.x), pixel(p0.y)), egui::pos2(pixel(p1.x) + 1.0, pixel(p1.y) + 1.0));
+    let rule = RuleLook { color, width: RuleWidth::Hairline };
+    [RectSide::Top, RectSide::Bottom, RectSide::Left, RectSide::Right].into_iter().flat_map(|side| Rule::edge(&rule, pixels / ppp, side, ppp)).collect()
+}
+
 fn outline_shapes(bounds: egui::Rect, ppp: f32, color: egui::Color32) -> impl Iterator<Item = egui::Shape> {
     // Rule::edge puts the hairline just inside this expanded rect, on the pixel immediately outside the layer.
     let outside = bounds.expand(1.0 / ppp);
@@ -165,6 +185,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         ui.painter().with_clip_rect(canvas).extend(outline_shapes(bounds, ppp, ink));
     }
     let Some((a, b)) = measurement else { return };
+    // What is measured gets an outline: the hovered layer or the canvas, or both boxes of an ⌥-drag.
+    let measured = if duplicate_drag(app).is_some() { vec![a, b] } else { vec![b] };
+    let env = Env::of(ui);
+    if let Some(space) = tool_pass(&env.view()).and_then(|pass| pass.space) {
+        let ink = color.map_or_else(|| rgba_color(env.tokens.color.data.magenta), |color| color.0);
+        let painter = ui.painter().with_clip_rect(canvas);
+        for r in measured {
+            painter.extend(measured_outline(&space, r, ink));
+        }
+    }
     let Some(st) = app.session.active() else { return };
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
     let ur = &app.session.prefs().units_and_rulers;
@@ -278,3 +308,7 @@ mod move_distance_selected_outline_tests;
 #[cfg(test)]
 #[path = "move_distance_ctrl_alt_tests.rs"]
 mod move_distance_ctrl_alt_tests;
+
+#[cfg(test)]
+#[path = "move_distance_outline_tests.rs"]
+mod move_distance_outline_tests;

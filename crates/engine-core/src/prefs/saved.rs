@@ -242,6 +242,8 @@ impl SavedPrefsExt for Session {
     fn load_prefs_json(&mut self, s: &str) -> std::result::Result<Vec<InvalidPref>, String> {
         let (saved, mut invalid) = parse_prefs_json(s)?;
         invalid.extend(self.set_saved_prefs(saved));
+        // Loading the preferences is the launch: the settings read only then take effect (#14319).
+        self.prefs.launch();
         Ok(invalid)
     }
 

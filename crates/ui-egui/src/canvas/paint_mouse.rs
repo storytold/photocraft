@@ -84,7 +84,11 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             };
             // The Remove tool starts at its measured 19 px; the rest is the current brush (#12548).
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
-            let mut b = BrushSettings { smoothing: first_smoothing(), mode: photocraft_color::BlendMode::Normal, opacity, flow, size, ..current };
+            // Blur's Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
+            // (CodeRabbit on #16117).
+            let pressure_size = if tool == Tool::Blur { false } else { current.pressure_size };
+            let mut b =
+                BrushSettings { smoothing: first_smoothing(), mode: photocraft_color::BlendMode::Normal, opacity, flow, size, pressure_size, ..current };
             // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785).
             if tool == Tool::ColorReplacement {
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);

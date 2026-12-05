@@ -37,6 +37,9 @@ impl Session {
         if id == "layer.new.layer" {
             crate::new_layer::precheck_mode(self, params)?;
         }
+        if id == "layer.frame.setContent" {
+            crate::frame_cmds::precheck_set_content(self, params)?;
+        }
         Ok(())
     }
 

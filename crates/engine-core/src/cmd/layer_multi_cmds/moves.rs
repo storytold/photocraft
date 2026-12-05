@@ -1,6 +1,6 @@
 use super::selection::{reselect, same_named_targets, selected, top_level};
 use super::structure::{check_group_depth, relink_copies};
-use super::{Document, EngineError, Layer, LayerContent, LayerId, Result, Session, Value, bad, int_i32, json};
+use super::{Document, EngineError, Layer, LayerContent, LayerId, Locks, Result, Session, Value, bad, int_i32, json};
 
 /// A Layers-panel drag of the selected layer records its drop target by name (and which of
 /// several same-named layers it is), as [`recorded_selection`] does: the id means nothing in the
@@ -85,6 +85,20 @@ pub(crate) fn with_links(doc: &Document, ids: &[LayerId]) -> Vec<LayerId> {
     out
 }
 
+/// The locks that keep the Move tool from moving `id`: its own and those of every group around it,
+/// except that a board's Lock position pins only the board itself, not the layers on it (#18157).
+/// Lock all on the board still reaches them.
+pub fn move_locks(doc: &Document, id: LayerId) -> Locks {
+    let Some(path) = doc.path_of(id) else { return Locks::default() };
+    (1..=path.len()).filter_map(|n| doc.layer_at(path.get(..n)?).map(|l| (n, l))).fold(Locks::default(), |a, (n, l)| {
+        let mut locks = l.locks;
+        if n < path.len() && l.artboard().is_some() {
+            locks.position = false;
+        }
+        a.union(locks)
+    })
+}
+
 /// Move layers by whole pixels the way the Move tool does: pixels, linked masks, type and
 /// vector content (shapes, linked vector masks) all move together. `before` is `doc` as it was
 /// before any of the moves (the edit's starting document), read when type and shapes re-render.
@@ -99,7 +113,7 @@ pub(crate) fn move_layers_wrapped(doc: &mut Document, before: &Document, moves: 
         if dx == 0 && dy == 0 {
             continue;
         }
-        let locks = doc.effective_locks(id);
+        let locks = move_locks(doc, id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if locks.position || locks.all {
             return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
@@ -177,7 +191,7 @@ pub fn translate(s: &mut Session, p: &Value) -> Result<Value> {
         // In the same step, so Undo takes the move and the change of board back together.
         let nested = if nest { auto_nest(doc, &ids) } else { Vec::new() };
         for id in alone {
-            let locks = doc.effective_locks(id);
+            let locks = move_locks(doc, id);
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             if locks.position || locks.all {
                 return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
@@ -258,7 +272,7 @@ type Nest = ((usize, usize), LayerId, Option<LayerId>);
 /// `ids` are the moved layers ([`move_targets`]), already at their new positions. Left where they
 /// are: artboards themselves, the Background, empty layers, layers whose board doesn't change, a
 /// group that would nest past [`photocraft_doc::MAX_GROUP_DEPTH`], and layers locked against it
-/// with Lock › Prevent Auto-Nesting on the layer or a group around it. A board with that lock (or
+/// with Lock › Prevent Auto-Nesting or Lock All on the layer or a group around it. A board with that lock (or
 /// Lock All) takes no layer in: one moved onto it stays in its own board while it still overlaps
 /// it, else it goes to the top level (#18156).
 ///
@@ -309,8 +323,13 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
         };
         let clipped = if l.clipped { Vec::new() } else { crate::clip_group::clipped_above(doc, l.id) };
         let group: Vec<&Layer> = std::iter::once(l).chain(clipped.iter().filter_map(|id| doc.layer(*id))).collect();
-        // A layer that did not move itself and is under Lock All stays where it is too.
-        if from == to || group.iter().any(|m| doc.effective_locks(m.id).artboard || (!moved && doc.effective_locks(m.id).all)) {
+        // Prevent Auto-Nesting or Lock All, on the layer or a group around it, keeps it where it is.
+        if from == to
+            || group.iter().any(|m| {
+                let locks = doc.effective_locks(m.id);
+                locks.artboard || locks.all
+            })
+        {
             continue;
         }
         if to.is_some() && group.iter().any(|m| 1 + crate::layer_place::subtree_depth(m) > photocraft_doc::MAX_GROUP_DEPTH) {
@@ -365,7 +384,7 @@ pub fn moved_target(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, mask_targ
 pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, mask_target: bool, wrap: Option<photocraft_geom::Rect>) -> Result<Document> {
     let mut out = doc.clone();
     for &id in ids {
-        let locks = doc.effective_locks(id);
+        let locks = move_locks(doc, id);
         let l = out.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if locks.position || locks.all {
             return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
