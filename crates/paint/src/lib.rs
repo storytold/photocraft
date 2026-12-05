@@ -539,4 +539,10 @@ mod brush_size_fade_end_tests;
 mod rotation_control_without_pen_tests;
 
 #[cfg(test)]
+mod brush_wet_edges_profile_tests;
+
+#[cfg(test)]
+mod pressure_toggle_override_tests;
+
+#[cfg(test)]
 mod symmetry_diagonal_angle_tests;
