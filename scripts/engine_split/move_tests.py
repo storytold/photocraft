@@ -422,47 +422,53 @@ def prune_tree(t, used, parent=""):
     return (seg, None, nk)
 
 
-def find_use(text):
-    """The first `use` item: (start, attributes, `pub(..) use `, body), or None. Found from the
-    `use` keyword and read backwards, so no pattern has to try every start."""
-    pos = 0
-    while True:
-        u = text.find("use", pos)
-        if u < 0:
+_USE_START = re.compile(r"#\[|pub|use")
+
+
+def _use_at(text, p):
+    """The `use` item that begins exactly at `p` (attributes, then an optional `pub` or
+    `pub(..)`, then `use`), as (start, attributes, `pub(..) use `, body); None if there is none."""
+    i = p
+    while text.startswith("#[", i):
+        close = text.find("]", i + 2)
+        if close < 0:
             return None
-        pos = u + 1
-        i = u + 3
+        i = close + 1
         while i < len(text) and text[i].isspace():
             i += 1
-        if i == u + 3:
-            continue
-        end = text.find(";", i)
-        if end < 0:
+    head = i
+    if text.startswith("pub", i):
+        i += 3
+        if text.startswith("(", i):
+            close = text.find(")", i + 1)
+            if close >= 0:
+                i = close + 1
+        gap = i
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i == gap:
             return None
-        break
-    head = u
-    j = u
-    while j > 0 and text[j - 1].isspace():
-        j -= 1
-    if j < u:
-        if j > 0 and text[j - 1] == ")":
-            p = text.rfind("pub(", 0, j - 1)
-            if p >= 0 and ")" not in text[p + 4 : j - 1]:
-                head = p
-        elif text.endswith("pub", 0, j):
-            head = j - 3
-    start = head
-    while True:
-        j = start
-        while j > 0 and text[j - 1].isspace():
-            j -= 1
-        if j == 0 or text[j - 1] != "]":
-            break
-        p = text.find("#[", text.rfind("]", 0, j - 1) + 1, j - 1)
-        if p < 0:
-            break
-        start = p
-    return start, text[start:head], text[head:i], text[i:end]
+    if not text.startswith("use", i):
+        return None
+    i += 3
+    gap = i
+    while i < len(text) and text[i].isspace():
+        i += 1
+    end = text.find(";", i)
+    if i == gap or end < 0:
+        return None
+    return p, text[p:head], text[head:i], text[i:end]
+
+
+def find_use(text):
+    """The first `use` item: (start, attributes, `pub(..) use `, body), or None. Each place a
+    `#[`, `pub` or `use` begins is tried once, by hand, so attribute text is skipped whole and no
+    pattern has to backtrack."""
+    for m in _USE_START.finditer(text):
+        found = _use_at(text, m.start())
+        if found:
+            return found
+    return None
 
 
 def prune_use(text, used):
