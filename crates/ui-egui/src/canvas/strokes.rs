@@ -900,10 +900,20 @@ pub fn paint_target(app: &PhotocraftApp) -> serde_json::Value {
     if app.filter_mask_targeted() {
         return json!("filterMask");
     }
-    let has_mask = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.mask.is_some());
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id));
+    let has_mask = layer.is_some_and(|l| l.mask.is_some());
+    let fill = layer.is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Fill(_)));
     // Viewing the mask (⌥-click its thumbnail, #196) paints the mask.
     let viewing = photocraft_engine::mask_view_cmds::current(st).is_some_and(|v| !v.filter);
-    let mask = app.ui.mask_target || viewing || crate::adjustment_layer_active(st);
+    // A fill layer has editable fill content (unlike an adjustment): with the fill targeted
+    // (`mask_target` cleared, e.g. ⌘2 / `channel.target composite`), painting asks to rasterize
+    // instead of writing the mask (#17751). The Layers panel's mask target, an explicit mask
+    // channel, or mask view still paints the mask. Adjustments keep falling back to their mask.
+    let mask = if fill {
+        app.ui.mask_target || viewing || st.channel_view.target == ChannelTarget::LayerMask
+    } else {
+        app.ui.mask_target || viewing || crate::adjustment_layer_active(st)
+    };
     json!(if mask && has_mask { "mask" } else { "pixels" })
 }
 
