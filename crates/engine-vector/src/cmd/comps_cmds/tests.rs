@@ -32,6 +32,135 @@ fn pos(s: &Session, id: LayerId) -> Option<(i32, i32)> {
 }
 
 #[test]
+fn applying_a_comp_hides_new_layers_when_it_records_visibility() {
+    for visibility in [false, true] {
+        let (mut s, existing, removed) = session(8);
+        let comp = s.execute("layerComp.new", json!({"visibility": visibility})).unwrap()["comp"].clone();
+        s.execute("layer.delete", json!({"layer": removed.0})).unwrap();
+        let added = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
+        assert!(doc(&s).layer(added).unwrap().visible);
+
+        for _ in 0..2 {
+            s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+            assert!(doc(&s).layer(existing).unwrap().visible);
+            assert_eq!(doc(&s).layer(added).unwrap().visible, !visibility);
+        }
+
+        s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+        assert!(doc(&s).layer(added).unwrap().visible);
+    }
+}
+
+#[test]
+fn reapplying_after_moving_an_uncaptured_layer_refreshes_the_backup() {
+    let (mut s, _, _) = session(8);
+    let comp = s.execute("layerComp.new", json!({"visibility": false, "position": true, "appearance": false})).unwrap()["comp"].clone();
+    let added = s
+        .edit("add", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut c = Layer::raster("C", fmt);
+            c.surface_mut().unwrap().fill_rect(Rect::new(20, 4, 28, 12), &photocraft_raster::from_rgba(&fmt, [0.0, 1.0, 0.0, 1.0]));
+            let id = c.id;
+            doc.layers.push(c);
+            Ok(id)
+        })
+        .unwrap();
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    s.execute("layer.translate", json!({"layer": added.0, "dx": 6, "dy": 3})).unwrap();
+    let moved = pos(&s, added);
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+    assert_eq!(pos(&s, added), moved, "the backup keeps the layer where it was moved");
+}
+
+/// A comp that moves an artboard carries the children it has no state for; reapplying it must not take that carried
+/// move for a user edit and replace the backup that knows where they were and that they were shown.
+#[test]
+fn reapplying_a_comp_that_moves_an_artboard_keeps_the_backup_of_its_new_child() {
+    let (mut s, _, _) = session(8);
+    let board = s
+        .edit("board", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut child = Layer::raster("in", fmt);
+            child.surface_mut().unwrap().fill_rect(Rect::new(2, 2, 6, 6), &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 0.0, 1.0]));
+            let mut g = Layer::group("Artboard 1", vec![child]);
+            if let photocraft_doc::LayerContent::Group(gr) = &mut g.content {
+                gr.artboard = Some(photocraft_doc::Artboard::new(Rect::new(0, 0, 24, 24)));
+            }
+            let id = g.id;
+            doc.layers.push(g);
+            Ok(id)
+        })
+        .unwrap();
+    let comp = s.execute("layerComp.new", json!({"visibility": true, "position": true, "appearance": false})).unwrap()["comp"].clone();
+    s.execute("layer.translate", json!({"layer": board.0, "dx": 10, "dy": 6})).unwrap();
+    let added = s
+        .edit("add", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut c = Layer::raster("C", fmt);
+            c.surface_mut().unwrap().fill_rect(Rect::new(20, 14, 26, 20), &photocraft_raster::from_rgba(&fmt, [0.0, 1.0, 0.0, 1.0]));
+            let id = c.id;
+            doc.layer_mut(board).unwrap().children_mut().unwrap().push(c);
+            Ok(id)
+        })
+        .unwrap();
+    let (board_at, child_at) = (pos(&s, board), pos(&s, added));
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert_ne!(pos(&s, added), child_at, "the comp carries the new child with its artboard");
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+    assert_eq!(pos(&s, board), board_at);
+    assert_eq!(pos(&s, added), child_at, "the backup keeps the child where it was");
+    assert!(doc(&s).layer(added).unwrap().visible, "the backup keeps the child shown");
+}
+
+/// Cycling unedited comps keeps the backup even when a comp leaves a layer where an earlier comp put it: comp A
+/// predates the artboard, comp B holds it at its first place, and the document moved it on and gave it a new child.
+/// Applying B then A puts the artboard back with B and hides it with A; applying A again changes nothing, so the
+/// backup must still hold the moved artboard and its shown child.
+#[test]
+fn reapplying_a_comp_after_another_moved_an_uncaptured_artboard_keeps_the_backup() {
+    let (mut s, _, _) = session(8);
+    let a = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+    let board = s
+        .edit("board", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut child = Layer::raster("in", fmt);
+            child.surface_mut().unwrap().fill_rect(Rect::new(2, 2, 6, 6), &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 0.0, 1.0]));
+            let mut g = Layer::group("Artboard 1", vec![child]);
+            if let photocraft_doc::LayerContent::Group(gr) = &mut g.content {
+                gr.artboard = Some(photocraft_doc::Artboard::new(Rect::new(0, 0, 24, 24)));
+            }
+            let id = g.id;
+            doc.layers.push(g);
+            Ok(id)
+        })
+        .unwrap();
+    let b = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+    s.execute("layer.translate", json!({"layer": board.0, "dx": 10, "dy": 0})).unwrap();
+    let added = s
+        .edit("add", |doc, _| {
+            let fmt = doc.pixel_format();
+            let mut c = Layer::raster("C", fmt);
+            c.surface_mut().unwrap().fill_rect(Rect::new(20, 14, 26, 20), &photocraft_raster::from_rgba(&fmt, [0.0, 1.0, 0.0, 1.0]));
+            let id = c.id;
+            doc.layer_mut(board).unwrap().children_mut().unwrap().push(c);
+            Ok(id)
+        })
+        .unwrap();
+    let (board_at, child_at) = (pos(&s, board), pos(&s, added));
+    s.execute("layerComp.apply", json!({"comp": b})).unwrap();
+    assert_ne!(pos(&s, board), board_at, "comp B puts the artboard back");
+    s.execute("layerComp.apply", json!({"comp": a})).unwrap();
+    s.execute("layerComp.apply", json!({"comp": a})).unwrap();
+    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+    assert_eq!(pos(&s, board), board_at, "the backup keeps the artboard where it was moved");
+    assert_eq!(pos(&s, added), child_at, "the backup keeps the child where it was");
+    assert!(doc(&s).layer(board).unwrap().visible, "the backup keeps the artboard shown");
+    assert!(doc(&s).layer(added).unwrap().visible, "the backup keeps the child shown");
+}
+
+#[test]
 fn capture_apply_visibility_position_appearance_independently() {
     for depth in [8, 16, 32] {
         let (mut s, a, b) = session(depth);
@@ -121,7 +250,7 @@ fn partial_updates_preserve_saved_properties_and_live_layer_order() {
                 let expected = if what == "appearance" { (BlendMode::Multiply, 0.25, 0.5) } else { (BlendMode::Normal, 1.0, 1.0) };
                 assert_eq!((app.blend, app.opacity, app.fill_opacity), expected);
                 let added = comp.state(c).unwrap();
-                assert_eq!(added.visible, (what == "visibility").then_some(false));
+                assert_eq!(added.visible, Some(false));
                 assert_eq!(added.position, (what == "position").then_some((50, 20)));
                 assert_eq!(added.appearance.is_some(), what == "appearance");
                 if let Some(app) = &added.appearance {
