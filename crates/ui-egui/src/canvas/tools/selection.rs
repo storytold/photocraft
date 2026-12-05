@@ -509,7 +509,13 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SelectionTools, 
             // PLAN: assumed `magnetic_lasso_ui::prepare(app: &mut PhotocraftApp, tool: &mut MagneticLassoTool<PcEdges>)` (tools-w64).
             magnetic_lasso_ui::prepare(app, &mut state.magnetic);
         }
-        (PcSelection::of(app), tool, crate::tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true), constraint(app), app.current_zoom())
+        (
+            PcSelection::of(app),
+            tool,
+            crate::tool_feedback::selection_op(tool, app.ui.tool_options.selection_mode(tool), Mods::NONE, true),
+            constraint(app),
+            app.current_zoom(),
+        )
     });
     if zoom == 1.0
         && matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
@@ -1261,11 +1267,11 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "wand_group_dialog_tests.rs"]
-mod wand_group_dialog_tests;
-#[cfg(test)]
 #[path = "../marquee_type_layer_ctrl_cursor_tests.rs"]
 mod marquee_type_layer_ctrl_cursor_tests;
+#[cfg(test)]
+#[path = "wand_group_dialog_tests.rs"]
+mod wand_group_dialog_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rectangle_runtime_tests {
