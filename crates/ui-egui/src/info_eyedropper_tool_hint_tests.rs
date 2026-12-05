@@ -1,5 +1,6 @@
 //! The Info panel's hint line follows the Eyedropper's modifiers and the colour sampler under the pointer (#17728).
 
+use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -42,7 +43,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
 
 /// The one Eyedropper hint the panel shows.
 fn shown(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<&'static str> {
-    ALL.into_iter().filter(|text| h.query_by_label(text).is_some()).collect()
+    ALL.into_iter().filter(|text| h.query_by_role_and_label(Role::Label, text).is_some()).collect()
 }
 
 fn hover(h: &mut Harness<'static, Box<PhotocraftApp>>, at: Pos2, mods: Modifiers) {

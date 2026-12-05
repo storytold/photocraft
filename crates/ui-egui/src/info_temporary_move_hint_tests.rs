@@ -1,5 +1,6 @@
 //! Ctrl over the Eyedropper (the temporary Move tool) shows the Move tool's hints in the Info panel (#17729).
 
+use egui::accesskit::Role;
 use egui::{Event, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -39,7 +40,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
 fn hold(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) -> Vec<&'static str> {
     h.event(Event::ModifiersChanged(mods));
     h.run_steps(4);
-    ALL.into_iter().filter(|text| h.query_by_label(text).is_some()).collect()
+    ALL.into_iter().filter(|text| h.query_by_role_and_label(Role::Label, text).is_some()).collect()
 }
 
 #[test]
@@ -49,7 +50,10 @@ fn info_eyedropper_ctrl_shows_the_temporary_move_hints() {
     assert!(hold(&mut h, Modifiers::NONE).is_empty());
 
     assert_eq!(hold(&mut h, command(Modifiers::NONE)), [MOVE, MOVE_OPTIONS]);
-    assert!(h.get_by_label(MOVE).rect().top() < h.get_by_label(MOVE_OPTIONS).rect().top(), "the options line comes second");
+    assert!(
+        h.get_by_role_and_label(Role::Label, MOVE).rect().top() < h.get_by_role_and_label(Role::Label, MOVE_OPTIONS).rect().top(),
+        "the options line comes second"
+    );
     assert_eq!(hold(&mut h, command(Modifiers::ALT)), [MOVE_COPY, MOVE_COPY_OPTIONS]);
     assert_eq!(hold(&mut h, command(Modifiers::SHIFT)), [MOVE_STEPS]);
 

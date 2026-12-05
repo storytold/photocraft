@@ -1,5 +1,6 @@
 //! Alt with the Brush (its temporary Eyedropper) shows a short hint in the Info panel (#17730).
 
+use egui::accesskit::Role;
 use egui::{Event, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -27,7 +28,7 @@ fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
 fn shows_pick(h: &mut Harness<'static, Box<PhotocraftApp>>, mods: Modifiers) -> bool {
     h.event(Event::ModifiersChanged(mods));
     h.run_steps(4);
-    h.query_by_label(PICK).is_some()
+    h.query_by_role_and_label(Role::Label, PICK).is_some()
 }
 
 #[test]
