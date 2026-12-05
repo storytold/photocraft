@@ -217,11 +217,13 @@ fn committed_logical_length(length: f64, previous: Option<f64>) -> f64 {
 
 /// The Measurement Scale readout: `<px> pixel(s) = <length, 4 decimals> <units>`, with `decimal` as the decimal mark,
 /// as the reference shows it while the values are typed (#17414). The Default preset reads 1 pixel(s) = 1 pixels.
-pub(crate) fn scale_readout(f: &DialogFields, decimal: char) -> String {
+/// Blank units read `last_units`, the last units typed (#17413).
+pub(crate) fn scale_readout(f: &DialogFields, decimal: char, last_units: &str) -> String {
     let (pixels, length, units) = if f.text("preset") == Some("default") {
         (1.0, 1.0, "pixels")
     } else {
-        (f.number("pixelLength").unwrap_or(1.0), f.number("logicalLength").unwrap_or(1.0), f.text("units").unwrap_or("pixels"))
+        let units = f.text("units").filter(|units| !units.trim().is_empty()).unwrap_or(last_units);
+        (f.number("pixelLength").unwrap_or(1.0), f.number("logicalLength").unwrap_or(1.0), units)
     };
     let mark = |n: String| if decimal == '.' { n } else { n.replace('.', &decimal.to_string()) };
     format!("{} pixel(s) = {} {units}", mark(pixels.to_string()), mark(format!("{length:.4}")))
@@ -258,10 +260,24 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>, s
                 Param::new("logicalLength", tl!("Logical Length:"), ParamKind::number(Some(0.0001), Some(10000.0), 1.0, 1.0, 4)).not_remembered(),
                 Param::new("units", tl!("Logical Units:"), ParamKind::text("pixels")).max_chars(64).not_remembered(),
             ];
-            ParamDialog::command(key, tl!("Measurement Scale"), rows).below(move |ui, f| {
+            // Blank units leave OK off, so the dialog stays open with the values typed so far (#17413).
+            let has_units = fields.text("units").is_some_and(|units| !units.trim().is_empty());
+            let ok = fields.text("preset") == Some("default") || has_units;
+            ParamDialog::command(key, tl!("Measurement Scale"), rows).ok_enabled(ok).below(move |ui, f| {
+                // While the units are blank the readout keeps the last units typed; kept out of the form's undo history.
+                let id = ui.make_persistent_id("last_measurement_units");
+                let last_units = ui.data_mut(|data| {
+                    let last = data.get_temp_mut_or_insert_with(id, || "pixels".to_owned());
+                    if let Some(units) = f.text("units").filter(|units| !units.trim().is_empty())
+                        && last.as_str() != units
+                    {
+                        units.clone_into(last);
+                    }
+                    last.clone()
+                });
                 // One line: units too long for it are cut with "…", so the dialog keeps its width (#17414). The decimal
                 // mark is the one the fields above write: the system's (any mark, not only `.` or `,`) or the host's.
-                let text = scale_readout(f, Env::of(ui).format().separators().0);
+                let text = scale_readout(f, Env::of(ui).format().separators().0, &last_units);
                 // The readout asks for the width of its text up to READOUT_CHARS characters, so a short one shows whole
                 // and long units are cut with "…" instead of widening the dialog.
                 let sample: String = text.chars().take(READOUT_CHARS).collect();
@@ -336,3 +352,7 @@ mod scale_dialog_open_tests;
 #[cfg(test)]
 #[path = "scale_field_ranges_tests.rs"]
 mod scale_field_ranges_tests;
+
+#[cfg(test)]
+#[path = "scale_empty_units_tests.rs"]
+mod scale_empty_units_tests;
