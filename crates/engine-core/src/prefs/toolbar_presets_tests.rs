@@ -230,3 +230,21 @@ fn a_preview_reports_a_preset_and_keeps_nothing() {
     let previewed = tbr::read(&b64_decode(r["preset"].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(previewed, tbr::read(&bytes).unwrap(), "a preview still writes what the call would leave");
 }
+
+#[test]
+fn given_letters_apply_after_a_presets_and_a_bad_one_changes_nothing() {
+    let mut s = crate::session();
+    s.execute("edit.keyboardShortcuts", json!({"set": {MOVE: "Q"}, "removeConflicts": false})).unwrap();
+    let bytes = save(&mut s);
+
+    let mut t = crate::session();
+    t.execute("edit.toolbar", json!({"loadPreset": {"data": b64_encode(&bytes)}, "letters": {"move": "j", "zoom": ""}})).unwrap();
+    assert_eq!(key(&t, MOVE).as_deref(), Some("J"), "a given letter wins over the preset's");
+    assert_eq!(key(&t, "tools.select.zoom"), None, "an empty one takes the letter away");
+
+    let before = t.prefs().clone();
+    for letters in [json!({"move": "1"}), json!({"move": "AB"}), json!({"nope": "K"}), json!({"move": 3}), json!(["move"])] {
+        assert!(t.execute("edit.toolbar", json!({"letters": letters, "showColors": false})).is_err(), "{letters} is refused");
+        assert_eq!(*t.prefs(), before, "{letters} changes nothing");
+    }
+}

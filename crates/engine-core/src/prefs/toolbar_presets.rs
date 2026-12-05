@@ -97,7 +97,7 @@ fn default_letter(id: &str) -> Option<&'static str> {
 
 /// A shortcut as a tool letter: one ASCII letter, in uppercase. Anything else is not a letter a
 /// preset holds.
-fn letter(s: &str) -> Option<char> {
+pub(super) fn letter(s: &str) -> Option<char> {
     let mut chars = s.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) if c.is_ascii_alphabetic() => Some(c.to_ascii_uppercase()),

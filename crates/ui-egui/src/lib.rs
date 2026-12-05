@@ -387,6 +387,8 @@ pub struct PhotocraftApp {
     pub(crate) move_distance: Option<move_distance::Cache>,
     /// Object Selection › Object Finder: the hover preview (`object_finder`).
     pub(crate) object_finder: Option<object_finder::Finder>,
+    /// Object Selection's finder, set aside while the Adjustment Brush hovers with its own (#17619).
+    pub(crate) object_finder_kept: Option<object_finder::Finder>,
     /// A blend mode hovered in the Layers panel, shown live (`blend_preview`).
     pub(crate) blend_preview: Option<blend_preview::BlendPreview>,
     /// An adjustment layer's Properties: the settings found and View previous state (`adjustment_bottom_row`).
@@ -784,6 +786,8 @@ mod brush_mode_greyed_tests;
 #[cfg(test)]
 mod brush_picker_escape_tests;
 #[cfg(test)]
+mod brush_preset_tool_switch_tests;
+#[cfg(test)]
 mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
 mod cam_no_pixels_alert_tests;
@@ -1108,6 +1112,9 @@ mod field_wheel_app_tests;
 
 #[cfg(test)]
 mod brush_shift_drag_axis_tests;
+
+#[cfg(test)]
+mod marquee_draw_snap_tests;
 
 #[cfg(test)]
 mod marquee_tests;

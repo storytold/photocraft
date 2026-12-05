@@ -43,7 +43,7 @@ fn lists(app: &PhotocraftApp, id: DialogId) -> ToolLists {
 
 /// The letter the dialog's row shows for `tool`.
 fn row_letter(app: &PhotocraftApp, id: DialogId, tool: Tool) -> String {
-    dialog(app, id).rows.get(&tool).map(|(_, letter)| letter.clone()).unwrap_or_default()
+    dialog(app, id).letters.get(&tool).cloned().unwrap_or_default()
 }
 
 /// A preset made in another session: Zoom first, Move on Q, the colour chips hidden.
@@ -85,11 +85,24 @@ fn done_keeps_a_loaded_preset_with_its_letters_and_show_flags() {
 }
 
 #[test]
+fn a_letter_edited_after_loading_a_preset_is_kept_by_done() {
+    let mut app = app();
+    let id = open(&mut app);
+    load_preset(&mut app, &preset()).unwrap();
+    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().set_letter(Tool::Move, "J").unwrap();
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(app.session.prefs().shortcut(MOVE, Some("V")), Some("J"), "the edit wins over the preset's letter");
+    assert!(!app.session.prefs().toolbar.show_colors, "and the rest of the preset is kept");
+}
+
+#[test]
 fn restore_defaults_drops_a_loaded_preset() {
     let mut app = app();
     let id = open(&mut app);
     load_preset(&mut app, &preset()).unwrap();
-    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().lists.restore_defaults();
+    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().restore_defaults();
+    assert_eq!(row_letter(&app, id, Tool::Move), "V", "the rows show the stored letters again");
     let ctx = app.ctx().clone();
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     assert_eq!(app.session.prefs().shortcut(MOVE, Some("V")), Some("V"), "the preset's letters went with it");
@@ -119,7 +132,9 @@ fn save_preset_writes_what_the_dialog_shows() {
         Ok(())
     }));
     let id = open(&mut app);
-    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().lists.clear_tools();
+    let shown = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap();
+    shown.lists.clear_tools();
+    shown.set_letter(Tool::Move, "J").unwrap();
     let stored = app.session.prefs().clone();
     save_preset(&mut app, "My Tools.tbr").unwrap();
     assert_eq!(*app.session.prefs(), stored, "saving keeps nothing");
@@ -129,6 +144,7 @@ fn save_preset_writes_what_the_dialog_shows() {
     let mut fresh = photocraft_engine::Session::new();
     let r = fresh.execute("edit.toolbar", json!({"loadPreset": {"data": photocraft_engine::paint::tile::b64_encode(&bytes)}})).unwrap();
     assert_eq!(r["toolbar"], json!([]), "the dialog's cleared Toolbar list, not the stored one");
+    assert_eq!(r["letters"]["Move"], "J", "and the letter edited in the dialog");
 }
 
 #[test]

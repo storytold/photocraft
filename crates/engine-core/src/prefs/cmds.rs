@@ -192,7 +192,8 @@ fn preferences_section(s: &mut Session, p: &Value) -> Result<Value> {
 /// groups), the older flat `hidden` list, and the four Show flags. `loadPreset` reads a `.tbr`
 /// toolbar preset into them first (its lists, where `toolbar` / `extras` aren't given too, its Show
 /// flags, where they aren't given too, and its tool letters, taken with no conflict check);
-/// `savePreset` writes the result as one. A preset that can't be read or written changes nothing.
+/// `letters` sets tool letters the same way, after a preset's; `savePreset` writes the result as
+/// one. A preset that can't be read or written changes nothing.
 /// Returns the resulting layout and the flags in force.
 fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.toolbar";
@@ -205,6 +206,26 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(cmd, "`loadPreset` is {\"path\": …} or {\"data\": base64}")),
     };
     let save = file_target(cmd, p.get("savePreset"))?;
+    // Tool letters taken as a preset's are (`""`: none): the Customize Toolbar dialog saves the
+    // letters it shows this way.
+    let letters = match p.get("letters").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::Object(given)) => Some(
+            given
+                .iter()
+                .map(|(name, letter)| {
+                    let tool = ToolbarCustomization::tool_name(name).ok_or_else(|| bad(cmd, format!("`letters`: `{name}` is not a tool")))?;
+                    let letter = match letter.as_str() {
+                        Some("") => None,
+                        Some(text) => Some(toolbar_presets::letter(text).ok_or_else(|| bad(cmd, format!("`letters`: `{text}` is not a letter A-Z")))?),
+                        None => return Err(bad(cmd, format!("`letters`: the letter of `{name}` is a string"))),
+                    };
+                    Ok((tool, letter))
+                })
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        Some(_) => return Err(bad(cmd, "`letters` maps tool names to a letter, or \"\" for none")),
+    };
     let ids = |k: &str| -> Option<Vec<String>> { p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()) };
     // A list of groups; a bare name is a group of one.
     let groups = |k: &str| -> Result<Option<Vec<Vec<String>>>> {
@@ -270,6 +291,9 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(preset) = &preset {
             toolbar_presets::apply_letters(pr, &preset.letters);
         }
+        if let Some(letters) = &letters {
+            toolbar_presets::apply_letters(pr, letters);
+        }
     }
     let custom = &next.toolbar;
     let layout = custom.layout();
@@ -293,7 +317,7 @@ fn toolbar(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    if preset.is_some() {
+    if preset.is_some() || letters.is_some() {
         out["letters"] = toolbar_presets::letters(&next);
     }
     // `apply: false` previews: the reply (and a preset written) say what the call would leave, and
@@ -407,7 +431,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Toolbar…",
             ["Edit"],
             None,
-            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded `letters` gives each tool's letter; `apply: false` only reports, and keeps nothing)"##,
+            r##"{"toolbar":[["<tool>",…],…]?,"extras":[["<tool>",…],…]?,"hidden":["<tool>",…]?,"showMore":bool?,"showColors":bool?,"showQuickMask":bool?,"showScreenMode":bool?,"reset":bool=false,"apply":bool=true,"loadPreset":{"path":".tbr"}|{"data":base64}?,"letters":{"<tool>":"<A-Z>"|""}?,"savePreset":true|{"path":".tbr"}?} (a .tbr toolbar preset: loading takes its lists, Show flags and tool letters, then the other params apply; `letters` sets tool letters as a preset does, with no conflict check; saving writes the result to the path, given back as `presetPath`, or without one returns it as base64 `preset`; with a preset loaded or `letters` given, `letters` gives each tool's letter; `apply: false` only reports, and keeps nothing)"##,
             toolbar,
             true
         ),
