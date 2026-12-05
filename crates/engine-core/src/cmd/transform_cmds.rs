@@ -682,12 +682,14 @@ pub(crate) fn transform_by(doc: &mut Document, id: LayerId, affine: Affine, inte
 /// [`transform_by`] with the map already built, and `affine` only when it is affine (Distort and
 /// Perspective results aren't: their smart object keeps the full projective placement).
 pub(crate) fn transform_by_map(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, interp: Interp) -> Result<()> {
+    let blur_frames = if h.is_identity() { Vec::new() } else { crate::smart_cmds::capture_blur_frames(doc, &[id]) };
     let group = group_locks(doc, id);
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
     check_layer_budget(None, l, h)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
     apply_transform(None, group, l, h, affine, LayerInterpolation::uniform(interp), &Interrupt::NONE)?;
+    crate::smart_cmds::transform_blur_frames(doc, &blur_frames, h);
     let snapshot = doc.clone();
     if let Some(l) = doc.layer_mut(id) {
         refresh_text(&snapshot, l);
@@ -1052,6 +1054,7 @@ fn transform_doc(
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         check_layer_budget(layer_sel(l), l, h)?;
     }
+    let blur_frames = if h.is_identity() { Vec::new() } else { crate::smart_cmds::capture_blur_frames(doc, ids) };
     let mut taken = Vec::new();
     for &id in ids {
         let group = group_locks(doc, id);
@@ -1065,6 +1068,7 @@ fn transform_doc(
         apply_transform(doc_sel, group, l, h, affine, sampling, ctl)?;
     }
     if !h.is_identity() {
+        crate::smart_cmds::transform_blur_frames(doc, &blur_frames, h);
         // Type layers re-render from their new transform.
         let snapshot = doc.clone();
         for &id in ids {
