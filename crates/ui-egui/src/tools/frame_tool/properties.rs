@@ -82,7 +82,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
             if let Some(ch) = edited {
                 geometry = Some((values, ch));
             }
-            if let Some(ch) = stroke::cells(ui, &mut stroke_value, &format!("frame:{}:stroke", id.0)) {
+            if let Some(ch) = stroke::cells(app, ui, &mut stroke_value, &format!("frame:{}:stroke", id.0)) {
                 stroke_change = Some(ch);
             }
             Divider::horizontal().show(ui);

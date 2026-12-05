@@ -45,6 +45,8 @@ mod content_drag_tests;
 mod options_stroke_target_tests;
 mod properties;
 #[cfg(test)]
+mod properties_stroke_range_tests;
+#[cfg(test)]
 mod snap_tests;
 #[cfg(test)]
 mod star_radius_bar_tests;
