@@ -67,6 +67,79 @@ impl ScreenModeReturn {
     }
 }
 
+/// The native facts collected while both returning document windows draw.
+#[derive(Default)]
+struct ReturnWindowFacts {
+    target_viewport: Option<egui::ViewportId>,
+    target_focused: bool,
+    other_focused: bool,
+    windows_ready: bool,
+    focused_document: Option<DocId>,
+    ambiguous_focus: bool,
+}
+
+/// Finalize the bounded return after window bodies and minimized-document selection have run.
+fn finish_screen_mode_return(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    returning: Option<ScreenModeReturn>,
+    return_key: egui::Id,
+    facts: ReturnWindowFacts,
+) {
+    let ReturnWindowFacts { target_viewport, target_focused, other_focused, windows_ready, focused_document, ambiguous_focus } = facts;
+    if let Some(mut returning) = returning {
+        let host = WindowHost::of(ctx);
+        let still_floating = app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&returning.document));
+        let active = app.session.active().map(|state| state.doc.id);
+        let mut release = !still_floating || !host.viewports_available() || active.is_none();
+        let mut follow_focused = false;
+        if !release {
+            if let Some(active) = active.filter(|active| *active != returning.document) {
+                // An explicit activation inside a window body also wins; collect the new target's facts next pass.
+                returning.retarget(active);
+                ctx.data_mut(|data| data.insert_temp(return_key, returning));
+                ctx.request_repaint();
+            } else {
+                let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+                match returning.focus_step(frame, windows_ready, target_viewport.is_some(), target_focused, other_focused) {
+                    ReturnFocus::Release => {
+                        release = true;
+                        follow_focused = true;
+                    }
+                    ReturnFocus::Request => {
+                        // Ask once, after both bodies, so a window opened later cannot steal the requested focus.
+                        let queued = target_viewport.is_some_and(|viewport| host.act(viewport, WindowAction::Focus));
+                        if queued {
+                            ctx.data_mut(|data| data.insert_temp(return_key, returning));
+                            ctx.request_repaint();
+                        } else {
+                            release = true;
+                            follow_focused = true;
+                        }
+                    }
+                    ReturnFocus::Wait => {
+                        ctx.data_mut(|data| data.insert_temp(return_key, returning));
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+        if release {
+            ctx.data_mut(|data| data.remove::<ScreenModeReturn>(return_key));
+            // A denied focus request may leave another window focused without a new focus-gained edge.
+            // Reconcile once on release, then future native focus gains use the ordinary path again.
+            if follow_focused
+                && !ambiguous_focus
+                && let Some(doc) = focused_document.and_then(|document| crate::canvas::tabs::document_index(app, document))
+                && app.session.active_index() != Some(doc)
+            {
+                app.session.set_active(doc);
+                ctx.request_repaint();
+            }
+        }
+    }
+}
+
 /// Whether a zoom edit in a window asks the window to wrap the image (Preferences › General › Zoom
 /// Resizes Windows): the preference is on, the zoom differs between `before` and `after` (compared
 /// bitwise, so a NaN never asks again and again), and neither view is waiting for a Fit or Fill
@@ -200,8 +273,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
     let return_key = egui::Id::unique("screen mode floating document return");
-    let (mut target_viewport, mut target_focused, mut other_focused, mut windows_ready) = (None, false, false, true);
-    let (mut focused_document, mut ambiguous_focus) = (None, false);
+    let mut return_facts = ReturnWindowFacts { windows_ready: true, ..Default::default() };
     let windows: Vec<(u64, Rect)> = app.ui.document_windows.floating.iter().map(|(g, rect)| (g.id, *rect)).collect();
     let mut closed = Vec::new();
     let mut docked = Vec::new();
@@ -349,18 +421,18 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
         if output.focused {
-            ambiguous_focus |= focused_document.is_some_and(|focused| focused != document);
-            focused_document = Some(document);
+            return_facts.ambiguous_focus |= return_facts.focused_document.is_some_and(|focused| focused != document);
+            return_facts.focused_document = Some(document);
         }
         if let Some(returning) = returning {
             let host = WindowHost::of(ui.ctx());
             let viewport = host.viewport_of(output.response.id);
-            windows_ready &= viewport.and_then(|viewport| host.facts(viewport)).is_some();
+            return_facts.windows_ready &= viewport.and_then(|viewport| host.facts(viewport)).is_some();
             if document == returning.document {
-                target_viewport = viewport;
-                target_focused = output.focused;
+                return_facts.target_viewport = viewport;
+                return_facts.target_focused = output.focused;
             } else {
-                other_focused |= output.focused;
+                return_facts.other_focused |= output.focused;
             }
         }
         shown_by_window.push((doc, output.response.id));
@@ -391,57 +463,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     {
         app.session.set_active(next);
     }
-    if let Some(mut returning) = returning {
-        let host = WindowHost::of(ui.ctx());
-        let still_floating = app.ui.document_windows.floating.iter().any(|(group, _)| group.documents.contains(&returning.document));
-        let active = app.session.active().map(|state| state.doc.id);
-        let mut release = !still_floating || !host.viewports_available() || active.is_none();
-        let mut follow_focused = false;
-        if !release {
-            if let Some(active) = active.filter(|active| *active != returning.document) {
-                // An explicit activation inside a window body also wins; collect the new target's facts next pass.
-                returning.retarget(active);
-                ui.ctx().data_mut(|data| data.insert_temp(return_key, returning));
-                ui.ctx().request_repaint();
-            } else {
-                let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
-                match returning.focus_step(frame, windows_ready, target_viewport.is_some(), target_focused, other_focused) {
-                    ReturnFocus::Release => {
-                        release = true;
-                        follow_focused = true;
-                    }
-                    ReturnFocus::Request => {
-                        // Ask once, after both bodies, so a window opened later cannot steal the requested focus.
-                        let queued = target_viewport.is_some_and(|viewport| host.act(viewport, WindowAction::Focus));
-                        if queued {
-                            ui.ctx().data_mut(|data| data.insert_temp(return_key, returning));
-                            ui.ctx().request_repaint();
-                        } else {
-                            release = true;
-                            follow_focused = true;
-                        }
-                    }
-                    ReturnFocus::Wait => {
-                        ui.ctx().data_mut(|data| data.insert_temp(return_key, returning));
-                        ui.ctx().request_repaint();
-                    }
-                }
-            }
-        }
-        if release {
-            ui.ctx().data_mut(|data| data.remove::<ScreenModeReturn>(return_key));
-            // A denied focus request may leave another window focused without a new focus-gained edge.
-            // Reconcile once on release, then future native focus gains use the ordinary path again.
-            if follow_focused
-                && !ambiguous_focus
-                && let Some(doc) = focused_document.and_then(|document| crate::canvas::tabs::document_index(app, document))
-                && app.session.active_index() != Some(doc)
-            {
-                app.session.set_active(doc);
-                ui.ctx().request_repaint();
-            }
-        }
-    }
+    finish_screen_mode_return(app, ui.ctx(), returning, return_key, return_facts);
     // A window the app opened took the keyboard as it opened: the document that was active when the command ran is
     // still the active one, so its own window is the one the system should hold the keyboard in (#16891). The
     // request goes after the loop, because the window the command opened last is the one that took the keyboard.
