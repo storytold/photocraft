@@ -6,10 +6,9 @@ use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Rect, Size};
 use craft::behavior::{ColumnWidth, EditEvent, EditEvents, Mixed, RulerUnits, Ticks};
 use craft::draw::ui::{SizeUnit, TransformFields, TransformGroups, TransformRow};
-use craft::ui::bars::AlignBar;
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{CanvasRulers, RulerText};
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::layout_components::Grid;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::sections::Section;
@@ -156,11 +155,44 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 ///
 /// The edits are the ones the fields report in this pass, applied once after the section has shown. A
 /// pass that reruns inside the frame gets no input events, so it applies nothing a second time.
+///
+/// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
+/// and resolution, the link and the language. A command that changes none of them (a layer's opacity, its blend
+/// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4]) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
     let step = |extent: f64| (unit.to_px(0.05, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
     let tol = (edit_tolerance(layer, step(dw)), edit_tolerance(layer, step(dh)));
+    let mut key = MemoKey::new();
+    key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
+    key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
+    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol };
+    let _ = MemoView::new(("photocraft.properties.transform", layer.id.0), body, transform_body).show(ui);
+}
+
+/// The Transform section's props: its key and what it reads, which the key stands for.
+#[derive(MemoProps)]
+struct TransformBody<'a> {
+    key: u128,
+    #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document and the link")]
+    app: &'a mut PhotocraftApp,
+    #[memo_props(covered_by = "key", reason = "the key holds the layer's id and the tolerance its kind sets")]
+    layer: &'a Layer,
+    #[memo_props(covered_by = "key", reason = "the key holds the box")]
+    bb: [f64; 4],
+    #[memo_props(covered_by = "key", reason = "the key holds the unit, the resolution and the points per inch")]
+    unit: (Unit, f64, f64),
+    #[memo_props(covered_by = "key", reason = "the key holds the document's size")]
+    doc: (f64, f64),
+    #[memo_props(covered_by = "key", reason = "the key holds the tolerances")]
+    tol: (f32, f32),
+}
+
+/// The Transform section's run: the fields, then the edits they report.
+fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) {
+    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, .. } = body;
+    let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
     // `TransformGroups` is non-exhaustive: start from none and switch the shown groups on.
     let mut groups = TransformGroups::NONE;
@@ -183,7 +215,7 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     let Some(out) = shown.inner else { return };
     // The bound link already holds this pass's toggle; a toggle carries no edit.
     let linked = app.ui.properties_linked;
-    apply_transform(app, layer, linked, tol, &out.events);
+    apply_transform(app, layer, linked, *tol, &out.events);
 }
 
 /// Properties body for a non-adjustment layer: Transform, Align and Distribute, the kind's own
@@ -198,7 +230,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     if matches!(layer.content, LayerContent::Fill(photocraft_doc::Fill::Gradient { .. })) {
         crate::gradient_ui::properties(app, ui, layer);
     } else {
-        align_and_distribute(ui);
+        align_and_distribute(app, ui);
     }
     match &layer.content {
         LayerContent::Text(_) => crate::type_tool::type_properties(app, ui),
@@ -215,16 +247,37 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
 
 /// The Align and Distribute section: the framework's align bar. The align commands are app commands
 /// that `crate::align_bar` states and runs, so the section only shows the bar.
-fn align_and_distribute(ui: &mut egui::Ui) {
+fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
-        AlignBar::new().show(ui);
+        crate::align_bar::bar(app, ui);
+    });
+}
+
+/// The Layer menu's operations for several selected layers, with the same command state and dispatch.
+/// Activations go through the frame's command queue; merging shapes never removes a layer during this panel pass.
+pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    Section::new(tl!("Combine Shapes")).show(ui, |ui, _| {
+        ui.horizontal_wrapped(|ui| {
+            for (command, icon, label) in [
+                ("layer.combineShapes.unite", "path-op-combine", "Unite Shapes"),
+                ("layer.combineShapes.subtractFrontShape", "path-op-subtract", "Subtract Front Shape"),
+                ("layer.combineShapes.intersectShapeAreas", "path-op-intersect", "Unite Shapes at Overlap"),
+                ("layer.combineShapes.excludeOverlappingShapes", "path-op-exclude", "Subtract Shapes at Overlap"),
+                ("layer.combineShapes.mergeShapeComponents", "path-op-merge", "Merge Shape Components"),
+            ] {
+                IconButton::command(craft::behavior::IconId::new(icon), CommandRef::new(command))
+                    .enabled(crate::menus::is_enabled(app, command))
+                    .tooltip(craft::ui::contract::TooltipSpec::new(tl!(label).to_string()))
+                    .show(ui);
+            }
+        });
     });
 }
 
 /// Several layers selected with the Background active: Photoshop's Properties keeps Align and
 /// Distribute for the selection there, above the Document properties (#4608).
-pub fn selection_align(ui: &mut egui::Ui) {
-    align_and_distribute(ui);
+pub fn selection_align(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    align_and_distribute(app, ui);
 }
 
 /// The Quick Actions a layer kind offers, as (label, command id), Photoshop-style: pixel layers get
