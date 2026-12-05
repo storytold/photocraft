@@ -25,6 +25,7 @@ case "${1:-}" in
     printf 'cli stderr\n' >&2
     ;;
   --exit-37) exit 37 ;;
+  --settings) printf '<%s>\n' "${PHOTOCRAFT_CONFIG_DIR-unset}" ;;
   *)
     printf 'cli\n'
     for arg do printf '<%s>\n' "$arg"; done
@@ -68,12 +69,40 @@ out="$("$app_dir/AppRun" 'input file.png' --cli)"
 out="$(ARGV0=another-photocraft-cli "$app_dir/AppRun" mcp)"
 [[ "$out" = $'gui\n<mcp>' ]] || fail "an unrelated filename selected CLI"
 
-# A broken package must fail visibly, rather than silently opening the GUI.
-rm "$app_dir/usr/bin/photocraft-cli"
+# The nightly launcher uses the same CLI entry points with independent settings.
+install -m755 "$HERE/nightly-appimage-launch.sh" "$app_dir/AppRun"
+unset PHOTOCRAFT_CONFIG_DIR
+export XDG_DATA_HOME="$test_dir/nightly data"
+out="$("$app_dir/AppRun" --cli --settings)"
+[[ "$out" = "<$XDG_DATA_HOME/photocraft-nightly>" ]] || fail "nightly CLI settings: $out"
+out="$(ARGV0=./photocraft-cli "$app_dir/AppRun" --version)"
+[[ "$out" = $'cli\n<--version>' ]] || fail "nightly CLI symlink: $out"
+out="$(PHOTOCRAFT_CONFIG_DIR= "$app_dir/AppRun" --cli --settings)"
+[[ "$out" = '<>' ]] || fail "empty settings override lost: $out"
+out="$(PHOTOCRAFT_CONFIG_DIR="$test_dir/custom" "$app_dir/AppRun" --cli --settings)"
+[[ "$out" = "<$test_dir/custom>" ]] || fail "explicit settings override lost: $out"
+out="$(printf '%s\n' "$request" | "$app_dir/AppRun" --cli mcp 2>"$test_dir/stderr")"
+[[ "$out" = "$request" ]] || fail "nightly MCP stdin/stdout changed: $out"
+[[ "$(cat "$test_dir/stderr")" = 'cli stderr' ]] || fail "nightly CLI stderr lost"
 status=0
-"$app_dir/AppRun" --cli --version >"$test_dir/missing-out" 2>"$test_dir/missing-err" || status=$?
-[[ "$status" != 0 ]] || fail "missing CLI succeeded"
-[[ ! -s "$test_dir/missing-out" ]] || fail "missing CLI launched the GUI"
-[[ -s "$test_dir/missing-err" ]] || fail "missing CLI had no diagnostic"
+"$app_dir/AppRun" --cli --exit-37 || status=$?
+[[ "$status" = 37 ]] || fail "nightly CLI exit status changed: $status"
+out="$("$app_dir/AppRun" 'input file.png' --cli)"
+expected=$'gui\n<--launch-profile>\n<nightly-v1>\n<--profile-root>\n'"<$XDG_DATA_HOME/photocraft-nightly>"$'\n<-->\n<input file.png>\n<--cli>'
+[[ "$out" = "$expected" ]] || fail "nightly GUI profile or arguments changed: $out"
+out="$("$app_dir/AppRun" --version)"
+[[ "$out" = $'gui\n<--version>' ]] || fail "nightly GUI version route changed: $out"
+[[ ! -e "$XDG_DATA_HOME" ]] || fail "nightly AppImage performed desktop integration"
+
+# Both launchers must fail visibly if an AppImage is missing the CLI binary.
+rm "$app_dir/usr/bin/photocraft-cli"
+for launcher in AppRun nightly-appimage-launch.sh; do
+  install -m755 "$HERE/$launcher" "$app_dir/AppRun"
+  status=0
+  "$app_dir/AppRun" --cli --version >"$test_dir/missing-out" 2>"$test_dir/missing-err" || status=$?
+  [[ "$status" != 0 ]] || fail "$launcher: missing CLI succeeded"
+  [[ ! -s "$test_dir/missing-out" ]] || fail "$launcher: missing CLI launched the GUI"
+  [[ -s "$test_dir/missing-err" ]] || fail "$launcher: missing CLI had no diagnostic"
+done
 
 echo "AppRun CLI selection ok"

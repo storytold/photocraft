@@ -272,22 +272,7 @@ if has appimage; then
   install -Dm644 "$ROOT/NOTICE" "$APPDIR/usr/share/doc/photocraft/NOTICE"
   if [[ "$IS_NIGHTLY" = 1 ]]; then
     APPIMAGE_ID="$APP_ID.nightly-v1"
-    cat >"$APPDIR/AppRun" <<'APPRUN'
-#!/bin/sh
-# The nightly AppImage runs this launcher rather than the stable desktop-integrating AppRun,
-# so an extracted or integrated AppImage starts with this channel's own launch profile too.
-set -eu
-APPDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-case "${1-}" in
-  # The Launcher already named the profile (its version query does too); never pass it twice. A
-  # plain version query answers without touching any profile.
-  --launch-profile | --version | -V) exec "$APPDIR/usr/bin/photocraft" "$@" ;;
-esac
-profile_base="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}"
-exec "$APPDIR/usr/bin/photocraft" \
-  --launch-profile nightly-v1 --profile-root "$profile_base/photocraft-nightly" -- "$@"
-APPRUN
-    chmod 755 "$APPDIR/AppRun"
+    install -Dm755 "$HERE/nightly-appimage-launch.sh" "$APPDIR/AppRun"
     sed -e "s|^Icon=$APP_ID$|Icon=$APPIMAGE_ID|" \
         -e "s|^Name=PhotoCraft$|Name=PhotoCraft Nightly|" \
         -e '/^MimeType=/d' \
