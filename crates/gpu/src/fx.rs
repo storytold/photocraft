@@ -504,6 +504,19 @@ pub(crate) fn damage(old: &Tiles, s: &Surface) -> Rect {
     d
 }
 
+/// Only stored alpha is carried by a surface shift. Masks, outlines and groups have their own
+/// coordinate spaces and continue to verify the rendered shape.
+pub(crate) fn shape_translation(layer: &Layer) -> Option<photocraft_raster::Translation> {
+    if layer.advanced.transparency_shapes
+        && layer.mask.is_none()
+        && layer.vector_mask.is_none()
+        && let LayerContent::Raster(surface) = &layer.content
+    {
+        return surface.translation();
+    }
+    None
+}
+
 /// The surfaces a non-group layer's shape is read from: (content, mask).
 pub(crate) fn shape_sources(layer: &Layer) -> (Option<&Surface>, Option<&Surface>) {
     let content = match &layer.content {
