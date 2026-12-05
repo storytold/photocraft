@@ -325,6 +325,8 @@ fn rail<'a>(
     let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens);
     // Without the "…" slot the rail lays out its tool slots alone (#14622), the Extra Tools with it.
     let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
+    // The "…" button is drawn selected while its pseudo-tool is current (#17833).
+    let rail = if *current == Tool::EditToolbar { rail.edit_toolbar_current() } else { rail };
     // The drawer's open flag is the one source of "editing".
     if editing { rail.editing() } else { rail }
 }
@@ -498,8 +500,13 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     }
-    // The Edit Toolbar button, or the Edit Toolbar row of the Extra Tools slot's flyout.
-    if out.edit_toolbar.as_ref().is_some_and(clicked) || out.edit_toolbar_row {
+    // A click on the Edit Toolbar button (shown while Extra Tools is empty) makes its pseudo-tool current and opens
+    // nothing, as in the reference application (#17833); the Edit Toolbar row of the Extra Tools slot's flyout opens
+    // the drawer.
+    if out.edit_toolbar.as_ref().is_some_and(clicked) {
+        crate::tool_memory::select(app, Tool::EditToolbar);
+    }
+    if out.edit_toolbar_row {
         open_drawer(app);
     }
     if app.ui.toolbar_drawer {

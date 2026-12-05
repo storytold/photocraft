@@ -80,6 +80,10 @@ pub enum Tool {
     Slice,
     SliceSelect,
     Frame,
+    /// The toolbar's "•••" button made current by a plain click while Extra Tools is empty (#17833): a tool that does
+    /// nothing on the canvas and has no options or letter. It is not in [`Tool::ALL`], so no toolbar slot, Edit Toolbar
+    /// list or shortcut page shows it.
+    EditToolbar,
 }
 
 impl Tool {
@@ -156,11 +160,15 @@ impl Tool {
             Self::Slice => "slice",
             Self::SliceSelect => "sliceSelect",
             Self::Frame => "frame",
+            Self::EditToolbar => "editToolbar",
         }
     }
 
-    /// Resolve an exact tool identifier.
+    /// Resolve an exact tool identifier, the Edit Toolbar pseudo-tool's too.
     pub fn from_id(id: &str) -> Option<Self> {
+        if id == Self::EditToolbar.id() {
+            return Some(Self::EditToolbar);
+        }
         static IDS: std::sync::OnceLock<std::collections::HashMap<&'static str, Tool>> = std::sync::OnceLock::new();
         IDS.get_or_init(|| Self::ALL.into_iter().filter(|tool| Self::from_name(tool.id()) == Some(*tool)).map(|tool| (tool.id(), tool)).collect())
             .get(id)
@@ -312,6 +320,7 @@ impl Tool {
             Tool::Star => "Star Tool",
             Tool::Line => "Line Tool",
             Tool::CustomShape => "Custom Shape Tool",
+            Tool::EditToolbar => "Edit Toolbar",
         }
     }
     pub fn is_type(self) -> bool {
@@ -384,6 +393,7 @@ impl Tool {
             Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint => ' ',
             Tool::PathSelection | Tool::DirectSelection => 'A',
             Tool::Rectangle | Tool::EllipseShape | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::Line | Tool::CustomShape => 'U',
+            Tool::EditToolbar => ' ',
         }
     }
     /// Glyph drawn in the toolbar (vector icons come later).

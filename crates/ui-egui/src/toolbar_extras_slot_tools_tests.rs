@@ -129,13 +129,3 @@ fn a_right_click_selects_and_lists_edit_toolbar_then_every_extra_tool() {
     assert!(h.state().ui.toolbar_drawer, "Edit Toolbar… opens the drawer");
     assert_eq!(h.state().ui.tool, Tool::Count, "and selects nothing");
 }
-
-#[test]
-fn without_extra_tools_a_click_opens_the_drawer() {
-    let mut h = harness(&[]);
-    assert!(extra_tools(&h.state().session.prefs().toolbar).is_empty());
-    let (at, _) = button(&h, EDIT);
-    press(&mut h, at, PointerButton::Primary);
-    assert!(h.state().ui.toolbar_drawer, "the Edit Toolbar button opens the drawer");
-    assert_eq!(h.state().ui.tool, Tool::Brush, "and selects no tool");
-}
