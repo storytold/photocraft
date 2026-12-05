@@ -203,8 +203,7 @@ pub fn line_preview_start(app: &crate::PhotocraftApp, tool: Tool, shift: bool) -
     if !shift || !connects(tool) || crate::canvas::tools::in_gesture(app) {
         return None;
     }
-    let active = app.session.active()?.doc.id;
-    app.last_stroke_end.filter(|(doc, _)| *doc == active).map(|(_, p)| [p[0], p[1]])
+    crate::canvas::strokes::previous_stroke_end(app, tool).map(|p| [p[0], p[1]])
 }
 
 /// Photoshop's rubber band: while ⇧ is held after a stroke, a thin line from where that stroke

@@ -87,6 +87,7 @@ impl PhotocraftApp {
             cam_drag: None,
             data_set_preview: Default::default(),
             held_erase: false,
+            last_pencil_auto_erase: None,
             last_stroke_end: None,
             pencil_auto_erase_chain: None,
             brush_resize: Default::default(),

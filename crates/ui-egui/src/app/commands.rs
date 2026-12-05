@@ -69,9 +69,17 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        // A successful swatch pick or sampler addition ends the Pencil's Auto Erase chain.
+        // Samplers are view state here, so adding one does not advance document History.
+        let resets_pencil_chain = matches!(id, "tools.swapColors" | "tools.defaultColors" | "swatches.use" | "view.colorSamplers.add")
+            || (id == "tools.setColors"
+                && ["foreground", "background", "foregroundCmyk", "backgroundCmyk"].into_iter().any(|role| params.get(role).is_some_and(|v| !v.is_null())));
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        if resets_pencil_chain && r.is_ok() {
+            self.last_pencil_auto_erase = None;
+        }
         r
     }
 
