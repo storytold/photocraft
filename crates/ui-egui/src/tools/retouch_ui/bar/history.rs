@@ -148,7 +148,7 @@ pub(crate) const ART_HISTORY_TOLERANCE_ALERT: &str = "An integer between 0 and 1
 
 /// Pattern Stamp: Aligned, Impressionist, Pattern, Scale, Angle.
 pub(super) fn pattern_stamp(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
-    let patterns: Vec<Entry<String>> = app.session.patterns.items.iter().map(|p| Entry::new(p.id.clone(), p.display_name().to_string())).collect();
+    let patterns: Vec<Entry<String>> = app.session.patterns.items.iter().map(|p| Entry::new(p.id.clone(), crate::pattern_names::pattern_label(p))).collect();
     let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone());
     let mut picked = held.clone().unwrap_or_default();
     let (aligned, impressionist) = bind_tracked!(app.ui.tool_options => pattern_stamp_aligned, pattern_stamp_impressionist);

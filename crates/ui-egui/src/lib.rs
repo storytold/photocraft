@@ -59,6 +59,7 @@ pub mod monitor_status;
 pub mod notices;
 pub mod os_window;
 pub mod panels;
+mod pattern_names;
 pub mod preset_files_ui;
 pub mod proxy;
 pub mod render_path;
