@@ -181,7 +181,7 @@ pub(crate) fn queue_import(app: &mut PhotocraftApp, text: String) {
 /// The dialog's options: Photoshop's Shortcuts For areas, the conflict bar, `.kys` files in and
 /// out, the summary, one Undo button that steps the last change and turns into Redo (#14314), and
 /// a pressed key that waits in its cell for Accept, with the instructions under the list while no
-/// cell is being edited (#14310).
+/// cell is being edited (#14310), and a Match Case box beside Search (#14317).
 fn options() -> Options {
     let kys = Format::new(KYS_FORMAT, "Photoshop Keyboard Shortcuts (.kys)", &["kys", "psp"]);
     Options::default().with(|o| {
@@ -191,6 +191,7 @@ fn options() -> Options {
         o.import_formats = vec![kys];
         o.export_formats = vec![kys];
         o.summary = true;
+        o.match_case = true;
         o.undo = UndoButtons::Toggle;
         o.cell_edit = CellEdit::Pending;
         o.pending_note = Some(Box::new(|_, binding| action_key_note(binding)));
