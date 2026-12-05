@@ -534,6 +534,9 @@ impl ActionRunner for ShellRunner<'_> {
             return self.pause(json!({"step": i, "id": id, "dialog": crate::type_panels_ui::SPELLING}));
         }
         let app = &mut *self.app;
+        // Engine steps skip `run_command`: View › Snap To follows the document a step before this
+        // one activated, so a document this step creates starts with its targets (#19610).
+        crate::view_cmds::sync_snap_to(app);
         let target = app.session.active().map(|d| d.doc.id);
         let result = match id {
             "actions.play" => play_owned(app, &p, None, &[], budget),
