@@ -109,13 +109,17 @@ choice!(
     TabletInput { WindowsInk = "windowsInk", WinTab = "winTab" } default WindowsInk
 );
 choice!(OtherCursor { Standard = "standard", Precise = "precise" } default Standard);
+choice!(
+    /// How thick the brush tip's outline is drawn: 1, 2, 2 (heavier on the diagonals) and 3 px at 100 % display
+    /// scale, the outer edge the same for all four.
+    BrushTipOutlineWeight { Thin = "thin", Normal = "normal", Bold = "bold", ExtraBold = "extraBold" } default Bold
+);
 choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large = "large" } default Medium);
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
 choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
 choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } default Lines);
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
-choice!(RawColorSpace { Srgb = "srgb", AdobeRgb = "adobeRgb", ProPhoto = "proPhoto", DisplayP3 = "displayP3" } default DisplayP3);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
 choice!(RawSharpenAmount { Low = "low", Standard = "standard", High = "high" } default Standard);
@@ -940,21 +944,32 @@ impl Default for ScratchDisks {
 #[serde(default, rename_all = "camelCase")]
 pub struct Cursors {
     pub painting: PaintingCursor,
+    /// Brush Tip Outline.
+    pub brush_tip_outline: BrushTipOutlineWeight,
     pub show_crosshair_in_brush_tip: bool,
     pub show_only_crosshair_while_painting: bool,
+    pub no_cursor_while_painting: bool,
     pub other: OtherCursor,
     /// Brush preview (HUD) colour.
     pub brush_preview_color: String,
+    /// The line from a smoothed stroke's lagging end to the pointer, while it lags.
+    pub show_brush_leash_while_smoothing: bool,
+    /// That line's colour.
+    pub brush_leash_color: String,
 }
 
 impl Default for Cursors {
     fn default() -> Self {
         Self {
             painting: PaintingCursor::NormalTip,
+            brush_tip_outline: BrushTipOutlineWeight::Bold,
             show_crosshair_in_brush_tip: false,
             show_only_crosshair_while_painting: false,
+            no_cursor_while_painting: false,
             other: OtherCursor::Standard,
             brush_preview_color: "#ff0000".into(),
+            show_brush_leash_while_smoothing: false,
+            brush_leash_color: "#ff4aff".into(),
         }
     }
 }
@@ -1269,15 +1284,78 @@ fn raw_resolution<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result
     Ok(saved.round().clamp(f64::from(lo), f64::from(hi)) as u32)
 }
 
+/// A RAW output space. Saved built-in names retain their original spelling. An installed
+/// choice carries its profile path and can survive a profile being temporarily unavailable.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RawColorSpace {
+    Srgb,
+    AdobeRgb,
+    ProPhoto,
+    #[default]
+    DisplayP3,
+    Rec2020,
+    Lab,
+    Installed(String),
+}
+
 impl RawColorSpace {
-    /// The built-in profile `edit.convertToProfile` knows this space as.
-    pub fn profile_id(self) -> &'static str {
+    pub const NAMES: &'static [&'static str] = &["adobeRgb", "displayP3", "proPhoto", "rec2020", "srgb", "lab"];
+
+    const INSTALLED_PREFIX: &str = "installed:";
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "srgb" => Self::Srgb,
+            "adobeRgb" => Self::AdobeRgb,
+            "proPhoto" => Self::ProPhoto,
+            "displayP3" => Self::DisplayP3,
+            "rec2020" => Self::Rec2020,
+            "lab" => Self::Lab,
+            path => Self::Installed(path.strip_prefix(Self::INSTALLED_PREFIX).filter(|p| !p.is_empty())?.to_owned()),
+        })
+    }
+
+    pub fn name(&self) -> std::borrow::Cow<'_, str> {
         match self {
-            RawColorSpace::Srgb => "srgb",
-            RawColorSpace::AdobeRgb => "adobe-rgb-compat",
-            RawColorSpace::ProPhoto => "prophoto-compat",
-            RawColorSpace::DisplayP3 => "display-p3",
+            Self::Srgb => "srgb".into(),
+            Self::AdobeRgb => "adobeRgb".into(),
+            Self::ProPhoto => "proPhoto".into(),
+            Self::DisplayP3 => "displayP3".into(),
+            Self::Rec2020 => "rec2020".into(),
+            Self::Lab => "lab".into(),
+            Self::Installed(path) => format!("{}{path}", Self::INSTALLED_PREFIX).into(),
         }
+    }
+
+    /// The profile specifier understood by `edit.convertToProfile`.
+    pub fn profile_id(&self) -> &str {
+        match self {
+            Self::Srgb => "srgb",
+            Self::AdobeRgb => "adobe-rgb-compat",
+            Self::ProPhoto => "prophoto-compat",
+            Self::DisplayP3 => "display-p3",
+            Self::Rec2020 => "rec2020",
+            Self::Lab => "lab-d50",
+            Self::Installed(path) => path,
+        }
+    }
+
+    /// The same eligible installed RGB destinations as Convert to Profile.
+    pub fn installed_rgb() -> Vec<crate::installed_profiles::InstalledProfile> {
+        crate::installed_profiles::installed().into_iter().filter(|p| p.color_space == craft_cms::ColorSpace::Rgb && p.is_destination()).collect()
+    }
+}
+
+impl Serialize for RawColorSpace {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for RawColorSpace {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Self::parse(&name).ok_or_else(|| serde::de::Error::custom("unknown RAW color space"))
     }
 }
 

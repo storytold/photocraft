@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton};
+use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerButton, PointerKind};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
@@ -56,17 +56,34 @@ pub(crate) struct PaintStroke {
     /// A Brush or Pencil stroke in Photoshop's Clear mode (`paint_mouse::clears`, #3439): it
     /// erases, sent as `"mode": "clear"` so History names the tool rather than the Eraser.
     pub(crate) clear: bool,
+    pub(super) pencil_auto_erase_chain: Option<super::strokes::PencilAutoEraseChain>,
     /// ⇧ constraint of the stroke (`stroke_constraint`).
     pub(crate) constrain: Option<crate::stroke_constraint::Axis>,
     /// A ⇧-click line from the previous stroke's end. Smoothing doesn't apply to it, so it ends
     /// at the click whatever Catch-up on Stroke End is set to, as in Photoshop (#11887).
     pub(crate) line: bool,
+    /// A confirmed Background Eraser Shift-click begun with a mouse or trackpad.
+    pub(crate) background_mouse_line: bool,
 }
 
 impl PaintStroke {
     /// A stroke of `tool` that began at `start` with `points`, pressed with `modifiers`.
-    fn new(tool: Tool, start: [f64; 2], points: Vec<[f64; 3]>, modifiers: Mods, erase: bool) -> Self {
-        Self { tool, history_params: None, start, points, modifiers, live: modifiers, released: Mods::NONE, erase, clear: false, constrain: None, line: false }
+    pub(crate) fn new(tool: Tool, start: [f64; 2], points: Vec<[f64; 3]>, modifiers: Mods, erase: bool) -> Self {
+        Self {
+            tool,
+            history_params: None,
+            start,
+            points,
+            modifiers,
+            live: modifiers,
+            released: Mods::NONE,
+            erase,
+            clear: false,
+            pencil_auto_erase_chain: None,
+            constrain: None,
+            line: false,
+            background_mouse_line: false,
+        }
     }
 
     /// Where the Background Eraser was pressed, including when a ⇧-click line has an earlier point.
@@ -97,6 +114,7 @@ pub(crate) struct PaintState {
 struct BackgroundConnection {
     press: egui::Pos2,
     from: [f64; 3],
+    mouse: bool,
 }
 
 impl PaintState {
@@ -349,16 +367,18 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
     let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
-    // interpolates size and opacity across the segment.
+    // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
+    // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
     let active = app.session.active().map(|st| st.doc.id);
-    let from = app.last_stroke_end.filter(|(doc, _)| mods.shift && crate::stroke_constraint::connects(tool) && Some(*doc) == active).map(|(_, p)| {
+    let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
+    let from = app.last_stroke_end.filter(|(doc, _)| mods.shift && connects && Some(*doc) == active).map(|(_, p)| {
         let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
         [sx, sy, p[2]]
     });
     // A Background Eraser drag starts at its own press. Only a confirmed ⇧-click connects to the
     // previous stroke, so the live stroke never paints a tentative connecting segment.
     let from = if tool == Tool::BackgroundEraser {
-        state.background_connection = from.map(|from| BackgroundConnection { press: pointer.pos, from });
+        state.background_connection = from.map(|from| BackgroundConnection { press: pointer.pos, from, mouse: pointer.kind == PointerKind::Mouse });
         None
     } else {
         from
@@ -375,6 +395,14 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let mut stroke = PaintStroke::new(tool, from.map_or([x, y], |p| [p[0], p[1]]), points, mods, erase);
     stroke.clear = clear;
     stroke.line = from.is_some();
+    if tool == Tool::Pencil
+        && app.ui.tool_options.pencil_auto_erase
+        && !clear
+        && !app.session.tools.brush.behind
+        && pointer.kind == craft::behavior::PointerKind::Mouse
+    {
+        stroke.pencil_auto_erase_chain = super::strokes::PencilAutoEraseChain::at_press(app, stroke.line);
+    }
     stroke.history_params = crate::retouch_ui::history_params_at_press(app, tool, mods.alt);
 
     app.trail = None;
@@ -413,6 +441,7 @@ impl CanvasTool for PaintTool<'_> {
             // The readout request lasts one pass: a pass without pointer input repeats it.
             app.brush_resize.hud(app, cx);
             let Some(stroke) = state.stroke.as_ref() else { return };
+            crate::adjustment_brush::choose_readout(app, stroke.tool, &stroke.points, cx);
             let stale_mixer =
                 stroke.tool == Tool::MixerBrush && app.live_stroke.is_some() && app.session.active_index().is_none_or(|idx| live_stroke(app, idx).is_none());
             if stale_mixer {
@@ -460,6 +489,11 @@ impl CanvasTool for PaintTool<'_> {
             let moved = stroke.points.last().is_none_or(|p| (p[0] - x).abs() + (p[1] - y).abs() > 0.25);
             if moved || hold_due(app, now_ms) {
                 push_point(app, stroke, [x, y]);
+            }
+            // A "Choose an object" drag shows its rectangle and W/H instead of a trail (#17620).
+            if crate::adjustment_brush::choosing(app, stroke.tool) {
+                crate::adjustment_brush::choose_readout(app, stroke.tool, &stroke.points, cx);
+                return;
             }
             // The canvas shows a live stroke itself; a stroke without one (a retouch tool that
             // paints on release, a live stroke that could not start) shows its footprint trail.
@@ -516,6 +550,7 @@ impl CanvasTool for PaintTool<'_> {
             if let Some(line) = background_connection {
                 stroke.points.insert(0, line.from);
                 stroke.line = true;
+                stroke.background_mouse_line = line.mouse;
             }
             super::strokes::finish(app, stroke);
             app.trail = None;
@@ -580,7 +615,8 @@ impl CanvasTool for PaintTool<'_> {
             if let Some(cursor) = click_tool_cursor(tool, cx.precise()) {
                 return cursor;
             }
-            crate::brush_cursor::cursor(app, cx)
+            // This tool owns the paint state while the canvas host runs.
+            crate::brush_cursor::cursor(app, cx, self.state.stroke.is_some())
         })
     }
 
@@ -616,6 +652,10 @@ impl CanvasTool for PaintTool<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "pencil_auto_erase_chain_tests.rs"]
+mod pencil_auto_erase_chain_tests;
 
 #[cfg(test)]
 #[path = "paint_bucket_release_tests.rs"]
