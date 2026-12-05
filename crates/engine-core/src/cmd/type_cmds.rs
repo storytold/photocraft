@@ -327,21 +327,28 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
             // Choose the new family's default face. Keep the old label only when it describes
             // that face, or states the requested weight and slant when there is no exact face.
             let face = text.fonts.face_at_weight(&s.font_family, s.weight, s.italic, None);
-            if !s.font_style.is_empty()
-                && !face.as_ref().map_or_else(
-                    || s.font_style.eq_ignore_ascii_case(&photocraft_text::fonts::fallback_style(f32::from(s.weight), s.italic)),
-                    |face| s.font_style.eq_ignore_ascii_case(&face.style),
-                )
-            {
-                s.font_style.clear();
-            }
-            s.postscript_name = face.and_then(|face| face.postscript_name);
+            keep_family_face(s, face);
         }
     } else if font_key && s.postscript_name.is_none() {
         let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
         s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
     }
     any
+}
+
+fn keep_family_face(s: &mut CharStyle, face: Option<photocraft_text::fonts::FaceInfo>) {
+    if let Some(face) = face {
+        if face.postscript_name.is_none() {
+            // Without a PostScript name the actual subfamily is needed to distinguish
+            // different faces with the same weight and slant.
+            s.font_style = face.style;
+        } else if !s.font_style.eq_ignore_ascii_case(&face.style) {
+            s.font_style.clear();
+        }
+        s.postscript_name = face.postscript_name;
+    } else if !s.font_style.is_empty() && !s.font_style.eq_ignore_ascii_case(&photocraft_text::fonts::fallback_style(f32::from(s.weight), s.italic)) {
+        s.font_style.clear();
+    }
 }
 
 fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {

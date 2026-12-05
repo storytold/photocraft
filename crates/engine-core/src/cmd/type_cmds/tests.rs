@@ -56,6 +56,26 @@ fn a_family_choice_discards_stale_labels_and_preserves_compatible_styles() {
     assert!(style.postscript_name.is_none());
 }
 
+#[test]
+fn the_default_family_face_keeps_its_subfamily_without_a_postscript_name() {
+    let mut style = CharStyle { font_family: "New Family".into(), font_style: "Old Outline".into(), weight: 400, ..Default::default() };
+    let face = photocraft_text::fonts::FaceInfo {
+        family: "New Family".into(),
+        style: "Regular".into(),
+        postscript_name: None,
+        weight: 400.0,
+        italic: false,
+        axes: Vec::new(),
+        font_axes: Vec::new(),
+        instances: Vec::new(),
+    };
+
+    keep_family_face(&mut style, Some(face));
+
+    assert_eq!(style.font_style, "Regular");
+    assert!(style.postscript_name.is_none());
+}
+
 /// #3556: a font named by family stores the installed face's PostScript name, so PSD export
 /// names a real font instead of inventing "<Family>-Regular" that Photoshop calls missing.
 #[test]

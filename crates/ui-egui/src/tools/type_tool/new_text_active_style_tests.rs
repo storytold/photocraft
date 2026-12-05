@@ -65,6 +65,29 @@ fn a_click_on_empty_canvas_takes_the_active_layers_font_style_and_size() {
     assert_eq!(style(&app, id), style(&app, alpha), "the active layer's family, style and size");
 }
 
+#[test]
+fn type_and_type_mask_inherit_an_active_layers_postscript_only_face() {
+    for tool in [Tool::Type, Tool::HorizontalTypeMask] {
+        let (mut app, _) = alpha_active();
+        let active = LayerId(app.run("type.create", json!({"text": "Face", "font": "Inter-SemiBold", "size": 60})).unwrap()["layer"].as_u64().unwrap());
+        let original = text_layer(&app.session.active().unwrap().doc, active).unwrap().char_runs()[0].style.clone();
+        assert!(original.font_style.is_empty(), "the active face has only a PostScript identity");
+        assert_eq!(original.postscript_name.as_deref(), Some("Inter-SemiBold"));
+        assert_eq!(crate::type_tool::selected_style(&original), "SemiBold");
+        app.ui.tool = tool;
+
+        click(&mut app, 60.0, 320.0, Modifiers::NONE);
+
+        let edit = app.ui.text_edit.as_ref().expect("a new type session");
+        assert!(edit.created);
+        assert_eq!(edit.mask, tool == Tool::HorizontalTypeMask);
+        let layer = text_layer(&app.session.active().unwrap().doc, LayerId(edit.layer)).unwrap();
+        let face = &layer.char_runs()[0].style;
+        assert_eq!(face.postscript_name, original.postscript_name);
+        assert_eq!((face.weight, face.italic), (original.weight, original.italic));
+    }
+}
+
 /// A Shift+click on the active layer itself, and on another text layer that is not active, both
 /// start new text in the active layer's settings.
 #[test]

@@ -117,6 +117,13 @@ pub(super) fn mask_style_from_active_layer(app: &PhotocraftApp) -> Option<serde_
     }
     if !c.font_style.is_empty() {
         p["fontStyle"] = json!(c.font_style);
+    } else if let Some(name) = c.postscript_name.as_deref().filter(|name| !name.is_empty()) {
+        // The active face can be known by PostScript name alone. Replace the tool's
+        // style and pass the identity and attributes that shaping uses.
+        p["fontStyle"] = json!(super::fonts::selected_style(&c));
+        p["postscriptName"] = json!(name);
+        p["weight"] = json!(c.weight);
+        p["italic"] = json!(c.italic);
     }
     let size = c.size_pt * shown_scale(app);
     // Only inherit a size `type.create` would itself accept, asked through the engine's own
