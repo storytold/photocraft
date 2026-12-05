@@ -1,4 +1,5 @@
 use craft::behavior::EditEvent;
+use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
 
@@ -557,7 +558,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
             }
             let now = app.nudge_bundle.now;
             if let Some(t) = app.ui.transform.as_mut() {
-                let preset = on_screen(preset, t.session.state().angle());
+                let preset = on_screen(preset, t.session.state());
                 t.session.apply(TransformEdit::Preset(preset), now);
             }
             Some(Ok(json!({"transform": app.ui.transform})))
@@ -565,11 +566,14 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
     }
 }
 
-/// A flip mirrors the box as it lies on screen (#19621). With the box's top edge upright (a
-/// quarter turn either way), Flip Vertical mirrors along the box's own X axis and Flip Horizontal
-/// along its Y; other angles flip along the box's own axes as before.
-pub(super) fn on_screen(preset: TransformPreset, angle: f64) -> TransformPreset {
-    let upright = (angle.abs() - 90.0).abs() < 1e-6;
+/// A flip mirrors the box as it lies on screen (#19621). With the box's top edge upright and its
+/// side edge level (a quarter turn either way), Flip Vertical mirrors along the box's own X axis
+/// and Flip Horizontal along its Y; other angles, and a skewed or distorted box whose side edge is
+/// not level (#20787), flip along the box's own axes as before.
+pub(super) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
+    let side = b.quad[3] - b.quad[0];
+    let level = side.hypot() > 1e-9 && (side.atan2().to_degrees().abs() - 90.0).abs() > 90.0 - 1e-6;
+    let upright = (b.angle().abs() - 90.0).abs() < 1e-6 && level;
     match preset {
         TransformPreset::FlipVertical if upright => TransformPreset::FlipHorizontal,
         TransformPreset::FlipHorizontal if upright => TransformPreset::FlipVertical,
