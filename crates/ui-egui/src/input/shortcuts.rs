@@ -419,5 +419,9 @@ mod tests;
 mod tool_key_default_tests;
 
 #[cfg(test)]
+#[path = "shared_tool_letter_tests.rs"]
+mod shared_tool_letter_tests;
+
+#[cfg(test)]
 #[path = "brush_escape_keeps_selection_tests.rs"]
 mod brush_escape_keeps_selection_tests;
