@@ -125,6 +125,23 @@ fn temporary_zoom_preserves_scrubbing_alt_space_and_clicks() {
 }
 
 #[test]
+fn a_secondary_click_while_temporary_zoom_is_held_opens_the_zoom_menu() {
+    let mut h = harness(false);
+    let at = active_view(h.state()).unwrap().rect.center();
+    pointer(&mut h, at, Modifiers::NONE);
+    let mods = primary();
+    key(&mut h, Key::Space, true, mods);
+    for pressed in [true, false] {
+        h.event_modifiers(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: mods }, mods);
+        h.step();
+    }
+    let menu = h.state().ui.canvas_tool_menu.as_ref().expect("the temporary Zoom menu");
+    assert_eq!(menu.kind, crate::canvas_tool_menu::MenuKind::View);
+    assert_eq!(menu.tool, Tool::Zoom);
+    assert_eq!(h.state().ui.tool, Tool::Move, "the shortcut leaves the selected tool alone");
+}
+
+#[test]
 fn held_z_still_uses_the_selected_zoom_tool_options() {
     let mut h = harness(false);
     let from = start_drag(&mut h, Key::Z, Modifiers::NONE);

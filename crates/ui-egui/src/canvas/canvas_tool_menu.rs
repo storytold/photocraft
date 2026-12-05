@@ -2348,19 +2348,20 @@ pub(crate) fn run(
     }
     // A right press that ended a Gradient drag made the gradient instead (#18703).
     if let Some(request) = host.context.filter(|_| !app.canvas_tools.gradient.ended_by_right_press()) {
-        // A Space-held Hand opens the Hand's menu over the current tool. A momentary Zoom opens no menu of its own, but
-        // with ⌘ held the right-click is still the one that lists the layers under the pointer (#307).
-        let tool = match request.momentary {
-            Some(MomentaryTool::Hand) => Some(Tool::Hand),
-            Some(_) => crate::layer_pick_ui::is_gesture(Tool::Zoom, request.mods).then_some(app.ui.tool),
-            None => Some(app.ui.tool),
+        // The modifier that activates a held Zoom is part of the shortcut, so it cannot also
+        // turn the Zoom context click into a layer picker.
+        let (tool, mods) = match request.momentary {
+            Some(MomentaryTool::Hand) => (Some(Tool::Hand), request.mods),
+            Some(MomentaryTool::ZoomIn | MomentaryTool::ZoomOut) => (Some(Tool::Zoom), Mods::NONE),
+            Some(_) => (crate::layer_pick_ui::is_gesture(Tool::Zoom, request.mods).then_some(app.ui.tool), request.mods),
+            None => (Some(app.ui.tool), request.mods),
         };
         if let Some(tool) = tool
             && !(tool == Tool::Eyedropper && request.momentary.is_none() && eyedropper_inactive_tile(app, canvas, request))
             && let Some(view) = crate::canvas::document_display::active_view(app)
         {
             let doc = view.to_doc(request.at);
-            open_at_from(app, tool, request.mods, request.at, [doc.x, doc.y], None, request.source);
+            open_at_from(app, tool, mods, request.at, [doc.x, doc.y], None, request.source);
         }
     }
     if let Some((_, at)) = guides.and_then(|g| g.context)
