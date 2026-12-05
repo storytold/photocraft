@@ -152,14 +152,17 @@ fn reset_tool_sets_the_mode_back_to_new() {
 }
 
 #[test]
-fn object_finder_off_keeps_quick_selection_and_the_rectangle_inside_the_selection() {
+fn object_finder_off_click_does_nothing_inside_the_selection_and_the_rectangle_still_runs() {
     let mut app = app();
     click(&mut app, RED, Modifiers::NONE);
     app.ui.tool_options.object_finder = false;
-    // A New-mode click inside the selection is still a Quick Selection dab, not Deselect.
+    // A New-mode click inside the selection is not a Quick Selection dab any more (#12864): it
+    // runs no command, so it neither replaces the selection nor deselects.
+    let steps_before = app.session.active().unwrap().history.past_len();
     click(&mut app, RED, Modifiers::NONE);
-    assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("select.quick"));
-    assert!(selected(&app, RED));
+    assert_ne!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("select.quick"), "no dab");
+    assert!(selected(&app, RED), "the selection stays");
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps_before, "no History state");
     // A drag inside it is still a rectangle Object Selection, not Move Selection.
     drag(&mut app, [100.0, 100.0], [300.0, 260.0], Modifiers::NONE);
     assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("select.object"));
@@ -167,18 +170,19 @@ fn object_finder_off_keeps_quick_selection_and_the_rectangle_inside_the_selectio
 }
 
 #[test]
-fn object_finder_off_dab_subtracts_with_alt_and_in_subtract_mode() {
+fn object_finder_off_click_with_alt_or_in_subtract_mode_leaves_the_selection_as_it_is() {
+    // The issue's not-measured case, ruled as the plain click: no dab, so nothing is subtracted.
     let mut app = app();
     app.ui.tool_options.object_finder = false;
     let shift_alt = Modifiers { shift: true, alt: true, ..Default::default() };
     for (bar, mods) in [(0, Modifiers::ALT), (0, shift_alt), (2, Modifiers::NONE)] {
         app.run("select.all", json!({})).unwrap();
         app.ui.selection_mode = bar;
+        let steps_before = app.session.active().unwrap().history.past_len();
         click(&mut app, RED, mods);
-        assert!(!selected(&app, RED), "bar mode {bar}, {mods:?} subtracts");
-        // The rest is what the layer has: (20, 20) is transparent on it, which a Quick Selection stroke now drops from
-        // the selection (#12919); the blue disc is opaque and stays.
-        assert!(selected(&app, BLUE), "bar mode {bar}, {mods:?} keeps the rest");
+        assert!(selected(&app, RED), "bar mode {bar}, {mods:?}: the click keeps the selection");
+        assert!(selected(&app, BLUE), "bar mode {bar}, {mods:?}: and keeps the rest");
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps_before, "bar mode {bar}, {mods:?}: no History state");
     }
 }
 
