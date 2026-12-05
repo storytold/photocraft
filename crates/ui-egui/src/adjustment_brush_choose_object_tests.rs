@@ -281,6 +281,27 @@ fn an_analysis_put_aside_goes_with_its_document_or_auto_refresh() {
 }
 
 #[test]
+fn an_analysis_of_a_closed_document_is_not_brought_back() {
+    // The pointer never leaves the canvas, so no idle pass runs between the close and the switch back.
+    let mut app = app();
+    app.ui.tool = Tool::ObjectSelection;
+    app.ui.tool_options.object_finder = true;
+    app.ui.tool_options.object_finder_mode = crate::state::ObjectFinderMode::Manual;
+    crate::object_finder::refresh(&mut app);
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some());
+    pick(&mut app);
+    app.ui.tool_options.adjustment_brush_choose_object = true;
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_some());
+    assert!(app.object_finder_kept.is_some());
+    drop(app.session.close(0));
+    app.run("file.new", json!({"width": 200, "height": 160})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::ObjectSelection;
+    assert!(hover(&mut app, [100.0, 80.0]).shown.is_none(), "Manual Refresh waits for Refresh on the new document");
+    assert!(app.object_finder.is_none() && app.object_finder_kept.is_none(), "the closed document's analysis is gone");
+}
+
+#[test]
 fn the_brushs_analysis_does_not_skip_object_selections_manual_refresh() {
     // A shortcut to Object Selection while the pointer stays on the canvas: the brush's finder is
     // not Object Selection's analysis, so Manual Refresh still waits for Refresh (#12857).
