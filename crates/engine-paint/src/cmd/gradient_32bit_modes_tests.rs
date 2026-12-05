@@ -11,11 +11,11 @@ use crate::Session;
 const REFUSED: [&str; 12] =
     ["colorBurn", "linearBurn", "screen", "colorDodge", "overlay", "softLight", "hardLight", "vividLight", "linearLight", "pinLight", "hardMix", "exclusion"];
 
-/// The modes it draws in RGB 32-bit (Behind and Clear are measured too, but `paint.gradient` has
-/// no such layer blend mode).
-const DRAWN: [&str; 15] = [
+/// The modes it draws in RGB 32-bit. Clear is measured too, but `paint.gradient` has no Clear.
+const DRAWN: [&str; 16] = [
     "normal",
     "dissolve",
+    "behind",
     "darken",
     "multiply",
     "darkerColor",
