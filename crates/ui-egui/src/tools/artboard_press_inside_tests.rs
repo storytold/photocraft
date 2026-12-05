@@ -139,8 +139,6 @@ fn a_small_move_after_the_hand_over_moves_the_selected_pixels() {
     let square = app.session.active().unwrap().doc.layer(board).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id).unwrap();
     app.session.execute("layer.select", json!({"layer": square.0})).unwrap();
     app.session.execute("select.rect", json!({"x": 150, "y": 150, "width": 60, "height": 60})).unwrap();
-    let selected = |app: &PhotocraftApp| app.session.active().unwrap().doc.selection.as_ref().map(|s| s.content_bounds()).unwrap();
-    let before = selected(&app);
     // Two screen points: inside the host's click slop, which a Move tool press takes all the same.
     let zoom = testing::view(&app).expect("the canvas was shown").zoom;
     let (from, to) = ([330.0, 330.0], [330.0 + 2.0 / zoom, 330.0]);
@@ -149,5 +147,7 @@ fn a_small_move_after_the_hand_over_moves_the_selected_pixels() {
     testing::move_to(&mut app, to, m);
     testing::release(&mut app, to, m);
     assert_eq!(app.ui.tool, Tool::Move);
-    assert!(selected(&app).x0 > before.x0, "the selected pixels moved right: {before:?} -> {:?}", selected(&app));
+    // The piece floats until it is dropped: its offset is the move.
+    let offset = photocraft_engine::float_cmds::floating(app.session.active().unwrap()).map(|f| f.offset);
+    assert!(offset.is_some_and(|(dx, _)| dx > 0), "the selected pixels float moved right: {offset:?}");
 }
