@@ -148,7 +148,7 @@ fn csv_import_and_apply() {
     let dir = tmp("csv");
     let csv = format!("{dir}/sets.csv");
     std::fs::write(&csv, "DataSet,showBadge,headline\nrow-on,true,On Sale\nrow-off,false,Sold Out\n").unwrap();
-    let r = s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
+    let r = s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
     assert_eq!(r["imported"], 2);
 
     s.execute("image.applyDataSet", json!({"name": "row-off"})).unwrap();
@@ -176,7 +176,7 @@ fn csv_import_ignores_utf8_bom() {
     )
     .unwrap();
     std::fs::write(&csv, "\u{feff}DataSet,showBadge,headline\nrow-on,true,On Sale\n").unwrap();
-    let r = s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
+    let r = s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
     assert_eq!(r["imported"], 1);
     s.execute("image.applyDataSet", json!({"name": "row-on"})).unwrap();
     assert!(doc(&s).layer(badge).unwrap().visible);
@@ -229,7 +229,7 @@ fn csv_import_preserves_unicode_headers_names_and_text() {
             ),
         )
         .unwrap();
-        let r = s.execute("file.import.variableDataSets", json!({"path": csv, "delimiter": delimiter})).unwrap();
+        let r = s.execute("file.import.variableDataSets", json!({"path": csv, "delimiter": delimiter, "useFirstColumnForNames": true})).unwrap();
         assert_eq!(r["imported"], 2);
         let rows = s.execute("variables.list", json!({})).unwrap();
         assert_eq!(rows["dataSets"][0]["name"], "Набор 日本語");
@@ -268,7 +268,7 @@ fn csv_multiline_values_apply_persist_and_export_as_two_data_sets() {
         // ignored. The last quoted field ends at EOF, without a final record terminator.
         std::fs::write(&csv, format!("DataSet,showBadge,headline{ending}one,true,\"{}\"{ending}{ending}two,false,\"{second}\"", first.replace('"', "\"\"")))
             .unwrap();
-        let result = s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
+        let result = s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
         assert_eq!(result["imported"], 2, "{suffix}");
         let rows = s.execute("variables.list", json!({})).unwrap();
         assert_eq!(rows["dataSets"][0]["values"][1]["value"], first);
@@ -343,7 +343,7 @@ fn csv_import_preserves_unicode_pixel_paths() {
     std::fs::write(&png, bytes).unwrap();
     s.execute("image.variables.define", json!({"defs": [{"name": "фото", "layer": photo.0, "type": "pixelReplacement", "method": "conform"}]})).unwrap();
     std::fs::write(&csv, format!("DataSet,фото\nсиний,\"{png}\"\n")).unwrap();
-    s.execute("file.import.variableDataSets", json!({"path": csv})).unwrap();
+    s.execute("file.import.variableDataSets", json!({"path": csv, "useFirstColumnForNames": true})).unwrap();
     let rows = s.execute("variables.list", json!({})).unwrap();
     assert_eq!(rows["dataSets"][0]["values"][0]["value"], png);
     s.execute("image.applyDataSet", json!({"name": "синий"})).unwrap();
