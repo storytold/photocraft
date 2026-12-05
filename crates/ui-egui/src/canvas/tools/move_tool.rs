@@ -309,8 +309,8 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
 }
 
 /// With View › Snap and Smart Guides on, the equal gaps `moved` (the box at the offset the drag commits) makes with the
-/// layers beside it in a row or a column, as the reference application marks them: a line across each gap with its
-/// length in the ruler unit beside it (#16854). The suspend key held marks none; Snap off is not measured and marks
+/// layers beside it in a row or a column, as the reference application marks them: an arrow across each gap with its
+/// length in the ruler unit beside it (#16854, #19830). The suspend key held marks none; Snap off is not measured and marks
 /// none either.
 fn equal_gaps(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods) {
     let Some(idx) = app.session.active_index() else { return };
@@ -601,6 +601,9 @@ mod move_quick_mask_cursor_tests;
 #[cfg(test)]
 #[path = "../snap_equal_spacing_tests.rs"]
 mod snap_equal_spacing_tests;
+#[cfg(test)]
+#[path = "../snap_equal_spacing_vertical_tests.rs"]
+mod snap_equal_spacing_vertical_tests;
 #[cfg(test)]
 #[path = "../snap_off_lines_tests.rs"]
 mod snap_off_lines_tests;
