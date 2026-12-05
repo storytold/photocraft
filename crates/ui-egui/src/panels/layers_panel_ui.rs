@@ -130,7 +130,6 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         return crop_rows();
     }
     let command = |id: &str| PanelRow::Command(CommandRef::new(id));
-    let any_hidden = app.session.active().is_some_and(|st| st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| !l.visible)));
     // With the Background active the menu starts with Layer from Background…, the Layer › New entry (#16765).
     let background_active = app.session.active().is_some_and(|st| st.active_layer.is_some_and(|id| st.doc.is_background(id)));
     let mut rows = if background_active { vec![command("layer.new.layerFromBackground"), PanelRow::Separator] } else { Vec::new() };
@@ -143,9 +142,9 @@ pub(crate) fn panel_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         PanelRow::Separator,
         command("layer.flattenImage"),
         PanelRow::Separator,
-        PanelRow::Command(CommandRef::from(LayersMenuCommand::LockLayersDialog)),
+        command(LOCK_LAYERS),
         command("layer.renameLayer"),
-        command(if any_hidden { "layer.showLayers" } else { "layer.hideLayers" }),
+        command("layer.hideLayers"),
         PanelRow::Separator,
         command("layer.new.artboard"),
         PanelRow::Separator,
@@ -167,11 +166,13 @@ fn crop_rows() -> Vec<PanelRow> {
 /// reads Duplicate Layers… with several layers selected (#14615).
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let row = |command: LayersPanelCommands, state: CommandState| (CommandRef::from(command), state);
+    let any_hidden = app.session.active().is_some_and(|st| st.selected_layers().iter().any(|id| st.doc.layer(*id).is_some_and(|l| !l.visible)));
     let mut states = vec![
         row(LayersPanelCommands::ShowFilters, CommandState::new().checked(app.ui.layers_settings.show_filters)),
         row(LayersPanelCommands::ClipThumbnails, CommandState::new().checked(thumbnail_contents(app) == ThumbContents::LayerBounds)),
         row(LayersPanelCommands::CollapseAll, CommandState::new().enabled(app.session.is_enabled("layer.setExpanded"))),
-        (CommandRef::from(LayersMenuCommand::LockLayersDialog), CommandState::new().enabled(app.session.is_enabled(LOCK_LAYERS))),
+        (CommandRef::new(LOCK_LAYERS), CommandState::new().enabled(app.session.is_enabled(LOCK_LAYERS))),
+        (CommandRef::new("layer.hideLayers"), CommandState::new().title(if any_hidden { tl!("Show Layers") } else { tl!("Hide Layers") })),
     ];
     if app.session.active().is_some_and(|st| st.selected_layers().len() > 1) {
         let duplicate = CommandState::new().enabled(crate::menus::is_enabled(app, DUPLICATE)).title(tl!("Duplicate Layers…"));
@@ -341,6 +342,10 @@ mod layers_menu_duplicate_tests;
 #[cfg(test)]
 #[path = "flyout_layer_from_background_tests.rs"]
 mod flyout_layer_from_background_tests;
+
+#[cfg(test)]
+#[path = "layers_panel_menu_lock_show_hints_tests.rs"]
+mod layers_panel_menu_lock_show_hints_tests;
 
 #[cfg(test)]
 mod tests {
