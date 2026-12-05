@@ -200,7 +200,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let output = inner.output;
         dock |= os_move_dropped(app, ui.ctx(), id, output.response.id, bar_rect, dock_target);
         if dock {
-            docked.push((id, doc));
+            // By identity: a tab-row close applied after the windows drew may shift the document's index.
+            docked.push((id, app.session.documents()[doc].doc.id));
             continue;
         }
         follow_os_window(app, ui.ctx(), id, output.response.id);
@@ -260,7 +261,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A window whose title bar was dropped on the main window's tabs goes back into them, its document in front.
     for (id, doc) in docked {
         close_window(app, id);
-        app.session.set_active(doc);
+        if let Some(doc) = super::tabs::document_index(app, doc) {
+            app.session.set_active(doc);
+        }
         // The OS window closes in the next pass, the first that no longer shows it; nothing else may ask for one.
         ui.ctx().request_repaint();
     }
