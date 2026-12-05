@@ -8,13 +8,13 @@ use craft::behavior::{Cursor, PaintedCursor};
 use craft::keymap::Key as HostKey;
 use craft::ui::runtime::focus;
 use craft::ui::runtime::windows::{Released, WindowHost};
-use egui::{Key, Modifiers};
+use egui::{Event, Key, Modifiers, vec2};
+use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::testing::{control, key, move_to, press, release, shown};
 use crate::canvas::{ToolEvent, tool_event};
-use crate::shortcut_dispatch::tests::{app_harness, tap};
 use crate::state::Tool;
 
 /// An 800 x 600 document with the Selection Brush picked, its brush swapped in as a frame does, at
@@ -25,6 +25,29 @@ fn app() -> Box<PhotocraftApp> {
     pick(&mut app);
     app.session.tools.brush.size = 20.0;
     app
+}
+
+/// The desktop shell (options bar included) on an 800 x 600 white document with the Selection
+/// Brush picked.
+fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+        app.ui.tool = Tool::SelectionBrush;
+        app
+    });
+    h.run_steps(8);
+    h
+}
+
+/// A key pressed and released as the platform sends it (the physical key too), then the frames that run it.
+fn press_key(h: &mut Harness<'static, Box<PhotocraftApp>>, key: Key, mods: Modifiers) {
+    h.event(Event::ModifiersChanged(mods));
+    h.event(Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: mods });
+    h.event(Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: mods });
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
 }
 
 fn pick(app: &mut PhotocraftApp) {
@@ -94,24 +117,17 @@ fn enter_during_a_stroke_is_ignored() {
 
 #[test]
 fn enter_with_no_stroke_puts_the_keyboard_in_opacity_with_its_value_selected() {
-    let mut doc = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    doc.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
-    doc.run("select.all", json!({})).unwrap();
-    let mut h = app_harness(doc);
-    let ctx = h.ctx.clone();
-    let (set, _) = crate::control::ControlRequest::new("ui.set", json!({"tool": "selectionBrush"}));
-    let _ = crate::control::handle(h.state_mut(), &ctx, &set);
-    h.run_steps(3);
+    let mut h = harness();
+    h.state_mut().run("select.all", json!({})).unwrap();
+    h.run_steps(2);
     let before = h.state().session.active().unwrap().history.past_len();
     assert!(focus::focused_rec(&h.ctx).is_none_or(|r| !r.stop.text), "no field has the keyboard yet");
-    tap(&mut h, Key::Enter, Modifiers::NONE);
-    h.run_steps(2);
+    press_key(&mut h, Key::Enter, Modifiers::NONE);
     assert!(focus::focused_rec(&h.ctx).is_some_and(|r| r.stop.text), "a text field has the keyboard");
     // Typing replaces the selected value: "50" makes 50 %, not 10050 clamped to 100.
-    h.event(egui::Event::Text("50".into()));
+    h.event(Event::Text("50".into()));
     h.run_steps(1);
-    tap(&mut h, Key::Enter, Modifiers::NONE);
-    h.run_steps(2);
+    press_key(&mut h, Key::Enter, Modifiers::NONE);
     let st = h.state();
     assert!((st.session.tools.brush.opacity - 0.5).abs() < 1e-4, "Opacity took the typed value: {}", st.session.tools.brush.opacity);
     assert_eq!(st.ui.tool, Tool::SelectionBrush);
@@ -121,42 +137,46 @@ fn enter_with_no_stroke_puts_the_keyboard_in_opacity_with_its_value_selected() {
 
 #[test]
 fn bracket_keys_step_this_tools_own_size_and_hardness() {
-    let mut app = app();
+    let mut h = harness();
     // The Brush keeps its own tip through all of it.
+    let app = h.state_mut();
     app.ui.tool = Tool::Brush;
-    crate::paint_mouse::sync_tool_brush(&mut app);
+    crate::paint_mouse::sync_tool_brush(app);
     app.session.tools.brush.size = 13.0;
     app.session.tools.brush.hardness = 0.0;
-    pick(&mut app);
-    let size_after = |app: &mut PhotocraftApp, from: f32, k: Key| {
-        app.session.tools.brush.size = from;
-        key(app, k, Modifiers::NONE);
-        app.session.tools.brush.size
+    pick(app);
+    h.run_steps(2);
+    let mut after = |from: (f32, f32), k: Key, mods: Modifiers| {
+        let b = &mut h.state_mut().session.tools.brush;
+        (b.size, b.hardness) = from;
+        press_key(&mut h, k, mods);
+        let b = &h.state().session.tools.brush;
+        (b.size, b.hardness)
     };
-    assert!(size_after(&mut app, 1.0, Key::CloseBracket) > 1.0, "] grows the tip");
-    assert!(size_after(&mut app, 500.0, Key::OpenBracket) < 500.0, "[ shrinks it");
-    assert_eq!(size_after(&mut app, 4950.0, Key::CloseBracket), 5000.0, "] stops at 5000 px");
-    assert_eq!(size_after(&mut app, 5000.0, Key::CloseBracket), 5000.0);
-    assert_eq!(size_after(&mut app, 1.0, Key::OpenBracket), 1.0, "[ stops at 1 px");
-    let hardness_after = |app: &mut PhotocraftApp, from: f32, k: Key| {
-        app.session.tools.brush.hardness = from;
-        key(app, k, Modifiers::SHIFT);
-        app.session.tools.brush.hardness
-    };
-    assert!((hardness_after(&mut app, 1.0, Key::OpenBracket) - 0.75).abs() < 1e-4, "{{ takes a quarter off");
-    assert_eq!(hardness_after(&mut app, 0.0, Key::OpenBracket), 0.0, "and stops at 0 %");
-    assert!((hardness_after(&mut app, 0.0, Key::CloseBracket) - 0.25).abs() < 1e-4, "}} adds a quarter");
-    assert_eq!(hardness_after(&mut app, 1.0, Key::CloseBracket), 1.0, "and stops at 100 %");
+    assert!(after((1.0, 1.0), Key::CloseBracket, Modifiers::NONE).0 > 1.0, "] grows the tip");
+    assert!(after((500.0, 1.0), Key::OpenBracket, Modifiers::NONE).0 < 500.0, "[ shrinks it");
+    assert_eq!(after((4950.0, 1.0), Key::CloseBracket, Modifiers::NONE).0, 5000.0, "] stops at 5000 px");
+    assert_eq!(after((5000.0, 1.0), Key::CloseBracket, Modifiers::NONE).0, 5000.0);
+    assert_eq!(after((1.0, 1.0), Key::OpenBracket, Modifiers::NONE).0, 1.0, "[ stops at 1 px");
+    assert!((after((100.0, 1.0), Key::OpenBracket, Modifiers::SHIFT).1 - 0.75).abs() < 1e-4, "{{ takes a quarter off");
+    assert_eq!(after((100.0, 0.0), Key::OpenBracket, Modifiers::SHIFT).1, 0.0, "and stops at 0 %");
+    assert!((after((100.0, 0.0), Key::CloseBracket, Modifiers::SHIFT).1 - 0.25).abs() < 1e-4, "}} adds a quarter");
+    assert_eq!(after((100.0, 1.0), Key::CloseBracket, Modifiers::SHIFT).1, 1.0, "and stops at 100 %");
 
     // Through the control channel, and the options bar's readout follows.
-    app.session.tools.brush.size = 200.0;
-    let _ = control(&mut app, "ui.key", json!({"key": "]"}));
-    let shown = control(&mut app, "ui.inspect", json!({}));
-    let size = shown.pointer("/selectionBrush/size").and_then(serde_json::Value::as_f64).expect("selectionBrush.size");
+    h.state_mut().session.tools.brush.size = 200.0;
+    let ctx = h.ctx.clone();
+    let (req, _rx) = crate::control::ControlRequest::new("ui.key", json!({"key": "]"}));
+    let _ = crate::control::handle(h.state_mut(), &ctx, &req);
+    h.run_steps(4);
+    let (req, _rx) = crate::control::ControlRequest::new("ui.inspect", json!({}));
+    let crate::control::Reply::Done(shown) = crate::control::handle(h.state_mut(), &ctx, &req) else { panic!("ui.inspect answers at once") };
+    let size = shown.pointer("/result/selectionBrush/size").and_then(serde_json::Value::as_f64).expect("selectionBrush.size");
     assert!(size > 200.0, "ui.key ] grows the tip the bar shows: {size}");
 
+    let app = h.state_mut();
     app.ui.tool = Tool::Brush;
-    crate::paint_mouse::sync_tool_brush(&mut app);
+    crate::paint_mouse::sync_tool_brush(app);
     let b = &app.session.tools.brush;
     assert_eq!((b.size, b.hardness), (13.0, 0.0), "the Brush tool's tip is unchanged");
 }
@@ -191,8 +211,8 @@ fn caps_lock_shows_the_precise_crosshair() {
     WindowHost::of(app.ctx()).set_caps_lock(Some(true));
     let precise = ring(&mut app, 310.0);
     WindowHost::of(app.ctx()).set_caps_lock(None);
-    assert!(!matches!(plain, Some(Cursor::Painted(PaintedCursor::Crosshair))), "the brush ring without Caps Lock: {plain:?}");
-    assert!(matches!(precise, Some(Cursor::Painted(PaintedCursor::Crosshair))), "the crosshair with Caps Lock: {precise:?}");
+    assert!(!matches!(plain, Some(Cursor::Painted(PaintedCursor::Crosshair | PaintedCursor::PreciseCrosshair))), "the brush ring without Caps Lock: {plain:?}");
+    assert!(matches!(precise, Some(Cursor::Painted(PaintedCursor::Crosshair | PaintedCursor::PreciseCrosshair))), "the crosshair with Caps Lock: {precise:?}");
 }
 
 #[test]
@@ -232,7 +252,10 @@ fn escape_through_the_control_channel_keeps_the_stroke_too() {
     let mut app = app();
     let events = json!([{"kind": "down", "x": 200, "y": 300}, {"kind": "move", "x": 300, "y": 300}, {"kind": "move", "x": 400, "y": 300}]);
     let _ = control(&mut app, "ui.pointer", json!({"tool": "selectionBrush", "events": events}));
-    let _ = control(&mut app, "ui.key", json!({"key": "Escape"}));
+    let ctx = app.ctx().clone();
+    let (req, _rx) = crate::control::ControlRequest::new("ui.key", json!({"key": "Escape"}));
+    let _ = crate::control::handle(&mut app, &ctx, &req);
+    shown(&mut app);
     let rest = json!([{"kind": "move", "x": 500, "y": 300}, {"kind": "up", "x": 500, "y": 300}]);
     let _ = control(&mut app, "ui.pointer", json!({"tool": "selectionBrush", "events": rest}));
     app.sync_views();
