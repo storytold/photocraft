@@ -71,6 +71,8 @@ pub enum TaskBarContext {
     Text { doc: u64, layer: u64 },
     /// The image layer Quick Actions bar for one pixel layer or smart object.
     Image { doc: u64, layer: u64 },
+    /// The Adjustment Brush's bar for one document (#17621).
+    AdjustmentBrush { doc: u64 },
 }
 
 /// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
