@@ -1,7 +1,7 @@
 //! Layer › New › Layer: Photoshop's New Layer options (name, Use Previous Layer to Create Clipping
 //! Mask, color label, mode, opacity, and Fill with neutral color), applied in one history step.
 
-use photocraft_doc::{BlendMode, Document, LabelColor, Layer};
+use photocraft_doc::{BlendMode, Document, LabelColor, Layer, LayerId};
 use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
@@ -67,13 +67,17 @@ pub(crate) struct NewLayer {
     name: Option<String>,
 }
 
-/// `layer.new.layer`: a pixel layer where Photoshop puts a new one ([`crate::layer_place`]: above
-/// the active layer, inside it when it is an open group, below it with `position: below`, the Layers
-/// panel's ⌘/Ctrl-click), joining the clip group it lands in.
+/// `layer.new.layer`: a pixel layer above the topmost selected layer (or inside it
+/// when it is an open group), joining the clip group it lands in. Explicit below
+/// and the Alt-footer dialog keep their active-layer placement.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name } = parse(p)?;
     check_mode_available(s, mode)?;
+    let top = if below || from_footer { None } else { s.active().and_then(|st| crate::layer_place::new_layer_selection_anchor(&st.doc, st.selected_layers())) };
     let id = s.edit("New Layer", |doc, active| {
+        // The edit has saved the original selection for Undo. Use the chosen
+        // anchor for placement until the new layer becomes active.
+        *active = top.or(*active);
         let place = crate::layer_place::new_plain_layer(doc, *active, below, from_footer);
         let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());
         let mut layer = Layer::raster(name, doc.pixel_format());
@@ -88,10 +92,41 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let id = crate::layer_place::insert_new(doc, *active, layer, place);
         crate::clip_group::settle(doc, &[id], &Default::default(), clip);
+        if neutral.is_some() && !below && !from_footer && active.is_some_and(|a| loose_layer(doc, a)) {
+            nest_on_covered_board(doc, id, doc.bounds());
+        }
         *active = Some(id);
         Ok(id)
     })?;
     Ok(json!({ "layer": id.0 }))
+}
+
+/// `id` is a top-level layer that is neither a group (an artboard included) nor the Background:
+/// #19649's measured anchor.
+fn loose_layer(doc: &Document, id: LayerId) -> bool {
+    doc.path_of(id).is_some_and(|path| path.len() == 1) && doc.layer(id).is_some_and(|l| l.children().is_none()) && !doc.is_background(id)
+}
+
+/// A neutral-filled layer made above a [`loose_layer`] joins the topmost artboard its pixels
+/// (`filled`) cover, on top of its stack, as in Photoshop (#19649). It stays at the top level when
+/// it is clipped (its base is there) or that board is locked against auto-nesting. Not measured,
+/// so unchanged: an empty new layer, one placed below or from the Layers panel footer, and one made
+/// with a group, an artboard (#19648 keeps that one at the top level) or the Background active.
+fn nest_on_covered_board(doc: &mut Document, id: LayerId, filled: photocraft_geom::Rect) {
+    if doc.path_of(id).is_none_or(|path| path.len() != 1) || doc.layer(id).is_none_or(|l| l.clipped) {
+        return;
+    }
+    let Some(board) = doc.artboards().into_iter().rev().find(|(_, _, b)| !b.rect.intersect(&filled).is_empty()).map(|(board, _, _)| board) else {
+        return;
+    };
+    if doc.layer(board).is_none_or(|l| l.locks.artboard || l.locks.all || l.children().is_none()) {
+        return;
+    }
+    if let Some(layer) = doc.remove(id)
+        && let Some(children) = doc.layer_mut(board).and_then(Layer::children_mut)
+    {
+        children.push(layer);
+    }
 }
 
 /// Check a New Layer call's params without running it (Free Transform applies its box before a
@@ -135,6 +170,10 @@ pub(crate) fn parse(p: &Value) -> Result<NewLayer> {
     let from_footer = footer_origin(p)?;
     Ok(NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name })
 }
+
+#[cfg(test)]
+#[path = "new_layer_multi_selection_tests.rs"]
+mod new_layer_multi_selection_tests;
 
 #[cfg(test)]
 mod tests {
@@ -237,3 +276,11 @@ mod new_layer_modes_gray_lab16_tests;
 #[cfg(test)]
 #[path = "new_layer_collapsed_artboard_tests.rs"]
 mod new_layer_collapsed_artboard_tests;
+
+#[cfg(test)]
+#[path = "new_layer_neutral_fill_artboard_tests.rs"]
+mod new_layer_neutral_fill_artboard_tests;
+
+#[cfg(test)]
+#[path = "new_layer_neutral_fill_nesting_tests.rs"]
+mod new_layer_neutral_fill_nesting_tests;

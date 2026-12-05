@@ -22,6 +22,12 @@ fn arrow() -> Option<Cursor> {
     Some(Cursor::System(CursorIcon::Default))
 }
 
+/// The drag's own cursor (#18160), which Quick Mask leaves alone: the hollow arrowhead while the press moves the
+/// already active layer or the selected pixels, the plain arrow for a refused press.
+fn while_dragging(h: &Harness<'static, Box<PhotocraftApp>>) -> Option<Cursor> {
+    if h.state().canvas_tools.mover.layer_drag().is_some() { Some(Cursor::Painted(PaintedCursor::arrow(true))) } else { arrow() }
+}
+
 fn enter(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     h.state_mut().run("select.editInQuickMaskMode", json!({"on":true})).unwrap();
     h.run_steps(2);
@@ -97,7 +103,7 @@ fn alpha_target_in_quick_mask_preserves_selection_copy_and_drag_cursor_priority(
     h.event(egui::Event::PointerMoved(to));
     h.run_steps(2);
     assert!(h.state().canvas_tools.mover.dragging(), "real alpha-channel Move gesture owns the pointer");
-    assert_eq!(h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone()), arrow());
+    assert_eq!(h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone()), while_dragging(&h));
     h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
 }
@@ -136,7 +142,7 @@ fn quick_mask_alt_and_drag_cursors_keep_their_existing_precedence() {
     h.event(egui::Event::PointerMoved(to));
     h.run_steps(2);
     assert!(h.state().canvas_tools.mover.dragging(), "real Move gesture owns the pointer");
-    assert_eq!(h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone()), arrow());
+    assert_eq!(h.state().canvas_tools.last_response.as_ref().and_then(|response| response.cursor.clone()), while_dragging(&h));
     h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
 }

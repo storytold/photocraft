@@ -339,7 +339,10 @@ fn arrange_layouts_floating_windows_and_matching() {
     app.ui.views[2].zoom = 3.0;
     app.ui.views[2].center = [1.0, 2.0];
     menu(&mut app, &ctx, "window.arrange.matchAll", json!({})).unwrap();
-    assert!(app.ui.views.iter().all(|v| v.zoom == 3.0 && v.center == [1.0, 2.0]));
+    for (view, width) in app.ui.views.iter().zip([100.0, 110.0, 120.0]) {
+        assert_eq!(view.zoom, 3.0);
+        assert_eq!(view.center, [width / 120.0, 2.0]);
+    }
     menu(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
     assert!(app.ui.document_windows.floating.is_empty());
     menu(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();

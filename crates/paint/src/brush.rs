@@ -839,8 +839,9 @@ pub struct BrushPreset {
 }
 
 /// The New Brush Preset dialog's boxes, kept with the preset. The default is a preset made
-/// without the dialog (a built-in, an import, an older save): picking it brings its size and tool
-/// settings, as it always did, and leaves the foreground colour alone.
+/// without capture metadata (an older save or the existing scripted save default): picking it
+/// brings its size and tool settings, as it always did, and leaves the foreground colour alone.
+/// Built-ins and imports without tool options explicitly opt out of tool settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PresetCaptures {
@@ -886,3 +887,7 @@ impl BrushPreset {
         b
     }
 }
+
+#[cfg(test)]
+#[path = "brush_preset_keeps_tool_options_tests.rs"]
+mod brush_preset_keeps_tool_options_tests;

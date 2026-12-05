@@ -53,6 +53,7 @@ pub use crate::shortcuts::{default_shortcut, effective_shortcut};
 mod agents;
 mod appearance;
 mod custom_rows;
+mod customize_toolbar;
 mod dialogs;
 mod fields;
 mod presets;
@@ -63,6 +64,9 @@ mod startup;
 // PLAN: assumed top-w18's appearance file keeps `display_scale` and `selected_theme` and exports `theme_menu`.
 pub use appearance::{canvas_style, pasteboard_color};
 pub(crate) use appearance::{cycle_appearance, interface_zoom, show_selected_theme, step_brightness, sync_appearance, theme_menu};
+#[cfg(test)]
+pub(crate) use customize_toolbar::CustomizeToolbarDialog;
+pub(crate) use customize_toolbar::{open as open_customize_toolbar, take as take_customize_toolbar};
 #[cfg(test)]
 pub(crate) use dialogs::set_draft;
 pub use dialogs::{apply_window, invoke, open_preferences, window_open};
@@ -78,6 +82,8 @@ pub(crate) use startup::{on_recovery_event, remember_rulers};
 // its first `#[cfg(test)] mod`.
 #[cfg(test)]
 mod agents_tests;
+#[cfg(test)]
+mod cursors_tooltips_tests;
 #[cfg(test)]
 mod recovery_tests;
 
