@@ -107,5 +107,99 @@ class PromotionTests(unittest.TestCase):
                 promotion.remote_digest("stable-aarch64", "auth")
 
 
+
+    def test_stage_relays_both_artifacts_from_the_approved_run(self):
+        producer = {"id": int(promotion.RUN), "head_sha": promotion.SOURCE}
+        expected_ids = [
+            f"actions/artifacts/{promotion.ARTIFACT_ID[arch]}" for arch in promotion.ARCH
+        ]
+
+        def lookup(endpoint):
+            if endpoint == f"actions/runs/{promotion.RUN}":
+                return dict(producer, head_branch="release", path=".github/workflows/release.yml",
+                            event="push", conclusion="success")
+            arch = next(a for a in promotion.ARCH if endpoint.endswith(str(promotion.ARTIFACT_ID[a])))
+            return {"name": f"staged-flatpak-oci-{arch}", "expired": False, "workflow_run": producer}
+
+        def fetch(*args):
+            arch = args[-3].removeprefix("staged-flatpak-oci-")
+            self.assertEqual(args[:7], ("gh", "run", "download", promotion.RUN, "-R", promotion.REPO, "-n"))
+            dest = Path(args[-1])
+            dest.mkdir()
+            (dest / f"photocraft-{promotion.VERSION}-linux-{arch}.oci-layout.tar").touch()
+
+        with tempfile.TemporaryDirectory() as work, patch.object(promotion, "STAGED", Path(work) / "stage"):
+            with patch.object(promotion, "require_context"), patch.object(promotion, "api", side_effect=lookup) as api, \
+                 patch.object(promotion, "command", side_effect=fetch) as download:
+                promotion.stage()
+                self.assertEqual([c.args[0] for c in api.call_args_list], [f"actions/runs/{promotion.RUN}", *expected_ids])
+                self.assertEqual(download.call_count, 2)
+
+    def test_get_uploaded_asset_uses_exact_id_and_rejects_ambiguity(self):
+        row = {"id": 123, "name": "signature", "state": "uploaded"}
+        release = {"assets": [row, dict(row, id=456, state="new")]}
+        with patch.object(promotion, "command", return_value=b"signature") as command:
+            self.assertEqual(promotion.asset(release, "signature"), b"signature")
+            self.assertTrue(command.call_args.args[-1].endswith("/releases/assets/123"))
+            release["assets"].append(dict(row, id=789))
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                promotion.asset(release, "signature")
+
+    def test_unpack_accepts_valid_layout_with_verified_blob(self):
+        blob = b"fixture"
+        filename = promotion.digest(blob).removeprefix("sha256:")
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            archive = work / "layout.tar"
+            with tarfile.open(archive, "w") as tar:
+                directory = tarfile.TarInfo("layout/blobs")
+                directory.type = tarfile.DIRTYPE
+                tar.addfile(directory)
+                for name, data in {"oci-layout": b"{}", "index.json": b"{}", f"blobs/sha256/{filename}": blob}.items():
+                    member = tarfile.TarInfo(f"layout/{name}")
+                    member.size = len(data)
+                    tar.addfile(member, io.BytesIO(data))
+            promotion.unpack_layout(archive, work / "out", "layout")
+            self.assertEqual((work / "out" / "blobs" / "sha256" / filename).read_bytes(), blob)
+
+    def test_main_checks_both_signatures_before_registry_and_logs_in_only_to_publish(self):
+        draft = {"tag_name": "v0.24.0", "draft": True, "prerelease": False,
+                 "target_commitish": promotion.SOURCE}
+        key = b"fixture stable key"
+        images = {a: (f"oci:{a}", d) for a, d in promotion.EXPECTED.items()}
+        for publish in (False, True):
+            with self.subTest(publish=publish), patch.dict(promotion.os.environ, {
+                "PUBLISH": str(publish).lower(), "GITHUB_ACTOR": "FredApps", "GH_TOKEN": "test-token"
+            }, clear=True):
+                with patch.object(promotion, "require_context", return_value="470496413"), \
+                     patch.object(promotion, "api", side_effect=[draft, {}]) as api, \
+                     patch.object(promotion, "asset", side_effect=[key, b"sig1", b"sig2"]) as asset, \
+                     patch.object(promotion, "PREVIOUS_KEY_DIGEST", promotion.digest(key)), \
+                     patch.object(promotion, "unpack_layout") as unpack, \
+                     patch.object(promotion, "command", return_value=b"keyring") as command, \
+                     patch.object(promotion.subprocess, "run", return_value=subprocess.CompletedProcess(
+                         [], 0, b"verified payload", b"[GNUPG:] VALIDSIG fixture"
+                     )) as gpg, patch.object(promotion, "verify_image", side_effect=images.values()), \
+                     patch.object(promotion, "promote") as registry:
+                    promotion.main()
+                    self.assertEqual([c.args[0] for c in api.call_args_list],
+                                     ["releases/470496413", "releases/tags/v0.23.1"])
+                    self.assertEqual(gpg.call_count, 2)
+                    self.assertEqual(unpack.call_count, 2)
+                    self.assertEqual(asset.call_count, 3)
+                    self.assertEqual(registry.call_args.args[0], images)
+                    self.assertIs(registry.call_args.args[2], publish)
+                    self.assertEqual(sum(c.args[:2] == ("skopeo", "login") for c in command.call_args_list),
+                                     int(publish))
+
+    def test_main_rejects_wrong_draft_before_reading_signatures(self):
+        wrong = {"tag_name": "v0.24.0", "draft": False, "prerelease": False,
+                 "target_commitish": promotion.SOURCE}
+        with patch.object(promotion, "require_context"), patch.object(promotion, "api", return_value=wrong), \
+             patch.object(promotion, "asset") as asset:
+            with self.assertRaisesRegex(ValueError, "exact signed stable draft"):
+                promotion.main()
+            asset.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

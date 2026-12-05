@@ -5,7 +5,7 @@ at f5957d6ba1d83a3e340bc9696df325e22876cf2d. It does not rebuild, sign, publish 
 GitHub release, change Docker Hub, or deploy the website.
 
 After the release team reviews and installs the workflow on the protected
-`release` ref through normal change control, dispatch it there with the exact
+`release` ref through normal change control, use the authorized `FredApps` account for dispatch and any rerun, with the exact
 inputs `oci_draft_id: "470496413"` and `oci_publish: false` for verification. Confirm both platform
 digests and package smoke results. Then change only `oci_publish` to `true`. Inspect
 both version and stable tags and verify the public Flatpak index and lookaside
