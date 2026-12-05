@@ -538,6 +538,12 @@ fn main() -> eframe::Result {
         mut launch_options,
     } = launch;
 
+    // Imported ICC profiles (Edit › Color Settings › Load…, `edit.importProfile`) live next to
+    // the other settings and stay available as working spaces, proofs and printer profiles.
+    if let Some(dir) = services::config_dir() {
+        photocraft_engine::installed_profiles::set_user_dir(Some(dir.join("Profiles")));
+    }
+
     attach_log_file(logger);
 
     // The saved preferences the launch needs before the window opens, read once without opening
@@ -561,6 +567,12 @@ fn main() -> eframe::Result {
     let single_instance = &single_instance;
     #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
+
+    // The primary's one-time work that doesn't need the window runs while the window and the
+    // graphics device are created (#20818): opening the settings store (a second read of the
+    // file), the brush tips, interface fonts and catalogs. The window's callback takes the store.
+    let settings = std::thread::Builder::new().name("settings-store".into()).spawn(services::settings_store).ok();
+    photocraft_ui_egui::warm::startup(&prefs.interface.language);
 
     // Bind and authenticate the authorized control listener before display/GPU initialization.
     let ControlSetup { control, warning: control_warning } = if launch_profile::current().is_nightly() {
@@ -703,7 +715,8 @@ fn main() -> eframe::Result {
                 let ctx = cc.egui_ctx.clone();
                 craft::host::Wake::new(move || ctx.request_repaint())
             };
-            let mut services = services::native(automation, wake);
+            let settings = settings.and_then(|thread| thread.join().ok()).unwrap_or_else(services::settings_store);
+            let mut services = services::native(automation, wake, settings);
             services.preset_store = presets;
             #[cfg(target_os = "linux")]
             let display = tablet::DisplayKind::of(cc);

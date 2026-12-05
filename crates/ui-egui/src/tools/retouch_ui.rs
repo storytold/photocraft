@@ -336,8 +336,15 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
         }
         Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
+            use photocraft_engine::retouch_cmds::{HISTORY_BRUSH_MISSING_CHANNEL, HISTORY_BRUSH_MISSING_LAYER};
+            if tool == Tool::HistoryBrush && matches!(e.as_str(), HISTORY_BRUSH_MISSING_LAYER | HISTORY_BRUSH_MISSING_CHANNEL) {
+                app.ui.status.clear();
+                app.ui.status_error = false;
+                let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
+            } else {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
         }
     }
     true
@@ -986,3 +993,7 @@ mod remove_subtract_mode_tests;
 #[cfg(test)]
 #[path = "../spot_healing_alt_click_tests.rs"]
 mod spot_healing_alt_click_tests;
+
+#[cfg(test)]
+#[path = "history_brush_mask_channel_alert_tests.rs"]
+mod history_brush_mask_channel_alert_tests;

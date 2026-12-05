@@ -182,6 +182,149 @@ fn subtract_param(p: &Value) -> Result<bool> {
     }
 }
 
+/// The document point of `"point"`, the "Choose an object" click (#17619): `[x, y]` in document
+/// pixels. `None` without the key, so a stroke is unaffected.
+fn point_param(p: &Value) -> Result<Option<(f32, f32)>> {
+    match p.get("point") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let two = v.as_array().filter(|a| a.len() == 2).and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
+            match two {
+                Some((x, y)) if x.is_finite() && y.is_finite() => Ok(Some((x as f32, y as f32))),
+                _ => Err(bad("`point` must be [x, y] in document pixels")),
+            }
+        }
+    }
+}
+
+/// The document rectangle of `"rect"`, the "Choose an object" drag (#17620): `[x, y, w, h]` in
+/// document pixels, a negative width or height (a drag up or left) normalised as Object Selection's
+/// `select.object` does. `None` without the key, so a click or a stroke is unaffected.
+fn rect_param(p: &Value) -> Result<Option<photocraft_geom::Rect>> {
+    match p.get("rect") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let four = v.as_array().filter(|a| a.len() == 4).map(|a| a.iter().filter_map(Value::as_f64).filter(|n| n.is_finite()).collect::<Vec<_>>());
+            let Some([x, y, w, h]) = four.as_deref().and_then(|v| <[f64; 4]>::try_from(v).ok()) else {
+                return Err(bad("`rect` must be [x, y, w, h] in document pixels"));
+            };
+            let (x0, x1) = (x.min(x + w), x.max(x + w));
+            let (y0, y1) = (y.min(y + h), y.max(y + h));
+            let side = |n: f64| n.clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+            Ok(Some(photocraft_geom::Rect::new(side(x0.floor()), side(y0.floor()), side(x1.ceil()), side(y1.ceil()))))
+        }
+    }
+}
+
+/// The reference application's alert for a "Choose an object" rectangle with no object in it
+/// (#17620), the same words Object Selection's rectangle shows. The command's result carries it
+/// as `"message"`, in English like every command result, so a script is told too; the shell shows
+/// its own translated copy (`adjustment_brush::no_object_alert`).
+pub const NO_OBJECT_ALERT: &str = "Couldn't find an object to select. There might not be enough edge contrast, or the object might be too small.";
+
+/// Writes `region` into `mask` the way the reference application's "Choose an object" does: only
+/// 255 (Add) or only 0 (Subtract) inside the object, pixels outside it untouched. Brush Opacity and
+/// Flow do not scale it (#17619). Returns the area it covered.
+fn paint_object_mask(
+    mask: &mut LayerMask,
+    region: &photocraft_algo::selection::Region,
+    subtract: bool,
+    canvas: photocraft_geom::Rect,
+) -> photocraft_geom::Rect {
+    let area = region.bbox.intersect(&canvas);
+    if area.is_empty() {
+        return photocraft_geom::Rect::EMPTY;
+    }
+    let (w, n) = (area.width() as usize, mask.surface.channels().max(1));
+    let value = if subtract { 0.0 } else { 1.0 };
+    let mut data = mask.surface.read_region(area);
+    for i in 0..area.height() as usize {
+        for j in 0..w {
+            if region.at(area.x0 + j as i32, area.y0 + i as i32) < 0.5 {
+                continue;
+            }
+            for c in 0..n {
+                data[(i * w + j) * n + c] = value;
+            }
+        }
+    }
+    mask.surface.write_region(area, &data);
+    area
+}
+
+/// The search behind "Choose an object": a click's point (#17619) or a drag's rectangle (#17620).
+#[derive(Clone, Copy)]
+enum Pick {
+    Point(f32, f32),
+    Rect(photocraft_geom::Rect),
+}
+
+/// `paint.adjustmentBrush` with `"point"` or `"rect"`: the object Object Selection's non-AI finder
+/// finds at that point, or its rectangle search finds inside that rectangle, on the composite
+/// (Sample All Layers, whatever layer is active), applied to the mask. With an adjustment layer of
+/// `kind` active its mask takes the object; otherwise a new layer of `kind` is made directly above
+/// the active one. Where no object is found the reference application records one "Adjustment
+/// Brush" state and changes no mask pixel (#17619, #17620); a rectangle also shows an alert.
+fn run_on_object(s: &mut Session, kind: &str, subtract: bool, pick: Pick) -> Result<Value> {
+    let (mode, depth) = {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        (st.doc.mode, st.doc.depth)
+    };
+    // An adjustment layer of this kind with a mask is active: the object goes into its mask.
+    let into_active =
+        active_kind(s) == Some(kind) && s.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))).is_some_and(|l| l.mask.is_some());
+    // The finder runs before the history state is opened, so the state is named for what actually
+    // happened: a click or a rectangle that found no object is an "Adjustment Brush" state even with
+    // a pixel layer active, as the reference application records it (#17619).
+    let found = s.active().and_then(|st| {
+        let layer = st.active_layer;
+        match pick {
+            Pick::Point(x, y) => photocraft_engine_core::smartselect_cmds::find_object(&st.doc, layer, true, x, y),
+            Pick::Rect(r) => photocraft_engine_core::smartselect_cmds::find_object_in_rect(&st.doc, layer, true, r),
+        }
+    });
+    let label = if found.is_some() && !into_active { NEW_LAYER_LABEL } else { STROKE_LABEL };
+    let (id, damage) = s.edit(label, |doc, active| {
+        let Some(region) = found.as_ref() else {
+            return Ok((None, photocraft_geom::Rect::EMPTY));
+        };
+        let covered = region.bbox.intersect(&doc.bounds());
+        if into_active {
+            let id = (*active).ok_or(EngineError::NoDocument)?;
+            let canvas = doc.bounds();
+            let mask = doc.layer_mut(id).and_then(|l| l.mask.as_mut()).ok_or_else(|| bad("the active layer has no mask to add the object to"))?;
+            paint_object_mask(mask, region, subtract, canvas);
+            return Ok((Some(id), covered));
+        }
+        let adj = starting_adjustment(kind, mode)?;
+        let entry = entry_of(kind).map_or(kind, |e| e.label);
+        let mut l = Layer::new(doc.next_layer_name(entry), LayerContent::Adjustment(adj));
+        // A live selection is left where it is: the issue measured the object's mask, not a merge
+        // with a selection, and consuming it here would change what the user sees for nothing.
+        let mut mask = mask_at_depth(LayerMask::hide_all(), depth)?;
+        paint_object_mask(&mut mask, region, subtract, doc.bounds());
+        l.mask = Some(mask);
+        // Directly above the active layer: with the Background active, above it and below the layer
+        // over it, as the reference application puts it (#17619).
+        let id = doc.insert_above(*active, l);
+        *active = Some(id);
+        Ok((Some(id), covered))
+    })?;
+    let Some(id) = id else {
+        return Ok(match pick {
+            Pick::Rect(_) => json!({"object": false, "created": false, "message": NO_OBJECT_ALERT}),
+            Pick::Point(..) => json!({"object": false, "created": false}),
+        });
+    };
+    s.hint_damage(damage);
+    // The new layer's mask is the target, and the colours are the stroke's.
+    crate::commands::channel_cmds::target_layer_mask(s);
+    let (fg, bg) = paint_colors(subtract);
+    s.tools.foreground = fg;
+    s.tools.background = bg;
+    Ok(json!({"layer": id.0, "created": !into_active, "object": true, "damage": [damage.x0, damage.y0, damage.width(), damage.height()]}))
+}
+
 /// `paint.adjustmentBrush`.
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if !p.is_object() {
@@ -202,6 +345,14 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(format!("`{kind}` is not available in this document's color mode or bit depth")));
     }
     let subtract = subtract_param(p)?;
+    // `"point"` / `"rect"`: the "Choose an object" click (#17619) and drag (#17620), the same
+    // behaviour without the UI.
+    match (point_param(p)?, rect_param(p)?) {
+        (Some(_), Some(_)) => return Err(bad("`point` and `rect` can't be used together")),
+        (Some((x, y)), None) => return run_on_object(s, kind, subtract, Pick::Point(x, y)),
+        (None, Some(r)) => return run_on_object(s, kind, subtract, Pick::Rect(r)),
+        (None, None) => {}
+    }
     let (fg, bg) = paint_colors(subtract);
     // The stroke params without the tool's own keys, painting the mask in its colour.
     let mut q = p.clone();
@@ -275,7 +426,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Adjustment Brush",
         menu: &[],
         shortcut: None,
-        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"damage"?} (with an adjustment layer of this kind active, the stroke paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
+        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
         enabled,
         run,
         journal: true,

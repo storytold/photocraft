@@ -28,7 +28,7 @@ pub mod task_bar;
 mod values;
 mod vertical_cursor;
 
-pub(crate) use controls::canvas_controls;
+pub(crate) use controls::{canvas_controls, mask_tint};
 #[cfg(test)]
 pub(crate) use craft::text::ui::editor::CharToggle;
 #[cfg(test)]
@@ -37,6 +37,7 @@ use defaults::apply;
 use defaults::{default_style_params, default_styles, shown_scale};
 pub use defaults::{foreground_changed, open_color_picker};
 pub(crate) use defaults::{formatting_params, target, target_text};
+pub(crate) use editing::special_mode_mask_layer;
 pub use editing::{cancel, commit, commit_with, edit_active, edit_at, end_if_left};
 pub(crate) use editing::{commit_before_selecting, focus_editor, step_bare_caret_size};
 #[cfg(test)]
@@ -145,3 +146,6 @@ mod unchanged_edit_history_tests;
 
 #[cfg(test)]
 mod vertical_mask_alt_drag_tests;
+
+#[cfg(test)]
+mod special_modes_overlay_tests;
