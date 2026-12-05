@@ -23,6 +23,7 @@ use crate::PhotocraftApp;
 use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
+pub(crate) use begin::video_layer_to_convert;
 mod commit;
 mod draw;
 mod options_bar;
@@ -332,7 +333,13 @@ pub fn split_for_command(id: &str) -> Option<WarpSplit> {
 
 /// The id salt the session's `TransformOverlay` and the Move tool's transform controls share in the canvas body, so
 /// a drag begun on the controls carries on in the session's box.
-pub(crate) const BOX_ID_SALT: &str = "transform-box";
+const BOX_ID_SALT: &str = "transform-box";
+
+/// The id the session's `TransformOverlay` and the Move tool's transform controls share, resolved against the canvas
+/// body's `ui`. It is passed as an explicit id, so a child `Ui` (the session's scoped words) does not change it.
+pub(crate) fn box_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with(BOX_ID_SALT)
+}
 
 /// The Free Transform settings, including the two choices shared with Preferences.
 pub(crate) fn settings(app: &PhotocraftApp) -> TransformSettings {
