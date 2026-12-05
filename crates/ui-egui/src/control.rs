@@ -40,6 +40,10 @@
 //! - `ui.focus`: bring the main window to the front
 //! - `app.open {path}` / `app.save {path}`: relative file I/O under the automation roots; reply with `warnings`
 //! - `app.quit`
+//! - `doc.readLayer {index?, layer?, x?, y?, width?, height?, path}` / `doc.readSelection {index?, x?, y?, width?, height?, path}`:
+//!   write one layer's pixels (rendered alone, as RGBA) or the selection's coverage (grayscale) over a
+//!   rectangle of a document to a PNG under the write root, without making that document active; reply
+//!   `{path, bytes, x, y, width, height}`
 //! - `jobs.list` / `jobs.cancel {job?}`: background jobs (#210) with progress; cancel one (or all).
 //!   `engine.execute`, `ui.menu.invoke` and `ui.dialog.confirm` wait for a command that runs as a
 //!   job unless `wait: false` (then the reply is `{job, pending: true}`)
@@ -54,6 +58,7 @@ pub(crate) mod dialogs;
 mod dispatch;
 mod inspect;
 mod params;
+mod pixels;
 
 pub use craft::automation::synthetic::{MAX_CLICKS, MAX_SCREEN_POINT};
 use dispatch::dispatch;
@@ -86,6 +91,8 @@ fn run_waiting(app: &mut PhotocraftApp, wait: bool, run: impl FnOnce(&mut Photoc
 /// The methods that only hand the window input (it reaches a region as a hand's does) or only read: every other method
 /// may change what a settling region shows, so it counts as a command run (`PhotocraftApp::commands_run`).
 const INPUT_OR_READ: &[&str] = &[
+    "doc.readLayer",
+    "doc.readSelection",
     "engine.commands",
     "jobs.list",
     "ui.capsLock",
@@ -134,6 +141,8 @@ pub(super) const METHODS: &[&str] = &[
     "app.open",
     "app.quit",
     "app.save",
+    "doc.readLayer",
+    "doc.readSelection",
     "engine.commands",
     "engine.execute",
     "jobs.cancel",
