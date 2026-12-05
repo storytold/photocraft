@@ -268,12 +268,19 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(e);
             }
         };
-        if let Some(ink) = ink
-            && let Some(st) = s.active_mut()
-            && st.channel_view.target == ChannelTarget::Composite
-        {
-            st.channel_view.target = ink;
-            super::fix_view(st);
+        let mut multichannel = false;
+        if let Some(st) = s.active_mut() {
+            multichannel = st.doc.mode == ColorMode::Multichannel;
+            if let Some(ink) = ink
+                && st.channel_view.target == ChannelTarget::Composite
+            {
+                st.channel_view.target = ink;
+                super::fix_view(st);
+            }
+        }
+        // Kept for every Multichannel exit, even with no saved ink: a redone entry can save an
+        // ink targeted between undo and redo, which the redone exit targets again.
+        if multichannel {
             super::keep_view_for_undo_and_redo(s, before, super::RedoView::ExitQuickMask);
         }
         if no_pixels {
