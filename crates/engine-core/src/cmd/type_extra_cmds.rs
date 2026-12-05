@@ -1066,6 +1066,42 @@ fn load_defaults(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"font": c.font_family, "size": c.size_pt}))
 }
 
+// ---------- Reset Character ----------
+
+/// Character panel menu › Reset Character (#17954): every character setting of the targeted type
+/// layers back to its default, at `size` (the Type tool's size option, which the UI passes). The
+/// default family, Regular, every toggle off, tracking and kerning 0 with Metrics kerning, scales
+/// 100 %, baseline shift 0, Auto leading, black, then Sharp anti-aliasing as a state of its own
+/// when that changes. The language and Fractional Widths stay as they are.
+fn reset_character(s: &mut Session, p: &Value) -> Result<Value> {
+    let bad = |m: String| EngineError::BadParams { cmd: "type.resetCharacter".into(), msg: m };
+    let size = match p.get("size") {
+        None | Some(Value::Null) => photocraft_doc::text::CharStyle::default().size_pt,
+        Some(v) => match v.as_f64() {
+            Some(pt) if pt.is_finite() && (crate::type_cmds::TYPE_SIZE_MIN_PT..=crate::type_cmds::TYPE_SIZE_MAX_PT).contains(&pt) => pt as f32,
+            _ => return Err(bad(format!("size must be between {} and {} pt", crate::type_cmds::TYPE_SIZE_MIN_PT, crate::type_cmds::TYPE_SIZE_MAX_PT))),
+        },
+    };
+    let ids = with_text_targets(s, p, "Set Type Style", |t, _| {
+        let n = t.text.len();
+        style_range(t, 0, n, &|st| {
+            *st = photocraft_doc::text::CharStyle { size_pt: size, language: st.language.clone(), ..Default::default() };
+        });
+        Ok(())
+    })?;
+    let aliased = s
+        .active()
+        .is_some_and(|st| ids.iter().any(|id| matches!(st.doc.layer(*id).map(|l| &l.content), Some(LayerContent::Text(t)) if t.antialias != AntiAlias::Sharp)));
+    if aliased {
+        let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
+        with_text_targets(s, &json!({"layers": layers}), "Anti-Alias", |t, _| {
+            t.antialias = AntiAlias::Sharp;
+            Ok(())
+        })?;
+    }
+    Ok(json!({"layers": ids.iter().map(|id| id.0).collect::<Vec<_>>(), "size": size, "antialias": aa_name(AntiAlias::Sharp)}))
+}
+
 // ---------- registry ----------
 
 /// Registers extra type commands including path attachment, detachment, rasterization, and path placement.
@@ -1210,6 +1246,14 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, _| save_defaults(s)
         ),
         spec!("type.loadDefaultTypeStyles", "Load Default Type Styles", &["Type"], FP, has_defaults, load_defaults),
+        spec!(
+            "type.resetCharacter",
+            "Reset Character",
+            &[],
+            r##"{"layer":id? or "layers":[id,…]? (default selected Type layers),"size":pt? (0.1..=1296, the Type tool's size option; default 12)} (every character setting back to its default; Sharp anti-aliasing as a second state when it changes)"##,
+            has_format_target,
+            reset_character
+        ),
     ];
     all.extend(sets);
     all
@@ -1226,6 +1270,10 @@ mod type_convert_point_wrap_tests;
 #[cfg(test)]
 #[path = "type_extra_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "type_reset_character_tests.rs"]
+mod type_reset_character_tests;
 
 #[cfg(test)]
 #[path = "type_update_all_layers_tests.rs"]
