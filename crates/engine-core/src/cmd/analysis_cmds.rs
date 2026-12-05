@@ -1377,7 +1377,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.recordMeasurements",
             "Record Measurements",
             ["Image", "Analysis"],
-            r##"{"source":"auto|selection|ruler|count"="auto"} → appended Measurement Log rows (selection: summary + one row per feature)"##,
+            r##"{"source":"auto|selection|ruler|count"="auto","dateTime":str? (defaults to current UTC time on desktop or an empty string on the web)} → appended Measurement Log rows (selection: summary + one row per feature)"##,
             has_doc,
             record,
             true
@@ -1420,8 +1420,24 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("image.analysis.info", "Analysis Info", [], r##"{} → scale, ruler readout, count groups, note and log counts"##, has_doc, analysis_info, false),
         spec!("count.add", "Add Count", [], r##"{"x":px,"y":px,"group":index?}"##, has_doc, count_add, true),
-        spec!("count.remove", "Remove Count", [], r##"{"index":n,"group":index?} | {"x":px,"y":px,"radius":px=6}"##, has_doc, count_remove, true),
-        spec!("count.move", "Move Count", [], r##"{"index":n,"group":index?,"to":[x,y]} | {"x":px,"y":px,"to":[x,y]}"##, has_doc, count_move, true),
+        spec!(
+            "count.remove",
+            "Remove Count",
+            [],
+            r##"{"index":n?,"group":index?,"x":px?,"y":px?,"radius":px=6} (pass index or x and y. Radius applies to position lookup.)"##,
+            has_doc,
+            count_remove,
+            true
+        ),
+        spec!(
+            "count.move",
+            "Move Count",
+            [],
+            r##"{"index":n?,"group":index?,"x":px?,"y":px?,"radius":px=6,"to":[x,y]} (pass index or x and y. Radius applies to position lookup.)"##,
+            has_doc,
+            count_move,
+            true
+        ),
         spec!("count.clear", "Clear Count", [], r##"{"group":index|"all"=active}"##, has_doc, count_clear, true),
         spec!("count.newGroup", "New Count Group", [], r##"{"name":str?,"color":"#rrggbb"|[r,g,b]?}"##, has_doc, count_new_group, true),
         spec!("count.deleteGroup", "Delete Count Group", [], r##"{"group":index=active}"##, has_doc, count_delete_group, true),
@@ -1435,7 +1451,15 @@ pub fn specs() -> Vec<CommandSpec> {
             true
         ),
         spec!("measurementLog.list", "Measurement Log", [], r##"{} → rows and columns"##, always, log_list, false),
-        spec!("measurementLog.delete", "Delete Measurements", [], r##"{"rows":[ids]}|{"all":true}"##, has_log, log_delete, true),
+        spec!(
+            "measurementLog.delete",
+            "Delete Measurements",
+            [],
+            r##"{"rows":[ids]?,"all":bool?} (give rows or all:true; a rows array takes precedence) → {deleted,remaining}"##,
+            has_log,
+            log_delete,
+            true
+        ),
         spec!(
             "measurementLog.export",
             "Export Measurements…",

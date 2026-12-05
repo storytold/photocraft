@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use craft::host::Host;
 use craft::i18n::Lang;
+use craft::theme::variant::Tone;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 #[cfg(test)]
@@ -18,7 +19,7 @@ use craft::ui::patterns::preferences::{
     Closed, PageInfo, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, SettingsDraft,
     StandardPage,
 };
-use craft::ui::runtime::env::{Words, WordsOverride, with_env};
+use craft::ui::runtime::env::{Label, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
 use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS};
@@ -59,10 +60,9 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             super::shortcuts::open(app, 1);
             Some(Ok(super::shortcuts::control_reply()))
         }
-        "edit.toolbar" => {
-            crate::panels::toolbar::open_drawer(app);
-            Some(Ok(json!({})))
-        }
+        photocraft_engine::prefs::save_formats::COMMAND => dialog(Ok(crate::dialogs::save_formats_customize::open(app))),
+        // Its own dialog, Customize Toolbar (#14616), as in the reference application; the rail's "…" button opens it too.
+        "edit.toolbar" => Some(Ok(json!({"dialog": super::customize_toolbar::open(app).value().to_string()}))),
         "edit.colorSettings" => {
             // What Monitor Profile resolves to, so a fallback to sRGB is visible (#569): read the displays again now. The
             // dialog draws the line from the note's cell, which `read_now` fills before the dialog's first frame.
@@ -382,7 +382,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
     }
     if let Some(notice) = range_alert {
-        let _ = crate::dialogs::alerts::show(app, Alert::new(notice.title, notice.message));
+        let alert =
+            if notice.error_icon { Alert::new(notice.title, Label::Empty).tone(Tone::Bad, notice.message) } else { Alert::new(notice.title, notice.message) };
+        let _ = crate::dialogs::alerts::show(app, alert);
     }
     // The reset button requests its own confirmation, even when Preferences closes in this pass.
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
