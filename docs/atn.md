@@ -91,6 +91,7 @@ row; the action still adds only one Undo entry.
 | `CrtD` | (no string ID) | Create Droplet (destination Folder with Override Action "Save As"; other forms stay kept steps) | `file.automate.createDroplet` |
 | (string ID only) | shapeBlur | Shape Blur (custom shape by installed ID) | `filter.blur.shapeBlur` |
 | (string ID only) | cafWorkspace | Content-Aware Fill | `edit.contentAwareFill` |
+| (string ID only) | perspectiveCrop | Perspective Crop | `image.perspectiveCrop` |
 | (string ID only) | perspectiveWarpTransform | Perspective Warp (indexed layout and warp planes) | `edit.perspectiveWarp` |
 | `Cntc` | contract | Contract | `select.modify.contract` |
 | `CnvM` | convertMode | Convert Mode | `image.mode.rgb`, `image.mode.grayscale`, `image.mode.cmyk`, `image.mode.lab`, `image.mode.multichannel`, `image.mode.bits8`, `image.mode.bits16`, `image.mode.bits32`, `image.mode.bitmap` |
@@ -390,6 +391,30 @@ a value the native command refuses stays a kept step. A native step that reads t
 scale, resets it to the default, leaves a value to the current scale or has a
 fractional pixel length refuses export. Place Scale Marker (a script step) stays a
 kept step.
+
+### Perspective Crop recordings
+
+`perspectiveCrop` loads as `image.perspectiveCrop` and uses the existing crop
+size checks and layer and document mode restrictions. The `T   ` quadrilateral
+contains the recorded optical centre `Cntr` and ordered `quadCorner0` through
+`quadCorner3`. Pixel and percent unit doubles, and plain doubles, are used as
+pixel coordinates.
+Relative point coordinates (`#Rlt`) are converted at the input document's
+resolution when the action plays.
+
+Optional `Wdth` and `Hght` describe the output in pixels. Zero omits a side,
+negative values use one pixel, and fractional sizes round to whole pixels.
+Relative sizes require an explicit output resolution `Rslt`; percent sizes
+and relative sizes without that resolution remain kept Photoshop steps.
+Zero resolution leaves the input resolution unchanged and recorded values
+above 32,768 ppi use 32,768 ppi. PhotoCraft's direct command retains its
+ordinary validation.
+
+Loaded crops save their original descriptors. Newly recorded PhotoCraft
+crops save the actual pre-crop centre (or explicit centre), the quad and only
+the optional sizes and resolution supplied when recording. Native steps
+without a recorded centre or with non-bicubic interpolation are skipped on
+export.
 
 ### Perspective Warp recordings
 
