@@ -475,6 +475,52 @@ mod tests {
         assert_eq!((c.0, c.1, c.2 - c.0, c.3 - c.1), (200.0, 150.0, 200.0, 150.0), "the path is exactly 200 × 150");
     }
 
+    /// Properties › Transform X/Y/W/H frame the pixels left after the Eraser (#19303): a full erase
+    /// of the right half shrinks W; a half-opacity erase still counts those pixels. Soft shapes keep
+    /// their path frame via [`PhotocraftApp::layer_frame_bounds`] and [`frame`] (#5846).
+    #[test]
+    fn properties_transform_follows_painted_bounds_after_the_eraser() {
+        use photocraft_geom::Rect;
+        let xywh = |r: Rect| (r.x0, r.y0, r.width(), r.height());
+        let props_frame = |app: &mut PhotocraftApp| {
+            let st = app.session.active().unwrap();
+            let layer = st.doc.layer(st.active_layer.unwrap()).unwrap().clone();
+            let surface = layer.surface().unwrap().clone();
+            app.layer_frame_bounds(&layer, &surface)
+        };
+        // Opaque 100×100 block at (40, 30) on a new layer.
+        fn block(depth: u32) -> photocraft_engine::Session {
+            let mut s = photocraft_engine::Session::new();
+            s.execute("file.new", json!({"width": 200, "height": 200, "depth": depth})).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            s.execute("select.rect", json!({"x": 40, "y": 30, "width": 100, "height": 100})).unwrap();
+            s.execute("edit.fill", json!({"color": "#2050c0"})).unwrap();
+            s.execute("select.deselect", json!({})).unwrap();
+            s
+        }
+        for depth in [8u32, 16, 32] {
+            let mut app = PhotocraftApp::new(block(depth), crate::Services::default());
+            assert_eq!(xywh(props_frame(&mut app)), (40, 30, 100, 100), "{depth}-bit: painted block");
+
+            // Selection keeps the erase edge straight; the stroke covers the right half.
+            app.run("select.rect", json!({"x": 90, "y": 30, "width": 50, "height": 100})).unwrap();
+            app.run(
+                "paint.stroke",
+                json!({"points": [[60, 20], [60, 80], [60, 140], [120, 140], [120, 80], [120, 20]], "size": 120, "hardness": 1.0, "erase": true}),
+            )
+            .unwrap();
+            app.run("select.deselect", json!({})).unwrap();
+            assert_eq!(xywh(props_frame(&mut app)), (40, 30, 50, 100), "{depth}-bit: full erase drops the right half");
+
+            let mut s = block(depth);
+            s.execute("select.rect", json!({"x": 90, "y": 30, "width": 50, "height": 100})).unwrap();
+            s.execute("paint.stroke", json!({"points": [[115, 80], [116, 80]], "size": 130, "hardness": 1.0, "opacity": 0.5, "erase": true})).unwrap();
+            s.execute("select.deselect", json!({})).unwrap();
+            let mut app = PhotocraftApp::new(s, crate::Services::default());
+            assert_eq!(xywh(props_frame(&mut app)), (40, 30, 100, 100), "{depth}-bit: 50% erase still counts");
+        }
+    }
+
     /// #9181 review: a shape's fractional path takes a W edit smaller than half a pixel (400.25
     /// px typed as 400), while a pixel layer still ignores sub-pixel noise.
     #[test]
