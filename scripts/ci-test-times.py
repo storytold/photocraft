@@ -158,18 +158,8 @@ def gh_env(repo):
     return {**os.environ, 'GH_REPO': f'{owner}/{name}'}
 
 
-def gh_run(repo, number):
-    return subprocess.run(
-        ['gh', 'run', 'view', '--json', 'databaseId,event,headBranch,status,jobs', '--', number],
-        check=True, capture_output=True, text=True, env=gh_env(repo),
-    ).stdout
-
-
-def gh_job(repo, number):
-    return subprocess.run(
-        ['gh', 'run', 'view', '--job', str(number), '--log'],
-        check=True, capture_output=True, text=True, env=gh_env(repo),
-    ).stdout
+def gh(repo, *args):
+    return subprocess.run(['gh', *args], check=True, capture_output=True, text=True, env=gh_env(repo)).stdout
 
 
 def timing_jobs(os_name, jobs):
@@ -205,7 +195,7 @@ def main():
     parser.add_argument('--repo', type=repository, default='storytold/photocraft')
     parser.add_argument('--force', action='store_true', help='allow an incomplete run or one other than a main push or nightly run')
     args = parser.parse_args()
-    run = json.loads(gh_run(args.repo, args.run))
+    run = json.loads(gh(args.repo, 'run', 'view', '--json', 'databaseId,event,headBranch,status,jobs', '--', args.run))
     reason = refusal(run)
     if reason and not args.force:
         sys.exit(reason)
@@ -220,7 +210,7 @@ def main():
             job_id = job['databaseId']
             if type(job_id) is not int or job_id <= 0:
                 sys.exit('cannot refresh timings: invalid job ID')
-            log = gh_job(args.repo, job_id)
+            log = gh(args.repo, 'run', 'view', '--job', str(job_id), '--log')
             try:
                 found = complete_timings(log)
             except ValueError as error:

@@ -422,20 +422,69 @@ def prune_tree(t, used, parent=""):
     return (seg, None, nk)
 
 
+_USE_START = re.compile(r"#\[|pub|use")
+
+
+def _use_at(text, p):
+    """The `use` item that begins exactly at `p` (attributes, then an optional `pub` or
+    `pub(..)`, then `use`), as (start, attributes, `pub(..) use `, body); None if there is none."""
+    i = p
+    while text.startswith("#[", i):
+        close = text.find("]", i + 2)
+        if close < 0:
+            return None
+        i = close + 1
+        while i < len(text) and text[i].isspace():
+            i += 1
+    head = i
+    if text.startswith("pub", i):
+        i += 3
+        if text.startswith("(", i):
+            close = text.find(")", i + 1)
+            if close >= 0:
+                i = close + 1
+        gap = i
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i == gap:
+            return None
+    if not text.startswith("use", i):
+        return None
+    i += 3
+    gap = i
+    while i < len(text) and text[i].isspace():
+        i += 1
+    end = text.find(";", i)
+    if i == gap or end < 0:
+        return None
+    return p, text[p:head], text[head:i], text[i:end]
+
+
+def find_use(text):
+    """The first `use` item: (start, attributes, `pub(..) use `, body), or None. Each place a
+    `#[`, `pub` or `use` begins is tried once, by hand, so attribute text is skipped whole and no
+    pattern has to backtrack."""
+    for m in _USE_START.finditer(text):
+        found = _use_at(text, m.start())
+        if found:
+            return found
+    return None
+
+
 def prune_use(text, used):
-    m = re.search(r"((?:#\[[^\]]*+\]\s*+)*+)((?:pub(?:\([^)]*+\))?+\s++)?+use\s++)([^;]*+);", text, re.S)
-    if not m:
+    found = find_use(text)
+    if not found:
         return text
-    body = m.group(3).strip()
-    if "cfg(" in m.group(1):
+    start, attrs, head, body = found
+    if "cfg(" in attrs:
         return text
-    tree, _ = parse_use_tree(body + ";")
+    tree, _ = parse_use_tree(body.strip() + ";")
     p = prune_tree(tree, used)
     if not p:
         return ""
     # keep leading comments of the original text
-    lead = text[: m.start()]
-    return lead + m.group(1) + m.group(2) + print_use_tree(p) + ";"
+    lead = text[:start]
+    return lead + attrs + head + print_use_tree(p) + ";"
 
 
 # ---- main -------------------------------------------------------------------------------------

@@ -249,9 +249,10 @@ mod eraser_hidden_alpha_alert_tests {
     #[test]
     fn eraser_alerts_once_per_hidden_channel_attempt_and_still_erases_a_visible_channel() {
         let mut app = app(Tool::Eraser);
-        app.run("tools.setColors", json!({"background": "#00c800"})).unwrap();
         app.run("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
         app.run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+        // A targeted alpha channel uses the mask swatch pair, so seed that pair.
+        app.run("tools.setColors", json!({"background": "#00c800"})).unwrap();
         app.run("channel.setVisible", json!({"channel": "Alpha 1", "visible": false})).unwrap();
         app.run("channel.setVisible", json!({"channel": "composite", "visible": true})).unwrap();
         app.sync_views();
