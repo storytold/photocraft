@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use craft::behavior::geometry::{Constraint, SelectionOperation};
+use craft::behavior::geometry::{ConstrainStyle, Constraint, Directions, MoveGesture, SelectionOperation};
 use craft::behavior::kurbo::{Point, Rect};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{
@@ -39,9 +39,9 @@ pub(crate) struct SelectionTools {
     pub(crate) wand: WandState,
     /// The refusal message of the running pixel drag has been shown (it shows once per drag, at the first move).
     lock_prompted: bool,
-    /// A plain New-mode line press may deselect on a click. Floating pieces keep their drop
-    /// behavior, and the framework's release events still decide whether this was a click.
-    line_click_deselect: bool,
+    /// A plain New-mode line press may deselect on a click. Use the shared drag's click rule;
+    /// floating pieces keep their drop behavior and actual drags keep the marquee's events.
+    line_click_deselect: Option<MoveGesture>,
     rectangle: RectangleState,
 }
 
@@ -55,7 +55,7 @@ impl Default for SelectionTools {
             magnetic: MagneticLassoTool::new(PcEdges::default()),
             wand: WandState::default(),
             lock_prompted: false,
-            line_click_deselect: false,
+            line_click_deselect: None,
             rectangle: RectangleState::default(),
         }
     }
@@ -384,6 +384,11 @@ impl PcSelection {
         Self { document, size, has_selection: crate::tool_feedback::has_selection(app), selection, shifted, piece, type_layer }
     }
 
+    /// Whether the mask selects this document pixel, independent of the marquee's shifted gesture hit test.
+    fn selected_pixel(&self, at: Point) -> bool {
+        self.selection.as_ref().is_some_and(|sel| covers(sel, at, 0))
+    }
+
     #[cfg(test)]
     pub(crate) fn classified_for_test(app: &PhotocraftApp) -> Self {
         let mut probe = Self::of(app);
@@ -547,6 +552,22 @@ struct SelectionPass<'a> {
 }
 
 impl SelectionPass<'_> {
+    /// Use the shared drag's click rule without changing the marquee's own hit test or snapping.
+    /// A pointer that left the press stays a drag even if it returns or snapping pulls it back.
+    fn follow_line_click(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+        let mut state = self.state.borrow_mut();
+        let Some(space) = cx.space() else {
+            state.line_click_deselect = None;
+            return;
+        };
+        if let Some(click) = state.line_click_deselect.as_mut() {
+            click.follow(space.view.to_doc(pointer.pos), pointer.mods, space.view.zoom);
+            if click.left_press() {
+                state.line_click_deselect = None;
+            }
+        }
+    }
+
     /// Runs `f` on the chosen tool as a pass over this pass's probe.
     fn with<R>(&self, f: impl FnOnce(&mut dyn CanvasTool) -> R) -> R {
         let mut guard = self.state.borrow_mut();
@@ -569,8 +590,8 @@ fn selected_line(probe: &PcSelection, kind: MarqueeKind, at: Point) -> bool {
         return false;
     }
     match kind {
-        MarqueeKind::SingleRow => (0..size.width).all(|x| probe.inside_selection(Point::new(f64::from(x) + 0.5, at.y))),
-        MarqueeKind::SingleColumn => (0..size.height).all(|y| probe.inside_selection(Point::new(at.x, f64::from(y) + 0.5))),
+        MarqueeKind::SingleRow => (0..size.width).all(|x| probe.selected_pixel(Point::new(f64::from(x) + 0.5, at.y))),
+        MarqueeKind::SingleColumn => (0..size.height).all(|y| probe.selected_pixel(Point::new(at.x, f64::from(y) + 0.5))),
         _ => false,
     }
 }
@@ -584,12 +605,16 @@ impl CanvasTool for SelectionPass<'_> {
     /// taken again, so the tool sees the document without the piece.
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let kind = self.state.borrow().marquee.marquee_kind();
-        self.state.borrow_mut().line_click_deselect = self.which == Which::Marquee
-            && self.bar == SelectionOperation::New
-            && pointer.button == PointerButton::Primary
-            && pointer.mods == Mods::NONE
-            && !self.probe.floating()
-            && cx.space().is_some_and(|space| selected_line(&self.probe, kind, space.view.to_doc(pointer.pos)));
+        self.state.borrow_mut().line_click_deselect = cx.space().and_then(|space| {
+            let at = space.view.to_doc(pointer.pos);
+            (self.which == Which::Marquee
+                && self.bar == SelectionOperation::New
+                && pointer.button == PointerButton::Primary
+                && pointer.mods == Mods::NONE
+                && !self.probe.floating()
+                && selected_line(&self.probe, kind, at))
+            .then(|| MoveGesture::press(&ConstrainStyle::new(f64::from(cx.slop), f64::from(cx.slop)), at, pointer.mods, Directions::Eight))
+        });
         if pointer.button == PointerButton::Primary
             && self.probe.floating()
             && let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos))
@@ -604,11 +629,15 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.follow_line_click(pointer, cx);
         self.with(|t| t.drag(pointer, cx));
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        self.state.borrow_mut().line_click_deselect &= pointer.mods == Mods::NONE;
+        self.follow_line_click(pointer, cx);
+        if pointer.mods != Mods::NONE {
+            self.state.borrow_mut().line_click_deselect = None;
+        }
         self.with(|t| t.release(pointer, cx));
     }
 
@@ -617,7 +646,7 @@ impl CanvasTool for SelectionPass<'_> {
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
-        self.state.borrow_mut().line_click_deselect = false;
+        self.state.borrow_mut().line_click_deselect = None;
         self.with(|t| t.cancel(reason, cx));
     }
 
@@ -808,14 +837,23 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SelectionTools, _respon
         // The pinned line marquee identifies an inside click as a dismissed outline drag,
         // then a line Commit. A real drag returning to its start has only the cancellation;
         // consume the pair rather than guessing from rounded movement or snapped geometry.
-        if state.line_click_deselect
+        if state.line_click_deselect.is_some()
             && matches!(&event, SelectEvent::DragSelection(EditEvent::Cancel { reason: CancelReason::Dismissed, .. }))
             && matches!(events.peek(), Some(SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. }))
         {
             apply(app, &mut state.lock_prompted, marquee, event);
             let _ = events.next();
             deselect(app);
-            state.line_click_deselect = false;
+            state.line_click_deselect = None;
+            continue;
+        }
+        // At 100% a lone line's shifted hit test can start a new marquee instead of an inside drag.
+        // Only the independently tracked click may translate that ordinary line commit.
+        if state.line_click_deselect.is_some()
+            && matches!(&event, SelectEvent::Commit { shape: SelectionShape::Rectangle(_), operation: SelectionOperation::New, .. })
+        {
+            deselect(app);
+            state.line_click_deselect = None;
             continue;
         }
         apply(app, &mut state.lock_prompted, marquee, event);

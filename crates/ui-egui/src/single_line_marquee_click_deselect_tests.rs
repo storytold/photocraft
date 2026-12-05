@@ -130,3 +130,65 @@ fn a_plain_drag_from_inside_still_moves_both_lines() {
         assert_eq!(got, expected, "{tool:?}: both lines moved by 30px");
     }
 }
+
+#[test]
+fn a_lone_selected_row_or_column_deselects_once_at_one_hundred_percent_zoom() {
+    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        let mut app = app(tool);
+        app.run("select.rect", line(tool, 30, "replace")).unwrap();
+        let i = app.session.active_index().unwrap();
+        app.ui.views[i].zoom = 1.0;
+        assert_eq!(app.current_zoom(), 1.0);
+        assert!(
+            app.session.active().unwrap().doc.selection.as_ref().unwrap().known_solid_selection().is_some(),
+            "the lone solid line uses the immediate shifted hit test at 100%"
+        );
+        let selected = mask(&app);
+        let before = history(&app).0;
+        click(&mut app, tool, 30.5, Modifiers::NONE);
+        assert!(app.session.active().unwrap().doc.selection.is_none(), "{tool:?}: the lone line deselects at 100% zoom");
+        assert_eq!(history(&app), (before + 1, Some("Deselect".into())));
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(mask(&app), selected, "{tool:?}: one Undo restores the lone line");
+    }
+}
+
+#[test]
+fn a_lone_line_at_one_hundred_percent_keeps_real_and_returning_drags() {
+    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        for return_to_press in [false, true] {
+            let mut actual = app(tool);
+            actual.run("select.rect", line(tool, 30, "replace")).unwrap();
+            let i = actual.session.active_index().unwrap();
+            actual.ui.views[i].zoom = 1.0;
+            assert_eq!(actual.current_zoom(), 1.0);
+            let [x, y] = point(tool, 30.5);
+            let [to_x, to_y] = point(tool, 60.5);
+            tool_event(&mut actual, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+            tool_event(&mut actual, ToolEvent::Move { x: to_x, y: to_y, pressure: 1.0 }, Modifiers::NONE);
+            let [x, y] = if return_to_press { [x, y] } else { [to_x, to_y] };
+            tool_event(&mut actual, ToolEvent::Up { x, y }, Modifiers::NONE);
+            let mut expected = app(tool);
+            expected.run("select.rect", line(tool, if return_to_press { 30 } else { 60 }, "replace")).unwrap();
+            assert_eq!(mask(&actual), mask(&expected), "{tool:?}: the drag keeps its line");
+            assert_ne!(history(&actual).1.as_deref(), Some("Deselect"), "a drag does not become a click when it returns");
+        }
+    }
+}
+
+#[test]
+fn a_lone_line_jittered_click_at_one_hundred_percent_still_deselects() {
+    for tool in [Tool::SingleRowMarquee, Tool::SingleColumnMarquee] {
+        let mut app = app(tool);
+        app.run("select.rect", line(tool, 30, "replace")).unwrap();
+        let i = app.session.active_index().unwrap();
+        app.ui.views[i].zoom = 1.0;
+        let [x, y] = point(tool, 30.5);
+        tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::NONE);
+        let (x, y) = (x + 0.2, y - 0.3);
+        tool_event(&mut app, ToolEvent::Move { x, y, pressure: 1.0 }, Modifiers::NONE);
+        tool_event(&mut app, ToolEvent::Up { x, y }, Modifiers::NONE);
+        assert!(app.session.active().unwrap().doc.selection.is_none(), "{tool:?}: subpixel jitter is still a click");
+        assert_eq!(history(&app).1.as_deref(), Some("Deselect"));
+    }
+}
