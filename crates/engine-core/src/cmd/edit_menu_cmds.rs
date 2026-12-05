@@ -320,7 +320,7 @@ pub use content_aware_scale::ContentAwareScalePreview;
 use content_aware_scale::content_aware_scale;
 pub use fade::{FadePreview, fade_preview, fade_surface};
 use fade::{can_fade, fade};
-pub use find_replace::{BlockedTextLayer, FindReplaceWarning, find_matches, find_replace_warning};
+pub use find_replace::{BlockedTextLayer, FindReplaceWarning, find_matches, find_matches_with, find_replace_warning};
 use find_replace::{can_find_replace, find_replace};
 pub(crate) use presets::current_path;
 pub use presets::{PRESET_FORMAT, PresetFile, custom_shape_path};
@@ -387,7 +387,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Find and Replace Text…",
             ["Edit"],
             None,
-            r##"{"find":text,"replace":text,"action":"changeAll|find|change|changeFind","caseSensitive":bool=false,"wholeWord":bool=false,"forward":bool=true,"allLayers":bool=true}"##,
+            r##"{"find":text,"replace":text,"action":"changeAll|find|change|changeFind","caseSensitive":bool=false,"wholeWord":bool=false,"ignoreAccents":bool=false,"forward":bool=true,"allLayers":bool=true}"##,
             can_find_replace,
             find_replace
         ),
@@ -441,3 +441,7 @@ mod find_replace_change_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/find_replace_order_tests.rs"]
 mod find_replace_order_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_accents_tests.rs"]
+mod find_replace_accents_tests;
