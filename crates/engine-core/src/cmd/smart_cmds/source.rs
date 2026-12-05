@@ -225,8 +225,13 @@ pub(super) fn flattened_source(src: &Document, fmt: PixelFormat) -> Result<Surfa
         return Err(other(format!("the smart object's {}×{} contents are too large to render", b.width(), b.height())));
     }
     // The banded compositor composites CMYK in inks and Lab in L, a and b: not the same pixels as
-    // the RGBA buffer, so those modes keep the buffer path.
+    // the RGBA buffer, so a mode change keeps the buffer path. A CMYK (or Lab) source going into
+    // the same mode composites natively, as Photoshop composites it: through the RGBA buffer its
+    // inks come back through the plain RGB → CMYK formula and lose black.
     let native = |m| matches!(m, ColorMode::Cmyk | ColorMode::Lab);
+    if native(src.mode) && src.mode == fmt.mode {
+        return convert_source(src, fmt, |f| composite_in_blocks(src, f));
+    }
     if native(src.mode) || native(fmt.mode) {
         return source_surface_from_buffer(src, &photocraft_compose::flatten(src), fmt);
     }
