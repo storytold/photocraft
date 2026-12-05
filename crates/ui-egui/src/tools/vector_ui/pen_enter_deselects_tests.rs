@@ -141,3 +141,52 @@ fn delete_after_enter_deletes_the_layer_not_the_work_path() {
     assert_eq!(layers(&h), before - 1, "the layer is deleted");
     assert_eq!(work_anchors(&h), [[[20.0, 20.0], [120.0, 20.0]]], "the Work Path stays");
 }
+
+/// #17301: ↩ after Esc, with nothing being drawn, deselects the Work Path as ↩ while drawing does:
+/// still listed, no outline, the Make buttons greyed, no History step, and the next path replaces it.
+#[test]
+fn enter_after_escape_deselects_the_work_path_and_the_next_path_replaces_it() {
+    let mut h = harness(Tool::Pen);
+    draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Escape);
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"), "Esc keeps it selected");
+    let steps = h.state().session.active().unwrap().history.past_len();
+
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().ui.pen.is_none(), "nothing is being drawn");
+    assert_eq!(work_anchors(&h), [[[20.0, 20.0], [120.0, 20.0]]]);
+    assert!(listed(&h), "the Work Path is still in the Paths panel");
+    assert_eq!(h.state().ui.selected_path, None, "but not selected");
+    assert!(!work_path_shown(h.state()), "the Work Path is hidden");
+    assert_eq!(overlaid(&h), 0, "no outline on the canvas");
+    assert_eq!(make_buttons_enabled(&h), [false, false], "the Make buttons are greyed");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps, "no History step");
+
+    draw_path(&mut h, [[30.0, 60.0], [150.0, 80.0]], Key::Enter);
+    assert_eq!(work_anchors(&h), [[[30.0, 60.0], [150.0, 80.0]]], "the new path replaced the old one");
+}
+
+/// ↩ with nothing being drawn leaves a selected saved path alone: only the Work Path is measured (#17301).
+#[test]
+fn enter_with_nothing_drawn_keeps_a_selected_saved_path_selected() {
+    let mut h = harness(Tool::Pen);
+    let saved = json!({"subpaths": [{"closed": false, "knots": [{"anchor": [10, 90]}, {"anchor": [60, 90]}]}]});
+    h.state_mut().run("path.set", json!({"name": "Saved", "path": saved})).unwrap();
+    h.state_mut().ui.selected_path = Some("Saved".into());
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("Saved"));
+    assert_eq!(make_buttons_enabled(&h), [true, true]);
+}
+
+/// The Curvature Pen keeps its Work Path selected on ↩ while drawing, so it does after Esc too (not measured).
+#[test]
+fn enter_after_escape_with_the_curvature_pen_keeps_the_work_path_selected() {
+    let mut h = harness(Tool::CurvaturePen);
+    draw_path(&mut h, [[20.0, 20.0], [120.0, 20.0]], Key::Escape);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"));
+    assert!(work_path_shown(h.state()));
+}
