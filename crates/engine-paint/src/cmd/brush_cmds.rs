@@ -568,13 +568,17 @@ fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
         None => 1.0,
         Some(v) => v.as_f64().filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| bad("paint.pencil", "`zoom` must be a positive number"))?,
     };
+    let size = block_size(zoom);
     Ok(BrushSettings {
-        size: block_size(zoom),
+        size,
         aliased: true,
         square: true,
         pressure_size: false,
         pressure_opacity: false,
-        spacing: 0.25,
+        // One dab per pixel along the segment (the Pencil's pixel-grid walk, which needs `size * spacing <= 1`)
+        // sweeps the square with straight edges and the full square at its end (#17666); a 4 px step stops
+        // short of the end and steps the edges. Squares over 100 px (zoomed far out) step by distance instead.
+        spacing: (1.0 / size).max(0.01),
         color: b.color,
         color_cmyk: b.color_cmyk,
         background: b.background,
@@ -1874,6 +1878,10 @@ mod brush_bitmap_threshold_tests;
 #[cfg(test)]
 #[path = "../pencil_color_channel_grey_tests.rs"]
 mod pencil_color_channel_grey_tests;
+
+#[cfg(test)]
+#[path = "../eraser_block_sweep_tests.rs"]
+mod eraser_block_sweep_tests;
 
 #[cfg(test)]
 #[path = "../eraser_block_smoothing_tests.rs"]
