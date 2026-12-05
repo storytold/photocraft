@@ -25,11 +25,79 @@ const MIN_SIZE: Vec2 = vec2(240.0, 160.0);
 
 /// Whether a zoom edit in a window asks the window to wrap the image (Preferences › General › Zoom
 /// Resizes Windows): the preference is on, the zoom differs between `before` and `after` (compared
-/// bitwise, so a NaN never asks again and again), and neither view is waiting for a Fit or Fill
-/// Screen, which size the image to the window and not the window to the image.
+/// bitwise, so a NaN never asks again and again), and neither view is waiting for a Fit or Fill Screen: those size the
+/// window to their own result whatever the preference says ([`size_window_to`]), and where the window is unknown they
+/// size the image to the window.
 fn wants_wrap(preference: bool, before: &View, after: &View) -> bool {
     let sizing = |v: &View| v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) || v.asks(craft::ui::canvas::ViewCommands::FillScreen);
     preference && after.zoom.to_bits() != before.zoom.to_bits() && !sizing(before) && !sizing(after)
+}
+
+/// The Fit Screen or Fill Screen the user asked of `view` (a menu row, the options bar, a key), if one waits. A view a
+/// new window places fitted (`ViewRequest::Place`) is not asked: that window is sized by Float in Window (#16892).
+fn asked_fit_or_fill(view: &View) -> Option<craft::ui::canvas::ViewCommands> {
+    use craft::ui::canvas::{ViewCommands, ViewRequest};
+    view.pending.iter().find_map(|request| match request {
+        ViewRequest::Command(command @ (ViewCommands::FitOnScreen | ViewCommands::FillScreen)) => Some(*command),
+        _ => None,
+    })
+}
+
+/// The canvas size the floating window of this pass would have at the largest size its monitor's work area allows,
+/// the frame around the canvas kept; `None` where the window or its monitor is unknown (no OS window, maximised,
+/// minimised), which leaves Fit and Fill Screen sizing the image to the window.
+fn free_canvas(ctx: &egui::Context, canvas: Rect) -> Option<Vec2> {
+    let host = WindowHost::of(ctx);
+    let viewport = ctx.viewport_id();
+    let facts = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal)?;
+    let frame = facts.outer?.size() - facts.inner.size();
+    let monitor = host.monitor_of(viewport)?;
+    let biggest = craft::behavior::placement::capped(vec2(1.0e5, 1.0e5), &monitor, frame, MIN_SIZE);
+    Some(canvas.size() + biggest - facts.inner.size())
+}
+
+/// The view a Fit Screen or Fill Screen (`command`) gives a floating window that may grow to `free`, the canvas size at
+/// the largest the work area allows: `drawn` is the view the window's canvas showed this pass at `canvas`, `start` the
+/// view it started the pass with. Fit Screen fits the image to the free area; Fill Screen covers it. The window then
+/// wraps to this view ([`wrapped_canvas`]), so Fit Screen sizes it to the fitted image and Fill Screen to the free area.
+fn fit_fill_view(
+    command: craft::ui::canvas::ViewCommands,
+    drawn: &craft::behavior::CanvasView,
+    start: &View,
+    canvas: Rect,
+    free: Vec2,
+    target: &craft::ui::canvas::ViewTarget,
+    ppp: f32,
+) -> craft::behavior::CanvasView {
+    let mut view = *drawn;
+    view.rect = Rect::from_min_size(drawn.rect.min, drawn.rect.size() + free - canvas.size());
+    view.zoom = craft::behavior::CanvasView::points_per_unit(f64::from(start.zoom), ppp);
+    view.center = craft::behavior::kurbo::Point::new(f64::from(start.center[0]), f64::from(start.center[1]));
+    command.apply(&mut view, target, None, ppp, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
+    view
+}
+
+/// Sizes the floating window of this pass so its `canvas` becomes `wanted`, at most the work area of its monitor: its
+/// top-left corner stays where it is while the new size fits, else the window moves up and left just enough to stay
+/// inside the work area, as the reference application does (#18195). Returns false where the window or its monitor is
+/// unknown, which leaves the window as it is.
+fn size_window_to(ctx: &egui::Context, canvas: Rect, wanted: Vec2) -> bool {
+    let host = WindowHost::of(ctx);
+    let viewport = ctx.viewport_id();
+    let Some(facts) = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal) else { return false };
+    let (Some(outer), Some(scale), Some(monitor)) = (facts.outer, facts.scale, host.monitor_of(viewport)) else { return false };
+    let frame = outer.size() - facts.inner.size();
+    let asked = facts.inner.size() - canvas.size() + wanted;
+    let size = craft::behavior::placement::capped(asked, &monitor, frame, MIN_SIZE) + frame;
+    let area = monitor.work_px.map_or_else(
+        || monitor.points_at(scale),
+        |([x, y], [w, h])| {
+            let px = Rect::from_min_size(egui::pos2(x as f32, y as f32), vec2(w as f32, h as f32));
+            Rect::from_min_max(px.min / scale, px.max / scale)
+        },
+    );
+    let min = egui::pos2((area.max.x - size.x).min(outer.min.x).max(area.min.x), (area.max.y - size.y).min(outer.min.y).max(area.min.y));
+    host.set_outer(viewport, Rect::from_min_size(min, size))
 }
 
 /// Closes the floating window `id`: its own view goes, and its documents return to the docked tabs.
@@ -188,13 +256,29 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             // A second run of the body in one pass continues from the first run's view; the wrap rule
             // compares with the view the window started the pass with, so both runs file the same ask.
-            let (after, canvas, sampled) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
+            let (mut after, canvas, sampled) = document_window_canvas(app, ui, id, doc, view.clone(), focused);
             sampling_press |= sampled;
             if sampled {
                 sampling_viewport = ui.ctx().viewport_id();
             }
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
-            if wants_wrap(preference, &start, &after)
+            // Fit Screen and Fill Screen in a floating window size the window to the result, with the preference on
+            // or off: Fit Screen to the image fitted to the free area, Fill Screen to the free area (#18195).
+            let sized = asked_fit_or_fill(&start).and_then(|command| {
+                let free = free_canvas(ui.ctx(), canvas)?;
+                let drawn = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)?;
+                let fitted = fit_fill_view(command, &drawn, &start, canvas, free, &super::view_target(app, doc), ui.ctx().pixels_per_point());
+                // The window's size is the canvas's frame (rulers, scroll bars) around the image at the new zoom.
+                let mut framed = fitted;
+                framed.rect = drawn.rect;
+                let wanted = wrapped_canvas(&framed, doc_size, canvas);
+                Some((fitted, wanted))
+            });
+            if let Some((fitted, wanted)) = sized
+                && size_window_to(ui.ctx(), canvas, wanted)
+            {
+                after.set_from(&fitted, ui.ctx().pixels_per_point());
+            } else if wants_wrap(preference, &start, &after)
                 && let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)
             {
                 DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
@@ -598,6 +682,10 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
     });
     out
 }
+
+#[cfg(test)]
+#[path = "../zoom_fit_fill_floating_window_tests.rs"]
+mod zoom_fit_fill_floating_window_tests;
 
 #[cfg(test)]
 mod tests {
