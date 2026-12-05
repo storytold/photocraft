@@ -217,7 +217,9 @@ class TestTimes(unittest.TestCase):
             jobs, saved, error='is in_progress, not completed', log=COMPLETE_LOG, status='in_progress',
         )
         self.assertEqual(calls, 2)
-        result, calls = self.refresh(jobs, saved, log=COMPLETE_LOG, force=True, status='in_progress')
+        with patch.object(times.sys, 'stderr', io.StringIO()) as stderr:
+            result, calls = self.refresh(jobs, saved, log=COMPLETE_LOG, force=True, status='in_progress')
+            self.assertIn('run 123 is in_progress, not completed. Proceeding with --force.', stderr.getvalue())
         self.assertEqual(calls, 3)
         self.assertIn('bin\twindows\tphotocraft-engine\t1\t1.67\n', result)
         _, calls = self.refresh(
