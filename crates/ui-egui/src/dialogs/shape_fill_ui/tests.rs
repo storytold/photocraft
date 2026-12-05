@@ -129,7 +129,16 @@ fn tool_only_picker_works_without_a_document() {
     let b = app.session.tools.background;
     assert_eq!(color_picker_ui::hex([b[0], b[1], b[2]]), "#ff8800");
     // A picker for a shape layer still needs its document.
-    let target = ShapeTarget { which: Paint::Fill, layer: Some(LayerId(3)), document: Some(DocId(1)), tool: false, thumbnail: false, alpha: 1.0, solid: true };
+    let target = ShapeTarget {
+        which: Paint::Fill,
+        layer: Some(LayerId(3)),
+        document: Some(DocId(1)),
+        tool: false,
+        thumbnail: false,
+        alpha: 1.0,
+        solid: true,
+        stop: None,
+    };
     let dialog = color_picker_ui::open_for(&mut app, "Color Picker (Fill Color)", Srgba::from_rgb_array([1.0, 0.53, 0.0]), None, PickTarget::Shape(target));
     assert_eq!(ok(&mut app, dialog).unwrap_err(), "no document open");
 }

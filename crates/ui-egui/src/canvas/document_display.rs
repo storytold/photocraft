@@ -595,7 +595,7 @@ fn canvas_controls(
     space: &CanvasSpace,
     turned: &mut Option<CanvasView>,
     reported: &mut tools::BodyShown,
-) -> Option<(photocraft_doc::LayerId, photocraft_doc::Fill)> {
+) -> Option<(photocraft_doc::LayerId, photocraft_doc::LayerContent)> {
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let now = ui.input(|i| i.time);
     crate::distort_ui::show_in_canvas(app, ui, rect);
@@ -624,6 +624,8 @@ fn canvas_controls(
     crate::frame_tool::show(app, ui, rect);
     crate::shape_controls::show(app, ui);
     let live = crate::gradient_ui::live_overlay::show(app, ui, rect);
+    // A shape layer's gradient handles: the active layer is a shape here, so at most one of the two proposes.
+    let live = live.or(crate::gradient_ui::shape_overlay::show(app, ui, rect));
     crate::slice_ui::canvas_controls(ui, app, rect);
     crate::symmetry_ui::canvas_controls(ui, app, rect);
     if primary && app.session.active_index() == Some(host.idx) {

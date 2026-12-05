@@ -343,6 +343,14 @@ pub struct UiState {
     /// session's lists; kept for the session.
     #[serde(skip)]
     pub shape_gradient_state: PresetState<GradientRef>,
+    /// The shape chip Gradient tab open in a recent pass, whose paint the canvas shows handles for
+    /// (`gradient_ui::shape_overlay`).
+    #[serde(skip)]
+    pub(crate) shape_gradient_tab: Option<crate::gradient_ui::shape_overlay::GradientTab>,
+    /// The paint whose Gradient tab a shape chip opened last: the Gradient tool's handles on a shape
+    /// with two gradients edit it. `None` is the fill.
+    #[serde(skip)]
+    pub(crate) shape_gradient_paint: Option<crate::shape_fill_ui::Paint>,
     /// The arrow line (document id, layer id) whose arrowheads are the Line tool's default
     /// (Properties › Set as default): later edits to it are copied to the tool defaults too.
     #[serde(skip)]
@@ -588,6 +596,8 @@ impl Default for UiState {
             shape_stroke_open: false,
             paint_folders: PresetState::new(),
             shape_gradient_state: PresetState::new(),
+            shape_gradient_tab: None,
+            shape_gradient_paint: None,
             arrow_default: None,
             path_align_to: 0,
             direct_selection: Default::default(),

@@ -3,9 +3,9 @@ use super::{Document, PhotocraftApp};
 use photocraft_doc::LayerContent;
 use photocraft_engine::color_cmds::ColorExt;
 
-/// The gradient a tool proposes this pass, shown over the document before it is committed: the layer it fills and the
-/// fill (`gradient_ui::live_overlay::show`'s answer).
-pub(crate) type LiveProposal<'a> = Option<&'a (photocraft_doc::LayerId, photocraft_doc::Fill)>;
+/// The gradient a tool proposes this pass, shown over the document before it is committed: the layer and the content
+/// it would hold (`gradient_ui::live_overlay::show`'s fill, or `gradient_ui::shape_overlay::show`'s shape).
+pub(crate) type LiveProposal<'a> = Option<&'a (photocraft_doc::LayerId, photocraft_doc::LayerContent)>;
 
 fn buffer_to_image(buf: &photocraft_compose::Buffer) -> egui::ColorImage {
     // `buf.to_rgba8()` then `color_image`, fused: one parallel pass, no intermediate image.

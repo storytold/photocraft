@@ -138,6 +138,18 @@ pub(crate) struct ChipLibrary<'a> {
     default_gradient: photocraft_doc::Fill,
     /// The gradients the chips' editors produced this pass, fill then stroke.
     edited: [Option<photocraft_doc::Fill>; 2],
+    /// The colour stop whose Color well a chip's Gradient tab clicked this pass, and the chip.
+    stop_requested: Option<(ShapePaint, usize)>,
+    /// The chip whose Gradient tab was shown this pass.
+    gradient_tab: Option<ShapePaint>,
+}
+
+/// What the chips asked of their host this pass ([`ChipLibrary::requests`], for [`apply_requests`]).
+pub(crate) struct ChipRequests {
+    /// The colour stop whose Color well was clicked: the chip, the gradient it shows and the stop.
+    stop: Option<(ShapePaint, photocraft_doc::Fill, usize)>,
+    /// The chip whose Gradient tab is open.
+    gradient_tab: Option<ShapePaint>,
 }
 
 impl<'a> ChipLibrary<'a> {
@@ -152,7 +164,18 @@ impl<'a> ChipLibrary<'a> {
         current: [Option<photocraft_doc::Fill>; 2],
     ) -> Self {
         let default_gradient = gradients.default_fill();
-        ChipLibrary { recent, swatches, folders, gradients, gradient_state, current, default_gradient, edited: [None, None] }
+        ChipLibrary {
+            recent,
+            swatches,
+            folders,
+            gradients,
+            gradient_state,
+            current,
+            default_gradient,
+            edited: [None, None],
+            stop_requested: None,
+            gradient_tab: None,
+        }
     }
 
     /// The gradient chip `which` stands for: the one its editor produced this pass, else its own gradient, else the
@@ -163,6 +186,12 @@ impl<'a> ChipLibrary<'a> {
             .clone()
             .or_else(|| self.current[slot].clone().filter(|f| matches!(f, photocraft_doc::Fill::Gradient { .. })))
             .unwrap_or_else(|| self.default_gradient.clone())
+    }
+
+    /// What the chips asked of their host this pass: the colour stop a Gradient tab asked the Color Picker for, and
+    /// the chip whose Gradient tab is open.
+    pub(crate) fn requests(&self) -> ChipRequests {
+        ChipRequests { stop: self.stop_requested.map(|(which, index)| (which, self.gradient(which), index)), gradient_tab: self.gradient_tab }
     }
 }
 
@@ -175,23 +204,48 @@ fn slot(which: ShapePaint) -> usize {
 }
 
 /// The Fill or Stroke chip `which` with what `library` offers; a gradient edited in its Gradient tab is kept in the
-/// library for [`ChipLibrary::gradient`].
+/// library for [`ChipLibrary::gradient`], and a click on its selected stop's Color well for
+/// [`ChipLibrary::stop_requested`].
 pub(crate) fn decorate_chip<'c>(chip: PaintChip<'c>, which: ShapePaint, library: &'c mut ChipLibrary<'_>, ui: &mut egui::Ui) -> PaintChipOutput {
     let from = library.gradient(which);
     let default_preview = gradient_preview(&library.default_gradient);
-    let ChipLibrary { recent, swatches, folders, gradients, gradient_state, edited, .. } = library;
+    let ChipLibrary { recent, swatches, folders, gradients, gradient_state, edited, stop_requested, gradient_tab, .. } = library;
     let edited = &mut edited[slot(which)];
     let folders: &mut PresetState<SwatchKey> = folders;
     chip.recent(recent)
         .swatches(swatches, Bind::bound(folders))
         .full_picker(true)
         .gradient_editor(default_preview, move |ui: &mut egui::Ui| {
+            *gradient_tab = Some(which);
             // A second run in the same pass starts from what the first produced.
             let base = edited.clone().unwrap_or_else(|| from.clone());
-            let picked = crate::shape_gradient_ui::editor(ui, &base, gradients, Bind::bound(&mut **gradient_state))?;
+            let shown = crate::shape_gradient_ui::editor(ui, &base, gradients, Bind::bound(&mut **gradient_state));
+            if let Some(index) = shown.stop_requested {
+                *stop_requested = Some((which, index));
+            }
+            let picked = shown.fill?;
             let preview = gradient_preview(&picked);
             *edited = Some(picked);
             Some(preview)
         })
         .show(ui)
+}
+
+fn dialog_paint(which: ShapePaint) -> crate::shape_fill_ui::Paint {
+    match which {
+        ShapePaint::Stroke => crate::shape_fill_ui::Paint::Stroke,
+        _ => crate::shape_fill_ui::Paint::Fill,
+    }
+}
+
+/// Answers what the chips asked ([`ChipLibrary::requests`]): opens the Color Picker on the colour stop a Gradient tab
+/// asked for (a stop of shape `layer`'s paint, and of the next shape's colours too when `tool`), and has the canvas
+/// show the handles of the paint whose Gradient tab is open.
+pub(crate) fn apply_requests(app: &mut crate::PhotocraftApp, requests: ChipRequests, layer: Option<photocraft_doc::LayerId>, tool: bool) {
+    if let Some(which) = requests.gradient_tab {
+        crate::gradient_ui::shape_overlay::tab_shown(app, dialog_paint(which), layer);
+    }
+    if let Some((which, gradient, index)) = requests.stop {
+        let _ = crate::shape_fill_ui::open_stop(app, dialog_paint(which), layer, tool, &gradient, index);
+    }
 }

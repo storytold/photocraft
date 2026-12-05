@@ -24,6 +24,7 @@ mod bar;
 pub(crate) mod editor;
 pub(crate) mod live_overlay;
 mod properties_panel;
+pub(crate) mod shape_overlay;
 pub(crate) mod stops;
 pub(crate) mod tool;
 
@@ -37,6 +38,8 @@ mod editor_tests;
 mod live_overlay_tests;
 #[cfg(test)]
 mod right_click_during_drag_tests;
+#[cfg(test)]
+mod shape_overlay_tests;
 #[cfg(test)]
 mod tests;
 
@@ -185,21 +188,21 @@ fn keep_preview(app: &mut PhotocraftApp, key: u64, shown: Document) -> (Arc<Docu
 /// gradient widget proposes this pass (`live_overlay::show`'s answer, `None` when none does); it comes first, then the
 /// drag drawing a gradient, then an edit from the Properties or Gradient Editor panel. Nothing is kept for the next pass but
 /// the cached document of the last key.
-pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, Fill)>) -> Option<(Arc<Document>, u64)> {
+pub fn display_doc(app: &mut PhotocraftApp, idx: usize, live: Option<&(LayerId, LayerContent)>) -> Option<(Arc<Document>, u64)> {
     if app.session.active_index() != Some(idx) {
         return None;
     }
     let st = app.session.active()?;
     let (doc, revision) = (st.doc.clone(), st.revision);
-    if let Some((layer, fill)) = live
+    if let Some((layer, content)) = live
         && doc.layer(*layer).is_some()
     {
-        let key = preview_key(revision, &format!("{}{fill:?}", layer.0));
+        let key = preview_key(revision, &format!("{}{content:?}", layer.0));
         if let Some(cached) = cached_preview(app, key) {
             return Some(cached);
         }
         let mut shown = (*doc).clone();
-        shown.layer_mut(*layer)?.content = LayerContent::Fill(fill.clone());
+        shown.layer_mut(*layer)?.content = content.clone();
         return Some(keep_preview(app, key, shown));
     }
     let draw = &app.canvas_tools.gradient;
