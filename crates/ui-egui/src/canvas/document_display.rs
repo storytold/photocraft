@@ -567,8 +567,12 @@ fn layer_edge_shapes(view: &CanvasView, ppp: f32, edges: &craft::behavior::kurbo
         .collect()
 }
 
-/// The selection's marching ants.
+/// The selection's marching ants, or the selection a Selection Brush drag will commit as a tint in their place (#20340).
 fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usize, label: &str) {
+    if let Some(preview) = app.session.documents().get(idx).and_then(|st| crate::selection_brush_preview::live(app, st.doc.id)) {
+        RasterDisplay::new(format!("{label} Selection Brush preview"), &preview.source() as &dyn RasterSource).show_at(ui, rect);
+        return;
+    }
     let ants = ants_shown(app, idx);
     if let Some(state) = app.session.documents().get(idx) {
         let doc = state.doc.clone();
