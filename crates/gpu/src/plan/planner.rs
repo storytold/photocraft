@@ -1008,7 +1008,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::OuterGlow(g) = e {
-                let paint = self.glow_paint(g, anchor);
+                let paint = self.glow_paint(g, anchor, false);
                 // Match CPU exterior knockout: a see-through fill must not reveal the
                 // glow through its own shape. The shader applies m × (1 − alpha × k).
                 let see_through = 1.0 - layer.fill_opacity.clamp(0.0, 1.0);
@@ -1103,7 +1103,7 @@ impl<'a> Planner<'a> {
         }
         for &(i, e) in &rev {
             if let Effect::InnerGlow(g) = e {
-                let paint = self.glow_paint(g, anchor);
+                let paint = self.glow_paint(g, anchor, true);
                 l = self.paint(l, content, Cov::Map(map(i, 0), 0.0), &paint, g.common.blend, g.common.opacity, F_REL, clip, sb);
             }
         }
@@ -1395,9 +1395,9 @@ impl<'a> Planner<'a> {
         }
     }
 
-    fn glow_paint(&self, g: &'a Glow, anchor: (f64, f64)) -> Paint<'a> {
+    fn glow_paint(&self, g: &'a Glow, anchor: (f64, f64), inner: bool) -> Paint<'a> {
         match &g.paint {
-            FxPaint::Gradient(gradient) => Paint::GlowGradient(gradient, photocraft_compose::effects::glow_gradient_gain(g.range)),
+            FxPaint::Gradient(gradient) => Paint::GlowGradient(gradient, photocraft_compose::effects::glow_gradient_gain(g.range), inner),
             p => self.fx_paint(p, anchor),
         }
     }
@@ -1442,9 +1442,11 @@ impl<'a> Planner<'a> {
                 p.params[2][2] = 1.0;
                 p.lut = Some(gradient_rows(g));
             }
-            Paint::GlowGradient(g, gain) => {
-                // effects::paint_glow: the gradient at 1 - strength, opaque from 1 / gain.
+            Paint::GlowGradient(g, gain, whole_shape) => {
+                // effects::paint_glow: the gradient at 1 - strength, opaque from 1 / gain, or
+                // over the whole shape (p0.y = 1) for an inner glow.
                 p.params[0][0] = *gain;
+                p.params[0][1] = if *whole_shape { 1.0 } else { 0.0 };
                 p.params[2][2] = 4.0;
                 p.lut = Some(gradient_rows(g));
             }

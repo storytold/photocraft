@@ -358,3 +358,6 @@ mod inner_glow_noise_tests;
 mod stroke_partial_alpha_tests;
 #[cfg(test)]
 mod stroke_shape_burst_tests;
+
+#[cfg(test)]
+mod inner_glow_gradient_render_tests;

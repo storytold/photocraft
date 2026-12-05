@@ -6,8 +6,9 @@ pub(super) enum Paint<'a> {
     None,
     Color([f32; 3]),
     Gradient(&'a Gradient),
-    /// A glow's gradient with its opacity gain (`effects::paint_glow`).
-    GlowGradient(&'a Gradient, f32),
+    /// A glow's gradient with its opacity gain, and whether it colours the whole shape, as an
+    /// inner glow's does (`effects::paint_glow`).
+    GlowGradient(&'a Gradient, f32, bool),
     Pattern(&'a Pattern, Placement),
 }
 
