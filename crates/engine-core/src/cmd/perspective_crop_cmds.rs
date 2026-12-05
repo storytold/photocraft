@@ -32,14 +32,14 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-const CMD: &str = "image.perspectiveCrop";
+pub(crate) const CMD: &str = "image.perspectiveCrop";
 /// The largest output side (the `file.new`, Canvas Size and Crop limit).
-const MAX_SIDE: u32 = 300_000;
+pub(crate) const MAX_SIDE: u32 = 300_000;
 /// Corner coordinates beyond this are refused (far past any canvas).
 const MAX_COORD: f64 = 1e7;
 /// The highest resolution (ppi) the crop may set: the Perspective Crop resolution field's limit
 /// (#11977).
-const MAX_RESOLUTION: f64 = 29_999.999;
+pub(crate) const MAX_RESOLUTION: f64 = 29_999.999;
 
 /// The reference's alert when the document holds a layer the tool can't map (#11799): an alert with
 /// only an OK button on the tool's first press. The UI shows this text through `tl!` (English is
@@ -145,12 +145,12 @@ fn out_size(p: &Value, q: &[[f64; 2]; 4], center: [f64; 2]) -> Result<(u32, u32)
     Ok((px(w)?, px(h)?))
 }
 
-fn resolution(p: &Value) -> Result<Option<f32>> {
+fn resolution(p: &Value, max: f64) -> Result<Option<f32>> {
     match p.get("resolution") {
         None | Some(Value::Null) => Ok(None),
         Some(v) => {
-            let r = v.as_f64().filter(|r| r.is_finite() && (1.0..=MAX_RESOLUTION).contains(r));
-            Ok(Some(r.ok_or_else(|| bad(format!("`resolution` = {v} must be a number of pixels per inch from 1 to {MAX_RESOLUTION}")))? as f32))
+            let r = v.as_f64().filter(|r| r.is_finite() && (1.0..=max).contains(r));
+            Ok(Some(r.ok_or_else(|| bad(format!("`resolution` = {v} must be a number of pixels per inch from 1 to {max}")))? as f32))
         }
     }
 }
@@ -323,10 +323,21 @@ fn map_samplers(points: &[[f64; 2]], h: &Homography, (w, ht): (u32, u32)) -> Vec
 }
 
 fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
+    let recorded;
+    let (p, max_resolution) = if p.get(crate::atn_cmds::CROP_SOURCE).is_some() {
+        if s.recording.playing == 0 {
+            return Err(bad("a recorded Perspective Crop descriptor may only run during action playback"));
+        }
+        let dpi = s.active().ok_or(EngineError::NoDocument)?.doc.resolution_dpi;
+        recorded = crate::atn_cmds::crop_playback_params(p, f64::from(dpi)).ok_or_else(|| bad("unsupported recorded Perspective Crop settings"))?;
+        (&recorded, crate::atn_cmds::CROP_MAX_RESOLUTION)
+    } else {
+        (p, MAX_RESOLUTION)
+    };
     let q = corners(p)?;
     let center = crop_center(p, s.active().map(|d| d.doc.as_ref()))?;
     let (w, h) = out_size(p, &q, center)?;
-    let res = resolution(p)?;
+    let res = resolution(p, max_resolution)?;
     let interp = interpolation(p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     // #11799: what the reference answers with an alert, it answers before it touches anything: no
