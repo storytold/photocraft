@@ -1220,6 +1220,9 @@ mod zoom_keys_floating_active_document_tests;
 mod zoom_mode_tests;
 
 #[cfg(test)]
+mod control_ui_pointer_zoom_tests;
+
+#[cfg(test)]
 mod red_eye_context_menu_tests;
 
 #[cfg(test)]
