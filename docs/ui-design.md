@@ -68,7 +68,9 @@ by itself yet; those rows are items of #20806.
   with a colon.
 - **Every control has a visible label** in the label column: a word (Mode, Fill), a short word
   (`LabelKind::Short`) or a glyph (`LabelKind::Glyph`: W, H, X, Y). The accessible name starts with the visible
-  label, so a `Short` label is only for a name that begins with it. A row leaves its label out
+  label. The one exception is a short word that another control in the window already uses as its name: the
+  colour-mode dropdown shows "Mode" but is named "Color Mode", because the options bar's blend dropdown is
+  "Mode". The name must still contain the visible word. A row leaves its label out
   (`LabelKind::Hidden`, keeping the column) only when it continues the row above, as the bit-depth dropdown
   under Mode does.
 - **One label column per section:** put the section's rows in a `FieldGroup`, which makes every beside label as
