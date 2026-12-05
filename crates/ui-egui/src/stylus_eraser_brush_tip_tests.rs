@@ -175,3 +175,23 @@ fn tools_page_exposes_the_default_off_preference_and_cancel_keeps_it_off() {
     h.run_steps(3);
     assert!(!h.state().session.prefs().tools.erase_with_brush_tip_on_stylus_eraser);
 }
+
+#[test]
+fn stylus_eraser_cursor_matches_projected_stroke_tip() {
+    for enabled in [false, true] {
+        let mut app = app(enabled);
+        crate::tools::brush_cursor::sync_tip(&mut app);
+        let painting_key = app.brush_tip.as_ref().unwrap().0.clone();
+        end(&mut app, true);
+        let eraser = (*app.session.tools.brush).clone();
+        crate::tools::brush_cursor::sync_tip(&mut app);
+        let (key, tip) = app.brush_tip.as_ref().unwrap();
+        let stroke = if enabled { resolved(&app) } else { eraser.clone() };
+        assert_eq!(tip.diameter, f64::from(stroke.size), "cursor diameter must match the stylus eraser stroke");
+        assert_eq!(*key == painting_key, enabled, "cursor outline must use the projected geometry only when enabled");
+        assert_eq!(*app.session.tools.brush, eraser);
+        end(&mut app, false);
+        crate::tools::brush_cursor::sync_tip(&mut app);
+        assert!(app.brush_tip.as_ref().unwrap().0 == painting_key);
+    }
+}
