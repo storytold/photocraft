@@ -248,7 +248,11 @@ impl SavedPrefsExt for Session {
     }
 
     fn saved_prefs(&self) -> SavedPrefs {
-        SavedPrefs { prefs: self.prefs().clone(), color_settings: self.color().settings.clone(), presets: self.presets().to_saved_json(self) }
+        // As the file holds them, without nulls (`strip_nulls`): otherwise the store, which loaded
+        // them from the file, never finds them equal and every launch rewrites the file.
+        let mut presets = self.presets().to_saved_json(self);
+        strip_nulls(&mut presets);
+        SavedPrefs { prefs: self.prefs().clone(), color_settings: self.color().settings.clone(), presets }
     }
 
     fn set_saved_prefs(&mut self, saved: SavedPrefs) -> Vec<InvalidPref> {

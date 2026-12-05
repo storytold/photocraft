@@ -824,3 +824,18 @@ fn a_library_the_settings_file_leaves_out_loads_as_the_built_in_set() {
     assert_eq!(s.presets().shapes, crate::session().presets().shapes);
     assert_eq!(s.presets().gradients, crate::session().presets().gradients);
 }
+
+/// The settings store compares what it loaded from the file with what the session hands it: a null
+/// the file can't hold would make them differ and every launch rewrite an unchanged file.
+#[test]
+fn the_saved_presets_hold_no_null() {
+    fn has_null(v: &Value) -> bool {
+        match v {
+            Value::Null => true,
+            Value::Array(items) => items.iter().any(has_null),
+            Value::Object(m) => m.values().any(has_null),
+            _ => false,
+        }
+    }
+    assert!(!has_null(&crate::session().saved_prefs().presets));
+}
