@@ -50,8 +50,7 @@ pub(crate) fn options_bar(app: &PhotocraftApp) -> u64 {
     // A canvas gesture's start and end change what the bar enables (the symmetry menu's Transform entry), and ⇧ held
     // over the canvas the mode a marquee shows (#18124): a key held there is no input to the bar. The Selection
     // Brush's Enter asks the bar's Opacity field to take the keyboard (#20341).
-    let gesture =
-        (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), app.ui.focus_selection_brush_opacity);
+    let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), app.ui.focus_selection_brush_opacity);
     let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and

@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use craft::behavior::geometry::{Constraint, SelectionOperation};
 use craft::behavior::quantity::Reader;
-use craft::behavior::{IconId, NumberCodec, PixelSize};
+use craft::behavior::{DocKey, IconId, NumberCodec, PixelSize};
 use craft::color_ui::ui::{SampleSize, SampleSizeSelect};
 use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
@@ -423,6 +423,9 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     select_and_mask(app, ui);
 }
 
+/// The Selection Brush's Opacity field, which its Enter puts the keyboard in (#20341).
+const SELECTION_BRUSH_OPACITY: DocKey = DocKey::new("photocraft.selection-brush-opacity");
+
 /// The Selection Brush (#16848): Add and Subtract (no New, no Intersect; Subtract is greyed while
 /// there is no selection), Opacity 1-100 % with a pop-up slider, then the brush field, whose picker
 /// holds Size and Hardness alone. Opacity, Size and Hardness are the tool's own brush, kept per tool.
@@ -438,13 +441,16 @@ fn selection_brush(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     divider(ui);
     let mut opacity = (app.session.tools.brush.opacity * 100.0).round();
-    let focus = std::mem::take(&mut app.ui.focus_selection_brush_opacity);
+    let focus = app.ui.focus_selection_brush_opacity;
     let out = crate::tools::option_cells::number(label("Opacity"), Bind::bound(&mut opacity), 1.0..=100.0)
         .whole()
         .unit("%")
         .popup_slider()
-        .take_focus(focus)
+        .take_focus(SELECTION_BRUSH_OPACITY, focus)
         .show(ui);
+    if out.focused {
+        app.ui.focus_selection_brush_opacity = false;
+    }
     super::edit_brush(app, &out.events.map(|percent| percent / 100.0), |b, v| b.opacity = v);
     if let Some(alert) = &out.out_of_range {
         crate::tools::option_cells::range_alert(app, ui, alert);
