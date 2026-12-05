@@ -419,6 +419,12 @@ fn stack_mode(s: &mut Session, p: &Value, mode: Option<StackMode>) -> Result<Val
     Ok(json!({"stackMode": mode.map(StackMode::id)}))
 }
 
+/// The Stack Mode entries need the smart object to be the only selected layer (#18294).
+fn stack_mode_enabled(s: &Session) -> Enabled {
+    has_smart(s)?;
+    if s.active().is_some_and(|d| d.selected_layers().len() > 1) { Err("more than one layer is selected".into()) } else { Ok(()) }
+}
+
 macro_rules! stack_spec {
     ($id:literal, $label:literal, $mode:expr) => {
         CommandSpec {
@@ -427,7 +433,7 @@ macro_rules! stack_spec {
             menu: &["Layer", "Smart Objects", "Stack Mode"],
             shortcut: None,
             params: r##"{"layer":id?}"##,
-            enabled: has_smart,
+            enabled: stack_mode_enabled,
             run: |s, p| stack_mode(s, p, $mode),
             journal: true,
         }
@@ -1205,6 +1211,8 @@ mod scale_effects_multi_select_tests;
 mod scale_effects_noop_tests;
 #[cfg(test)]
 mod stack_mode_history_tests;
+#[cfg(test)]
+mod stack_mode_selection_tests;
 #[cfg(test)]
 mod tests;
 
