@@ -179,3 +179,27 @@ fn the_access_tree_and_the_control_channel_report_the_picker() {
     h.run_steps(4);
     assert!(picker(&h).is_none());
 }
+
+/// The control channel applies a row as docs/control-protocol.md says: `ui.click {label}` with the row's accessible
+/// name, `<preset>, <tool>`, clicks it through its own action.
+#[test]
+fn the_control_channel_applies_a_row_by_its_accessible_name() {
+    let mut h = harness(Tool::Gradient);
+    let ctx = h.ctx.clone();
+    craft::ui::runtime::windows::WindowHost::of(&ctx).keep_access_trees();
+    let call = |h: &mut H, method: &str, params: Value| {
+        let (req, _rx) = crate::control::ControlRequest::new(method, params.clone());
+        crate::control::handle(h.state_mut(), &ctx, &req)
+    };
+    assert!(matches!(call(&mut h, "ui.set", json!({"toolPresetPicker": true})), crate::control::Reply::Done(_)));
+    h.run_steps(4);
+    let before = gradient_style(&h);
+    match call(&mut h, "ui.click", json!({"label": "Reflected Gradient, Gradient Tool"})) {
+        crate::control::Reply::AfterInput => {}
+        crate::control::Reply::Done(v) => panic!("ui.click by the row's name was refused: {v}"),
+        _ => panic!("ui.click: expected to wait for input"),
+    }
+    h.run_steps(4);
+    assert_ne!(gradient_style(&h), before, "the preset applied");
+    assert!(picker(&h).is_some(), "the picker stays open");
+}
