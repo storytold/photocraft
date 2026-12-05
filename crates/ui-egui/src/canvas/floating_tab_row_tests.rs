@@ -166,3 +166,24 @@ fn a_tab_torn_off_a_floating_window_opens_under_the_pointer() {
     assert!(placed.min.distance(under_pointer) < 1.0, "the window opens under the pointer: {:?}, want {under_pointer:?}", placed.min);
     assert!(placed.min.distance(from_main) > 1.0, "not offset by the main window's origin");
 }
+
+/// A floating row's menu pick runs after the pass's other closes: a document closed before it shifts the places of the
+/// ones after it, and the queued Close still closes the document its menu was opened for, not the one now in its place.
+#[test]
+fn a_queued_tab_menu_close_closes_its_own_document_after_an_earlier_close() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for name in ["A", "B", "C", "D"] {
+        app.run("file.new", json!({"width": 8, "height": 8, "name": name})).unwrap();
+    }
+    let ctx = app.ctx().clone();
+    let id = |app: &PhotocraftApp, name: &str| app.session.documents().iter().find(|st| st.doc.name == name).map(|st| st.doc.id);
+    let c = id(&app, "C").expect("C is open");
+    let close = crate::canvas::tabs::tab_context_items(c, 0, 1, false).iter().position(|(label, ..)| *label == "Close").expect("the menu has Close");
+    // The pass's earlier close: A goes, and C moves up a place.
+    let a = app.session.documents().iter().position(|st| st.doc.name == "A").expect("A is open");
+    crate::menus::invoke(&mut app, &ctx, "file.close", json!({"document": a})).expect("A closes");
+    super::super::tabs::run_tab_menu_row(&mut app, &ctx, c, close);
+    assert!(id(&app, "C").is_none(), "the queued Close closed C");
+    assert!(id(&app, "D").is_some(), "and not D, which now stands where C stood");
+    assert!(id(&app, "B").is_some(), "nor B");
+}

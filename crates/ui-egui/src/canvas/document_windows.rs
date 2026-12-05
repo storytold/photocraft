@@ -262,8 +262,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for row in tab_rows {
         let _ = super::tabs::apply(app, ui.ctx(), row);
     }
-    for (command, params) in tab_commands {
-        super::tabs::run(app, ui.ctx(), command, params);
+    // A queued pick names its document, and its row is built for where that document stands after the closes above.
+    for (doc, row) in tab_commands {
+        super::tabs::run_tab_menu_row(app, ui.ctx(), doc, row);
     }
     // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
     for id in closed {
