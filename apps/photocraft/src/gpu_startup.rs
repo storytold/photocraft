@@ -13,9 +13,10 @@
 //!
 //! The choice that worked is remembered in `performance.gpuBackend` (Preferences › Performance,
 //! where it can be reset). With `auto`, Intel and Qualcomm (Windows on ARM) adapters on Windows
-//! use DX12, and when DXGI lists an Intel adapter the instance leaves Vulkan out, so the first
-//! start doesn't load the Intel Vulkan driver either. `WGPU_BACKEND` still overrides everything,
-//! and `--safe-gpu` forces the CPU path for one launch.
+//! use DX12. A complete DXGI scan without Intel skips the temporary DX12 probe; finding Intel
+//! or a scan error retains wgpu's capability-filtered probe. When that probe lists Intel, the
+//! instance leaves Vulkan out, so the first start doesn't load the Intel Vulkan driver either.
+//! `WGPU_BACKEND` still overrides everything, and `--safe-gpu` forces the CPU path for one launch.
 //!
 //! "CPU" composites on the CPU and draws the window with a software adapter where the platform
 //! has one (WARP on Windows, llvmpipe over GL elsewhere). On Linux a GL adapter that can't present
@@ -220,9 +221,66 @@ pub fn windows_auto_backends(plan: &Plan, os: Os, dx12_vendors: impl FnOnce() ->
     (auto && dx12_vendors().contains(&INTEL)).then_some(wgpu::Backends::DX12 | wgpu::Backends::GL)
 }
 
-/// The PCI vendor ids of the DX12 adapters, from a DX12-only instance (DXGI, no Vulkan driver)
-/// with `desc`'s flags and backend options (the shader compiler from [`dx12_compiler`]).
+/// Vendor evidence for [`windows_auto_backends`], which only needs to know whether Intel is
+/// present. A complete DXGI scan without Intel can skip the expensive D3D12 capability probe.
+/// When Intel is present or the scan fails, keep wgpu's filtering (including legacy Intel GPUs)
+/// and the original compiler/flags: raw DXGI presence does not imply a usable DX12 adapter.
 fn dx12_vendors(desc: &wgpu::InstanceDescriptor) -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        dx12_vendors_after_scan(dxgi_has_intel(), || wgpu_dx12_vendors(desc))
+    }
+    #[cfg(not(windows))]
+    {
+        wgpu_dx12_vendors(desc)
+    }
+}
+
+/// Skip `probe` only when the DXGI scan successfully rules Intel out.
+///
+/// The empty result is evidence that Intel is absent, not a complete adapter list. Intel or
+/// an inconclusive scan calls `probe` exactly once and returns its capability-filtered list
+/// unchanged, so legacy Intel adapters keep the original backend decision.
+#[cfg(any(windows, test))]
+fn dx12_vendors_after_scan<E>(intel: Result<bool, E>, probe: impl FnOnce() -> Vec<u32>) -> Vec<u32> {
+    match intel {
+        Ok(false) => Vec::new(),
+        Ok(true) | Err(_) => probe(),
+    }
+}
+
+/// Read vendor IDs until Intel is found, the first error occurs, or the scan completes.
+///
+/// `Ok(false)` requires successful exhaustion, including an empty scan. `Ok(true)` and `Err`
+/// both retain the original probe, so neither needs to inspect later adapters. Errors after
+/// earlier non-Intel entries must not become a partial list that re-enables Vulkan.
+#[cfg(any(windows, test))]
+fn has_intel_vendor<E>(vendors: impl IntoIterator<Item = Result<u32, E>>) -> Result<bool, E> {
+    for vendor in vendors {
+        if vendor? == INTEL {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Query DXGI vendor IDs without creating a D3D12 device or loading a Vulkan driver.
+///
+/// Factory, enumeration and descriptor failures propagate to the original wgpu probe. The
+/// winsafe iterator treats only `DXGI_ERROR_NOT_FOUND` as successful end-of-enumeration; its
+/// other failures remain errors. COM handles are released when the scan returns.
+#[cfg(windows)]
+fn dxgi_has_intel() -> Result<bool, winsafe::co::HRESULT> {
+    use winsafe::prelude::{dxgi_IDXGIAdapter1, dxgi_IDXGIFactory1};
+    let factory = winsafe::CreateDXGIFactory1()?;
+    has_intel_vendor(factory.EnumAdapters1().map(|adapter| Ok(adapter?.GetDesc1()?.VendorId)))
+}
+
+/// Run the original capability-filtered DX12 probe with the caller's flags and compiler.
+///
+/// Raw DXGI presence does not prove that wgpu can use an adapter (e.g. legacy Intel Haswell).
+/// This fallback preserves that filtering and never creates a Vulkan instance.
+fn wgpu_dx12_vendors(desc: &wgpu::InstanceDescriptor) -> Vec<u32> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,
         flags: desc.flags,
@@ -531,43 +589,16 @@ impl Sentinel {
     }
 }
 
-/// The Linux display-server preference (`performance.linuxDisplayServer`) from the preferences
-/// file, read before the window opens; `Auto` when the file or value is missing or unknown.
-#[cfg(any(target_os = "linux", test))]
-pub fn read_display_server(path: Option<&Path>) -> photocraft_engine::prefs::LinuxDisplayServer {
-    read_performance(path).map(|performance| performance.linux_display_server).unwrap_or_default()
+/// The backend and rendering mode Preferences › Performance asks for, read before the window
+/// opens: an explicit Rendering Mode, else the one older settings imply (`useGpu`, `gpuBackend`).
+pub fn rendering_prefs(performance: &photocraft_engine::prefs::Performance) -> (GpuBackend, RenderingMode) {
+    (performance.gpu_backend, performance.effective_rendering_mode())
 }
 
-/// The preferences file's Performance section, read as the app reads it: a value of the wrong
-/// type keeps its default without resetting the others. `None` without a file or section.
-fn read_performance(path: Option<&Path>) -> Option<photocraft_engine::prefs::Performance> {
-    let v: Value = path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    v.get("performance").cloned().map(photocraft_engine::prefs::read_section)
-}
-
-/// Preferences › Performance › Graphics Adapter (`performance.gpuAdapter`), read before the window
-/// opens; empty (automatic) when the file or value is missing or not text.
-pub fn read_gpu_adapter(path: Option<&Path>) -> String {
-    read_performance(path).map(|performance| performance.gpu_adapter.chars().take(256).collect()).unwrap_or_default()
-}
-
-/// Preferences › Performance › Low-Latency Drawing (`performance.lowLatencyDrawing`, off unless
-/// turned on), read before the window opens: it picks the surface's present mode.
-pub fn read_low_latency(path: Option<&Path>) -> bool {
-    let v: Value = path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let default = photocraft_engine::prefs::Preferences::default().performance.low_latency_drawing;
-    v.get("performance").and_then(|p| p.get("lowLatencyDrawing")).and_then(Value::as_bool).unwrap_or(default)
-}
-
-/// Read the policy leniently at startup, including old settings without renderingMode.
-pub fn read_rendering_prefs(path: Option<&Path>) -> (GpuBackend, RenderingMode) {
-    let v: Value = path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let perf = v.get("performance");
-    let backend = perf.and_then(|p| p.get("gpuBackend")).and_then(Value::as_str).and_then(GpuBackend::parse).unwrap_or_default();
-    let use_gpu = perf.and_then(|p| p.get("useGpu")).and_then(Value::as_bool).unwrap_or(true);
-    let explicit = perf.and_then(|p| p.get("renderingMode")).and_then(Value::as_str).and_then(RenderingMode::parse);
-    let mode = explicit.unwrap_or(if !use_gpu || backend == GpuBackend::Cpu { RenderingMode::Cpu } else { RenderingMode::Auto });
-    (backend, mode)
+/// Preferences › Performance › Graphics Adapter, read before the window opens; empty (automatic)
+/// when none is chosen.
+pub fn gpu_adapter(performance: &photocraft_engine::prefs::Performance) -> String {
+    performance.gpu_adapter.chars().take(256).collect()
 }
 
 #[cfg(test)]

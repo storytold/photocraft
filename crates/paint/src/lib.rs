@@ -45,14 +45,17 @@ pub use mixer::MixerSettings;
 pub use render::{BrushContext, StrokeRenderer, UnionLive, grid_center, grid_square, render_stroke, render_stroke_clipped};
 pub use tile::{GrayTile, StoredTile};
 
-/// One input sample. Missing stylus data defaults to "mouse": full pressure, no tilt/rotation.
+/// One input sample. Missing stylus data paints at full pressure unless Brush Pose supplies it.
+/// `new` and `Default` retain explicitly supplied pressure; use `without_pressure` for a mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(from = "StrokePointData", into = "StrokePointData")]
 pub struct StrokePoint {
     pub x: f64,
     pub y: f64,
-    /// 0..1, 1 for mouse.
+    /// 0..1, with 1 as the fallback when pressure is absent.
     pub pressure: f32,
+    /// Whether `pressure` was supplied, rather than the fallback for an input without pen data.
+    pub pressure_present: bool,
     /// Degrees -90..90 (W3C Pointer Events `tiltX`/`tiltY`).
     pub tilt_x: f32,
     pub tilt_y: f32,
@@ -66,13 +69,81 @@ pub struct StrokePoint {
 
 impl Default for StrokePoint {
     fn default() -> Self {
-        Self { x: 0.0, y: 0.0, pressure: 1.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, wheel: 1.0, time: 0.0 }
+        Self { x: 0.0, y: 0.0, pressure: 1.0, pressure_present: true, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, wheel: 1.0, time: 0.0 }
     }
 }
 
 impl StrokePoint {
+    /// A sample with explicitly supplied pressure, including a pen reporting exactly 1.
     pub fn new(x: f64, y: f64, pressure: f32) -> Self {
         Self { x, y, pressure, ..Default::default() }
+    }
+
+    /// A sample without pen pressure. Brush Pose can supply its pressure when enabled.
+    pub fn without_pressure(x: f64, y: f64) -> Self {
+        Self { x, y, pressure_present: false, ..Default::default() }
+    }
+}
+
+// Keep pressure and its provenance independent: an absent sample can still carry a numeric value.
+// Ordinary mouse pressure may omit the fallback 1; a false marker preserves its absence on replay.
+// A present `null` pressure remains invalid.
+#[derive(Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct StrokePointData {
+    x: f64,
+    y: f64,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present_pressure")]
+    pressure: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pressure_present: Option<bool>,
+    tilt_x: f32,
+    tilt_y: f32,
+    rotation: f32,
+    wheel: f32,
+    time: f64,
+}
+
+fn present_pressure<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    f32::deserialize(d).map(Some)
+}
+
+impl Default for StrokePointData {
+    fn default() -> Self {
+        // Neutral provenance infers from pressure; missing stylus wheel retains its legacy 1.
+        Self { x: 0.0, y: 0.0, pressure: None, pressure_present: None, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, wheel: 1.0, time: 0.0 }
+    }
+}
+
+impl From<StrokePointData> for StrokePoint {
+    fn from(p: StrokePointData) -> Self {
+        Self {
+            x: p.x,
+            y: p.y,
+            pressure: p.pressure.unwrap_or(1.0),
+            pressure_present: p.pressure_present.unwrap_or(p.pressure.is_some()),
+            tilt_x: p.tilt_x,
+            tilt_y: p.tilt_y,
+            rotation: p.rotation,
+            wheel: p.wheel,
+            time: p.time,
+        }
+    }
+}
+
+impl From<StrokePoint> for StrokePointData {
+    fn from(p: StrokePoint) -> Self {
+        Self {
+            x: p.x,
+            y: p.y,
+            pressure: (p.pressure_present || p.pressure != 1.0).then_some(p.pressure),
+            pressure_present: (!p.pressure_present).then_some(false),
+            tilt_x: p.tilt_x,
+            tilt_y: p.tilt_y,
+            rotation: p.rotation,
+            wheel: p.wheel,
+            time: p.time,
+        }
     }
 }
 
@@ -109,6 +180,9 @@ pub struct Dab {
     /// Mixer Brush multipliers of Wet and Mix (Transfer › Wetness/Mix Jitter), 1 = as set.
     pub wet: f32,
     pub mix: f32,
+    /// The pen pressure at this dab (0..1, 1 for an input without pen data), for effects whose
+    /// own setting follows it, like Color Replacement's Tolerance control (#17786).
+    pub pressure: f32,
 }
 
 impl Dab {
@@ -130,6 +204,7 @@ impl Dab {
             proj_scale: 1.0,
             wet: 1.0,
             mix: 1.0,
+            pressure: 1.0,
         }
     }
 }
@@ -412,6 +487,44 @@ mod airbrush_rate_tests;
 mod brush_tests;
 #[cfg(test)]
 mod mixer_click_empty_layer_tests;
+#[cfg(test)]
+mod mixer_load_supply_tests;
 
 #[cfg(test)]
 mod smoothing_catch_up_default_tests;
+
+#[cfg(test)]
+mod brush_texture_hard_mix_tests;
+
+#[cfg(test)]
+mod brush_texture_depth_fade_tests;
+
+#[cfg(test)]
+mod brush_spacing_elliptic_tip_tests;
+
+#[cfg(test)]
+mod brush_pose_no_pen_tests;
+
+#[cfg(test)]
+mod brush_flip_jitter_tests;
+
+#[cfg(test)]
+mod brush_roundness_jitter_tests;
+
+#[cfg(test)]
+mod brush_spacing_fade_size_tests;
+
+#[cfg(test)]
+mod brush_noise_strength_tests;
+
+#[cfg(test)]
+mod brush_size_fade_end_tests;
+
+#[cfg(test)]
+mod brush_wet_edges_profile_tests;
+
+#[cfg(test)]
+mod pressure_toggle_override_tests;
+
+#[cfg(test)]
+mod symmetry_diagonal_angle_tests;
