@@ -587,10 +587,21 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         .filter(|key| !BATCH_FORM_KEYS.contains(key) || (*key == "set" && sets.is_empty()))
         .map(str::to_owned)
         .collect();
+    // A recorded step with no set names an action outside any set: its editor opens on None, which
+    // sends no set, instead of on the selected action's set (#20048). Record Again selects the
+    // owner step, whose set would otherwise turn the step into a lookup in the wrong set.
+    let recorded_without_set = recorded.is_some_and(|values| values.get("set").is_none_or(Value::is_null));
+    let (set_options, set) = if recorded_without_set {
+        let mut options = vec![(NO_SET.to_owned(), Label::from(tl!("None")))];
+        options.extend(named(&sets));
+        (options, Some(NO_SET.to_owned()))
+    } else {
+        (named(&sets), set)
+    };
     let mut rows = Vec::new();
     // The Set dropdown picks between same-named actions; an action outside any set has none.
     if !sets.is_empty() {
-        rows.push(Param::new("set", tl!("Set"), ParamKind::choice(named(&sets), set)));
+        rows.push(Param::new("set", tl!("Set"), ParamKind::choice(set_options, set)));
     }
     rows.extend([
         choice("action", tl!("Action"), named(&names), &name),
@@ -618,6 +629,16 @@ fn batch_form(app: &PhotocraftApp, dir: &str, recorded: Option<&Value>) -> Optio
         batch_errors_row(&unowned),
     ]);
     Some((rows, DialogFields::new()))
+}
+
+/// The Set row's "None": the step names an action outside any set, so no set is sent.
+const NO_SET: &str = "";
+
+/// The Batch form sends no `set` for its None choice (#20048).
+pub(crate) fn batch_set_params(map: &mut serde_json::Map<String, Value>) {
+    if map.get("set").and_then(Value::as_str) == Some(NO_SET) {
+        map.remove("set");
+    }
 }
 
 /// The keys the Batch form's own rows hold.
