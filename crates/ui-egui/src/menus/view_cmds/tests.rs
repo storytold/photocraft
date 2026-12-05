@@ -391,6 +391,9 @@ fn type_menu_checkmarks_follow_the_layer() {
     menu(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
     assert_eq!(checked(&app, "type.openType.fractions"), Some(true));
     assert_eq!(checked(&app, "type.openType.standardLigatures"), Some(true));
+    assert_eq!(checked(&app, "type.openType.justificationAlternates"), Some(false));
+    menu(&mut app, &ctx, "type.openType.justificationAlternates", json!({})).unwrap();
+    assert_eq!(checked(&app, "type.openType.justificationAlternates"), Some(true));
     assert_eq!(checked(&app, "type.orientation.horizontal"), Some(true));
 }
 

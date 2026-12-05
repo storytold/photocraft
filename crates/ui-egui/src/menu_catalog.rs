@@ -487,6 +487,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Type", "OpenType"], "Ornaments", None, "type.openType.ornaments"),
     (&["Type", "OpenType"], "Ordinals", None, "type.openType.ordinals"),
     (&["Type", "OpenType"], "Fractions", None, "type.openType.fractions"),
+    (&["Type", "OpenType"], "Justification Alternates", None, "type.openType.justificationAlternates"),
     (&["Type", "OpenType", "Numerals"], "Default", None, "type.openType.numerals.default"),
     (&["Type", "OpenType", "Numerals"], "Lining", None, "type.openType.numerals.lining"),
     (&["Type", "OpenType", "Numerals"], "Oldstyle", None, "type.openType.numerals.oldstyle"),
