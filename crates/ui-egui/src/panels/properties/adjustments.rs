@@ -1,5 +1,5 @@
 //! The Adjustments panel: a grid of one-click adjustment layers. Also the Properties panel menu's adjustment entries
-//! (#19661): for a Vibrance layer, Auto-Select Parameter and Reset <kind>, before the dock's own rows.
+//! (#19661): for a Vibrance layer, Auto-Select Parameter and Reset Color and vibrance, before the dock's own rows.
 
 use std::sync::Arc;
 
@@ -31,7 +31,7 @@ pub(crate) enum PropertiesCommand {
     AutoSelectParameter,
 }
 
-/// The engine command of the menu's Reset <kind>: the layer's values back to its kind's defaults.
+/// The engine command of the menu's Reset Color and vibrance: the layer's values back to its kind's defaults.
 pub(crate) const RESET: &str = "layer.resetAdjustment";
 
 /// Where Auto-Select Parameter is kept across sessions (off until turned on).
@@ -56,7 +56,7 @@ fn vibrance_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     }
 }
 
-/// The menu's rows for a Vibrance layer: Auto-Select Parameter, a separator, Reset <kind>; none for another target.
+/// The menu's rows for a Vibrance layer: Auto-Select Parameter, a separator, Reset Color and vibrance; none for another target.
 pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     if vibrance_layer(app).is_none() {
         return Vec::new();
@@ -64,25 +64,20 @@ pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     vec![PanelRow::Command(CommandRef::from(PropertiesCommand::AutoSelectParameter)), PanelRow::Separator, PanelRow::Command(CommandRef::new(RESET))]
 }
 
-/// "Reset Vibrance": the Reset entry's title for an adjustment labelled `kind`, translated.
-fn reset_title(kind: &str) -> String {
-    crate::i18n::fmt(tl!("Reset {kind}"), &[("kind", tl!(kind))])
-}
-
 /// The states of the menu's entries, after the mask entries' (`mask_states`), while a Vibrance layer shows: Auto-Select
 /// Parameter is checked while on; Reset is greyed while the layer holds its kind's defaults, as the engine command is.
 /// Derived under the panel's `name` from what they read.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str, mask_states: impl FnOnce() -> Arc<SourceStates>) -> Arc<SourceStates> {
     let mask = app.session.active().and_then(|s| s.doc.layer(s.active_layer?)).is_some_and(|l| crate::mask_props_ui::targeted(app, l));
-    let shown = vibrance_layer(app).map(|(id, adj)| (id.0, adj.label().to_string()));
+    let shown = vibrance_layer(app).map(|(id, _)| id);
     let resettable = shown.is_some() && app.session.is_enabled(RESET);
     let auto = auto_select(app.ctx());
-    let facts = (mask, shown.clone(), resettable, auto, crate::i18n::current().code());
+    let facts = (mask, shown, resettable, auto, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
         let mut states = (*mask_states()).clone();
-        if let Some((_, kind)) = &shown {
+        if shown.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto)));
-            states.push((CommandRef::new(RESET), CommandState::new().enabled(resettable).title(reset_title(kind))));
+            states.push((CommandRef::new(RESET), CommandState::new().enabled(resettable).title(tl!("Reset Color and vibrance"))));
         }
         states
     })

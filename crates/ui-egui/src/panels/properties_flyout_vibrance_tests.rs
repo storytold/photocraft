@@ -71,7 +71,7 @@ fn a_vibrance_layer_menu_lists_auto_select_then_reset_and_other_layers_keep_the_
     assert_eq!(auto.is_checked(), Some(false), "Auto-Select Parameter is a check item, off by default");
     assert!(auto.is_enabled());
     let reset = state(&app, &CommandRef::new(RESET));
-    assert_eq!(reset, CommandState::new().enabled(false).title("Reset Vibrance"), "Reset is named after the kind");
+    assert_eq!(reset, CommandState::new().enabled(false).title("Reset Color and vibrance"));
 
     app.run("layer.select", json!({"layer": ink})).unwrap();
     assert!(row_ids(&app).is_empty(), "a pixel layer keeps the dock's rows alone");
@@ -93,6 +93,7 @@ fn reset_is_greyed_at_the_defaults_and_otherwise_resets_as_one_history_state() {
     fire(&mut app, &reset);
     assert_eq!(vibrance_values(&app, vibrance), (0.0, 0.0), "Reset: the defaults");
     assert_eq!(history_len(&app), before + 1, "one history state");
+    assert_eq!(app.session.active().unwrap().history.entries().last().map(String::as_str), Some("Reset Color and vibrance"));
     assert!(!state(&app, &reset).is_enabled(), "greyed again once reset");
     assert!(app.session.undo());
     assert_ne!(vibrance_values(&app, vibrance), (0.0, 0.0), "Undo restores the values before Reset");
