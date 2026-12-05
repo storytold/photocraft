@@ -160,7 +160,18 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         .and_then(|id| st.doc.layer(id))
         .and_then(|l| l.surface())
         .map_or(doc_bounds, |surf| surf.content_bounds().union(&doc_bounds));
-    let area = sel.as_ref().map_or(whole, |m| m.content_bounds().intersect(&doc_bounds));
+    // With no selection a layer inside an artboard is filled over the board only, as in the
+    // reference application (#17467); masks and channels keep the whole canvas. So does a layer
+    // whose pixels reach past its board, a case not measured there (an empty layer is inside).
+    let board = id
+        .filter(|_| !crate::commands::is_mask_target(p))
+        .and_then(|id| {
+            let pixels = st.doc.layer(id)?.surface().map_or(Rect::EMPTY, |sf| sf.content_bounds());
+            let rect = st.doc.layer(st.doc.artboard_of(id)?)?.artboard()?.rect;
+            rect.contains_rect(&pixels).then_some(rect)
+        })
+        .map_or(whole, |r| r.intersect(&whole));
+    let area = sel.as_ref().map_or(board, |m| m.content_bounds().intersect(&doc_bounds));
     let mut out = json!({ "contents": contents });
     let restore = contents == "history";
     let source = match contents {
@@ -576,6 +587,9 @@ mod duotone_grey_value_tests;
 #[cfg(test)]
 #[path = "../fill_quick_mask_mode_gray_tests.rs"]
 mod fill_quick_mask_mode_gray_tests;
+
+#[cfg(test)]
+mod artboard_area_tests;
 
 #[cfg(test)]
 #[path = "fill_dissolve_opacity_rounding_tests.rs"]
