@@ -2034,11 +2034,11 @@ fn warp_mode_drags_a_cylinders_handles_and_commits_it_as_a_cylinder() {
     assert_eq!(&moved[4..], &before[4..], "the shape is unchanged");
     settle(&mut app);
     // Undo and Redo step through the drags inside the session.
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert_eq!(cylinder_of(&app), before, "undo takes back the move");
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert!((cylinder_of(&app)[6] - v0[6]).abs() < 1e-9, "undo takes back the wrap: {:?}", cylinder_of(&app));
-    let _ = intercept(&mut app, "edit.redo");
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
     assert!((cylinder_of(&app)[6] - wrapped[6]).abs() < 1e-9, "redo: {:?}", cylinder_of(&app));
     let v = cylinder_of(&app);
     let steps = app.session.active().unwrap().history.past_len();
@@ -2109,10 +2109,10 @@ fn leaving_warp_mode_restores_the_stored_warps_render() {
     enter_warp(&mut app, &ctx);
     settle(&mut app);
     assert_eq!((texels(&app), rect(&app)), ([24, 24], [8.0, 8.0, 32.0, 32.0]), "and back again, without a re-render");
-    let _ = intercept(&mut app, "edit.undo");
+    let _ = intercept(&mut app, "edit.undo", &json!({}));
     assert!(open(&app).session.warp().is_none());
     assert_eq!((texels(&app), rect(&app)), (warped, box0), "undo into Free Transform");
-    let _ = intercept(&mut app, "edit.redo");
+    let _ = intercept(&mut app, "edit.redo", &json!({}));
     assert_eq!((texels(&app), rect(&app)), ([24, 24], [8.0, 8.0, 32.0, 32.0]), "redo into Warp");
     leave_warp(&mut app);
     assert_eq!((texels(&app), rect(&app)), (warped, box0), "leaving after a redo");

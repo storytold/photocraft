@@ -130,7 +130,7 @@ impl PhotocraftApp {
         {
             return Err(tl!("Commit or cancel the transform first").into());
         }
-        if let Some(r) = transform_tool::intercept(self, id) {
+        if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r;
         }
         if let Some(r) = crate::crop_ui::intercept(self, id) {

@@ -488,6 +488,23 @@ fn flip_and_rotate_menu_items_turn_every_selected_layer_around_the_shared_box() 
 }
 
 #[test]
+fn a_misspelled_transform_preset_parameter_leaves_the_open_box_untouched() {
+    let mut h = harness();
+    begin(&mut h);
+    let before = quad(&h);
+    let steps = history(&h);
+    let err = h.state_mut().run("edit.transform.flipVertical", json!({"layre": 1})).unwrap_err();
+    assert!(err.contains("unknown parameter `layre`"), "{err}");
+    assert!(close(quad(&h), before));
+    assert_eq!(history(&h), steps);
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.transform.flipVertical", json!({})).unwrap();
+    assert!(!close(quad(&h), before), "a valid menu action still flips the box");
+    assert_eq!(history(&h), steps, "the flip stays in the transform until commit");
+}
+
+#[test]
 fn several_layers_keep_the_selection_frame_and_move_the_selection_once() {
     let mut h = harness();
     let (red, blue) = two_selected(&mut h);
