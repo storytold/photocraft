@@ -39,14 +39,15 @@ fn eyedropper_copy_preserves_integer_codes_and_uses_linear_float_codes() {
 }
 
 #[test]
-fn eyedropper_copy_uses_stored_linear_components_in_a_native_float_document() {
+fn eyedropper_copy_uses_stored_linear_components_and_clamps_hdr_for_clipboard_text() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb", "depth": 32, "background": "transparent"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
     app.session
         .edit("Seed linear RGB", |doc, active| {
             let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &[1.0, 0.21586, 0.0, 1.0]);
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &[1.5, 0.21586, 0.0, 1.0]);
+            assert_eq!(surface.rgba(3, 3)[0], 1.5, "the source retains its HDR red channel");
             Ok(())
         })
         .unwrap();
