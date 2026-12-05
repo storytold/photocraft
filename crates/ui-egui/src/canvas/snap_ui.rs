@@ -8,14 +8,14 @@
 use std::sync::Arc;
 
 use craft::behavior::Axis;
-use craft::behavior::geometry::{SnapKind, SnapOptions, SnapTargets};
+use craft::behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::ui::canvas::Snap;
 use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_doc::{DocId, LayerId};
 use photocraft_engine::layer_multi_cmds::move_targets;
-use photocraft_engine::snap::{layer_rect, target_rect_of};
+use photocraft_engine::snap::{PointTypeGuides, layer_rect, point_type_guides, target_rect_of};
 
 use crate::PhotocraftApp;
 use crate::app::doc_queries::MovingLayers;
@@ -30,9 +30,13 @@ struct Key {
     exclude: Vec<LayerId>,
     /// The grid step's bits: the preferences change it without a document edit.
     grid: Option<[u64; 2]>,
+    /// Which font data the point-type targets could use, independent of document edits.
+    fonts: Option<(u64, bool)>,
     /// The box a live Move-tool layer drag started from, while it runs: it joins the targets
     /// (#16855), and it changes with the drag rather than with the document.
     start: Option<[f64; 4]>,
+    /// Whether the user slices' edges are targets (see [`snaps_to_slices`]).
+    slices: bool,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -140,6 +144,30 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     o
 }
 
+/// Whether the user slices' edges are targets: View › Snap To › Slices while View › Show › Slices
+/// is visible, for a Move-tool drag (#19609). Slices hidden, or another tool, keep today's behaviour.
+fn snaps_to_slices(app: &PhotocraftApp) -> bool {
+    app.ui.view.snap_to.slices && app.ui.view.shows(app.ui.view.show.slices) && moves_as_move_tool(app)
+}
+
+/// The edges of the user slices, and the canvas edges (the automatic slices' outer edges) once a
+/// user slice exists. The automatic whole-image slice alone does not pull.
+fn add_slice_targets(targets: &mut SnapTargets, doc: &photocraft_doc::Document, bounds: Rect) {
+    let mut any = false;
+    for slice in doc.slices.list.iter().filter(|s| s.origin == photocraft_doc::slices::SliceOrigin::User && !s.rect.is_empty()) {
+        any = true;
+        let r = slice.rect;
+        for (along, position) in [(Axis::Y, r.x0), (Axis::Y, r.x1), (Axis::X, r.y0), (Axis::X, r.y1)] {
+            targets.add(SnapTarget::new(along, position as f64, SnapKind::Guide));
+        }
+    }
+    if any {
+        for (along, position) in [(Axis::Y, bounds.x0), (Axis::Y, bounds.x1), (Axis::X, bounds.y0), (Axis::X, bounds.y1)] {
+            targets.add(SnapTarget::new(along, position, SnapKind::Bounds));
+        }
+    }
+}
+
 /// The grid: major spacing over the subdivisions, per axis, counted from the origin.
 fn grid(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> (Point, Vec2) {
     let prefs = app.session.prefs();
@@ -150,7 +178,36 @@ fn grid(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> (Point, Vec2) 
     (Point::ORIGIN, Vec2::new(x, y))
 }
 
-fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[LayerId], grid: (Point, Vec2), start: Option<[f64; 4]>) -> SnapTargets {
+fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, previous: [f64; 4]) {
+    let [x0, y0, x1, y1] = geometry.glyphs.map(f64::round);
+    let [x, y] = geometry.origin;
+    let [left, top, right, bottom] = previous;
+    let edge = SnapKind::LayerEdge;
+    let center = SnapKind::LayerCenter;
+    for (along, position, kind, span) in [
+        (Axis::X, y, edge, (x, x1.max(x))),
+        (Axis::Y, x, edge, (y, y1.max(y))),
+        (Axis::Y, x0, edge, (y0, y1)),
+        (Axis::Y, x1, edge, (y0, y1)),
+        (Axis::X, y0, edge, (x0, x1)),
+        (Axis::X, y1, edge, (x0, x1)),
+        (Axis::Y, left.midpoint(right), center, (top, bottom)),
+        (Axis::X, top.midpoint(bottom), center, (left, right)),
+    ] {
+        let mut target = SnapTarget::new(along, position, kind);
+        target.span = Some(span);
+        targets.add(target);
+    }
+}
+
+fn build(
+    st: &photocraft_engine::DocState,
+    options: &SnapOptions,
+    exclude: &[LayerId],
+    grid: (Point, Vec2),
+    start: Option<[f64; 4]>,
+    slices: bool,
+) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
     let guides = doc.guides.vertical.iter().map(|g| (Axis::Y, *g)).chain(doc.guides.horizontal.iter().map(|g| (Axis::X, *g)));
@@ -163,7 +220,11 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
                 continue;
             }
             if let Some(r) = target_rect_of(doc, l) {
-                t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
+                if let Some(geometry) = point_type_guides(doc, l) {
+                    add_point_type_targets(&mut t, geometry, r);
+                } else {
+                    t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
+                }
             }
         }
         // The live Move-tool drag's own start position joins the targets like another layer's box
@@ -172,6 +233,9 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
         if let Some(r) = start {
             t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
         }
+    }
+    if options.on && slices {
+        add_slice_targets(&mut t, doc, bounds);
     }
     if options.selection
         && let Some(sel) = &doc.selection
@@ -202,13 +266,28 @@ pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: Sn
 fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let grid = grid(app, st);
-    let start = if app.session.active_index() == Some(idx) { start_box(app) } else { None };
-    let key = Key { doc: st.doc.id, revision: st.revision, options, exclude: exclude.to_vec(), grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]), start };
+    let fonts = options.layers.then(|| {
+        let generation = photocraft_text::fonts::shared_generation();
+        (generation, generation != 0 && photocraft_text::try_shared().is_some())
+    });
+    let active = app.session.active_index() == Some(idx);
+    let start = if active { start_box(app) } else { None };
+    let slices = active && snaps_to_slices(app);
+    let key = Key {
+        doc: st.doc.id,
+        revision: st.revision,
+        options,
+        exclude: exclude.to_vec(),
+        grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]),
+        fonts,
+        start,
+        slices,
+    };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
         return c.targets.clone();
     }
-    let targets = Arc::new(build(st, &options, exclude, grid, start));
+    let targets = Arc::new(build(st, &options, exclude, grid, start, slices));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
@@ -217,10 +296,21 @@ fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], op
 /// pixel grid where `pixel_grid` says.
 pub(crate) fn snap(app: &PhotocraftApp, idx: usize) -> Snap {
     let active = app.session.active_index() == Some(idx);
-    let exclude = if active { moving_set(app) } else { Vec::new() };
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
-    let options = options(app, doc);
-    Snap::new(targets_with_options(app, idx, &exclude, options), options).whole_pixels(active && pixel_grid(app))
+    Snap::new(canvas_targets(app, idx, None), options(app, doc)).whole_pixels(active && pixel_grid(app))
+}
+
+/// The targets [`snap`] gives the canvas for document `idx`, the same cached `Arc`, also without `moving`: a Path
+/// Selection drag snaps its outline over them itself, to end its smart guides at the outline and to draw none for a
+/// saved path (#19818). It names the shape it moves, since its release pass has already ended the drag
+/// `moving_set` reads.
+pub(crate) fn canvas_targets(app: &PhotocraftApp, idx: usize, moving: Option<LayerId>) -> Arc<SnapTargets> {
+    let mut exclude = if app.session.active_index() == Some(idx) { moving_set(app) } else { Vec::new() };
+    if let Some(id) = moving.filter(|id| !exclude.contains(id)) {
+        exclude.push(id);
+    }
+    let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    targets_with_options(app, idx, &exclude, options(app, doc))
 }
 
 /// Whether the active document's points round to whole pixels: Preferences › Tools › Snap Vector Tools and
@@ -273,7 +363,14 @@ pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {
 #[path = "snap_centre_line_tests.rs"]
 mod snap_centre_line_tests;
 #[cfg(test)]
+#[path = "snap_slices_target_tests.rs"]
+mod snap_slices_target_tests;
+#[cfg(test)]
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "snap_type_baseline_tests.rs"]
+mod snap_type_baseline_tests;

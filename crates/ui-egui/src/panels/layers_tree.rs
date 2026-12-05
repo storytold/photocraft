@@ -143,9 +143,12 @@ pub(crate) fn no_model(app: &PhotocraftApp) {
     let _ = craft::ui::runtime::derived::derived(app.ctx(), model_id(), &(), || Model::None);
 }
 
-/// A Type Mask session's working text, which the panel never lists.
+/// Text being edited through the mask preview is omitted from the Layers panel.
 fn working_text(app: &PhotocraftApp) -> Option<u64> {
-    app.ui.text_edit.as_ref().filter(|ed| ed.mask).map(|ed| ed.layer)
+    app.ui.text_edit.as_ref().filter(|ed| ed.mask).map(|ed| ed.layer).or_else(|| {
+        let document = app.session.active_index()?;
+        crate::type_tool::special_mode_mask_layer(app, document).map(|id| id.0)
+    })
 }
 
 /// The part of the active layer edits go to ([`LayerTree::selection`]).
@@ -576,6 +579,7 @@ impl LayerTree for PhotoLayers {
         // A layer that has a pixel mask asks "Replace Layer Mask?" first (#16787).
         part == LayerPart::LayerMask
             && from != to
+            && !self.doc().is_background(*to)
             && self.layer(to).is_some_and(|l| l.mask.is_none() || crate::dialogs::replace_layer_mask_prompt::asks_before_replacing(l))
     }
 

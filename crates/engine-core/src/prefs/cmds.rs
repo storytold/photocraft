@@ -17,6 +17,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "contentAwareFill.customSampling",
     "quickMask.noPixelsSelected",
     "objectSelection.notFound",
+    "adjustmentBrush.notFound",
     "layer.layerMask.replace",
     "spotHealing.altClick",
     "layer.vectorMask.trash",

@@ -465,6 +465,8 @@ impl PhotocraftApp {
         crate::distort_ui::cancel_stale(self);
         // A pen path under construction belongs to the document it was started on too.
         vector_ui::cancel_stale(self);
+        // Object Selection's analysis put aside by an Adjustment Brush hover goes with its document (#17619).
+        crate::object_finder::drop_stale_kept(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
         crate::menus::retain_transform_modes(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.

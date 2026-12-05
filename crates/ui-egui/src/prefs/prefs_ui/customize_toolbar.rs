@@ -10,8 +10,8 @@
 //! with its letters and Show flags, Cancel drops it. A file that can't be read gives an alert and changes nothing.
 //! Save Preset… writes the letters the dialog shows, edits included.
 //!
-//! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names), so `ui.inspect` reads it and
-//! `ui.dialog.set` changes it. The rail's "…" button keeps the Edit Toolbar drawer.
+//! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names) and `restored` (Restore
+//! Defaults was pressed, so Done also turns every Show flag on), so `ui.inspect` reads it and `ui.dialog.set` changes it. The rail's "…" button and the Edit Toolbar row of its flyout open this dialog too.
 //!
 //! Drag and drop (#14618): the lists are the framework's `List`s. A tool row dropped on the line between two rows of a
 //! group joins that group there; dropped on any other line it becomes a one-tool group there; within a list or across
@@ -93,27 +93,36 @@ pub struct ToolLists {
     pub toolbar: Vec<Vec<String>>,
     pub extras: Vec<Vec<String>>,
     pub preset: Option<String>,
+    /// Restore Defaults was pressed: Done also turns the toolbar's Show flags back on, as the reference application's
+    /// Restore Defaults does.
+    pub restored: bool,
 }
 
 impl ToolLists {
     fn of(layout: ToolbarLayout) -> Self {
-        ToolLists { toolbar: layout.toolbar, extras: layout.extras, preset: None }
+        ToolLists { toolbar: layout.toolbar, extras: layout.extras, preset: None, restored: false }
     }
 
     /// The `edit.toolbar` params that make these lists (and a loaded preset) the toolbar's. The single-tool `hidden`
-    /// list is cleared, so the lists say everything (a tool it held is already in Extra Tools here).
+    /// list is cleared, so the lists say everything (a tool it held is already in Extra Tools here). After Restore
+    /// Defaults every Show flag is on.
     fn params(&self) -> Value {
         let mut params = json!({"toolbar": self.toolbar, "extras": self.extras, "hidden": []});
         if let Some(data) = &self.preset {
             params["loadPreset"] = json!({ "data": data });
         }
+        if self.restored {
+            for flag in ["showMore", "showColors", "showQuickMask", "showScreenMode"] {
+                params[flag] = json!(true);
+            }
+        }
         params
     }
 
     /// Restore Defaults: the default groups and no Extra Tools (a tool the defaults leave out stays in Extra Tools, as
-    /// the layout itself places it). A loaded preset is dropped with its letters.
+    /// the layout itself places it), and at Done every Show flag on. A loaded preset is dropped with its letters.
     pub(super) fn restore_defaults(&mut self) {
-        *self = ToolLists::of(ToolbarCustomization::default().layout());
+        *self = ToolLists { restored: true, ..ToolLists::of(ToolbarCustomization::default().layout()) };
     }
 
     /// Clear Tools: every Toolbar group moves, in order, to the front of Extra Tools.
@@ -892,7 +901,9 @@ impl StackDialog for CustomizeToolbarDialog {
     fn json_fields(&self) -> Option<Value> {
         let letters: serde_json::Map<String, Value> =
             Tool::ALL.into_iter().map(|tool| (format!("{tool:?}"), json!(self.letters.get(&tool).map_or("", String::as_str)))).collect();
-        Some(json!({"__command": "edit.toolbar", "toolbar": self.lists.toolbar, "extras": self.lists.extras, "letters": letters}))
+        Some(
+            json!({"__command": "edit.toolbar", "toolbar": self.lists.toolbar, "extras": self.lists.extras, "restored": self.lists.restored, "letters": letters}),
+        )
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
@@ -900,6 +911,7 @@ impl StackDialog for CustomizeToolbarDialog {
             "move" => self.lists.apply(&Move::from_json(&value)?)?,
             "toolbar" => self.lists.toolbar = parse_groups(field, value)?,
             "extras" => self.lists.extras = parse_groups(field, value)?,
+            "restored" => self.lists.restored = value.as_bool().ok_or("`restored` is true or false")?,
             // Each tool's letter as the editor commits it; one refused letter changes none of them.
             "letters" => {
                 let Value::Object(letters) = value else { return Err("`letters` maps tool names to a letter, or \"\" for none".to_string()) };
@@ -924,7 +936,7 @@ impl StackDialog for CustomizeToolbarDialog {
 }
 
 /// Opens the dialog on the stored layout. It needs no document.
-pub(super) fn open(app: &mut PhotocraftApp) -> DialogId {
+pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     let lists = ToolLists::of(app.session.prefs().toolbar.layout());
     // The reference lists the bare names ("Rectangular Marquee"), without " Tool".
     let rows = Tool::ALL.into_iter().map(|tool| (tool, tl!(tool.label()).trim_end_matches(" Tool").to_string())).collect();
@@ -948,10 +960,10 @@ pub(super) fn open(app: &mut PhotocraftApp) -> DialogId {
 }
 
 /// The dialog's result pump (a `TAKERS` row). A refused letter's alert opens over the dialog, and a preset button asks
-/// for its file. Done makes the two lists (and a loaded preset's letters and Show flags) the toolbar's; the single-tool
-/// `hidden` list is cleared, so the lists say everything (a tool it held is already in Extra Tools here). The letters
-/// changed in the dialog go through `edit.keyboardShortcuts`; a letter back at the tool's default drops the override, so
-/// the tool keeps its group's Shift cycling. No history state.
+/// for its file. Done makes the two lists (and a loaded preset's letters and Show flags) the toolbar's, and after
+/// Restore Defaults turns every Show flag on; the single-tool `hidden` list is cleared, so the lists say everything (a
+/// tool it held is already in Extra Tools here). The letters changed in the dialog go through `edit.keyboardShortcuts`;
+/// a letter back at the tool's default drops the override, so the tool keeps its group's Shift cycling. No history state.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some(dialog) = app.framework.dialogs.get_mut::<CustomizeToolbarDialog>()
         && let Some(message) = dialog.alert.take()
@@ -1029,7 +1041,7 @@ pub(super) fn load_preset(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value
     let data = photocraft_engine::paint::tile::b64_encode(bytes);
     let reply = app.run("edit.toolbar", json!({"loadPreset": {"data": data}, "apply": false}))?;
     let groups = |key: &str| serde_json::from_value::<Vec<Vec<String>>>(reply[key].clone()).map_err(|e| e.to_string());
-    let lists = ToolLists { toolbar: groups("toolbar")?, extras: groups("extras")?, preset: Some(data) };
+    let lists = ToolLists { toolbar: groups("toolbar")?, extras: groups("extras")?, preset: Some(data), restored: false };
     let dialog = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()).ok_or("the Customize Toolbar dialog closed")?;
     // Done stores the preset's letters with the lists, so they are the letters its own letter edits compare with.
     for (name, loaded) in reply["letters"].as_object().into_iter().flatten() {
