@@ -168,7 +168,7 @@ pub(crate) fn bicubic(t: f64) -> [f64; 4] {
 /// The result has the same format as `src`, with alpha added if `src` had none; pixels outside
 /// the warped quad are transparent.
 pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, None, &Interrupt::NONE, None)
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, None, None)
 }
 
 /// [`warp_surface`] reporting progress per destination tile; `Ok(None)` once `ctl` is cancelled.
@@ -179,7 +179,7 @@ pub fn warp_surface_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
-    let out = warp(src, src_rect, h, interp, None, ctl, None)?;
+    let out = warp(src, src_rect, h, interp, None, ctl, None, None)?;
     Ok((!ctl.cancelled()).then_some(out))
 }
 
@@ -187,7 +187,7 @@ pub fn warp_surface_with(
 /// `clip` even when part of the source lies at or beyond the map's horizon (a Perspective Crop of a
 /// layer that reaches far past the crop quad), which would make the full warped extent unbounded.
 pub fn warp_surface_clipped(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp, clip: Rect) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, None)
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, None, None)
 }
 
 /// Perspective Crop's clipped warp. Bilinear reductions average the source pixels covered by each
@@ -199,7 +199,7 @@ pub fn warp_surface_clipped_for_crop(
     interp: Interp,
     clip: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(Resample::Bilinear))
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(Resample::Bilinear), None)
 }
 
 /// Crop-only Image Size methods. Existing direct samplers (including crop Bilinear reduction)
@@ -210,6 +210,29 @@ pub fn warp_surface_clipped_for_crop_method(
     h: &Homography,
     method: Resample,
     clip: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    crop_method_warp(src, src_rect, h, method, clip, None)
+}
+
+/// Crop method with the existing canvas-edge policy for legacy Bicubic reductions.
+pub fn warp_surface_clipped_for_crop_method_in_canvas(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    method: Resample,
+    clip: Rect,
+    canvas: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    crop_method_warp(src, src_rect, h, method, clip, Some(canvas))
+}
+
+fn crop_method_warp(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    method: Resample,
+    clip: Rect,
+    canvas: Option<Rect>,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
     let interp = match method {
         Resample::Nearest => Interp::Nearest,
@@ -226,7 +249,19 @@ pub fn warp_surface_clipped_for_crop_method(
             _ => method,
         }
     };
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(method))
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(method), canvas)
+}
+
+/// Crop warp retaining the legacy canvas-edge Bicubic pre-reduction.
+pub fn warp_surface_clipped_for_crop_in_canvas(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    clip: Rect,
+    canvas: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, Some(Resample::Bilinear), Some(canvas))
 }
 
 /// Is `q` (TL, TR, BR, BL) a usable Perspective Crop quad: finite, strictly convex with every
@@ -712,6 +747,7 @@ fn sample_cached_crop_keys(
 }
 
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
+#[allow(clippy::too_many_arguments)] // one argument per warp mode; every entry point passes its own
 fn warp(
     src: &Surface,
     src_rect: Rect,
@@ -720,6 +756,7 @@ fn warp(
     clip: Option<Rect>,
     ctl: &Interrupt,
     crop_method: Option<Resample>,
+    canvas: Option<Rect>,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
     let crop_bilinear = crop_method == Some(Resample::Bilinear) && interp == Interp::Bilinear;
     let sx = (h.0[0] / h.0[8]).abs();
@@ -758,7 +795,13 @@ fn warp(
     // Perspective Crop's Bilinear reduction is averaged per output pixel below.
     if crop_keys.is_none() && interp == Interp::Bicubic && scale < 0.999 && scale > 0.0 {
         let f = scale.max(1.0 / 64.0);
-        reduced = resize_surface(src, f, f, Resample::Bicubic);
+        // With the document's canvas, the pre-reduction repeats its edge instead of mixing in the
+        // default pixel, so a quad that touches the canvas keeps its edge colour and opacity (#18072);
+        // without one (a layer on its own) the outside stays transparent as before.
+        reduced = match canvas {
+            Some(c) => crate::resample::resize_surface_in_canvas(src, f, f, Resample::Bicubic, c),
+            None => resize_surface(src, f, f, Resample::Bicubic),
+        };
         src = &reduced;
         h = h.mul(&Homography([1.0 / f, 0.0, 0.0, 0.0, 1.0 / f, 0.0, 0.0, 0.0, 1.0]));
         src_rect = crate::resample::scaled_rect(src_rect, f, f);

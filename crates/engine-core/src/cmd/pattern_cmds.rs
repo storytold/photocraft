@@ -238,9 +238,71 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Define a pattern with a bound on its pixel count.
 fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Value> {
-    let cmd = "edit.definePattern";
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
+    let r = capture_bounds(doc, p, max_px)?;
+    let (mut surf, opaque) = composite_surface(doc, r);
+    // Opaque patterns drop their alpha channel (as Photoshop does).
+    if opaque {
+        let fmt = surf.format();
+        surf = surf.convert(PixelFormat::new(fmt.mode, fmt.sample, false));
+    }
+    let name = match p.get("name").and_then(Value::as_str) {
+        Some(n) if !n.trim().is_empty() => n.to_string(),
+        _ => default_name(s),
+    };
+    let mut pat = Pattern { source_mode: Some(doc.mode), ..Pattern::new(name, surf, r.width(), r.height()) };
+    let mut table_id = false;
+    if doc.mode == ColorMode::Indexed
+        && let Some(table) = doc.color_table.clone()
+    {
+        // Retain an existing legacy ID only when it is already valid for these Indexed colors.
+        let matching_legacy = s.patterns.items.iter().any(|entry| {
+            entry.id == pat.id
+                && entry.source_mode == Some(ColorMode::Indexed)
+                && entry.source_table.as_ref().is_some_and(|source| source.colors == table.colors)
+        });
+        if matching_legacy {
+            pat.source_table = Some(table);
+        } else {
+            pat = pat.with_indexed_source(table);
+            table_id = true;
+        }
+    }
+    let id = pat.id.clone();
+    let embedded = doc.patterns.iter().find(|entry| entry.id == id);
+    let out = info(&pat, (pat.width, pat.height), embedded.is_some(), true);
+    // Painting resolves the document's pattern before the library's. Repair its source metadata
+    // as an undoable edit, keeping the embedded pixels and name as they are.
+    if embedded.is_some_and(|entry| entry.source_table.is_none())
+        && let Some(table) = &pat.source_table
+    {
+        s.edit("Define Pattern", |doc, _| {
+            for entry in doc.patterns.iter_mut().filter(|entry| entry.id == id && entry.source_table.is_none()) {
+                entry.source_mode = pat.source_mode;
+                entry.source_table = Some(table.clone());
+            }
+            Ok(())
+        })?;
+    }
+    // A .pat round trip retains the ID but drops the source metadata. A new definition
+    // can restore it through the library's normal replacement and cache invalidation path.
+    let existing = s.patterns.items.iter().find(|q| q.id == id);
+    if existing.is_none_or(|entry| table_id && entry.source_table.is_none()) {
+        s.patterns.upsert(pat);
+    }
+    Ok(json!({"pattern": id, "info": out}))
+}
+
+/// The default Define Pattern capture, with the same empty-area and size checks as the command.
+/// Dialog previews use this before rendering so an invalid capture never allocates a full tile.
+pub fn default_capture_bounds(s: &Session) -> Result<Rect> {
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    capture_bounds(doc, &Value::Null, photocraft_doc::pattern::max_paint_pixels(doc.pixel_format().sample))
+}
+
+fn capture_bounds(doc: &Document, p: &Value, max_px: u64) -> Result<Rect> {
+    let cmd = "edit.definePattern";
     let r = match p.get("rect").and_then(Value::as_array) {
         Some(a) if a.len() == 4 => {
             let v: Vec<i32> = a.iter().map(|x| x.as_f64().unwrap_or(0.0).round() as i32).collect();
@@ -261,26 +323,7 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
     if u64::from(r.width()) * u64::from(r.height()) > max_px {
         return Err(bad(cmd, format!("patterns in a {}-bit document are limited to {max_px} px in all", sample.bytes() * 8)));
     }
-    let (mut surf, opaque) = composite_surface(doc, r);
-    // Opaque patterns drop their alpha channel (as Photoshop does).
-    if opaque {
-        let fmt = surf.format();
-        surf = surf.convert(PixelFormat::new(fmt.mode, fmt.sample, false));
-    }
-    let name = match p.get("name").and_then(Value::as_str) {
-        Some(n) if !n.trim().is_empty() => n.to_string(),
-        _ => default_name(s),
-    };
-    // An Indexed document's colour table goes with it, so a Pattern Stamp stroke can tell its own
-    // table from another document's (#16726).
-    let source_table = if doc.mode == ColorMode::Indexed { doc.color_table.clone() } else { None };
-    let pat = Pattern { source_mode: Some(doc.mode), source_table, ..Pattern::new(name, surf, r.width(), r.height()) };
-    let id = pat.id.clone();
-    let out = info(&pat, (pat.width, pat.height), false, true);
-    if !s.patterns.items.iter().any(|q| q.id == id) {
-        s.patterns.items.push(pat);
-    }
-    Ok(json!({"pattern": id, "info": out}))
+    Ok(r)
 }
 
 fn library_index(s: &Session, cmd: &str, p: &Value) -> Result<usize> {
@@ -586,6 +629,22 @@ mod tests {
     fn pixel(s: &Session, x: i32, y: i32) -> [f32; 4] {
         let b = photocraft_compose::render(&s.active().unwrap().doc, Rect::new(x, y, x + 1, y + 1));
         b.px[0]
+    }
+
+    #[test]
+    fn preview_bounds_keep_command_selection_clipping_and_script_rect_rules() {
+        let mut s = session(8);
+        assert_eq!(default_capture_bounds(&s).unwrap(), s.active().unwrap().doc.bounds());
+        let mut selection = Surface::new(PixelFormat::GRAY8);
+        selection.fill_rect(Rect::new(-2, 3, 7, 9), &[1.0]);
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(selection);
+        assert_eq!(default_capture_bounds(&s).unwrap(), Rect::new(0, 3, 7, 9));
+        let result = define(&mut s, &json!({"rect": [10.2, 11.8, 15.4, 17.1]})).unwrap();
+        assert_eq!(result["info"]["width"], 5);
+        assert_eq!(result["info"]["height"], 5);
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).selection = Some(Surface::new(PixelFormat::GRAY8));
+        assert!(default_capture_bounds(&s).unwrap_err().to_string().contains("the area is empty"));
+        assert!(define(&mut s, &Value::Null).unwrap_err().to_string().contains("the area is empty"));
     }
 
     #[test]

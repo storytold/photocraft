@@ -81,3 +81,31 @@ fn a_full_memo_row_uses_the_same_priced_sum_without_growing_storage() {
     cache.samples = 1 << 26;
     assert!(cache.sum(x, y, &|_, _, _| panic!("uncached sums still require a work budget"), 1).is_err());
 }
+
+#[test]
+fn canvas_and_method_keep_legacy_depth_and_edge_policies_independent() {
+    use photocraft_color::{PixelFormat, SampleType};
+    let canvas = Rect::new(0, 0, 64, 64);
+    let clip = Rect::new(0, 0, 16, 16);
+    let h = Homography([0.25, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 1.0]);
+    for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        let mut source = Surface::new(format);
+        source.fill_rect(canvas, &[0.3, 0.6, 0.9, 1.0]);
+        for (method, interp) in [(Resample::Nearest, Interp::Nearest), (Resample::Bilinear, Interp::Bilinear), (Resample::Bicubic, Interp::Bicubic)] {
+            let legacy = warp_surface_clipped_for_crop_in_canvas(&source, canvas, &h, interp, clip, canvas).unwrap();
+            let current = warp_surface_clipped_for_crop_method_in_canvas(&source, canvas, &h, method, clip, canvas).unwrap();
+            assert_eq!(current.read_region(clip), legacy.read_region(clip), "{format:?} {method:?}");
+        }
+        let bicubic = warp_surface_clipped_for_crop_in_canvas(&source, canvas, &h, Interp::Bicubic, clip, canvas).unwrap();
+        assert!(bicubic.rgba(0, 0)[3] > 0.99, "the canvas edge retains its opacity");
+        for method in [Resample::BicubicSmoother, Resample::BicubicSharper] {
+            let current = warp_surface_clipped_for_crop_method_in_canvas(&source, canvas, &h, method, clip, canvas).unwrap();
+            let expected = if format.sample == SampleType::U8 {
+                warp_surface_clipped_for_crop_method(&source, canvas, &h, method, clip).unwrap()
+            } else {
+                bicubic.clone()
+            };
+            assert_eq!(current.read_region(clip), expected.read_region(clip), "{format:?} {method:?}");
+        }
+    }
+}
