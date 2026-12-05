@@ -573,7 +573,7 @@ fn letter_spot(ui: &mut egui::Ui, tool: Tool, slot: egui::Rect, cx: &mut RowsCx<
         }
         _ => {
             let letter = cx.letters.get(&tool).map_or("", String::as_str);
-            let shown = ui.interact(slot, ui.id().with(("customize-toolbar-letter", tool)), egui::Sense::click());
+            let shown = ui.interact(slot, ui.scope_id().with(("customize-toolbar-letter", tool)), egui::Sense::click());
             let name = format!("{}: {text}", tl!("Keyboard Shortcut"));
             shown.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {letter}")));
             if shown.on_hover_text(tl!(LETTER_TIP)).double_clicked() {
