@@ -1,6 +1,6 @@
 //! The Gradient tool's options-bar cells: Mode (live Gradient or Classic gradient), the gradient swatch and the arrow
-//! that opens the gradient presets, the style, and for the Classic gradient the blend mode and Opacity, then Reverse
-//! and Dither.
+//! that opens the gradient presets, the style, then Mode and Opacity when painting a layer mask or using Classic
+//! gradient, followed by Reverse and Dither.
 
 use craft::behavior::{IconId, NumberCodec};
 use craft::color_ui::ui::gradient::GradientStops;
@@ -16,6 +16,7 @@ use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::text::NumberField;
 use photocraft_doc::BlendMode;
+use photocraft_engine::channel_cmds::ChannelTarget;
 use photocraft_engine::presets::PresetsExt;
 
 use super::{fill_layer_active, options_changed, stops};
@@ -78,7 +79,14 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let words = Env::of(ui).words::<GradientFillWords>();
     let styles: Vec<Entry<GradientStyle>> = GradientStyle::ALL.iter().map(|style| Entry::new(*style, style.label(&words)).icon(style.icon())).collect();
     let modes = [Entry::new(false, tl!("Gradient").to_owned()), Entry::new(true, tl!("Classic gradient").to_owned())];
-    let pixels = crate::canvas::paint_target(app) == serde_json::json!("pixels");
+    let target = crate::canvas::paint_target(app);
+    let pixels = target.as_str() == Some("pixels");
+    // A hidden Gradient Fill still has a targetable mask, but keeps its Gradient-mode layout.
+    let mask_controls = target.as_str() == Some("mask")
+        && app.session.active().is_some_and(|st| {
+            !matches!(st.channel_view.target, ChannelTarget::VectorMask)
+                && st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|layer| super::fill_of(layer).is_none())
+        });
     let blends = mode_entries(app);
     let open_editor;
     let presets;
@@ -103,7 +111,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if let Some(next) = Segmented::new(Label::from(tl!("Gradient style").to_string()), Bind::given(style), &styles).show(ui).value().copied() {
             app.ui.tool_options.gradient_style = stops::style_name(next).to_owned();
         }
-        if classic {
+        if classic || mask_controls {
             let fill_opacity = app.ui.tool_options.fill_opacity;
             {
                 let o = &app.ui.tool_options;
@@ -122,10 +130,11 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             labelled(ui, tl!("Opacity"), |ui| {
                 let reader = Env::of(ui).units().reader(None);
                 let decimal = reader.decimal_separator();
-                // Three decimals, as the field writes without a codec.
+                // The codec displays existing fractional values; the field rounds typed commits.
                 let codec = NumberCodec::new(reader, 3).parse_with(move |text| opacity_typed(text, decimal));
                 let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
                     .range(1.0..=100.0)
+                    .commit_decimals(0)
                     .unit("%")
                     .scrub_by_label()
                     .codec(codec);
@@ -211,8 +220,16 @@ fn preset_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Pos2) {
 }
 
 #[cfg(test)]
+#[path = "../../gradient_opacity_whole_numbers_tests.rs"]
+mod gradient_opacity_whole_numbers_tests;
+
+#[cfg(test)]
 #[path = "../../gradient_mask_target_greyed_modes_tests.rs"]
 mod gradient_mask_target_greyed_modes_tests;
+
+#[cfg(test)]
+#[path = "../gradient_bar_mask_target_tests.rs"]
+mod gradient_bar_mask_target_tests;
 
 #[cfg(test)]
 #[path = "../../gradient_opacity_text_filter_tests.rs"]

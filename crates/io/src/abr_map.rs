@@ -13,7 +13,8 @@ use craft_psd::abr::{self, AbrFile, AbrSample, LegacyTip};
 use craft_psd::descriptor::{Descriptor, Value};
 use craft_psd::patterns::PsdPattern;
 use photocraft_paint::{
-    BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle, Pose, ShapeDynamics, TipShape, Transfer,
+    BrushPreset, BrushSettings, Control, DualBrush, Dynamic, GrayTile, MaskMode, MixerSettings, Pattern, PatternStyle, Pose, PresetCaptures, ShapeDynamics,
+    TipShape, Transfer,
 };
 
 /// Largest sampled tip edge kept as is; bigger tips are downsampled to it.
@@ -65,6 +66,7 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
         Ok(())
     };
     if !f.legacy.is_empty() {
+        // Legacy records carry tip settings, with no options-bar tool settings to capture.
         for (i, b) in f.legacy.iter().enumerate() {
             step(i)?;
             let spacing = if b.spacing == 0 { 0.25 } else { f32::from(b.spacing) / 100.0 };
@@ -86,7 +88,14 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                 }
             };
             let name = if b.name.trim().is_empty() { default_name } else { b.name.trim().to_string() };
-            out.presets.push(BrushPreset { name, brush, builtin: false, group: group.to_string(), folder: Vec::new(), captures: Default::default() });
+            out.presets.push(BrushPreset {
+                name,
+                brush,
+                builtin: false,
+                group: group.to_string(),
+                folder: Vec::new(),
+                captures: PresetCaptures { tool_settings: false, ..Default::default() },
+            });
         }
     } else if f.presets.is_empty() {
         // Tips without a settings section (early v6 files): one preset per tip.
@@ -100,7 +109,7 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                 builtin: false,
                 group: group.to_string(),
                 folder: Vec::new(),
-                captures: Default::default(),
+                captures: PresetCaptures { tool_settings: false, ..Default::default() },
             });
         }
     } else {
@@ -112,7 +121,15 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                 // named after the imported file.
                 Some(brush) => {
                     let folder = f.folders.get(i).cloned().unwrap_or_default();
-                    out.presets.push(BrushPreset { name, brush, builtin: false, group: group.to_string(), folder, captures: Default::default() });
+                    // Keep explicitly captured tool options; absence is an ordinary brush preset.
+                    out.presets.push(BrushPreset {
+                        name,
+                        brush,
+                        builtin: false,
+                        group: group.to_string(),
+                        folder,
+                        captures: PresetCaptures { tool_settings: obj(d, "toolOptions").is_some(), ..Default::default() },
+                    });
                 }
                 None => {
                     m.warnings.insert(format!("\"{name}\": its sampled tip is missing from the file; skipped"));
@@ -623,5 +640,72 @@ mod fit_tests {
         let (w, nh, out) = fit(1, h, vec![1.0; h as usize], 1024);
         assert_eq!((w, nh), (1, 1024));
         assert!(out.iter().all(|v| (*v - 1.0).abs() < 1e-6), "every output row averages real input rows");
+    }
+}
+
+#[cfg(test)]
+mod preset_capture_tests {
+    use super::*;
+    use craft_psd::abr::LegacyBrush;
+
+    fn tip() -> Descriptor {
+        Descriptor::new("brushPreset").with("Brsh", Value::Descriptor(Descriptor::new("computedBrush")))
+    }
+
+    fn current() -> BrushSettings {
+        BrushSettings {
+            mode: photocraft_color::BlendMode::Multiply,
+            opacity: 0.5,
+            flow: 0.6,
+            pressure_size: true,
+            pressure_opacity: true,
+            ..Default::default()
+        }
+    }
+
+    /// Synthetic parsed records cover all three ABR import paths with no captured tool options.
+    #[test]
+    fn abr_without_tool_options_preserves_the_options_bar() {
+        let files = [
+            AbrFile {
+                version: 2,
+                legacy: vec![LegacyBrush {
+                    name: "Legacy tip".into(),
+                    spacing: 25,
+                    anti_alias: true,
+                    tip: LegacyTip::Computed { diameter: 19, hardness: 100, angle: 0, roundness: 100 },
+                }],
+                ..Default::default()
+            },
+            AbrFile {
+                version: 6,
+                samples: vec![AbrSample { id: "synthetic-tip".into(), width: 1, height: 1, depth: 8, data: vec![255] }],
+                ..Default::default()
+            },
+            AbrFile { version: 6, presets: vec![tip()], ..Default::default() },
+        ];
+        for file in files {
+            let imported = map_file(&file, "Synthetic");
+            let [preset] = imported.presets.as_slice() else { panic!("one synthetic preset: {:?}", imported.warnings) };
+            let current = current();
+            let picked = preset.picked_over(&current);
+            assert_eq!(
+                (picked.mode, picked.opacity, picked.flow, picked.pressure_size, picked.pressure_opacity),
+                (current.mode, current.opacity, current.flow, current.pressure_size, current.pressure_opacity)
+            );
+            assert_eq!(picked.size, preset.brush.size);
+            assert_eq!(picked.tip, preset.brush.tip);
+        }
+    }
+
+    #[test]
+    fn abr_with_explicit_tool_options_keeps_applying_them() {
+        let options = Descriptor::new("currentToolOptions").with("Opct", Value::Integer(30)).with("flow", Value::Integer(40));
+        let file = AbrFile { version: 6, presets: vec![tip().with("toolOptions", Value::Descriptor(options))], ..Default::default() };
+        let imported = map_file(&file, "Synthetic");
+        let [preset] = imported.presets.as_slice() else { panic!("one synthetic preset") };
+        let picked = preset.picked_over(&current());
+        assert_eq!((picked.opacity, picked.flow, picked.pressure_size, picked.pressure_opacity), (0.3, 0.4, false, false));
+        assert_eq!(picked.mode, preset.brush.mode, "existing tool-option import semantics are unchanged");
     }
 }

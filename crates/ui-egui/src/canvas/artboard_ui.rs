@@ -27,9 +27,17 @@ fn doc_rect(r: photocraft_geom::Rect) -> DocRect {
 /// picture paints each board's background.
 pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Arc<[PageFrame]> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new([]) };
-    app.doc_queries.pages(&app.session, st, || {
+    let show_names = app.ui.view.shows(!app.session.prefs().artboard_names_hidden);
+    app.doc_queries.pages(&app.session, st, show_names, || {
         let active = st.active_layer.and_then(|id| st.doc.artboard_of(id));
-        st.doc.artboards().into_iter().map(|(id, name, a)| PageFrame::new(doc_rect(a.rect)).name(name).active(active == Some(id))).collect()
+        st.doc
+            .artboards()
+            .into_iter()
+            .map(|(id, name, a)| {
+                let frame = PageFrame::new(doc_rect(a.rect)).active(active == Some(id));
+                if show_names { frame.name(name) } else { frame }
+            })
+            .collect()
     })
 }
 
@@ -166,6 +174,23 @@ mod tests {
         px.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(60, 10, 80, 30), &[1.0, 0.0, 0.0, 1.0]);
         doc.layers.insert(0, px);
         assert_eq!(uncovered(&doc), vec![DocRect::new(60.0, 10.0, 80.0, 30.0)]);
+    }
+
+    #[test]
+    fn full_canvas_pixel_layers_open_the_canvas() {
+        // An ordinary pixel layer filling the whole canvas draws around the boards (#18169), with or without a Background.
+        let (mut app, _) = app();
+        app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
+        let mut doc = (*app.session.active().unwrap().doc).clone();
+        let canvas = doc.bounds();
+        assert!(doc.background().unwrap().visible);
+        let mut px = photocraft_doc::Layer::raster("Wash", doc.pixel_format());
+        px.surface_mut().unwrap().fill_rect(canvas, &[0.0, 0.0, 1.0, 1.0]);
+        doc.layers.push(px);
+        assert_eq!(uncovered(&doc), vec![doc_rect(canvas)], "a visible Background does not hide the full-canvas layer");
+        doc.background_mut().unwrap().locks.position = false;
+        assert!(doc.background().is_none());
+        assert_eq!(uncovered(&doc), vec![doc_rect(canvas)], "the same rule applies without a Background");
     }
 
     #[test]
