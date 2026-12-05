@@ -722,6 +722,8 @@ impl Ctx<'_> {
         });
         let mut sm = SmartObject {
             contents_id,
+            // The uuid of the file in the linked-layer blocks, embedded (`liFD`) or not: the bytes stay
+            // in the preserved block, and `linked::is_embedded` tells the two kinds apart.
             source: SmartSource::Linked { path: id },
             vector_preview,
             transform,
@@ -1714,3 +1716,7 @@ fn import_extra_channels(import: DecodedImport<'_>, doc: &mut Document, cx: &mut
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "psd_import_embedded_smart_source_tests.rs"]
+mod embedded_smart_source_tests;

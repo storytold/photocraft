@@ -117,16 +117,17 @@ fn can_reset_transform(s: &Session) -> std::result::Result<(), String> {
     }
     Ok(())
 }
+/// A file embedded in an opened PSD is embedded, though PSD import keeps its uuid as a `Linked` path.
 fn has_linked(s: &Session) -> std::result::Result<(), String> {
-    match active_smart(s)?.source {
-        SmartSource::Linked { .. } => Ok(()),
-        _ => Err("the smart object is embedded".into()),
-    }
+    let source = &active_smart(s)?.source;
+    let meta = &s.active().ok_or("no document open")?.doc.metadata;
+    if photocraft_io::linked::is_embedded(meta, source) { Err("the smart object is embedded".into()) } else { Ok(()) }
 }
 fn linked_layers(doc: &Document) -> Vec<LayerId> {
+    let embedded = photocraft_io::linked::embedded_uuids(&doc.metadata);
     doc.walk()
         .into_iter()
-        .filter(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if matches!(sm.source, SmartSource::Linked { .. })))
+        .filter(|(_, _, l)| matches!(&l.content, LayerContent::Smart(sm) if matches!(&sm.source, SmartSource::Linked { path } if !embedded.contains(path))))
         .map(|(_, _, l)| l.id)
         .collect()
 }
@@ -452,6 +453,8 @@ mod unpack;
 
 #[cfg(test)]
 mod indexed_bitmap_tests;
+#[cfg(test)]
+mod psd_embedded_kind_tests;
 #[cfg(test)]
 mod reset_transform_enabled_tests;
 #[cfg(test)]
