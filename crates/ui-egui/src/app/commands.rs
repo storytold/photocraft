@@ -76,6 +76,7 @@ impl PhotocraftApp {
     }
 
     fn run_command_at_depth(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        self.sync_document_snap();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
         // it). The dialog shows it again on the next frame.
         crate::panels::apply_data_set_ui::end_preview(self);
@@ -379,8 +380,53 @@ impl PhotocraftApp {
         }
     }
 
+    /// Reconciles the active Snap flag and initialises newly attached documents.
+    pub(crate) fn sync_document_snap(&mut self) {
+        let active = self.session.active().map(|st| st.doc.id);
+        let generation = self.session.documents_generation();
+        let snap = &mut self.ui.document_snap;
+        if snap.active == active && snap.generation == generation {
+            return;
+        }
+        let inherited = self.ui.extras.snap;
+        if let Some(previous) = snap.active {
+            snap.values.insert(previous, self.ui.extras.snap);
+        }
+        let docs = self.session.documents();
+        snap.values.retain(|id, _| docs.iter().any(|st| st.doc.id == *id));
+        for st in docs {
+            snap.values.entry(st.doc.id).or_insert(inherited);
+        }
+        self.ui.extras.snap = active.and_then(|id| snap.values.get(&id).copied()).unwrap_or(snap.last_toggle);
+        snap.active = active;
+        snap.generation = generation;
+    }
+
+    pub(crate) fn document_snap(&self, document: Option<DocId>) -> bool {
+        let snap = &self.ui.document_snap;
+        let inherited = self.ui.extras.snap;
+        match document {
+            Some(id) if snap.active == Some(id) => self.ui.extras.snap,
+            Some(id) => snap.values.get(&id).copied().unwrap_or(inherited),
+            None => snap.last_toggle,
+        }
+    }
+
+    pub(crate) fn active_snap(&self) -> bool {
+        self.document_snap(self.session.active().map(|st| st.doc.id))
+    }
+
+    pub(crate) fn set_snap(&mut self, on: bool) {
+        self.sync_document_snap();
+        if self.active_snap() != on {
+            self.ui.extras.snap = on;
+            self.ui.document_snap.last_toggle = on;
+        }
+    }
+
     /// Reconciles canvas view state with open documents in the session.
     pub fn sync_views(&mut self) {
+        self.sync_document_snap();
         // The Paths panel selection and canvas context menu belong to the active document.
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
         // without a newer revision is a reopened document, even with the same ID.

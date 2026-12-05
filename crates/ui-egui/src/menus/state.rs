@@ -308,7 +308,7 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "view.rulers" => return Some(e.rulers),
         "view.show.grid" => return Some(e.grid),
         "view.show.guides" => return Some(e.guides),
-        "view.snap" => return Some(e.snap),
+        "view.snap" => return Some(app.active_snap()),
         "view.lockGuides" => return Some(e.lock_guides),
         _ => {}
     }
@@ -350,6 +350,10 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
         && let Some(name) = label.strip_prefix("New Window for ")
     {
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
+    }
+    // Its own text, not the command id's Free Transform (#19685).
+    if id == "edit.freeTransform" && label == "Free Transform Path" {
+        return crate::i18n::tr(lang, label).to_string();
     }
     if id == "edit.fade" {
         return translated_fade_label(lang, label);

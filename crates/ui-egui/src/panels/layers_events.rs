@@ -5,7 +5,7 @@
 use craft::behavior::{EditEvent, Mixed, SelectionChange};
 use craft::keymap::Mods;
 use craft::layers::ui::panel::{
-    ActivateOn, LayerColumn, LayerDrop, LayerMove, LayerPosition, LayerToggle, LayersEvent, LayersFooterAction, LayersFooterButton,
+    ActivateOn, LayerColumn, LayerDrop, LayerMove, LayerPosition, LayerSelect, LayerToggle, LayersEvent, LayersFooterAction, LayersFooterButton,
 };
 use craft::layers::ui::rows::LayerPropertyEdit;
 use craft::layers::ui::tree::{LayerPart, LayerRowKey, LockKind, SubRowGroup};
@@ -140,11 +140,18 @@ fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerP
     let Some(l) = doc.layer(id) else { return };
     let m = egui_mods(mods);
     if mods.cmd || mods.ctrl {
+        // An artboard has no pixels of its own to load: Ctrl+click on its tile toggles it in the selected layers, as a
+        // Ctrl+click on its name does (#20363). With Shift or Alt it keeps loading nothing (not measured).
+        if part == LayerPart::Pixels && l.artboard().is_some() {
+            if !mods.shift && !mods.alt {
+                actions.push(("layer.select".into(), json!({"layer": id.0, "mode": "toggle"})));
+            }
+            return;
+        }
         let params = match part {
             LayerPart::LayerMask | LayerPart::VectorMask => mask_kind(part).map(|k| crate::mask_thumbs_ui::load_params(l, k, mods)),
             LayerPart::FrameShape if l.frame.is_some() => Some(crate::mask_thumbs_ui::load_params(l, MaskKind::Vector, mods)),
-            // A group's folder icon has no pixels of its own to load (#16785); its masks load above. (An artboard row
-            // shows no such thumbnail.)
+            // A group's folder icon has no pixels of its own to load (#16785); its masks load above.
             LayerPart::Pixels | LayerPart::FrameShape if !doc.is_background(id) && !l.is_group() => {
                 Some(json!({"channel": "transparency", "layer": id.0, "operation": craft::behavior::geometry::SelectionOperation::from_mods(mods).name()}))
             }
@@ -220,6 +227,13 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             actions.push(("layer.renameLayer".into(), json!({"layer": layer.0, "name": text})));
         }
         LayersEvent::Activate { row, on, .. } => activate(app, ctx, &doc, row, on, actions),
+        // A vector mask has no mask view: Alt and Alt+Shift on its thumbnail click it plainly (#19600). With several
+        // rows selected it keeps doing nothing.
+        LayersEvent::ThumbClick { layer: id, part: LayerPart::VectorMask, mods, .. } if mods.alt && !(mods.cmd || mods.ctrl) => {
+            if selection.len() <= 1 {
+                map_event(app, ctx, LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![id]), Some(LayerPart::VectorMask))), actions);
+            }
+        }
         LayersEvent::ThumbClick { layer: id, part, mods, .. } => thumb_click_actions(&doc, id, part, mods, actions),
         LayersEvent::MaskLink { layer: id, part, linked, .. } => {
             let prefix = if part == LayerPart::VectorMask { "layer.vectorMask" } else { "layer.layerMask" };
@@ -271,6 +285,14 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                             }
                             _ => {}
                         }
+                    }
+                }
+                LayerDrop::Mask(mv) if mv.part == LayerPart::VectorMask => {
+                    use crate::dialogs::replace_vector_mask_prompt as replace;
+                    use photocraft_engine::vector_cmds::vector_mask_drop_target;
+
+                    if let Some(target) = vector_mask_drop_target(&doc, mv.layer, mv.to) {
+                        actions.extend(replace::action_or_prompt(app, mv.layer, mv.to, mv.copy, target));
                     }
                 }
                 LayerDrop::Mask(mv) if mv.part == LayerPart::LayerMask => {
@@ -615,7 +637,9 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
         actions.push((command.to_string(), params));
         return;
     }
-    if command == layers_tree::SELECT_PIXELS {
+    if let Some(kind) = command.strip_prefix(layers_tree::REPLACE_ADJUSTMENT) {
+        actions.push(("layer.replaceAdjustment".into(), json!({"layer": id.0, "kind": kind})));
+    } else if command == layers_tree::SELECT_PIXELS {
         actions.push(("select.loadSelection".into(), layers_tree::select_pixels(id)));
     } else if let Some(operation) = command.strip_prefix(layers_tree::LOAD_PIXELS) {
         actions.push(("select.loadSelection".into(), json!({"channel": "transparency", "layer": id.0, "operation": operation})));
@@ -733,6 +757,10 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
 #[cfg(test)]
 #[path = "layers_vector_mask_click_tests.rs"]
 mod layers_vector_mask_click_tests;
+
+#[cfg(test)]
+#[path = "vector_mask_alt_click_tests.rs"]
+mod vector_mask_alt_click_tests;
 
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]

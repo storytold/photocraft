@@ -297,7 +297,7 @@ const EXACT: f64 = 1e-6;
 /// or the suspend key held draws none.
 fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods, moving_pixels: bool) {
     let Some(idx) = app.session.active_index() else { return };
-    let options = crate::canvas::snap_ui::options(app);
+    let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
         return;
     }
