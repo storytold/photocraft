@@ -403,3 +403,117 @@ fn record_again_of_a_logging_batch_keeps_all_three_stored_fields_without_an_erro
     assert!(log.exists());
     assert!(log_text(&log).contains("notes.txt"));
 }
+
+#[test]
+fn a_recorded_batch_keeps_the_settings_its_form_has_no_row_for() {
+    let mut h = harness(None);
+    let stored = json!({
+        "action": "Invert", "input": "in", "destination": "saveAndClose", "overrideOpen": true, "suppressWarnings": false,
+        "suppressOpenOptions": true, "flatOutput": true, "overrideSaveAs": false,
+        "namingComponents": [{"component": "serial1"}, {"text": "-x"}], "stopOnError": true, "includeNonImages": true,
+    });
+    let id = recorded_editor(&mut h, &stored);
+    let sent = params(&h, id);
+    for key in ["destination", "overrideOpen", "suppressWarnings", "suppressOpenOptions", "flatOutput", "overrideSaveAs", "namingComponents"] {
+        assert_eq!(sent.get(key), stored.get(key), "recorded {key}");
+    }
+    assert!(sent.get("output").is_none(), "Save and Close takes no output folder");
+}
+
+#[test]
+fn a_recorded_batch_opens_when_no_action_is_selected() {
+    let mut h = harness(None);
+    h.state_mut().session.actions_mut().list = Default::default();
+    h.state_mut().ui.actions.panel.selected = None;
+    let id = recorded_editor(&mut h, &json!({"action": "Gone", "input": "in", "output": "out", "overrideOpen": true}));
+    let sent = params(&h, id);
+    assert_eq!(sent["action"], "Gone");
+    assert_eq!(sent["overrideOpen"], true);
+}
+
+#[test]
+fn record_again_keeps_an_unloaded_set_instead_of_running_an_ungrouped_namesake() {
+    use craft::automation::ui::actions::ActionsPanelCommands;
+    use craft::ui::runtime::commands::CommandRef;
+    let (_temp, input, output) = source(false);
+    let stored = json!({"input":input,"output":output,"action":"Invert","set":"Unloaded","format":"png","stopOnError":true});
+    let mut h = harness(None);
+    h.state_mut().background_jobs = false;
+    h.state_mut().session.actions_mut().list.push(Action::new("Batch owner", vec![ActionStep::new(BATCH, stored.clone())])).unwrap();
+    h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(1, 0));
+    let ctx = h.ctx.clone();
+    assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.stack().top().expect("the actual Record Again editor");
+    assert_eq!(params(&h, id)["set"], stored["set"], "the absent Set row must carry its recorded value");
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.status_error);
+    assert!(h.state().ui.status.contains("no action named `Invert` in set `Unloaded`"), "{}", h.state().ui.status);
+    assert_eq!(h.state().session.actions().list.action(1).unwrap().steps[0].params, stored);
+    assert!(!std::path::Path::new(&output).join("a.png").exists(), "the ungrouped Invert must not run");
+}
+
+#[test]
+fn a_present_set_row_owns_recorded_values_and_its_edited_confirmation() {
+    let (_temp, input, output) = source(false);
+    let mut h = harness(None);
+    for (name, action) in [("Loaded", "Loaded Invert"), ("Other", "Other Invert")] {
+        let mut grouped = Action::new(action, vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+        grouped.set = Some(name.into());
+        h.state_mut().session.actions_mut().list.push(grouped).unwrap();
+    }
+    h.state_mut().background_jobs = false;
+    let id = recorded_editor(&mut h, &json!({"input":input,"output":output,"action":"Loaded Invert","set":"Loaded","format":"png","stopOnError":true}));
+    assert_eq!(params(&h, id)["set"], "Loaded");
+    // The visible dropdown still validates its own choices rather than becoming a raw carried field.
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "set", json!("Unloaded")).is_err());
+    set(&mut h, id, "set", json!("Other"));
+    set(&mut h, id, "action", json!("Other Invert"));
+    assert_eq!(params(&h, id)["set"], "Other");
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(std::path::Path::new(&output).join("a.png").exists());
+}
+
+#[test]
+fn record_again_represents_an_unloaded_set_alongside_loaded_sets_until_intentionally_changed() {
+    use craft::automation::ui::actions::ActionsPanelCommands;
+    use craft::ui::runtime::commands::CommandRef;
+    for change in [false, true] {
+        let (_temp, input, output) = source(false);
+        let stored = json!({"input":input,"output":output,"action":"Invert","set":"Unloaded","format":"png","stopOnError":true});
+        let mut h = harness(None);
+        h.state_mut().background_jobs = false;
+        let mut grouped = Action::new("Grouped Invert", vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+        grouped.set = Some("Loaded".into());
+        h.state_mut().session.actions_mut().list.push(grouped).unwrap();
+        h.state_mut().session.actions_mut().list.push(Action::new("Batch owner", vec![ActionStep::new(BATCH, stored.clone())])).unwrap();
+        h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(2, 0));
+        let ctx = h.ctx.clone();
+        assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+        h.run_steps(4);
+        let id = h.state().framework.dialogs.stack().top().expect("the actual Record Again editor");
+        assert_eq!(params(&h, id)["set"], stored["set"], "the present row must retain the unloaded original set");
+        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, "set", json!("Injected")).is_err());
+        assert_eq!(params(&h, id)["set"], stored["set"]);
+        if change {
+            set(&mut h, id, "set", json!("Loaded"));
+            set(&mut h, id, "action", json!("Grouped Invert"));
+        }
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+        h.run_steps(4);
+        let step = &h.state().session.actions().list.action(2).unwrap().steps[0].params;
+        if change {
+            assert_eq!(step["set"], "Loaded");
+            assert_eq!(step["action"], "Grouped Invert");
+            assert!(std::path::Path::new(&output).join("a.png").exists());
+        } else {
+            assert!(h.state().ui.status_error);
+            assert!(h.state().ui.status.contains("no action named `Invert` in set `Unloaded`"), "{}", h.state().ui.status);
+            assert_eq!(step, &stored);
+            assert!(!std::path::Path::new(&output).join("a.png").exists());
+        }
+    }
+}

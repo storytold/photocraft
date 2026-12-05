@@ -89,30 +89,20 @@ pub(crate) fn play(app: &mut PhotocraftApp, params: &Value) -> Result<Value, Str
 /// A Conditional step: test its condition as the engine does, then play the branch it picks
 /// like a Play Action step (inside the same `budget`), so the branch's steps keep their pacing, step
 /// dialogs and Stop messages. The result is the engine command's, with the branch's `paused` or
-/// `stopped`. Malformed params go to the engine command, which refuses them with its own error.
+/// `stopped`. Branch selection and scope validation use the engine's planner.
 fn conditional(app: &mut PhotocraftApp, p: &Value, budget: &mut PlaybackBudget) -> Result<Value, String> {
-    let branch = |key: &str| match p.get(key) {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::String(n)) => Some(Some(n.clone()).filter(|n| !n.trim().is_empty())),
-        Some(_) => None,
-    };
-    let (Some(condition), Some(then), Some(otherwise)) = (p.get("if").and_then(Value::as_str), branch("then"), branch("else")) else {
-        return app.session.execute("actions.conditional", p.clone()).map_err(|e| e.to_string());
-    };
-    let Ok(holds) = photocraft_engine::actions_edit_cmds::evaluate(&app.session, condition) else {
-        return app.session.execute("actions.conditional", p.clone()).map_err(|e| e.to_string());
-    };
-    let played = if holds { then } else { otherwise };
-    let mut out = json!({"if": condition, "holds": holds, "played": played});
-    if let Some(name) = played {
-        let r = play_owned(app, &json!({"action": name}), None, &[], budget)?;
+    let (holds, target) = photocraft_engine::actions_edit_cmds::conditional_playback(&app.session, p).map_err(|e| e.to_string())?;
+    let mut out = json!({"if": p["if"], "holds": holds, "played": null});
+    if let Some(params) = target {
+        let r = play_owned(app, &params, None, &[], budget)?;
         for key in ["failed", "paused", "stopped"] {
             if let Some(v) = r.get(key) {
                 out[key] = v.clone();
             }
         }
         out["ran"] = r.get("ran").cloned().unwrap_or(json!(0));
-        out["action"] = json!(name);
+        out["action"] = r["action"].clone();
+        out["played"] = r["action"].clone();
     }
     Ok(out)
 }
@@ -169,7 +159,7 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &str, from: usize, id: &str,
 /// command opens on `values`; the other editors take theirs from [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == "file.automate.batch" {
-        crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command))
+        crate::menus::view_cmds::dialogs::batch_recorded_editor(app, &label_of(command), values)
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
     } else if crate::filter_dialog::has_dialog(command)
