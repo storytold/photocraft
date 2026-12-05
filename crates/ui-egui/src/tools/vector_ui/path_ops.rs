@@ -636,6 +636,15 @@ pub(crate) fn path_selection_moving_layer(app: &PhotocraftApp) -> Option<photocr
     }
 }
 
+/// The layers locked with Lock All (their own or a group's) while a Path Selection drag runs: #19817
+/// keeps today's unsnapped move for locked targets, so they are no snap target of that drag (#20769).
+/// The Move tool and the other drags still snap to them.
+pub(crate) fn path_selection_locked_targets(app: &PhotocraftApp) -> Vec<photocraft_doc::LayerId> {
+    let dragging = app.canvas_tools.vector.path_selection.drag().is_some_and(|d| d.owner.as_ref().is_some_and(|owner| owner.valid(app)));
+    let Some(st) = app.session.active().filter(|_| dragging) else { return Vec::new() };
+    st.doc.walk().into_iter().filter(|(path, _, _)| st.doc.locks_at(path).all).map(|(_, _, l)| l.id).collect()
+}
+
 pub(super) fn path_selection_readout(units: &Units, [dx, dy]: [f64; 2]) -> Vec<(Label, String)> {
     let x_arrow = if dx < 0.0 { "←" } else { "→" };
     let y_arrow = if dy < 0.0 { "↑" } else { "↓" };
