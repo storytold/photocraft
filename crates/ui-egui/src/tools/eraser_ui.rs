@@ -114,6 +114,7 @@ pub(crate) fn background_eraser_params(app: &PhotocraftApp, points: &[[f64; 3]])
         "sampling": o.bg_sampling,
         "limits": o.bg_limits,
         "tolerance": stored_tolerance(o.bg_tolerance),
+        "toleranceControl": o.bg_tolerance_control,
         "protectForegroundColor": o.bg_protect_fg,
         "seed": crate::retouch_ui::stroke_seed(points),
     })
