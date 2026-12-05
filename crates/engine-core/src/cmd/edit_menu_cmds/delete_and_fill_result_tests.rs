@@ -210,3 +210,16 @@ fn a_hole_in_partial_content_stays_partial_next_to_a_larger_opaque_region() {
         "the fill is about as transparent as its surroundings ({surrounding}), highest alpha {highest}"
     );
 }
+
+#[test]
+fn uniform_content_away_from_the_hole_still_decides_its_coverage() {
+    // Only an opaque one-pixel strip at the left edge is usable, far from the hole, so no
+    // sample lies near the hole. Every usable sample is opaque, so the fill keeps that.
+    let (mut s, id) = fixture(100, 100, 8, Rect::new(0, 0, 1, 100), 1.0);
+    let source = surface(&s, id).pixel(0, 50)[3];
+    let hole = Rect::new(50, 50, 51, 51);
+    select(&mut s, hole);
+    s.execute(COMMAND, json!({})).unwrap();
+    let filled = surface(&s, id).pixel(hole.x0, hole.y0)[3];
+    assert!(filled >= source, "the fill is as opaque as the only usable content ({source}), alpha {filled}");
+}

@@ -420,27 +420,36 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
             // soft or anti-aliased edge does not make the fill see-through (#20157). Only the ring
             // next to the hole votes: a larger region of another opacity elsewhere in the sampling
             // window does not decide the hole's coverage. Without such a majority the existing
-            // synthesis stays.
+            // synthesis stays. With no usable sample in the ring, the fill keeps the coverage only
+            // when every usable sample shares it.
             let source_alpha = if deselect && fmt.alpha {
                 let alpha = fmt.mode.color_channels();
                 let ring = hole_ring(rect.width() as usize, rect.height() as usize, &hole, ALPHA_RING);
-                let samples = || {
-                    source
+                if source.iter().zip(&ring).any(|(allowed, near)| *allowed && *near) {
+                    let samples = || {
+                        source
+                            .iter()
+                            .zip(&ring)
+                            .zip(img.chunks(fmt.channels().max(1)))
+                            .filter_map(|((allowed, near), pixel)| (*allowed && *near).then(|| pixel.get(alpha).copied()).flatten())
+                    };
+                    // Boyer-Moore majority vote: the only value that can be shared by more than half.
+                    let (candidate, _) = samples().fold((None, 0usize), |(candidate, votes), sample| match candidate {
+                        _ if votes == 0 => (Some(sample), 1),
+                        Some(value) if value == sample => (candidate, votes + 1),
+                        _ => (candidate, votes - 1),
+                    });
+                    candidate.filter(|value| {
+                        let (same, total) = samples().fold((0usize, 0usize), |(same, total), sample| (same + usize::from(sample == *value), total + 1));
+                        value.is_finite() && same * 2 > total
+                    })
+                } else {
+                    let mut samples = source
                         .iter()
-                        .zip(&ring)
                         .zip(img.chunks(fmt.channels().max(1)))
-                        .filter_map(|((allowed, near), pixel)| (*allowed && *near).then(|| pixel.get(alpha).copied()).flatten())
-                };
-                // Boyer-Moore majority vote: the only value that can be shared by more than half.
-                let (candidate, _) = samples().fold((None, 0usize), |(candidate, votes), sample| match candidate {
-                    _ if votes == 0 => (Some(sample), 1),
-                    Some(value) if value == sample => (candidate, votes + 1),
-                    _ => (candidate, votes - 1),
-                });
-                candidate.filter(|value| {
-                    let (same, total) = samples().fold((0usize, 0usize), |(same, total), sample| (same + usize::from(sample == *value), total + 1));
-                    value.is_finite() && same * 2 > total
-                })
+                        .filter_map(|(allowed, pixel)| allowed.then(|| pixel.get(alpha).copied()).flatten());
+                    samples.next().filter(|first| first.is_finite() && samples.all(|sample| sample == *first))
+                }
             } else {
                 None
             };
@@ -521,7 +530,6 @@ fn each_selected(w: usize, (bx0, by0, bx1, by1): (usize, usize, usize, usize), c
     }
 }
 
-/// Bounds `(x0, y0, x1, y1)` of the set cells of a `w × h` mask (all zero when there are none).
 /// How far around the hole, in pixels, the samples that decide a Delete and Fill's coverage lie.
 const ALPHA_RING: usize = 8;
 
@@ -549,6 +557,7 @@ fn hole_ring(w: usize, h: usize, m: &[bool], r: usize) -> Vec<bool> {
     out
 }
 
+/// Bounds `(x0, y0, x1, y1)` of the set cells of a `w × h` mask (all zero when there are none).
 fn mask_bounds(w: usize, h: usize, m: &[bool]) -> (usize, usize, usize, usize) {
     use rayon::prelude::*;
     if w == 0 {
