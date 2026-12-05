@@ -570,11 +570,11 @@ fn a_wrongly_typed_value_resets_only_itself_and_is_repaired_on_disk() {
     assert_eq!(next.session.prefs().file_handling.autosave_minutes, 5);
 }
 
-/// The launch settles a file written in an older form at once; that save merges what another
-/// instance wrote since this one opened the file. The launch takes the merged change in, so the
-/// repair of a bad value saves a session that has it (#20819).
+/// Another instance saves a change after this one opened a spelled-out file (#20819) with a
+/// wrongly typed value; the repair of that value saves this instance's settings, and the other
+/// instance's change survives it and comes back into the session.
 #[test]
-fn settling_at_launch_adopts_another_instances_change() {
+fn a_repair_after_launch_keeps_another_instances_change() {
     use photocraft_engine::presets::PresetsExt;
     let fresh = photocraft_engine::Session::new();
     let spelled_out = fresh.presets().to_json(&fresh)["tool_presets"].clone();
@@ -587,10 +587,10 @@ fn settling_at_launch_adopts_another_instances_change() {
     other.update(|p| p.prefs.performance.history_states = 33);
     other.flush().unwrap();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
-    assert_eq!(app.session.prefs().performance.history_states, 33, "the launch takes in the other instance's change");
     tick(&mut app, &egui::Context::default());
-    assert_eq!(stored(&files)["performance"]["historyStates"], 33, "and the repair's save keeps it");
-    assert!(stored(&files)["presets"].get("tool_presets").is_none(), "the file is in the new form");
+    assert_eq!(stored(&files)["performance"]["historyStates"], 33, "the repair's save keeps the other instance's change");
+    assert_eq!(stored(&files)["fileHandling"]["recentFileCount"], 20, "and repairs the bad value");
+    assert_eq!(app.session.prefs().performance.history_states, 33, "the session takes the merged change in");
 }
 
 #[test]

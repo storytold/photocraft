@@ -65,13 +65,7 @@ fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
     let mut reset = report.section_errors.clone();
     let moved = report.broken_moved_to.clone();
     reset.extend(app.session.set_saved_prefs(saved).iter().map(prefs::reset_value));
-    match photocraft_engine::prefs::settle_loaded(store, &app.session) {
-        // Settling saves, and the save merges what another instance wrote since this one opened
-        // the file: take that in before the launch goes on from the session.
-        Ok(()) if store.take_merged_change() => reset.extend(app.session.set_saved_prefs(store.get().clone()).iter().map(prefs::reset_value)),
-        Ok(()) => {}
-        Err(e) => log::warn!("Preferences: could not rewrite the settings file in its current form: {e}"),
-    }
+    photocraft_engine::prefs::settle_loaded(store, &app.session);
     if let Some(moved) = moved {
         let template = "Preferences were reset: {error}";
         let error = format!("the settings file was damaged and was kept as {}", moved.display());

@@ -840,36 +840,60 @@ fn the_saved_presets_hold_no_null() {
     assert!(!has_null(&crate::session().saved_prefs().presets));
 }
 
-/// Two instances open a file an older version wrote, with the built-in libraries spelled out. One
-/// changes its shapes; the other then saves an unrelated preference. Each settles the file in the
-/// new form at launch, so the second save doesn't remove the first instance's shapes.
+/// A file an older version wrote, with the built-in libraries spelled out.
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn settling_at_launch_keeps_another_instances_library_change() {
-    use craft::settings::SettingsStore;
-    let dir = tempfile::tempdir().expect("a temp folder");
-    let open = || SettingsStore::open_with(crate::prefs::store_options(Some(dir.path()))).0;
+fn spelled_out_file(dir: &std::path::Path) {
     let old = crate::session();
     let mut spelled_out = old.saved_prefs();
     spelled_out.presets = old.presets().to_json(&old);
     crate::prefs::strip_nulls(&mut spelled_out.presets);
-    let mut writer = open();
+    let mut writer = craft::settings::SettingsStore::open_with(crate::prefs::store_options(Some(dir))).0;
     writer.update(|p| *p = spelled_out);
     writer.flush().expect("the old file is written");
-    drop(writer);
+}
 
+/// A launch on a store: the session takes the store's values, then the store the session's form.
+#[cfg(not(target_arch = "wasm32"))]
+fn launch(store: &mut craft::settings::SettingsStore<crate::prefs::SavedPrefs>) -> crate::Session {
+    let mut s = crate::session();
+    s.set_saved_prefs(store.get().clone());
+    crate::prefs::settle_loaded(store, &s);
+    s
+}
+
+/// One instance: the spelled-out file takes the new form at its next save.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_spelled_out_file_takes_the_new_form_at_its_next_save() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    spelled_out_file(dir.path());
+    let open = || craft::settings::SettingsStore::open_with(crate::prefs::store_options(Some(dir.path()))).0;
+    let mut store = open();
+    assert!(store.get().presets.get("shapes").is_some(), "the old file spells the shapes out");
+    let mut s = launch(&mut store);
+    assert!(!store.is_dirty(), "settling writes nothing");
+    s.prefs.edit(|p| p.general.beep_when_done = !p.general.beep_when_done);
+    store.update(|p| *p = s.saved_prefs());
+    store.flush().expect("saved");
+    let reread = open();
+    assert!(reread.get().presets.get("shapes").is_none(), "the built-in shapes left the file");
+    assert_eq!(reread.get().prefs.general.beep_when_done, s.prefs().general.beep_when_done);
+}
+
+/// Two instances open a spelled-out file. B launches, changes its shapes and saves; only then does
+/// A launch and save an unrelated preference. A's save keeps B's shapes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn settling_at_launch_keeps_another_instances_library_change() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    spelled_out_file(dir.path());
+    let open = || craft::settings::SettingsStore::open_with(crate::prefs::store_options(Some(dir.path()))).0;
     let (mut a, mut b) = (open(), open());
-    let launch = |store: &mut SettingsStore<crate::prefs::SavedPrefs>| {
-        let mut s = crate::session();
-        s.set_saved_prefs(store.get().clone());
-        crate::prefs::settle_loaded(store, &s).expect("settled");
-        s
-    };
-    let mut sa = launch(&mut a);
     let mut sb = launch(&mut b);
     sb.presets_mut().shapes.clear();
     b.update(|p| *p = sb.saved_prefs());
     b.flush().expect("b saves its shapes");
+    let mut sa = launch(&mut a);
     sa.prefs.edit(|p| p.general.beep_when_done = !p.general.beep_when_done);
     a.update(|p| *p = sa.saved_prefs());
     a.flush().expect("a saves an unrelated preference");

@@ -177,19 +177,16 @@ pub fn read_saved(dir: Option<&std::path::Path>) -> SavedPrefs {
     craft::settings::SettingsStore::read(&store_options(dir)).0
 }
 
-/// Writes `session`'s settings to `store` right away when they differ from what the store loaded
-/// only in form, such as built-in preset libraries an older version spelled out (#20819). Call it
-/// once the launch took the store's values into the session. Settling at once keeps the store's
-/// merge base in the new form: otherwise its first unrelated save would remove the libraries the
-/// base still holds from the file, also one that another instance changed meanwhile.
+/// Takes the session's form of the preset libraries as what `store` loaded (#20819): a file an
+/// older version wrote spells out the built-in libraries, which the session leaves out. Only the
+/// store's value and merge base change; nothing is written. The file takes the new form at its
+/// next save, and as the left-out libraries are then in neither this store's base nor its value,
+/// that save leaves alone a library another instance changed meanwhile, whenever it saved.
+/// Returns whether the form differed.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn settle_loaded(store: &mut craft::settings::SettingsStore<SavedPrefs>, session: &Session) -> std::result::Result<(), craft::settings::SettingsError> {
-    let saved = session.saved_prefs();
-    if *store.get() == saved {
-        return Ok(());
-    }
-    store.update(|p| *p = saved);
-    store.flush()
+pub fn settle_loaded(store: &mut craft::settings::SettingsStore<SavedPrefs>, session: &Session) -> bool {
+    let presets = session.saved_prefs().presets;
+    store.update_loaded(|p| p.presets = presets)
 }
 
 /// A value the load reset, in the form the settings store reports it: the dotted key path as the
