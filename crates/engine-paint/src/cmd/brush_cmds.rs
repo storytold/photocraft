@@ -1782,18 +1782,16 @@ fn bitmap_threshold_color(s: &Session, c: [f32; 4]) -> [f32; 4] {
 
 /// Indexed Color Eraser uses a 50 % opacity threshold: at or above, full paint of the nearest
 /// background palette entry with a hard tip; below, nothing. Soft edges become a hard disc (#17683).
-/// A transparent palette entry and RGB/CMYK/Lab/Grayscale keep today's behaviour. Flow below 100
-/// (*not measured*) is also forced to 0 or 1 with the opacity switch.
+/// A transparent palette entry and RGB/CMYK/Lab/Grayscale keep today's behaviour. Flow
+/// (*not measured*) is left as it is.
 fn threshold_indexed_erase(mode: photocraft_color::ColorMode, table: Option<&photocraft_doc::ColorTable>, brush: &mut BrushSettings) {
     if mode != photocraft_color::ColorMode::Indexed || !brush.erase || table.is_some_and(|t| t.transparent.is_some()) {
         return;
     }
     if brush.opacity < 0.5 {
         brush.opacity = 0.0;
-        brush.flow = 0.0;
     } else {
         brush.opacity = 1.0;
-        brush.flow = 1.0;
     }
     brush.hardness = 1.0;
     // No anti-aliased edge: partial coverage would snap to other palette entries (#17683).

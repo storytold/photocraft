@@ -85,6 +85,7 @@ fn a_soft_tip_becomes_a_hard_disc_of_one_entry() {
     assert_eq!(soft_row, hard_row, "hardness 0 and 100 paint the same disc");
     let changed: Vec<_> = soft_row.iter().enumerate().filter(|(_, c)| **c == [0, 204, 0]).map(|(x, _)| x).collect();
     assert!(!changed.is_empty(), "the disc paints the background entry");
+    assert_eq!(changed.len(), 40, "a 40 px tip paints a 40 px wide disc on its centre row");
     assert!(changed.windows(2).all(|w| w[1] == w[0] + 1), "one contiguous disc: {changed:?}");
     // No intermediate colours on the click row.
     for (x, c) in soft_row.iter().enumerate() {
@@ -102,4 +103,36 @@ fn rgb_keeps_partial_opacity() {
     let after = pixel(&s, 40, 40);
     assert_ne!(after, before, "RGB still erases at 25% opacity");
     assert_ne!(after, [0, 200, 0], "RGB still blends, not a full snap to the background");
+}
+
+#[test]
+fn erasing_never_adds_a_palette_entry() {
+    let mut s = indexed_web();
+    s.execute("edit.fill", json!({"color": "#999999"})).unwrap();
+    let before = s.active().unwrap().doc.color_table.clone().expect("an Indexed document has a palette");
+    for opacity in [0.2, 0.5, 1.0] {
+        erase(&mut s, opacity, 0.0, 40.0, 40, 40);
+    }
+    let after = s.active().unwrap().doc.color_table.clone().expect("still Indexed");
+    assert_eq!(after.colors.len(), before.colors.len(), "the palette keeps its length");
+}
+
+#[test]
+fn a_palette_with_a_transparent_entry_keeps_erasing_to_transparent() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 80, "background": "transparent"})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    s.execute("select.rect", json!({"x": 70, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
+    s.execute("edit.clear", json!({})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": true})).unwrap();
+    s.execute("tools.setColors", json!({"background": "#00c800"})).unwrap();
+    assert!(s.active().unwrap().doc.color_table.as_ref().is_some_and(|t| t.transparent.is_some()), "the table has a transparent entry");
+    // A soft 40 px tip: with a transparent entry the Eraser keeps its soft edge (no hard disc), so the centre clears
+    // but a pixel near the rim, where the tip's coverage is low, stays opaque.
+    erase(&mut s, 1.0, 0.0, 40.0, 40, 40);
+    let st = s.active().unwrap();
+    let alpha_at = |x: i32| st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, 40)[3];
+    assert!(alpha_at(40) < 0.5, "the centre clears to the transparent entry (alpha {})", alpha_at(40));
+    assert!(alpha_at(57) >= 0.5, "the rim keeps its soft edge instead of a hard disc (alpha {})", alpha_at(57));
 }
