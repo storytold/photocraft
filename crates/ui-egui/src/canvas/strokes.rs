@@ -351,6 +351,12 @@ impl PencilAutoEraseChain {
 }
 
 impl LiveStroke {
+    /// Steps painted so far, plus the document before the stroke (tests).
+    #[cfg(test)]
+    pub(crate) fn damage_len(&self) -> usize {
+        self.damage.len()
+    }
+
     /// The document as the stroke last painted it.
     pub(super) fn doc(&self) -> &std::sync::Arc<photocraft_doc::Document> {
         &self.paint.shown().doc
@@ -415,6 +421,19 @@ impl CommittedStroke {
 pub(crate) fn live_stroke(app: &PhotocraftApp, idx: usize) -> Option<&LiveStroke> {
     let st = app.session.documents().get(idx)?;
     app.live_stroke.as_ref().filter(|l| l.doc == st.doc.id && l.revision == st.revision)
+}
+
+/// Starts the live preview of `d` again on the document as it is now, when something else (a
+/// control-channel edit) changed the document under a stroke that is still held. The old preview
+/// is a copy of the document from before that edit, so it would be hidden (`live_stroke`) until
+/// the release; the stroke's points are all still in the drag, so the new one renders them all and
+/// shows the edit with the stroke on top. The commit at the release is unchanged.
+pub(super) fn rebase_live_stroke(app: &mut PhotocraftApp, d: &PaintStroke) {
+    let Some(st) = app.session.active() else { return };
+    let stale = app.live_stroke.as_ref().is_some_and(|l| l.doc == st.doc.id && l.revision != st.revision);
+    if stale {
+        app.live_stroke = begin_live_stroke(app, d);
+    }
 }
 
 /// `paint.stroke` params for a Brush/Eraser drag (shared by the live preview and the commit). The

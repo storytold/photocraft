@@ -302,6 +302,9 @@ mod art_history_shift_click_tests;
 mod brush_leash_pref_tests;
 
 #[cfg(test)]
+mod live_stroke_control_edit_tests;
+
+#[cfg(test)]
 mod rotation_preview_isolation_tests {
     use craft::ui::dialog::DialogId;
     use photocraft_engine::channel_cmds::ChannelTarget;
