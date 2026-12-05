@@ -890,8 +890,8 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
 
 /// The dialog's result pump (a `TAKERS` row). A refused letter's alert opens over the dialog. Done makes the two lists
 /// the toolbar's layout, and after Restore Defaults turns every Show flag on; the single-tool `hidden` list is cleared,
-/// so the lists say everything (a tool it held is already in Extra Tools here). The changed letters go through `edit.keyboardShortcuts`; a letter back at the tool's
-/// default drops the override, so the tool keeps its group's Shift cycling. No history state.
+/// so the lists say everything (a tool it held is already in Extra Tools here). The changed letters go through
+/// `edit.keyboardShortcuts`; a letter back at the tool's default drops the override, so the tool keeps its group's Shift cycling. No history state.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some(dialog) = app.framework.dialogs.get_mut::<CustomizeToolbarDialog>()
         && let Some(message) = dialog.alert.take()

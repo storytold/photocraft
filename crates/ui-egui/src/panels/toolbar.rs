@@ -298,7 +298,7 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool)
     }
 }
 
-/// The side of the toolbar its tool flyouts, "…" flyout open on: the end (the right in a
+/// The side of the toolbar its tool flyouts and "…" flyout open on: the end (the right in a
 /// left-to-right layout) wherever the toolbar is docked or floats, as in the reference application, which opens them
 /// to the right even when the toolbar sits on the right between the dock's columns. The overlay flips them to the
 /// other side only when they would leave the window.
