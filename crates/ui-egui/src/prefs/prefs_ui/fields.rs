@@ -188,6 +188,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The browser presents frames itself: Low-Latency Drawing does nothing there.
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
+        // The browser cannot start an external raw editor.
+        tweak(&mut rules, "rawDefaults.externalEditor", |r| r.hidden());
     }
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
