@@ -56,13 +56,17 @@ fn automation_sets_a_background_hsb_the_picker_reopens_on() {
     assert_eq!(hsb_shown(&app, id), Some([220.0, 100.0, 0.0]));
 }
 
-/// Opens the full app's picker for `target`, types `hex` into its focused hex field and presses Enter (OK), then reopens
+/// Opens the full app's picker for `target`, types `hex` into its hex field and presses Enter (OK), then reopens
 /// it and returns the HSB it shows.
 fn type_hex_and_reopen(h: &mut egui_kittest::Harness<'static, Box<PhotocraftApp>>, target: &str, hex: &str) -> Option<[f32; 3]> {
     use egui_kittest::kittest::Queryable;
     let id = open(h.state_mut(), target);
     h.run_steps(6);
-    h.get_by_label("Hex color").type_text(hex);
+    // A click in the hex field, select all, and the typed digits replace its text.
+    h.get_by_label("Hex color").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(hex.to_owned()));
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
