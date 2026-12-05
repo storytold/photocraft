@@ -12,12 +12,12 @@ use super::{PhotoLayers, PhotoThumbs};
 use crate::PhotocraftApp;
 
 /// An 800 x 500 document with a frame at 50..250 x 50..150, filled with a red layer when `filled`.
-fn setup(filled: bool) -> (PhotocraftApp, LayerId) {
+fn setup(filled: bool) -> (Box<PhotocraftApp>, LayerId) {
     setup_at(filled, 50)
 }
 
 /// The same with the frame's left edge at `x`.
-fn setup_at(filled: bool, x: i64) -> (PhotocraftApp, LayerId) {
+fn setup_at(filled: bool, x: i64) -> (Box<PhotocraftApp>, LayerId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 500})).unwrap();
     let content = filled.then(|| {
