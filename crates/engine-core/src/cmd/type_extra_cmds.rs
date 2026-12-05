@@ -1209,6 +1209,9 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.openType.ornaments", "Ornaments", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ornm")),
         spec!("type.openType.ordinals", "Ordinals", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ordn")),
         spec!("type.openType.fractions", "Fractions", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "frac")),
+        spec!("type.openType.justificationAlternates", "Justification Alternates", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(
+            s, p, "jalt"
+        )),
         spec!("type.openType.numerals.default", "Default", &["Type", "OpenType", "Numerals"], NP, has_format_target, |s, p| set_numerals(
             s,
             p,
@@ -1341,6 +1344,10 @@ mod saved_path_tests;
 #[cfg(test)]
 #[path = "type_reset_character_tests.rs"]
 mod type_reset_character_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_justification_alternates_tests.rs"]
+mod type_opentype_justification_alternates_tests;
 
 #[cfg(test)]
 #[path = "type_update_all_layers_tests.rs"]
