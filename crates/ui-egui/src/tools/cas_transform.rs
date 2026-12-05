@@ -6,18 +6,28 @@
 //! history step) and Esc cancels.
 //!
 //! With params (actions, the CLI, MCP, the control channel) the command runs directly.
+//!
+//! The box's right-click menu is the Free Transform list with every entry greyed (#16733): the
+//! shared session still enables Free Transform, Scale and the rotate/flip presets, so this module
+//! greys them when the overlay is shown.
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use craft::behavior::geometry::SnapLine;
+use craft::draw::ui::transform::{
+    ApplyBy, TransformBox, TransformChoice, TransformEdit, TransformMenuWords, TransformPhase, TransformReach, TransformSession, TransformSettings,
+    TransformWarp,
+};
 use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
+use craft::ui::menu::Menu;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::text::NumberField;
-use egui::ColorImage;
+use egui::{ColorImage, Ui};
 use photocraft_engine::edit_menu_cmds::ContentAwareScalePreview;
 use photocraft_engine::jobs::JobCtx;
 use serde_json::{Value, json};
@@ -94,6 +104,56 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, Stri
     let region = ContentAwareScalePreview::new(&app.session, &json!({}), PROXY_SIDE).map_err(|e| e.to_string())?.region();
     crate::transform_tool::begin_content_aware(app, ctx, region, Live::default())?;
     Ok(json!({"transform": app.ui.transform}))
+}
+
+/// The box's right-click menu (#16733): the Free Transform entries, every one greyed. The shared
+/// session greys only the modes the content refuses; Free Transform, Scale and the rotate/flip
+/// presets stay enabled there, so this list turns them off for Content-Aware Scale.
+pub(crate) fn context_menu<W: TransformWarp>(session: &TransformSession<W>, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
+    session.menu(words).into_iter().map(|entry| if entry.is_item() { entry.enabled(false) } else { entry }).collect()
+}
+
+/// What [`show_overlay`] reported: the same fields Free Transform's overlay hands the canvas.
+pub(crate) struct OverlayShown<W> {
+    pub edits: Vec<TransformEdit<W>>,
+    pub snapped: Vec<SnapLine>,
+    pub apply: Option<ApplyBy>,
+    pub discard: bool,
+}
+
+/// The Content-Aware Scale box on the canvas: the same overlay as Free Transform, with
+/// [`context_menu`] on the right click so every entry is greyed.
+pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, settings: &TransformSettings, ui: &mut Ui, rect: egui::Rect) -> OverlayShown<W> {
+    let mut out = OverlayShown { edits: Vec::new(), snapped: Vec::new(), apply: None, discard: false };
+    if session.phase() == TransformPhase::Warp {
+        return out;
+    }
+    let mut rules = session.box_rules(settings);
+    rules.mode = session.current_mode();
+    rules.allow = session.allows();
+    let shown = TransformBox::new("Free Transform", Bind::given(*session.state()), session.rect(), session.skew_v())
+        .rules(rules)
+        .reference_point(session.reference_point())
+        .reach(TransformReach::Box)
+        .own_context_menu(true)
+        .id_salt(crate::transform_tool::BOX_ID_SALT)
+        .show_at(ui, rect);
+    out.edits.extend(shown.edit.events.iter().cloned().map(TransformEdit::Box));
+    out.apply = shown.apply;
+    out.discard = shown.discard;
+    out.snapped = shown.snapped;
+    let words = Env::of(ui).words::<TransformMenuWords>();
+    let entries = context_menu(session, &words);
+    // Every row is greyed: a pick should not land, and if one did it would still be refused.
+    if let Some(choice) = Menu::context("Free Transform", &shown.edit.response).pick(ui, &entries).picked {
+        match choice {
+            TransformChoice::Mode(mode) => out.edits.push(TransformEdit::Mode(mode)),
+            TransformChoice::Warp => out.edits.push(TransformEdit::WarpRequested),
+            TransformChoice::Preset(preset) => out.edits.push(TransformEdit::Preset(preset)),
+            TransformChoice::Row(_) | _ => {}
+        }
+    }
+    out
 }
 
 /// The box's size, document px (its bounding box: the box only scales and moves).
@@ -259,6 +319,10 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
         s.content_aware = Some(next);
     }
 }
+
+#[cfg(test)]
+#[path = "cas_context_menu_tests.rs"]
+mod cas_context_menu_tests;
 
 #[cfg(test)]
 mod tests {

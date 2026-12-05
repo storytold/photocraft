@@ -498,6 +498,8 @@ pub fn begin_placed(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), 
 /// Edit › Content-Aware Scale (#3096): a scale-only box over `region` of the active pixel layer
 /// (the selection's bounds, else the layer's content), cleared under the box as the command
 /// clears it. OK runs `edit.contentAwareScale` (cas_transform.rs) instead of `edit.transform`.
+/// The box's right-click menu is the Free Transform list with every entry greyed
+/// ([`cas_transform::context_menu`](crate::cas_transform::context_menu), #16733).
 pub(crate) fn begin_content_aware(
     app: &mut PhotocraftApp,
     ctx: &egui::Context,
