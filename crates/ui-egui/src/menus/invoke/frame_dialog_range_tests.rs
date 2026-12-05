@@ -81,11 +81,14 @@ fn width_and_height_clamp_to_4_to_32000() {
 
 #[test]
 fn units_convert_at_the_document_resolution_and_percent_of_the_layer() {
-    // 72 ppi: 2 in = 144 px, 3 cm = 85.04 px; 50 % of the 80 px wide layer is 40 px and of its
-    // 60 px height 30 px.
-    for (name, key, typed, kept) in
-        [("Width", "width", "2 in", 144.0), ("Height", "height", "3 cm", 3.0 / 2.54 * 72.0), ("Width", "width", "50%", 40.0), ("Height", "height", "50%", 30.0)]
-    {
+    // 72 ppi: 2 in = 144 px, 3 cm = 85.04 px, kept as the whole 85 px (#18316); 50 % of the 80 px wide layer is
+    // 40 px and of its 60 px height 30 px.
+    for (name, key, typed, kept) in [
+        ("Width", "width", "2 in", 144.0),
+        ("Height", "height", "3 cm", (3.0_f64 / 2.54 * 72.0).round()),
+        ("Width", "width", "50%", 40.0),
+        ("Height", "height", "50%", 30.0),
+    ] {
         let (mut h, id, _) = dialog();
         type_and_tab(&mut h, name, typed);
         let got = number(&h, id, key).unwrap();
@@ -104,4 +107,84 @@ fn ok_converts_the_layer_at_the_typed_size() {
     let st = h.state().session.active().unwrap();
     let frame = st.doc.layer(photocraft_doc::LayerId(layer)).unwrap().frame.as_ref().unwrap().transform.m;
     assert_eq!((frame[0], frame[3]), (144.0, 60.0));
+}
+
+/// The dialogs open over the document: the Add Frame to Layer dialog and any alert it raised.
+fn open_dialogs(h: &H) -> usize {
+    h.state().framework.dialogs.open_dialogs().len()
+}
+
+/// #18316: text that is no size becomes the smallest frame, 4 px, and no alert opens.
+#[test]
+fn text_that_is_no_size_becomes_4_px_without_an_alert() {
+    for (name, key) in [("Width", "width"), ("Height", "height")] {
+        let (mut h, id, _) = dialog();
+        let before = open_dialogs(&h);
+        type_and_tab(&mut h, name, "abc");
+        assert_eq!(number(&h, id, key), Some(*super::FRAME_SIZE.start()), "{name} abc");
+        assert_eq!(open_dialogs(&h), before, "{name} abc: no alert opened");
+    }
+}
+
+/// #18316: a size with a fraction, typed or taken from another unit, is kept as a whole number of pixels, so the
+/// frame OK makes is too.
+#[test]
+fn sizes_round_to_whole_pixels() {
+    for (name, key, typed, kept) in [("Width", "width", "10.6", 11.0), ("Width", "width", "10.4", 10.0), ("Height", "height", "3 cm", 85.0)] {
+        let (mut h, id, _) = dialog();
+        type_and_tab(&mut h, name, typed);
+        let got = number(&h, id, key).unwrap();
+        assert_eq!(got.fract(), 0.0, "{name} {typed}: {got} is a whole number");
+        assert_eq!(got, kept, "{name} {typed}");
+    }
+    let (mut h, id, layer) = dialog();
+    type_and_tab(&mut h, "Height", "3 cm");
+    let result = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()).unwrap();
+    h.state_mut().run(CMD, crate::dialogs::filter_dialog::command_params(CMD, &result)).unwrap();
+    let st = h.state().session.active().unwrap();
+    let frame = st.doc.layer(photocraft_doc::LayerId(layer)).unwrap().frame.as_ref().unwrap().transform.m;
+    assert_eq!(frame[3].fract(), 0.0, "the frame's height {} is whole pixels", frame[3]);
+}
+
+/// #18316: where the decimal mark is a comma, `10,6` is 10.6 px kept as 11, and `10.6` is no size, so 4 px.
+#[test]
+fn a_decimal_comma_locale_reads_its_own_mark() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use craft::host::{AppInfo, Host};
+    use craft::i18n::{Digits, I18n, Region};
+    use craft::ui::testing::Fixture;
+    use egui::{Key, Modifiers};
+
+    for (typed, kept) in [("10,6", 11.0), ("10.6", *super::FRAME_SIZE.start())] {
+        let slot: Rc<RefCell<Option<Box<PhotocraftApp>>>> = Rc::default();
+        let shown = Rc::clone(&slot);
+        // The fixture owns its format; changing a process-global catalog would race other tests.
+        let (i18n, _) = I18n::new(&[], &["en"]);
+        i18n.set_region(&Region::from_tag("de-DE"), Digits::Latin);
+        let host = Host::builder(AppInfo { id: "photocraft-frame-test", name: "PhotoCraft", version: "0" }).i18n(Arc::new(i18n)).build();
+        let mut f = Fixture::new(move |ui| {
+            if let Some(app) = shown.borrow_mut().as_mut() {
+                crate::i18n::with_language(crate::i18n::Lang::EN, || crate::dialogs::run(app, ui));
+            }
+        });
+        f.host(Arc::new(host)).room(egui::vec2(1200.0, 900.0)).settle();
+        let mut app = PhotocraftApp::with_context(f.ctx().clone(), photocraft_engine::Session::new(), Services::default());
+        app.run("file.new", json!({"width": 600, "height": 400})).unwrap();
+        app.run("shape.create", json!({"kind": "rect", "rect": [200, 60, 80, 60], "fill": "#e07020"})).unwrap();
+        let reply = super::frame_convert_dialog(&mut app, CMD).unwrap();
+        let id = app.framework.dialogs.open_dialogs().into_iter().map(|d| d.id).find(|id| reply["dialog"] == json!(id.value().to_string())).unwrap();
+        *slot.borrow_mut() = Some(app);
+        f.settle();
+        let width = f
+            .by_role(craft::ui::contract::Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|n| f.tree().name_of(n.node).is_some_and(|name| name.trim_end_matches(':') == "Width"))
+            .expect("the Width field");
+        f.click(&width).key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Tab, Modifiers::NONE).settle();
+        let got = slot.borrow().as_ref().and_then(|app| app.framework.dialogs.get_by_id::<HostedParamDialog>(id).and_then(|d| d.fields().number("width")));
+        assert_eq!(got, Some(kept), "de-DE {typed}");
+    }
 }
