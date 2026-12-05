@@ -159,10 +159,9 @@ pub fn vector_mask_drop_target(doc: &Document, from: LayerId, to: LayerId) -> Op
     }
     match &layer.content {
         LayerContent::Shape(_) if !locks.pixels => Some(VectorMaskDropTarget::ShapePath),
-        LayerContent::Raster(_) | LayerContent::Text(_) => {
-            Some(if layer.vector_mask.is_some() { VectorMaskDropTarget::ExistingMask } else { VectorMaskDropTarget::EmptyMask })
-        }
-        _ => None,
+        LayerContent::Shape(_) => None,
+        // Every other layer takes a vector mask, as `layer.vectorMask.add` does (#20646).
+        _ => Some(if layer.vector_mask.is_some() { VectorMaskDropTarget::ExistingMask } else { VectorMaskDropTarget::EmptyMask }),
     }
 }
 
