@@ -99,6 +99,13 @@ bridge mode; the CLI rejects root flags there. See the [MCP launch guide](mcp.md
 
 This checking is not a security policy layer. Engine commands remain responsible for validating their own parameters.
 
+### Smart-object caches on a render server
+
+`serve --smart-source-cache-mb <MB>` and `--smart-stage-cache-mb <MB>` cap the caches of decoded
+smart-object contents and of rendered placements and smart filter results for the process. Without
+them the caches follow Memory Usage, as in the app. With 0 nothing is kept between requests; one
+request still decodes a file once for every instance it re-renders.
+
 ### Shell completions and man pages
 
 The Linux `.deb` and `.rpm` packages install `man photocraft-cli` (plus a page per subcommand, such as `man photocraft-cli-convert`) and completions for bash, zsh and fish (zsh's in `/usr/share/zsh/site-functions`, which the `.deb` also links from Debian's `/usr/share/zsh/vendor-completions`); the Linux tarball and the FreeBSD tarball carry the same files, the FreeBSD one under `man/man1` and `share/`. The pages list each flag's environment variable, as `--help` does. Without a package, generate them from a source checkout:

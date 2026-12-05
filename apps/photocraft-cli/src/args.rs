@@ -335,6 +335,14 @@ pub(crate) struct ServeArgs {
     pub(crate) control: ControlArgs,
     #[command(flatten)]
     pub(crate) automation: AutomationArgs,
+    /// Keep at most MB of decoded smart-object contents between requests; 0 keeps none (one
+    /// request still decodes a file once for every instance). Default: what Memory Usage gives
+    #[arg(long, value_name = "MB")]
+    pub(crate) smart_source_cache_mb: Option<u32>,
+    /// Keep at most MB of rendered smart-object placements and smart filter results between
+    /// requests; 0 keeps none. Default: what Memory Usage gives
+    #[arg(long, value_name = "MB")]
+    pub(crate) smart_stage_cache_mb: Option<u32>,
 }
 
 /// Why a value was refused: clap prints it after the flag and its value (exit 2).

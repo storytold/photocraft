@@ -75,6 +75,8 @@ pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
 
 /// Reuse the central format decision made by this render operation.
 fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<Document> {
+    #[cfg(test)]
+    DECODES.with(|d| d.set(d.get() + 1));
     if svg {
         // This API has no warning channel. Stack/source caches and contents edits must not
         // turn a partial SVG import into silently complete smart-object contents.
@@ -83,6 +85,67 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
             .map_err(|e| other(format!("can't read SVG smart object contents: {e}")));
     }
     crate::file_cmds::import(file_name, bytes).map_err(|e| other(format!("can't read smart object contents \"{file_name}\": {e}")))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Files decoded by [`decode_source`] on this thread.
+    static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Sources placed (transformed / warped) by the cached render on this thread.
+    static PLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The budget of decoded smart-object contents at the default Memory Usage.
+pub const SOURCE_CACHE_BYTES: usize = source::CACHE_BYTES;
+/// The budget of rendered smart-object stages (placements and smart filter results) at the
+/// default Memory Usage.
+pub const STAGE_CACHE_BYTES: usize = stack_cache::BUDGET;
+
+/// The smart-object cache budgets: what Memory Usage gives (`asked`), and the caps an operator
+/// set for the process (`cap`, `usize::MAX` for none). Each cache gets the smaller of the two.
+struct CacheBudgets {
+    asked: (usize, usize),
+    cap: (usize, usize),
+}
+
+static CACHE_BUDGETS: std::sync::Mutex<CacheBudgets> =
+    std::sync::Mutex::new(CacheBudgets { asked: (SOURCE_CACHE_BYTES, STAGE_CACHE_BYTES), cap: (usize::MAX, usize::MAX) });
+
+/// Sets the source and stage cache budgets Memory Usage gives
+/// ([`crate::prefs::Performance::smart_cache_budget_bytes`]), each held to its operator cap
+/// ([`cap_smart_cache_budgets`]). A cache over its budget drops its oldest entries at once.
+pub fn set_smart_cache_budgets(source: usize, stage: usize) {
+    let mut b = CACHE_BUDGETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    b.asked = (source, stage);
+    apply_cache_budgets(&b);
+}
+
+/// Caps the source and stage cache budgets for this process, whatever Memory Usage gives: for a
+/// render server (`photocraft-cli serve --smart-source-cache-mb`, `--smart-stage-cache-mb`) that
+/// wants them small or off. `None` lifts a cap. At 0 nothing is kept between commands, while one
+/// command still decodes a file once for all the instances it re-renders and shares placements.
+pub fn cap_smart_cache_budgets(source: Option<usize>, stage: Option<usize>) {
+    let mut b = CACHE_BUDGETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    b.cap = (source.unwrap_or(usize::MAX), stage.unwrap_or(usize::MAX));
+    apply_cache_budgets(&b);
+}
+
+/// The source and stage cache budgets in force, in bytes.
+pub fn smart_cache_budgets() -> (usize, usize) {
+    (source::source_budget(), stack_cache::budget())
+}
+
+impl CacheBudgets {
+    /// The source and stage budgets the caches get.
+    fn effective(&self) -> (usize, usize) {
+        (self.asked.0.min(self.cap.0), self.asked.1.min(self.cap.1))
+    }
+}
+
+fn apply_cache_budgets(b: &CacheBudgets) {
+    let (source, stage) = b.effective();
+    source::set_source_cache_budget(source);
+    stack_cache::set_budget(stage);
 }
 
 fn base_name(path: &str) -> String {
