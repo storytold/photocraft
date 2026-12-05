@@ -32,10 +32,10 @@ fn document(layers: &[(&str, [i64; 4])]) -> Box<PhotocraftApp> {
     app
 }
 
-/// The issue's column: A 100,50 to 300,150, C 120,250 to 220,310 and B (150 x 80) at 600,680, away from both across
+/// The issue's column: A 100,50 to 300,150, C 120,250 to 220,310 and B (150 x 80) at 600,560, away from both across
 /// the column so its start position is no neighbour. Equal gaps of 100 with B's top at 410.
 fn column() -> Box<PhotocraftApp> {
-    document(&[("A", [100, 50, 200, 100]), ("C", [120, 250, 100, 60]), ("B", [600, 680, 150, 80])])
+    document(&[("A", [100, 50, 200, 100]), ("C", [120, 250, 100, 60]), ("B", [600, 560, 150, 80])])
 }
 
 /// The issue's row: A 100,100 to 300,260, C 400,100 to 500,200 and B (150 x 120) at 600,600, away from both across
@@ -61,7 +61,7 @@ fn bounds_of(app: &PhotocraftApp, name: &str) -> photocraft_geom::Rect {
 
 /// B of the column released with its left edge at 145 and its top at `top`: where its top ends.
 fn column_top_after(app: &mut PhotocraftApp, top: f64) -> i32 {
-    drag(app, [675.0, 720.0], [145.0 - 600.0, top - 680.0]);
+    drag(app, [675.0, 600.0], [145.0 - 600.0, top - 560.0]);
     bounds_of(app, "B").y0
 }
 
