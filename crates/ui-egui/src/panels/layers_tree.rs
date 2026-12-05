@@ -627,8 +627,8 @@ enum MenuKind {
     Thumbnail(LayerId),
     /// A layer mask's thumbnail.
     Mask(LayerId),
-    /// An effects row.
-    Effects,
+    /// A layer's effects menu: its effect rows and its `fx` badge.
+    Effects(LayerId),
     /// The layer menu.
     Layer(LayerId),
     /// A vector mask's thumbnail (#16781).
@@ -640,9 +640,13 @@ enum MenuKind {
 fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
     match &target.row {
         None => MenuKind::Empty,
-        Some(LayerRowKey::Effects(..)) => MenuKind::Effects,
+        Some(LayerRowKey::Effects(id, _)) => MenuKind::Effects(*id),
         Some(LayerRowKey::Layer(id)) => {
             let Some(l) = tree.layer(id) else { return MenuKind::None };
+            // The `fx` badge opens the menu of the layer's Effects row (#18488).
+            if target.on_effects_badge && !l.effects.items.is_empty() {
+                return MenuKind::Effects(*id);
+            }
             // #16777 measured visible, unlocked, unclipped rows and left every other state on today's
             // menu: the short one only where a pixel layer already had it. A Background's own
             // transparency and position locks are measured - its row stands in the table - so only a
@@ -693,6 +697,8 @@ pub(crate) const COLLAPSE_ALL: &str = "layersPanel:collapseAll";
 /// The group menus' Layer Cleanup, always greyed: the reference greys it on every group measured and PhotoCraft
 /// has no such command.
 pub(crate) const LAYER_CLEANUP: &str = "layersPanel:layerCleanup";
+/// The effects menu's Disable (Enable) Layer Effects: the Effects row's eye, run on the clicked layer (#18488).
+pub(crate) const EFFECTS_TOGGLE: &str = "layersPanel:effectsVisible";
 /// A vector mask thumbnail's entries: the engine command after the prefix, run on the clicked layer.
 pub(crate) const VECTOR_MASK: &str = "layersPanel:vectorMask:";
 pub(crate) const THUMB_SIZE: &str = "layersPanel:thumbs:";
@@ -754,6 +760,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                         RENAME => Some(true),
                         COLLAPSE_ALL => Some(app.session.is_enabled("layer.setExpanded")),
                         LAYER_CLEANUP => Some(false),
+                        EFFECTS_TOGGLE => Some(app.session.is_enabled("layer.setEffectsVisible")),
                         _ => None,
                     };
                     if let Some(enabled) = panel {
@@ -873,7 +880,22 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 entry("layer.rasterize.vectorMask", tl!("Rasterize Vector Mask")).enabled(mask.enabled),
             ]
         }
-        MenuKind::Effects => commands(crate::layer_menu_ui::effects_entries(), false),
+        MenuKind::Effects(id) => {
+            let Some(l) = tree.layer(&id) else { return Vec::new() };
+            // The ten effects are check items, ticked when the layer has that effect.
+            let has = |kind: &str| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind);
+            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled), false)
+                .into_iter()
+                .map(|entry| {
+                    let kind =
+                        entry.value().and_then(|v| v.strip_prefix("layer.layerStyle.")).filter(|k| crate::layer_style::KINDS.iter().any(|(c, _)| c == k));
+                    match kind.map(has) {
+                        Some(on) => entry.checked(on),
+                        None => entry,
+                    }
+                })
+                .collect()
+        }
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             let background = tree.doc().is_background(id);
@@ -1076,6 +1098,10 @@ mod layers_vector_mask_menu_tests;
 #[cfg(test)]
 #[path = "indexed_background_name_tests.rs"]
 mod indexed_background_name_tests;
+
+#[cfg(test)]
+#[path = "layers_effects_menu_effect_entries_tests.rs"]
+mod layers_effects_menu_effect_entries_tests;
 
 #[cfg(test)]
 #[path = "layers_thumbnail_menu_tests.rs"]
