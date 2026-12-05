@@ -912,37 +912,43 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group),
                 target.on_selection,
             );
+            // Every entry shows its command's key, as the Layer menu does (#18478).
             if crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group) {
-                // The group menus carry Rename in their own place and show the reference's shortcuts.
+                // The group menus carry Rename in their own place.
                 return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             }
             if !short_background {
                 out.push(Entry::separator());
                 out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
+            let clipping_mask =
+                out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
+            let mut rows: Vec<_> = out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             if !target.on_selection
                 && let LayerContent::Text(text) = &l.content
-                && let Some(clipping_mask) =
-                    out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")))
+                && let Some(clipping_mask) = clipping_mask
             {
-                let mut rows: Vec<_> = out.into_iter().map(MenuRow::from).collect();
                 rows.splice(clipping_mask + 1..clipping_mask + 1, text_formatting_rows(app, text));
-                return rows;
             }
-            out
+            return rows;
         }
         MenuKind::None => Vec::new(),
     };
     entries.into_iter().map(MenuRow::from).collect()
 }
 
-/// A group menu's entry with the effective shortcut of its command beside it. Merge Group shows Merge Layers' key,
-/// which merges a selected group.
+/// A layer or group menu's entry with the effective shortcut of its command beside it (#18478). An entry whose command
+/// has no key of its own shows the key that runs it, as the Layer menu does: Merge Down, Merge Group and Merge Clipping
+/// Mask show Merge Layers' key, Release Clipping Mask shows Create Clipping Mask's while that key releases.
 fn shortcut_row(app: &PhotocraftApp, entry: Entry<String>) -> MenuRow<String> {
-    let key = entry
-        .value()
-        .map(|id| if id == "layer.mergeGroup" { "layer.mergeLayers" } else { id.as_str() })
-        .and_then(|id| if id.starts_with("layersPanel:") { None } else { crate::shortcuts::shortcut_label(app, id) });
+    let key = entry.value().filter(|id| !id.starts_with("layersPanel:")).and_then(|id| {
+        let runs_it = match id.as_str() {
+            "layer.mergeDown" | "layer.mergeGroup" => Some("layer.mergeLayers"),
+            "layer.releaseClippingMask" if crate::shortcut_dispatch::clip_key_releases(app) => Some("layer.createClippingMask"),
+            _ => None,
+        };
+        crate::shortcuts::shortcut_label(app, id).or_else(|| runs_it.and_then(|other| crate::shortcuts::shortcut_label(app, other)))
+    });
     match key {
         Some(key) => MenuRow::Shortcut(entry, key.into()),
         None => entry.into(),
@@ -1227,3 +1233,7 @@ mod layers_row_menu_type_entries_tests;
 #[cfg(test)]
 #[path = "../layers_thumbnail_display_colours_tests.rs"]
 mod layers_thumbnail_display_colours_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_shortcut_hints_tests.rs"]
+mod layers_row_menu_shortcut_hints_tests;
