@@ -3,7 +3,7 @@
 //!
 //! A preset has colour stops (a fixed colour, or the live foreground/background colour, as in
 //! Photoshop's "Foreground to Background") and transparency stops, both at `0..=1`. Midpoints are
-//! always 50 %. Built-in colours are our own.
+//! centred in the editor. Imported GRD midpoints are retained for re-export. Built-in colours are our own.
 
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
@@ -27,11 +27,20 @@ pub enum StopColor {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct GradientPreset {
     pub name: String,
+    /// Folder path below the library group, outermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder: Vec<String>,
     /// Colour stops `(location 0..1, colour)`, sorted by location.
     pub stops: Vec<(f32, StopColor)>,
     /// Transparency stops `(location, opacity 0..1)`; empty = opaque.
     #[serde(default)]
     pub opacity: Vec<(f32, f32)>,
+    /// Imported midpoint for each sorted colour stop. Missing values are centred.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color_midpoints: Vec<f32>,
+    /// Imported midpoint for each sorted opacity stop. Missing values are centred.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opacity_midpoints: Vec<f32>,
 }
 
 impl Named for GradientPreset {
@@ -86,12 +95,22 @@ impl GradientPreset {
         let n = colors.len().max(2) - 1;
         GradientPreset {
             name: name.into(),
+            folder: Vec::new(),
             stops: colors.iter().enumerate().map(|(i, c)| (i as f32 / n as f32, StopColor::Rgb(hex(c)))).collect(),
             opacity: Vec::new(),
+            color_midpoints: Vec::new(),
+            opacity_midpoints: Vec::new(),
         }
     }
     pub fn foreground_to_background() -> Self {
-        GradientPreset { name: "Foreground to Background".into(), stops: vec![(0.0, StopColor::Foreground), (1.0, StopColor::Background)], opacity: Vec::new() }
+        GradientPreset {
+            name: "Foreground to Background".into(),
+            folder: Vec::new(),
+            stops: vec![(0.0, StopColor::Foreground), (1.0, StopColor::Background)],
+            opacity: Vec::new(),
+            color_midpoints: Vec::new(),
+            opacity_midpoints: Vec::new(),
+        }
     }
 
     /// RGBA stops for painting: colour and transparency stops merged (see [`apply_opacity`]).
@@ -174,7 +193,8 @@ impl GradientPreset {
             return Err(bad(cmd, "a gradient needs at least 2 colour stops"));
         }
         stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-        GradientPreset { name: name.into(), stops, opacity: Vec::new() }.with_transparency(p, cmd)
+        GradientPreset { name: name.into(), folder: Vec::new(), stops, opacity: Vec::new(), color_midpoints: Vec::new(), opacity_midpoints: Vec::new() }
+            .with_transparency(p, cmd)
     }
 
     /// This gradient with its transparency stops replaced by explicit `"transparency"` stops,
@@ -182,6 +202,7 @@ impl GradientPreset {
     pub fn with_transparency(mut self, p: &Value, cmd: &str) -> Result<Self> {
         if let Some(opacity) = transparency_param(p, cmd)? {
             self.opacity = opacity;
+            self.opacity_midpoints.clear();
         }
         Ok(self)
     }
@@ -242,8 +263,11 @@ pub fn builtin() -> Vec<Group<GradientPreset>> {
     };
     let fg_transparent = GradientPreset {
         name: "Foreground to Transparent".into(),
+        folder: Vec::new(),
         stops: vec![(0.0, StopColor::Foreground), (1.0, StopColor::Foreground)],
         opacity: vec![(0.0, 1.0), (1.0, 0.0)],
+        color_midpoints: Vec::new(),
+        opacity_midpoints: Vec::new(),
     };
     // A smooth spectrum: 13 hues evenly spaced from red (0°) to magenta (300°). The pastel and
     // neon presets reuse the same hues at a different saturation/lightness, and Rainbow Fade
@@ -611,6 +635,9 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
         if os.iter().all(|o| (o.1 - 1.0).abs() < 1e-6) {
             os.clear();
         }
+        if action != "opacity" || os.is_empty() {
+            out.opacity_midpoints.clear();
+        }
         out.opacity = os;
         return Ok(out);
     }
@@ -650,6 +677,9 @@ pub fn apply_preset_stop(g: &GradientPreset, p: &Value, fg: [f32; 4], bg: [f32; 
         o => return Err(bad(cmd, format!("unknown action `{o}` (add|move|delete|color)"))),
     }
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if action != "color" {
+        out.color_midpoints.clear();
+    }
     out.stops = stops;
     Ok(out)
 }
@@ -683,6 +713,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "gradient.presets.new";
     let mut g = if p.get("stops").is_some() { GradientPreset::from_params("", p, CMD)? } else { s.presets().gradient.clone() };
     g.name = unique_name(&s.presets().gradients, str_param(p, "name").unwrap_or("Custom"));
+    g.folder.clear();
     let gi = group_index(&mut s.presets_mut().gradients, str_param(p, "group"));
     s.presets_mut().gradients[gi].items.push(g.clone());
     let group = s.presets().gradients[gi].name.clone();
