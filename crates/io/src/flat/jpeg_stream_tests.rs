@@ -311,6 +311,21 @@ fn the_tiles_are_admitted_against_free_memory_first() {
     assert!(import_jpeg_streamed_with("t", &bytes, &opts, &Interrupt::NONE, 0, || None).unwrap().is_some(), "unknown free memory is not a refusal");
 }
 
+/// A frame past the decoder's default pixel cap streams only after free-memory admission: with
+/// free memory unknown the cap holds and refuses it for its size, before its scan is read; with
+/// free memory known the cap is raised and the scan's own check is what refuses it.
+#[test]
+fn a_frame_past_the_default_cap_needs_known_free_memory() {
+    let mut bytes = Jpeg::new(64, 64, ColorType::Luma).bytes();
+    let sof = bytes.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+    bytes[sof + 5..sof + 9].copy_from_slice(&[0x80, 0x01, 0x80, 0x00]);
+    let opts = crate::ImportOptions::default();
+    let refusal = |available: Option<u64>| import_jpeg_streamed_with("t", &bytes, &opts, &Interrupt::NONE, 0, move || available).unwrap_err().to_string();
+    let (unknown, known) = (refusal(None), refusal(Some(u64::MAX)));
+    assert!(known.contains("too short for the frame it declares"), "{known}");
+    assert!(!unknown.contains("too short for the frame it declares"), "the cap refuses it before its scan is read: {unknown}");
+}
+
 /// Mutated files (cut, bits flipped, bytes overwritten, spans deleted or repeated) never make
 /// the stream panic, and it opens every file the whole-image path opens, at the same size and with
 /// at least its warnings. It opens some the whole-image path refuses (`zune-jpeg` gives up on

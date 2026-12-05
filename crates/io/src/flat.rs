@@ -1383,14 +1383,17 @@ fn import_jpeg_streamed_with(
         return Ok(None);
     }
     let mut limits = decode_limits(opts);
-    if cfg!(target_pointer_width = "64") {
+    // Frames past the default cap stream only when free memory is known: the admission below
+    // checks them against it, and checks nothing when it is unknown.
+    let available = available();
+    if cfg!(target_pointer_width = "64") && available.is_some() {
         limits = codecs::Limits { max_width: JPEG_MAX_SIDE, max_height: JPEG_MAX_SIDE, max_pixels: u64::from(JPEG_MAX_SIDE).pow(2), ..limits };
     }
     let Some(mut bands) = codecs::JpegBands::open(bytes, &limits)? else { return Ok(None) };
     ctl.check().map_err(|_| IoError::Cancelled)?;
     let (w, h) = bands.dimensions();
     let shape = Shape { width: w, height: h, layout: bands.layout(), sample: CSample::U8 };
-    let mut stream = RowStream::with_working(shape, bands.working_bytes(), available())?;
+    let mut stream = RowStream::with_working(shape, bands.working_bytes(), available)?;
     ctl.progress(0.02);
     bands.decode(|y0, group: &Image| -> Result<(), IoError> {
         ctl.check().map_err(|_| IoError::Cancelled)?;
