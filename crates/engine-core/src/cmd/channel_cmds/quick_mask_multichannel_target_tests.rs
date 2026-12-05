@@ -149,3 +149,21 @@ fn redoing_the_exit_targets_the_ink_again() {
     assert!(s.active().unwrap().doc.quick_mask.is_none());
     assert_eq!(view(&s).target, ink);
 }
+
+#[test]
+fn leaving_multichannel_in_quick_mask_exits_to_the_composite() {
+    let mut s = multichannel();
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.quick_mask.is_some(), "the conversion keeps Quick Mask on");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(targeted_name(&s), None, "no alpha channel the user never picked");
+
+    let mut rgb = crate::session();
+    rgb.execute("file.new", json!({"width": 8, "height": 4})).unwrap();
+    rgb.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    quick_mask_round_trip(&mut rgb);
+    assert_eq!(view(&s).target, view(&rgb).target, "the target RGB leaves Quick Mask with");
+}

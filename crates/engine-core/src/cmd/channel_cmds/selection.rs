@@ -267,9 +267,13 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(e);
             }
         };
+        // A mode change out of Multichannel drops the inks; the stale index would name an
+        // unrelated alpha channel (#20747).
         if let Some(ink) = ink
             && let Some(st) = s.active_mut()
             && st.channel_view.target == ChannelTarget::Composite
+            && st.doc.mode == ColorMode::Multichannel
+            && matches!(ink, ChannelTarget::Alpha(i) if st.doc.channels.get(i).is_some_and(|c| c.spot.is_some()))
         {
             st.channel_view.target = ink;
             super::fix_view(st);
