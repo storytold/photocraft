@@ -472,7 +472,7 @@ pub(super) fn target(s: &mut Session, t: ChannelTarget) {
         }
         fix_view_now(st);
     }
-    s.tools.target_mask(t == ChannelTarget::LayerMask);
+    s.set_tools_mask_target(t == ChannelTarget::LayerMask);
 }
 
 fn parse_target(s: &Session, p: &Value, cmd: &str) -> Result<ChannelTarget> {

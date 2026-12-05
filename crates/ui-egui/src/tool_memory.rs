@@ -130,14 +130,14 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
 fn colors(app: &PhotocraftApp) -> [[[f32; 4]; 2]; 2] {
     let t = &app.session.tools;
     let current = t.outer_pair().0;
-    if t.mask_targeted { [t.other_colors, current] } else { [current, t.other_colors] }
+    if t.mask_swatches_active() { [t.other_colors, current] } else { [current, t.other_colors] }
 }
 
 /// Associations in persistent order: pixel foreground/background, then mask
 /// foreground/background, regardless of the currently selected target.
 fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
     let roles = [app.session.tools.outer_pair().1, app.session.tools.cmyk_roles[1]];
-    if app.session.tools.mask_targeted { [roles[1], roles[0]] } else { roles }
+    if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles }
 }
 
 fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -251,7 +251,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
             .collect()
     });
     let [pixels, mask] = pairs;
-    let (current, other) = if app.session.tools.mask_targeted { (mask, pixels) } else { (pixels, mask) };
+    let (current, other) = if app.session.tools.mask_swatches_active() { (mask, pixels) } else { (pixels, mask) };
     [app.session.tools.foreground, app.session.tools.background] = current;
     app.session.tools.other_colors = other;
     if let Some(picks) = picks {
@@ -291,7 +291,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
         }
     }
 
-    app.session.tools.cmyk_roles = if app.session.tools.mask_targeted { [roles[1], roles[0]] } else { roles };
+    app.session.tools.cmyk_roles = if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles };
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
     app.prefs_rt.tool_colors = Some(pairs);
