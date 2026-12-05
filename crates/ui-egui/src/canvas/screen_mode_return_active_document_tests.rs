@@ -164,8 +164,11 @@ fn mode(h: &mut App, desktop: &RefCell<Desktop>, mode: &str) {
 fn key(h: &mut App, desktop: &RefCell<Desktop>, key: egui::Key) {
     for pressed in [true, false] {
         h.event(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+        // One host update per frame: a harness step with two queued events runs two frames and the stand-in would
+        // drop the first frame's native requests.
+        steps(h, desktop, 1);
     }
-    steps(h, desktop, 3);
+    steps(h, desktop, 2);
 }
 
 fn keyboard_document(h: &App, desktop: &Desktop) -> Option<DocId> {
