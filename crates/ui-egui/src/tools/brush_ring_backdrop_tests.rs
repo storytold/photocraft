@@ -24,6 +24,8 @@ fn harness(new: Value, size: f32) -> H {
     app.ui.extras.rulers = false;
     app.ui.tool = Tool::Brush;
     app.session.tools.brush.size = size;
+    // These tests read the backdrop on the worker thread, as the app does.
+    app.ring_backdrop.on_worker = true;
     let ctx = app.ctx().clone();
     let mut h = Harness::builder().with_context(ctx).with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |_cc| app);
     h.run_steps(4);
@@ -56,16 +58,21 @@ fn tone(h: &mut H, x: f32, y: f32) -> RingTone {
     shown(h)
 }
 
-/// Runs passes until the worker thread that reads the backdrop has delivered, so the cursor shown is the read one.
+/// Waits for the worker thread that reads the backdrop, then runs passes until the cursor shows what it read (a pass
+/// that takes the answer for another pixel starts the read for this one).
 fn settle(h: &mut H) {
-    for _ in 0..4000 {
-        h.run_steps(1);
+    for _ in 0..8 {
+        let started = std::time::Instant::now();
+        while h.state().ring_backdrop.is_reading() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(30), "the backdrop read did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.run_steps(2);
         if !h.state().ring_backdrop.is_reading() {
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    panic!("the backdrop read did not finish");
+    panic!("the ring kept starting reads at a resting pointer");
 }
 
 fn shown(h: &H) -> RingTone {

@@ -162,13 +162,17 @@ pub(crate) struct BackdropKey {
 pub(crate) struct RingBackdrop {
     seen: Option<(BackdropKey, RingTone)>,
     pending: Option<(BackdropKey, std::sync::Arc<std::sync::Mutex<Option<RingTone>>>)>,
+    /// Tests read on the calling thread unless they set this: a cursor compared between passes then does not depend on
+    /// when the worker finishes.
+    #[cfg(test)]
+    pub(crate) on_worker: bool,
 }
 
 impl RingBackdrop {
-    /// Whether a read is still running (or its answer not yet taken).
+    /// Whether a read is still running on the worker thread.
     #[cfg(test)]
     pub(crate) fn is_reading(&self) -> bool {
-        self.pending.is_some()
+        self.pending.as_ref().is_some_and(|(_, result)| result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none())
     }
 }
 
@@ -205,6 +209,16 @@ fn read_tone(doc: &photocraft_doc::Document, shown: photocraft_geom::Rect, side:
 /// take seconds to build its maps after each stroke): until it arrives the ring keeps the look it had, and the
 /// arrival repaints.
 pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking: bool) -> RingTone {
+    // A finished read is taken first, whichever pixel it was for: it is the newest answer there is.
+    let done = app
+        .ring_backdrop
+        .pending
+        .as_ref()
+        .and_then(|(asked, result)| result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).map(|tone| (*asked, tone)));
+    if let Some(done) = done {
+        app.ring_backdrop.seen = Some(done);
+        app.ring_backdrop.pending = None;
+    }
     let held = app.ring_backdrop.seen.map_or(RingTone::Light, |(_, tone)| tone);
     if stroking || crate::canvas::paint_tool::stroking(app).is_some() {
         return held;
@@ -227,22 +241,14 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     // Saturating float-to-int casts: a point far off the canvas still names a pixel, which then reads only pasteboard.
     let pixel = [at.x.floor() as i64, at.y.floor() as i64];
     let key = BackdropKey { doc: st.doc.id.0, revision: st.revision, pixel, reach, clear: clear.to_bits() };
-    // A finished read is taken whichever pixel it was for: it is the newest answer there is.
-    if let Some((asked, result)) = &app.ring_backdrop.pending {
-        let done = *result.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match done {
-            Some(tone) => {
-                app.ring_backdrop.seen = Some((*asked, tone));
-                app.ring_backdrop.pending = None;
-            }
-            // One read at a time: the look stays as it was until this one arrives, which repaints.
-            None => return held,
-        }
-    }
     if let Some((seen, tone)) = app.ring_backdrop.seen
         && seen == key
     {
         return tone;
+    }
+    // One read at a time: the look stays as it was until the running one arrives, which repaints.
+    if app.ring_backdrop.pending.is_some() {
+        return held;
     }
     let side = i64::from(reach) * 2 + 1;
     let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
@@ -253,6 +259,12 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
         clamp(pixel[1].saturating_add(i64::from(reach) + 1)),
     );
     let shown = area.intersect(&st.doc.bounds());
+    #[cfg(test)]
+    if !app.ring_backdrop.on_worker {
+        let tone = read_tone(&st.doc, shown, side, clear);
+        app.ring_backdrop.seen = Some((key, tone));
+        return tone;
+    }
     let doc = st.doc.clone();
     let result = std::sync::Arc::new(std::sync::Mutex::new(None));
     let shared = result.clone();
