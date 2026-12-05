@@ -59,7 +59,8 @@ fn tone(h: &mut H, x: f32, y: f32) -> RingTone {
 }
 
 /// Waits for the worker thread that reads the backdrop, then runs passes until the cursor shows what it read (a pass
-/// that takes the answer for another pixel starts the read for this one).
+/// that takes the answer for another pixel starts the read for this one). A finished read the ring has not taken yet
+/// still counts: until a pass takes it the cursor shows the look it held before.
 fn settle(h: &mut H) {
     for _ in 0..8 {
         let started = std::time::Instant::now();
@@ -68,7 +69,7 @@ fn settle(h: &mut H) {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         h.run_steps(2);
-        if !h.state().ring_backdrop.is_reading() {
+        if !h.state().ring_backdrop.is_pending() {
             return;
         }
     }

@@ -174,6 +174,12 @@ impl RingBackdrop {
     pub(crate) fn is_reading(&self) -> bool {
         self.pending.as_ref().is_some_and(|(_, result)| result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none())
     }
+
+    /// Whether a read was started that the ring has not taken yet, finished or not.
+    #[cfg(test)]
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
 }
 
 /// Rec.601 luma of straight sRGB `rgb`.
