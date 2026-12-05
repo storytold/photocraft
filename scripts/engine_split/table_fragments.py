@@ -29,6 +29,8 @@ Edits outside `build()` (imports in cmd.rs, helper fns, test modules) are not to
 """
 import argparse, os, re, subprocess, sys, tempfile
 
+from rust_source import git_show
+
 CMD = "crates/engine/src/cmd.rs"
 TABLE = "crates/engine-core/src/cmd/table"
 # The fragment directories of every engine crate (`cmd/table/<owner>/`, in core until its crate is cut out).
@@ -84,10 +86,6 @@ def entry_id(entry):
     code = "\n".join(l for l in entry.splitlines() if not l.strip().startswith("//"))
     m = ID_RE.search(code)
     return m.group(1) if m else None
-
-
-def git_show(ref, path):
-    return subprocess.run(["git", "show", f"{ref}:{path}"], capture_output=True, text=True, check=True).stdout
 
 
 class Fragments:
@@ -276,6 +274,8 @@ def main():
     ap.add_argument("--head", required=True, help="the branch")
     a = ap.parse_args()
     base_src, head_src = git_show(a.base, CMD), git_show(a.head, CMD)
+    if base_src is None or head_src is None:
+        raise SystemExit(f"cannot find {CMD} in both source revisions")
     b_entries, b_adj, b_tail = build_parts(base_src)
     h_entries, h_adj, h_tail = build_parts(head_src)
     base = {entry_id(e): e for e in b_entries if entry_id(e)}
