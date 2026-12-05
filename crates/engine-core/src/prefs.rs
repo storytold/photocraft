@@ -1363,7 +1363,7 @@ pub fn read_integrations_section(mut section: Value) -> Integrations {
 
 /// Preferences › Agents: the framework's agent settings, saved flat in the `integrations` section
 /// (`allowAgentControl`, `controlPort`, `readRoot`, `writeRoot`, `whenAppClosed`), and PhotoCraft's
-/// consent from before the ArtCraft Launcher's switch.
+/// consent without the ArtCraft Launcher's switch (`connectAgents`, Let Agents Connect).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Integrations {
@@ -1371,9 +1371,10 @@ pub struct Integrations {
     pub agents: AgentSettings,
     /// Without the suite's `AI-MCP` flag, agents may connect: the desktop app serves the control
     /// protocol on loopback for `photocraft-cli mcp` without `--control`, and starts or stops it at
-    /// once when this changes (off by default; launch flags still win). Set from a saved Control
-    /// Port ([`migrate_integrations`]); not in the dialog. With the flag the ArtCraft Launcher's
-    /// switch decides instead.
+    /// once when this changes (off by default; launch flags still win). Preferences › AI
+    /// Integrations shows it as Let Agents Connect while the flag is off; a Control Port saved
+    /// before the switch turns it on ([`migrate_integrations`]). With the flag the ArtCraft
+    /// Launcher's switch decides instead.
     pub connect_agents: bool,
 }
 
