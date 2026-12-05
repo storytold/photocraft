@@ -389,6 +389,9 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: &str) {
 /// once, when it commits: the area's `edit` says whether its gesture is still running.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) {
     let ctx = ui.ctx().clone();
+    if !panels_hidden {
+        learn::show(ui, &ctx);
+    }
     let workspace = app.ui.docking.clone();
     let locked = app.workspaces.set.locked;
     let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels;
@@ -469,6 +472,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     }
 }
 
+#[path = "learn.rs"]
+pub(crate) mod learn;
+
 /// The actions that give the end dock the total width `total`, its columns scaled within their bounds. Empty when
 /// there is no end dock, the width is not a positive number or the columns already have it.
 pub(crate) fn width_actions(app: &PhotocraftApp, ctx: &egui::Context, total: f32) -> Vec<Action<String>> {
@@ -488,6 +494,7 @@ pub(crate) fn width_actions(app: &PhotocraftApp, ctx: &egui::Context, total: f32
 /// `window.workspace.*` ids run where the menu runs them.
 pub(crate) fn command(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let result = match id {
+        "ui.learn.open" | "ui.learn.close" | "ui.learn.setTab" => return Some(learn::command(app.ctx(), id, params)),
         "window.panel.modifierKeys" => return None,
         "ui.dock" => ui_dock(app, params),
         "window.panel" | "window.panel.activate" => fields(params).and_then(|fields| {
