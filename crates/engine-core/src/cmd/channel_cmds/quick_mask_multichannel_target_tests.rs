@@ -190,3 +190,15 @@ fn undoing_an_exit_after_leaving_multichannel_keeps_the_saved_ink() {
     s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     assert_eq!(targeted_name(&s).as_deref(), Some("Cyan"));
 }
+
+#[test]
+fn a_targeted_regular_alpha_is_targeted_again_after_quick_mask() {
+    let mut s = multichannel();
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    let before = view(&s).target;
+    assert!(matches!(before, ChannelTarget::Alpha(_)));
+    quick_mask_round_trip(&mut s);
+    assert_eq!(targeted_name(&s).as_deref(), Some("Alpha 1"));
+    assert_eq!(view(&s).target, before);
+}

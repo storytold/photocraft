@@ -275,7 +275,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         {
             if st.channel_view.target == ChannelTarget::Composite
                 && st.doc.mode == ColorMode::Multichannel
-                && matches!(ink, ChannelTarget::Alpha(i) if st.doc.channels.get(i).is_some_and(|c| c.spot.is_some()))
+                && matches!(ink, ChannelTarget::Alpha(i) if i < st.doc.channels.len())
             {
                 st.channel_view.target = ink;
                 super::fix_view(st);
