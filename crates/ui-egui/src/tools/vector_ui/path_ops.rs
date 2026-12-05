@@ -666,12 +666,17 @@ fn meeting_line(
     path: &Path,
     line: craft::behavior::geometry::SnapLine,
 ) -> craft::behavior::geometry::SnapLine {
-    use craft::behavior::geometry::SnapKinds;
-    let Some(touch) = line.span.and(meets(path, line.along, line.position)) else { return line };
+    use craft::behavior::geometry::{SnapKind, SnapKinds};
+    let Some(((from, to), touch)) = line.span.zip(meets(path, line.along, line.position)) else { return line };
     // The target the snap drew the line for: the first of its kind on that line, as `snap_rect_of` takes it.
     let Some((lo, hi)) = targets.nearest_within(line.along, line.position, Some(touch), 1e-9, SnapKinds::only(line.kind)).and_then(|t| t.span) else {
         return line;
     };
+    // A centre-to-centre guide supplied by the snapper stops within the target's span.
+    // An edge snapped to the same kind of target still spans both outlines.
+    if line.kind == SnapKind::LayerCenter && (from > lo || to < hi) {
+        return line;
+    }
     let mut ended = line;
     ended.span = Some((lo.min(touch.0), hi.max(touch.1)));
     ended

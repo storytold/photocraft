@@ -129,6 +129,18 @@ fn a_centre_line_runs_from_the_outline_to_the_target_s_far_end() {
 }
 
 #[test]
+fn separated_layer_centres_are_joined_without_crossing_either_shape() {
+    let (mut app, s) = test_document();
+    app.run("layer.hideLayers", json!({"layer": app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "B").unwrap().id.0})).unwrap();
+    let target = centre(C);
+    let lines = drag_lines(&mut app, centre(S), [target[0] - centre(S)[0] + 2.0, 0.0], Modifiers::NONE);
+    let moved = centre(shape_bounds(&app, s));
+    assert!((moved[0] - target[0]).abs() < 0.01, "the two centres snap: {moved:?}");
+    let span = line(&lines, Axis::Y, target[0]).and_then(|l| l.span).expect("a vertical centre guide");
+    assert!((span.0 - target[1]).abs() < 0.01 && (span.1 - moved[1]).abs() < 0.01, "the guide joins the two centres: {span:?}");
+}
+
+#[test]
 fn a_canvas_centre_or_edge_line_runs_over_the_canvas_height() {
     let (mut app, _) = test_document();
     let lines = drag_lines(&mut app, centre(S), [W / 2.0 - 3.0 - centre(S)[0], 0.0], Modifiers::NONE);
