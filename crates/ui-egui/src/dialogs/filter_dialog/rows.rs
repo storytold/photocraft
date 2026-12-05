@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use craft::behavior::{CursorBadge, EditEvent, IconId, Mixed};
 use craft::cms::lutfile::write_cube;
-use craft::cms::{ColorSpace, TransformOptions};
+use craft::cms::{Builtin, ColorSpace, TransformOptions};
 use craft::color_ui::ui::{LutChoice, LutPicker, LutPickerOutput};
 use craft::imaging::ui::color_range::{ColorSamples, SampleSign, SampleTool};
 use craft::keymap::Mods;
@@ -29,7 +29,7 @@ use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamKind};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::requests::EyedropperRequest;
 use craft::ui::style::TypeRole;
 use photocraft_color::ColorMode;
@@ -70,6 +70,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         COLOR_LOOKUP => color_lookup(app, params),
         REPLACE_COLOR => replace_color(app, params),
         RADIAL_BLUR => radial_blur(params),
+        "edit.colorSettings" => color_settings_gray_spot(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
@@ -245,6 +246,51 @@ pub(crate) fn lens_blur_channels(app: &PhotocraftApp, fields: &mut DialogFields)
     } else if source.as_deref().is_some_and(|s| s == "channel" || channel_of_choice(s).is_some()) {
         fields.set("depthMap", "none");
     }
+}
+
+// --- Color Settings: Gray and Spot -----------------------------------------------------------------------------
+
+/// Only these two working-space controls change; installed profiles are appended by the existing path below.
+fn color_settings_gray_spot(params: &mut [Param]) {
+    if let Some(gray) = row(params, "workingGray")
+        && let ParamKind::Choice { options, .. } = &mut gray.kind
+    {
+        *options = Builtin::GRAY_WORKING_SPACES.into_iter().map(|b| (b.id().to_owned(), Label::from(b.description()))).collect();
+    }
+    if let Some(spot) = row(params, "spotDotGain") {
+        *spot = spot_dot_gain_row(spot.label.clone());
+    }
+}
+
+const SPOT_GAINS: [f64; 5] = [10.0, 15.0, 20.0, 25.0, 30.0];
+
+/// Keep the engine/automation field numeric while showing the standard presets and the current custom value.
+fn spot_dot_gain_row(label: Label) -> Param {
+    let name = label.clone();
+    Param::custom("spotDotGain", label, move |ui, fields, _| {
+        let gain = fields.number("spotDotGain").filter(|g| g.is_finite() && (0.0..=49.0).contains(g)).unwrap_or(20.0);
+        let env = Env::of(ui);
+        let units = env.units();
+        let mut entries: Vec<_> =
+            SPOT_GAINS.into_iter().map(|g| Entry::new(g, Label::from(crate::i18n::fmt(tl!("Dot Gain {value}"), &[("value", &units.percent(g))])))).collect();
+        if !SPOT_GAINS.contains(&gain) {
+            let text = units.text(UnitKind::Percent, gain, 0..=12);
+            entries.push(Entry::new(gain, Label::from(crate::i18n::fmt(tl!("Custom ({value})"), &[("value", &text)]))));
+        }
+        let out = Select::new(name.clone(), Bind::given(gain), &entries).show(ui);
+        if let Some(picked) = out.value().copied() {
+            fields.set("spotDotGain", picked);
+        }
+        out.response().clone()
+    })
+    .opens_with(20.0)
+    .on_set(set_spot_dot_gain)
+}
+
+fn set_spot_dot_gain(fields: &mut DialogFields, key: &str, value: Value) -> Result<(), String> {
+    let gain = value.as_f64().filter(|g| g.is_finite() && (0.0..=49.0).contains(g)).ok_or_else(|| "spotDotGain must be a number in 0..49".to_string())?;
+    fields.set(key, gain);
+    Ok(())
 }
 
 // --- Installed profiles ----------------------------------------------------------------------------------------
@@ -636,4 +682,59 @@ fn radial_blur(params: &mut Vec<Param>) {
     // is a fraction: the row opens at the middle, [50, 50], and `centerX`/`centerY` are fractions (dialogs-w24 scales).
     let centre = Param::new("center", Label::from(tl!("Center")), ParamKind::point([50.0, 50.0])).visible_when("method", "zoom");
     params.insert(at.min(params.len()), centre);
+}
+
+#[cfg(test)]
+mod color_settings_gray_spot_list_tests {
+    use super::*;
+    use craft::ui::patterns::form_dialogs::{ParamDialog, set_param_field};
+    use craft::ui::testing::Fixture;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn gray_builtins_use_descriptions_in_working_space_order() {
+        let mut params = vec![Param::new("workingGray", "Gray", ParamKind::choice(vec![], Some("dot-gain-20-compat".into())))];
+        color_settings_gray_spot(&mut params);
+        let ParamKind::Choice { options, default, .. } = &params[0].kind else { panic!("Gray remains a choice") };
+        assert_eq!(default.as_deref(), Some("dot-gain-20-compat"));
+        assert_eq!(options.len(), 8);
+        for ((id, label), builtin) in options.iter().zip(Builtin::GRAY_WORKING_SPACES) {
+            assert_eq!(id, builtin.id());
+            assert_eq!(label.as_str(), builtin.description());
+        }
+    }
+
+    #[test]
+    fn spot_dropdown_keeps_a_custom_numeric_value_and_selects_presets_as_numbers() {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("spotDotGain", 12.5);
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            ParamDialog::new("spot-list-test", "Color Settings", vec![spot_dot_gain_row("Spot".into())]).values(Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        fixture.settle();
+        assert_eq!(values.borrow().number("spotDotGain"), Some(12.5));
+        assert!(fixture.texts().iter().any(|text| text.text == "Custom (12.5%)"));
+        let select = fixture.by_label("Spot").expect("Spot dropdown");
+        fixture.click(&select).settle();
+        for label in ["Dot Gain 10%", "Dot Gain 15%", "Dot Gain 20%", "Dot Gain 25%", "Dot Gain 30%", "Custom (12.5%)"] {
+            assert!(fixture.by_label(label).is_some(), "listed {label}");
+        }
+        let choice = fixture.by_label("Dot Gain 25%").unwrap();
+        fixture.click(&choice).settle();
+        assert_eq!(values.borrow().number("spotDotGain"), Some(25.0));
+        assert!(matches!(values.borrow().get("spotDotGain"), Some(FieldValue::Number(_))));
+    }
+
+    #[test]
+    fn spot_automation_stays_numeric_and_rejects_invalid_values() {
+        let params = vec![spot_dot_gain_row("Spot".into())];
+        let mut fields = DialogFields::new();
+        set_param_field(&params, &mut fields, "spotDotGain", json!(12.375)).unwrap();
+        assert_eq!(fields.number("spotDotGain"), Some(12.375));
+        for bad in [json!(-1), json!(50), json!("20"), json!(true), Value::Null] {
+            assert!(set_param_field(&params, &mut fields, "spotDotGain", bad).is_err());
+            assert_eq!(fields.number("spotDotGain"), Some(12.375));
+        }
+    }
 }
