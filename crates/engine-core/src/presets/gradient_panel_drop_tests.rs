@@ -169,7 +169,9 @@ fn a_coordinate_drop_skips_transparent_fills_and_leaves_pasteboard_unchanged() {
     let outside = s.execute("gradient.presets.apply", json!({"at": [-1, 5]})).unwrap();
     assert!(outside["layer"].is_null());
     assert_eq!(s.active().unwrap().history.past_len(), before);
-    let drop = s.execute("gradient.presets.apply", json!({"at": [5, 5]})).unwrap();
+    let drop = s
+        .execute("gradient.presets.apply", json!({"at": [5, 5], "name": "Inline", "stops": ["#ff0000", "#0000ff"], "transparency": [[0, 15], [1, 85]]}))
+        .unwrap();
     let applied = LayerId(drop["layer"].as_u64().unwrap());
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), [background, applied, cover]);

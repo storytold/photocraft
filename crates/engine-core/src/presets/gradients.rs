@@ -906,9 +906,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Gradient Fill Layer from Preset",
             menu: &[],
             shortcut: None,
-            params: leak(format!(
-                r##"{{"preset":name?=current|{stops},"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool,"layer":id?,"at":[x,y]? (canvas drop)}} → {{layer}}"##
-            )),
+            params: r##"{"preset":name?=current,"group":name?,"name":name? (inline gradient name),"stops":[[t,color],…]?,"transparency":[[t,opacity 0..100],…]?,"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool,"layer":id?,"at":[x,y]? (canvas drop)} → {layer}"##,
             enabled: super::has_doc,
             run: apply,
             journal: true,
