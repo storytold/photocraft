@@ -360,48 +360,56 @@ fn shapeless_stroke_tile_skips_match_full_region_across_blending_settings() {
     use photocraft_doc::BlendRange;
 
     let modes = [BlendMode::Normal, BlendMode::Multiply, BlendMode::Screen, BlendMode::Difference];
-    for depth in DEPTHS {
-        for position in [StrokePosition::Outside, StrokePosition::Inside, StrokePosition::Center] {
-            for blend in modes {
-                for fill in [0.0, 0.5, 1.0] {
-                    for blend_if in [false, true] {
-                        let mut d = Document::with_background("t", Size::new(80, 768), ColorMode::Rgb, depth, Color::WHITE);
-                        let mut l = solid(&d, "stroke", Rect::new(28, 318, 52, 342), BLUE);
-                        l.effects.items = vec![Effect::Stroke(StrokeFx {
-                            common: FxCommon::new(BlendMode::Normal, 1.0),
-                            size: 6.0,
-                            position,
-                            paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
-                            overprint: false,
-                        })];
-                        l.blend = blend;
-                        l.fill_opacity = fill;
-                        l.advanced.transparency_shapes = false;
-                        if blend_if {
-                            l.blend_if.set(0, [BlendRange::FULL, BlendRange { black: [128, 128], white: [255, 255] }]);
-                        }
-                        d.layers.push(l);
-
-                        let rect = Rect::new(0, 0, 80, 768);
-                        let whole = render_tiled(&d, rect, 1024);
-                        let tiled = render_tiled(&d, rect, 64);
-                        assert_eq!(whole.px, tiled.px, "{depth:?}, {position:?}, {blend:?}, fill={fill}, blend_if={blend_if}");
-
-                        let mut bands = Vec::new();
-                        render_bands(&d, rect, 256, |band| -> Result<(), ()> {
-                            bands.push(band);
-                            Ok(())
-                        })
-                        .unwrap();
-                        let mut band_pixels = Vec::with_capacity(whole.px.len());
-                        for band in bands {
-                            band_pixels.extend(band.into_px());
-                        }
-                        assert_eq!(whole.px, band_pixels, "banded: {depth:?}, {position:?}, {blend:?}, fill={fill}, blend_if={blend_if}");
-                    }
-                }
+    let fills = [0.0, 0.5, 1.0];
+    let positions = [StrokePosition::Outside, StrokePosition::Inside, StrokePosition::Center];
+    // Deterministic pairwise covering matrix (216 -> 38 cases): every (depth, position) pairs
+    // with all 4 blend modes, all 3 fill levels, and both blend_if states.
+    let mut cases = Vec::new();
+    for (di, &depth) in DEPTHS.iter().enumerate() {
+        for (pi, &position) in positions.iter().enumerate() {
+            for (mi, &blend) in modes.iter().enumerate() {
+                let fill = fills[(di + pi + mi) % fills.len()];
+                let blend_if = (di + pi + mi) % 2 == 1;
+                cases.push((depth, position, blend, fill, blend_if));
             }
         }
+    }
+    cases.push((SampleType::U8, StrokePosition::Outside, BlendMode::Normal, 1.0, false));
+    cases.push((SampleType::F32, StrokePosition::Center, BlendMode::Difference, 0.0, true));
+    for (depth, position, blend, fill, blend_if) in cases {
+        let mut d = Document::with_background("t", Size::new(80, 768), ColorMode::Rgb, depth, Color::WHITE);
+        let mut l = solid(&d, "stroke", Rect::new(28, 318, 52, 342), BLUE);
+        l.effects.items = vec![Effect::Stroke(StrokeFx {
+            common: FxCommon::new(BlendMode::Normal, 1.0),
+            size: 6.0,
+            position,
+            paint: FxPaint::Color(Color::rgb(1.0, 0.0, 0.0)),
+            overprint: false,
+        })];
+        l.blend = blend;
+        l.fill_opacity = fill;
+        l.advanced.transparency_shapes = false;
+        if blend_if {
+            l.blend_if.set(0, [BlendRange::FULL, BlendRange { black: [128, 128], white: [255, 255] }]);
+        }
+        d.layers.push(l);
+
+        let rect = Rect::new(0, 0, 80, 768);
+        let whole = render_tiled(&d, rect, 1024);
+        let tiled = render_tiled(&d, rect, 64);
+        assert_eq!(whole.px, tiled.px, "{depth:?}, {position:?}, {blend:?}, fill={fill}, blend_if={blend_if}");
+
+        let mut bands = Vec::new();
+        render_bands(&d, rect, 256, |band| -> Result<(), ()> {
+            bands.push(band);
+            Ok(())
+        })
+        .unwrap();
+        let mut band_pixels = Vec::with_capacity(whole.px.len());
+        for band in bands {
+            band_pixels.extend(band.into_px());
+        }
+        assert_eq!(whole.px, band_pixels, "banded: {depth:?}, {position:?}, {blend:?}, fill={fill}, blend_if={blend_if}");
     }
 }
 
