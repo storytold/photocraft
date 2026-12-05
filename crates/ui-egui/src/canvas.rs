@@ -56,6 +56,8 @@ pub mod quick_pick;
 mod raster_source;
 pub(crate) mod rectangle_classifier;
 pub mod rulers;
+#[cfg(test)]
+mod rulers_guide_outside_canvas_tests;
 pub mod sampling;
 pub mod scroll_all_windows;
 pub mod select_mask_view;
@@ -260,6 +262,9 @@ mod document_window_title_tests;
 mod arrange_window_origin_tests;
 
 #[cfg(test)]
+mod arrange_active_document_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -286,6 +291,9 @@ mod live_frame_tests;
 #[cfg(test)]
 #[path = "canvas/art_history_shift_click_tests.rs"]
 mod art_history_shift_click_tests;
+
+#[cfg(test)]
+mod brush_leash_pref_tests;
 
 #[cfg(test)]
 mod rotation_preview_isolation_tests {
