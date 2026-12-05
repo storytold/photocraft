@@ -265,6 +265,9 @@ pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {
 }
 
 #[cfg(test)]
+#[path = "snap_centre_line_tests.rs"]
+mod snap_centre_line_tests;
+#[cfg(test)]
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
 #[cfg(test)]
