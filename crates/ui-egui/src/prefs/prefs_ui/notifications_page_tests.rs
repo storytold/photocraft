@@ -295,6 +295,34 @@ fn the_system_alerts_row_has_no_control() {
     assert_eq!(fields, ["Search settings"], "the only visible text input is the window's search field");
 }
 
+/// The ticket draws the shared info glyph beside the static System alerts label. It is decoration: it
+/// never joins the tab order.
+#[test]
+fn the_system_alerts_row_shows_the_info_glyph() {
+    let (app, files) = app_with_json(&json!({}));
+    drop(app);
+    let mut h = prefs_harness(&files, "notifications");
+    h.run_steps(1);
+    let glyphs: Vec<String> = h.query_all_by_role(Role::Image).map(|node| node.accesskit_node().label().unwrap_or_default().to_string()).collect();
+    assert_eq!(glyphs, ["System alerts (always active)"], "the row shows the info glyph once");
+    h.get_by_label("Search settings").click();
+    h.run_steps(2);
+    let mut focused: Vec<String> = Vec::new();
+    for _ in 0..4 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        for role in [Role::CheckBox, Role::Image, Role::TextInput] {
+            focused.extend(
+                h.query_all_by_role(role)
+                    .filter(|node| node.is_focused())
+                    .map(|node| format!("{role:?}:{}", node.accesskit_node().label().unwrap_or_default())),
+            );
+        }
+    }
+    assert!(focused.iter().any(|label| label == "CheckBox:Tooltips"), "Tab walks to the page's control: {focused:?}");
+    assert!(!focused.iter().any(|label| label.starts_with("Image:")), "the glyph is never a tab stop: {focused:?}");
+}
+
 /// Quiet mode and its three children come with their own items: the page has no row for them, and no
 /// placeholder.
 #[test]
