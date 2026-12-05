@@ -90,7 +90,7 @@ fn the_tool_gradient_takes_a_whole_set_of_stops() {
 #[test]
 fn gradient_apply_creates_fill_layer_and_select_recolours_it() {
     let mut s = session(8);
-    let r = s.execute("gradient.presets.apply", json!({"preset": "Blue 01", "angle": 0})).unwrap();
+    let r = s.execute("gradient.presets.apply", json!({"preset": "Blue_01", "angle": 0})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap());
     let stops = |s: &Session| match &s.active().unwrap().doc.layer(id).unwrap().content {
         LayerContent::Fill(Fill::Gradient { stops, angle, .. }) => (stops.clone(), *angle),
@@ -100,7 +100,7 @@ fn gradient_apply_creates_fill_layer_and_select_recolours_it() {
     assert_eq!(angle, 0.0);
     assert!((st[0].1.c[2] - 0x91 as f32 / 255.0).abs() < 1e-3);
     // Clicking another preset with the fill layer selected changes it (one undo step).
-    let r = s.execute("gradient.presets.select", json!({"preset": "Green 01"})).unwrap();
+    let r = s.execute("gradient.presets.select", json!({"preset": "Green_01"})).unwrap();
     assert_eq!(r["layer"], json!(id.0));
     assert!(stops(&s).0[0].1.c[1] > 0.25);
     s.execute("edit.undo", json!({})).unwrap();
@@ -140,17 +140,17 @@ fn gradient_new_rename_move_delete_groups() {
 #[test]
 fn gradient_rename_group_refuses_a_name_another_group_has() {
     let mut s = crate::session();
-    s.execute("gradient.presets.edit", json!({"action": "newGroup", "name": "Pastels"})).unwrap();
+    s.execute("gradient.presets.edit", json!({"action": "newGroup", "name": "My Folder"})).unwrap();
     let names = |s: &mut Session| -> Vec<Value> {
         s.execute("gradient.presets.list", json!({})).unwrap()["groups"].as_array().unwrap().iter().map(|g| g["name"].clone()).collect()
     };
     let before = names(&mut s);
     assert!(before.contains(&json!("Blues")));
-    let err = s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "Pastels", "name": "Blues"})).unwrap_err();
+    let err = s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "My Folder", "name": "Blues"})).unwrap_err();
     assert!(err.to_string().contains("already exists"), "{err}");
     assert_eq!(names(&mut s), before, "a refused rename leaves the groups unchanged");
     // Renaming a group to its own name is fine.
-    s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "Pastels", "name": "Pastels"})).unwrap();
+    s.execute("gradient.presets.edit", json!({"action": "renameGroup", "group": "My Folder", "name": "My Folder"})).unwrap();
     assert_eq!(names(&mut s), before);
 }
 
@@ -616,17 +616,17 @@ fn gradient_preset_click_fills_the_selected_shape_layer() {
     let mut s = session(8);
     let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
     let before = shape_fill(&s, id);
-    let r = s.execute("gradient.presets.select", json!({"preset": "Red 01"})).unwrap();
+    let r = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
     assert_eq!(r["layer"], json!(id.0));
     let Some(Fill::Gradient { stops, angle, style, .. }) = shape_fill(&s, id) else { panic!("not a gradient") };
-    // Red 01 starts at #7f0000; a new gradient fill is linear at 90°.
+    // Red_01 starts at #7f0000; a new gradient fill is linear at 90°.
     assert_eq!(stops[0].1.to_rgba8(), [0x7f, 0, 0, 0xff]);
     assert_eq!((angle, style), (90.0, photocraft_doc::GradientStyle::Linear));
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(shape_fill(&s, id), before);
 
     s.execute("shape.edit", json!({"layer": id.0, "fill": {"gradient": {"angle": 30, "style": "radial", "scale": 80, "reverse": true}}})).unwrap();
-    s.execute("gradient.presets.select", json!({"preset": "Green 01"})).unwrap();
+    s.execute("gradient.presets.select", json!({"preset": "Green_01"})).unwrap();
     let Some(Fill::Gradient { angle, style, scale, reverse, .. }) = shape_fill(&s, id) else { panic!("not a gradient") };
     assert_eq!((angle, style, scale, reverse), (30.0, photocraft_doc::GradientStyle::Radial, 0.8, true));
 }
@@ -638,7 +638,7 @@ fn gradient_preset_click_on_a_locked_shape_changes_nothing() {
     let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
     let (before, gradient) = (shape_fill(&s, id), s.presets().gradient.name.clone());
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
-    let err = s.execute("gradient.presets.select", json!({"preset": "Red 01"})).unwrap_err().to_string();
+    let err = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap_err().to_string();
     assert!(err.contains("locked"), "{err}");
     assert_eq!(shape_fill(&s, id), before);
     assert_eq!(s.presets().gradient.name, gradient);
