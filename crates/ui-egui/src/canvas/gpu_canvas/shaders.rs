@@ -47,8 +47,6 @@ fn matrix_display(c: vec3<f32>) -> vec3<f32> {
     return display_curve(u, 4097u, 4095.0);
 }
 
-struct VOut { @builtin(position) pos: vec4<f32> };
-
 fn corner(i: u32) -> vec2<f32> {
     var c = array<vec2<f32>, 6>(vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0));
     return c[i];
@@ -90,8 +88,11 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 
 // --- document tiles ------------------------------------------------------------------------
 
+// The position is returned directly, not through a position-only struct: naga emits a temporary
+// `VOut` and an assignment to `gl_Position`, which Intel's Windows OpenGL driver rejects (the
+// same pattern the compositor's shaders hit in #7331).
 @vertex
-fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
+fn vs_tile(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     // The texels are drawn from the snapped origin (crisp at 100 %), but the document's outer edge sits where the
     // canvas draws the checkerboard and the edge, at the exact origin: there it shows the edge texels, never a line
     // of checkerboard, and nothing past it (#17099). Inner tile edges stay put, so tiles still meet.
@@ -101,12 +102,12 @@ fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
     let shift = vec2(s.x * cs.x + s.y * cs.y, -s.x * cs.y + s.y * cs.x);
     let outer = (q <= vec2(0.0)) | (q >= view.b.zw);
     q = select(q, q + shift, outer);
-    return VOut(px_to_clip(doc_to_px(q)));
+    return px_to_clip(doc_to_px(q));
 }
 
 @fragment
-fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
-    let p = in.pos.xy;
+fn fs_tile(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = pos.xy;
     let scale = view.a.z;
     let d = px_to_doc(p);                  // document pixel coordinates
     // A viewport page's apron is only sampled; its neighbour draws those pixels. Past the document's own edge there
