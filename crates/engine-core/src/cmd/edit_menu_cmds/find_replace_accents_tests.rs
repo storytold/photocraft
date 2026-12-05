@@ -9,7 +9,7 @@ fn text_of(s: &Session, id: LayerId) -> String {
 }
 
 fn change_all(text: &str, params: Value) -> String {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 64, "depth": 8})).unwrap();
     let id = LayerId(s.execute("type.create", json!({"text": text, "x": 2, "y": 12})).unwrap()["layer"].as_u64().unwrap());
     let mut p = json!({"replace": "tea", "action": "changeAll"});
@@ -64,7 +64,7 @@ fn ignored_accent_marks_stay_with_their_letter() {
 
 #[test]
 fn changing_ignore_accents_starts_a_new_search() {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 64, "depth": 8})).unwrap();
     let id = LayerId(s.execute("type.create", json!({"text": "cafe", "x": 2, "y": 12})).unwrap()["layer"].as_u64().unwrap());
     let f = s.execute("edit.findAndReplaceText", json!({"find": "cafe", "action": "find"})).unwrap();
