@@ -1,5 +1,9 @@
 //! Modeless Edit › Find and Replace Text. The engine owns matching and replacements.
 
+use craft::behavior::DocKey;
+use craft::ui::contract::{Bind, EditResponse, Props as _, Show as _};
+use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::text::TextField;
 use photocraft_doc::{DocId, LayerId};
 use photocraft_engine::edit_menu_cmds::{BlockedTextLayer, FindCursor, FindReplaceWarning, find_replace_warning};
 use serde::{Deserialize, Serialize};
@@ -11,6 +15,9 @@ pub(crate) const COMMAND: &str = "edit.findAndReplaceText";
 pub(crate) const CONTROL_ID: &str = "findAndReplaceText";
 const TITLE: &str = "Find And Replace Text";
 const SIZE: egui::Vec2 = egui::vec2(446.0, 230.0);
+/// The text fields' document keys, the targets of the focus requests the window makes.
+const FIND_FIELD: DocKey = DocKey::new("photocraft.find-replace.find");
+const REPLACE_FIELD: DocKey = DocKey::new("photocraft.find-replace.replace");
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -156,6 +163,8 @@ struct Open {
     canvas_match: Option<CanvasMatch>,
     focus: Option<FocusField>,
     pending: Option<PendingSearch>,
+    /// Find What or Change To had the keyboard focus in the last pass.
+    field_focused: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -184,6 +193,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
             canvas_match: None,
             focus: Some(FocusField::Find),
             pending: None,
+            field_focused: false,
         });
     }
     Ok(json!({"dialog": CONTROL_ID}))
@@ -360,6 +370,12 @@ fn show_match(app: &mut PhotocraftApp, found: &Value) -> Option<CanvasMatch> {
     Some(CanvasMatch { session, anchor, caret, revision: app.session.active()?.revision })
 }
 
+/// Whether one of the window's text fields has the keyboard focus. The edit commands (Undo, Cut, Paste, ...) are
+/// then that field's: one the field cannot take never reaches the document (#18268).
+pub(crate) fn field_focused(app: &PhotocraftApp) -> bool {
+    app.ui.find_replace.open.as_ref().is_some_and(|window| window.field_focused)
+}
+
 pub(crate) fn inspect(app: &PhotocraftApp) -> Option<Value> {
     let window = app.ui.find_replace.open.as_ref()?;
     let warning = window
@@ -401,18 +417,16 @@ pub(crate) fn command(app: &mut PhotocraftApp, action: &str) -> Result<Value, St
     apply(app, action, Skips::default(), true)
 }
 
-fn field(ui: &mut egui::Ui, label: &str, buffer: &mut String, focus: bool) -> egui::Response {
-    let label = ui.label(label);
-    let response = ui.add(egui::TextEdit::singleline(buffer).desired_width(f32::INFINITY)).labelled_by(label.id);
-    if focus && !ui.is_sizing_pass() {
-        response.request_focus();
-        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
-            use egui::text::{CCursor, CCursorRange};
-            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(buffer.chars().count()))));
-            egui::TextEdit::store_state(ui.ctx(), response.id, state);
-        }
+/// A labelled text field with the edit menu on right-click (#18268). `focus` moves the focus to it with its whole
+/// text selected, so typing replaces it. Enter submits; Escape keeps the text and goes on to close the window.
+fn field(ui: &mut egui::Ui, label: &'static str, key: DocKey, buffer: &mut String, focus: bool) -> EditResponse<String> {
+    ui.label(label);
+    let focus = focus && !ui.is_sizing_pass();
+    let shown = TextField::new(label, Bind::bound(buffer)).doc_key(key).keeps_on_escape().submits().select_all(focus).show(ui);
+    if focus {
+        let _ = focus::request(ui.ctx(), FocusTarget::Doc(key));
     }
-    response
+    shown
 }
 
 pub(crate) fn escape(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
@@ -442,6 +456,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
     let mut fields = app.ui.find_replace.fields.clone();
     let mut action = None;
     let mut focused = false;
+    let mut field_focused = false;
     let t = Tokens::get(ctx);
     let window = egui::Window::new(tl!(TITLE))
         .id(egui::Id::unique(CONTROL_ID))
@@ -458,12 +473,15 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
             let button_width = buttons.iter().map(|label| label.chars().count() as f32 * 8.0 + 16.0).fold(96.0, f32::max);
             ui.vertical(|ui| {
                 ui.set_width((width - button_width - 22.0).max(155.0));
-                let find = field(ui, tl!("Find What:"), &mut fields.find, matches!(focus, Some(FocusField::Find)));
-                let replace = field(ui, tl!("Change To:"), &mut fields.replace, matches!(focus, Some(FocusField::Replace)));
+                let find = field(ui, tl!("Find What:"), FIND_FIELD, &mut fields.find, matches!(focus, Some(FocusField::Find)));
+                let replace = field(ui, tl!("Change To:"), REPLACE_FIELD, &mut fields.replace, matches!(focus, Some(FocusField::Replace)));
                 focused = !ui.is_sizing_pass();
-                if find.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !fields.find.is_empty() {
+                field_focused = [&find, &replace].iter().any(|f| focus::has(ui.ctx(), f.response.id));
+                // A field keeps its text on Escape and takes that Escape; it closes the window too.
+                let escaped = find.escaped || replace.escaped;
+                if find.submitted && !fields.find.is_empty() {
                     action = Some(Action::Find);
-                } else if replace.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                } else if replace.submitted || escaped {
                     action = Some(Action::Done);
                 }
                 ui.add_space(8.0);
@@ -494,8 +512,11 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
             });
         });
     });
-    if focused && let Some(window) = app.ui.find_replace.open.as_mut() {
-        window.focus = None;
+    if let Some(window) = app.ui.find_replace.open.as_mut() {
+        if focused {
+            window.focus = None;
+        }
+        window.field_focused = field_focused;
     }
     update_fields(app, fields);
     if let Some(action) = action

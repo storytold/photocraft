@@ -1,6 +1,6 @@
 //! #18268: the right-click menu of a text field in Find and Replace Text follows that field: Cut, Copy and Delete
 //! with its selection, Paste, Select All unless all its text is selected, and Undo after an edit; the right-click
-//! focuses the field, and Escape closes the menu with the dialog left open.
+//! focuses the field, and Escape closes the menu with the window left open. The window is modeless (#14656).
 use crate::PhotocraftApp;
 use crate::input::shortcut_dispatch::tests::app_harness;
 use egui::accesskit::Role;
@@ -22,7 +22,7 @@ fn harness() -> H {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.findAndReplaceText", json!({})).unwrap();
     h.run_steps(8);
-    assert!(h.state().dialog_open(), "Find and Replace Text is open");
+    assert!(crate::dialogs::find_replace_ui::inspect(h.state()).is_some(), "Find and Replace Text is open");
     h
 }
 
@@ -73,44 +73,41 @@ fn menu_open(h: &H) -> bool {
 }
 
 fn field(h: &H, key: &str) -> String {
-    let dialog = h.state().framework.dialogs.open_dialogs().into_iter().next().expect("the dialog").id;
-    let form = h.state().framework.dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(dialog).expect("a form");
-    form.fields().text(key).unwrap_or_default().to_owned()
+    let window = crate::dialogs::find_replace_ui::inspect(h.state()).expect("the window");
+    window["fields"][key].as_str().unwrap_or_default().to_owned()
 }
 
 #[test]
 fn the_menu_of_the_find_field_follows_its_selection() {
     let mut h = harness();
-    let find = field_center(&h, "Find");
+    let find = field_center(&h, "Find What:");
     click(&mut h, find, PointerButton::Primary);
     type_text(&mut h, "cat");
     key(&mut h, Key::A, Modifiers::COMMAND);
-    right_click(&mut h, "Find");
+    right_click(&mut h, "Find What:");
     assert!(menu_open(&h), "a right click in Find opens its edit menu");
     assert_eq!(rows(&h), [("Cut", true), ("Copy", true), ("Paste", true), ("Delete", true), ("Select All", false)]);
     key(&mut h, Key::Escape, Modifiers::NONE);
     assert!(!menu_open(&h), "Escape closes the menu");
-    assert!(h.state().dialog_open(), "and leaves the dialog open");
+    assert!(crate::dialogs::find_replace_ui::inspect(h.state()).is_some(), "and leaves the window open");
 }
 
 #[test]
 fn a_right_click_in_the_replace_field_focuses_it_and_its_menu_is_that_fields() {
     let mut h = harness();
-    let ctx = h.ctx.clone();
-    let dialog = h.state().framework.dialogs.open_dialogs().into_iter().next().expect("the dialog").id;
-    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "replace", json!("dog")).expect("Replace takes text");
+    crate::dialogs::find_replace_ui::set_field(h.state_mut(), "replace", json!("dog")).expect("Change To takes text");
     h.run_steps(4);
-    let find = field_center(&h, "Find");
+    let find = field_center(&h, "Find What:");
     click(&mut h, find, PointerButton::Primary);
     type_text(&mut h, "cat");
     key(&mut h, Key::A, Modifiers::COMMAND);
-    right_click(&mut h, "Replace");
+    right_click(&mut h, "Change To:");
     assert!(menu_open(&h), "a right click in Replace opens its edit menu");
     assert_eq!(rows(&h), [("Cut", false), ("Copy", false), ("Paste", true), ("Delete", false), ("Select All", true)]);
     key(&mut h, Key::Escape, Modifiers::NONE);
     type_text(&mut h, "s");
     assert_eq!((field(&h, "find"), field(&h, "replace")), ("cat".to_owned(), "dogs".to_owned()), "the typing goes to Replace");
-    right_click(&mut h, "Replace");
+    right_click(&mut h, "Change To:");
     assert!(row_enabled(&h, "Undo"), "Undo is offered after typing in Replace");
 }
 
@@ -144,16 +141,16 @@ fn pick(h: &mut H, row: &str) -> (Vec<String>, bool) {
 #[test]
 fn copy_and_paste_from_the_menu_move_text_between_the_fields() {
     let mut h = harness();
-    let find = field_center(&h, "Find");
+    let find = field_center(&h, "Find What:");
     click(&mut h, find, PointerButton::Primary);
     type_text(&mut h, "cat");
     key(&mut h, Key::A, Modifiers::COMMAND);
-    right_click(&mut h, "Find");
+    right_click(&mut h, "Find What:");
     assert_eq!(pick(&mut h, "Copy").0, ["cat"], "Copy puts Find's selection on the clipboard");
-    let replace = field_center(&h, "Replace");
+    let replace = field_center(&h, "Change To:");
     click(&mut h, replace, PointerButton::Primary);
     type_text(&mut h, "dog");
-    right_click(&mut h, "Replace");
+    right_click(&mut h, "Change To:");
     assert!(pick(&mut h, "Paste").1, "Paste asks the platform for the clipboard's text");
     // The platform answers the paste request with the clipboard's text.
     h.event(Event::Paste("cat".into()));
@@ -162,20 +159,20 @@ fn copy_and_paste_from_the_menu_move_text_between_the_fields() {
     assert_eq!(field(&h, "find"), "cat", "and leaves Find alone");
 }
 
-/// An Undo or Redo the focused field has no step for never reaches the document under the dialog.
+/// An Undo or Redo the focused field has no step for never reaches the document under the window.
 #[test]
 fn undo_in_a_field_with_nothing_to_undo_leaves_the_document_alone() {
     let mut h = harness();
     let before = h.state().session.active().expect("a document").doc.clone();
     let history = h.state().session.active().expect("a document").history.entries();
-    let find = field_center(&h, "Find");
+    let find = field_center(&h, "Find What:");
     click(&mut h, find, PointerButton::Primary);
     key(&mut h, Key::Z, Modifiers::COMMAND);
     key(&mut h, Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
-    right_click(&mut h, "Find");
+    right_click(&mut h, "Find What:");
     pick(&mut h, "Undo");
     let doc = h.state().session.active().expect("a document");
     assert!(std::sync::Arc::ptr_eq(&before, &doc.doc), "the document is unchanged");
     assert_eq!(doc.history.entries(), history, "and so is its history");
-    assert!(h.state().dialog_open(), "the dialog stays open");
+    assert!(crate::dialogs::find_replace_ui::inspect(h.state()).is_some(), "the window stays open");
 }

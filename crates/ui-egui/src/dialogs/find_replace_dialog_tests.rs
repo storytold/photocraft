@@ -204,8 +204,9 @@ fn modeless_window_focus_enter_tab_and_escape() {
     type_layer(&mut app, "cat dog");
     let mut h = egui_kittest::Harness::builder().with_size(vec2(960.0, 660.0)).build_ui_state(
         |ui, app| {
-            escape(app, ui.ctx());
+            // The app's order: the window draws, and the Escape readers run last (`app/frame.rs`).
             super::show(app, ui.ctx());
+            escape(app, ui.ctx());
         },
         app,
     );
