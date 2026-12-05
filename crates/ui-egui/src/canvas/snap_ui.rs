@@ -216,8 +216,22 @@ fn build(
         // The live Move-tool drag's own start position joins the targets like another layer's box
         // (#16855). It was just excluded from the walk with the layers that move; its box at the
         // press stands in, so the drag lines up with and pulls to where it started.
-        if let Some(r) = start {
-            t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
+        // Its edges and centres only, as `add_rect` adds them: the drag's own former position is no neighbour for
+        // equal spacing (#19831; not measured, so it keeps today's snapping).
+        if let Some([x0, y0, x1, y1]) = start {
+            let (edge, center) = (SnapKind::LayerEdge, SnapKind::LayerCenter);
+            for (along, position, kind, span) in [
+                (Axis::Y, x0, edge, (y0, y1)),
+                (Axis::Y, x1, edge, (y0, y1)),
+                (Axis::Y, x0.midpoint(x1), center, (y0, y1)),
+                (Axis::X, y0, edge, (x0, x1)),
+                (Axis::X, y1, edge, (x0, x1)),
+                (Axis::X, y0.midpoint(y1), center, (x0, x1)),
+            ] {
+                let mut target = SnapTarget::new(along, position, kind);
+                target.span = Some(span);
+                t.add(target);
+            }
         }
     }
     if options.selection

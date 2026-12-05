@@ -111,3 +111,12 @@ fn snap_off_layers_off_or_smart_guides_off_pull_nothing() {
         assert_eq!(column_top_after(&mut app, 415.0), 415, "{what}");
     }
 }
+
+#[test]
+fn the_drag_start_position_is_no_neighbour_for_equal_spacing() {
+    // A 100,100 to 200,200; B starts at 350,100. Released with its left edge at 606, B would make gaps of 150 and 150
+    // with A and its own start position at 600: that pull is not measured, so B stays.
+    let mut app = document(&[("A", [100, 100, 100, 100]), ("B", [350, 100, 100, 100])]);
+    drag(&mut app, [400.0, 150.0], [256.0, 0.0]);
+    assert_eq!(bounds_of(&app, "B").x0, 606);
+}
