@@ -48,9 +48,6 @@ fn active_fill(s: &Session) -> Fill {
 fn fill_colors(f: &Fill) -> Vec<photocraft_doc::Color> {
     match f {
         Fill::Solid(c) => vec![*c],
-        // A kept gradient holds its own stops in the document's mode; its render stops are their
-        // bake, which is RGB in every mode.
-        Fill::Gradient { interpolation: Some(src), .. } => src.stops.iter().map(|s| s.1).collect(),
         Fill::Gradient { stops, .. } => stops.iter().map(|s| s.1).collect(),
         Fill::Pattern { .. } => Vec::new(),
     }

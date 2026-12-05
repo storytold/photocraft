@@ -95,10 +95,13 @@ pub fn rebake(mut edited: Fill, before: &Fill, original: &Fill) -> Fill {
 }
 
 /// `f` with its colours in `mode`'s model, as a fill layer of a document in that mode holds them
-/// ([`Fill::in_mode`]). A kept gradient whose render stops are still it baked has its own stops
-/// converted and is baked again: converting the baked stops (which baking gives as RGB in
-/// every mode, as a PSD import leaves them; the compositors read them in any mode) would no
-/// longer match the record, and a save would drop it.
+/// ([`Fill::in_mode`]). A kept gradient whose render stops are still it baked keeps its own stops
+/// in the model they were given in, as the reference application's gradient does, and its render
+/// stops are their bake converted once: Smooth's curve comes from the stops' RGB colours, and a
+/// CMYK document renders it converted (an RGB red stop renders as that red painted). Converting
+/// the kept stops first would bake from their CMYK round trip, off by up to 7 levels.
+/// [`gradient_bake::interpolation_matches`] compares each baked colour in the stored stop's mode,
+/// so the record still matches.
 pub fn fill_in_mode(f: Fill, mode: ColorMode) -> Fill {
     let baked = matches!(&f, Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. }
         if gradient_bake::interpolation_matches(src, stops, opacity_stops));
@@ -107,8 +110,7 @@ pub fn fill_in_mode(f: Fill, mode: ColorMode) -> Fill {
     }
     let mut f = f;
     if let Fill::Gradient { stops, interpolation: Some(src), .. } = &mut f {
-        src.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
-        *stops = gradient_bake::bake_interpolation(src);
+        *stops = gradient_bake::bake_interpolation(src).into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
     }
     f
 }

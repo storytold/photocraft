@@ -476,6 +476,9 @@ fn an_edit_in_a_cmyk_document_keeps_the_record_matching() {
     set_active_fill(&mut s, f);
     s.execute(STOP, json!({"action": "color", "index": 1, "color": "#ffff00"})).unwrap();
     let Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. } = active_fill(&s) else { panic!() };
-    assert!(src.stops.iter().all(|(_, c)| c.mode == photocraft_color::ColorMode::Cmyk), "{:?}", src.stops);
+    // The kept stops keep the model they were given in (the imported one CMYK, the new one RGB);
+    // the render stops, which the compositors read, are in the document's mode.
+    assert_eq!(src.stops.first().map(|s| s.1.mode), Some(photocraft_color::ColorMode::Cmyk), "{:?}", src.stops);
+    assert!(stops.iter().all(|(_, c)| c.mode == photocraft_color::ColorMode::Cmyk), "{stops:?}");
     assert!(photocraft_io::gradient_bake::interpolation_matches(&src, &stops, &opacity_stops), "a save would drop the record");
 }
