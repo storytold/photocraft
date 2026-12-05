@@ -184,7 +184,7 @@ fn modified_commands_other_tools_and_unmeasured_modes_keep_the_options_rule() {
         }
         let geometry = ShapeGeometry::Custom { rect: Rect::new(450.0, 450.0, 550.0, 550.0), keep_proportions: false };
         finish_drag(&mut plain, ShapeKind::Custom, &geometry, Mods::NONE);
-        finish_drag_with_press(&mut pressed, ShapeKind::Custom, &geometry, Mods::NONE, Mods::SHIFT);
+        finish_drag_pressed(&mut pressed, ShapeKind::Custom, &geometry, Mods::NONE, Mods::SHIFT);
         assert_eq!(count(&plain), count(&pressed));
         assert_eq!(shape(&plain).path, shape(&pressed).path);
         assert_eq!(plain.session.active().unwrap().doc.work_path, pressed.session.active().unwrap().doc.work_path);
@@ -193,12 +193,12 @@ fn modified_commands_other_tools_and_unmeasured_modes_keep_the_options_rule() {
         let mut app = app();
         app.ui.tool_options.shape_path_op = "subtract".into();
         let geometry = ShapeGeometry::Custom { rect: Rect::new(450.0, 450.0, 550.0, 550.0), keep_proportions: false };
-        finish_drag_with_press(&mut app, ShapeKind::Custom, &geometry, Mods::NONE, press);
+        finish_drag_pressed(&mut app, ShapeKind::Custom, &geometry, Mods::NONE, press);
         assert_eq!(shape(&app).path.subpaths.last().unwrap().op, PathOp::Subtract);
     }
     let mut app = app();
     let layers = count(&app);
-    finish_drag_with_press(
+    finish_drag_pressed(
         &mut app,
         ShapeKind::Rectangle,
         &ShapeGeometry::Rect { rect: Rect::new(450.0, 450.0, 550.0, 550.0), radii: [0.0; 4] },
