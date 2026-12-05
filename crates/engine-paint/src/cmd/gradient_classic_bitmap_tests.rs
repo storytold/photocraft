@@ -42,3 +42,16 @@ fn other_colour_modes_keep_painting_gradients() {
         assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{mode:?}: painted one History state");
     }
 }
+
+#[test]
+fn a_mask_target_in_a_bitmap_document_keeps_painting_the_gradient() {
+    let mut s = crate::session();
+    s.add_document(Document::with_background("t", Size::new(64, 32), ColorMode::Bitmap, SampleType::U8, Color::WHITE), None);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let params = json!({"from": [0, 16], "to": [64, 16], "colors": ["#000000", "#ffffff"], "dither": false, "target": "mask"});
+    let result = s.execute("paint.gradient", params);
+    result.unwrap_or_else(|e| panic!("a mask target is not refused: {e}"));
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the mask took the gradient as one History state");
+}
