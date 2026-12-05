@@ -164,14 +164,15 @@ fn modifier_presses_and_unmeasured_lower_zoom_keep_pane_activation() {
     for (zoom, mods) in [
         (1.0, Mods { shift: true, ..Mods::NONE }),
         (1.0, Mods { shift: true, alt: true, ..Mods::NONE }),
-        (1.0, Mods { ctrl: true, ..Mods::NONE }),
+        // Ctrl on Windows and Linux (Command on macOS); `Mods::ctrl` folds into it off macOS.
+        (1.0, Mods::CMD),
         (0.5, Mods::NONE),
     ] {
         let mut app = scene(false, zoom);
         let colors = (app.session.tools.foreground, app.session.tools.background);
         let before = history(&app);
         click(&mut app, 150.0, mods);
-        assert_eq!(app.session.active_index(), Some(1));
+        assert_eq!(app.session.active_index(), Some(1), "zoom {zoom}, {mods:?}");
         assert_eq!((app.session.tools.foreground, app.session.tools.background), colors);
         assert_eq!(history(&app), before);
     }

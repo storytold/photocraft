@@ -298,9 +298,10 @@ pub(crate) fn verify_inactive_floating_drag() {
     let from = desktop.at(true, [350.0, 150.0]);
     let to = desktop.at(true, [150.0, 150.0]);
     let b = desktop.viewport(true);
-    desktop.host.borrow_mut().focused = Some(b);
     let old = desktop.h.state().session.tools.foreground;
     desktop.event(true, Event::PointerMoved(from));
+    // The OS focuses the window with the press, as in `Desktop::click`: a hover alone never focuses it.
+    desktop.host.borrow_mut().focused = Some(b);
     desktop.event(true, Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     assert_eq!(desktop.h.state().session.tools.foreground, old);
     assert_eq!(desktop.h.state().session.active_index(), Some(0), "press does not activate B");
