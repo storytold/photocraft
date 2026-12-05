@@ -19,7 +19,7 @@ pub(crate) mod dialogs;
 mod dispatch;
 mod options;
 
-pub(crate) use arrange::document_is_floating;
+pub(crate) use arrange::{document_area_laid_out, document_is_floating};
 pub(crate) use dialogs::{nest_artboard_export_options, strip_artboard_name_options, write_copy};
 #[cfg(test)]
 use dispatch::is_enabled_with_engine;
@@ -54,7 +54,7 @@ impl Default for Show {
             pixel_grid: true,
             smart_guides: true,
             brush_preview: true,
-            slices: true,
+            slices: false,
             notes: true,
             mesh: false,
             edit_pins: true,
@@ -165,6 +165,13 @@ impl ViewOptions {
     }
 }
 
+/// Whether the user hid the editor's chrome with Tab while in Standard Screen Mode (#16841): the shell keeps that
+/// state, hides its own bars by it, and hides the panel dock and its toolbar through `ShellCx`. The contextual task
+/// bars, which the canvas body draws, gate on it here.
+pub(crate) fn chrome_hiding(app: &crate::PhotocraftApp) -> bool {
+    craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT).chrome_hidden
+}
+
 /// The saved and command names of the screen modes, in [`ScreenMode`]'s cycle order.
 const SCREEN_MODES: [&str; 3] = ["standard", "fullScreenWithMenuBar", "fullScreen"];
 
@@ -209,6 +216,10 @@ const LANGUAGE: [&str; 3] = ["defaultFeatures", "eastAsianFeatures", "middleEast
 mod tests;
 
 #[cfg(test)]
+#[path = "view_cmds/calculations_remember_tests.rs"]
+mod calculations_remember_tests;
+
+#[cfg(test)]
 #[path = "view_cmds/fit_image_sticky_tests.rs"]
 mod fit_image_sticky_tests;
 
@@ -219,6 +230,10 @@ mod save_a_copy_name_tests;
 #[cfg(test)]
 #[path = "view_cmds/file_info_title_labels_tests.rs"]
 mod file_info_title_labels_tests;
+
+#[cfg(test)]
+#[path = "view_show_slices_default_tests.rs"]
+mod view_show_slices_default_tests;
 
 #[cfg(test)]
 #[path = "view_cmds/actual_size_tests.rs"]

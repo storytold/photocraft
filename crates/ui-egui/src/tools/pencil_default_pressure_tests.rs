@@ -51,7 +51,14 @@ fn first_use_and_reset_tool_restore_the_pressure_preset_without_bar_overrides() 
     )
     .unwrap();
     invoke(&mut app, "tool.reset", json!({}));
-    assert_defaults(&app.session.tools.brush);
+    // Reset Tool restores the default tip and dynamics while keeping the options-bar pressure toggles (#17768).
+    let brush = &app.session.tools.brush;
+    assert!(brush.shape_dynamics.enabled);
+    assert_eq!(brush.shape_dynamics.size, Dynamic::controlled(Control::PenPressure));
+    assert!(!brush.transfer.enabled);
+    assert_eq!(brush.transfer.opacity.control, Control::Off);
+    assert!(brush.pressure_size && brush.pressure_opacity);
+    assert_eq!((brush.size, brush.hardness, brush.spacing), (1.0, 1.0, 0.25));
 }
 
 #[test]

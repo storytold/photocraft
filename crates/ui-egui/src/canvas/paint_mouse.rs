@@ -9,9 +9,11 @@
 //! one router that says which popup a press the tool refused opens, for every canvas tool.
 
 use craft::keymap::Mods;
+use craft::ui::canvas::ContextSource;
 use photocraft_engine::BrushSettings;
 use photocraft_engine::prefs::RightClickPaint;
 use photocraft_engine::preset_store::PresetStoreExt;
+use photocraft_engine::presets::PresetsExt;
 
 use crate::PhotocraftApp;
 use crate::canvas_tool_menu::MenuKind;
@@ -82,7 +84,11 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
             };
             // The Remove tool starts at its measured 19 px; the rest is the current brush (#12548).
             let size = if tool == Tool::Remove { REMOVE_TOOL_SIZE } else { current.size };
-            let mut b = BrushSettings { smoothing: first_smoothing(), mode: photocraft_color::BlendMode::Normal, opacity, flow, size, ..current };
+            // Blur's Pressure for Size is its own bar control, off at first use whatever the outgoing brush has
+            // (CodeRabbit on #16117).
+            let pressure_size = if tool == Tool::Blur { false } else { current.pressure_size };
+            let mut b =
+                BrushSettings { smoothing: first_smoothing(), mode: photocraft_color::BlendMode::Normal, opacity, flow, size, pressure_size, ..current };
             // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785).
             if tool == Tool::ColorReplacement {
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
@@ -95,6 +101,37 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
     app.session.tools.current_preset = None;
     app.session.tools.brush_changed();
     app.ui.brush_tool = tool;
+}
+
+/// Keep the outgoing brush and its preset when Define Brush Preset will switch to Brush.
+pub(crate) fn brush_before_define(app: &PhotocraftApp) -> Option<(BrushSettings, Option<String>)> {
+    if !matches!(app.ui.tool, Tool::Move | Tool::ColorReplacement | Tool::BackgroundEraser | Tool::SpotHealing | Tool::Healing | Tool::QuickSelection) {
+        return None;
+    }
+    // A Brush in Extra Tools is hidden from the toolbar, even if a shortcut can still select it.
+    let toolbar = app.session.prefs().toolbar.layout().toolbar;
+    if !toolbar.iter().flatten().any(|name| name == "Brush") {
+        return None;
+    }
+    let selected = app.ui.presets_ui.selected.get(crate::panels::preset_browser::TOOL_PRESETS.id);
+    if selected
+        .is_some_and(|name| app.session.presets().tool_presets.iter().any(|preset| &preset.name == name && Tool::from_name(&preset.tool) == Some(app.ui.tool)))
+    {
+        return None;
+    }
+    Some(((*app.session.tools.brush).clone(), app.session.tools.current_preset.clone()))
+}
+
+/// Move a successfully defined preset to Brush, saving the old tool's brush before the switch.
+pub(crate) fn select_defined_brush(app: &mut PhotocraftApp, previous: (BrushSettings, Option<String>)) {
+    let (previous_brush, previous_preset) = previous;
+    let brush = std::mem::replace(&mut *app.session.tools.brush, previous_brush);
+    let preset = std::mem::replace(&mut app.session.tools.current_preset, previous_preset);
+    crate::tool_memory::select(app, Tool::Brush);
+    sync_tool_brush(app);
+    *app.session.tools.brush = brush;
+    app.session.tools.current_preset = preset;
+    app.session.tools.brush_changed();
 }
 
 /// The brush `tool` had when it was last active.
@@ -291,7 +328,7 @@ pub(crate) enum ContextPopup {
 /// image; the pasteboard menu; the view menu of the Zoom and Hand tools; the Brush Preset picker of
 /// the painting tools; and the tool's own menu, the type edit menu or the type layer menu. Guide
 /// menus come from the guides' own output and transform menus from the transform box.
-pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc: [f64; 2]) -> Option<ContextPopup> {
+pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc: [f64; 2], source: ContextSource) -> Option<ContextPopup> {
     use crate::canvas_tool_menu as menu;
     // Puppet Warp's pin menu, opened earlier in the pass, takes the right-click (#16734).
     if crate::puppet_ui::menu_open(app) {
@@ -331,6 +368,23 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
     if menu::pasteboard_at(app, tool, doc) {
         return Some(ContextPopup::Menu(MenuKind::Pasteboard));
     }
+    // #19567: Alt alone over the image does not open the marquee or lasso selection menu.
+    if source == ContextSource::Pointer
+        && mods == Mods::ALT
+        && matches!(
+            tool,
+            Tool::RectMarquee
+                | Tool::EllipseMarquee
+                | Tool::SingleRowMarquee
+                | Tool::SingleColumnMarquee
+                | Tool::Lasso
+                | Tool::PolygonLasso
+                | Tool::MagneticLasso
+        )
+        && super::tool_feedback::has_selection(app)
+    {
+        return None;
+    }
     if menu::is_view_tool(tool) {
         return Some(ContextPopup::Menu(MenuKind::View));
     }
@@ -349,6 +403,14 @@ pub(crate) fn context_popup(app: &mut PhotocraftApp, tool: Tool, mods: Mods, doc
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "selection_alt_right_click_tests.rs"]
+mod selection_alt_right_click_tests;
+
+#[cfg(test)]
+#[path = "define_brush_preset_tool_switch_tests.rs"]
+mod define_brush_preset_tool_switch_tests;
 
 #[cfg(test)]
 #[path = "../pencil_reset_defaults_tests.rs"]
