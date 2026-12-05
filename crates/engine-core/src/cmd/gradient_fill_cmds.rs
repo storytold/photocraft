@@ -376,6 +376,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    let gesture = Gesture::of(SET, p)?;
     let (fill, _) = gradient_of(s, id, SET)?;
     let (fg, bg) = (s.tools.foreground, s.tools.background);
     let (layer, canvas) = {
@@ -383,10 +384,76 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         (d.doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?, d.doc.bounds())
     };
     let new = apply_set(&layer, &fill, canvas, p, fg, bg)?;
-    if new != fill {
-        replace_fill(s, id, "Edit Gradient Fill", new)?;
+    // A midpoint's drag records a state even where it leaves the gradient as it was (#17495).
+    if new != fill || gesture == Some(Gesture::ChangeColorSpread) {
+        replace_fill(s, id, gesture.map_or("Edit Gradient Fill", Gesture::label), new)?;
     }
     describe(s, id)
+}
+
+/// The canvas gesture an edit of a gradient fill was made by, the `gesture` param of [`SET`] and [`STOP`]: the
+/// History state takes its name. A call without it, from the Properties panel or the control channel, records
+/// "Edit Gradient Fill" (#17495).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    MoveEndpoint,
+    MoveGradient,
+    NewColorStop,
+    MoveColorStop,
+    DeleteColorStop,
+    ChangeColorSpread,
+    ChangeStopColor,
+}
+
+impl Gesture {
+    /// Each gesture with its `gesture` param.
+    const PARAMS: [(Self, &'static str); 7] = [
+        (Self::MoveEndpoint, "moveEndpoint"),
+        (Self::MoveGradient, "moveGradient"),
+        (Self::NewColorStop, "newColorStop"),
+        (Self::MoveColorStop, "moveColorStop"),
+        (Self::DeleteColorStop, "deleteColorStop"),
+        (Self::ChangeColorSpread, "changeColorSpread"),
+        (Self::ChangeStopColor, "changeStopColor"),
+    ];
+
+    /// The `gesture` param that names the gesture.
+    pub const fn param(self) -> &'static str {
+        match self {
+            Self::MoveEndpoint => "moveEndpoint",
+            Self::MoveGradient => "moveGradient",
+            Self::NewColorStop => "newColorStop",
+            Self::MoveColorStop => "moveColorStop",
+            Self::DeleteColorStop => "deleteColorStop",
+            Self::ChangeColorSpread => "changeColorSpread",
+            Self::ChangeStopColor => "changeStopColor",
+        }
+    }
+
+    /// The reference application's name of the state the gesture records.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::MoveEndpoint => "Move endpoint",
+            Self::MoveGradient => "Move gradient",
+            Self::NewColorStop => "New color stop",
+            Self::MoveColorStop => "Move color stop",
+            Self::DeleteColorStop => "Delete color stop",
+            Self::ChangeColorSpread => "Change gradient color spread",
+            Self::ChangeStopColor => "Change color stop color",
+        }
+    }
+
+    /// The `gesture` param of `p`: `None` when the call names none.
+    fn of(cmd: &str, p: &Value) -> Result<Option<Self>> {
+        match p.get("gesture") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(g)) => Self::PARAMS.iter().find(|(_, name)| name == g).map(|(gesture, _)| Some(*gesture)).ok_or_else(|| {
+                let names = Self::PARAMS.iter().map(|(_, name)| *name).collect::<Vec<_>>().join("|");
+                bad(cmd, format!("unknown `gesture` `{g}` ({names})"))
+            }),
+            Some(_) => Err(bad(cmd, "`gesture` is a string")),
+        }
+    }
 }
 
 fn replace_fill(s: &mut Session, id: LayerId, label: &str, new: Fill) -> Result<()> {
@@ -565,10 +632,11 @@ fn ramp_color_alpha(f: &Fill, t: f32) -> f32 {
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    let gesture = Gesture::of(STOP, p)?;
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
     if new != fill {
-        replace_fill(s, id, "Edit Gradient Fill", new)?;
+        replace_fill(s, id, gesture.map_or("Edit Gradient Fill", Gesture::label), new)?;
     }
     describe(s, id)
 }
@@ -633,7 +701,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Fill",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are)} → the gradient (see gradient.fill.get)"##,
+            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it the state is Edit Gradient Fill, and a `changeColorSpread` records a state even where the gradient is unchanged"##,
             enabled: has_gradient_fill,
             run: set,
             journal: true,
@@ -643,7 +711,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Stop",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"action":"add|move|delete|color|opacity|midpoint","kind":"color|opacity"="color","index":stop (midpoint: segment) number,"location":0..1 (midpoint: of the segment),"color":"#rrggbb"|[r,g,b,a]|"foreground"|"background" (add: default the colour there),"opacity":0..100} → the gradient"##,
+            params: r##"{"layer":id?,"action":"add|move|delete|color|opacity|midpoint","kind":"color|opacity"="color","index":stop (midpoint: segment) number,"location":0..1 (midpoint: of the segment),"color":"#rrggbb"|[r,g,b,a]|"foreground"|"background" (add: default the colour there),"opacity":0..100,"gesture":"changeStopColor"?} → the gradient; `gesture` names the canvas gesture and so its History state (the Color Picker of a stop on the canvas), as the reference names it; without it the state is Edit Gradient Fill"##,
             enabled: has_gradient_fill,
             run: stop,
             journal: true,
