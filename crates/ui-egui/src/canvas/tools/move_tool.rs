@@ -10,11 +10,13 @@
 use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
 use crate::state::Tool;
-use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds};
+use craft::behavior::Axis;
+use craft::behavior::geometry::{ConstrainStyle, Directions, EqualGap, MoveGesture, SnapKinds};
 use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, Snap, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft::ui::canvas_controls::Measure;
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::float_cmds::Floating;
@@ -306,6 +308,27 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
     cx.add_snapped(lines);
 }
 
+/// With View › Snap and Smart Guides on, the equal gaps `moved` (the box at the offset the drag commits) makes with the
+/// layers beside it in a row or a column, as the reference application marks them: a line across each gap with its
+/// length in the ruler unit beside it (#16854). The suspend key held marks none; Snap off is not measured and marks
+/// none either.
+fn equal_gaps(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods) {
+    let Some(idx) = app.session.active_index() else { return };
+    let options = crate::canvas::snap_ui::options(app);
+    if !options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
+        return;
+    }
+    let Some(st) = app.session.documents().get(idx) else { return };
+    let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
+    let ur = &app.session.prefs().units_and_rulers;
+    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, false);
+    let label = |gap: &EqualGap| {
+        let extent = f64::from(if gap.along == Axis::Y { size.height } else { size.width });
+        format!("{} {}", ur.format(gap.len(), dpi, extent), ur.rulers.suffix())
+    };
+    cx.add_measures(targets.equal_gaps(moved).iter().map(|gap| Measure::gap(gap).labelled(label(gap))));
+}
+
 /// Use the host's exact snap reach and modifiers with targets rebuilt after a deferred press.
 fn snap_after_pick(app: &PhotocraftApp, cx: &mut ToolContext<'_>, snap: &Snap, moved: kurbo::Rect, moving_pixels: bool) -> kurbo::Vec2 {
     let (Some(idx), Some(reach)) = (app.session.active_index(), snap.reach(cx.mods, false)) else { return kurbo::Vec2::ZERO };
@@ -348,6 +371,10 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     if let Some(b) = run.box_rect {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
+        // Measured for layers; a floating selection keeps today's lines alone.
+        if run.kind == Kind::Layers {
+            equal_gaps(app, cx, moved, pointer.mods);
+        }
     }
     if readout {
         let x_arrow = if dx < 0 { "←" } else { "→" };
@@ -571,6 +598,9 @@ mod move_drag_cursor_tests;
 #[cfg(test)]
 #[path = "move_quick_mask_cursor_tests.rs"]
 mod move_quick_mask_cursor_tests;
+#[cfg(test)]
+#[path = "../snap_equal_spacing_tests.rs"]
+mod snap_equal_spacing_tests;
 #[cfg(test)]
 #[path = "../snap_off_lines_tests.rs"]
 mod snap_off_lines_tests;
