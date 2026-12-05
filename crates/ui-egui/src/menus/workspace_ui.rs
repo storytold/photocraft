@@ -287,6 +287,9 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     if command == WorkspaceCommands::Reset {
         let current = app.workspaces.set.current.clone();
         restore_extras(app, &current);
+        // The options bar is host chrome rather than a dock panel, so the workspace reset does not
+        // restore it with the saved docking layout.
+        app.ui.panels.options_bar = true;
         crate::dock::persist(app);
     }
     store(app);
