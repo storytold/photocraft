@@ -414,6 +414,8 @@ fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f
     if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
         rect.max.y += grow;
         ctx.data_mut(|d| d.insert_temp(key, row));
+        // The pass that drew the window is over: another places it at its new size without waiting for input.
+        ctx.request_repaint();
     }
 }
 
@@ -434,16 +436,20 @@ fn follow_os_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, c
         return;
     }
     // Only a place the OS reports anew is where the window went: a size the app gave the rect since (a tab row's,
-    // #20664) holds, though the facts of the passes before the OS applies it still have the window where it was.
+    // #20664) holds, though the facts of the passes before the OS applies it still have the window where it was. A
+    // report that moves the window but keeps the size the OS last reported is a move while that size is pending: the
+    // window goes where the OS has it and keeps the size the app gave it.
     let key = egui::Id::unique(("floating document reported", window));
-    if ctx.data(|d| d.get_temp::<Rect>(key)) == Some(placed) {
+    let last = ctx.data(|d| d.get_temp::<Rect>(key));
+    if last == Some(placed) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(key, placed));
-    if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window)
-        && *rect != placed
-    {
-        *rect = placed;
+    if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
+        *rect = match last {
+            Some(last) if last.size() == placed.size() => Rect::from_min_size(placed.min, rect.size()),
+            _ => placed,
+        };
     }
 }
 
