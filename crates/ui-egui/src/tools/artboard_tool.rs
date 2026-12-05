@@ -171,13 +171,19 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, _response
 }
 
 /// The overlay over the boards and the "+" buttons over the selected one, shown in the Canvas body before the tool
-/// runs. Its events are applied here; a "+" answer goes to the tool, which reports it with the tool's own events.
+/// runs. Its events are applied here; a "+" answer goes to the tool, which reports it with the tool's own events, and
+/// so do the snap lines of a board being moved, which the tool host draws as smart guides (#19826). The overlay
+/// outlines the boards a move lines up with in the Smart Guides colour.
 pub(crate) fn show_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     if app.ui.tool != Tool::Artboard || app.session.active().is_none() {
         return;
     }
     let boards = items(app);
-    let overlay = ArtboardOverlay::new(tl!("Artboards"), &boards.items, &boards.selected).rules(ArtboardRules::PHOTOSHOP).show_at(ui, rect);
+    let overlay = ArtboardOverlay::new(tl!("Artboards"), &boards.items, &boards.selected)
+        .rules(ArtboardRules::PHOTOSHOP)
+        .smart_guide_color(crate::canvas::snap_ui::smart_guide_color(app))
+        .show_at(ui, rect);
+    app.canvas_tools.artboard.overlay_snapped(overlay.snapped);
     let added = boards.selected.first().filter(|_| !overlay.dragging).and_then(|&i| boards.items.get(i)).and_then(|item| {
         let shown = AddBesideHandles::new(tl!("Add artboard"), item.rect.abs()).show_at(ui, rect);
         shown.added.map(|side| (side, shown.copy))
@@ -316,6 +322,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
     bar::gear(app, ui);
     true
 }
+
+#[cfg(test)]
+#[path = "artboard_smart_guides_tests.rs"]
+mod smart_guides_tests;
 
 #[cfg(test)]
 mod tests {
