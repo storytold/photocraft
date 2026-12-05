@@ -114,6 +114,12 @@ pub(crate) fn row(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: 
     }
 }
 
+/// What the canvas shows of View previous state (`region_versions::canvas`): the layer whose previous state is held,
+/// `None` while it is not held, also once its row is no longer drawn.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<u64> {
+    app.adjust_previous.as_ref().filter(|p| p.held.is_some_and(|f| f + 1 >= app.frame)).map(|p| p.layer.0)
+}
+
 /// Starts or ends showing the previous state.
 fn hold(app: &mut PhotocraftApp, held: bool) {
     let frame = app.frame;
@@ -130,7 +136,12 @@ fn hold(app: &mut PhotocraftApp, held: bool) {
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     let frame = app.frame;
     let st = app.session.documents().get(idx)?;
-    let p = app.adjust_previous.as_mut().filter(|p| p.doc == st.doc.id && p.held.is_some_and(|f| f + 1 >= frame))?;
+    let p = app.adjust_previous.as_mut().filter(|p| p.doc == st.doc.id)?;
+    // A hold whose row is no longer drawn ends here, with the document it kept.
+    if p.held.is_some_and(|f| f + 1 < frame) {
+        (p.held, p.shown) = (None, None);
+    }
+    p.held?;
     let key = preview_key(st.revision, p.layer);
     if let Some((k, shown)) = &p.shown
         && *k == key

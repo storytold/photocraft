@@ -138,15 +138,20 @@ fn holding_view_previous_state_shows_the_settings_found() {
         })
     };
     assert_eq!(shown(&mut h), None, "not held: the document shows");
+    let canvas = |h: &Harness<'_, Box<PhotocraftApp>>| crate::panels::region_versions::canvas(h.state());
+    let idle = canvas(&h);
 
     let at = h.get_by_role_and_label(Role::Button, "View previous state").rect().center();
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
     h.run_steps(3);
     assert_eq!(shown(&mut h), Some(found), "held: the settings the panel found");
+    let held = canvas(&h);
+    assert_ne!(held, idle, "the press moves the canvas version, so the canvas redraws");
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
     h.run_steps(3);
     assert_eq!(shown(&mut h), None, "released: the edited result again");
+    assert_ne!(canvas(&h), held, "the release moves the canvas version again");
     assert_eq!(adjustment(&h, id), edited, "the layer keeps its settings");
     assert_eq!(steps(&h), before, "nothing recorded");
 }
