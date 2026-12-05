@@ -687,10 +687,16 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
                 return Ok(json!({"layer": id.0, "preset": g.name}));
             }
             LayerContent::Fill(Fill::Gradient { .. }) => {
+                if doc.effective_locks(id).all {
+                    return Err(bad(CMD, "the drop target fill is locked"));
+                }
                 replace_gradient_fill_preset(s, id, &g, "Change gradient preset")?;
                 return Ok(json!({"layer": id.0, "preset": g.name}));
             }
             LayerContent::Text(_) => {
+                if doc.effective_locks(id).all {
+                    return Err(bad(CMD, "the drop target text layer is locked"));
+                }
                 apply_text_overlay(s, id, &g)?;
                 return Ok(json!({"layer": id.0, "preset": g.name}));
             }

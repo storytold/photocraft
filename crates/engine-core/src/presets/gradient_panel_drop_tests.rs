@@ -100,3 +100,28 @@ fn a_drop_on_type_adds_one_smooth_gradient_overlay() {
     s.execute("edit.undo", json!({})).unwrap();
     assert!(s.active().unwrap().doc.layer(text).unwrap().effects.items.is_empty());
 }
+
+#[test]
+fn a_drop_cannot_edit_a_fully_locked_fill_or_text_layer() {
+    let mut s = session();
+    let targets = [
+        ("gradient.presets.apply", json!({"preset": "Black, White"}), "the drop target fill is locked"),
+        ("type.create", json!({"text": "Top", "x": 12, "y": 30}), "the drop target text layer is locked"),
+    ];
+    for (command, arguments, reason) in targets {
+        let id = LayerId(s.execute(command, arguments).unwrap()["layer"].as_u64().unwrap());
+        assert_eq!(s.active().unwrap().active_layer, Some(id));
+        s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        let before = s.active().unwrap();
+        assert!(before.doc.effective_locks(id).all);
+        let doc = before.doc.clone();
+        let history = before.history.past_len();
+
+        let error = s.execute("gradient.presets.apply", json!({"preset": "Black, White", "layer": id.0})).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+        let after = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&doc, &after.doc));
+        assert_eq!(after.history.past_len(), history);
+        assert_eq!(after.active_layer, Some(id));
+    }
+}
