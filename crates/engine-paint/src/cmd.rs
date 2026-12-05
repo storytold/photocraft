@@ -7,6 +7,8 @@ macro_rules! cmd {
 pub mod adjustment_brush_cmds;
 #[cfg(test)]
 mod adjustment_brush_cmds_tests;
+#[cfg(test)]
+mod adjustment_brush_new_kinds_tests;
 pub mod brush_cmds;
 pub mod brush_key_cmds;
 pub mod eraser_cmds;
@@ -33,6 +35,9 @@ pub mod table;
 pub(crate) fn has_paintable(s: &crate::Session) -> std::result::Result<(), String> {
     if crate::channel_cmds::edits_channel(s) {
         return Ok(());
+    }
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
     }
     let l = crate::active_layer_of(s)?;
     if matches!(l.content, photocraft_doc::LayerContent::Raster(_)) || l.mask.is_some() {

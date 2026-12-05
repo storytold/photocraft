@@ -156,6 +156,9 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
     // ⌘⇧⌥-clicking the composite again narrows a luminosity selection to brighter tones each time (lights,
     // brighter lights, … up to the pure whites), where min / max would leave it unchanged.
     let selected = s.edit(label, |doc, _| {
+        // Loading into no selection starts one, including Subtract and Intersect thumbnail clicks.
+        // A stored selection (even a full tileless surface) keeps its original channel arithmetic.
+        let mode = if doc.selection.is_none() && matches!(mode, SelectionMode::Subtract | SelectionMode::Intersect) { SelectionMode::Replace } else { mode };
         doc.selection = sel::combine_scaled(doc.selection.as_ref(), &plane, doc.bounds(), mode);
         Ok(doc.selection.is_some())
     })?;
@@ -164,6 +167,19 @@ pub(super) fn load_selection(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------------------------------------------------------------------------------------------
 // Quick Mask
+
+pub const BITMAP_QUICK_MASK_REFUSAL: &str = "Could not complete the command because there are no channels available.";
+
+/// Refuse entry before a floating selection drops. The command stays enabled so it can show the alert.
+pub(crate) fn admit_quick_mask(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "select.editInQuickMaskMode"
+        && p.get("on").and_then(Value::as_bool).unwrap_or(true)
+        && s.active().is_some_and(|st| st.doc.mode == ColorMode::Bitmap && st.doc.quick_mask.is_none())
+    {
+        return Err(EngineError::Other(BITMAP_QUICK_MASK_REFUSAL.into()));
+    }
+    Ok(())
+}
 
 /// Quick Mask channel for the current selection: white where selected. No selection is an empty
 /// mask that shows no colour: white (nothing masked, as in Photoshop) when the colour indicates
@@ -238,3 +254,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
     s.sync_tools_quick_mask();
     Ok(json!({ "quickMask": want }))
 }
+
+#[cfg(test)]
+#[path = "load_selection_no_selection_tests.rs"]
+mod load_selection_no_selection_tests;

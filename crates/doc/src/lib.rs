@@ -51,7 +51,7 @@ pub use variables::{DataSet, DataValue, PixelAlign, PixelMethod, VarKind, Variab
 pub use vector::{
     ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, ShapeLayer, ShapeStroke, StrokeAlign, Subpath, VectorMask,
 };
-pub use video::{Timeline, VideoData, VideoSource};
+pub use video::{Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -1302,6 +1302,25 @@ impl Document {
         self.background().is_some_and(|b| b.id == id)
     }
 
+    /// Whether Multichannel image pixels live only in the ink channels. Conversion keeps a
+    /// transparent Background row for the Layers panel; older documents and mode-7 PSDs have no row.
+    /// Real layer pixels must retain their ordinary editing and export paths. Tiles that hold only
+    /// transparent pixels (an edit that wrote nothing) still count as empty.
+    pub fn is_multichannel_inks_only(&self) -> bool {
+        if self.mode != ColorMode::Multichannel {
+            return false;
+        }
+        match self.layers.as_slice() {
+            [] => true,
+            [layer] if self.is_background(layer.id) => layer.surface().is_some_and(|surface| {
+                surface.format() == self.pixel_format()
+                    && surface.default_pixel().iter().all(|&value| value == 0.0)
+                    && (surface.tile_count() == 0 || surface.content_bounds().is_empty())
+            }),
+            _ => false,
+        }
+    }
+
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
         self.layer_at(self.layers.index().path(id)?)
     }
@@ -1416,15 +1435,22 @@ impl Document {
         (1..=names.len() + 1).map(|n| format!("{base} {n}")).find(|n| !names.contains(n.as_str())).unwrap_or_else(|| base.to_string())
     }
 
-    /// The "Layer N" a new plain layer is suggested: N is one above the highest number among the
-    /// top-level names that are exactly "Layer <number>", or 1 when no top-level layer has such a
-    /// name (#17365). Only Layer > New > Layer and its dialog use this; other callers keep
-    /// [`Self::next_layer_name`]. Top-level names only, compared exactly, the reading the Layer
-    /// from Background rule chose for its search (#14821): whether numbered layers inside groups
-    /// count is not measured in #17366, so nested names stay out of it. A number too large to hold
-    /// is not counted, like a name that is not "Layer <number>".
+    /// The "Layer N" a new plain layer is suggested: one above the highest parsed number among
+    /// root layer names and direct children of top-level artboards (#17366, #19650), or 1.
+    /// Plain-group contents stay excluded, including groups inside artboards: their numbering
+    /// was not measured. A group node itself still counts at either eligible position.
+    /// Only Layer > New > Layer and its dialog use this; other callers keep
+    /// [`Self::next_layer_name`]. Parsing and saturation retain the top-level rule: names must
+    /// have the exact "Layer " prefix, and a number too large for u64 is not counted.
     pub fn next_layer_suggestion(&self) -> String {
-        let highest = self.layers.iter().filter_map(|l| l.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
+        let layers = self.layers.iter().flat_map(|layer| {
+            let children = match &layer.content {
+                LayerContent::Group(group) if group.artboard.is_some() => group.children.as_slice(),
+                _ => &[],
+            };
+            std::iter::once(layer).chain(children)
+        });
+        let highest = layers.filter_map(|layer| layer.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
         format!("Layer {}", highest.unwrap_or(0).saturating_add(1))
     }
 
@@ -1743,6 +1769,12 @@ mod tests {
         assert_eq!(LayerContent::Group(Group { children: Vec::new(), expanded: true, artboard: None, frame_stroke: None }).article(), "a");
     }
 }
+
+#[cfg(test)]
+mod multichannel_ink_image_tests;
+
+#[cfg(test)]
+mod next_layer_name_artboard_tests;
 
 #[cfg(test)]
 mod id_tests {

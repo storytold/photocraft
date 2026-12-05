@@ -103,7 +103,7 @@ fn the_composite_and_a_vector_mask_only_layer_keep_the_tip_and_caps_lock_the_cro
     run(&mut h, "layer.vectorMask.revealAll", json!({}));
     assert_eq!(cursor(&mut h), tip, "vector-mask-only layer");
     WindowHost::of(&h.ctx).set_caps_lock(Some(true));
-    assert_eq!(cursor(&mut h), Some(Cursor::Painted(PaintedCursor::Crosshair)), "Caps Lock");
+    assert_eq!(cursor(&mut h), Some(Cursor::Painted(PaintedCursor::PreciseCrosshair)), "Caps Lock");
 }
 
 /// A group's mask, a disabled mask and a hidden or locked layer's mask were not measured.
