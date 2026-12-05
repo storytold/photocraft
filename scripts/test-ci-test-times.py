@@ -71,6 +71,22 @@ class TestTimes(unittest.TestCase):
         self.assertEqual(times.vanished(old, {'linux': ['bin\tlinux\tgpu::it\t1\t2.00']}), {})
 
 
+    def test_non_numeric_run_is_rejected_before_fetching(self):
+        with patch.object(times.sys, 'argv', ['ci-test-times.py', 'not-a-run']):
+            with patch.object(times.subprocess, 'run') as gh:
+                with self.assertRaises(SystemExit) as failure:
+                    times.main()
+                self.assertEqual(failure.exception.code, 2)
+                gh.assert_not_called()
+
+    def test_incomplete_repository_name_is_rejected_before_fetching(self):
+        with patch.object(times.sys, 'argv', ['ci-test-times.py', '123', '--repo', 'owner']):
+            with patch.object(times.subprocess, 'run') as gh:
+                with self.assertRaises(SystemExit) as failure:
+                    times.main()
+                self.assertEqual(failure.exception.code, 2)
+                gh.assert_not_called()
+
     def refresh(self, jobs, table, *, error=None, log=LOG, force=False, status='completed'):
         run = {'event': 'push', 'headBranch': 'main', 'status': status, 'jobs': jobs}
         job_logs = [log] * len(jobs) if isinstance(log, str) else log
@@ -80,7 +96,9 @@ class TestTimes(unittest.TestCase):
             path.write_text(table)
             before = path.read_bytes()
             with patch.object(times, 'TIMES', path), patch.object(times.sys, 'argv', args):
-                with patch.object(times, 'gh', side_effect=[json.dumps(run), *job_logs]) as gh:
+                with patch.object(times.subprocess, 'run', side_effect=[
+                    times.subprocess.CompletedProcess([], 0, stdout=output) for output in (json.dumps(run), *job_logs)
+                ]) as gh:
                     if error:
                         with self.assertRaisesRegex(SystemExit, error):
                             times.main()

@@ -9,7 +9,6 @@ pub mod notes_cmds;
 mod notes_stored_values_tests;
 pub mod path_edit_cmds;
 pub mod rasterize_style_cmds;
-pub mod shape_attributes_cmds;
 pub mod smart_svg_cmds;
 pub mod trap_cmds;
 pub mod type_area_cmds;

@@ -143,7 +143,7 @@ fn mask_view(app: &PhotocraftApp) -> Value {
 
 pub(crate) fn canvas_px(app: &PhotocraftApp) -> Option<Vec<egui::Color32>> {
     let st = app.session.active().unwrap();
-    let look = crate::channel_view::Look::of(&app.session, st);
+    let look = crate::channel_view::Look::of(&app.session);
     crate::channel_view::render(&st.doc, &st.channel_view, photocraft_geom::Rect::new(0, 0, 200, 100), 1, look, st.active_layer)
 }
 

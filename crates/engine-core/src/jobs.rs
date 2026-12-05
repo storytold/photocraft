@@ -1733,7 +1733,6 @@ impl Session {
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
         self.sync_scratch_state();
-        self.sync_mask_overlays();
         // A refused Exact conversion must also undo its automatic floating-selection drop.
         let checkpoint = if id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact") {
             self.active.and_then(|index| {
@@ -1753,7 +1752,6 @@ impl Session {
             self.docs[index] = state;
             self.action_history = action_history;
         }
-        self.sync_mask_overlays();
         result
     }
 
@@ -1785,6 +1783,12 @@ impl Session {
             if let Some(v) = before(self, id, spec, &params)? {
                 return Ok(Started::Done(v));
             }
+        }
+        let mut params = params;
+        if id == "image.adjustments.gradientMap" {
+            // Capture once for both execution and its journal entry, including jobs that finish later.
+            use crate::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
+            supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
         let run_params = self.admit(id, spec, &params)?;
@@ -1847,7 +1851,6 @@ impl Session {
             self.note_command_damage(id, doc, *revision);
             self.note_pixel_change(doc.id, *revision);
         }
-        let mut params = params;
         if r.is_ok() {
             for rewrite in &hooks.run_params {
                 rewrite(self, id, &mut params);

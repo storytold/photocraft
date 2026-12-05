@@ -143,6 +143,8 @@ fn locked_gradient_fill_rejects_content_edits_without_history() {
 fn stops_add_move_recolour_delete_and_midpoints() {
     let mut s = session(8, "white");
     s.execute(CREATE, json!({"from": [0, 0], "to": [48, 0], "stops": [[0, "#000000"], [1, "#ffffff"]], "dither": false})).unwrap();
+    // A straight ramp: the stops render as they are (a new fill uses the Smooth method, #12006).
+    s.execute(SET, json!({"method": "classic"})).unwrap();
     let stops = |s: &Session| match active_fill(s) {
         Fill::Gradient { stops, midpoints, opacity_stops, .. } => (stops, midpoints, opacity_stops),
         _ => panic!("not a gradient fill"),
@@ -303,6 +305,8 @@ fn a_clamped_handle_drag_leaves_the_other_handle_alone() {
 fn stop_rejects_huge_indices_without_panicking() {
     let mut s = session(8, "white");
     s.execute(CREATE, json!({"from": [0, 0], "to": [8, 8], "stops": [[0, "#000000"], [1, "#ffffff"]]})).unwrap();
+    // A straight ramp: the stops render as they are (a new fill uses the Smooth method, #12006).
+    s.execute(SET, json!({"method": "classic"})).unwrap();
     let before = active_fill(&s);
     let h = s.active().unwrap().history.past_len();
     for index in [u64::MAX, usize::MAX as u64, u64::MAX - 1, 1 << 32, 2] {

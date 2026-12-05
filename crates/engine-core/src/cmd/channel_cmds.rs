@@ -26,6 +26,8 @@ use crate::{DocState, EngineError, Result, Session};
 #[cfg(test)]
 mod quick_mask_invert_history_tests;
 #[cfg(test)]
+mod quick_mask_multichannel_target_tests;
+#[cfg(test)]
 mod tests;
 
 // ---------------------------------------------------------------------------------------------
@@ -162,7 +164,7 @@ pub(crate) use targeting::{
 };
 pub use tone_target::{ToneTarget, resolve_tone_target};
 pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode};
-pub(crate) use view::{fix_view, keep_view_for_undo, restore_view_after_undo, view_before_step};
+pub(crate) use view::{fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, restore_view_after_redo, restore_view_after_undo, view_before_step};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -256,7 +258,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Channel Options…",
             [],
             None,
-            r##"{"channel":index|name|"quickMask"|"mask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?} ("mask": Layer Mask Display Options, the rubylith's color and opacity for every layer mask of the active document; each document keeps its own, and the value set last is what a new document starts with (the preference layerMaskOverlay); not an undo step; returns the active document's as layerMaskOverlay)"##,
+            r##"{"channel":index|name|"quickMask"|"mask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?} ("mask": Layer Mask Display Options, the rubylith's color and opacity for every layer mask, kept in the preferences as layerMaskOverlay; not an undo step; returns them as layerMaskOverlay)"##,
             has_doc,
             options
         ),

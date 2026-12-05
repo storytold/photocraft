@@ -104,7 +104,7 @@ fn set_mask_with(s: &mut Session, p: &Value, label: &str, mask: Option<LayerMask
 pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let bad = |m: &str| EngineError::BadParams { cmd: "layer.layerMask.moveTo".into(), msg: m.into() };
     let from = layer_param(s, p)?;
-    let to = mask_destination(s, p)?;
+    let to = mask_destination(s, p, "layer.layerMask.moveTo")?;
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
     if from == to {
@@ -130,11 +130,9 @@ pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": from.0, "to": to.0, "copy": copy}))
 }
 
-/// `layer.layerMask.moveTo`'s `to`: an id, or a name (as a recorded step keeps it) with
-/// `toOccurrence` choosing among the layers that share it, in document order (required when
-/// several do).
-fn mask_destination(s: &Session, p: &Value) -> Result<LayerId> {
-    let bad = |m: String| EngineError::BadParams { cmd: "layer.layerMask.moveTo".into(), msg: m };
+/// The destination of a mask transfer, as an id or a recorded name and occurrence.
+pub(super) fn mask_destination(s: &Session, p: &Value, cmd: &str) -> Result<LayerId> {
+    let bad = |m: String| EngineError::BadParams { cmd: cmd.into(), msg: m };
     match p.get("to") {
         Some(Value::String(name)) => {
             let occurrence = p

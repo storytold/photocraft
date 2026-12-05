@@ -953,6 +953,10 @@ pub struct Cursors {
     pub other: OtherCursor,
     /// Brush preview (HUD) colour.
     pub brush_preview_color: String,
+    /// The line from a smoothed stroke's lagging end to the pointer, while it lags.
+    pub show_brush_leash_while_smoothing: bool,
+    /// That line's colour.
+    pub brush_leash_color: String,
 }
 
 impl Default for Cursors {
@@ -965,6 +969,8 @@ impl Default for Cursors {
             no_cursor_while_painting: false,
             other: OtherCursor::Standard,
             brush_preview_color: "#ff0000".into(),
+            show_brush_leash_while_smoothing: false,
+            brush_leash_color: "#ff4aff".into(),
         }
     }
 }
@@ -1609,9 +1615,7 @@ impl ToolbarCustomization {
 
 /// Layer Mask Display Options (double-click the layer mask's row in the Channels panel, or Mask
 /// Options… on its Layers thumbnail): the colour and opacity of the layer mask rubylith (`\`,
-/// ⇧⌥-click the thumbnail), as last confirmed in any document. Each document keeps its own
-/// (`DocState::mask_overlay`); a new document, or a file without them, starts with these. Kept
-/// across restarts.
+/// ⇧⌥-click the thumbnail). As in Photoshop, one setting for every mask, kept across restarts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LayerMaskOverlay {
@@ -1637,17 +1641,6 @@ impl LayerMaskOverlay {
     /// The opacity as a fraction (0..1); 50 % if the stored value isn't a number.
     pub fn alpha(&self) -> f32 {
         if self.opacity.is_finite() { self.opacity.clamp(0.0, 100.0) / 100.0 } else { 0.5 }
-    }
-
-    /// As a document's display options.
-    pub fn overlay(&self) -> photocraft_doc::MaskOverlay {
-        let [r, g, b] = self.rgb();
-        photocraft_doc::MaskOverlay { color: photocraft_doc::Color::rgb(r, g, b), opacity: self.alpha() }
-    }
-
-    /// The preference holding a document's display options (whole percent, as the dialog shows them).
-    pub fn of(o: photocraft_doc::MaskOverlay) -> Self {
-        Self { color: crate::adjust_params::hex(o.color.to_rgb()), opacity: (o.opacity.clamp(0.0, 1.0) * 100.0).round() }
     }
 }
 

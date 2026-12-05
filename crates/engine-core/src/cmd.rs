@@ -28,6 +28,8 @@ pub mod adjust_cmds;
 mod adjust_params;
 #[cfg(test)]
 mod adjustment_modify_history_tests;
+#[cfg(test)]
+mod adjustment_vibrance_history_merge_tests;
 pub mod analysis_cmds;
 #[cfg(test)]
 mod arrange_history_names_tests;
@@ -89,8 +91,6 @@ mod layer_duplicate_new_document_name_tests;
 mod layer_from_background_name_tests;
 pub mod layer_label_cmds;
 pub mod layer_list_cmds;
-#[cfg(test)]
-mod layer_mask_overlay_per_document_tests;
 pub mod layer_mask_props_cmds;
 pub mod layer_menu_cmds;
 #[cfg(test)]

@@ -14,8 +14,10 @@
 use crate::presets::PresetsExt;
 use photocraft_color::Color;
 use photocraft_compose::gradient_fill as gf;
+use photocraft_doc::effects::GradientInterpolation;
 use photocraft_doc::{ColorMode, Document, Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
+use photocraft_io::gradient_bake;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, check_pixels_unlocked, layer_param, parse_blend};
@@ -345,8 +347,9 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         dither,
         align: false,
         interpolation: None,
-    }
-    .in_mode(doc.mode);
+    };
+    // Baked from the colours as given, then converted once to the document's mode (`fill_in_mode`).
+    let fill = fill_in_mode(with_default_method(fill), doc.mode);
     let mut l = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
     l.opacity = opacity;
     l.blend = blend;
@@ -355,6 +358,17 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         l.mask = Some(crate::commands::mask_at_depth(photocraft_doc::LayerMask::reveal_all(), doc.depth)?);
     }
     Ok(l)
+}
+
+/// `f` interpolated with the Smooth method, which a new Gradient Fill layer stores (#12006), and
+/// baked. Smoothness stays 0: Smooth's colour curve doesn't depend on it, and the opacity ramp
+/// keeps its straight interpolation (Smooth transparency was measured only for the Classic drag).
+fn with_default_method(f: Fill) -> Fill {
+    let mut edited = f.clone();
+    if let Fill::Gradient { stops, interpolation, .. } = &mut edited {
+        *interpolation = Some(Box::new(GradientInterpolation::new(gradient_bake::Method::Smooth.name(), 0.0, stops.clone())));
+    }
+    source::rebake(edited, &f, &f)
 }
 
 fn create(s: &mut Session, p: &Value) -> Result<Value> {
@@ -673,5 +687,13 @@ mod tests;
 mod gradient_fill_selection_tests;
 
 #[cfg(test)]
+#[path = "gradient_fill_method_tests.rs"]
+mod gradient_fill_method_tests;
+
+#[cfg(test)]
 #[path = "gradient_fill_mode_refusal_tests.rs"]
 mod gradient_fill_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_fg_bg_stops_tests.rs"]
+mod gradient_fill_fg_bg_stops_tests;

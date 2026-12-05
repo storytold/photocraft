@@ -23,7 +23,7 @@ pub(crate) mod thumbs;
 mod view;
 
 pub(crate) use targets::adjustment_layer_active;
-pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
+pub(crate) use thumbs::layer_thumb_frame;
 
 impl PhotocraftApp {
     /// Creates the application state without a window: it makes the one context it runs on,
@@ -79,7 +79,9 @@ impl PhotocraftApp {
             move_boundary: None,
             move_distance: None,
             object_finder: None,
+            object_finder_kept: None,
             blend_preview: None,
+            adjust_previous: None,
             reorder_preview: None,
             reorder_preview_hit: false,
             patch_preview: None,
@@ -88,6 +90,7 @@ impl PhotocraftApp {
             data_set_preview: Default::default(),
             held_erase: false,
             last_stroke_end: None,
+            pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
             move_pick: None,
             caps_lock: false,

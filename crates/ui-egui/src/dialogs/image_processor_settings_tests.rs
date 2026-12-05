@@ -251,8 +251,7 @@ fn malformed_and_cancelled_picks_leave_the_form_unchanged() {
     assert_eq!(fields(&h, id), &original);
     let alert = h.state().framework.dialogs.stack().top().unwrap();
     assert_ne!(alert, id, "an error is shown over the form");
-    // The shared reader now refuses the bare ampersand itself, in its own words; the status still says which file failed.
-    assert!(h.state().ui.status.contains("Image Processor settings"), "the error names the settings: {}", h.state().ui.status);
+    assert!(h.state().ui.status.contains("unescaped ampersand"));
 }
 
 #[test]

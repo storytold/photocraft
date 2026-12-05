@@ -182,6 +182,110 @@ fn subtract_param(p: &Value) -> Result<bool> {
     }
 }
 
+/// The document point of `"point"`, the "Choose an object" click (#17619): `[x, y]` in document
+/// pixels. `None` without the key, so a stroke is unaffected.
+fn point_param(p: &Value) -> Result<Option<(f32, f32)>> {
+    match p.get("point") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let two = v.as_array().filter(|a| a.len() == 2).and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
+            match two {
+                Some((x, y)) if x.is_finite() && y.is_finite() => Ok(Some((x as f32, y as f32))),
+                _ => Err(bad("`point` must be [x, y] in document pixels")),
+            }
+        }
+    }
+}
+
+/// Writes `region` into `mask` the way the reference application's "Choose an object" does: only
+/// 255 (Add) or only 0 (Subtract) inside the object, pixels outside it untouched. Brush Opacity and
+/// Flow do not scale it (#17619). Returns the area it covered.
+fn paint_object_mask(
+    mask: &mut LayerMask,
+    region: &photocraft_algo::selection::Region,
+    subtract: bool,
+    canvas: photocraft_geom::Rect,
+) -> photocraft_geom::Rect {
+    let area = region.bbox.intersect(&canvas);
+    if area.is_empty() {
+        return photocraft_geom::Rect::EMPTY;
+    }
+    let (w, n) = (area.width() as usize, mask.surface.channels().max(1));
+    let value = if subtract { 0.0 } else { 1.0 };
+    let mut data = mask.surface.read_region(area);
+    for i in 0..area.height() as usize {
+        for j in 0..w {
+            if region.at(area.x0 + j as i32, area.y0 + i as i32) < 0.5 {
+                continue;
+            }
+            for c in 0..n {
+                data[(i * w + j) * n + c] = value;
+            }
+        }
+    }
+    mask.surface.write_region(area, &data);
+    area
+}
+
+/// `paint.adjustmentBrush` with `"point"`: the object Object Selection's non-AI finder finds at that
+/// point on the composite (Sample All Layers, whatever layer is active), applied to the mask. With
+/// an adjustment layer of `kind` active its mask takes the object; otherwise a new layer of `kind`
+/// is made directly above the active one. Where no object is found the reference application records
+/// one "Adjustment Brush" state and changes no mask pixel (#17619).
+fn run_at_point(s: &mut Session, kind: &str, subtract: bool, at: (f32, f32)) -> Result<Value> {
+    let (mode, depth) = {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        (st.doc.mode, st.doc.depth)
+    };
+    // An adjustment layer of this kind with a mask is active: the object goes into its mask.
+    let into_active =
+        active_kind(s) == Some(kind) && s.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))).is_some_and(|l| l.mask.is_some());
+    // The finder runs before the history state is opened, so the state is named for what actually
+    // happened: a click that found no object is an "Adjustment Brush" state even with a pixel layer
+    // active, as the reference application records it (#17619).
+    let found = s.active().and_then(|st| {
+        let layer = st.active_layer;
+        photocraft_engine_core::smartselect_cmds::find_object(&st.doc, layer, true, at.0, at.1)
+    });
+    let label = if found.is_some() && !into_active { NEW_LAYER_LABEL } else { STROKE_LABEL };
+    let (id, damage) = s.edit(label, |doc, active| {
+        let Some(region) = found.as_ref() else {
+            return Ok((None, photocraft_geom::Rect::EMPTY));
+        };
+        let covered = region.bbox.intersect(&doc.bounds());
+        if into_active {
+            let id = (*active).ok_or(EngineError::NoDocument)?;
+            let canvas = doc.bounds();
+            let mask = doc.layer_mut(id).and_then(|l| l.mask.as_mut()).ok_or_else(|| bad("the active layer has no mask to add the object to"))?;
+            paint_object_mask(mask, region, subtract, canvas);
+            return Ok((Some(id), covered));
+        }
+        let adj = starting_adjustment(kind, mode)?;
+        let entry = entry_of(kind).map_or(kind, |e| e.label);
+        let mut l = Layer::new(doc.next_layer_name(entry), LayerContent::Adjustment(adj));
+        // A live selection is left where it is: the issue measured the object's mask, not a merge
+        // with a selection, and consuming it here would change what the user sees for nothing.
+        let mut mask = mask_at_depth(LayerMask::hide_all(), depth)?;
+        paint_object_mask(&mut mask, region, subtract, doc.bounds());
+        l.mask = Some(mask);
+        // Directly above the active layer: with the Background active, above it and below the layer
+        // over it, as the reference application puts it (#17619).
+        let id = doc.insert_above(*active, l);
+        *active = Some(id);
+        Ok((Some(id), covered))
+    })?;
+    let Some(id) = id else {
+        return Ok(json!({"object": false, "created": false}));
+    };
+    s.hint_damage(damage);
+    // The new layer's mask is the target, and the colours are the stroke's.
+    crate::commands::channel_cmds::target_layer_mask(s);
+    let (fg, bg) = paint_colors(subtract);
+    s.tools.foreground = fg;
+    s.tools.background = bg;
+    Ok(json!({"layer": id.0, "created": !into_active, "object": true, "damage": [damage.x0, damage.y0, damage.width(), damage.height()]}))
+}
+
 /// `paint.adjustmentBrush`.
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if !p.is_object() {
@@ -202,6 +306,10 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(format!("`{kind}` is not available in this document's color mode or bit depth")));
     }
     let subtract = subtract_param(p)?;
+    // `"point"`: the "Choose an object" click, the same behaviour without the UI (#17619).
+    if let Some(at) = point_param(p)? {
+        return run_at_point(s, kind, subtract, at);
+    }
     let (fg, bg) = paint_colors(subtract);
     // The stroke params without the tool's own keys, painting the mask in its colour.
     let mut q = p.clone();
@@ -275,7 +383,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Adjustment Brush",
         menu: &[],
         shortcut: None,
-        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"damage"?} (with an adjustment layer of this kind active, the stroke paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
+        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
         enabled,
         run,
         journal: true,
