@@ -33,6 +33,8 @@ struct Key {
     /// The box a live Move-tool layer drag started from, while it runs: it joins the targets
     /// (#16855), and it changes with the drag rather than with the document.
     start: Option<[f64; 4]>,
+    /// A Path Selection drag leaves locked layers out (#20769); `build` checks the locks.
+    skip_locked: bool,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -70,7 +72,7 @@ fn selection_moves(app: &PhotocraftApp, moving_pixels: bool) -> bool {
 /// group does not snap to its own layers' starting edges), the type layer being edited (a paragraph-box handle drag
 /// does not snap to the text it resizes, #6819), the layers of the open Free Transform and the shape layers the shape
 /// scale box or a corner widget is pressing, the empty frame the Frame tool moves (#13871) and the shape layer whose
-/// path a Path Selection drag moves (#19817), with the layers that drag leaves locked out of its targets (#20769).
+/// path a Path Selection drag moves (#19817). That drag also leaves locked layers out, through `skip_locked`.
 pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
     moving_set_for(app, moving_pixels(app))
 }
@@ -103,10 +105,15 @@ fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<Layer
     if let Some(id) = app.ui.frame_tool.moving {
         set.push(LayerId(id));
     }
-    // Nor does a shape whose path Path Selection drags (#19817), and that drag leaves locked layers out (#20769).
+    // Nor does a shape whose path Path Selection drags (#19817).
     set.extend(crate::vector_ui::path_selection_moving_layer(app));
-    set.extend(crate::vector_ui::path_selection_locked_targets(app));
     set
+}
+
+/// Whether document `idx`'s targets leave out the layers locked with Lock All: a Path Selection drag on the active
+/// document does (#20769). `build` checks the locks in its layer walk, so a cache hit walks nothing.
+fn skip_locked(app: &PhotocraftApp, idx: usize) -> bool {
+    app.session.active_index() == Some(idx) && crate::vector_ui::path_selection_skips_locked(app)
 }
 
 /// The box the live Move-tool drag started from, while a whole-layer drag of one single layer runs:
@@ -151,7 +158,14 @@ fn grid(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> (Point, Vec2) 
     (Point::ORIGIN, Vec2::new(x, y))
 }
 
-fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[LayerId], grid: (Point, Vec2), start: Option<[f64; 4]>) -> SnapTargets {
+fn build(
+    st: &photocraft_engine::DocState,
+    options: &SnapOptions,
+    exclude: &[LayerId],
+    grid: (Point, Vec2),
+    start: Option<[f64; 4]>,
+    skip_locked: bool,
+) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
     let guides = doc.guides.vertical.iter().map(|g| (Axis::Y, *g)).chain(doc.guides.horizontal.iter().map(|g| (Axis::X, *g)));
@@ -159,8 +173,8 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
     // the drawn smart guide.
     let mut t = SnapTargets::new().reach_past_spans().with_document(options, bounds, guides, Some(grid));
     if options.layers {
-        for (_, _, l) in doc.walk() {
-            if !l.visible || exclude.contains(&l.id) {
+        for (path, _, l) in doc.walk() {
+            if !l.visible || exclude.contains(&l.id) || (skip_locked && doc.locks_at(&path).all) {
                 continue;
             }
             if let Some(r) = target_rect_of(doc, l) {
@@ -204,12 +218,21 @@ fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], op
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let grid = grid(app, st);
     let start = if app.session.active_index() == Some(idx) { start_box(app) } else { None };
-    let key = Key { doc: st.doc.id, revision: st.revision, options, exclude: exclude.to_vec(), grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]), start };
+    let skip_locked = skip_locked(app, idx);
+    let key = Key {
+        doc: st.doc.id,
+        revision: st.revision,
+        options,
+        exclude: exclude.to_vec(),
+        grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]),
+        start,
+        skip_locked,
+    };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
         return c.targets.clone();
     }
-    let targets = Arc::new(build(st, &options, exclude, grid, start));
+    let targets = Arc::new(build(st, &options, exclude, grid, start, skip_locked));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
