@@ -138,7 +138,46 @@ fn read_one(path: &Path) -> Option<InstalledProfile> {
 /// within this long.
 const FRESH: std::time::Duration = std::time::Duration::from_secs(10);
 
-type Cache = Mutex<Option<(std::time::Instant, Vec<InstalledProfile>)>>;
+#[derive(Default)]
+struct ScanState {
+    generation: u64,
+    entry: Option<(std::time::Instant, Vec<InstalledProfile>)>,
+}
+
+#[derive(Default)]
+struct Cache(Mutex<ScanState>);
+
+impl Cache {
+    fn state(&self) -> std::sync::MutexGuard<'_, ScanState> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn invalidate(&self) {
+        let mut state = self.state();
+        state.generation = state.generation.wrapping_add(1);
+        state.entry = None;
+    }
+
+    fn get_or_scan(&self, scan: impl FnOnce() -> Vec<InstalledProfile>) -> Vec<InstalledProfile> {
+        let generation = {
+            let state = self.state();
+            if let Some((at, list)) = &state.entry
+                && at.elapsed() < FRESH
+            {
+                return list.clone();
+            }
+            state.generation
+        };
+        let list = scan();
+        let mut state = self.state();
+        // A scan that overlapped an import or folder change cannot refill the invalidated cache.
+        if state.generation == generation {
+            state.entry = Some((std::time::Instant::now(), list.clone()));
+        }
+        list
+    }
+}
+
 static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
 
 fn cache() -> &'static Cache {
@@ -146,7 +185,7 @@ fn cache() -> &'static Cache {
 }
 
 fn invalidate_cache() {
-    *cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    cache().invalidate();
 }
 
 /// The installed profiles (cached; see [`FRESH`]). Empty on the web.
@@ -154,14 +193,7 @@ pub fn installed() -> Vec<InstalledProfile> {
     if cfg!(target_arch = "wasm32") {
         return Vec::new();
     }
-    if let Some((at, list)) = cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
-        && at.elapsed() < FRESH
-    {
-        return list.clone();
-    }
-    let list = scan(&profile_dirs());
-    *cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((std::time::Instant::now(), list.clone()));
-    list
+    cache().get_or_scan(|| scan(&profile_dirs()))
 }
 
 /// Copy `bytes` into [`user_dir`] under a single-component `.icc` name and return the listing
@@ -415,6 +447,33 @@ mod tests {
     fn scan_of_nothing_is_empty() {
         assert!(scan(&[]).is_empty());
         assert!(scan(&[PathBuf::from("/definitely/not/a/folder")]).is_empty());
+    }
+
+    #[test]
+    fn a_scan_overlapping_invalidation_does_not_restore_the_old_profile_list() {
+        let profile = |path: &str| InstalledProfile { path: path.into(), description: path.into(), class: ProfileClass::Display, color_space: ColorSpace::Rgb };
+        let original = vec![profile("Original.icc")];
+        let refreshed = vec![profile("Original.icc"), profile("Imported.icc")];
+
+        for refill_in_race in [false, true] {
+            let cache = Cache::default();
+            cache.get_or_scan(|| {
+                cache.invalidate();
+                if refill_in_race {
+                    assert_eq!(cache.get_or_scan(|| refreshed.clone()), refreshed);
+                }
+                original.clone()
+            });
+            let mut scans = 0;
+            assert_eq!(
+                cache.get_or_scan(|| {
+                    scans += 1;
+                    refreshed.clone()
+                }),
+                refreshed
+            );
+            assert_eq!(scans, usize::from(!refill_in_race));
+        }
     }
 
     #[test]
