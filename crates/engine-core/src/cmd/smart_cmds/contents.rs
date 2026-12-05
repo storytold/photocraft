@@ -216,7 +216,7 @@ pub(super) fn update_all(s: &mut Session) -> Result<Value> {
         .map(|(_, _, l)| l.id)
         .collect();
     let mut updated = Vec::new();
-    s.edit("Update All Modified Content", |doc, _| {
+    s.edit("Update All Modified Smart Objects", |doc, _| {
         for id in &ids {
             if refresh(doc, *id)? {
                 updated.push(id.0);
