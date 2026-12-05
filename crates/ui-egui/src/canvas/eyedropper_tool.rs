@@ -139,14 +139,15 @@ impl<'a> PcEyedropper<'a> {
             scope
                 .with_app(|app| {
                     // Off the image, the Eyedropper takes the pasteboard as drawn, whatever the Sample mode (#11755).
-                    // A pick from a targeted layer mask is not measured there and keeps picking nothing.
-                    if pasteboard.get() && sampling::off_image(app, at) && !sampling::samples_mask(app, source) {
+                    // A pick from a targeted layer mask is not measured there and keeps picking nothing; nor is a
+                    // drag off an inactive document's image (#17719), which reads that document only.
+                    if pasteboard.get() && !sampling::has_inactive_source(app) && sampling::off_image(app, at) && !sampling::samples_mask(app, source) {
                         sampled_native.set(None);
                         return Some(sampling::pasteboard_rgb(app));
                     }
-                    let picked = sampling::native_pick(app, at, size, source);
-                    sampled_native.set(picked.map(|(_, inks)| inks));
-                    picked.map(|(rgb, _)| rgb).or_else(|| sampling::pick(app, at, size, source))
+                    let picked = sampling::eyedropper_pick(app, at, size, source);
+                    sampled_native.set(picked.and_then(|(_, inks)| inks));
+                    picked.map(|(rgb, _)| rgb)
                 })
                 .map(|c| Srgba::rgb(c[0], c[1], c[2]))
         };
