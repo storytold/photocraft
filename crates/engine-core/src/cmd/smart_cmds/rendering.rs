@@ -74,6 +74,13 @@ fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode:
 
 // ---------- rendering ----------
 
+/// Carry the owning document's path and authorization into a UI preview that may read a linked source.
+pub fn with_source_context<T>(document: Option<&str>, authorize: Option<fn(&str, &Value) -> Result<()>>, render: impl FnOnce() -> T) -> T {
+    let _authorization = crate::jobs::render_authorization_scope(authorize);
+    let _document = crate::doc_path::scope(document.map(std::path::Path::new));
+    render()
+}
+
 /// Mix a filter's result with its input, without stacking the same pixel coverage twice.
 pub(super) fn blend_surfaces(base: &Surface, top: &Surface, mode: BlendMode, opacity: f32) -> Surface {
     if opacity <= 0.0 {

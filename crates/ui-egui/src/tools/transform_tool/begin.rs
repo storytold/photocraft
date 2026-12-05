@@ -6,7 +6,7 @@ use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures, Styl
 use super::commit::{DEGENERATE_BOX, cancel, commit};
 #[cfg(test)]
 use super::draw::texture_quad;
-use super::preview::{Above, AbovePlan, preview_image};
+use super::preview::{Above, AbovePlan, moving_preview_image, preview_image};
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview, OtherTexels,
     PhotocraftApp, Several, Warp, WarpStyle, default_interpolation, json, settings, swap_mode_texels,
@@ -74,7 +74,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     }
     let target = crate::canvas::paint_target(app);
     let st = app.session.active().ok_or("no document")?;
-    let (doc, revision) = (st.doc.clone(), st.revision);
+    let (doc, revision, document_path) = (st.doc.clone(), st.revision, st.path.clone());
     let lone = photocraft_engine::transform_cmds::lone_target(&doc, st.active_layer, &json!({ "target": target })).map_err(|e| e.to_string())?.cloned();
     if let Some(surf) = lone {
         return begin_lone(app, ctx, doc, surf, target);
@@ -109,7 +109,9 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     // A smart object's box frames its own bounds, so it reopens on the object as placed. Its
     // pixels move whole, so no selection lifts any.
-    let placed = if frame_only { None } else { placed_of(&doc, layer, b) };
+    let authorize = super::preview_authorization(app);
+    let placed =
+        if frame_only { None } else { photocraft_engine::smart_cmds::with_source_context(document_path.as_deref(), authorize, || placed_of(&doc, layer, b)) };
     let session = app.ui.alloc_id();
     // Preview document: the moving pixels removed (layer hidden, or the selection lifted out).
     let mut pd = (*doc).clone();
@@ -161,6 +163,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     let source = doc.clone();
     let doc_id = doc.id;
     let selected = selected_now(app);
+    let fit_unfiltered_pixels = placed.is_some();
     let finish = move |app: &mut PhotocraftApp, prepared: Prepared| -> Result<(), String> {
         // The document is locked while preparing; still, never open a box on another state (or
         // in another tab). The revision is read again: the job itself may have moved it on.
@@ -171,7 +174,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
         if selected_now(app) != selected {
             return Err("Free Transform: the layer selection changed while it was preparing".into());
         }
-        let Prepared { plan, above, image: (image, uv) } = prepared;
+        let Prepared { plan, above, image: (image, uv), bounds } = prepared;
         let above = Above::from_plan(max_side, plan, above);
         app.transform_area = area.map(|area| super::OpenArea { doc: doc.id, key: super::preview_key(session), revision, area });
         let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), PreviewPixels::new(image, uv));
@@ -196,7 +199,10 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
             path: None,
             made: None,
             content_aware: None,
-            placed: placed.map(|(_, _, p)| p),
+            placed: placed.map(|(_, _, mut p)| {
+                p.frame = frame_of([f64::from(bounds.x0), f64::from(bounds.y0), f64::from(bounds.x1), f64::from(bounds.y1)]);
+                p
+            }),
             free_transform_warp: false,
         });
         Ok(())
@@ -207,7 +213,10 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
         if canceled() {
             return None;
         }
-        Some(Prepared { above, image: preview_image(&source, id, lifted.as_ref(), b, max_side, styled), plan })
+        let (image, bounds) = photocraft_engine::smart_cmds::with_source_context(document_path.as_deref(), authorize, || {
+            moving_preview_image(&source, id, lifted.as_ref(), b, max_side, styled, fit_unfiltered_pixels)
+        });
+        Some(Prepared { above, image, plan, bounds })
     };
     if !(big && app.background_jobs) {
         let prepared = prepare(&|| false).ok_or("Free Transform: nothing was prepared")?;
@@ -275,6 +284,7 @@ pub(crate) struct Prepared {
     plan: AbovePlan,
     above: Option<(egui::ColorImage, [f32; 2])>,
     image: (egui::ColorImage, [f32; 2]),
+    bounds: photocraft_geom::Rect,
 }
 
 fn plan_pixels(plan: &AbovePlan) -> u64 {
@@ -363,8 +373,9 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let above = Above::new(&doc, top, max_side);
     above.hide_in(&mut under.layers);
     // Opacity, fill, masks and styles are in the composite already.
-    let mut several =
-        Several { name: format!("transform-{session}"), max_side, moving: Several::shown(&doc, &ids, &lifted), lifted, ids: ids.clone(), frame: b, rect: b };
+    let path = app.session.active().and_then(|state| state.path.as_deref());
+    let moving = photocraft_engine::smart_cmds::with_source_context(path, super::preview_authorization(app), || Several::shown(&doc, &ids, &lifted));
+    let mut several = Several { name: format!("transform-{session}"), max_side, moving, lifted, ids: ids.clone(), frame: b, rect: b };
     let textures = several.render(&mut app.texture_serials);
     app.transform_preview = Some(OpenPreview {
         above: Some(above),
@@ -895,7 +906,10 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let Some(LayerContent::Smart(sm)) = doc.layer(id).map(|l| &l.content) else { return false };
     let mut flat = sm.clone();
     flat.warp = None;
-    let Ok(Some(surface)) = photocraft_engine::smart_cmds::render(&doc, &flat) else { return false };
+    let path = st.path.as_deref();
+    let authorize = super::preview_authorization(app);
+    let rendered = photocraft_engine::smart_cmds::with_source_context(path, authorize, || photocraft_engine::smart_cmds::render(&doc, &flat));
+    let Ok(Some(surface)) = rendered else { return false };
     flat.cache = Some(surface);
     let mut plain = (*doc).clone();
     if let Some(l) = plain.layer_mut(id) {
@@ -907,7 +921,7 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     }
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let Some(pv) = app.transform_preview.as_mut() else { return false };
-    let (image, uv) = preview_image(&plain, id, None, b, max_side, pv.styled.is_some());
+    let (image, uv) = photocraft_engine::smart_cmds::with_source_context(path, authorize, || preview_image(&plain, id, None, b, max_side, pv.styled.is_some()));
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
     pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped) });
     true
