@@ -89,8 +89,36 @@ fn set_expanded(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(EngineError::NoLayer(id)),
         }
     };
+    if current
+        && !expanded
+        && !all
+        && let Some(group) = layer
+    {
+        let index = st.doc.layers.index();
+        if let Some(path) = index.path(group) {
+            let is_descendant = |id| id != group && index.path(id).is_some_and(|candidate| candidate.starts_with(path));
+            let selected = st.selected_layers();
+            // For the measured mixed selection, keep the selected layers outside the group
+            // and replace the hidden descendants with the group's row.
+            if selected.iter().copied().any(is_descendant) && selected.iter().copied().any(|id| id != group && !is_descendant(id)) {
+                let mut selection = st.selection().to_vec();
+                selection.retain(|&id| !is_descendant(id));
+                if !selection.contains(&group) {
+                    selection.push(group);
+                }
+                let visible = |id| if is_descendant(id) { group } else { id };
+                let active = st.active_layer.map(visible);
+                let anchor = st.layer_anchor.map(visible);
+                s.restore_layer_selection(active, &selection, anchor)?;
+            }
+        }
+    }
     Ok(json!({"expanded": expanded, "groups": changed}))
 }
+
+#[cfg(test)]
+#[path = "group_collapse_selection_tests.rs"]
+mod group_collapse_selection_tests;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![CommandSpec {
