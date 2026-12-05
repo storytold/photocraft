@@ -684,12 +684,12 @@ fn space_hand_view_menu_closes_when_the_tool_underneath_changes() {
     assert!(h.state().ui.canvas_tool_menu.is_none(), "another tool closes it");
 }
 
-/// ⌘Space and ⌥Space hold the Zoom, not the Hand: a right-click opens no view menu (#11271).
-/// With ⌥ it opens nothing, not even the held-over Move tool's layer list; with ⌘ it is still a
-/// ⌘/Ctrl+right-click, which lists the layers under the pointer for any tool (#307).
+/// ⌘Space and ⌥Space hold the Zoom, not the Hand: a right-click opens the Zoom's view menu
+/// (#11271, #20622). The shortcut's own modifier is consumed by the gesture, so it cannot also
+/// make the click a ⌘/Ctrl+right-click layer list (#307).
 #[test]
-fn command_or_alt_space_right_click_opens_no_view_menu() {
-    // One app for all four cases, as above; the menu a ⌘+right-click leaves open is closed before the next case.
+fn command_or_alt_space_right_click_opens_the_zoom_menu() {
+    // One app for all four cases, as above; the menu a right-click leaves open is closed before the next case.
     let mut h = harness(Tool::Move);
     for mods in [Modifiers::COMMAND, Modifiers::ALT] {
         for tool in [Tool::Move, Tool::Brush] {
@@ -706,10 +706,10 @@ fn command_or_alt_space_right_click_opens_no_view_menu() {
             h.run_steps(1);
             key(&mut h, Key::Space, false, mods);
             h.run_steps(2);
-            let kind = h.state().ui.canvas_tool_menu.as_ref().map(|m| m.kind.clone());
-            assert_ne!(kind, Some(MenuKind::View), "{mods:?} {tool:?}: no view menu");
-            let layers = matches!(kind, Some(MenuKind::Layers { .. }));
-            assert_eq!(layers, mods.command, "{mods:?} {tool:?}: the layer list only for ⌘+right-click");
+            let menu = h.state().ui.canvas_tool_menu.as_ref().unwrap_or_else(|| panic!("{mods:?} {tool:?}: no menu"));
+            assert_eq!(menu.kind, MenuKind::View, "{mods:?} {tool:?}: the Zoom's view menu, not the layer list");
+            assert_eq!(menu.tool, Tool::Zoom, "{mods:?} {tool:?}: the menu is the held Zoom's");
+            assert_eq!(menu.under, Some(tool), "{mods:?} {tool:?}: held over the selected tool");
             assert_eq!(h.state().ui.tool, tool, "{mods:?} {tool:?}: the tool is kept");
         }
     }
