@@ -244,8 +244,8 @@ fn tool_presets_save_filter_select() {
     let r = s.execute("tool.presets.select", json!({"preset": "Eraser 77"})).unwrap();
     // Selecting "Seventy Seven" restored its 77 px brush, which the new preset captured.
     assert_eq!(r["options"]["brush"]["size"], json!(77.0));
-    s.execute("tool.presets.select", json!({"preset": "Soft Round 100 px"})).unwrap();
-    assert_eq!(s.tools.brush.size, 100.0);
+    s.execute("tool.presets.select", json!({"preset": "Healing 30 px"})).unwrap();
+    assert_eq!(s.tools.brush.size, 30.0);
     s.execute("tool.presets.edit", json!({"action": "rename", "preset": "Eraser 77", "name": "E"})).unwrap();
     s.execute("tool.presets.edit", json!({"action": "delete", "preset": "E"})).unwrap();
     assert!(s.execute("tool.presets.select", json!({"preset": "E"})).is_err());

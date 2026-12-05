@@ -97,8 +97,9 @@ fn remembered(app: &PhotocraftApp) -> Value {
     if e.guides != def.guides {
         m.insert("guides".into(), Value::Bool(e.guides));
     }
-    if e.snap != def.snap {
-        m.insert("snap".into(), Value::Bool(e.snap));
+    let last_snap = app.ui.document_snap.last_toggle;
+    if last_snap != def.snap {
+        m.insert("snap".into(), Value::Bool(last_snap));
     }
     if let Some(show) = changed_flags(v.show, Show::default(), &SHOW_KEYS, show_slot) {
         m.insert("show".into(), show);
@@ -137,17 +138,22 @@ pub fn restore(app: &mut PhotocraftApp) {
     if let Some(on) = flag("grid") {
         app.ui.extras.grid = on;
     }
-    if let Some(on) = flag("guides") {
-        app.ui.extras.guides = on;
-    }
     if let Some(on) = flag("snap") {
         app.ui.extras.snap = on;
+        app.ui.document_snap.last_toggle = on;
     }
+    let show = &mut app.ui.view.show;
     for (k, v) in saved.get("show").and_then(Value::as_object).into_iter().flatten() {
-        if let (Some(slot), Some(on)) = (show_slot(&mut app.ui.view.show, k), v.as_bool()) {
+        if let (Some(slot), Some(on)) = (show_slot(show, k), v.as_bool()) {
             *slot = on;
         }
     }
+    // Older preferences kept the two Show flags even when the separate master hid both kinds.
+    if flag("guides") == Some(false) {
+        show.canvas_guides = false;
+        show.artboard_guides = false;
+    }
+    app.ui.extras.guides = show.canvas_guides || show.artboard_guides;
     for (k, v) in saved.get("snapTo").and_then(Value::as_object).into_iter().flatten() {
         if let (Some(slot), Some(on)) = (snap_slot(&mut app.ui.view.snap_to, k), v.as_bool()) {
             *slot = on;

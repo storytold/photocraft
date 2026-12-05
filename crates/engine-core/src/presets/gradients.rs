@@ -54,6 +54,13 @@ fn hex_of(c: [f32; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", q(c[0]), q(c[1]), q(c[2]))
 }
 
+/// A foreground or background colour with its channels in 0..1. `tools.setColors` keeps what a
+/// script gives, so `[255,0,0]` arrives as is: a gradient made from it ramped from far past red
+/// to far past blue and clipped to a flat magenta band (#19543).
+fn in_range(c: [f32; 4]) -> [f32; 4] {
+    c.map(|v| v.clamp(0.0, 1.0))
+}
+
 fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
@@ -89,6 +96,7 @@ impl GradientPreset {
 
     /// RGBA stops for painting: colour and transparency stops merged (see [`apply_opacity`]).
     pub fn resolve(&self, fg: [f32; 4], bg: [f32; 4]) -> Vec<(f32, [f32; 4])> {
+        let (fg, bg) = (in_range(fg), in_range(bg));
         let rgb = |c: StopColor| match c {
             StopColor::Foreground => [fg[0], fg[1], fg[2], 1.0],
             StopColor::Background => [bg[0], bg[1], bg[2], 1.0],
@@ -105,6 +113,7 @@ impl GradientPreset {
     /// Colour stops (live colours resolved now, sorted, opaque) and opacity stops (sorted; empty
     /// when fully opaque) kept apart, as an editable Gradient Fill layer holds them.
     pub fn fill_stops(&self, fg: [f32; 4], bg: [f32; 4]) -> FillStops {
+        let (fg, bg) = (in_range(fg), in_range(bg));
         let rgb = |c: StopColor| match c {
             StopColor::Foreground => Color::rgb(fg[0], fg[1], fg[2]),
             StopColor::Background => Color::rgb(bg[0], bg[1], bg[2]),
@@ -728,7 +737,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: leak(format!(
-                r##"{{"preset":name|{stops},"group":name?,"applyToLayer":bool=true (also recolours a selected Gradient Fill layer, or fills a selected shape layer with it)}} → {{current,layer?}}. The Gradient tool paints with it."##
+                r##"{{"preset":name?,"group":name? (qualifies the preset),{stops},"name":string?=Custom (for explicit stops),"applyToLayer":bool=true (also recolours a selected Gradient Fill layer or fills a selected shape)}} (preset wins over explicit stops; omitting both uses the current gradient; stops may also be evenly spaced colour strings) → {{current,layer?}}"##
             )),
             enabled: always,
             run: select,

@@ -139,7 +139,7 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
-/// Paste and New from Clipboard need only a clipboard: with no document open, they make one.
+/// New from Clipboard needs only a clipboard: it creates a document.
 fn has_clip_only(s: &Session) -> std::result::Result<(), String> {
     s.clipboard.as_ref().map(|_| ()).ok_or_else(|| "the clipboard is empty".into())
 }
@@ -158,9 +158,24 @@ fn has_pixels(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// Layer Via Cut is greyed while a group around the active layer has Lock All (#18277). A Lock All on the layer
-/// itself and the other lock kinds were not measured: the entry stays enabled and running it is refused.
+/// Layer › New › Group…, Artboard…, Frame from Layers, Layer Via Copy and Layer Via Cut are
+/// disabled in Bitmap, Indexed Color and Multichannel documents (#18163). Duotone was not
+/// measured and keeps today's behaviour.
+pub(crate) fn layer_new_mode_enabled(s: &Session) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document open")?;
+    match st.doc.mode {
+        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Layer Via Cut is greyed while a group around the active layer has Lock All (#18277) and in
+/// Bitmap, Indexed Color and Multichannel documents (#18163). A Lock All on the layer itself and
+/// the other lock kinds were not measured: the entry stays enabled and running it is refused.
 fn can_layer_via_cut(s: &Session) -> std::result::Result<(), String> {
+    layer_new_mode_enabled(s)?;
     has_pixels(s)?;
     let d = s.active().ok_or("no document open")?;
     let path = d.active_layer.and_then(|id| d.doc.path_of(id)).unwrap_or_default();
@@ -482,6 +497,9 @@ pub(crate) fn clear_area(doc: &mut Document, id: LayerId, area: Rect, sel: Optio
 /// Paste as a new layer (or into the targeted mask or channel: [`paste_to_target`]). `in_place` keeps the original position; otherwise the pixels are centred
 /// on `center` (the view centre from the UI) or the canvas, unless they already overlap the canvas.
 fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
+    if !in_place && s.active().is_none() {
+        return Err(EngineError::NoDocument);
+    }
     let mode = super::vector_clipboard::mode(p)?;
     if let Some(mode) = mode {
         super::vector_clipboard::validate(s, p, in_place)?;
@@ -493,7 +511,7 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     crate::allocation::checkpoint("pasting pixels")?;
     let clip = s.clipboard.as_ref().cloned().ok_or(EngineError::Other("the clipboard is empty".into()))?;
     let Some(d) = s.active() else {
-        // Nothing open to paste into: the clipboard becomes a document of its own (#368).
+        // Retain the existing Paste in Place path. Ordinary Paste requires a document.
         return new_from_clipboard(s);
     };
     if mode.is_none() && crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
@@ -571,7 +589,7 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         }
     }
     let styles = std::mem::take(&mut copies.text_styles);
-    let id = s.edit("Paste", |doc, active| {
+    let (id, pasted) = s.edit("Paste", |doc, active| {
         doc.patterns.extend(patterns);
         crate::layer_copy_cmds::land_text_styles(doc, styles);
         doc.metadata.psd_global_blocks.extend(linked);
@@ -587,14 +605,18 @@ fn paste_layers(s: &mut Session, layers: &Document, dx: i32, dy: i32, board: Opt
         }
         // Bottom to top, so they keep their order on the board.
         if let Some(b) = board {
-            for (id, clipped) in pasted {
+            for &(id, clipped) in &pasted {
                 join_board(doc, id, b, clipped);
             }
         }
         crate::cmd::layer_multi_cmds::check_group_depth(doc, "Paste")?;
         doc.selection = None;
-        active.ok_or(EngineError::Other("nothing to paste".into()))
+        let id = active.ok_or(EngineError::Other("nothing to paste".into()))?;
+        Ok((id, pasted))
     })?;
+    if pasted.len() > 1 {
+        crate::layer_multi_cmds::reselect(s, pasted.into_iter().map(|(id, _)| id).collect(), Some(id));
+    }
     Ok(json!({"layer": id.0, "offset": [dx, dy]}))
 }
 
@@ -765,6 +787,10 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
         let mut merged = Layer::raster(base.name.clone(), fmt);
         merged.locks = base.locks;
+        // When the visible stack becomes a single Background, its history source is the original Background.
+        if is_background && visible.len() == doc.layers.len() {
+            merged.id = base.id;
+        }
         *crate::pixels_mut(&mut merged)? = crate::pixels::composite_layers(&solo, fmt, is_background.then_some([1.0, 1.0, 1.0]));
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
@@ -942,28 +968,48 @@ fn last_transform(s: &Session) -> Result<&Value> {
 
 fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    last_transform(s).map(|_| ()).map_err(|error| error.to_string())
+    let last = last_transform(s).map_err(|error| error.to_string())?;
+    if let (Some(rect), Some(quad)) = (last.get("rect"), last.get("quad"))
+        && crate::channel_cmds::targeted_channel(s).is_none()
+        && let Ok(h) = transform_again_homography(rect, quad)
+        && !h.is_identity()
+        && (h.0[6].abs() >= 1e-12 || h.0[7].abs() >= 1e-12)
+        && s.active().is_some_and(|st| {
+            let selected = crate::transform_cmds::selection_targets(st);
+            crate::transform_cmds::box_targets(&st.doc, &selected)
+                .into_iter()
+                .any(|id| st.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Text(_))))
+        })
+    {
+        return Err("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)".into());
+    }
+    Ok(())
+}
+
+/// The map saved for a four-corner transform. A rectangle and quad can also describe an affine edit.
+fn transform_again_homography(rect: &Value, quad: &Value) -> Result<photocraft_algo::transform::Homography> {
+    let coordinates = |value: &Value| -> Vec<f64> { value.as_array().map(|values| values.iter().filter_map(Value::as_f64).collect()).unwrap_or_default() };
+    let r = coordinates(rect);
+    let q: Vec<Vec<f64>> = quad.as_array().map(|rows| rows.iter().map(coordinates).collect()).unwrap_or_default();
+    if r.len() != 4 || q.len() != 4 || q.iter().any(|row| row.len() < 2) {
+        return Err(EngineError::Other("the last transform can't be repeated".into()));
+    }
+    photocraft_algo::transform::Homography::rect_to_quad(
+        [r[0], r[1], r[2], r[3]],
+        [[q[0][0], q[0][1]], [q[1][0], q[1][1]], [q[2][0], q[2][1]], [q[3][0], q[3][1]]],
+    )
+    .ok_or_else(|| EngineError::Other("the last transform can't be repeated".into()))
 }
 
 /// The `edit.transform` params that repeat the last transform on the layers `ids` (their frame
 /// together is the box it starts from).
 fn transform_again_params(s: &Session, ids: &[LayerId]) -> Result<Value> {
     let last = last_transform(s)?;
-    let (rect, quad) = (last.get("rect").cloned(), last.get("quad").cloned());
+    let (rect, quad) = (last.get("rect"), last.get("quad"));
     let mut p = json!({"interpolation": last.get("interpolation").cloned().unwrap_or(json!("bicubic"))});
     match (rect, quad, last.get("matrix").cloned()) {
         (Some(r), Some(q), _) => {
-            let v = |x: &Value| -> Vec<f64> { x.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default() };
-            let r = v(&r);
-            let q: Vec<Vec<f64>> = q.as_array().map(|a| a.iter().map(v).collect()).unwrap_or_default();
-            if r.len() != 4 || q.len() != 4 || q.iter().any(|row| row.len() < 2) {
-                return Err(EngineError::Other("the last transform can't be repeated".into()));
-            }
-            let h = photocraft_algo::transform::Homography::rect_to_quad(
-                [r[0], r[1], r[2], r[3]],
-                [[q[0][0], q[0][1]], [q[1][0], q[1][1]], [q[2][0], q[2][1]], [q[3][0], q[3][1]]],
-            )
-            .ok_or(EngineError::Other("the last transform can't be repeated".into()))?;
+            let h = transform_again_homography(r, q)?;
             let d = s.active().ok_or(EngineError::NoDocument)?;
             d.doc.layer(active_id(s)?).ok_or(EngineError::Other("no active layer".into()))?;
             let b = crate::transform_cmds::transform_bounds_of(&d.doc, ids);
@@ -1057,7 +1103,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).ok_or(EngineError::Other("missing `index`".into()))?;
     let pos = guide_position(s, p, to)?;
     let color = guide_color(p)?;
-    s.edit("Edit Guide", |doc, _| {
+    s.edit("Edit Selected Guides", |doc, _| {
         let guides = &mut doc.guides;
         let list = if from { &guides.vertical } else { &guides.horizontal };
         let i = usize::try_from(index).ok().filter(|i| *i < list.len()).ok_or(EngineError::Other("no such guide".into()))?;
@@ -1080,7 +1126,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// View › New Guide / guide moves (undoable, like Photoshop's "New Guide"/"Move Guide" states).
+/// View › New Guide / guide moves (undoable as "New Guide" and "Drag Guide").
 fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let vertical = p.get("orientation").and_then(Value::as_str).unwrap_or("horizontal") == "vertical";
     // Move Guide can turn the guide (⌥ while dragging it, as in Photoshop): `toOrientation`.
@@ -1099,7 +1145,7 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).map(|v| v as usize);
     let label = match op {
         "new" => "New Guide",
-        "move" => "Move Guide",
+        "move" => "Drag Guide",
         "delete" => "Delete Guide",
         _ => "Clear Guides",
     };
@@ -1154,7 +1200,8 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
 const MAX_RULER_ORIGIN: f64 = 1.0e7;
 
 /// Move the rulers' zero point (`view.setRulerOrigin`), or put it back at the image's top-left
-/// (`view.resetRulerOrigin`, `p` = None). Undoable like the guides.
+/// (`view.resetRulerOrigin`, `p` = None). A view change: no history step (#19589), though the
+/// document still counts as modified.
 fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
     let origin = match p {
         None => [0.0, 0.0],
@@ -1169,7 +1216,7 @@ fn ruler_origin_cmd(s: &mut Session, p: Option<&Value>) -> Result<Value> {
         }
     };
     let label = if p.is_some() { "Set Ruler Origin" } else { "Reset Ruler Origin" };
-    s.edit(label, |doc, _| {
+    s.edit_with(label, false, |doc, _| {
         doc.ruler_origin = origin;
         Ok(())
     })?;
@@ -1252,9 +1299,9 @@ pub fn specs() -> Vec<CommandSpec> {
             concat!(
                 r#"{"as":"pixels|path|shape"? (explicit mode: active layered document/composite only; SVG canvas is centred, Path/Shape require retained vector source),"center":[x,y]? (finite explicit coordinates within ±10 million; default keeps raster position when it overlaps the canvas),"clampToCanvas":bool=true (legacy mode only; keep the paste on the canvas, or at its top-left when larger),"#,
                 paste_target!(),
-                "} (with no document open: a new document from the clipboard)"
+                "}"
             ),
-            has_clip_only,
+            has_clip,
             |s, p| paste(s, p, false)
         ),
         spec!(
@@ -1275,7 +1322,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_clip,
             |s, p| paste(s, p, true)
         ),
-        spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", has_doc, |s, _| layer_via(s, false)),
+        spec!("layer.new.layerViaCopy", "Layer Via Copy", &["Layer", "New"], Some("Cmd+J"), "{}", layer_new_mode_enabled, |s, _| layer_via(s, false)),
         spec!("layer.new.layerViaCut", "Layer Via Cut", &["Layer", "New"], Some("Cmd+Shift+J"), "{}", can_layer_via_cut, |s, _| layer_via(s, true)),
         spec!("layer.mergeVisible", "Merge Visible", &["Layer"], Some("Cmd+Shift+E"), "{}", has_doc, |s, _| merge_visible(s)),
         spec!("image.autoTone", "Auto Tone", &["Image"], Some("Cmd+Shift+L"), "{}", has_pixels, |s, _| auto_adjust(s, "tone")),
@@ -1340,9 +1387,17 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+#[path = "flatten_history_match_tests.rs"]
+mod flatten_history_match_tests;
+
+#[cfg(test)]
 #[path = "layer_via_cut_locked_group_tests.rs"]
 mod layer_via_cut_locked_group_tests;
 
 #[cfg(test)]
 #[path = "transform_again_needs_prior_tests.rs"]
 mod transform_again_needs_prior_tests;
+
+#[cfg(test)]
+#[path = "layer_new_special_modes_tests.rs"]
+mod layer_new_special_modes_tests;
