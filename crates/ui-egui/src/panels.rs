@@ -49,6 +49,8 @@ pub(crate) mod layers_events;
 #[cfg(test)]
 mod layers_group_ctrl_click_tests;
 #[cfg(test)]
+mod layers_eye_menu_tests;
+#[cfg(test)]
 mod layers_mask_view_greyed_tests;
 pub mod layers_panel_ui;
 pub(crate) mod layers_tree;
