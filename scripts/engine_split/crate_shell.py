@@ -48,7 +48,7 @@ CORE_CARGO = "crates/engine-core/Cargo.toml"
 
 # `Session::new()` and `Session::default()` behind any lowercase module path (`crate::`, `super::`,
 # `session::`): the whole match becomes `crate::session()`.
-SESSION_NEW = re.compile(r"(?<![\w:])(?:[a-z_][a-z0-9_]*::)*Session::(?:new|default)\(\)")
+SESSION_NEW = re.compile(r"(?<![\w:])(?:[a-z_][a-z0-9_]*+::)*+Session::(?:new|default)\(\)")
 # Functions that read the command registry with no session to show an install happened.
 READERS = re.compile(
     r"\b(?:commands|cmd|registry)::(?:find|command_specs)\s*\(|\bcommand_specs\s*\(|"
@@ -98,7 +98,7 @@ def rewrite_tests(root):
 USE_SESSION = re.compile(r"^[ \t]*use (?:crate|super)::(?:Session|\{([^}]*)\});[ \t]*\n", re.M)
 
 
-HELPER_FN = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\s*(?:<[^>{]*>)?\s*\(")
+HELPER_FN = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*+)\s*+(?:<[^>{]*+>\s*+)?\(")
 
 
 def file_readers(m, ranges):
@@ -197,7 +197,9 @@ def sections(text):
     return out
 
 
-DEP_TABLE = re.compile(r"^\[(?:target\..*\.)?(?:dev-|build-)?dependencies\.[^\]]+\]$")
+# `.*` of the target part stops at the first `.` that the rest of the pattern can finish from, so it never backtracks.
+_DEP_REST = r"(?:dev-|build-)?dependencies\.[^\]]+\]$"
+DEP_TABLE = re.compile(r"^\[(?:target\.(?:(?!\." + _DEP_REST + r").)*+\.)?" + _DEP_REST)
 KEY = re.compile(r"^\s*([A-Za-z0-9_.\"-]+)\s*=")
 
 

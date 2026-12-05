@@ -56,6 +56,7 @@ pub(crate) struct PaintStroke {
     /// A Brush or Pencil stroke in Photoshop's Clear mode (`paint_mouse::clears`, #3439): it
     /// erases, sent as `"mode": "clear"` so History names the tool rather than the Eraser.
     pub(crate) clear: bool,
+    pub(super) pencil_auto_erase_chain: Option<super::strokes::PencilAutoEraseChain>,
     /// ⇧ constraint of the stroke (`stroke_constraint`).
     pub(crate) constrain: Option<crate::stroke_constraint::Axis>,
     /// A ⇧-click line from the previous stroke's end. Smoothing doesn't apply to it, so it ends
@@ -67,7 +68,7 @@ pub(crate) struct PaintStroke {
 
 impl PaintStroke {
     /// A stroke of `tool` that began at `start` with `points`, pressed with `modifiers`.
-    fn new(tool: Tool, start: [f64; 2], points: Vec<[f64; 3]>, modifiers: Mods, erase: bool) -> Self {
+    pub(crate) fn new(tool: Tool, start: [f64; 2], points: Vec<[f64; 3]>, modifiers: Mods, erase: bool) -> Self {
         Self {
             tool,
             history_params: None,
@@ -78,6 +79,7 @@ impl PaintStroke {
             released: Mods::NONE,
             erase,
             clear: false,
+            pencil_auto_erase_chain: None,
             constrain: None,
             line: false,
             background_mouse_line: false,
@@ -391,6 +393,14 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     let mut stroke = PaintStroke::new(tool, from.map_or([x, y], |p| [p[0], p[1]]), points, mods, erase);
     stroke.clear = clear;
     stroke.line = from.is_some();
+    if tool == Tool::Pencil
+        && app.ui.tool_options.pencil_auto_erase
+        && !clear
+        && !app.session.tools.brush.behind
+        && pointer.kind == craft::behavior::PointerKind::Mouse
+    {
+        stroke.pencil_auto_erase_chain = super::strokes::PencilAutoEraseChain::at_press(app, stroke.line);
+    }
     stroke.history_params = crate::retouch_ui::history_params_at_press(app, tool, mods.alt);
 
     app.trail = None;
@@ -634,6 +644,10 @@ impl CanvasTool for PaintTool<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "pencil_auto_erase_chain_tests.rs"]
+mod pencil_auto_erase_chain_tests;
 
 #[cfg(test)]
 #[path = "paint_bucket_release_tests.rs"]

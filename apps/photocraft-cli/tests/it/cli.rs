@@ -269,6 +269,16 @@ fn info_prints_layer_tree_json() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A generated 1×1 GIF with three frames.
+fn three_frame_gif() -> Vec<u8> {
+    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xFF\xFF\xFF".to_vec();
+    for _ in 0..3 {
+        gif.extend_from_slice(b"\x2C\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0");
+    }
+    gif.push(0x3B);
+    gif
+}
+
 /// #518, #523: a truncated JPEG and an animated GIF open, but `info` lists why the image is
 /// incomplete and `convert` prints it on stderr (and still succeeds); complete files stay quiet.
 #[test]
@@ -277,12 +287,7 @@ fn info_and_convert_report_decode_warnings() {
     let noise: Vec<u8> = (0..64 * 48 * 3).map(|i: u32| (i.wrapping_mul(7919) % 251) as u8).collect();
     let img = photocraft_codecs::Image::from_u8(64, 48, photocraft_codecs::ChannelLayout::Rgb, noise).unwrap();
     let jpeg = photocraft_codecs::encode(&img, photocraft_codecs::Format::Jpeg, &Default::default()).unwrap();
-    // Three 1x1 frames.
-    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xFF\xFF\xFF".to_vec();
-    for _ in 0..3 {
-        gif.extend_from_slice(b"\x2C\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0");
-    }
-    gif.push(0x3B);
+    let gif = three_frame_gif();
     // A GIF opens in Indexed Color (#7886), so `convert` to PNG also notes the palette PNG it
     // writes, after the decode warning.
     let cases = [
@@ -737,6 +742,30 @@ fn batch_with(d: &Path, input: &Path, name: &str, actions: &str, extra: &[&str])
     let file = d.join(format!("{name}.json"));
     std::fs::write(&file, actions).unwrap();
     bin().args(["batch", "--actions"]).arg(&file).arg("--in").arg(input).arg("--out").arg(d.join(name)).args(extra).output().unwrap()
+}
+
+#[test]
+fn batch_reports_each_inputs_decode_warning_on_successful_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("in");
+    std::fs::create_dir(&in_dir).unwrap();
+    let sources = [in_dir.join("a.gif"), in_dir.join("b.gif")];
+    let gif = three_frame_gif();
+    for source in &sources {
+        std::fs::write(source, &gif).unwrap();
+    }
+
+    let result = batch_with(dir.path(), &in_dir, "out", "[]", &["--format", "png"]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{stderr}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("2 succeeded, 0 failed"));
+    for name in ["a.png", "b.png"] {
+        let exported = std::fs::read(dir.path().join("out").join(name)).unwrap();
+        assert_eq!(photocraft_codecs::decode(&exported).unwrap().dimensions(), (1, 1));
+    }
+    let expected = sources.map(|source| format!("warning: {}: only the first of 3 frames was imported", source.display()));
+    let warnings: Vec<_> = stderr.lines().filter(|line| line.contains("only the first of 3 frames was imported")).collect();
+    assert_eq!(warnings, expected.each_ref().map(String::as_str));
 }
 
 #[test]
@@ -1651,8 +1680,7 @@ fn flag_value_forms_and_repeats() {
     assert!(err.contains("--filter"), "{err}");
 }
 
-/// Each `--params` applies to the `--cmd` before it; a `--cmd` without one gets `{}`; a
-/// `--params` ahead of every `--cmd` fails naming `--params`.
+/// Each `--params` applies to the `--cmd` before it; a `--cmd` without one gets `{}`.
 #[test]
 fn run_pairs_params_with_the_preceding_cmd() {
     let Invoke { code, stdout: out, stderr: err } = invoke(&[
@@ -1683,9 +1711,36 @@ fn run_pairs_params_with_the_preceding_cmd() {
     // Layers list top first: Third, the unnamed middle one, First, Background. Pairing --params
     // with --cmd by position (params[i] -> cmd[i]) would name the middle one Third instead.
     assert_eq!((names[0], names[2]), ("Third", "First"), "{names:?}");
-    let Invoke { code, stderr: err, .. } = invoke(&["run", "--new", "{}", "--params", "{}", "--cmd", "layer.new.layer"]);
-    assert_ne!(code, 0);
-    assert!(err.contains("--params"), "{err}");
+}
+
+#[test]
+fn run_rejects_repeated_or_unpaired_params_before_opening_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("missing.png");
+    let output = dir.path().join("result.png");
+    for (flags, expected) in [
+        (
+            &["--cmd", "layer.new.layer", "--params", "null", "--params", r#"{"name":"Second"}"#, "--cmd", "document.inspect"][..],
+            "--params can be used only once per --cmd",
+        ),
+        (&["--params", "{}", "--cmd", "layer.new.layer"][..], "--params must follow a --cmd"),
+        (&["--params", "{}"][..], "--params must follow a --cmd"),
+    ] {
+        let result = bin().arg("run").arg(&input).arg("--out").arg(&output).args(flags).output().unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(2), "{flags:?}: {stderr}");
+        assert!(stderr.contains(expected), "{flags:?}: {stderr}");
+        assert!(result.stdout.is_empty(), "{flags:?}");
+        assert!(!output.exists(), "{flags:?}");
+    }
+}
+
+#[test]
+fn run_rejects_repeated_params_before_creating_the_document() {
+    let Invoke { code, stdout, stderr } = invoke(&["run", "--new", "null", "--cmd", "layer.new.layer", "--params", "{}", "--params", "{}"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("--params can be used only once per --cmd"), "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
 }
 
 /// #7789: `convert` opens a developed raw at Raw Defaults › Resolution (default 300 ppi), as
