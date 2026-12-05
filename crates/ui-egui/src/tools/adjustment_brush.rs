@@ -128,8 +128,8 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
         // param, so this is headless too.
         p["rect"] = json!([r.x0, r.y0, r.width(), r.height()]);
     } else if choose {
-        // "Choose an object" click (#17619): the press's point, the same one the hover tint
-        // followed. The engine's `point` param does the work, so this is headless too.
+        // "Choose an object" click (#17619): the release point, where the hover tint was last. The
+        // engine's `point` param does the work, so this is headless too.
         if let Some(last) = points.last() {
             p["point"] = json!([last[0], last[1]]);
         }
