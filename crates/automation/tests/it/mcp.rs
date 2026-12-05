@@ -664,6 +664,26 @@ async fn doc_open_of_an_open_file_returns_that_document() {
     cleanup(&dir);
 }
 
+/// #19193: after Save As to a layered file the document is that file. The original path opens
+/// afresh as a second document, and the new file's path returns the saved document.
+#[tokio::test(flavor = "multi_thread")]
+async fn doc_open_follows_a_save_as() {
+    let dir = tmp("open-after-save-as");
+    write_image(&dir, "in.png", photocraft_codecs::Format::Png);
+    let client = connect(headless_in(&dir)).await;
+    assert_eq!(json_of(&call(&client, "doc_open", json!({"path": "in.png"})).await)["index"], 0);
+    json_of(&call(&client, "doc_save", json!({"path": "renamed.pcraft"})).await);
+
+    let original = json_of(&call(&client, "doc_open", json!({"path": "in.png"})).await);
+    assert_eq!((original["index"].as_u64(), original["alreadyOpen"].as_bool()), (Some(1), None), "{original}");
+    let saved = json_of(&call(&client, "doc_open", json!({"path": "renamed.pcraft"})).await);
+    assert_eq!((saved["index"].as_u64(), saved["alreadyOpen"].as_bool()), (Some(0), Some(true)), "{saved}");
+    let list = json_of(&call(&client, "session_list", json!({})).await);
+    assert_eq!(list["documents"].as_array().map(Vec::len), Some(2), "{list}");
+    client.cancel().await.unwrap();
+    cleanup(&dir);
+}
+
 /// #518, #523: `doc_open` returns why an opened image is incomplete.
 #[tokio::test(flavor = "multi_thread")]
 async fn open_reports_decode_warnings() {

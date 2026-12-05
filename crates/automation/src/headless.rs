@@ -495,6 +495,13 @@ impl Headless {
             // Saving by index must not retarget the next automation command.
             self.on_doc(Some(i), |this| {
                 this.session.saved_to(target.to_string_lossy().into_owned());
+                // The document is now the file it was written to, not the one it was read from:
+                // opening the original again reads it afresh, and opening the new file returns
+                // this document (#19193).
+                match this.source_of(target_text) {
+                    Some(source) => this.sources.insert(doc.id.0, source),
+                    None => this.sources.remove(&doc.id.0),
+                };
                 // History Options › Automatically Create New Snapshot When Saving (#2966).
                 photocraft_engine::history_options_cmds::snapshot_on_save(&mut this.session);
                 Ok(())
