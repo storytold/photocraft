@@ -191,6 +191,11 @@ pub(crate) fn language_entries() -> Vec<(String, String)> {
 /// (a 12 pt layer scaled 200 % reads 24 pt).
 pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
     let (chars, _) = target_styles(app);
+    let missing = fonts_missing(app, &chars);
+    shown_character_values(app, &chars, missing)
+}
+
+fn shown_character_values(app: &PhotocraftApp, chars: &[CharStyle], missing: bool) -> CharacterValues {
     let mut values = chars.iter().map(|style| {
         let mut v = style_character_values(style);
         // A run with no language reads as an unlisted tag, so the Language select shows its blank face rather than
@@ -206,19 +211,42 @@ pub(crate) fn character_values(app: &PhotocraftApp) -> CharacterValues {
         Leading::Fixed(p) => Leading::Fixed(p * k),
         other => other,
     });
+    if missing {
+        v.family = v.family.map(bracketed);
+        v.style = v.style.map(bracketed);
+    }
     v
 }
 
 /// The values the options bar shows: [`character_values`], with the style of the target's first run where the runs'
 /// styles differ (the family field stays blank for mixed families), as Photoshop's bar names the layer by its first run.
 pub(crate) fn bar_character_values(app: &PhotocraftApp) -> CharacterValues {
-    let mut v = character_values(app);
+    let (chars, _) = target_styles(app);
+    let missing = fonts_missing(app, &chars);
+    let mut v = shown_character_values(app, &chars, missing);
     if v.style.is_none()
-        && let Some(first) = target_styles(app).0.first()
+        && let Some(first) = chars.first()
     {
-        v.style = style_character_values(first).style;
+        v.style = style_character_values(first).style.map(|s| if missing { bracketed(s) } else { s });
     }
     v
+}
+
+/// Every character style at the target is in a font the font database cannot supply: the family and style then show
+/// in square brackets, as the reference application marks a missing font. A selection that mixes missing and
+/// installed fonts keeps the plain names (not measured), as do the tool defaults and the wait for the font scan.
+fn fonts_missing(app: &PhotocraftApp, chars: &[CharStyle]) -> bool {
+    if target(app).is_none() {
+        return false;
+    }
+    let Some(engine) = photocraft_text::try_shared() else { return false };
+    let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
+    chars.iter().all(|c| photocraft_engine::type_extra_cmds::style_font_missing(&mut engine.fonts, c))
+}
+
+/// A missing font's family or style name as the type controls show it.
+fn bracketed(name: String) -> String {
+    format!("[{name}]")
 }
 
 /// The paragraph values at the target: equal values shown, differing ones mixed.
@@ -301,12 +329,17 @@ pub(crate) fn anti_alias(app: &PhotocraftApp) -> Option<TextAntiAlias> {
     TextAntiAlias::ALL.into_iter().find(|aa| aa_id(*aa) == Some(name.as_str()))
 }
 
-/// The style names of the target's family; none while the font scan runs.
+/// The style names of the target's family; none while the font scan runs. A missing font has no styles of its own:
+/// the bracketed style is the one entry, so the style field shows it.
 pub(crate) fn style_names(app: &PhotocraftApp, values: &CharacterValues) -> Vec<String> {
     if photocraft_text::try_shared().is_none() {
         return Vec::new();
     }
-    let family = values.family.clone().or_else(|| target_styles(app).0.first().map(|c| c.font_family.clone())).unwrap_or_default();
+    let (chars, _) = target_styles(app);
+    if fonts_missing(app, &chars) {
+        return values.style.clone().into_iter().collect();
+    }
+    let family = values.family.clone().or_else(|| chars.first().map(|c| c.font_family.clone())).unwrap_or_default();
     fonts::styles(&family)
 }
 
