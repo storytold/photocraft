@@ -1,5 +1,7 @@
 //! Native tile storage configuration, kept out of the preference data model.
 
+use std::sync::{Mutex, PoisonError};
+
 use crate::prefs::Preferences;
 
 /// A web session has no filesystem or memory-supervision thread.
@@ -163,6 +165,54 @@ mod native {
             session.edit_prefs(|p| p.performance.memory_usage_percent = Some(p.performance.memory_usage_percent.unwrap_or(70) - 10));
             assert!(configured() > before, "a Memory Usage edit must reach the memory budgets");
         }
+
+        #[test]
+        fn preferences_restore_shared_scratch_after_another_session_reconfigures_it() {
+            const CHILD: &str = "PHOTOCRAFT_SCRATCH_SESSION_HANDOFF_TEST_CHILD";
+            if std::env::var_os(CHILD).is_none() {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "scratch::native::tests::preferences_restore_shared_scratch_after_another_session_reconfigures_it"])
+                    .env(CHILD, "1")
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "isolated scratch test failed: {status}");
+                return;
+            }
+
+            let primary_dir = tempfile::tempdir().unwrap();
+            let temporary_dir = tempfile::tempdir().unwrap();
+            let set = |session: &mut crate::Session, mb, dir: &std::path::Path| {
+                session.edit_prefs(|p| {
+                    p.performance.memory_usage_mb = mb;
+                    p.performance.memory_usage_percent = None;
+                    p.scratch_disks.disks = vec![crate::prefs::ScratchDisk { path: dir.to_string_lossy().into_owned(), enabled: true }];
+                });
+            };
+            let actual = || (photocraft_raster::memory::stats().1.process_ceiling_bytes >> 20, photocraft_raster::spill::stats().dir);
+            let configured = photocraft_raster::memory::configuration_generation;
+            let mut primary = crate::Session::new();
+            let mut temporary = crate::Session::new();
+            let primary_settings = (2048, Some(primary_dir.path().to_path_buf()));
+            let temporary_settings = (1024, Some(temporary_dir.path().to_path_buf()));
+
+            set(&mut primary, 2048, primary_dir.path());
+            assert_eq!(actual(), primary_settings);
+            let first = configured();
+            set(&mut temporary, 2048, primary_dir.path());
+            assert_eq!(configured(), first, "a different session with the same settings does not configure again");
+
+            set(&mut temporary, 1024, temporary_dir.path());
+            assert_eq!(actual(), temporary_settings);
+            let replaced = configured();
+            primary.edit_prefs(|p| {
+                p.sections.insert("photocraft.test.window".into(), serde_json::json!({"x": 1}));
+            });
+            assert_eq!(actual(), primary_settings, "the next main-session edit reapplies both process-wide settings");
+            assert_eq!(configured(), replaced + 1);
+            primary.apply_prefs();
+            assert_eq!(configured(), replaced + 1, "steady-state preference applications stay cheap");
+            primary.edit_prefs(|p| p.scratch_disks.disks.clear());
+        }
     }
 }
 
@@ -206,8 +256,16 @@ impl Settings {
     }
 }
 
-/// Configures the memory budgets and the scratch disk as `settings` say.
+/// Changes the process-wide memory and scratch configuration only when the last request differs.
 pub(crate) fn configure(settings: &Settings) {
+    // Any session can set these globals. Hold the lock through both writes so requests cannot
+    // interleave and leave the memory policy and spill folder from different sessions.
+    static CONFIGURED: Mutex<Option<Settings>> = Mutex::new(None);
+    let mut configured = CONFIGURED.lock().unwrap_or_else(PoisonError::into_inner);
+    if configured.as_ref() == Some(settings) {
+        return;
+    }
+
     #[cfg(all(test, not(target_arch = "wasm32")))]
     photocraft_raster::spill::use_test_volume_space();
     let budget = photocraft_raster::memory::configure(photocraft_raster::memory::Policy {
@@ -226,4 +284,7 @@ pub(crate) fn configure(settings: &Settings) {
     }
     #[cfg(target_arch = "wasm32")]
     let _ = budget;
+    // A paused scratch disk keeps its requested folder and retries on its own. Keep the same
+    // request cached so an unrelated preference edit does not restart its backoff.
+    *configured = Some(settings.clone());
 }
