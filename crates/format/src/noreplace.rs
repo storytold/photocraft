@@ -40,7 +40,25 @@ impl std::error::Error for PublishNewError {}
 /// directory where untrusted writers cannot replace the staging entry.
 /// On Windows, non-Unicode paths require a filesystem that supports hard links.
 pub fn write_noreplace(path: &Path, bytes: &[u8]) -> Result<(), PublishNewError> {
+    write_noreplace_with_sync(path, bytes, sync_dir)
+}
+
+/// Exclusively publish an export, accepting filesystems that do not support directory flushes
+/// under the same policy as an ordinary export. Collisions and other I/O failures still fail.
+pub fn write_export_noreplace(path: &Path, bytes: &[u8]) -> Result<(), PublishNewError> {
+    write_export_noreplace_with_sync(path, bytes, sync_dir)
+}
+
+fn write_export_noreplace_with_sync(path: &Path, bytes: &[u8], sync: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), PublishNewError> {
+    write_noreplace_with_sync(path, bytes, |dir| crate::atomic::dir_synced(sync(dir)))
+}
+
+fn sync_dir(dir: &Path) -> io::Result<()> {
     use crate::atomic::{AtomicFs, RealFs};
+    RealFs.sync_dir(dir)
+}
+
+fn write_noreplace_with_sync(path: &Path, bytes: &[u8], sync: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), PublishNewError> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let before = |error| PublishNewError { published: false, error };
     let dir = path.parent().ok_or_else(|| before(io::Error::new(io::ErrorKind::InvalidInput, "missing publication directory")))?;
@@ -54,7 +72,7 @@ pub fn write_noreplace(path: &Path, bytes: &[u8]) -> Result<(), PublishNewError>
         .map_err(before)
         .and_then(|()| move_noreplace(&temp, path, platform, |from, to| std::fs::hard_link(from, to), |path| std::fs::remove_file(path)));
     let published = published.map_err(|failure| retry_stage_cleanup(failure, &temp, |path| std::fs::remove_file(path)));
-    finish_publication(published, || RealFs.sync_dir(dir))
+    finish_publication(published, || sync(dir))
 }
 
 /// Retry removing the staging name after a failure; if that fails too, name the leftover
@@ -240,6 +258,41 @@ mod tests {
         let path = dir.0.join("actions.atn");
         write_noreplace(&path, b"complete ATN").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"complete ATN");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn exclusive_export_publishes_each_size_when_the_directory_cannot_be_flushed() {
+        let dir = Dir::new().unwrap();
+        let outputs: [(&str, &[u8]); 2] = [("image.png", b"full"), ("image@0.5x.png", b"half")];
+        for (index, (name, bytes)) in outputs.iter().copied().enumerate() {
+            let path = dir.0.join(name);
+            write_export_noreplace_with_sync(&path, bytes, |parent| {
+                assert_eq!(parent, dir.0.as_path());
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                Err(if cfg!(windows) { io::Error::from_raw_os_error([1, 50][index]) } else { io::ErrorKind::Unsupported.into() })
+            })
+            .unwrap();
+        }
+        for (name, bytes) in outputs {
+            assert_eq!(std::fs::read(dir.0.join(name)).unwrap(), bytes);
+        }
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn exclusive_export_preserves_collision_and_reports_a_real_flush_failure() {
+        let dir = Dir::new().unwrap();
+        let path = dir.0.join("image.png");
+        let failure = write_export_noreplace_with_sync(&path, b"export", |_| Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert!(failure.published);
+        assert_eq!(failure.error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read(&path).unwrap(), b"export");
+
+        let collision = write_export_noreplace_with_sync(&path, b"other", |_| panic!("collision must not flush")).unwrap_err();
+        assert!(!collision.published);
+        assert_eq!(collision.error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"export");
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
     }
 
