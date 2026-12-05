@@ -49,7 +49,36 @@ fn a_sampler_and_the_ruler_show_coordinates_in_the_same_units_as_the_pointer() {
     app.run("image.analysis.rulerTool", json!({"start": [49, 51], "end": [69, 51]})).unwrap();
     let ruler = readings(&mut app, &[]);
     assert_eq!(ruler.position, Some(pointer));
-    assert_eq!(ruler.extent.unwrap().map(|label| label.as_str().to_owned()), ["5", "0"]);
+    assert_eq!(ruler.extent.unwrap().map(|label| label.as_str().to_owned()), ["5.0%", "0.0%"]);
     let Some(InfoMeasure::Line { length, .. }) = ruler.measure else { panic!("the ruler length is displayed") };
     assert_eq!(length.as_str(), "5.00");
+}
+
+#[test]
+fn ruler_width_and_height_use_the_info_panels_precision_in_each_ruler_unit() {
+    let mut app = app();
+    app.ui.tool = Tool::Ruler;
+    app.run("image.analysis.rulerTool", json!({"start": [49, 51], "end": [121, 6]})).unwrap();
+    let cases = [
+        ("pixels", ["72", "-45"]),
+        ("inches", ["1.000", "-0.625"]),
+        ("cm", ["2.54", "-1.59"]),
+        ("mm", ["25.4", "-15.9"]),
+        ("points", ["72.0", "-45.0"]),
+        ("picas", ["6.00", "-3.75"]),
+        ("percent", ["18.0%", "-15.0%"]),
+    ];
+    let mut actual = Vec::new();
+    for (name, _) in cases {
+        unit(&mut app, name);
+        actual.push(readings(&mut app, &[]).extent.unwrap().map(|label| label.as_str().to_owned()));
+    }
+    assert_eq!(actual, cases.map(|(_, size)| size));
+
+    unit(&mut app, "mm");
+    app.run("image.analysis.rulerTool", json!({"start": [49, 51], "end": [121, 51]})).unwrap();
+    let ruler = readings(&mut app, &[]);
+    assert_eq!(ruler.extent.unwrap().map(|label| label.as_str().to_owned()), ["25.4", "0.0"]);
+    let Some(InfoMeasure::Line { length, .. }) = ruler.measure else { panic!("the ruler length is displayed") };
+    assert_eq!(length.as_str(), "25.40");
 }
