@@ -72,6 +72,11 @@ mkdir -p "$WORK/$NAME/app"
 cp -R "$BOOT/." "$WORK/$NAME/"
 # The boot module imports the app's glue by this name (it can't know Trunk's content hash).
 cp "$GLUE" "$WORK/$NAME/app/photocraft-web.js"
+# The glue imports wasm-bindgen's JS snippets (eframe's text agent) as ./snippets/…, relative to
+# itself, so they go next to it in app/ (issue #17118: without them the page hangs on "Loading").
+if [[ -d "$APP/snippets" ]]; then
+  cp -R "$APP/snippets" "$WORK/$NAME/app/snippets"
+fi
 # The parts keep the content hash, so they can be cached forever. Their extension is one no
 # server knows: a server that recognised gzip might decode it or label it, and the page inflates
 # the parts itself.
@@ -107,6 +112,20 @@ if [[ -n "${PHOTOCRAFT_WEB_FONTS_DIR:-}" ]]; then
   done
   echo "served fonts: $(grep -cvE '^[[:space:]]*(#|$)' "$FONTS_MANIFEST") manifest lines from $PHOTOCRAFT_WEB_FONTS_DIR"
 fi
+# Every module a script in the site imports by a relative path must ship with it, next to that
+# script: a missing one is a 404 that leaves the page on "Loading" (issue #17118).
+imports=0
+while IFS= read -r js; do
+  while IFS= read -r spec; do
+    [[ -n "$spec" ]] || continue
+    if [[ ! -f "$(dirname "$js")/$spec" ]]; then
+      echo "error: ${js#"$WORK/$NAME/"} imports $spec, which is not in the site" >&2
+      exit 1
+    fi
+    imports=$((imports + 1))
+  done < <(grep -oE "(from|import)[[:space:]]*\(?[[:space:]]*['\"]\.\.?/[^'\"]+['\"]" "$js" | sed -E "s/^[^'\"]*['\"]//; s/['\"]$//" | sort -u || true)
+done < <(find "$WORK/$NAME" -type f -name '*.js')
+echo "relative module imports: $imports, all in the site"
 largest=0
 while IFS= read -r file; do
   bytes=$(size "$file")
