@@ -17,6 +17,7 @@ impl BrushContext {
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
         let aliased = b.aliased && !dual;
         let wet = b.wet_edges && !dual && depth.is_none();
+        let wet_hardness = if wet { self.wet_hardness() } else { None };
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
         let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
@@ -42,8 +43,7 @@ impl BrushContext {
             }
             None => (0, 1.0, 1.0, 1.0),
         };
-        let (hot_x, hot_y) =
-            if mips.is_some_and(|m| self.uses_pixel_hotspot(m, d, dual)) { ((tw / 2.0).floor() + 0.5, (th / 2.0).floor() + 0.5) } else { (tw / 2.0, th / 2.0) };
+        let (hot_x, hot_y) = reference_hotspot(tw, th, mips.is_some_and(|m| self.uses_pixel_hotspot(m, d, dual)));
         // A pixel offset from the dab centre in tip space: to y-up, project, rotate by -angle, flip.
         let to_tip = |dx: f32, dy: f32| {
             let (mut ux, mut uy) = (dx, -dy);
@@ -120,7 +120,7 @@ impl BrushContext {
                     val = mask_combine(b.texture.mode, val, self.texture_at(x, y), d.depth);
                 }
                 if wet {
-                    val *= wet_factor(rn);
+                    val = wet_coverage(val, rn, wet_hardness);
                 }
                 if let Some(slot) = depth.as_deref_mut().and_then(|dp| dp.get_mut(yy * w + xx)) {
                     *slot = (1.0 - rn).clamp(0.0, 1.0);
@@ -129,6 +129,11 @@ impl BrushContext {
             }
         }
     }
+}
+
+// Keep the scalar oracle's calculation independent and use its mapping dimensions unchanged.
+fn reference_hotspot(tw: f32, th: f32, pixel_hotspot: bool) -> (f32, f32) {
+    if pixel_hotspot { ((tw / 2.0).floor() + 0.5, (th / 2.0).floor() + 0.5) } else { (tw / 2.0, th / 2.0) }
 }
 
 fn compare(ctx: &BrushContext, dab: &Dab, dual: bool, rect: Rect, with_depth: bool) {

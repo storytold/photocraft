@@ -130,16 +130,35 @@ pub fn grid_square(x: f64, y: f64, diameter: f32) -> [f64; 4] {
     [f64::from(cx) - h, f64::from(cy) - h, f64::from(cx) + h, f64::from(cy) + h]
 }
 
+/// The tip sizes (diameters) the reference's 32-bit aliased round tip was measured at (#17560).
+const FLOAT_ALIASED_MEASURED: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 9.0, 13.0, 21.0, 50.0];
+
+/// The radius of the aliased (Pencil) round tip of `radius` in a 32-bit RGB or Grayscale
+/// document: two and a half pixels less, never below 0. A pixel is painted when its centre lies
+/// within it of the dab's [`grid_center`], so sizes 2 and 4 paint nothing, 1 and 3 one pixel,
+/// 9 a 5 px disc and 50 a 44 px one, as the reference measures (#17560). Only the measured sizes
+/// get it: any other size returns `None` and keeps the 8 and 16-bit radius.
+pub fn float_aliased_radius(radius: f32) -> Option<f32> {
+    let measured = radius.is_finite() && FLOAT_ALIASED_MEASURED.iter().any(|s| (2.0 * radius - s).abs() < 1e-3);
+    measured.then(|| (radius - 2.5).max(0.0))
+}
+
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Wet Edges: how much paint stays at a pixel whose nearest dab reaches it at `rn` (0 at a dab's
-/// centre, 1 at its rim). The interior keeps half the paint, the rim all of it.
+/// Apply Wet Edges at the nearest-dab depth (0 at the centre, 1 at the rim). `hardness` is the plain round tip's
+/// ([`BrushContext::wet_hardness`]), and `None` keeps the profile of the other tips. The measured hard and soft
+/// curves are the ends; a hardness between them blends the two, so no step of Size or Hardness jumps.
 #[inline]
-fn wet_factor(rn: f32) -> f32 {
-    0.5 + 0.5 * smoothstep(0.5, 1.0, rn)
+fn wet_coverage(coverage: f32, rn: f32, hardness: Option<f32>) -> f32 {
+    let Some(hardness) = hardness else { return coverage * (0.5 + 0.5 * smoothstep(0.5, 1.0, rn)) };
+    let r = rn.clamp(0.0, 1.0);
+    let hard = 0.59 + 0.14 * smoothstep(0.8, 1.0, r);
+    let r2 = r * r;
+    let soft = (0.59 + 0.3 * r2 + 2.5 * r2 * r2).min(1.5);
+    (coverage * (soft + (hard - soft) * hardness)).min(1.0)
 }
 
 /// Combine brush coverage `v` with a mask value `t` (texture/dual tip) at `depth`.
@@ -244,6 +263,9 @@ pub struct BrushContext {
     dual_tip: Option<Arc<Mips>>,
     texture: Option<Arc<PatternImage>>,
     pixel_hotspot: bool,
+    /// The target is a 32-bit RGB or Grayscale document, where the reference's aliased round tip
+    /// is smaller ([`float_aliased_radius`]).
+    float_target: bool,
 }
 
 fn prepare_pattern(b: &BrushSettings) -> Option<Arc<PatternImage>> {
@@ -306,6 +328,15 @@ pub(crate) fn sampled_pixel_hotspot(width: f32, height: f32) -> (f32, f32) {
 }
 
 impl BrushContext {
+    /// This context for a target of `fmt`: a 32-bit RGB or Grayscale target gets the smaller
+    /// aliased round tip the reference paints there (#17560). Only measured 8/16-bit painting
+    /// opts into the sampled-tip pixel hotspot; formatless coverage and float keep their mapping.
+    pub fn for_format(mut self, fmt: Option<PixelFormat>) -> Self {
+        self.pixel_hotspot = fmt.is_some_and(|f| matches!(f.sample, SampleType::U8 | SampleType::U16));
+        self.float_target = fmt.is_some_and(|f| f.sample == SampleType::F32 && matches!(f.mode, ColorMode::Rgb | ColorMode::Grayscale));
+        self
+    }
+
     pub fn new(brush: &BrushSettings) -> Self {
         let brush = brush.bounded_for_render();
         let mips = |t: &TipShape| match t.bitmap() {
@@ -318,14 +349,8 @@ impl BrushContext {
             texture: prepare_pattern(&brush),
             pixel_hotspot: false,
             brush,
+            float_target: false,
         }
-    }
-
-    /// Only the measured 8/16-bit painting paths opt in; formatless coverage and float keep
-    /// their existing sampled-tip mapping.
-    fn for_format(mut self, format: Option<PixelFormat>) -> Self {
-        self.pixel_hotspot = format.is_some_and(|f| matches!(f.sample, SampleType::U8 | SampleType::U16));
-        self
     }
 
     fn uses_pixel_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> bool {
@@ -336,6 +361,37 @@ impl BrushContext {
         let (w, h, _) = &m.levels[0];
         let (x, y) = (*w as f32 * 0.5, *h as f32 * 0.5);
         if self.uses_pixel_hotspot(m, d, dual) { sampled_pixel_hotspot(*w as f32, *h as f32) } else { (x, y) }
+    }
+
+    /// The hardness the Wet Edges profile follows: #17316 measured a plain round brush at full flow and opacity,
+    /// with no size dynamics, hard at 30 and 60 px and soft at 60 px. The profile is in radii, so every size of
+    /// that brush takes it. `None` for any other brush.
+    #[inline]
+    fn wet_hardness(&self) -> Option<f32> {
+        let b = &self.brush;
+        // Like the stroke smoother, treat zero strength as off even when the toggle is on.
+        let smoothing_active = b.smoothing.enabled && b.smoothing.amount > 0.0;
+        (matches!(&*b.tip, TipShape::Round)
+            && !b.aliased
+            && b.roundness == 1.0
+            && b.opacity == 1.0
+            && b.flow == 1.0
+            && b.mode == BlendMode::Normal
+            && !b.erase
+            && !b.behind
+            && !b.pressure_size
+            && !b.pressure_opacity
+            && !b.shape_dynamics.enabled
+            && !b.scattering.enabled
+            && !b.texture.enabled
+            && !b.dual_brush.enabled
+            && !b.color_dynamics.enabled
+            && !b.transfer.enabled
+            && !b.pose.enabled
+            && !b.noise
+            && !b.build_up
+            && !smoothing_active)
+            .then_some(b.hardness.clamp(0.0, 1.0))
     }
 
     /// Texture value at a document pixel (bilinear, tiled).
@@ -374,8 +430,14 @@ impl BrushContext {
             let (w, h, _) = &m.levels[0];
             let (w, h) = (*w as f32, *h as f32);
             let (hx, hy) = self.sampled_hotspot(m, d, dual);
-            let source_reach = hx.max(w - hx).max(hy.max(h - hy)) + 0.5;
-            reach.max(source_reach * (2.0 * d.radius / w.max(h)))
+            if hx != w * 0.5 || hy != h * 0.5 {
+                let source_reach = hx.max(w - hx).max(hy.max(h - hy)) + 0.5;
+                reach.max(source_reach * (2.0 * d.radius / w.max(h)))
+            } else {
+                // Odd axes keep the geometric anchor. Expanding their old bounds would
+                // expose previously clipped bilinear support (notably an enlarged 1×1 tip).
+                reach
+            }
         } else {
             reach
         };
@@ -446,8 +508,9 @@ impl BrushContext {
         });
         let r = d.radius;
         let ro = d.roundness.max(0.5 / r).min(1.0);
-        let rm = (r * ro).max(0.5);
-        let profile = TipProfile::new(rm, hardness);
+        let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
+        let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
+        let profile = TipProfile::new(rm.max(0.5), hardness);
         let reach = if aliased || mips.is_some() { rm } else { profile.reach().max(rm) };
         let reach2 = (reach + 0.5) * (reach + 0.5);
         // Sampled-tip mapping.
@@ -482,7 +545,7 @@ impl BrushContext {
             && d.alpha.is_finite()
             && w > 0
         {
-            rasterize_round(d, rect, out, profile, aliased);
+            rasterize_round(d, rect, out, profile, aliased, rm);
             return;
         }
         if w == 0 {
@@ -587,6 +650,7 @@ impl BrushContext {
         self.rasterize_into(d, false, rect, &mut scratch, Some(&mut depth));
         let w = rect.width() as usize;
         let mut mods = vec![0.0f32; scratch.len()];
+        let hardness = self.wet_hardness();
         for (i, (sc, dp)) in scratch.iter().zip(depth.iter()).enumerate() {
             if *sc <= 0.0 {
                 continue;
@@ -598,7 +662,7 @@ impl BrushContext {
                 val = texture_combine(b.texture.mode, 1.0, self.texture_at(rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32), d.depth);
             }
             if wet {
-                val *= wet_factor(1.0 - *dp);
+                val = wet_coverage(val, 1.0 - *dp, hardness);
             }
             mods[i] = val * d.alpha;
         }
@@ -617,7 +681,7 @@ impl BrushContext {
     pub fn stroke_mask_wet(&self, c: f32, depth: Option<f32>, dual: Option<f32>, x: i32, y: i32) -> f32 {
         let b = &self.brush;
         let mut m = match depth {
-            Some(dp) => c * wet_factor(1.0 - dp),
+            Some(dp) => wet_coverage(c, 1.0 - dp, self.wet_hardness()),
             None => c,
         };
         if let Some(dv) = dual {
@@ -961,6 +1025,14 @@ impl Clone for RegionPool {
 }
 
 impl StrokeRenderer {
+    /// History Brush coverage, including its measured very-light hard pressure-size drop-off.
+    /// Keep this opt-in separate from Brush, Eraser, and other retouching tools.
+    pub fn for_history_brush(brush: &BrushSettings) -> Self {
+        let mut renderer = Self::new(brush, None, 1.0);
+        renderer.generator = renderer.generator.for_history_brush();
+        renderer
+    }
+
     /// Composite the union of this stroke and a mirrored pass as one stroke. This keeps
     /// overlapping dabs on a symmetry axis under one opacity ceiling at every bit depth.
     pub fn composite_union(&self, other: &Self, pre: &Surface, target: &mut Surface, selection: Option<&Surface>, lock_transparency: bool) -> Rect {
@@ -1112,6 +1184,15 @@ impl StrokeRenderer {
             dual_area_left: MAX_STROKE_DAB_AREA,
             refused: false,
         }
+    }
+
+    /// Keep the geometric sampled-tip anchor for a symmetry pass. Reflecting input points
+    /// without reflecting the off-centre pixel hotspot would translate both passes in the same
+    /// direction. All passes, including the original and an axis-coincident stroke, must agree.
+    /// Set this before pushing any points; the ordinary measured single-tip mapping is unchanged.
+    pub fn with_geometric_sampled_anchor(mut self) -> Self {
+        self.ctx.pixel_hotspot = false;
+        self
     }
 
     /// Only paint where a dab can reach inside `clip` (the target's paintable area): a dab whose
@@ -1604,10 +1685,9 @@ pub fn render_stroke_clipped(
 // With zero angle, the transform only changes signs. For circles, any rotation preserves
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
-fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool) {
+fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32) {
     let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
     let ro = d.roundness.max(0.5 / d.radius).min(1.0);
-    let rm = (d.radius * ro).max(0.5);
     let w = rect.width() as usize;
     if w == 0 {
         return;
@@ -1796,6 +1876,7 @@ impl GeneralTip<'_> {
             ..
         } = self;
         let b = &ctx.brush;
+        let wet_hardness = if wet { ctx.wet_hardness() } else { None };
         let y = y0 + yy as i32;
         let dy = y as f32 + 0.5 - cy;
         let (first, end) = self.sampled_run(dy, row.len());
@@ -1835,7 +1916,8 @@ impl GeneralTip<'_> {
                     }
                     let dd = d2.sqrt();
                     let val = if aliased { if dd <= rm { 1.0 } else { 0.0 } } else { profile.coverage(dd) };
-                    (val, dd / rm)
+                    // A 32-bit aliased tip can have radius 0 (one pixel or none).
+                    (val, dd / rm.max(0.5))
                 }
                 Some(m) => {
                     let (px, py) = (u * inv_scale + hot_x, -(v / ro) * inv_scale + hot_y);
@@ -1860,7 +1942,7 @@ impl GeneralTip<'_> {
                 val = texture_combine_for_tip(b.texture.mode, val, ctx.texture_at(x, y), d.depth, mips.is_some() || aliased || b.hardness >= 1.0);
             }
             if wet {
-                val *= wet_factor(rn);
+                val = wet_coverage(val, rn, wet_hardness);
             }
             if let Some(slot) = depth_row.as_deref_mut().and_then(|dp| dp.get_mut(xx)) {
                 *slot = (1.0 - rn).clamp(0.0, 1.0);
@@ -1886,3 +1968,7 @@ mod mip_cache_tests;
 #[cfg(test)]
 #[path = "sampled_tip_hot_spot_tests.rs"]
 mod sampled_tip_hot_spot_tests;
+
+#[cfg(test)]
+#[path = "pencil_32bit_tip_tests.rs"]
+mod pencil_32bit_tip_tests;
