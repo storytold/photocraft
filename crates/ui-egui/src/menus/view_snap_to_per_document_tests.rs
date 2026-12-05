@@ -59,3 +59,26 @@ fn each_document_keeps_its_own_targets_and_a_new_one_starts_with_the_active_ones
     new_document(&mut app);
     assert_eq!(checked(&app), second, "a new document after all closed takes the last used targets");
 }
+
+/// One automation batch runs `document.activate` and `file.new` with no frame in between: the new
+/// document starts with the targets of the document activated just before it, not of the one active
+/// before that.
+#[test]
+fn a_document_created_right_after_an_activation_in_the_same_batch_takes_the_activated_targets() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    new_document(&mut app);
+    menu(&mut app, "view.snapTo.grid", json!({"on": false}));
+    let first = checked(&app);
+    new_document(&mut app);
+    menu(&mut app, "view.snapTo.grid", json!({"on": true}));
+    menu(&mut app, "view.snapTo.layers", json!({"on": false}));
+    let second = checked(&app);
+    assert_ne!(second, first, "the two documents' targets differ");
+
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    app.run("file.new", json!({"width": 48, "height": 32})).unwrap();
+    assert_eq!(checked(&app), first, "the new document starts with the activated document's targets");
+    app.sync_views();
+    activate(&mut app, 1);
+    assert_eq!(checked(&app), second, "the document active before the activation keeps its targets");
+}

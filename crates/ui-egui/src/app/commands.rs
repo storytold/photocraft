@@ -69,6 +69,9 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        // View › Snap To belongs to the document active now, also between commands of one batch
+        // with no frame in between, so a document this command creates starts with its targets (#19610).
+        crate::view_cmds::sync_snap_to(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
