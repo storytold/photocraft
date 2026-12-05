@@ -78,6 +78,13 @@ archive.include = [
 filter = 'binary(panic_hunt)'
 slow-timeout = { period = "15s", terminate-after = 12 }
 
+# Agent Link startup checks real Windows file ownership using timed system helpers.
+# Run these three cases without other tests in the shard competing for the runner.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "windows")'
+filter = 'package(photocraft-ui-egui) & (test(=prefs::prefs_ui::agents_tests::preferences_start_and_stop_the_agent_link_and_the_policy_follows) | test(=prefs::prefs_ui::agents_tests::with_the_flag_the_launcher_switch_alone_turns_the_agent_link_on_and_off) | test(=prefs::prefs_ui::agents_tests::without_the_flag_the_launcher_switch_means_nothing))'
+threads-required = "num-test-threads"
+
 # Content-Aware Move solves on rayon across every core. On the Windows runner the GPU tests draw
 # on the CPU-backed adapter, so two of these beside a GPU test starve it until its device poll
 # times out. Each runs alone there.
