@@ -37,6 +37,8 @@ struct Key {
     start: Option<[f64; 4]>,
     /// Whether a moved box snaps to equal spacing too (#19831).
     equal_gaps: bool,
+    /// Whether the user slices' edges are targets (see [`snaps_to_slices`]).
+    slices: bool,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -151,6 +153,30 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     o
 }
 
+/// Whether the user slices' edges are targets: View › Snap To › Slices while View › Show › Slices
+/// is visible, for a Move-tool drag (#19609). Slices hidden, or another tool, keep today's behaviour.
+fn snaps_to_slices(app: &PhotocraftApp) -> bool {
+    app.ui.view.snap_to.slices && app.ui.view.shows(app.ui.view.show.slices) && moves_as_move_tool(app)
+}
+
+/// The edges of the user slices, and the canvas edges (the automatic slices' outer edges) once a
+/// user slice exists. The automatic whole-image slice alone does not pull.
+fn add_slice_targets(targets: &mut SnapTargets, doc: &photocraft_doc::Document, bounds: Rect) {
+    let mut any = false;
+    for slice in doc.slices.list.iter().filter(|s| s.origin == photocraft_doc::slices::SliceOrigin::User && !s.rect.is_empty()) {
+        any = true;
+        let r = slice.rect;
+        for (along, position) in [(Axis::Y, r.x0), (Axis::Y, r.x1), (Axis::X, r.y0), (Axis::X, r.y1)] {
+            targets.add(SnapTarget::new(along, position as f64, SnapKind::Guide));
+        }
+    }
+    if any {
+        for (along, position) in [(Axis::Y, bounds.x0), (Axis::Y, bounds.x1), (Axis::X, bounds.y0), (Axis::X, bounds.y1)] {
+            targets.add(SnapTarget::new(along, position, SnapKind::Bounds));
+        }
+    }
+}
+
 /// The grid: major spacing over the subdivisions, per axis, counted from the origin.
 fn grid(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> (Point, Vec2) {
     let prefs = app.session.prefs();
@@ -193,6 +219,7 @@ fn build(
     grid: (Point, Vec2),
     start: Option<[f64; 4]>,
     equal_gaps: bool,
+    slices: bool,
 ) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
@@ -237,6 +264,9 @@ fn build(
             }
         }
     }
+    if options.on && slices {
+        add_slice_targets(&mut t, doc, bounds);
+    }
     if options.selection
         && let Some(sel) = &doc.selection
     {
@@ -272,7 +302,9 @@ fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], op
         let generation = photocraft_text::fonts::shared_generation();
         (generation, generation != 0 && photocraft_text::try_shared().is_some())
     });
-    let start = if app.session.active_index() == Some(idx) { start_box(app) } else { None };
+    let active = app.session.active_index() == Some(idx);
+    let start = if active { start_box(app) } else { None };
+    let slices = active && snaps_to_slices(app);
     let key = Key {
         doc: st.doc.id,
         revision: st.revision,
@@ -282,12 +314,13 @@ fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], op
         fonts,
         start,
         equal_gaps,
+        slices,
     };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
         return c.targets.clone();
     }
-    let targets = Arc::new(build(st, &options, exclude, grid, start, equal_gaps));
+    let targets = Arc::new(build(st, &options, exclude, grid, start, equal_gaps, slices));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
@@ -368,6 +401,9 @@ mod snap_centre_line_tests;
 #[cfg(test)]
 #[path = "snap_equal_spacing_snap_tests.rs"]
 mod snap_equal_spacing_snap_tests;
+#[cfg(test)]
+#[path = "snap_slices_target_tests.rs"]
+mod snap_slices_target_tests;
 #[cfg(test)]
 #[path = "snap_start_position_tests.rs"]
 mod snap_start_position_tests;
