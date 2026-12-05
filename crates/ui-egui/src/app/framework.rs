@@ -402,7 +402,7 @@ impl Framework {
             self.lang = lang;
             self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref()));
         }
-        let rtl = i18n::framework_i18n().from_code(lang).is_some_and(|l| i18n::framework_i18n().rtl(l));
+        let rtl = crate::direction::is_rtl();
         let root = match theme.library() {
             Some(def) => base_root().library_theme(Arc::clone(def)),
             None => base_root().theme(theme.id().clone()),
