@@ -1993,8 +1993,12 @@ impl Preferences {
         }
         // #17388: Tooltips is the one switch on the Notifications page, and the shell's two readers still
         // read the older keys. Writing the new key moves both of them; writing either older one puts the
-        // new key where both now agree, which is off when either says off.
-        next.sync_tooltips(path == "notifications" || path.starts_with("notifications."));
+        // new key where both now agree, which is off when either says off. Any other write leaves all
+        // three fields alone, so it cannot turn a saved off back on.
+        let page = path == "notifications" || path.starts_with("notifications.");
+        if page || matches!(path, "interface" | "interface.showTooltips" | "tools" | "tools.showTooltips") {
+            next.sync_tooltips(page);
+        }
         if !defer_gridline_range
             && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")
                 || self.guides_grid_and_slices.grid_unit != next.guides_grid_and_slices.grid_unit)

@@ -420,6 +420,26 @@ fn a_reset_of_the_old_sections_leaves_the_merged_value_consistent_with_the_page(
     assert_eq!(ctx.global_style().interaction.tooltip_delay, f32::INFINITY, "the legacy-control reader answers off, as the page does");
 }
 
+/// An unrelated write after that reset leaves the page's off alone: it must not rebuild Tooltips from
+/// the two older keys the reset carried back to on.
+#[test]
+fn an_unrelated_write_after_a_reset_of_the_old_sections_keeps_tooltips_off() {
+    let (mut app, _) = app_with_json(&json!({
+        "notifications": {"showTooltips": false},
+        "interface": {"showTooltips": false},
+        "tools": {"showTooltips": false},
+    }));
+    app.run("prefs.reset", json!({"path": "interface"})).expect("reset Interface");
+    app.run("prefs.reset", json!({"path": "tools"})).expect("reset Tools");
+    app.run("prefs.set", json!({"values": {"interface.showFileNameInTitle": false}})).expect("an unrelated write");
+    let prefs = app.session.prefs();
+    assert!(!prefs.notifications.show_tooltips, "the page's key keeps the user's off");
+    assert!(!prefs.tooltips_on(), "the merged value stays off");
+    assert_eq!(app.run("prefs.get", json!({"path": "notifications.showTooltips"})).unwrap(), json!(false), "agents read off");
+    open_preferences(&mut app, "notifications");
+    assert_eq!(draft(&app, "notifications.showTooltips"), Some(json!(false)), "the page still paints off");
+}
+
 /// The framework's reader (`app/framework.rs`) follows the merged value as well: after the same reset
 /// of the two older sections, hovering the toolbar shows no tooltip.
 #[test]
