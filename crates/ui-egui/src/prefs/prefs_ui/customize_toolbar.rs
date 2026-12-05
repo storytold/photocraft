@@ -145,11 +145,7 @@ impl CustomizeToolbarDialog {
             (Some(c), None) if c.is_ascii_alphabetic() => {
                 let letter = c.to_ascii_uppercase();
                 if let Some(command) = self.taken.get(&letter) {
-                    let letter = letter.to_string();
-                    return Err(crate::i18n::fmt(
-                        tl!("The shortcut '{letter}' is already in use by {command}."),
-                        &[("letter", letter.as_str()), ("command", tl!(command.as_str()))],
-                    ));
+                    return Err(in_use(letter, command));
                 }
                 self.letters.insert(tool, letter.to_string());
                 Ok(())
@@ -181,6 +177,12 @@ impl CustomizeToolbarDialog {
     fn customized(&self, lists: ToolLists) -> Customized {
         Customized { lists, letters: self.changed() }
     }
+}
+
+/// The alert for a letter that `command`, a command other than a tool, holds.
+fn in_use(letter: char, command: &str) -> String {
+    let letter = letter.to_string();
+    crate::i18n::fmt(tl!("The shortcut '{letter}' is already in use by {command}."), &[("letter", letter.as_str()), ("command", tl!(command))])
 }
 
 /// The plain letters that commands other than tools hold, each with the first such command's name: the letters a tool
@@ -407,8 +409,17 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         let DialogResult::Ok(Customized { lists, letters }) = result else { continue };
         let mut done = app.run("edit.toolbar", json!({"toolbar": lists.toolbar, "extras": lists.extras, "hidden": []})).map(|_| ());
         if done.is_ok() && !letters.is_empty() {
+            // A command other than a tool may have taken a letter while the dialog was open (a shortcut set over the
+            // control channel): the letter is refused now, with the same alert as at the edit, and the write takes no
+            // key away from another command (`removeConflicts: false`).
+            let taken = taken_letters(app);
+            let mut refused = None;
             let (mut reset, mut set) = (Vec::new(), serde_json::Map::new());
             for (tool, letter) in letters {
+                if let Some((c, command)) = letter.as_deref().and_then(|l| l.chars().next()).and_then(|c| taken.get(&c).map(|command| (c, command))) {
+                    refused.get_or_insert_with(|| in_use(c, command));
+                    continue;
+                }
                 let id = crate::tool_shortcuts::id(tool);
                 if letter == crate::tool_shortcuts::default(tool) {
                     reset.push(id);
@@ -416,7 +427,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                     set.insert(id, json!(letter.unwrap_or_default()));
                 }
             }
-            done = app.run("edit.keyboardShortcuts", json!({"reset": reset, "set": set})).map(|_| ());
+            done = app.run("edit.keyboardShortcuts", json!({"reset": reset, "set": set, "removeConflicts": false})).map(|_| ());
+            if let Some(message) = refused {
+                crate::dialogs::alerts::show(app, Alert::new(tl!(TITLE), message));
+            }
         }
         if let Err(error) = done {
             crate::notices::error(app, error.to_string());

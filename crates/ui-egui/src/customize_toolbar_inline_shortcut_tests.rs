@@ -346,3 +346,26 @@ fn a_character_whose_uppercase_is_a_letter_is_still_refused() {
     dismiss_alert(&mut h);
     assert_eq!(dialog(h.state()).letters.get(&Tool::Move).map(String::as_str), Some("V"), "the old letter stays");
 }
+
+#[test]
+fn done_refuses_a_letter_a_command_took_while_the_dialog_was_open() {
+    // J was free when the dialog opened; Copy takes it before Done (CodeRabbit on #20049). Done must not take J away
+    // from Copy: Move keeps its letter and the alert names Copy.
+    let mut app = app();
+    let id = open_dialog(&mut app);
+    dialog_mut(&mut app).set_letter(Tool::Move, "j").unwrap();
+    app.run("edit.keyboardShortcuts", json!({"set": {"edit.copy": "J"}})).unwrap();
+    confirm(&mut app, id).unwrap();
+    assert_eq!(stored(&app, Tool::Move).as_deref(), Some("V"), "Move keeps V");
+    let copy = crate::shortcuts::effective_shortcut(&app, "edit.copy", crate::shortcuts::default_shortcut("edit.copy").as_deref());
+    assert_eq!(copy.as_deref(), Some("J"), "Copy keeps J");
+    let messages: Vec<String> = app
+        .framework
+        .dialogs
+        .open_dialogs()
+        .into_iter()
+        .filter(|d| d.key.as_deref() == Some("alert"))
+        .filter_map(|d| d.fields?.get("message").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    assert!(messages.iter().any(|m| m.starts_with("The shortcut 'J' is already in use by ")), "the refusal is shown: {messages:?}");
+}
