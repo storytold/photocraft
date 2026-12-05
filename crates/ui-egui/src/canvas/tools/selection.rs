@@ -11,8 +11,8 @@ use craft::behavior::geometry::{Constraint, SelectionOperation};
 use craft::behavior::kurbo::{Point, Rect};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, Mixed, PaintedCursor, PixelSize, PointerButton, PointerGlyph};
 use craft::imaging::ui::select::{
-    DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectionDrag, SelectionProbe,
-    SelectionShape, drag_kind,
+    DragKind, LassoTool, MagneticLassoTool, MarqueeKind, MarqueeTool, PolygonLassoTool, PressRule, SelectEvent, SelectPhase, SelectSnap, SelectionDrag,
+    SelectionProbe, SelectionShape, drag_kind,
 };
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer};
@@ -45,7 +45,7 @@ pub(crate) struct SelectionTools {
 impl Default for SelectionTools {
     fn default() -> Self {
         Self {
-            marquee: MarqueeTool::new(MarqueeKind::Rectangle),
+            marquee: drawing_marquee(),
             lasso: LassoTool::new(),
             polygon: PolygonLassoTool::new(),
             // PLAN: assumed `PcEdges: Default` (tools-w64).
@@ -55,6 +55,17 @@ impl Default for SelectionTools {
             rectangle: RectangleState::default(),
         }
     }
+}
+
+/// The Marquees' tool: a drawn rectangle or ellipse's corners snap to guides, the grid, the document's centre and the
+/// selection, but not to other layers' edges and centres or the canvas edge, as in the reference application (#16862).
+/// A dragged selection keeps snapping to every kind.
+fn drawing_marquee() -> MarqueeTool {
+    let mut snap = SelectSnap::ALL;
+    snap.draw = SelectSnap::PHOTOSHOP.draw;
+    let mut marquee = MarqueeTool::new(MarqueeKind::Rectangle);
+    marquee.snapping(snap);
+    marquee
 }
 
 impl SelectionTools {

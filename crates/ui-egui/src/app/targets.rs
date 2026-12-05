@@ -161,8 +161,8 @@ impl PhotocraftApp {
             self.ui.mask_target = guard.target == "mask";
             self.ui.vector_mask_target = false;
             self.ui.filter_mask_target = None;
-            let mask = self.ui.mask_target || guard.target == "quickMask" || guard.target.get("channel").is_some();
-            self.session.tools.target_mask(mask);
+            self.session.set_tools_mask_target(self.ui.mask_target);
+            self.session.sync_tools_quick_mask();
             return;
         }
         // Read through `active`, and borrow the document to change only for the one write below: the borrow moves its
@@ -226,7 +226,7 @@ impl PhotocraftApp {
             self.ui.filter_mask_target = None;
         }
         let mask = self.layer_mask_targeted() || self.filter_mask_targeted();
-        self.session.tools.target_mask(mask);
+        self.session.set_tools_mask_target(mask);
         self.session.sync_tools_quick_mask();
     }
 }

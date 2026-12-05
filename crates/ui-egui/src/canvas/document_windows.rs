@@ -7,14 +7,16 @@ use craft::behavior::kurbo::Size;
 use craft::host::target::WindowState;
 use craft::ui::canvas::ToolHost;
 use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
-use craft::ui::runtime::windows::WindowHost;
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
+use craft::ui::tabs::{DocumentTab, DocumentTabs};
 use craft::window::policy::Frame;
 use egui::{Rect, Vec2, vec2};
 use photocraft_doc::DocId;
 
 use super::canvas_view;
 use super::document_display::CanvasHost;
+use super::tabs::DocTab;
 use crate::PhotocraftApp;
 use crate::state::View;
 
@@ -69,6 +71,36 @@ pub(crate) fn full_screen_shows_active(app: &PhotocraftApp) -> bool {
         && super::tabs::docked_document_indices(app).is_empty()
 }
 
+/// With Open Documents as Tabs on, the documents in `new` that just opened join the window of `previous`, the
+/// document that was active before them, as tabs, the active one in front: as a tab next to the active document,
+/// wherever its window is (#19797). When `previous` is docked, or floats only in a New Window for Document, they stay
+/// in the docked tabs where [`sync_documents`] put them. A new document a command already floated keeps its window.
+pub(crate) fn join_active_window(app: &mut PhotocraftApp, previous: DocId, new: &[DocId]) {
+    let windows = &app.ui.document_windows;
+    if windows.docked.iter().any(|group| group.documents.contains(&previous)) {
+        return;
+    }
+    let Some(at) = windows.floating.iter().position(|(group, _)| group.documents.contains(&previous) && !app.ui.window_views.contains_key(&group.id)) else {
+        return;
+    };
+    let joining: Vec<DocId> = new.iter().copied().filter(|id| windows.docked.iter().any(|group| group.documents.contains(id))).collect();
+    if joining.is_empty() {
+        return;
+    }
+    let active = app.session.active().map(|st| st.doc.id);
+    let windows = &mut app.ui.document_windows;
+    for group in &mut windows.docked {
+        group.documents.retain(|id| !joining.contains(id));
+        if group.shown.is_some_and(|shown| joining.contains(&shown)) {
+            group.shown = group.documents.first().copied();
+        }
+    }
+    windows.docked.retain(|group| !group.documents.is_empty());
+    let Some((group, _)) = windows.floating.get_mut(at) else { return };
+    group.shown = active.filter(|id| joining.contains(id)).or_else(|| joining.last().copied());
+    group.documents.extend(joining);
+}
+
 /// The floating document windows, each in its own OS window (or on the fallback layer where there is
 /// none). `ui` is the frame's root `Ui`: `DocumentWindow` is a container shown in a parent. None shows while the
 /// document area shows the active document full screen ([`full_screen_shows_active`]).
@@ -80,12 +112,26 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut closed = Vec::new();
     let mut docked = Vec::new();
     let dock_target = app.dock_drop_rect;
+    // Which document each window shows and which container shows it this pass, so the window of the active document
+    // can be found afterwards, and whether a window asked for the keyboard as the app was opening it (#16891).
+    let mut shown_by_window: Vec<(usize, egui::Id)> = Vec::with_capacity(windows.len());
+    let mut the_app_took_the_keyboard = false;
     let mut minimized_active = None;
+    let mut tab_rows = Vec::new();
     let main_focused = WindowHost::of(ui.ctx()).facts(egui::ViewportId::ROOT).is_some_and(|facts| facts.focused && facts.state != WindowState::Minimized);
     if main_focused {
         raise_in_stacking(ui.ctx(), None);
     }
     for (id, rect) in windows {
+        // A window of tabs shows the active document when it holds it, whichever way it became active (#19797).
+        if let Some(active) = app.session.active().map(|st| st.doc.id)
+            && let Some((group, _)) = app.ui.document_windows.floating.iter_mut().find(|(g, _)| g.id == id)
+            && group.documents.len() > 1
+            && group.documents.contains(&active)
+        {
+            group.shown = Some(active);
+        }
+        let tab_row = window_tabs(app, id);
         let shown = app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id).and_then(|(g, _)| g.shown.or_else(|| g.documents.first().copied()));
         let Some(doc) = shown.and_then(|d| crate::canvas::tabs::document_index(app, d)) else { continue };
         let title = format!("{} — window {}", crate::canvas::tabs::titled_name(app, &app.session.documents()[doc]), id);
@@ -115,6 +161,16 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
                 dock |= dropped_on_main(ui, id, bar.rect, dock_target);
                 bar_rect = Some(bar.rect);
+            }
+            // A window holding more than one document shows a tab row under its title bar (#19797).
+            if let Some((tabs, selected)) = &tab_row {
+                let large = app.session.prefs().workspace.large_tabs;
+                let row = egui::Panel::top(egui::IdSalt::new(("floating document tabs", id)))
+                    .resizable(false)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui))
+                    .inner;
+                tab_rows.push(row);
             }
             // The window's status bar along its bottom, before the canvas takes the rest; a zoom typed into it applies
             // to the view the canvas draws this pass.
@@ -148,7 +204,8 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let output = inner.output;
         dock |= os_move_dropped(app, ui.ctx(), id, output.response.id, bar_rect, dock_target);
         if dock {
-            docked.push((id, doc));
+            // By identity: a tab-row close applied after the windows drew may shift the document's index.
+            docked.push((id, app.session.documents()[doc].doc.id));
             continue;
         }
         follow_os_window(app, ui.ctx(), id, output.response.id);
@@ -168,8 +225,17 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 super::tabs::close_document(app, ui.ctx(), doc_id);
             }
         }
+        // Whether the app has already seen this window standing without the keyboard: from then on its keyboard came
+        // from the user, whoever opened the window (#16891).
+        let brought_forward = the_user_brought_it_forward(ui.ctx(), id, output.response.id);
         if output.focus_gained && app.session.active_index() != Some(doc) {
-            if sampling_press {
+            if !brought_forward {
+                // The keyboard went to a window the app opened itself: that is not a choice of document. The
+                // document that was active when the command ran stays active, and its own window is the one to
+                // bring in front of the run the command opened (#16891). No activation is due later either, so
+                // the sampling case below does not apply to it.
+                the_app_took_the_keyboard = true;
+            } else if sampling_press {
                 // Sampling keeps the session's active document. Its next non-sampling gesture or genuine keyboard
                 // interaction promotes the sampled window in its own input pass, before commands can edit a document.
                 ui.ctx().data_mut(|d| d.insert_temp(deferred_activation_key(), DeferredActivation { window: id, viewport: sampling_viewport }));
@@ -178,6 +244,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
             }
         }
+        shown_by_window.push((doc, output.response.id));
         // A window that took the wanted size shows the whole image: centre it. One the work area capped
         // keeps the zoomed spot.
         if output.wrapped == Some(Wrapped::Fits) {
@@ -191,6 +258,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             *v = view;
         }
     }
+    // What was done on the windows' tab rows, once every window drew: a close there may shift document indices.
+    for row in tab_rows {
+        let _ = super::tabs::apply(app, ui.ctx(), row);
+    }
     // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
     for id in closed {
         close_window(app, id);
@@ -201,13 +272,70 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     {
         app.session.set_active(next);
     }
+    // A window the app opened took the keyboard as it opened: the document that was active when the command ran is
+    // still the active one, so its own window is the one the system should hold the keyboard in (#16891). The
+    // request goes after the loop, because the window the command opened last is the one that took the keyboard.
+    if the_app_took_the_keyboard {
+        let host = WindowHost::of(ui.ctx());
+        let active = app.session.active_index();
+        if let Some((_, container)) = shown_by_window.iter().find(|(doc, _)| Some(*doc) == active)
+            && let Some(viewport) = host.viewport_of(*container)
+        {
+            host.act(viewport, WindowAction::Focus);
+        }
+    }
     // A window whose title bar was dropped on the main window's tabs goes back into them, its document in front.
     for (id, doc) in docked {
         close_window(app, id);
-        app.session.set_active(doc);
+        if let Some(doc) = super::tabs::document_index(app, doc) {
+            app.session.set_active(doc);
+        }
         // The OS window closes in the next pass, the first that no longer shows it; nothing else may ask for one.
         ui.ctx().request_repaint();
     }
+}
+
+/// Whether the floating document window `window` (the container `container`) took the keyboard because the user
+/// brought it forward. The app has to have seen the window standing without the keyboard once for that: a window
+/// that arrives holding it, as every window of Float All in Windows does as it opens, was opened by the app, and
+/// its keyboard is not a choice of document (#16891).
+///
+/// Once the app has seen a window without the keyboard it reads every later focus gain of that window as the user's,
+/// because it cannot tell the user's click from a window system that hands the keyboard back to the window it opened
+/// last - which is also what a refused focus request leaves behind, on Windows among a run of windows that is still
+/// being created. That case belongs to the manual look at the window system; no test of ours can tell the two apart.
+fn the_user_brought_it_forward(ctx: &egui::Context, window: u64, container: egui::Id) -> bool {
+    let host = WindowHost::of(ctx);
+    // A window the system has told the app nothing about is not yet known to be standing without the keyboard.
+    let standing = host.viewport_of(container).and_then(|viewport| host.facts(viewport)).is_some_and(|facts| !facts.focused);
+    let key = egui::Id::unique(("document window without the keyboard", window));
+    let seen = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) || standing;
+    if seen {
+        ctx.data_mut(|d| d.insert_temp(key, true));
+    }
+    seen
+}
+
+/// The tab row of floating window `id` and its selected tab: one tab per document when the window holds more than
+/// one, `None` otherwise.
+fn window_tabs(app: &PhotocraftApp, id: u64) -> Option<(Vec<DocumentTab<DocTab>>, DocTab)> {
+    let (group, _) = app.ui.document_windows.floating.iter().find(|(g, _)| g.id == id)?;
+    if group.documents.len() < 2 {
+        return None;
+    }
+    let docs = app.session.documents();
+    let tabs: Vec<DocumentTab<DocTab>> = group
+        .documents
+        .iter()
+        .filter_map(|&d| {
+            let i = super::tabs::document_index(app, d)?;
+            let st = docs.get(i)?;
+            let zoom = app.ui.views.get(i).map_or(100.0, |v| v.zoom * 100.0);
+            Some(DocumentTab::new(DocTab::Doc(d), super::tabs::tab_title_at(app, i, zoom)).modified(st.is_dirty()))
+        })
+        .collect();
+    let selected = DocTab::Doc(group.shown.or_else(|| group.documents.first().copied())?);
+    Some((tabs, selected))
 }
 
 /// Whether an OS move of the floating window `window` (the container `container`) by its title bar (`bar`, in the
@@ -508,3 +636,7 @@ mod floating_minimise_activates_next_tests;
 #[cfg(test)]
 #[path = "eyedropper_floating_window_tests.rs"]
 mod eyedropper_floating_window_tests;
+
+#[cfg(test)]
+#[path = "new_tab_joins_floating_window_tests.rs"]
+mod new_tab_joins_floating_window_tests;
