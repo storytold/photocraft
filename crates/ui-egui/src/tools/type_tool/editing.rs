@@ -267,11 +267,10 @@ pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
     commit_ending(app, true);
 }
 
-/// A Layers panel row click commits the edit before selecting the row (#19595), whether or not
-/// it was the edited layer. A multi-row selection still behaves as a layer switch when it leaves
-/// the edited layer out.
-pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64]) {
-    let switches = selected.len() > 1 && app.ui.text_edit.as_ref().is_some_and(|ed| !selected.contains(&ed.layer));
+/// A plain Layers row click commits the edit (#19595). A toggle is a selection change, and a
+/// multi-row selection that leaves the edited layer out is a layer switch (#6483).
+pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64], toggle: bool) {
+    let switches = toggle || (selected.len() > 1 && app.ui.text_edit.as_ref().is_some_and(|ed| !selected.contains(&ed.layer)));
     commit_ending(app, !switches);
 }
 

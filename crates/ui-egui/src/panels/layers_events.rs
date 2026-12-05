@@ -684,10 +684,10 @@ fn select_param_ids(p: &Value) -> Vec<u64> {
 /// `Value::Null` params (and the fill layers that open a dialog) run as the menu item does.
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
     for (id, p) in actions {
-        // A row click commits even when it selects the layer already being edited (#5584); a
-        // multi-row selection that leaves the edited layer out is a layer switch (#6483).
+        // A plain row click commits (#19595); toggles and multi-row selections that leave the
+        // edited layer out are selection changes (#6483).
         if id == "layer.select" && app.ui.text_edit.is_some() {
-            crate::type_tool::commit_before_selecting(app, &select_param_ids(&p));
+            crate::type_tool::commit_before_selecting(app, &select_param_ids(&p), p.get("mode").and_then(Value::as_str) == Some("toggle"));
         }
         if id == "ui.maskTarget" {
             app.end_filter_mask_view();
