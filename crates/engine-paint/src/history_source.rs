@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use photocraft_color::ColorMode;
-use photocraft_doc::Document;
+use photocraft_doc::{ColorTable, Document, Layer};
+use photocraft_raster::Surface;
 use serde_json::Value;
 
 use crate::{DocState, EngineError, Result, history_source_cmds};
@@ -87,6 +88,46 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
         return Err(EngineError::Other("Could not use the history brush because the current bit depth does not match that of the history state.".into()));
     }
     Ok(())
+}
+
+/// The History Brush's source layer of an Indexed document, repainted with the current colour table
+/// after Image › Mode converted the document to Indexed Color again (#17840). Each source pixel
+/// keeps its palette index and takes that index's colour in `to`: the recorded index where it holds,
+/// else the nearest entry of the source's own table. An index past the end of `to` reads as black,
+/// and the flag says one was written. Pixels that were transparent stay as they are. `None` if
+/// either document has no colour table.
+pub fn indexed_with_current_table(source: &Document, layer: &Layer, to: &ColorTable) -> Option<(Surface, bool)> {
+    let from = source.color_table.as_ref()?;
+    let surface = layer.surface()?;
+    let fmt = surface.format();
+    let n = fmt.channels();
+    let alpha = fmt.alpha.then_some(n - 1);
+    let known = source.color_indices.as_ref().filter(|c| c.holds(layer.id, surface));
+    let mut cache = std::collections::HashMap::<[u8; 3], usize>::new();
+    let mut past_end = false;
+    let mut out = surface.clone();
+    for tc in source.bounds().tiles() {
+        let r = tc.rect().intersect(&source.bounds());
+        if r.is_empty() || !surface.has_tiles_in(r) {
+            continue;
+        }
+        let mut data = surface.read_region(r);
+        let indices = known.map(|c| c.indices.to_interleaved(r));
+        for (i, q) in data.chunks_exact_mut(n).enumerate() {
+            if alpha.is_some_and(|a| q[a] < 0.5) {
+                continue;
+            }
+            let key = [0, 1, 2].map(|c| (q[c].clamp(0.0, 1.0) * 255.0).round() as u8);
+            let index = match indices.as_ref().and_then(|v| v.get(i)) {
+                Some(&k) => usize::from(k),
+                None => *cache.entry(key).or_insert_with(|| from.nearest(key.map(|v| f32::from(v) / 255.0))),
+            };
+            past_end |= index >= to.colors.len();
+            q[..3].copy_from_slice(&to.rgb(index));
+        }
+        out.write_region(r, &data);
+    }
+    Some((out, past_end))
 }
 
 #[cfg(test)]
