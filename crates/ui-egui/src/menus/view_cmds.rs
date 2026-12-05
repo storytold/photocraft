@@ -26,6 +26,19 @@ use dispatch::is_enabled_with_engine;
 pub use dispatch::{checked, handles, invoke, is_enabled, leave_full_screen_without_document};
 pub use options::{persist, pixel_aspect_ratio, restore};
 
+pub(super) fn canvas_guides_only(app: &PhotocraftApp) -> bool {
+    let Some(active) = app.session.active() else { return false };
+    let guides = &active.doc.guides;
+    // Guides share one document list. As in Clear Selected Artboard Guides, a guide is
+    // associated with an artboard when its position falls strictly inside that board.
+    (!guides.vertical.is_empty() || !guides.horizontal.is_empty())
+        && !active.doc.layers.iter().filter_map(photocraft_doc::Layer::artboard).any(|board| {
+            let rect = board.rect;
+            guides.vertical.iter().any(|&x| f64::from(rect.x0) < x && x < f64::from(rect.x1))
+                || guides.horizontal.iter().any(|&y| f64::from(rect.y0) < y && y < f64::from(rect.y1))
+        })
+}
+
 /// View › Show flags (Photoshop defaults).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft::ui::contract::MemoProps)]
 #[serde(default)]

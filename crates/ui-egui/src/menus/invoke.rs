@@ -833,21 +833,27 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         }
         // View › Show › Guides masters Canvas Guides and Artboard Guides (#18533).
         "view.show.guides" => {
+            let canvas_only = super::view_cmds::canvas_guides_only(app);
             let show = &mut app.ui.view.show;
             let (canvas, artboard) = (show.canvas_guides, show.artboard_guides);
-            let (next_canvas, next_artboard) = match (canvas, artboard) {
-                (true, true) => (false, false),
-                (false, false) => (true, false),
-                (true, false) => (true, true),
-                (false, true) => (true, false),
+            let (next_canvas, next_artboard) = if canvas_only {
+                (!canvas, artboard)
+            } else {
+                match (canvas, artboard) {
+                    (true, true) => (false, false),
+                    (false, false) => (true, false),
+                    (true, false) => (true, true),
+                    (false, true) => (true, false),
+                }
             };
             show.canvas_guides = next_canvas;
             show.artboard_guides = next_artboard;
-            app.ui.extras.guides = next_canvas || next_artboard;
-            if next_canvas || next_artboard {
+            let shown = next_canvas || (!canvas_only && next_artboard);
+            app.ui.extras.guides = shown;
+            if shown {
                 app.ui.view.extras = true;
             }
-            Some(Ok(json!(next_canvas || next_artboard)))
+            Some(Ok(json!(shown)))
         }
         "edit.freeTransform"
         | "edit.transform.scale"
