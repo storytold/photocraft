@@ -175,6 +175,12 @@ pub fn merge_brush(base: &BrushSettings, patch: &Value, cmd: &str) -> Result<Bru
     if let Some(t) = tip {
         out.tip = t;
     }
+    if touches(&["tip"]) && !touches(&["tipName"]) {
+        out.tip_name = None;
+    }
+    if matches!(*out.tip, TipShape::Round) {
+        out.tip_name = None;
+    }
     if let Some(t) = dual_tip {
         out.dual_brush.tip = t;
     }
@@ -1399,7 +1405,8 @@ fn define_from_selection_with_renderer(
             return Err(crate::allocation::error("defining a brush from the selection", &error.to_string()));
         }
     }
-    let (brush, tw, th) = sampled_brush(cmd, &v, w, h)?;
+    let (mut brush, tw, th) = sampled_brush(cmd, &v, w, h)?;
+    brush.tip_name = Some(name.clone());
     upsert(s, BrushPreset { name: name.clone(), brush: brush.clone(), builtin: false, group: String::new(), folder: Vec::new(), captures: Default::default() });
     *s.tools.brush = brush;
     s.tools.current_preset = Some(name.clone());
@@ -1606,6 +1613,15 @@ pub fn brush_patch(old: &BrushSettings, new: &BrushSettings) -> Value {
     // one-axis delta would also overwrite the other axis through the legacy alias.
     if let Some(pose) = patch.get_mut("pose").and_then(Value::as_object_mut) {
         pose.remove("overrideTilt");
+    }
+    // Replacing the tip without naming `tipName` clears it in `merge_brush`, so keep an
+    // unchanged sampled tip name when switching between two tips that share one.
+    if !skip.0
+        && let Some(obj) = patch.as_object_mut()
+        && !obj.contains_key("tipName")
+        && let Some(name) = &new.tip_name
+    {
+        obj.insert("tipName".into(), json!(name));
     }
     patch
 }

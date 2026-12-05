@@ -80,7 +80,7 @@ fn the_suggested_name_is_the_tip_the_size_and_a_free_number() {
     h.run_steps(2);
     let tools = &h.state().session.tools;
     assert_eq!(tools.current_preset.as_deref(), Some("Hard Round"), "the tip is Hard Round again");
-    let suggested = brush_preset_dialog::suggested_name(&tools.presets, tools.current_preset.as_deref(), tools.brush.size);
+    let suggested = brush_preset_dialog::suggested_name(&tools.presets, &tools.brush);
     assert_eq!(suggested, "Hard Round 40 2", "the first free number after the taken one");
 }
 

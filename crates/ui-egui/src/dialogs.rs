@@ -843,6 +843,8 @@ pub mod blur_pins;
 pub mod brush_preset_dialog;
 #[cfg(test)]
 mod brush_preset_dialog_defaults_tests;
+#[cfg(test)]
+mod brush_preset_dialog_tip_name_tests;
 pub mod caf_ui;
 #[cfg(test)]
 mod calculations_preview_tests;
