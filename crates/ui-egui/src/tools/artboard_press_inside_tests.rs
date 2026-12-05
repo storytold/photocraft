@@ -132,3 +132,22 @@ fn a_quick_click_on_an_empty_part_of_a_board_leaves_no_press_behind() {
     assert_eq!(app.ui.tool, Tool::Move);
     assert!(!app.canvas_tools.mover.has_active_press(), "the click ended with its pass; the Move tool waits for no drag");
 }
+
+#[test]
+fn a_small_move_after_the_hand_over_moves_the_selected_pixels() {
+    let (mut app, board) = board();
+    let square = app.session.active().unwrap().doc.layer(board).and_then(|l| l.children()).and_then(|c| c.first()).map(|l| l.id).unwrap();
+    app.session.execute("layer.select", json!({"layer": square.0})).unwrap();
+    app.session.execute("select.rect", json!({"x": 150, "y": 150, "width": 60, "height": 60})).unwrap();
+    let selected = |app: &PhotocraftApp| app.session.active().unwrap().doc.selection.as_ref().map(|s| s.content_bounds()).unwrap();
+    let before = selected(&app);
+    // Two screen points: inside the host's click slop, which a Move tool press takes all the same.
+    let zoom = testing::view(&app).expect("the canvas was shown").zoom;
+    let (from, to) = ([330.0, 330.0], [330.0 + 2.0 / zoom, 330.0]);
+    let m = egui::Modifiers::NONE;
+    testing::press(&mut app, from, m);
+    testing::move_to(&mut app, to, m);
+    testing::release(&mut app, to, m);
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert!(selected(&app).x0 > before.x0, "the selected pixels moved right: {before:?} -> {:?}", selected(&app));
+}

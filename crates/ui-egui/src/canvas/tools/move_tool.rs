@@ -692,7 +692,10 @@ impl CanvasTool for MoveRun<'_> {
     /// A layer or pixel move takes every move from the press, so a move of a few pixels moves; its click is decided by
     /// [`MoveGesture::left_press`] alone.
     fn takes_every_move(&self) -> bool {
-        self.state.run.as_ref().is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels))
+        // A press another tool handed over (the Artboard tool's) is the Move tool's own press waiting for its first
+        // move, so it takes every move too; Rotate View's pending press keeps the host's drag threshold.
+        let handed_over = self.state.pending_drag.as_ref().is_some_and(|pending| !pending.resets_rotation);
+        handed_over || self.state.run.as_ref().is_some_and(|run| matches!(run.kind, Kind::Layers | Kind::Pixels))
     }
 
     fn command_form(&self) -> ToolPath {
