@@ -136,7 +136,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, command: &str, name: &str) {
         "edit.defineCustomShape" => fields.set("path", name),
         _ => fields.set("name", name),
     }
-    let rows = build(app);
+    let mut rows = build(app);
+    if command == "edit.defineCustomShape" {
+        rows.insert(0, crate::filter_dialog::custom_shape_preview_row(app, Some(name)));
+    }
     let key = command.to_owned();
     let title = title(command);
     crate::dialogs::params::open_param(app, command, fields, Value::Null, move |fields: &mut DialogFields| {
@@ -194,7 +197,12 @@ fn command_params(app: &PhotocraftApp, result: &ParamResult) -> Option<Value> {
     let name = f.text("name").unwrap_or_default().to_string();
     let round1 = |v: f64| (v * 10.0).round() / 10.0;
     let params = match key {
-        "edit.defineCustomShape" => json!({"path": f.text("path").unwrap_or_default(), "name": name}),
+        // This family also confirms the Edit menu's dialog, which leaves path resolution to
+        // the command. Only the Pen opener supplies an explicit path; do not invent an empty name.
+        "edit.defineCustomShape" => match f.text("path") {
+            Some(path) => json!({"path": path, "name": name}),
+            None => json!({"name": name}),
+        },
         "path.toSelection" => {
             let has_selection = app.session.active().is_some_and(|st| st.doc.selection.is_some());
             let mode = f.text("mode").filter(|_| has_selection).unwrap_or("replace");

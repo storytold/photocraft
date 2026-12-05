@@ -63,13 +63,13 @@ pub(crate) enum ToolCommand {
     BackgroundEraser,
     #[command(label = "Magic Eraser Tool", icon = "eraser_magic", kind = "tool", group = "E", default = "E", alias = "tools.select.magicEraser")]
     MagicEraser,
-    #[command(label = "Gradient Tool", icon = "gradient", kind = "tool", group = "G", default = "G", alias = "tools.select.gradient")]
+    #[command(label = "Gradient Tool", icon = "gradient-tool", kind = "tool", group = "G", default = "G", alias = "tools.select.gradient")]
     Gradient,
     #[command(label = "Paint Bucket Tool", icon = "paint_bucket", kind = "tool", group = "G", default = "G", alias = "tools.select.paintBucket")]
     PaintBucket,
     #[command(label = "Horizontal Type Tool", icon = "type", kind = "tool", group = "T", default = "T", alias = "tools.select.type")]
     Type,
-    #[command(label = "Vertical Type Tool", icon = "type", kind = "tool", group = "T", default = "T", alias = "tools.select.verticalType")]
+    #[command(label = "Vertical Type Tool", icon = "type-vertical", kind = "tool", group = "T", default = "T", alias = "tools.select.verticalType")]
     VerticalType,
     #[command(label = "Horizontal Type Mask Tool", icon = "type_mask", kind = "tool", group = "T", default = "T", alias = "tools.select.horizontalTypeMask")]
     HorizontalTypeMask,
@@ -114,6 +114,8 @@ pub(crate) enum ToolCommand {
     Sharpen,
     #[command(label = "Smudge Tool", icon = "pointer", kind = "tool", group = "tools", alias = "tools.select.smudge")]
     Smudge,
+    #[command(label = "Adjustment Brush Tool", icon = "adjustment_layer", kind = "tool", group = "tools", alias = "tools.select.adjustmentBrush")]
+    AdjustmentBrush,
     #[command(label = "Dodge Tool", icon = "lollipop", kind = "tool", group = "O", default = "O", alias = "tools.select.dodge")]
     Dodge,
     #[command(label = "Burn Tool", icon = "flame", kind = "tool", group = "O", default = "O", alias = "tools.select.burn")]
@@ -218,6 +220,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::Blur => ToolCommand::Blur,
         Tool::Sharpen => ToolCommand::Sharpen,
         Tool::Smudge => ToolCommand::Smudge,
+        Tool::AdjustmentBrush => ToolCommand::AdjustmentBrush,
         Tool::Dodge => ToolCommand::Dodge,
         Tool::Burn => ToolCommand::Burn,
         Tool::Sponge => ToolCommand::Sponge,
@@ -293,6 +296,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::Blur => Tool::Blur,
         ToolCommand::Sharpen => Tool::Sharpen,
         ToolCommand::Smudge => Tool::Smudge,
+        ToolCommand::AdjustmentBrush => Tool::AdjustmentBrush,
         ToolCommand::Dodge => Tool::Dodge,
         ToolCommand::Burn => Tool::Burn,
         ToolCommand::Sponge => Tool::Sponge,
@@ -344,12 +348,23 @@ pub(crate) fn slots(toolbar: &ToolbarCustomization) -> Vec<ToolSlot<Tool>> {
 ///
 /// [`PrefsStore::catalog_rev`]: photocraft_engine::prefs::PrefsStore::catalog_rev
 ///
-/// It also holds the rail's remembered tools, written only when they change, so the rail's key stays while they do.
+/// It also holds the rail's remembered tools, written only when they change, so the rail's key stays while they do, and
+/// the Extra Tools slot of the same revision.
 #[derive(Default)]
-pub(crate) struct ToolbarSlots(std::cell::RefCell<Option<(u64, RailSlots)>>, std::cell::RefCell<Option<Remembered>>);
+pub(crate) struct ToolbarSlots(
+    std::cell::RefCell<Option<(u64, RailSlots)>>,
+    std::cell::RefCell<Option<Remembered>>,
+    std::cell::RefCell<Option<(u64, RailExtras)>>,
+);
 
 /// The rail's slots, shared by the readers of one catalog revision.
 pub(crate) type RailSlots = std::sync::Arc<Tracked<Vec<ToolSlot<Tool>>>>;
+
+/// The Extra Tools slot, shared by the readers of one catalog revision.
+pub(crate) type RailExtras = std::sync::Arc<Tracked<ToolSlot<Tool>>>;
+
+/// The id of the Extra Tools slot, which keys its last-used tool: past every id [`slots`] gives.
+pub(crate) const EXTRAS_SLOT: SlotId = SlotId::MAX - 1;
 
 /// The tool each slot showed last, as the rail reads it.
 pub(crate) type Remembered = std::sync::Arc<Tracked<LastUsed<Tool>>>;
@@ -362,6 +377,22 @@ impl ToolbarSlots {
             Some((rev, slots)) if *rev == prefs.catalog_rev() => slots.clone(),
             _ => {
                 let built: RailSlots = std::sync::Arc::new(Tracked::new(slots(&prefs.get().toolbar)));
+                *held = Some((prefs.catalog_rev(), built.clone()));
+                built
+            }
+        }
+    }
+
+    /// The Extra Tools slot of `prefs`' toolbar layout: its extra tools in order ([`extra_tools`]).
+    ///
+    /// [`extra_tools`]: super::toolbar::extra_tools
+    pub(crate) fn extras(&self, prefs: &photocraft_engine::prefs::PrefsStore) -> RailExtras {
+        let mut held = self.2.borrow_mut();
+        match &*held {
+            Some((rev, extras)) if *rev == prefs.catalog_rev() => extras.clone(),
+            _ => {
+                let tools = super::toolbar::extra_tools(&prefs.get().toolbar).into_iter().map(rail_tool).collect();
+                let built: RailExtras = std::sync::Arc::new(Tracked::new(ToolSlot::new(EXTRAS_SLOT, tools)));
                 *held = Some((prefs.catalog_rev(), built.clone()));
                 built
             }

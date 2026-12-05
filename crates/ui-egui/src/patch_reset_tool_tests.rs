@@ -76,7 +76,7 @@ fn rows() -> Vec<Row> {
                 assert!(o.zoom_scrubby, "Scrubby Zoom goes back to on");
             },
             after_reset_all: |o| {
-                assert!(o.zoom_in, "Reset All Tools gives Zoom In");
+                assert!(!o.zoom_in, "Reset All Tools keeps Zoom Out");
                 assert!(o.zoom_scrubby);
             },
         },

@@ -13,7 +13,15 @@ fn checker() -> Pattern {
     s.fill_rect(Rect::new(0, 0, 8, 8), &[0.8, 0.8, 0.8, 1.0]);
     s.fill_rect(Rect::new(0, 0, 4, 4), &[0.2, 0.4, 0.9, 1.0]);
     s.fill_rect(Rect::new(4, 4, 8, 8), &[0.2, 0.4, 0.9, 1.0]);
-    Pattern { id: "059289fb-0000-4000-8000-000000000001".into(), name: "Checker".into(), width: 8, height: 8, surface: s }
+    Pattern {
+        id: "059289fb-0000-4000-8000-000000000001".into(),
+        name: "Checker".into(),
+        width: 8,
+        height: 8,
+        source_mode: None,
+        source_table: None,
+        surface: s,
+    }
 }
 
 fn doc(mode: ColorMode, depth: SampleType) -> Document {
@@ -31,6 +39,12 @@ fn max_diff(d: &Document, back: &Document) -> f32 {
     let want = photocraft_compose::flatten(d).px.iter().map(|p| photocraft_raster::to_rgba(&fmt, &photocraft_raster::from_rgba(&fmt, *p))).collect::<Vec<_>>();
     let got = photocraft_compose::flatten(back);
     want.iter().zip(&got.px).flat_map(|(p, q)| p.iter().zip(q).map(|(u, v)| (u - v).abs())).fold(0.0, f32::max)
+}
+
+/// How far a reopened pattern fill may differ: CMYK goes through its profile both ways, and the
+/// trilinear Lab tables of craft-libs#4055 drift a little more there.
+fn limit(mode: ColorMode) -> f32 {
+    if mode == ColorMode::Cmyk { 0.025 } else { 0.02 }
 }
 
 #[test]
@@ -54,7 +68,7 @@ fn pattern_fill_survives_psd_and_layered_tiff_in_every_mode() {
                     .unwrap_or_else(|| panic!("{mode:?}/{depth:?} {path}: layers {names:?}, warnings {:?}", r.warnings));
                 assert!(matches!(l.content, LayerContent::Fill(Fill::Pattern { .. })), "{mode:?}/{depth:?} {path}");
                 let diff = max_diff(&d, &back);
-                assert!(diff < 0.02, "{mode:?}/{depth:?} {path}: the reopened pattern fill differs by {diff}");
+                assert!(diff < limit(mode), "{mode:?}/{depth:?} {path}: the reopened pattern fill differs by {diff}");
             }
         }
     }
@@ -79,6 +93,6 @@ fn vector_masked_pattern_fill_survives_psd() {
         assert!(matches!(l.content, LayerContent::Fill(Fill::Pattern { .. })), "{mode:?}: reopened as a pattern fill");
         assert!(l.vector_mask.is_some(), "{mode:?}: keeps its vector mask");
         let diff = max_diff(&d, &back);
-        assert!(diff < 0.02, "{mode:?}: the reopened layer differs by {diff}");
+        assert!(diff < limit(mode), "{mode:?}: the reopened layer differs by {diff}");
     }
 }

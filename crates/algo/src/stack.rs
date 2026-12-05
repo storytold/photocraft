@@ -2,7 +2,7 @@
 //! statistic across N aligned images, e.g. median to remove passers-by or mean to reduce noise.
 //!
 //! Inputs are straight RGBA buffers of equal size. Only samples with alpha > 0 contribute; the
-//! output alpha is the largest input alpha. Moments use the population definitions; skewness and
+//! output is opaque wherever one does. Moments use the population definitions; skewness and
 //! kurtosis are standardised (kurtosis is excess-free, a normal sample gives ≈ 3), scaled into
 //! 0..=1 for display; entropy is the Shannon entropy (bits) of the 8-bit values over log2(N).
 
@@ -239,7 +239,6 @@ fn combine_with(layers: &[Vec<[f32; 4]>], f: impl Fn(&mut [f32], &mut EntropyScr
         for (j, o) in outs.iter_mut().enumerate() {
             let i = base + j;
             let mut k = 0;
-            let mut alpha = 0.0f32;
             for l in layers {
                 if let Some(p) = l.get(i)
                     && p[3] > 0.0
@@ -248,16 +247,15 @@ fn combine_with(layers: &[Vec<[f32; 4]>], f: impl Fn(&mut [f32], &mut EntropyScr
                         samples[c][k] = p[c];
                     }
                     k += 1;
-                    alpha = alpha.max(p[3]);
                 }
             }
-            if alpha <= 0.0 {
+            if k == 0 {
                 continue;
             }
             for c in 0..3 {
                 o[c] = f(&mut samples[c][..k], &mut scratch);
             }
-            o[3] = alpha;
+            o[3] = 1.0;
         }
     });
     out
@@ -265,3 +263,7 @@ fn combine_with(layers: &[Vec<[f32; 4]>], f: impl Fn(&mut [f32], &mut EntropyScr
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "stack_result_alpha_tests.rs"]
+mod stack_result_alpha_tests;

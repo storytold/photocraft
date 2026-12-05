@@ -18,7 +18,8 @@ craft-psd = { workspace = true }
 craft-plist = { workspace = true }
 # No `system` feature: fontique's system backend links fontconfig on Linux. The installed fonts
 # come from the craft font Catalog; the bundled fonts are always registered (native + web).
-craft = { workspace = true, default-features = false, features = ["font-catalog", "font-manager"] }
+craft-font-catalog = { workspace = true }
+craft-font-manager = { workspace = true }
 parley = { version = "0.11", default-features = false, features = ["std"] }
 skrifa = "0.47"
 flate2 = { workspace = true }
@@ -33,7 +34,7 @@ base64 = "0.23"
 # The Catalog's system listing (CoreText, DirectWrite and fontconfig files) is native only too.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 parley = { version = "0.11", default-features = false, features = ["std", "complex-scripts"] }
-craft = { workspace = true, default-features = false, features = ["font-catalog-system"] }
+craft-font-catalog = { workspace = true, features = ["system"] }
 rayon = { workspace = true }
 
 [build-dependencies]

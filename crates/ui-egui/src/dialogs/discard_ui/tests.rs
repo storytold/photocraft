@@ -228,7 +228,7 @@ fn docs_left(h: &Prompted) -> Option<usize> {
 
 /// Whether the question is on the dialog host.
 fn question_open(h: &Prompted) -> bool {
-    h.state().framework.dialogs.is_open::<UnsavedChangesDialog>()
+    h.state().framework.dialogs.is_open::<HostedUnsavedChangesDialog>()
 }
 
 /// The open question's host id.

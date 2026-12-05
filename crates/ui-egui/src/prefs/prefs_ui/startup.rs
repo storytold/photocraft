@@ -1,3 +1,6 @@
+use photocraft_engine::prefs::SavedPrefsExt;
+use photocraft_engine::preset_store::PresetStoreExt;
+
 use super::{JobEvent, JobOutcome, PhotocraftApp, Started, Value, json, prefs};
 
 /// View › Rulers follows `unitsAndRulers.showRulers` when the preference changes (at launch, from
@@ -29,6 +32,13 @@ pub fn load(app: &mut PhotocraftApp) {
     }
     app.prefs_rt.loaded = true;
     let reset = adopt_stored(app);
+    // This is the launch: the settings read only then take effect for the run (the undo keys, #14319).
+    // A later merge from another instance goes through `set_saved_prefs` and leaves them alone.
+    app.session.prefs.launch();
+    #[cfg(target_arch = "wasm32")]
+    {
+        app.prefs_rt.saved_colors = Some(app.session.prefs().tool_colors.0.clone());
+    }
     // Applies Memory Usage and the scratch disks even when the stored preferences were reset.
     app.session.apply_prefs();
     crate::dock::restore(app);
@@ -220,7 +230,7 @@ pub(super) fn presets_store(app: &mut PhotocraftApp) {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => app.services.preset_store = None,
         }
     }
-    if let Some(w) = app.session.preset_store.as_mut().map(|s| s.take_warnings()).and_then(|w| w.into_iter().next()) {
+    if let Some(w) = app.session.preset_store_mut().map(|s| s.take_warnings()).and_then(|w| w.into_iter().next()) {
         app.ui.status = w;
     }
 }
