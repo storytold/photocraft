@@ -641,6 +641,14 @@ impl PhotocraftMcp {
         }
         for route in tool_router.map.values_mut() {
             let mut schema = (*route.attr.input_schema).clone();
+            if route.attr.name == "doc_export" {
+                // The handler requires a path, but shares the optional-path save parameters.
+                schema["properties"]["path"] = json!({
+                    "type": "string",
+                    "description": "Export destination beneath the configured automation write root: relative (forward slashes) or absolute within that root. The extension selects the format by default."
+                });
+                schema.insert("required".into(), json!(["path"]));
+            }
             strict_schema(&mut schema);
             route.attr.input_schema = Arc::new(schema);
         }
@@ -954,7 +962,7 @@ impl PhotocraftMcp {
         self.save_impl(p).await
     }
 
-    #[tool(description = "Export the document to another format (same as doc_save with an explicit path/format).")]
+    #[tool(description = "Export the document to an explicit path. The extension selects the format unless overridden with `format` in headless mode.")]
     async fn doc_export(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         if p.path.is_none() {
             return Ok(fail("doc_export needs `path`"));
