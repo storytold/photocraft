@@ -140,11 +140,18 @@ fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerP
     let Some(l) = doc.layer(id) else { return };
     let m = egui_mods(mods);
     if mods.cmd || mods.ctrl {
+        // An artboard has no pixels of its own to load: Ctrl+click on its tile toggles it in the selected layers, as a
+        // Ctrl+click on its name does (#20363). With Shift or Alt it keeps loading nothing (not measured).
+        if part == LayerPart::Pixels && l.artboard().is_some() {
+            if !mods.shift && !mods.alt {
+                actions.push(("layer.select".into(), json!({"layer": id.0, "mode": "toggle"})));
+            }
+            return;
+        }
         let params = match part {
             LayerPart::LayerMask | LayerPart::VectorMask => mask_kind(part).map(|k| crate::mask_thumbs_ui::load_params(l, k, mods)),
             LayerPart::FrameShape if l.frame.is_some() => Some(crate::mask_thumbs_ui::load_params(l, MaskKind::Vector, mods)),
-            // A group's folder icon has no pixels of its own to load (#16785); its masks load above. (An artboard row
-            // shows no such thumbnail.)
+            // A group's folder icon has no pixels of its own to load (#16785); its masks load above.
             LayerPart::Pixels | LayerPart::FrameShape if !doc.is_background(id) && !l.is_group() => {
                 Some(json!({"channel": "transparency", "layer": id.0, "operation": craft::behavior::geometry::SelectionOperation::from_mods(mods).name()}))
             }
@@ -165,6 +172,18 @@ fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerP
         // Alt-click the layer thumbnail: fit the layer on screen, as Photoshop does.
         actions.push(("layer.select".into(), json!({"layer": id.0, "mode": "replace"})));
         actions.push(("view.fitLayersOnScreen".into(), Value::Null));
+    }
+}
+
+fn add_frame_content_selection(frame: Option<&Layer>, selection: &[LayerId], actions: &mut Vec<Action>) {
+    if let Some(frame) = frame.filter(|layer| layer.frame.is_some())
+        && let Some(child) = frame.children().and_then(|children| children.first())
+    {
+        let mut selected = selection.to_vec();
+        selected.extend([frame.id, child.id].into_iter().filter(|candidate| !selection.contains(candidate)));
+        if selected.len() != selection.len() {
+            selection_actions(SelectionChange::Set(selected), selection, actions);
+        }
     }
 }
 
@@ -193,6 +212,16 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                 SelectionChange::Set(ids) if ids.len() == 1 => ids.first().copied(),
                 _ => None,
             };
+            if select.part == Some(LayerPart::FrameContent)
+                && select.mods == Mods::default()
+                && let Some(frame) = single.and_then(|id| layer(&id))
+                && frame.frame.is_some()
+                && frame.children().is_some_and(|children| !children.is_empty())
+            {
+                // The frame tool selects the child here. A queued row selection would target the frame again.
+                target_on_click(app, frame, active == Some(frame.id), select.part, actions);
+                return;
+            }
             selection_actions(select.change, selection, actions);
             let Some(id) = single else { return };
             let Some(l) = layer(&id) else { return };
@@ -215,6 +244,9 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
         }
         LayersEvent::FxOpen { layer, open, all, .. } => {
             actions.push(("layer.setEffectsExpanded".into(), json!({"layer": layer.0, "expanded": open, "all": all})));
+        }
+        LayersEvent::ThumbClick { layer: id, part: LayerPart::FrameContent, mods, .. } if (mods.cmd || mods.ctrl) && !mods.shift && !mods.alt => {
+            add_frame_content_selection(layer(&id), selection, actions);
         }
         LayersEvent::Rename { layer, text, .. } => {
             actions.push(("layer.renameLayer".into(), json!({"layer": layer.0, "name": text})));
@@ -758,6 +790,10 @@ mod vector_mask_alt_click_tests;
 #[cfg(test)]
 #[path = "layers_mask_menu_tests.rs"]
 mod layers_mask_menu_tests;
+
+#[cfg(test)]
+#[path = "../layers_frame_content_click_tests.rs"]
+mod layers_frame_content_click_tests;
 
 #[cfg(test)]
 #[path = "layers_lock_board_tool_tests.rs"]
