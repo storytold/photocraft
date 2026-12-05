@@ -153,12 +153,23 @@ pub(crate) enum Place {
     Between(usize),
 }
 
+/// Where a drag picked its tool up: the list, the group and the entry (for a group, the entry of the tool naming it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Source {
+    pub(crate) side: Side,
+    pub(crate) group: usize,
+    pub(crate) index: usize,
+}
+
 /// One move: what, to which list, where. Drags and the `move` field both end here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Move {
     pub(crate) grab: Grab,
     pub(crate) to: Side,
     pub(crate) place: Place,
+    /// Where a drag picked the tool up; `None` for the `move` field, which finds the tool by name. The lists set over
+    /// the control channel may hold a tool twice, and a drag moves the row it took, not the first of that name.
+    pub(crate) from: Option<Source>,
 }
 
 impl Move {
@@ -187,7 +198,7 @@ impl Move {
             (None, Some(before)) => Place::Between(position(before).ok_or("field `move`: `before` takes a group position")?),
             _ => return Err("field `move` needs either `into` or `before`".into()),
         };
-        Ok(Move { grab, to, place })
+        Ok(Move { grab, to, place, from: None })
     }
 }
 
@@ -207,15 +218,29 @@ impl ToolLists {
     /// Makes `mv`; an error says why it cannot be made and changes nothing. A group lands only between groups. The
     /// group a move empties goes; a group that was empty before stays.
     pub(crate) fn apply(&mut self, mv: &Move) -> Result<(), String> {
-        let Move { grab, to, place } = mv;
+        let Move { grab, to, place, from } = mv;
         let (Grab::Tool(name) | Grab::Group(name)) = grab;
         if matches!((grab, place), (Grab::Group(_), Place::Into { .. })) {
             return Err("a group lands only between groups".into());
         }
-        let found = [Side::Toolbar, Side::Extras].into_iter().find_map(|side| {
-            self.side(side).iter().enumerate().find_map(|(group, tools)| tools.iter().position(|tool| same_tool(tool, name)).map(|index| (side, group, index)))
-        });
-        let Some((from, group, index)) = found else { return Err(format!("`{name}` is in neither list")) };
+        let found = match from {
+            Some(Source { side, group, index }) => {
+                let there = self.side(*side).get(*group).and_then(|tools| tools.get(*index)).is_some_and(|tool| same_tool(tool, name));
+                there.then_some((*side, *group, *index))
+            }
+            None => [Side::Toolbar, Side::Extras].into_iter().find_map(|side| {
+                self.side(side)
+                    .iter()
+                    .enumerate()
+                    .find_map(|(group, tools)| tools.iter().position(|tool| same_tool(tool, name)).map(|index| (side, group, index)))
+            }),
+        };
+        let Some((from, group, index)) = found else {
+            return Err(match from {
+                Some(_) => format!("`{name}` is no longer where the drag picked it up"),
+                None => format!("`{name}` is in neither list"),
+            });
+        };
         let fits = match *place {
             Place::Into { group, index } => self.side(*to).get(group).is_some_and(|tools| index <= tools.len()),
             Place::Between(before) => before <= self.side(*to).len(),
@@ -296,14 +321,15 @@ impl Entries {
         Entries { entries, groups: groups.len() }
     }
 
-    /// What a drag of the row at `at` picks up: its tool, or for a group's foot the group (named by its first tool).
-    fn grab(&self, at: usize, groups: &[Vec<String>]) -> Option<Grab> {
+    /// What a drag of the row at `at` picks up, with the group and entry it sits at: its tool, or for a group's foot the
+    /// group (named by its first tool).
+    fn grab(&self, at: usize, groups: &[Vec<String>]) -> Option<(Grab, usize, usize)> {
         let name = |group: usize, index: usize| groups.get(group)?.get(index).cloned();
         match *self.entries.get(at)? {
-            Entry::Tool { group, index, .. } => name(group, index).map(Grab::Tool),
+            Entry::Tool { group, index, .. } => name(group, index).map(|name| (Grab::Tool(name), group, index)),
             Entry::Empty => None,
             Entry::Foot { group, .. } => self.entries.iter().find_map(|entry| match *entry {
-                Entry::Tool { group: of, index, .. } if of == group => name(group, index).map(Grab::Group),
+                Entry::Tool { group: of, index, .. } if of == group => name(group, index).map(|name| (Grab::Group(name), group, index)),
                 _ => None,
             }),
         }
@@ -322,20 +348,13 @@ impl Entries {
         }
     }
 
-    /// The rows of the tools `grab` picks up.
-    fn of_grab(&self, grab: &Grab) -> Vec<usize> {
-        let named = |tool: Tool, name: &str| Tool::from_name(name) == Some(tool);
-        let group = match grab {
-            Grab::Tool(_) => None,
-            Grab::Group(name) => self.entries.iter().find_map(|entry| match *entry {
-                Entry::Tool { group, tool, .. } if named(tool, name) => Some(group),
-                _ => None,
-            }),
-        };
+    /// The rows of the tools a drag from group `group`, entry `index` picks up: that row for a tool, the whole group for
+    /// a group.
+    fn of_grab(&self, grab: &Grab, (group, index): (usize, usize)) -> Vec<usize> {
         (0..self.entries.len())
             .filter(|&at| match (self.entries[at], grab) {
-                (Entry::Tool { tool, .. }, Grab::Tool(name)) => named(tool, name),
-                (Entry::Tool { group: of, .. }, Grab::Group(_)) => Some(of) == group,
+                (Entry::Tool { group: of, index: entry, .. }, Grab::Tool(_)) => (of, entry) == (group, index),
+                (Entry::Tool { group: of, .. }, Grab::Group(_)) => of == group,
                 _ => false,
             })
             .collect()
@@ -382,6 +401,8 @@ fn name(tool: Tool) -> &'static str {
 #[derive(Clone, Debug)]
 struct Carried {
     from: Side,
+    /// The group and entry the drag picked up.
+    at: (usize, usize),
     grab: Grab,
 }
 
@@ -403,7 +424,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
     let carried = drag::active::<Carried>(ui.ctx()).filter(|carried| carried.from == side);
     // The group being dragged out of this list draws dimmed until the drop.
     let dragged = match carried.as_deref() {
-        Some(Carried { grab: grab @ Grab::Group(_), .. }) => shown.of_grab(grab),
+        Some(Carried { grab: grab @ Grab::Group(_), at, .. }) => shown.of_grab(grab, *at),
         _ => Vec::new(),
     };
     let ink = |at: usize| match side {
@@ -411,7 +432,9 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
         Side::Extras => RowInk::Muted,
         Side::Toolbar => RowInk::Normal,
     };
-    let grabs: Vec<Option<Grab>> = (0..shown.entries.len()).map(|at| shown.grab(at, groups)).collect();
+    let grabs: Vec<Option<(Grab, usize, usize)>> = (0..shown.entries.len()).map(|at| shown.grab(at, groups)).collect();
+    let grab_at = |row: usize| grabs.get(row).and_then(Option::as_ref);
+    let source = |group: usize, index: usize| Some(Source { side, group, index });
     let payloads = grabs.clone();
     // A tool lands on any line, a group only between groups.
     let lands = |grab: Option<&Grab>, insert: usize| match grab {
@@ -431,13 +454,15 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
         .reorder(ReorderRule::new())
         .can_drag(|key| grabs.get(*key).is_some_and(Option::is_some))
         .accepts(|drag: &ListDrag<usize>, _, insert| {
-            let takes = lands(grabs.get(drag.grabbed).and_then(Option::as_ref), insert);
+            let takes = lands(grab_at(drag.grabbed).map(|(grab, ..)| grab), insert);
             if takes {
                 over.set(Some((drag.grabbed, insert)));
             }
             takes
         })
-        .drag_payload(move |drag: &ListDrag<usize>| payloads.get(drag.grabbed).cloned().flatten().map(|grab| Carried { from: side, grab }))
+        .drag_payload(move |drag: &ListDrag<usize>| {
+            payloads.get(drag.grabbed).cloned().flatten().map(|(grab, group, index)| Carried { from: side, at: (group, index), grab })
+        })
         .takes_drop(DropKind::new(DropPlace::Between, |carried: &Carried, at: &DropAt<usize>| match at {
             DropAt::Gap { insert, .. } => carried.from != side && lands(Some(&carried.grab), *insert),
             _ => false,
@@ -454,7 +479,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
     }
     if let Some(carried) = carried.as_deref() {
         let tools: Vec<(Tool, egui::Rect)> = shown
-            .of_grab(&carried.grab)
+            .of_grab(&carried.grab, carried.at)
             .into_iter()
             .filter_map(|at| match (shown.entries[at], out.shown.iter().find(|row| row.key == at)) {
                 (Entry::Tool { tool, .. }, Some(row)) => Some((tool, row.rect)),
@@ -468,11 +493,13 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
             let from = after.keys.first().copied()?;
             // `to` counts the rows without the moved one; the line it was dropped on counts it.
             let insert = if after.to >= from { after.to + 1 } else { after.to };
-            Some(Move { grab: grabs.get(after.key).cloned().flatten()?, to: side, place: shown.place(insert) })
+            let (grab, group, index) = grab_at(after.key)?.clone();
+            Some(Move { grab, to: side, place: shown.place(insert), from: source(group, index) })
         }
         CollectionEvent::Dropped { at: DropAt::Gap { insert, .. }, payload, .. } => {
             let carried = payload.get::<Carried>()?;
-            Some(Move { grab: carried.grab.clone(), to: side, place: shown.place(insert) })
+            let (group, index) = carried.at;
+            Some(Move { grab: carried.grab.clone(), to: side, place: shown.place(insert), from: Some(Source { side: carried.from, group, index }) })
         }
         _ => None,
     });
@@ -483,9 +510,9 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
         let released = ui.input(|input| input.pointer.primary_released());
         let beside = |&(grabbed, insert): &(usize, usize)| insert == grabbed || insert == grabbed + 1;
         let (grabbed, insert) = over.get().filter(|spot| released && carried.is_some() && beside(spot))?;
-        let grab = grabs.get(grabbed).cloned().flatten()?;
+        let (grab, group, index) = grab_at(grabbed)?.clone();
         let place = shown.place(insert);
-        matches!((&grab, place), (Grab::Tool(_), Place::Between(_))).then_some(Move { grab, to: side, place })
+        matches!((&grab, place), (Grab::Tool(_), Place::Between(_))).then(|| Move { grab, to: side, place, from: source(group, index) })
     })
 }
 

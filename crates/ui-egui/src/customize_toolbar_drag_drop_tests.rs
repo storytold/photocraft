@@ -174,6 +174,28 @@ fn a_tool_dropped_just_beside_itself_at_its_groups_edge_leaves_the_group() {
     assert_eq!(lists(&h), before);
 }
 
+/// The lists set over the control channel may hold a tool twice; a drag moves the row it took, not the first of that
+/// name (CodeRabbit on #20046).
+#[test]
+fn a_drag_moves_the_row_it_took_when_a_tool_is_listed_twice() {
+    let mut h = harness();
+    let id = open(&mut h);
+    let target = json!(id.value().to_string());
+    let reply = call(&mut h, "ui.dialog.set", json!({"dialog": target, "field": "toolbar", "value": [["Lasso"], ["Lasso", "Brush"]]}));
+    assert!(reply.get("error").is_none() && reply["ok"] != false, "{reply}");
+    h.run_steps(4);
+    let shown = name(Tool::Lasso);
+    let mut rows: Vec<Rect> = h.query_all_by(move |node| node.label().is_some_and(|label| label == shown)).map(|node| node.rect()).collect();
+    rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert_eq!(rows.len(), 2, "both Lasso rows are shown");
+    // The second Lasso, out of the group it shares with Brush, into the empty Extra Tools list.
+    let (from, to) = (rows[1].center(), extras_top(&h));
+    drag(&mut h, from, to);
+    let after = lists(&h);
+    assert_eq!(after.toolbar, [group(&["Lasso"]), group(&["Brush"])], "the second Lasso left, the first stayed");
+    assert_eq!(after.extras, [group(&["Lasso"])]);
+}
+
 #[test]
 fn tools_cross_between_the_lists_into_an_empty_extra_tools_list_and_back() {
     let mut h = harness();
