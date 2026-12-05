@@ -11,7 +11,6 @@ use photocraft_doc::effects::GradientInterpolation;
 use photocraft_doc::{Color, Effect, Fill, Gradient, Layer, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
 
 use super::{Group, Named, always, bad, edit_groups, find, group_index, req_str, str_param, unique_name};
 use crate::commands::CommandSpec;
@@ -767,27 +766,38 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "preset": g.name}))
 }
 
-/// Reuse the ordinary alpha/mask hit test, adding type bounds and visible Fill alpha for drops.
+/// Find the uppermost visible content at the drop point, including the interior of type bounds.
 fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
-    let hits: HashSet<_> = photocraft_paint::pick_cmds::layers_at(doc, x, y).into_iter().collect();
     doc.walk().into_iter().rev().find_map(|(path, _, layer)| {
         if !(1..=path.len()).all(|depth| doc.layer_at(&path[..depth]).is_some_and(|ancestor| ancestor.visible && ancestor.opacity > 0.0)) {
             return None;
         }
-        if !hits.contains(&layer.id) {
-            let LayerContent::Text(text) = &layer.content else { return None };
-            let in_type = text.cache.as_ref().is_some_and(|surface| photocraft_compose::bounds::content_bounds(surface).contains(x, y));
-            let in_board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|top| top.artboard()).is_none_or(|board| board.rect.contains(x, y));
-            let in_mask = layer.mask.as_ref().is_none_or(|mask| mask.value(x, y) > 0.0);
-            return (in_type && in_board && in_mask).then_some(layer.id);
+        let board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|top| top.artboard());
+        if board.is_some_and(|board| !board.rect.contains(x, y)) {
+            return None;
         }
-        if let LayerContent::Fill(fill @ Fill::Gradient { .. }) = &layer.content {
-            let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
-            let frame = photocraft_compose::fill_frame(layer, doc.bounds());
-            let pixel = photocraft_compose::gradient_fill::render(fill, at, frame);
-            return pixel.first().is_some_and(|rgba| rgba[3] > 0.0).then_some(layer.id);
+        if layer.artboard().is_some() {
+            return Some(layer.id);
         }
-        Some(layer.id)
+        if layer.mask.as_ref().is_some_and(|mask| mask.value(x, y) <= 0.0) {
+            return None;
+        }
+        let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
+        let hit = match &layer.content {
+            LayerContent::Group(_) | LayerContent::Adjustment(_) => false,
+            LayerContent::Text(text) => text.cache.as_ref().is_some_and(|surface| photocraft_compose::bounds::content_bounds(surface).contains(x, y)),
+            LayerContent::Fill(fill @ Fill::Gradient { .. }) => {
+                let frame = photocraft_compose::fill_frame(layer, doc.bounds());
+                photocraft_compose::gradient_fill::render(fill, at, frame).first().is_some_and(|rgba| rgba[3] > 0.0)
+            }
+            LayerContent::Fill(_) => true,
+            _ => layer.surface().is_some_and(|surface| {
+                let mut pixel = [[0.0; 4]; 1];
+                surface.read_rgba_into(at, &mut pixel);
+                pixel[0][3] > 0.0
+            }),
+        };
+        hit.then_some(layer.id)
     })
 }
 
