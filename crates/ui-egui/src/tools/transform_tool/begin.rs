@@ -50,6 +50,25 @@ fn placed_session(app: &PhotocraftApp, source: [f64; 4], quad: [[f64; 2]; 4], al
     configured(app, TransformSession::with_state(frame_of(source), placed_state(quad)), allow, true)
 }
 
+/// The "Don't show again" preference of the smart-filter notice.
+pub(crate) const SMART_FILTERS_PREF: &str = "edit.freeTransform.smartFilters";
+/// The smart-filter notice over one smart object.
+pub(crate) const SMART_FILTERS_ONE: &str =
+    "The smart filters on this layer are turned off while you transform it. They are applied again when you commit the transform.";
+/// The smart-filter notice over several layers, one or more of them filtered.
+pub(crate) const SMART_FILTERS_SEVERAL: &str =
+    "The smart filters on the selected layers are turned off while you transform them. They are applied again when you commit the transform.";
+
+/// Tells, with OK and "Don't show again", that the box over `ids` previews their smart objects
+/// without their smart filters, when one of them has any (#17909). The notice adds no History step.
+fn warn_smart_filters(app: &mut PhotocraftApp, doc: &Document, ids: &[LayerId]) {
+    if !photocraft_engine::transform_cmds::smart_filtered_among(doc, ids) {
+        return;
+    }
+    let message = if ids.len() > 1 { tl!(SMART_FILTERS_SEVERAL) } else { tl!(SMART_FILTERS_ONE) };
+    let _ = crate::dialogs::alerts::info_once(app, message, SMART_FILTERS_PREF);
+}
+
 /// The Frame tool's entry: [`begin`] with the session marked to commit when the press that opened it is released.
 pub fn begin_from_frame(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     begin(app, ctx)?;
@@ -104,6 +123,9 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     let b = photocraft_engine::transform_cmds::transform_frame(&doc, layer);
     if b.is_empty() {
         return Err("Could not transform: the layer is empty".into());
+    }
+    if !frame_only {
+        warn_smart_filters(app, &doc, &[id]);
     }
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
@@ -334,6 +356,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     if b.is_empty() {
         return Err("Could not transform: the layers are empty".into());
     }
+    warn_smart_filters(app, &doc, &ids);
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     let session = app.ui.alloc_id();

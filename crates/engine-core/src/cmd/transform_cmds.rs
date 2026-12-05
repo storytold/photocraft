@@ -316,6 +316,13 @@ pub fn background_among(doc: &Document, ids: &[LayerId]) -> Option<LayerId> {
     ids.iter().copied().find(|id| doc.is_background(*id))
 }
 
+/// Whether any of `ids` is a smart object with smart filters. Free Transform's box previews such an
+/// object without its filters and applies them again on commit, so the box says so before it opens
+/// (#17909). `edit.transform` has no preview: it applies the filters to the result at once.
+pub fn smart_filtered_among(doc: &Document, ids: &[LayerId]) -> bool {
+    ids.iter().filter_map(|id| doc.layer(*id)).any(|l| matches!(&l.content, LayerContent::Smart(sm) if !sm.smart_filters.is_empty()))
+}
+
 /// The layers one box over `targets` moves: `targets` with the layers linked to them, as the Move
 /// tool takes them along. In Photoshop transforming one linked layer transforms the whole link
 /// group (#11217). A linked Background joins only when it is a target itself: a link doesn't

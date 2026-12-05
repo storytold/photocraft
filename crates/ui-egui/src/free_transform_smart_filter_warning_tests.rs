@@ -1,0 +1,164 @@
+//! Free Transform over a smart object with smart filters says first that the filters are off while
+//! the box previews it (#17909).
+
+use craft::ui::dialog::{StackDialog as _, StandardPrompt};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::dialogs::alerts::{self, AlertOnce};
+use crate::transform_tool::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
+
+/// A document with a filled pixel layer converted to a smart object, blurred as a smart filter when `filtered`.
+fn smart_app(filtered: bool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 48, "height": 32})).unwrap();
+    add_smart(&mut app, filtered);
+    app
+}
+
+fn add_smart(app: &mut PhotocraftApp, filtered: bool) -> u64 {
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 6, "y": 4, "width": 20, "height": 14})).unwrap();
+    app.run("edit.fill", json!({"color": "#2950b3"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    if filtered {
+        app.run("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    }
+    let state = app.session.active().unwrap();
+    let id = state.active_layer.unwrap();
+    let filters = match &state.doc.layer(id).unwrap().content {
+        photocraft_doc::LayerContent::Smart(sm) => sm.smart_filters.len(),
+        _ => panic!("the layer is a smart object"),
+    };
+    assert_eq!(filters > 0, filtered, "the smart object has smart filters only when asked");
+    id.0
+}
+
+fn invoke(app: &mut PhotocraftApp, command: &str) -> Value {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, command, json!({})).unwrap()
+}
+
+/// The message of the open notice, if the open prompt is the smart-filter one.
+fn notice(app: &PhotocraftApp) -> Option<String> {
+    alerts::prompt_tagged::<AlertOnce>(app)?;
+    let prompt = app.framework.dialogs.get::<StandardPrompt>()?;
+    let host = app.framework.host();
+    let buttons: Vec<String> = prompt.shown_buttons(host).into_iter().map(|(_, label)| label).collect();
+    assert_eq!(buttons, ["OK"], "the notice has OK alone");
+    Some(prompt.shown_message(host)).filter(|m| m == SMART_FILTERS_ONE || m == SMART_FILTERS_SEVERAL)
+}
+
+fn confirm(app: &mut PhotocraftApp, skip: bool) {
+    let ctx = app.ctx().clone();
+    let id = alerts::prompt_tagged::<AlertOnce>(app).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(skip)).unwrap();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+}
+
+fn history(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
+
+#[test]
+fn a_filtered_smart_object_gets_the_notice_with_ok_and_an_unticked_box_and_no_history_step() {
+    for command in ["edit.freeTransform", "edit.transform.scale", "edit.transform.rotate", "edit.transform.perspective"] {
+        let mut app = smart_app(true);
+        let before = history(&app);
+        invoke(&mut app, command);
+        assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_ONE), "{command} shows the one-layer notice");
+        let fields = app.framework.dialogs.get::<StandardPrompt>().and_then(|p| p.json_fields()).unwrap();
+        assert_eq!(fields["skip"], json!(false), "Don't show again starts unticked");
+        confirm(&mut app, false);
+        assert!(notice(&app).is_none(), "OK closes the notice");
+        assert!(app.ui.transform.is_some(), "the box is open after OK");
+        assert_eq!(history(&app), before, "the notice adds no History step");
+    }
+}
+
+#[test]
+fn several_layers_with_a_filtered_smart_object_get_the_several_layers_notice() {
+    let mut app = smart_app(true);
+    let filtered = app.session.active().unwrap().active_layer.unwrap().0;
+    let plain = add_smart(&mut app, false);
+    app.run("layer.select", json!({"layers": [filtered, plain]})).unwrap();
+    invoke(&mut app, "edit.freeTransform");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL));
+    confirm(&mut app, false);
+    assert!(app.ui.transform.as_ref().is_some_and(|t| !t.layers.is_empty()), "one box over both layers");
+}
+
+#[test]
+fn unfiltered_smart_objects_and_pixel_layers_get_no_notice() {
+    let mut app = smart_app(false);
+    invoke(&mut app, "edit.freeTransform");
+    assert!(notice(&app).is_none() && app.ui.transform.is_some());
+    crate::transform_tool::cancel(&mut app);
+
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#bb5522"})).unwrap();
+    invoke(&mut app, "edit.freeTransform");
+    assert!(notice(&app).is_none() && app.ui.transform.is_some());
+}
+
+#[test]
+fn the_notice_returns_each_time_until_dismissed_and_the_warning_reset_brings_it_back() {
+    let mut app = smart_app(true);
+    for _ in 0..2 {
+        invoke(&mut app, "edit.freeTransform");
+        assert!(notice(&app).is_some(), "shown on every Free Transform while the box is unticked");
+        confirm(&mut app, false);
+        crate::transform_tool::cancel(&mut app);
+    }
+    invoke(&mut app, "edit.freeTransform");
+    confirm(&mut app, true);
+    crate::transform_tool::cancel(&mut app);
+    assert!(alerts::dismissed(&app, SMART_FILTERS_PREF));
+    invoke(&mut app, "edit.freeTransform");
+    assert!(notice(&app).is_none() && app.ui.transform.is_some(), "a ticked box keeps it away");
+    crate::transform_tool::cancel(&mut app);
+
+    app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    invoke(&mut app, "edit.freeTransform");
+    assert!(notice(&app).is_some(), "resetting warning dialogs brings it back");
+}
+
+#[test]
+fn the_engine_transform_command_shows_no_notice() {
+    let mut app = smart_app(true);
+    let before = history(&app);
+    app.run("edit.transform", json!({"scaleX": 50.0, "scaleY": 50.0})).unwrap();
+    assert!(notice(&app).is_none() && app.ui.transform.is_none());
+    assert!(history(&app) > before, "the transform itself is applied");
+}
+
+#[test]
+fn enter_and_escape_close_the_notice_and_leave_the_box_open() {
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        let app = smart_app(true);
+        let mut h = egui_kittest::Harness::builder()
+            .with_context(app.ctx().clone())
+            .with_size(egui::vec2(1400.0, 900.0))
+            .with_max_steps(64)
+            .with_step_dt(1.0 / 60.0)
+            .build_eframe(move |cc| {
+                PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+                app
+            });
+        h.run_steps(4);
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+        h.run_steps(4);
+        let dialog = h.get_by_role(Role::Dialog);
+        let _ = dialog.get_by_label_contains(SMART_FILTERS_ONE);
+        let _ = dialog.get_by_role_and_label(Role::Button, "OK");
+        let _ = dialog.get_by_role_and_label(Role::CheckBox, "Don't show again");
+        h.key_press(key);
+        h.run_steps(4);
+        assert!(notice(h.state()).is_none(), "{key:?} closes the notice");
+        assert!(h.state().ui.transform.is_some(), "{key:?} leaves the box open");
+    }
+}
