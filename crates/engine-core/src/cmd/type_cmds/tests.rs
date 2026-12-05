@@ -29,6 +29,16 @@ fn named_face_metadata_replaces_old_postscript_identity() {
     assert_eq!(style.postscript_name.as_deref(), Some("ExplicitFace"));
 }
 
+#[test]
+fn postscript_lookup_keeps_a_retained_style_until_the_family_is_chosen_again() {
+    // Unchanged weight and slant leave the existing style populated.
+    assert_eq!(postscript_style_hint("Outline", false, false), Some("Outline"));
+    assert_eq!(postscript_style_hint("Outline", true, false), None);
+    assert_eq!(postscript_style_hint("Outline", true, true), Some("Outline"));
+    // Changed weight or slant clears the style before the lookup.
+    assert_eq!(postscript_style_hint("", false, false), None);
+}
+
 /// #3556: a font named by family stores the installed face's PostScript name, so PSD export
 /// names a real font instead of inventing "<Family>-Regular" that Photoshop calls missing.
 #[test]
