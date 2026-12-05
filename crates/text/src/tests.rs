@@ -358,6 +358,141 @@ fn horizontal_scale_breaks_paragraph_lines_at_the_scaled_width() {
     }
 }
 
+/// Photoshop justifies a line that a forced line break (Shift+Return, U+0003) ends, like the
+/// paragraph's other lines, by widening its word spaces: in a justified paragraph of
+/// `instructions.psd` the line "…ΜΙΚΑ ΕΠΕ Δη-" before its forced break reaches the box's right
+/// edge. We left it ragged, as the paragraph's last line. The last line still is.
+#[test]
+fn a_forced_line_break_line_is_justified() {
+    let mut e = TextEngine::new();
+    let text = "aaa bbb ccc\u{3}ddd eee";
+    for align in [TextAlign::JustifyLeft, TextAlign::JustifyCenter, TextAlign::JustifyAll] {
+        let mut t = point(text, 12.0);
+        t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 200.0 };
+        let l = e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0);
+        assert_eq!(l.lines.len(), 2, "{align:?}");
+        let first = &l.lines[0];
+        assert!(first.x0.abs() < 0.5 && (first.x1 - 300.0).abs() < 0.5, "{align:?}: the forced-break line spans the box: {first:?}");
+        // Only the word spaces grew: the letters of a word keep their spacing.
+        let xs: Vec<f32> = l.clusters.iter().filter(|c| c.line == 0).map(|c| c.x).collect();
+        for (w, word) in [(0usize, "aaa"), (8, "ccc")] {
+            let plain = e.layout(&point(word, 12.0), 72.0);
+            let px: Vec<f32> = plain.clusters.iter().map(|c| c.x).collect();
+            for i in 1..3 {
+                let (got, want) = (xs[w + i] - xs[w], px[i] - px[0]);
+                assert!((got - want).abs() < 0.01, "{align:?}: letter {i} of the word at {w} moved: {got} vs {want}");
+            }
+        }
+        if align != TextAlign::JustifyAll {
+            assert!(l.lines[1].x1 < 200.0, "{align:?}: the paragraph's last line stays unjustified: {:?}", l.lines[1]);
+        }
+    }
+}
+
+/// A justified line's slack is measured on its extent as its end is: a trailing tab (here before
+/// the forced break, and on a Justify All last line) lies past that end, so the line still reaches
+/// the box edge rather than stopping a tab short. Underlines and strikethroughs follow the
+/// stretched words, in separately styled runs and in vertical type.
+#[test]
+fn justified_lines_end_at_the_edge_and_carry_their_decorations() {
+    let mut e = TextEngine::new();
+    let boxed = |t: TextLayer, align: TextAlign, vertical: bool| {
+        let mut t = t;
+        t.shape = TextShape::Box { x: 0.0, y: 0.0, width: if vertical { 200.0 } else { 300.0 }, height: if vertical { 300.0 } else { 200.0 } };
+        if vertical {
+            t.orientation = Orientation::Vertical;
+        }
+        with_para(t, ParagraphStyle { align, ..Default::default() })
+    };
+    // A trailing tab: the forced-break line, and the last line under Justify All.
+    for (text, align, line) in [("aaa bbb\t\u{3}ccc", TextAlign::JustifyLeft, 0usize), ("aaa bbb\t", TextAlign::JustifyAll, 0)] {
+        let l = e.layout(&boxed(point(text, 12.0), align, false), 72.0);
+        let ln = &l.lines[line];
+        assert!((ln.x1 - 300.0).abs() < 0.5, "{align:?} {text:?}: the line reaches the edge: {ln:?}");
+    }
+    // Decorations: one underlined run, then two runs ("aaa bbb " and "ccc"), across the stretched
+    // forced-break line and the Justify All last line.
+    let u = CharStyle { underline: true, size_pt: 12.0, ..Default::default() };
+    for align in [TextAlign::JustifyLeft, TextAlign::JustifyAll] {
+        let text = if align == TextAlign::JustifyAll { "aaa bbb ccc" } else { "aaa bbb ccc\u{3}ddd" };
+        for runs in [vec![(text.len(), u.clone())], vec![(8, u.clone()), (text.len() - 8, u.clone())]] {
+            let l = e.layout(&boxed(runs_of(text, &runs), align, false), 72.0);
+            let cl: Vec<&crate::layout::ClusterInfo> = l.clusters.iter().filter(|c| c.line == 0).collect();
+            let at = |byte: usize| cl.iter().find(|c| c.range.start == byte).map_or(f32::NAN, |c| c.x);
+            let end = cl.iter().filter(|c| c.range.end <= 11).map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+            let d = &l.decorations;
+            if runs.len() == 1 {
+                assert!(
+                    (d[0].x0 - at(0)).abs() < 0.01 && (d[0].x1 - end).abs() < 0.01,
+                    "{align:?}: the underline spans the stretched line: {:?}, words {} to {end}",
+                    d[0],
+                    at(0)
+                );
+            } else {
+                assert!(
+                    (d[0].x1 - at(8)).abs() < 0.01 && (d[1].x0 - at(8)).abs() < 0.01,
+                    "{align:?}: the runs meet where \"ccc\" starts ({}): {:?} {:?}",
+                    at(8),
+                    d[0],
+                    d[1]
+                );
+                assert!((d[1].x1 - end).abs() < 0.01, "{align:?}: the second run's underline ends with \"ccc\" ({end}): {:?}", d[1]);
+            }
+        }
+    }
+    // Vertical type: the decoration's extent along the column (y) follows the stretched column.
+    let l = e.layout(&boxed(runs_of("aaa bbb ccc\u{3}ddd", &[(15, u.clone())]), TextAlign::JustifyLeft, true), 72.0);
+    let cl: Vec<&crate::layout::ClusterInfo> = l.clusters.iter().filter(|c| c.line == 0).collect();
+    let end = cl.iter().filter(|c| c.range.end <= 11).map(|c| c.x + c.advance).fold(f32::MIN, f32::max);
+    assert!((end - 300.0).abs() < 0.5, "the column is justified: {end}");
+    // Vertical runs split per word; the first column's underline pieces sit at its right edge.
+    let reach = l.decorations.iter().filter(|d| d.x1 > 199.0).map(|d| d.y1).fold(f32::MIN, f32::max);
+    assert!((reach - end).abs() < 0.01, "the vertical underline follows the column to {end}: {:?}", l.decorations);
+}
+
+#[test]
+fn justified_first_lines_end_at_the_edge_past_a_first_line_indent() {
+    // The first line starts after its first-line indent (20 pt at 72 dpi: 20 px), so justifying
+    // it fills the box from there: the forced-break line, and a one-line Justify All paragraph.
+    let mut e = TextEngine::new();
+    for (text, align) in [("aaa bbb\u{3}ccc", TextAlign::JustifyLeft), ("aaa bbb", TextAlign::JustifyAll)] {
+        for indent in [20.0, -10.0] {
+            let mut t = point(text, 12.0);
+            t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 200.0 };
+            let l = e.layout(&with_para(t, ParagraphStyle { align, first_line_indent_pt: indent, start_indent_pt: 15.0, ..Default::default() }), 72.0);
+            let ln = &l.lines[0];
+            assert!((ln.x0 - 15.0 - indent).abs() < 0.5 && (ln.x1 - 300.0).abs() < 0.5, "{align:?} {text:?} indent {indent}: {ln:?}");
+        }
+    }
+}
+
+#[test]
+fn justification_moves_each_glyph_and_underline_with_its_own_character() {
+    // Kerning of -1000 after the space pulls "b" left of "a", so the clusters' starts are out of
+    // order; each glyph and the underline's ends still move with the character they belong to.
+    let mut e = TextEngine::new();
+    let u = CharStyle { underline: true, size_pt: 12.0, ..Default::default() };
+    let runs = runs_of("a b\u{3}c", &[(1, u.clone()), (1, CharStyle { kern: -1000.0, ..u.clone() }), (3, u.clone())]);
+    let mut lay = |align: TextAlign| {
+        let mut t = runs.clone();
+        t.shape = TextShape::Box { x: 0.0, y: 0.0, width: 300.0, height: 200.0 };
+        e.layout(&with_para(t, ParagraphStyle { align, ..Default::default() }), 72.0)
+    };
+    let (plain, just) = (lay(TextAlign::Left), lay(TextAlign::JustifyLeft));
+    let cluster = |l: &crate::TextLayout, byte: usize| l.clusters.iter().find(|c| c.line == 0 && c.range.start == byte).map_or(f32::NAN, |c| c.x);
+    assert!(cluster(&plain, 2) < cluster(&plain, 0), "\"b\" starts before \"a\": {} vs {}", cluster(&plain, 2), cluster(&plain, 0));
+    for (g, r) in just.glyph_ranges.iter().enumerate().filter(|(_, r)| r.start < 3) {
+        let moved = just.glyphs[g].x - plain.glyphs[g].x;
+        let caret = cluster(&just, r.start) - cluster(&plain, r.start);
+        assert!((moved - caret).abs() < 0.01, "glyph {g} ({r:?}) moved {moved}, its character {caret}");
+    }
+    // One underline per run: "a", the space, then "b".
+    let d: Vec<_> = just.decorations.iter().filter(|d| d.y0 == just.decorations[0].y0).collect();
+    let a = just.clusters[0].clone();
+    assert!((d[0].x0 - a.x).abs() < 0.01 && (d[0].x1 - a.x - a.advance).abs() < 0.01, "\"a\" keeps its underline: {:?} vs {a:?}", d[0]);
+    assert!((d[2].x1 - 300.0).abs() < 0.5, "\"b\"'s ends at the edge: {:?}", d[2]);
+}
+
 #[test]
 fn alignment_point_and_box() {
     let mut e = TextEngine::new();
