@@ -136,12 +136,26 @@ fn find<'a>(rows: &'a mut [Row], id: &str) -> Option<&'a mut Row> {
     rows.iter_mut().find(|r| r.command.id == id)
 }
 
+/// Edit › Free Transform reads Free Transform Path while it would transform a Work Path or saved path (#19685). Any
+/// anchor Direct Selection has selected, even one that spans no area and so still transforms the whole path today, is
+/// the Free Transform Points case (#13209, #19684), and the paths of shape layers and vector masks keep the plain
+/// label: the reference wasn't measured there.
+pub(super) fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
+    let ds = &app.ui.direct_selection;
+    let anchors_selected = app.ui.tool == crate::state::Tool::DirectSelection && !ds.anchors.is_empty() && crate::direct_select::still_valid(app, ds);
+    !anchors_selected && crate::vector_ui::free_transform_path(app).is_some_and(|(params, _)| params["name"] != "layer" && params.get("anchors").is_none())
+}
+
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a
 /// key another command wins left out); a catalogue row shows its text.
 fn shortcut_of(app: &PhotocraftApp, id: &str, catalogue: Option<&str>) -> Option<Chord> {
     // Quick Mask has a key binding without a hint in the Select menu.
     if id == crate::panels::QUICK_MASK {
         return None;
+    }
+    // The legacy channel keys change only what the keys run: 100% still shows ⌘1, as in the reference application.
+    if crate::shortcut_dispatch::legacy_channel_keys_on(app) && photocraft_engine::prefs::replaced_by_legacy_channel_keys(id) {
+        return crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref()).and_then(|text| Chord::parse(&text).ok());
     }
     if is_live(id) {
         return craft::ui::runtime::commands::chord(app.ctx(), &crate::shortcut_dispatch::keymap_command(id));
@@ -254,6 +268,11 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     // Edit › Fade names the step it fades (#13803).
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
+    }
+    if free_transform_reads_path(app)
+        && let Some(item) = find(&mut rows, "edit.freeTransform")
+    {
+        item.label = "Free Transform Path".into();
     }
     // The File quick-export command uses the format selected in Export Preferences.
     // On the web it intentionally downloads PNG until the quick-export service supports
@@ -394,7 +413,12 @@ pub(super) fn menu_tint(name: &str) -> Option<egui::Color32> {
         "orange" => egui::Color32::from_rgb(200, 120, 40),
         "yellow" => egui::Color32::from_rgb(190, 170, 40),
         "green" => egui::Color32::from_rgb(60, 150, 70),
+        // The reference application's four further colours (#14336), with the hue it measures.
+        "seafoam" => egui::Color32::from_rgb(60, 170, 160),
         "blue" => egui::Color32::from_rgb(50, 110, 200),
+        "indigo" => egui::Color32::from_rgb(70, 75, 200),
+        "magenta" => egui::Color32::from_rgb(200, 60, 125),
+        "fuchsia" => egui::Color32::from_rgb(180, 60, 180),
         "violet" => egui::Color32::from_rgb(130, 80, 190),
         "gray" => egui::Color32::from_rgb(120, 120, 120),
         _ => return None,

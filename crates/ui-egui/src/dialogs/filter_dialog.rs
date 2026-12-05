@@ -335,6 +335,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == super::fade_modes::COMMAND && p.key == "mode" {
                 return super::fade_modes::param(app, p.label);
             }
+            // Edit › Fade's Opacity takes whole percents, read as the reference application reads them (#13811).
+            if command == super::fade_modes::COMMAND && p.key == "opacity" {
+                return super::fade_opacity::param(p.label);
+            }
             if documents.contains(&p.key) {
                 let mut options = vec![("-1".to_owned(), Label::from(tl!("None").to_string()))];
                 options.extend(names.iter().enumerate().map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
@@ -697,7 +701,7 @@ fn builder(
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset.clone())
-            .layout(ParamLayout::Stacked)
+            .layout(layout_of(&key))
             .previews(preview)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
@@ -716,6 +720,12 @@ fn builder(
         }
         dialog
     }
+}
+
+/// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
+/// Preview box under them, as in the reference application (#13815); every other dialog stacks its rows over the buttons.
+fn layout_of(command: &str) -> ParamLayout {
+    if command == super::fade_modes::COMMAND { ParamLayout::Below } else { ParamLayout::Stacked }
 }
 
 /// Color Settings with the RGB, CMYK and Gray policies all Off: "Ask When Pasting" and "Missing Profiles" are greyed,
@@ -810,6 +820,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         recorded
     };
     overlay(&params, recorded, &mut opening);
+    crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command));
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
@@ -1268,6 +1279,8 @@ fn finish(
             return Err(error);
         }
     };
+    // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531).
+    let opened_on = app.session.active().map(|st| st.doc.id);
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
     let held_flatten = (cmd == CONVERT_PROFILE && result.fields.bool(CONVERT_FLATTEN_ENABLED) == Some(false))
         .then(|| app.session.prefs().dialogs.get(CONVERT_PROFILE).and_then(|memory| memory.get("flatten")).cloned());
@@ -1289,6 +1302,12 @@ fn finish(
             let what = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]);
             crate::notices::io_result_warnings(app, r, &what);
         }
+    }
+    if outcome.is_ok()
+        && cmd == "image.calculations"
+        && let Some(doc) = opened_on
+    {
+        crate::view_cmds::dialogs::calculations_confirmed(app, doc, &result.fields);
     }
     // A filter that runs as a background job keeps its preview on screen until the job
     // lands (`canvas::committed_filter_preview`) instead of flashing the unfiltered image.
@@ -1654,7 +1673,12 @@ mod artboard_from_layers_size_range_tests;
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
 #[cfg(test)]
+#[path = "fade_layout_tests.rs"]
+mod fade_layout_tests;
+#[cfg(test)]
 mod global_light_angle_range_tests;
+#[cfg(test)]
+mod hdr_toning_range_tests;
 #[cfg(test)]
 mod tests;
 
