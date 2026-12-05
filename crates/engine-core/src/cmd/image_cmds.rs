@@ -1425,7 +1425,11 @@ fn merge_mode_vibrance(doc: &Document, layers: &mut Vec<Layer>, active: &mut Opt
 
 /// Image → Mode → 8/16/32 Bits/Channel.
 fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value> {
-    let current = s.active().ok_or(EngineError::NoDocument)?.doc.depth;
+    let (current, mode) = {
+        let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
+        (d.depth, d.mode)
+    };
+    let working = crate::color_cmds::ColorExt::color(s).working(mode);
     if current == depth {
         // History::record clears redo even when an edit closure leaves the document unchanged.
         return Ok(Value::Null);
@@ -1441,7 +1445,7 @@ fn convert_depth(s: &mut Session, depth: SampleType, p: &Value) -> Result<Value>
                 discard_mode_vibrance(doc, active);
             }
         }
-        change_depth(doc, depth);
+        change_depth_with(doc, depth, &working);
         Ok(())
     })?;
     Ok(Value::Null)
@@ -1451,12 +1455,31 @@ enum DepthTone {
     None,
     DefaultTransfer(photocraft_compose::adjust::Transfer),
     DecodeCurve(craft_cms::Curve),
+    /// Narrowing: encode linear light through the inverse of this tone curve.
+    EncodeCurve(craft_cms::Curve),
     Transform(Box<craft_cms::Transform>),
 }
 
+/// A profile's linear variant named as the reference application names it.
+fn named_linear(mut p: craft_cms::Profile, description: String) -> craft_cms::Profile {
+    p.description = description;
+    p.with_encoded_bytes()
+}
+
+fn linear_srgb_bytes() -> std::sync::Arc<Vec<u8>> {
+    let p = craft_cms::Builtin::LinearSrgb.profile().clone();
+    named_linear(p, format!("{}{LINEAR_RGB_SUFFIX}", craft_cms::Builtin::Srgb.description())).to_bytes()
+}
+
+fn linear_gray_bytes() -> std::sync::Arc<Vec<u8>> {
+    named_linear(craft_cms::builtin::linear_gray().clone(), "Linear Grayscale Profile".into()).to_bytes()
+}
+
+const LINEAR_RGB_SUFFIX: &str = " (Linear RGB Profile)";
+
 /// Plans the tone-curve operation and resulting ICC profile when `doc` crosses 32-bit float
 /// depth, so exports and canvas display agree with the stored samples (#16562).
-fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType) -> (DepthTone, Option<std::sync::Arc<Vec<u8>>>) {
+fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType, working: &craft_cms::Profile) -> (DepthTone, Option<std::sync::Arc<Vec<u8>>>) {
     use craft_cms::{Builtin, ColorSpace, Curve, Intent, Profile, Transform};
 
     let crosses = (current == SampleType::F32) != (depth == SampleType::F32) && matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale);
@@ -1472,15 +1495,12 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType) -
             if to_linear {
                 match own {
                     Some(ref p) if is_linear(p) => (DepthTone::None, None),
-                    None => (DepthTone::DefaultTransfer(default_transfer), Some(Builtin::LinearSrgb.profile().to_bytes())),
-                    Some(ref p) if p.same_colors(Builtin::Srgb.profile()) => {
-                        (DepthTone::DefaultTransfer(default_transfer), Some(Builtin::LinearSrgb.profile().to_bytes()))
-                    }
+                    None => (DepthTone::DefaultTransfer(default_transfer), Some(linear_srgb_bytes())),
+                    Some(ref p) if p.same_colors(Builtin::Srgb.profile()) => (DepthTone::DefaultTransfer(default_transfer), Some(linear_srgb_bytes())),
                     Some(ref p) if p.is_matrix_shaper() => {
                         let mut q = p.clone();
                         q.trc = Some([Curve::Identity, Curve::Identity, Curve::Identity]);
-                        q.description = format!("{} (Linear)", p.description);
-                        let q = q.with_encoded_bytes();
+                        let q = named_linear(q, format!("{}{LINEAR_RGB_SUFFIX}", p.description));
                         let tone = match &p.trc {
                             Some([r, g, b]) if r == g && g == b => DepthTone::DecodeCurve(r.clone()),
                             _ => Transform::new(p, &q, Intent::RelativeColorimetric, false)
@@ -1507,14 +1527,19 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType) -
                         let c = craft_cms::curve::srgb_trc();
                         let mut q = p.clone();
                         q.trc = Some([c.clone(), c.clone(), c]);
-                        let base = p.description.strip_suffix(" (Linear)").unwrap_or(&p.description);
-                        let bytes = if q.same_colors(Builtin::DisplayP3.profile()) {
-                            Builtin::DisplayP3.profile().to_bytes()
+                        if q.same_colors(Builtin::DisplayP3.profile()) {
+                            (DepthTone::DefaultTransfer(default_transfer), Some(Builtin::DisplayP3.profile().to_bytes()))
                         } else {
-                            q.description = format!("{base} (sRGB-encoded)");
-                            q.with_encoded_bytes().to_bytes()
-                        };
-                        (DepthTone::DefaultTransfer(default_transfer), Some(bytes))
+                            // Any other linear RGB document is converted to the working RGB.
+                            match Transform::new(p, working, Intent::RelativeColorimetric, false) {
+                                Ok(t) => (DepthTone::Transform(Box::new(t)), Some(working.to_bytes())),
+                                Err(_) => {
+                                    let base = p.description.strip_suffix(LINEAR_RGB_SUFFIX).unwrap_or(&p.description);
+                                    q.description = format!("{base} (sRGB-encoded)");
+                                    (DepthTone::DefaultTransfer(default_transfer), Some(q.with_encoded_bytes().to_bytes()))
+                                }
+                            }
+                        }
                     }
                     // 32-bit float documents always hold linear light (including older files tagged
                     // with an encoded profile), so narrow through the transfer curve while keeping
@@ -1534,14 +1559,22 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType) -
                             Some(c) => DepthTone::DecodeCurve(c.clone()),
                             None => DepthTone::DefaultTransfer(default_transfer),
                         };
-                        (tone, Some(craft_cms::builtin::linear_gray().to_bytes()))
+                        (tone, Some(linear_gray_bytes()))
                     }
-                    None => (DepthTone::DefaultTransfer(default_transfer), Some(craft_cms::builtin::linear_gray().to_bytes())),
+                    None => (DepthTone::DefaultTransfer(default_transfer), Some(linear_gray_bytes())),
                 }
             } else {
                 match own {
                     None => (DepthTone::DefaultTransfer(default_transfer), None),
-                    Some(ref p) if is_linear(p) => (DepthTone::DefaultTransfer(default_transfer), Some(Builtin::DotGain20Compat.profile().to_bytes())),
+                    Some(ref p) if is_linear(p) => {
+                        // The working gray, whatever Color Settings holds: the samples are encoded
+                        // through its curve so 128 comes back as 128.
+                        let tone = match &working.gray_trc {
+                            Some(c) if !working.same_colors(Builtin::DotGain20Compat.profile()) => DepthTone::EncodeCurve(c.clone()),
+                            _ => DepthTone::DefaultTransfer(default_transfer),
+                        };
+                        (tone, Some(working.to_bytes()))
+                    }
                     Some(_) => (DepthTone::DefaultTransfer(default_transfer), None),
                 }
             }
@@ -1551,6 +1584,12 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType) -
 }
 
 pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) {
+    let working = crate::color_cmds::working_profile(doc.mode);
+    change_depth_with(doc, depth, &working);
+}
+
+/// [`change_depth`] with the working profile Color Settings holds for the document's mode.
+fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms::Profile) {
     let current = doc.depth;
     // 32-bit documents hold linear light (as Photoshop's do: grey 128 becomes 0.2159, measured
     // in Photoshop 27.11), so the colour samples cross the document's tone curve when the
@@ -1558,9 +1597,23 @@ pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) {
     // value is quantised to 8 or 16 bits). Masks, alpha and channels are not colour.
     let to_linear = depth == SampleType::F32;
     let doc_mode = doc.mode;
-    let (tone, next_icc) = plan_depth_crossing(doc, current, depth);
-    if !to_linear && let DepthTone::DefaultTransfer(transfer) = tone {
-        for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| transfer.encode(v).clamp(0.0, 1.0)));
+    let (tone, next_icc) = plan_depth_crossing(doc, current, depth, working);
+    if !to_linear {
+        match &tone {
+            DepthTone::DefaultTransfer(transfer) => {
+                for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| transfer.encode(v).clamp(0.0, 1.0)));
+            }
+            DepthTone::EncodeCurve(curve) => {
+                for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| curve.eval_inverse(v.max(0.0)).clamp(0.0, 1.0)));
+            }
+            DepthTone::Transform(t) => {
+                for_each_surface(&mut doc.layers, false, &mut |surf, _| {
+                    let fmt = surf.format();
+                    *surf = crate::color_cmds::convert_surface(surf, doc_mode, fmt, t);
+                });
+            }
+            DepthTone::None | DepthTone::DecodeCurve(_) => {}
+        }
     }
     convert_layers_depth(&mut doc.layers, depth);
     if to_linear {
@@ -1572,6 +1625,7 @@ pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) {
             DepthTone::DecodeCurve(curve) => {
                 for_each_surface(&mut doc.layers, false, &mut |surf, _| surf.map_color(|v| curve.eval64(f64::from(v.max(0.0))) as f32));
             }
+            DepthTone::EncodeCurve(_) => {}
             DepthTone::Transform(t) => {
                 for_each_surface(&mut doc.layers, false, &mut |surf, _| {
                     let fmt = surf.format();

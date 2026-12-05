@@ -1028,6 +1028,79 @@ fn thirty_two_bit_respects_non_srgb_gray_and_already_linear_profiles() {
     }
 }
 
+fn description_of(d: &photocraft_doc::Document) -> String {
+    craft_cms::Profile::parse(d.icc_profile.as_deref().expect("tagged")).unwrap().description
+}
+
+#[test]
+fn thirty_two_bit_names_the_linear_profile_like_the_reference() {
+    // #16585: sRGB, ProPhoto RGB and gray get "<Profile> (Linear RGB Profile)" / "Linear Grayscale Profile".
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "background": "white"})).unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    assert_eq!(description_of(doc(&s)), "sRGB IEC61966-2.1 (Linear RGB Profile)");
+
+    s.execute("image.mode.bits8", json!({})).unwrap();
+    s.edit("tag", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::ProPhotoCompat.profile().to_bytes());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    assert_eq!(description_of(doc(&s)), format!("{} (Linear RGB Profile)", craft_cms::Builtin::ProPhotoCompat.description()));
+
+    let mut g = crate::session();
+    g.execute("file.new", json!({"width": 2, "height": 2, "mode": "grayscale", "background": "white"})).unwrap();
+    g.execute("image.mode.bits32", json!({})).unwrap();
+    assert_eq!(description_of(doc(&g)), "Linear Grayscale Profile");
+}
+
+#[test]
+fn narrowing_linear_prophoto_converts_to_the_working_rgb() {
+    // #16585: ProPhoto 128/64/200 goes to 32 bits and comes back as sRGB 155/52/223.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 2, "background": "white"})).unwrap();
+    s.edit("setup", |doc, _| {
+        doc.icc_profile = Some(craft_cms::Builtin::ProPhotoCompat.profile().to_bytes());
+        doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[128.0 / 255.0, 64.0 / 255.0, 200.0 / 255.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.bits32", json!({})).unwrap();
+    s.execute("image.mode.bits8", json!({})).unwrap();
+    let d = doc(&s);
+    let icc = craft_cms::Profile::parse(d.icc_profile.as_deref().unwrap()).unwrap();
+    assert!(icc.same_colors(craft_cms::Builtin::Srgb.profile()), "narrowed to {}", icc.description);
+    let px = d.layers[0].surface().unwrap().pixel(0, 0);
+    for (got, want) in px.iter().zip([155.0, 52.0, 223.0]) {
+        assert!((got * 255.0 - want).abs() <= 3.0, "{px:?}");
+    }
+}
+
+#[test]
+fn narrowing_linear_gray_tags_the_working_gray_and_keeps_the_value() {
+    for working in [craft_cms::Builtin::DotGain20Compat, craft_cms::Builtin::GrayGamma22] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 2, "height": 2, "mode": "grayscale", "background": "white"})).unwrap();
+        s.edit("setup", |doc, _| {
+            doc.icc_profile = Some(working.profile().to_bytes());
+            doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(0, 0, 2, 2), &[128.0 / 255.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let mut settings = crate::color_cmds::ColorExt::color(&s).settings.clone();
+        settings.working_gray = working.id().into();
+        crate::color_cmds::ColorExt::color_mut(&mut s).settings = settings;
+        s.execute("image.mode.bits32", json!({})).unwrap();
+        s.execute("image.mode.bits8", json!({})).unwrap();
+        let d = doc(&s);
+        let icc = craft_cms::Profile::parse(d.icc_profile.as_deref().unwrap()).unwrap();
+        assert!(icc.same_colors(working.profile()), "narrowed to {}", icc.description);
+        let g = d.layers[0].surface().unwrap().pixel(0, 0)[0] * 255.0;
+        assert!((g - 128.0).abs() <= 1.0, "{working:?}: {g}");
+    }
+}
+
 #[test]
 fn grayscale_conversion_matches_photoshop() {
     // Photoshop 27.11, default Color Settings (working gray Dot Gain 20 %): Image > Mode >
