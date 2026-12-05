@@ -13,15 +13,17 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::rails::{
     DrawerGroup, FlyoutButton, LastUsed, RailFooter, RailTool, ToolRail, ToolSlot, ToolbarDrawer, ToolbarEdit, apply_toolbar_edit, visible_slots,
 };
-use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::Label;
 use craft::ui::shell::ScreenModeButton;
 use photocraft_color::ColorMode;
 use photocraft_doc::ColorIndicates;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
+use std::sync::Arc;
 
 use super::tool_commands;
+use crate::app::framework::{SourceStates, derived_states};
 
 #[cfg(test)]
 #[path = "../toolbar_add_image_slot_tests.rs"]
@@ -103,6 +105,12 @@ pub(crate) fn tool_layout(custom: &ToolbarCustomization) -> (Vec<Vec<Tool>>, Vec
     (tools(layout.toolbar), tools(layout.extras))
 }
 
+/// Edit › Toolbar's extra tools, as the toolbar's resolved layout has them ([`tool_layout`]), in order. Only the
+/// toolbar's Extra Tools slot (the Edit Toolbar button's cell while there are any) and their letters reach them.
+pub(crate) fn extra_tools(custom: &ToolbarCustomization) -> Vec<Tool> {
+    tool_layout(custom).1.into_iter().flatten().collect()
+}
+
 /// Every tool in layout order: the slots' groups, then the extras. Shift+letter steps through a
 /// key's tools in this order, across slots.
 pub(crate) fn layout_order(custom: &ToolbarCustomization) -> Vec<Tool> {
@@ -154,11 +162,11 @@ pub(crate) fn layout_sections(custom: &ToolbarCustomization) -> Vec<Vec<(usize, 
     sections
 }
 
-/// The tool each slot shows when the current tool is not in it: the most recent tool of `group_tools` (most recent first)
-/// that the slot holds.
-fn last_used(slots: &[ToolSlot<Tool>], group_tools: &[Tool]) -> LastUsed<Tool> {
+/// The tool each slot, the Extra Tools slot included, shows when the current tool is not in it: the most recent tool of
+/// `group_tools` (most recent first) that the slot holds.
+fn last_used(slots: &[ToolSlot<Tool>], extras: &ToolSlot<Tool>, group_tools: &[Tool]) -> LastUsed<Tool> {
     let mut last = LastUsed::default();
-    for slot in slots {
+    for slot in slots.iter().chain(std::iter::once(extras)) {
         if let Some(tool) = group_tools.iter().find(|tool| slot.tools.iter().any(|held| held.id == **tool)) {
             last.set(slot.id, *tool);
         }
@@ -201,7 +209,7 @@ pub(crate) fn run_quick_mask(app: &mut PhotocraftApp, params: serde_json::Value)
 }
 
 /// The Quick Mask glyph and selected state shown for the active document.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, MemoProps)]
 pub(super) enum QuickMaskState {
     Off,
     MaskedAreas,
@@ -224,6 +232,20 @@ impl QuickMaskState {
             Self::SelectedAreas => IconId::new("quick-mask-selected-areas"),
         })
     }
+}
+
+/// The Quick Mask button's accessible description follows the active document's mask.
+pub(super) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    let state = QuickMaskState::of(app);
+    let facts = (state, crate::i18n::current().code());
+    derived_states(app, name, &facts, || {
+        let hint = match state {
+            QuickMaskState::Off => return Vec::new(),
+            QuickMaskState::MaskedAreas => tl!("Color marks masked areas"),
+            QuickMaskState::SelectedAreas => tl!("Color marks selected areas"),
+        };
+        vec![(CommandRef::new(QUICK_MASK), CommandState::new().hint(hint.to_string()))]
+    })
 }
 
 /// A rail button that runs Edit in Quick Mask Mode and shows which areas the active mask marks.
@@ -289,18 +311,19 @@ fn add_image_button(app: &mut PhotocraftApp, ui: &mut egui::Ui, measuring: bool)
 /// other side only when they would leave the window.
 const FLYOUTS_OPEN: Side = Side::End;
 
-/// The rail over `slots`, its flyouts and drawer opening on `opens`, with the "…" slot when
-/// `show_more` asks for it.
+/// The rail over `slots`, with the Extra Tools slot over `extras` in the Edit Toolbar button's cell while it holds tools
+/// (#14620), its flyouts and drawer opening on `opens`, and the "…" slot when `show_more` asks for it.
 fn rail<'a>(
     slots: &'a Tracked<Vec<ToolSlot<Tool>>>,
+    extras: &'a Tracked<ToolSlot<Tool>>,
     current: &'a Tool,
     remembered: &'a Tracked<LastUsed<Tool>>,
     opens: Side,
     editing: bool,
     show_more: bool,
 ) -> ToolRail<'a, Tool> {
-    let rail = ToolRail::new(Label::Empty, slots, current, remembered).opens(opens);
-    // Without the "…" slot the rail lays out its tool slots alone (#14622).
+    let rail = ToolRail::new(Label::Empty, slots, current, remembered).extras(extras).opens(opens);
+    // Without the "…" slot the rail lays out its tool slots alone (#14622), the Extra Tools with it.
     let rail = if show_more { rail.edit_toolbar(tl!("Edit Toolbar…").to_string()) } else { rail };
     // The drawer's open flag is the one source of "editing".
     if editing { rail.editing() } else { rail }
@@ -424,11 +447,12 @@ pub(crate) fn measure(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32
 /// [`measure`] without the kept height: a measuring run of the rail.
 fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
     let slots = app.toolbar_slots.get(&app.session.prefs);
-    let remembered = app.toolbar_slots.remembered(last_used(&slots, &app.ui.group_tools));
+    let extras = app.toolbar_slots.extras(&app.session.prefs);
+    let remembered = app.toolbar_slots.remembered(last_used(&slots, &extras, &app.ui.group_tools));
     let current = app.ui.tool;
     let (opens, editing) = (FLYOUTS_OPEN, app.ui.toolbar_drawer);
     let (show_more, ..) = shown(app);
-    rail(&slots, &current, &remembered, opens, editing, show_more).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
+    rail(&slots, &extras, &current, &remembered, opens, editing, show_more).measure_rail(ui, width, |ui, at| footer(app, ui, at, true)).y
 }
 
 /// The tool palette: a `ToolRail` over the slots, with the colour chips and then the Quick Mask, Screen Mode and
@@ -441,11 +465,12 @@ fn measure_now(app: &mut PhotocraftApp, ui: &egui::Ui, width: f32) -> f32 {
 pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let slots = app.toolbar_slots.get(&app.session.prefs);
-    let remembered = app.toolbar_slots.remembered(last_used(&slots, &app.ui.group_tools));
+    let extras = app.toolbar_slots.extras(&app.session.prefs);
+    let remembered = app.toolbar_slots.remembered(last_used(&slots, &extras, &app.ui.group_tools));
     let current = app.ui.tool;
     let (opens, editing) = (FLYOUTS_OPEN, app.ui.toolbar_drawer);
     let (show_more, ..) = shown(app);
-    let out = rail(&slots, &current, &remembered, opens, editing, show_more).show_rail(ui, |ui, at| footer(app, ui, at, false));
+    let out = rail(&slots, &extras, &current, &remembered, opens, editing, show_more).show_rail(ui, |ui, at| footer(app, ui, at, false));
 
     if let Some(tool) = out.select {
         crate::tool_memory::select(app, tool);
@@ -465,7 +490,7 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         _ => {}
     }
     if let Some(next) = &out.last_used {
-        for slot in slots.iter() {
+        for slot in slots.iter().chain(std::iter::once(&**extras)) {
             if let Some(tool) = next.get(slot.id)
                 && remembered.get(slot.id) != Some(tool)
             {
@@ -473,7 +498,8 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     }
-    if out.edit_toolbar.as_ref().is_some_and(clicked) {
+    // The Edit Toolbar button, or the Edit Toolbar row of the Extra Tools slot's flyout.
+    if out.edit_toolbar.as_ref().is_some_and(clicked) || out.edit_toolbar_row {
         open_drawer(app);
     }
     if app.ui.toolbar_drawer {
@@ -544,6 +570,7 @@ fn chip_pair<'a>(app: &PhotocraftApp, active: &'a mut Well) -> SwatchPair<'a> {
 /// its grey equivalent in the Gray working space (red 255,0,0 as 130,130,130), as in Photoshop;
 /// the stored colours keep their RGB values. Other modes draw the colours as they are (#17605).
 /// In Quick Mask, or with a layer mask or an ordinary alpha channel targeted, every mode draws them in grey (#17490).
+/// With one colour channel of an RGB document targeted they are greys too (#17567).
 pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
     let tools = &app.session.tools;
     let colors = [tools.foreground, tools.background];
@@ -554,10 +581,35 @@ pub(crate) fn chip_colors(app: &PhotocraftApp) -> [[f32; 4]; 2] {
             [g, g, g, c[3]]
         });
     }
+    // Exactly one colour channel of an RGB document targeted: the chips draw the grey level that painting the colour
+    // there writes, as the Gray working space shows it (#17567). Two channels and other modes were not measured and
+    // keep the stored colours.
+    let one_channel = app
+        .session
+        .active()
+        .is_some_and(|st| st.doc.mode == ColorMode::Rgb && photocraft_engine::color_channels::selected(&app.session).is_some_and(|c| c.len() == 1));
+    if one_channel {
+        return colors.map(|c| channel_grey(&app.session, c).unwrap_or(c));
+    }
     if app.session.active().is_none_or(|st| st.doc.mode != ColorMode::Bitmap) {
         return colors;
     }
     colors.map(|c| grey_equivalent(&app.session, c).unwrap_or(c))
+}
+
+/// What a one-channel target shows for a tool colour (#17567): the flat 8-bit grey level a brush writes into a
+/// colour channel (`0.30 R + 0.59 G + 0.11 B`, as `mask_rgb_gray` in the paint engine: 0,0,255 writes 28),
+/// read in the Gray working space and drawn in sRGB (0,0,255 shows 40, 255,255,0 shows 233, 220,30,30 shows 110).
+/// `None` when a conversion fails.
+fn channel_grey(session: &photocraft_engine::Session, c: [f32; 4]) -> Option<[f32; 4]> {
+    let level = ((0.30 * f64::from(c[0]) + 0.59 * f64::from(c[1]) + 0.11 * f64::from(c[2])) * 255.0).round_ties_even();
+    let gray = session.color().working(ColorMode::Grayscale);
+    let srgb = std::sync::Arc::new(craft::cms::Builtin::Srgb.profile().clone());
+    let opts = craft::cms::TransformOptions { intent: craft::cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+    let mut out = [0.0f32; 16];
+    craft::cms::cached(&gray, &srgb, opts).ok()?.eval(&[(level / 255.0).clamp(0.0, 1.0) as f32], &mut out).ok()?;
+    let [r, g, b] = [out[0], out[1], out[2]];
+    [r, g, b].iter().all(|v| v.is_finite()).then(|| [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), c[3]])
 }
 
 /// A tool colour (stored as sRGB, whatever the RGB working space) through the Gray working space
@@ -607,3 +659,7 @@ fn chip_command(app: &mut PhotocraftApp, id: &str) {
 #[cfg(test)]
 #[path = "../toolbar_bitmap_swatch_tests.rs"]
 mod toolbar_bitmap_swatch_tests;
+
+#[cfg(test)]
+#[path = "../toolbar_swatch_grey_channel_tests.rs"]
+mod toolbar_swatch_grey_channel_tests;

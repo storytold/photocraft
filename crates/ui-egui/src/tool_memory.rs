@@ -43,6 +43,9 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
         crate::frame_tool::clear(app);
     }
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
+    if app.ui.tool != tool {
+        crate::move_hover::tool_switched(app);
+    }
     app.ui.tool = tool;
     ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);
@@ -687,6 +690,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.red_eye_darken, 0.0, 100.0, d.red_eye_darken);
     o.polygon_sides = o.polygon_sides.clamp(3, 100);
     fit(&mut o.polygon_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.polygon_corner_radius);
+    fit(&mut o.triangle_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.triangle_corner_radius);
     if !photocraft_engine::sample_cmds::SAMPLE_SIZES.contains(&o.magic_wand_sample_size) {
         o.magic_wand_sample_size = d.magic_wand_sample_size;
     }

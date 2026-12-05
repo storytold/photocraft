@@ -79,7 +79,7 @@ impl Before {
 
 /// Commands whose explicit `layer` names source content rather than a default target.
 pub(crate) fn needs_source_layer(id: &str) -> bool {
-    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling")
+    matches!(id, "layer.new.frame" | "select.loadSelection" | "type.createSelection" | "edit.checkSpelling" | "layer.vectorMask.moveTo")
 }
 
 /// `params` with its `layer` id made portable (see the module doc).
@@ -91,9 +91,12 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
         return serde_json::json!({"offset": offset});
     }
     let Some(doc) = before.doc.as_deref() else { return params };
+    // Free-size and one-sided crops derive their proportions from the source document's
+    // optical centre, so replay must retain it even when one side was specified.
     if id == "image.perspectiveCrop"
         && s.recording.target.is_some()
-        && ["width", "height", "center"].into_iter().all(|key| params.get(key).is_none_or(Value::is_null))
+        && params.get("center").is_none_or(Value::is_null)
+        && ["width", "height"].into_iter().any(|key| params.get(key).is_none_or(Value::is_null))
         && let Some(object) = params.as_object_mut()
     {
         object.insert("center".into(), json!(crate::perspective_crop_cmds::document_center(doc)));
@@ -113,7 +116,7 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
             object.insert("yPercent".into(), serde_json::json!(y_percent));
         }
     }
-    if id == "layer.layerMask.moveTo" {
+    if matches!(id, "layer.layerMask.moveTo" | "layer.vectorMask.moveTo") {
         portable_mask_destination(doc, &mut params);
     }
     let Some(target) = params.get("layer").and_then(Value::as_u64).map(LayerId) else { return params };
