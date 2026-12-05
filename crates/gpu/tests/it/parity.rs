@@ -85,6 +85,22 @@ fn hdr_adjustments_preserve_range_and_cpu_parity() {
     }
 }
 
+#[test]
+fn gray_gamma_22_exposure_uses_the_same_curve_on_gpu() {
+    let Some(mut g) = gpu() else { return };
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut doc = Document::new("Gray ramp", Size::new(3, 1), ColorMode::Grayscale, depth);
+        doc.icc_profile = Some(craft_cms::Builtin::GrayGamma22.profile().to_bytes());
+        let mut layer = Layer::raster("Ramp", doc.pixel_format());
+        layer.surface_mut().unwrap().write_region(doc.bounds(), &[2.0 / 255.0, 1.0, 128.0 / 255.0, 1.0, 240.0 / 255.0, 1.0]);
+        doc.layers.push(layer);
+        doc.layers.push(Layer::new("Exposure", LayerContent::Adjustment(Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 })));
+        let out = check_full(&mut g, &doc, "Gray Gamma 2.2 Exposure");
+        assert!((out.whole[1][0] * 255.0 - 175.4).abs() <= 1.0, "{depth:?}: {:?}", out.whole[1]);
+        assert!(out.whole[0][0] * 255.0 <= 2.0, "{depth:?}: {:?}", out.whole[0]);
+    }
+}
+
 /// Phase timings for diagnosing expensive parity checks; nextest shows them only for the
 /// selected slow Windows tests, without changing their timeout or pass criteria.
 fn timed<T>(what: &str, run: impl FnOnce() -> T) -> T {
