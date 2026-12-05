@@ -286,6 +286,12 @@ const RESERVE_MIN: u64 = 1 << 30;
 /// How long a caller waits for the scratch folder to answer. A healthy disk answers in far less;
 /// the query goes on after this and its answer still counts when it comes.
 const QUERY_WAIT: Duration = Duration::from_secs(2);
+static QUERY_WAIT_OVERRIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn query_wait() -> Duration {
+    let ms = QUERY_WAIT_OVERRIDE_MS.load(Ordering::Relaxed);
+    if ms == 0 { QUERY_WAIT } else { Duration::from_millis(ms) }
+}
 /// Most folder queries in flight at once. A system call on a dead hard mount can't be cancelled,
 /// so each stuck one keeps its thread, and every other folder tried on that mount adds one.
 const MAX_QUERIES: usize = 16;
@@ -650,7 +656,7 @@ fn start_query(dir: &Path, prepare: bool) -> Option<(Arc<QueryDone>, Instant)> {
         return None;
     }
     let now = Instant::now();
-    let deadline = now.checked_add(QUERY_WAIT).unwrap_or(now);
+    let deadline = now.checked_add(query_wait()).unwrap_or(now);
     let done = Arc::new(QueryDone::default());
     queries.push(Query { dir: dir.to_path_buf(), prepare, deadline, done: done.clone() });
     let (job_dir, job_done) = (dir.to_path_buf(), done.clone());
@@ -960,7 +966,7 @@ pub fn configure(dir: Option<&Path>, budget_bytes: usize) -> Result<(), String> 
     }
     // One wait for the whole change: closing the old file gets what the new folder left over.
     if let Some(closing) = closing {
-        closing.wait_until(start.checked_add(QUERY_WAIT).unwrap_or(start));
+        closing.wait_until(start.checked_add(query_wait()).unwrap_or(start));
     }
     let c = M.config();
     if c.dir != dir {
@@ -1153,6 +1159,13 @@ pub fn set_volume_space_for_tests(query: fn(&Path) -> Option<(u64, u64)>) {
 #[doc(hidden)]
 pub fn set_query_hook_for_tests(hook: Option<fn(&Path)>) {
     *QUERY_HOOK.write().unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+/// Overrides [`QUERY_WAIT`] in isolated tests so stalled-folder waits finish in milliseconds.
+#[doc(hidden)]
+pub fn set_query_wait_for_tests(wait: Option<Duration>) {
+    let ms = wait.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX).max(1));
+    QUERY_WAIT_OVERRIDE_MS.store(ms, Ordering::Relaxed);
 }
 
 /// Query threads still alive, so a test can wait until a stalled query has fully settled.
