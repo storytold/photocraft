@@ -6,8 +6,8 @@ use craft::behavior::CanvasView;
 use egui::{Modifiers, Pos2, Vec2, vec2};
 use serde_json::json;
 
-use crate::canvas::testing::{self, shown};
 use crate::PhotocraftApp;
+use crate::canvas::testing::{self, shown};
 use crate::state::Tool;
 
 /// A 4000 × 3000 document at 100 %, larger than the window, with `tool` selected.
