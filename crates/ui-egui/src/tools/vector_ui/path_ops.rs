@@ -660,7 +660,7 @@ fn outline_snap(
 
 /// `line`, a smart guide of the snap of the moved outline `path`, reaching from the far end of its target to where
 /// `path` meets the line, as in the reference application: an ellipse's edge line ends at its anchor on that edge,
-/// not at the corner of its bounds. A line over the whole canvas (guides, the canvas centre and edges) stays.
+/// not at the corner of its bounds. Full-canvas guides and guides already joining two centres keep their spans.
 fn meeting_line(
     targets: &craft::behavior::geometry::SnapTargets,
     path: &Path,
