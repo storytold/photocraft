@@ -13,7 +13,7 @@ use super::*;
 use crate::control::{ControlRequest, Reply, handle};
 use crate::dialogs::testing::{cancel, confirm};
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
 }
 
@@ -147,7 +147,7 @@ fn the_dialog_is_read_and_set_over_the_control_channel() {
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn harness() -> H {
-    let app = Box::new(app());
+    let app = app();
     let h = Harness::builder()
         .with_size(egui::vec2(1200.0, 900.0))
         .with_max_steps(64)
@@ -167,7 +167,7 @@ fn the_dialog_shows_its_lists_and_buttons_and_its_buttons_and_keys_work() {
     let mut h = harness();
     open_drawn(&mut h);
     for label in ["Customize Toolbar", HELP, "Toolbar", "Extra Tools", "Done", "Cancel", "Restore Defaults", "Clear Tools", "Move", "Rectangular Marquee"] {
-        assert!(h.query_by_label_contains(label).is_some(), "{label} is shown");
+        assert!(h.query_all_by_label_contains(label).next().is_some(), "{label} is shown");
     }
     h.get_by_label("Clear Tools").click();
     h.run_steps(3);
