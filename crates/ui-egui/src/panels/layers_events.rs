@@ -611,6 +611,12 @@ fn menu_pick(app: &mut PhotocraftApp, ctx: &egui::Context, row: &Option<LayerRow
         return;
     }
     let Some(id) = layer else { return };
+    // Disable (Enable) Layer Effects: the Effects row's eye on the clicked layer, one history step (#18488).
+    if command == layers_tree::EFFECTS_TOGGLE {
+        let Some(on) = app.session.active().and_then(|st| st.doc.layer(id)).map(|l| l.effects.enabled) else { return };
+        actions.push(("layer.setEffectsVisible".into(), json!({"layer": id.0, "visible": !on})));
+        return;
+    }
     // A vector mask thumbnail's entry acts on the clicked layer; the toggle says its direction so the
     // history step is named Enable or Disable Vector Mask (#16781).
     if let Some(command) = command.strip_prefix(layers_tree::VECTOR_MASK) {

@@ -5,7 +5,7 @@
 use photocraft_doc::text::TextShape;
 use photocraft_doc::{ColorMode, LabelColor, Layer, LayerContent};
 
-use super::layers_tree::{COLLAPSE_ALL, LAYER_CLEANUP, RENAME};
+use super::layers_tree::{COLLAPSE_ALL, EFFECTS_TOGGLE, LAYER_CLEANUP, RENAME};
 
 /// One entry: label, command id. `None` = separator.
 pub type Entry = Option<(&'static str, &'static str)>;
@@ -353,11 +353,26 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     v
 }
 
-/// The layer style menu of an effect row ("Effects" or one effect) under a layer (#2846), in
-/// Photoshop's order. It acts on that layer, like Layer ▸ Layer Style.
-pub fn effects_entries() -> Vec<Entry> {
+/// The layer style menu of a layer's `fx` badge and its effect rows ("Effects" or one effect) (#2846, #18488), in
+/// Photoshop's order. It acts on that layer, like Layer ▸ Layer Style; `effects_on` says which way the first entry
+/// turns the layer's effects.
+pub fn effects_entries(effects_on: bool) -> Vec<Entry> {
+    let toggle = if effects_on { tl!("Disable Layer Effects") } else { tl!("Enable Layer Effects") };
     vec![
+        Some((toggle, EFFECTS_TOGGLE)),
+        None,
         Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions")),
+        None,
+        Some((tl!("Bevel & Emboss…"), "layer.layerStyle.bevelEmboss")),
+        Some((tl!("Stroke…"), "layer.layerStyle.stroke")),
+        Some((tl!("Inner Shadow…"), "layer.layerStyle.innerShadow")),
+        Some((tl!("Inner Glow…"), "layer.layerStyle.innerGlow")),
+        Some((tl!("Satin…"), "layer.layerStyle.satin")),
+        Some((tl!("Color Overlay…"), "layer.layerStyle.colorOverlay")),
+        Some((tl!("Gradient Overlay…"), "layer.layerStyle.gradientOverlay")),
+        Some((tl!("Pattern Overlay…"), "layer.layerStyle.patternOverlay")),
+        Some((tl!("Outer Glow…"), "layer.layerStyle.outerGlow")),
+        Some((tl!("Drop Shadow…"), "layer.layerStyle.dropShadow")),
         None,
         Some((tl!("Copy Layer Style"), "layer.layerStyle.copyLayerStyle")),
         Some((tl!("Paste Layer Style"), "layer.layerStyle.pasteLayerStyle")),
