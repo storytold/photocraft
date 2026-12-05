@@ -18,6 +18,57 @@ fn document_activation_reply_survives_engine_rpc() {
 }
 
 #[test]
+fn serve_exports_measurement_log_csv_without_writing_a_file() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).unwrap();
+    let path = std::env::temp_dir().join(format!("pc-rpc-measurement-log-{:032x}", u128::from_ne_bytes(nonce)));
+    std::fs::create_dir(&path).unwrap();
+    let root = TempDir(path);
+    let workspace = crate::AuthorizedWorkspace::new(None, Some(&root.0)).unwrap();
+    let h = Mutex::new(Headless::with_workspace(workspace));
+    let input = concat!(
+        r#"{"method":"doc.new","params":{"width":16,"height":16}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"image.analysis.selectDataPoints","params":{"selection":["area"]}}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"select.all"}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"image.analysis.recordMeasurements","params":{"source":"selection"}}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"measurementLog.export"}}"#,
+        "\n",
+        r#"{"method":"engine.execute","params":{"command":"measurementLog.export","params":{"rows":[]}}}"#,
+        "\n",
+    );
+    let mut out = Vec::new();
+    serve_lines(&h, input.as_bytes(), &mut out).unwrap();
+    let replies: Vec<Value> = std::str::from_utf8(&out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(replies.len(), 6);
+    assert!(replies.iter().all(|reply| reply["ok"] == true), "{replies:?}");
+    assert_eq!(replies[4]["result"], json!({"rows": 1, "csv": "Area\n256.0\n"}));
+    assert_eq!(replies[5]["result"], json!({"rows": 0, "csv": "\n"}));
+    let row = replies[3]["result"]["rows"][0]["id"].as_u64().unwrap();
+    let filtered = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"rows": [row]}}});
+    assert_eq!(respond(&h, &filtered.to_string())["result"], replies[4]["result"]);
+
+    let path = root.0.join("measurements.csv");
+    for path_arg in [json!(path), Value::Null, json!(42)] {
+        let input = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"path": path_arg}}});
+        let denied = respond(&h, &input.to_string());
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert!(denied["error"].as_str().unwrap().contains("ambient filesystem paths"), "{denied}");
+    }
+    assert!(!path.exists());
+}
+
+#[test]
 fn execute_reports_invalid_filter_parameters_without_changing_history() {
     let h = session();
     assert_eq!(respond(&h, r#"{"method":"doc.new","params":{"width":8,"height":8}}"#)["ok"], true);
@@ -174,6 +225,32 @@ fn batch_rejects_too_many_steps() {
     let steps = vec![json!({"command": "command.list"}); MAX_BATCH_STEPS + 1];
     let error = g.handle("batch", json!({"steps": steps})).unwrap_err();
     assert!(error.to_string().contains("maximum is 256"));
+}
+
+#[test]
+fn render_rejects_malformed_requests_and_keeps_missing_or_null_path_behavior() {
+    let h = session();
+    let mut g = h.lock().unwrap();
+    g.handle("doc.new", json!({"width": 8, "height": 8})).unwrap();
+    let before = g.inspect(None).unwrap();
+    for params in [json!([]), json!([0]), json!(123), json!(false), json!("out.png")] {
+        let error = g.handle("doc.render", params.clone()).unwrap_err();
+        assert!(matches!(&error, AutomationError::BadRequest(_)), "{params}: {error}");
+        assert!(error.to_string().contains("doc.render params must be an object"), "{params}: {error}");
+        assert_eq!(g.inspect(None).unwrap(), before, "invalid params {params} changed the document");
+    }
+    for path in [json!(123), json!(false), json!([]), json!({})] {
+        let error = g.handle("doc.render", json!({"path": path})).unwrap_err();
+        assert!(matches!(&error, AutomationError::BadRequest(_)), "{path}: {error}");
+        assert!(error.to_string().contains("`path` must be a string"), "{path}: {error}");
+        assert_eq!(g.inspect(None).unwrap(), before, "invalid path {path} changed the document");
+    }
+    for params in [Value::Null, json!({}), json!({"path": null})] {
+        let reply = g.handle("doc.render", params.clone()).unwrap();
+        assert_eq!(reply["mime"], "image/png", "{params}: {reply}");
+        let png = base64::engine::general_purpose::STANDARD.decode(reply["base64"].as_str().unwrap()).unwrap();
+        assert_eq!(photocraft_codecs::decode(&png).unwrap().dimensions(), (8, 8));
+    }
 }
 
 #[test]
@@ -407,11 +484,15 @@ fn doc_place_reads_through_the_read_root_and_never_outside_it() {
 
     let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
     h.handle("doc.new", json!({"width": 40, "height": 30})).unwrap();
-    let placed = h.handle("doc.place", json!({"path": "logo.png", "scale": 50})).unwrap();
+    let placed = h.handle("doc.place", json!({"path": "logo.png", "scale": 50, "center": [14.0, 11.5]})).unwrap();
     assert!(placed["layer"].as_u64().is_some(), "{placed}");
     assert_eq!(placed["scale"].as_f64(), Some(50.0), "the options reach the command: {placed}");
+    assert_eq!(placed["boundsLTRB"], json!([12.0, 10.0, 16.0, 13.0]));
+    assert_eq!(placed["bounds"], placed["boundsLTRB"], "the legacy field keeps its format");
     let inspected = h.handle("doc.inspect", json!({})).unwrap();
     assert_eq!(inspected["layers"].as_array().map(Vec::len), Some(2), "the placed layer is in the document: {inspected}");
+    let layer = inspected["layers"].as_array().unwrap().iter().find(|layer| layer["id"] == placed["layer"]).unwrap();
+    assert_eq!(layer["bounds"], json!([12, 10, 4, 3]), "inspection still reports x, y, width and height");
     // A path outside the read root is refused the way the ambient command is (#2810).
     for (path, reason) in [("../outside/logo.png", "parent traversal"), (absolute.as_str(), "must be inside an automation read root")] {
         let refused = h.handle("doc.place", json!({"path": path})).unwrap_err().to_string();
@@ -547,7 +628,7 @@ fn doc_export_layers_reports_skips_in_workspace_and_trusted_sessions() {
         let mut h =
             if trusted { Headless::trusted_local() } else { Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&base), Some(&base)).unwrap()) };
         h.handle("doc.new", json!({"width": 4, "height": 4, "background": "white", "name": "card"})).unwrap();
-        let adjustment = h.handle("engine.execute", json!({"command": "layer.newAdjustmentLayer.levels"})).unwrap()["layer"].clone();
+        h.handle("engine.execute", json!({"command": "layer.newAdjustmentLayer.levels"})).unwrap();
         h.handle("engine.execute", json!({"command": "layer.setProps", "params": {"name": "Levels"}})).unwrap();
         let hidden = h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Hidden"}})).unwrap()["layer"].clone();
         h.handle("engine.execute", json!({"command": "layer.setProps", "params": {"visible": false}})).unwrap();
@@ -560,23 +641,22 @@ fn doc_export_layers_reports_skips_in_workspace_and_trusted_sessions() {
         let reply: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(reply["id"], 8491);
         assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["result"]["files"], json!([format!("{out_dir}/card_0001_Background.png")]));
+        assert_eq!(reply["result"]["files"], json!([format!("{out_dir}/card_0001_Levels.png"), format!("{out_dir}/card_0002_Background.png")]));
         if !trusted {
-            assert_eq!(reply["result"]["count"], 1);
+            assert_eq!(reply["result"]["count"], 2);
         }
         assert_eq!(
             reply["result"]["skipped"],
             json!([
-                {"layer": hidden, "name": "Hidden", "reason": "hidden by visibleOnly"},
-                {"layer": adjustment, "name": "Levels", "reason": "adjustment layer has no pixels of its own"}
+                {"layer": hidden, "name": "Hidden", "reason": "hidden by visibleOnly"}
             ])
         );
-        assert_eq!(std::fs::read_dir(base.join("out")).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(base.join("out")).unwrap().count(), 2);
         let mut h = h.into_inner().unwrap();
         let all_dir = base.join("all").to_string_lossy().into_owned();
         let all = h.export_layers(None, &all_dir, &json!({"visibleOnly": false})).unwrap();
-        assert_eq!(all["files"].as_array().unwrap().len(), 2);
-        assert_eq!(all["skipped"].as_array().unwrap().len(), 1);
+        assert_eq!(all["files"].as_array().unwrap().len(), 3);
+        assert_eq!(all["skipped"].as_array().unwrap().len(), 0);
         // Workspace no-overwrite errors still fail and remove only newly created files.
         if !trusted {
             let collision = base.join("collision");
@@ -598,9 +678,12 @@ fn doc_export_layers_writes_only_beneath_the_write_root() {
     std::fs::create_dir_all(&root).unwrap();
     let mut h = Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
     h.handle("doc.new", json!({"width": 12, "height": 8, "background": "white", "name": "card"})).unwrap();
-    h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap();
-
     let out = root.join("out");
+    let refused = h.handle("doc.exportLayers", json!({"dir": out.to_string_lossy()})).unwrap_err().to_string();
+    assert!(refused.contains("Layers to Files needs a document with multiple layers."), "{refused}");
+    assert!(!out.exists() || std::fs::read_dir(&out).unwrap().next().is_none(), "the refusal wrote no files");
+
+    h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Badge"}})).unwrap();
     let exported = h.handle("doc.exportLayers", json!({"dir": out.to_string_lossy(), "format": "png", "prefix": "card"})).unwrap();
     assert_eq!(exported["count"].as_u64(), Some(2), "{exported}");
     let mut names: Vec<String> = std::fs::read_dir(&out).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -646,8 +729,10 @@ fn doc_export_data_sets_refuse_collisions_and_import_reads_the_root() {
     .unwrap();
 
     let sets = root.join("sets");
-    let exported = h.handle("doc.exportDataSets", json!({"dir": sets.to_string_lossy(), "format": "png"})).unwrap();
+    let exported = h.handle("doc.exportDataSets", json!({"dir": sets.to_string_lossy()})).unwrap();
     assert_eq!(exported["count"].as_u64(), Some(2), "{exported}");
+    assert!(exported["files"].as_array().unwrap().iter().all(|f| f.as_str().unwrap().ends_with(".psd")), "{exported}");
+    assert!(exported["warnings"].is_array(), "{exported}");
     assert_eq!(std::fs::read_dir(&sets).unwrap().count(), 2, "{exported}");
     // Colliding names are refused as in the command, before any file is written.
     let clash = root.join("clash");
@@ -733,7 +818,7 @@ fn doc_export_data_sets_judges_pixel_replacement_paths_like_apply() {
     let applied = h.handle("engine.execute", json!({"command": "image.applyDataSet", "params": {"name": "swap"}})).unwrap_err().to_string();
     assert!(applied.contains("ambient filesystem paths"), "{applied}");
     let sets = root.join("sets");
-    let exported = h.handle("doc.exportDataSets", json!({"dir": sets.to_string_lossy(), "format": "png"})).unwrap_err().to_string();
+    let exported = h.handle("doc.exportDataSets", json!({"dir": sets.to_string_lossy()})).unwrap_err().to_string();
     assert!(exported.contains("ambient filesystem paths"), "{exported}");
     assert_eq!(std::fs::read_dir(&sets).map_or(0, Iterator::count), 0, "nothing of the refused batch is written");
     // Release directory capabilities before cleanup on Windows.
@@ -760,7 +845,7 @@ fn workspace_psd_saves_embed_no_file_a_linked_smart_object_names() {
     session.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let state = session.active_mut().unwrap();
-    let LayerContent::Smart(smart) = &mut std::sync::Arc::make_mut(&mut state.doc).layers[0].content else { panic!("smart object") };
+    let LayerContent::Smart(smart) = &mut std::sync::Arc::make_mut(state.doc_mut()).layers[0].content else { panic!("smart object") };
     smart.source = SmartSource::Linked { path: outside.to_string_lossy().into_owned() };
     std::fs::write(root.join("in.pcraft"), photocraft_engine::smart_cmds::encode_source(&state.doc).unwrap()).unwrap();
     // A trusted export embeds the linked file, as before.
@@ -792,7 +877,7 @@ fn allowed_filters_do_not_rerender_a_smart_object_from_its_linked_file() {
     session.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let state = session.active_mut().unwrap();
-    let LayerContent::Smart(smart) = &mut std::sync::Arc::make_mut(&mut state.doc).layers[0].content else { panic!("smart object") };
+    let LayerContent::Smart(smart) = &mut std::sync::Arc::make_mut(state.doc_mut()).layers[0].content else { panic!("smart object") };
     smart.source = SmartSource::Linked { path: outside.to_string_lossy().into_owned() };
     std::fs::write(root.join("p.pcraft"), photocraft_engine::smart_cmds::encode_source(&state.doc).unwrap()).unwrap();
 
@@ -824,7 +909,7 @@ fn workspace_layer_exports_keep_linked_smart_objects_as_pixels() {
     session.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     let state = session.active_mut().unwrap();
-    let LayerContent::Smart(smart) = &mut std::sync::Arc::make_mut(&mut state.doc).layers[0].content else { panic!("smart object") };
+    let LayerContent::Smart(smart) = &mut std::sync::Arc::make_mut(state.doc_mut()).layers[0].content else { panic!("smart object") };
     smart.source = SmartSource::Linked { path: outside.to_string_lossy().into_owned() };
     std::fs::write(root.join("in.pcraft"), photocraft_engine::smart_cmds::encode_source(&state.doc).unwrap()).unwrap();
 
@@ -912,10 +997,10 @@ fn idle_tcp_daemon_releases_its_port_but_keeps_active_clients() {
         done_tx.send(result).unwrap();
     });
     let addr = ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    let mut client = std::net::TcpStream::connect(addr).unwrap();
+    let client = std::net::TcpStream::connect(addr).unwrap();
     client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    let mut reader = BufReader::new(client.try_clone().unwrap());
-    writeln!(client, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
+    let mut reader = BufReader::new(&client);
+    writeln!(&client, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     let auth: Value = serde_json::from_str(&line).unwrap();
@@ -939,14 +1024,14 @@ fn tcp_serves_loopback() {
         let _ = serve_tcp("127.0.0.1:0", h, TOKEN.into(), move |a| tx.send(a).unwrap());
     });
     let addr = rx.recv().unwrap();
-    let mut s = std::net::TcpStream::connect(addr).unwrap();
-    writeln!(s, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
-    let mut reader = BufReader::new(s.try_clone().unwrap());
+    let s = std::net::TcpStream::connect(addr).unwrap();
+    writeln!(&s, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
+    let mut reader = BufReader::new(&s);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     let auth: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(auth["result"]["authenticated"], true);
-    writeln!(s, r#"{{"id":"a","method":"methods"}}"#).unwrap();
+    writeln!(&s, r#"{{"id":"a","method":"methods"}}"#).unwrap();
     line.clear();
     reader.read_line(&mut line).unwrap();
     let v: Value = serde_json::from_str(&line).unwrap();
@@ -986,15 +1071,17 @@ fn tcp_connections_must_authenticate_before_the_deadline_whatever_they_send() {
     drop(slow);
 
     // Authenticates at once, then asks again 300 ms after the deadline.
-    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    let s = std::net::TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    writeln!(s, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
-    let mut reader = BufReader::new(s.try_clone().unwrap());
+    writeln!(&s, r#"{{"id":"auth","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
+    // On Windows a socket from `try_clone` is inherited by processes that other tests start,
+    // and the connection then stays open after `s` is dropped. Read and write through `&s`.
+    let mut reader = BufReader::new(&s);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["result"]["authenticated"], true);
     std::thread::sleep(Duration::from_millis(600));
-    writeln!(s, r#"{{"id":"a","method":"methods"}}"#).unwrap();
+    writeln!(&s, r#"{{"id":"a","method":"methods"}}"#).unwrap();
     line.clear();
     reader.read_line(&mut line).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["id"], "a");
@@ -1018,11 +1105,11 @@ fn tcp_repeat_auth_reports_already_authenticated_and_keeps_serving() {
         let _ = serve_tcp("127.0.0.1:0", h, TOKEN.into(), move |a| tx.send(a).unwrap());
     });
     let addr = rx.recv().unwrap();
-    let mut s = std::net::TcpStream::connect(addr).unwrap();
-    let mut reader = BufReader::new(s.try_clone().unwrap());
+    let s = std::net::TcpStream::connect(addr).unwrap();
+    let mut reader = BufReader::new(&s);
     let mut line = String::new();
     for id in ["auth", "again"] {
-        writeln!(s, r#"{{"id":"{id}","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
+        writeln!(&s, r#"{{"id":"{id}","method":"auth","params":{{"token":"{TOKEN}"}}}}"#).unwrap();
         line.clear();
         reader.read_line(&mut line).unwrap();
     }
@@ -1030,7 +1117,7 @@ fn tcp_repeat_auth_reports_already_authenticated_and_keeps_serving() {
     assert_eq!(again["id"], "again");
     assert_eq!(again["ok"], false);
     assert_eq!(again["error"], "already authenticated");
-    writeln!(s, r#"{{"id":"m","method":"methods"}}"#).unwrap();
+    writeln!(&s, r#"{{"id":"m","method":"methods"}}"#).unwrap();
     line.clear();
     reader.read_line(&mut line).unwrap();
     let v: Value = serde_json::from_str(&line).unwrap();
@@ -1183,4 +1270,86 @@ fn doc_place_forwards_high_memory_approval() {
     trial(&mut t, &absolute);
     drop(t);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn doc_save_rejects_malformed_requests_without_writing_the_stored_path() {
+    let dir = std::env::temp_dir().join(format!("pc-rpc-save-path-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let workspace = crate::AuthorizedWorkspace::new(Some(&dir), Some(&dir)).unwrap();
+    let mut h = Headless::with_workspace(workspace);
+    h.handle("doc.new", json!({"width": 8, "height": 8})).unwrap();
+    h.handle("doc.save", json!({"path": "saved.pcraft"})).unwrap();
+    let path = dir.join("saved.pcraft");
+    let original = std::fs::read(&path).unwrap();
+    h.handle("engine.execute", json!({"command": "layer.new.layer", "params": {"name": "Unsaved"}})).unwrap();
+    let unsaved = h.inspect(None).unwrap();
+
+    for field in ["path", "format"] {
+        for value in [json!(123), json!(false), json!([]), json!({})] {
+            let mut params = json!({});
+            params[field] = value.clone();
+            let error = h.handle("doc.save", params).unwrap_err().to_string();
+            assert!(error.contains(field), "{field} {value}: {error}");
+            assert_eq!(std::fs::read(&path).unwrap(), original, "invalid {field} {value} wrote the stored file");
+            assert_eq!(h.inspect(None).unwrap(), unsaved, "invalid {field} {value} changed the document");
+        }
+    }
+    for params in [json!(123), json!(false), json!([]), json!("saved.pcraft")] {
+        let error = h.handle("doc.save", params.clone()).unwrap_err().to_string();
+        assert!(error.contains("object"), "{params}: {error}");
+        assert_eq!(std::fs::read(&path).unwrap(), original, "invalid params {params} wrote the stored file");
+        assert_eq!(h.inspect(None).unwrap(), unsaved, "invalid params {params} changed the document");
+    }
+
+    let mut previous = original;
+    for params in [json!({}), json!({"path": null}), json!({"format": null}), Value::Null] {
+        h.handle("engine.execute", json!({"command": "layer.new.layer"})).unwrap();
+        let saved = h.handle("doc.save", params).unwrap();
+        assert_eq!(saved["path"], "saved.pcraft");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_ne!(bytes, previous, "an implicit save did not write the edited document");
+        previous = bytes;
+    }
+    let saved = h.handle("doc.save", json!({"path": "copy.pcraft", "format": "pcraft"})).unwrap();
+    assert_eq!(saved["path"], "copy.pcraft");
+    assert!(dir.join("copy.pcraft").is_file());
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn doc_close_rejects_non_object_params_without_closing_documents() {
+    let h = session();
+    for _ in 0..2 {
+        assert_eq!(respond(&h, r#"{"method":"doc.new","params":{"width":8,"height":8}}"#)["ok"], true);
+    }
+    let before = h.lock().unwrap().session_list();
+    for params in [json!([]), json!([0]), json!(true), json!(false), json!(1), json!("0")] {
+        let reply = respond(&h, &json!({"method": "doc.close", "params": params}).to_string());
+        assert_eq!(reply["ok"], false, "{params}: {reply}");
+        assert!(reply["error"].as_str().unwrap().contains("doc.close params must be an object"), "{reply}");
+        assert_eq!(h.lock().unwrap().session_list(), before, "invalid params {params} changed the session");
+    }
+
+    // Missing/null params and indices close the active document; an explicit index selects its target.
+    for (params, remaining_index) in
+        [(None, 0), (Some(Value::Null), 0), (Some(json!({})), 0), (Some(json!({"index": null})), 0), (Some(json!({"index": 0})), 1)]
+    {
+        let h = session();
+        for width in [8, 16] {
+            let request = json!({"method": "doc.new", "params": {"width": width, "height": 8}});
+            assert_eq!(respond(&h, &request.to_string())["ok"], true);
+        }
+        let mut expected = h.lock().unwrap().session_list()["documents"][remaining_index].clone();
+        expected["index"] = json!(0);
+        let mut request = json!({"method": "doc.close"});
+        if let Some(params) = params {
+            request["params"] = params;
+        }
+        let reply = respond(&h, &request.to_string());
+        assert_eq!(reply["ok"], true, "{request}: {reply}");
+        assert_eq!(reply["result"]["documents"], json!([expected]), "{request}: {reply}");
+        assert_eq!(reply["result"]["active"], 0, "{reply}");
+    }
 }

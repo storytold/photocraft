@@ -1,21 +1,11 @@
 #!/usr/bin/env python3
-"""Run the configured GPU group on lavapipe without silently losing comparisons."""
-import glob
-import os
-from pathlib import Path
+"""Stream and check output from the gate's lavapipe GPU test shard.
+
+The shard launcher selects the Vulkan driver and starts the test binary. This
+filter only forwards the log and checks parity tests for skips and Vulkan evidence.
+"""
 import re
-import subprocess
 import sys
-import tempfile
-import tomllib
-
-
-def gpu_filter(config):
-    filters = [row['filter'] for row in config['profile']['default']['overrides']
-               if row.get('test-group') == 'gpu']
-    if not filters:
-        raise ValueError('nextest GPU group has no filters')
-    return ' | '.join(f'({value})' for value in filters)
 
 
 def validate_log(lines):
@@ -37,31 +27,18 @@ def validate_log(lines):
     return rejected
 
 
-def main():
-    root = Path(__file__).resolve().parents[1]
-    with (root / '.config/nextest.toml').open('rb') as source:
-        selected = gpu_filter(tomllib.load(source))
-    icds = sorted(glob.glob('/usr/share/vulkan/icd.d/lvp_icd*.json'))
-    if not icds:
-        raise RuntimeError('Install mesa-vulkan-drivers and libvulkan1 before this check')
-    env = dict(os.environ, WGPU_BACKEND='vulkan', VK_ICD_FILENAMES=os.pathsep.join(icds))
-    command = ['cargo', 'nextest', 'run', '--profile', 'ci', '--workspace', '--locked',
-               '--features', 'heif', '--lib', '--bins', '--tests', '-E', selected,
-               '--success-output', 'immediate', '--color', 'never']
-    # Stream output and keep it on disk, rather than buffering every successful test in memory.
-    with tempfile.TemporaryFile(mode='w+t') as log:
-        with subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True) as process:
-            for line in process.stdout:
-                sys.stdout.write(line)
-                log.write(line)
-            result = process.wait()
-        log.seek(0)
-        errors = validate_log(log)
+def check_stream(lines, out, err):
+    """Report skips or missing Vulkan parity evidence without buffering the whole log."""
+    def forward():
+        for line in lines:
+            print(line, end='', file=out, flush=True)
+            yield line
+
+    errors = validate_log(forward())
     for error in errors:
-        print(f'::error::{error}', file=sys.stderr)
-    return result if result else int(bool(errors))
+        print(f'::error::{error}', file=err)
+    return int(bool(errors))
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(check_stream(sys.stdin, sys.stdout, sys.stderr))
