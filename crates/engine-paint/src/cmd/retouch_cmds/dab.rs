@@ -4,7 +4,10 @@ use super::{
     Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
     from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, to_rgba,
 };
-use photocraft_algo::retouch::{SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, luma, single_channel_midtones, sponge_rgb, sponge_single_channel, tone_curve};
+use photocraft_algo::retouch::{
+    SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, luma, single_channel_midtones, sponge_chroma_gain, sponge_oklab_chroma, sponge_rgb, sponge_single_channel,
+    tone_curve,
+};
 use photocraft_color::{ColorMode, SampleType};
 
 // ---------------------------------------------------------------------------------------------
@@ -124,6 +127,24 @@ fn grey_dab(work: &mut Region, fp: &Footprint, f: impl Fn(f32, f32) -> f32) {
             if k > 0.0 {
                 let px = work.px_mut(x, y);
                 px[0] = f(px[0], k);
+            }
+        }
+    }
+}
+
+/// Scale the stored a and b of each covered pixel of a Lab dab by [`sponge_chroma_gain`], keeping
+/// L and any alpha (#13036). The channels hold `(a + 128) / 255`.
+fn lab_chroma_dab(work: &mut Region, fp: &Footprint) {
+    let r = fp.rect.intersect(&work.rect);
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let k = fp.at(x, y);
+            if k > 0.0 {
+                let g = sponge_chroma_gain(k);
+                let px = work.px_mut(x, y);
+                for v in &mut px[1..3] {
+                    *v = ((*v * 255.0 - 128.0) * g + 128.0) / 255.0;
+                }
             }
         }
     }
@@ -406,6 +427,18 @@ impl DabTool {
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 =>
             {
                 Box::new(move |work, fp| grey_dab(work, fp, |v, k| sponge_single_channel(v, k, saturate)))
+            }
+            // The reference's 32-bit RGB Desaturate scales the chroma of the linear values in Oklab,
+            // and Lab's scales the stored a and b (#13036), measured at Flow 50 % with Vibrance on.
+            // Saturate, Vibrance off, other flows and the other models weren't measured and keep
+            // the legacy curve below.
+            Self::Sponge { saturate: false, vibrance: true, flow, .. }
+                if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::F32 && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 =>
+            {
+                Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| k, sponge_oklab_chroma))
+            }
+            Self::Sponge { saturate: false, vibrance: true, flow, .. } if fmt.mode == ColorMode::Lab && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 => {
+                Box::new(move |work, fp| lab_chroma_dab(work, fp))
             }
             // Flow is already in the dab's coverage. The reference RGB response applies to integer
             // RGB surfaces, including 16-bit. Float RGB and the other models use the legacy curve.
@@ -1017,6 +1050,10 @@ mod burn_grayscale_tests;
 #[cfg(test)]
 #[path = "sponge_grayscale_tests.rs"]
 mod sponge_grayscale_tests;
+
+#[cfg(test)]
+#[path = "sponge_32bit_lab_tests.rs"]
+mod sponge_32bit_lab_tests;
 
 #[cfg(test)]
 #[path = "dodge_grayscale_tests.rs"]
