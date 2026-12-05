@@ -65,6 +65,32 @@ fn the_popup_slider_runs_linearly_over_1_to_1000_and_sets_the_field() {
 }
 
 #[test]
+fn typed_out_of_range_scale_clamps_and_opens_a_titled_integer_alert() {
+    for (typed, closest) in [("0", 1.0), ("-5", 1.0), ("1001", 1000.0)] {
+        let mut h = dialog(SCALE_EFFECTS);
+        h.get_by_role_and_label(Role::SpinButton, "Scale").click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        let alert = h.get_by_role_and_label(Role::AlertDialog, "Scale Layer Effects");
+        let dialogs = h.state().framework.dialogs.open_dialogs();
+        assert!(dialogs.iter().any(|dialog| {
+            dialog
+                .fields
+                .as_ref()
+                .and_then(|fields| fields["message"].as_str())
+                .is_some_and(|message| message.starts_with("An integer between 1 and ") && message.contains("Closest value inserted"))
+        }));
+        alert.get_by_label("OK").click();
+        h.run();
+        assert_eq!(scale(&h), closest, "{typed} clamps to its nearest limit");
+    }
+}
+
+#[test]
 fn other_wide_range_rows_keep_their_drawn_slider() {
     let h = dialog("filter.blur.gaussianBlur");
     assert_eq!(sliders(&h), 1, "Gaussian Blur's 0.1..1000 radius keeps today's slider");
