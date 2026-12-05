@@ -84,6 +84,44 @@ fn hdr_tool_picker_preserves_exact_channels_on_ok_and_leaves_them_unchanged_on_c
     }
 }
 
+#[test]
+fn a_32_bit_foreground_picker_keeps_exact_typed_rgb_after_ok_and_reopen() {
+    use egui::{Event, Key, Modifiers, accesskit::Role};
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 32, "height": 32, "depth": 32, "background": "transparent"})).unwrap();
+    let ctx = app.ctx().clone();
+    let original = app.session.tools.foreground;
+    let id = open(&mut app, "foreground");
+    let mut h = harness(app);
+    h.run_steps(4);
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "model", json!("rgb")).unwrap();
+    h.run_steps(4);
+
+    for (label, text) in [("Red", "2.5"), ("Green", "0.1234567")] {
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.event(Event::Text(text.into()));
+        h.run_steps(2);
+        h.key_press(Key::Tab);
+        h.run_steps(3);
+    }
+
+    let expected = [2.5f32, 0.1234567, original[2]];
+    assert_eq!(testing::current(h.state(), id).unwrap().color.to_rgb_array(), expected);
+    assert_eq!(h.state().session.tools.foreground, original);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let committed = h.state().session.tools.foreground;
+    assert_eq!(committed[..3], expected);
+    assert_eq!(committed[3], original[3]);
+
+    let id = open(h.state_mut(), "foreground");
+    h.run_steps(4);
+    assert_eq!(testing::current(h.state(), id).unwrap().color.to_rgb_array(), expected);
+}
+
 /// Hex parsing refuses text whose bytes split a character instead of panicking.
 #[test]
 fn parse_hex_rejects_multibyte_text() {
