@@ -242,6 +242,8 @@ impl SavedPrefsExt for Session {
     fn load_prefs_json(&mut self, s: &str) -> std::result::Result<Vec<InvalidPref>, String> {
         let (saved, mut invalid) = parse_prefs_json(s)?;
         invalid.extend(self.set_saved_prefs(saved));
+        // Loading the preferences is the launch: the settings read only then take effect (#14319).
+        self.prefs.launch();
         Ok(invalid)
     }
 
@@ -339,15 +341,15 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
                 for (k2, v2) in v.as_object().into_iter().flatten() {
                     let p2 = format!("{p}.{k2}");
                     if applies(&p2, v2) {
-                        next.set(&p2, v2.clone())?;
+                        next.set_inner(&p2, v2.clone(), true)?;
                     }
                 }
             } else if applies(&p, v) {
-                next.set(&p, v.clone())?;
+                next.set_inner(&p, v.clone(), true)?;
             }
         }
     } else {
-        next.set(path, value)?;
+        next.set_inner(path, value, true)?;
     }
     if next.actions.create_single_history_state != s.prefs().actions.create_single_history_state && crate::action_history::history_policy_in_use(s) {
         return Err("cannot change action history settings during playback".into());

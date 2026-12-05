@@ -61,6 +61,10 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if id == "ui.symmetryTransform" {
         return crate::symmetry_ui::can_transform(app);
     }
+    // Share only works on some systems; the item stays in the menu but is greyed.
+    if id == "file.export.shareJpg" && !crate::export_dialog::share_supported() {
+        return false;
+    }
     // Draft Pen points can be undone even when the document has no History entries; Redo would
     // put a finished Pen path back beside its own edited draft. Step Backward/Forward alike.
     if let Some(on) = crate::vector_ui::pen_history_enabled(app, id) {
@@ -127,7 +131,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "view.darkenInterface" | "view.lightenInterface" => true,
         // Appearance and Language rows: the theme and the language change with or without a document.
         THEME_COMMAND | LANGUAGE_COMMAND => true,
-        "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" => {
+        "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" | "file.export.shareJpg" => {
             app.session.active().is_some() && app.services.export.is_some()
         }
         i if i.starts_with("window.toggle.") => true,
@@ -146,10 +150,11 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
         "edit.paste" | "select.all" if app.ui.text_edit.is_some() => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
-        // on an explicit paste: with a clipboard service these stay enabled. Paste and New from
-        // Clipboard need no document (with none open, Paste makes one); Paste in Place does.
-        "edit.paste" | "file.newFromClipboard" => app.session.is_enabled(id) || app.services.clipboard_get_image.is_some(),
-        "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (app.services.clipboard_get_image.is_some() && app.session.active().is_some()),
+        // on an explicit paste. The two Edit commands require an open document.
+        "edit.paste" | "edit.pasteSpecial.pasteInPlace" => {
+            app.session.is_enabled(id) || (app.services.clipboard_get_image.is_some() && app.session.active().is_some())
+        }
+        "file.newFromClipboard" => app.session.is_enabled(id) || app.services.clipboard_get_image.is_some(),
         "select.selectAndMask" => app.session.is_enabled("select.refineEdge"),
         "type.editText" => app
             .session
@@ -303,7 +308,7 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "view.rulers" => return Some(e.rulers),
         "view.show.grid" => return Some(e.grid),
         "view.show.guides" => return Some(e.guides),
-        "view.snap" => return Some(e.snap),
+        "view.snap" => return Some(app.active_snap()),
         "view.lockGuides" => return Some(e.lock_guides),
         _ => {}
     }
@@ -311,7 +316,8 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     Some(match id {
         "window.toggle.dock" => shown("dock"),
         "window.togglePanels" => ["tools", "options", "dock"].into_iter().any(shown),
-        _ => return panel_of(id).map(shown),
+        // A panel's row is ticked while it is the active tab of its group (#19813).
+        _ => return panel_of(id).map(|panel| crate::panel_docking::window_menu_checked(app, panel)),
     })
 }
 
@@ -344,6 +350,10 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
         && let Some(name) = label.strip_prefix("New Window for ")
     {
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
+    }
+    // Its own text, not the command id's Free Transform (#19685).
+    if id == "edit.freeTransform" && label == "Free Transform Path" {
+        return crate::i18n::tr(lang, label).to_string();
     }
     if id == "edit.fade" {
         return translated_fade_label(lang, label);

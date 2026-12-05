@@ -1,9 +1,9 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
-    AppearanceMode, Ask, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata, FontPreview, GpuBackend,
-    GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor, PlaybackPerformance, PointSize,
-    PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput,
-    TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
+    AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata,
+    FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor,
+    PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RawSharpenAmount, RenderingMode,
+    RightClickPaint, TabletInput, TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -55,6 +55,29 @@ pub fn is_hidden(path: &str) -> bool {
 /// still load, save and round-trip on every platform.
 pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter"];
 
+pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
+pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
+
+/// Gridline Every bounds depend on the grid unit, independently of the ruler unit.
+pub fn gridline_range(unit: Unit) -> (f64, f64) {
+    match unit {
+        Unit::Pixels | Unit::Points | Unit::Picas => (1.0, 1000.0),
+        Unit::Inches => (0.0625, 1000.0),
+        Unit::Centimeters => (0.1, 10_000.0),
+        Unit::Millimeters => (10.0, 100_000.0),
+        Unit::Percent => (1.0, 100.0),
+    }
+}
+
+pub(super) fn check_gridline_range(grid: &super::GuidesGridAndSlices) -> std::result::Result<(), String> {
+    let (lo, hi) = gridline_range(grid.grid_unit);
+    let spacing = grid.gridline_every;
+    if !(lo..=hi).contains(&spacing) {
+        return Err(format!("`{GRIDLINE_EVERY}` must be within {lo}..{hi} for {} (got {spacing})", grid.grid_unit.name()));
+    }
+    Ok(())
+}
+
 /// Whether a graphics adapter called `name` is the one `performance.gpuAdapter` (`wanted`) asks
 /// for: every whitespace-separated word of `wanted` appears in the name, ignoring case ("nvidia",
 /// "arc a370m"). An empty `wanted` matches nothing. Startup and Preferences share this.
@@ -82,6 +105,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "export.quickExportLocation" => ExportLocation::NAMES,
         "export.metadata" => ExportMetadata::NAMES,
         "cursors.painting" => PaintingCursor::NAMES,
+        "cursors.brushTipOutline" => BrushTipOutlineWeight::NAMES,
         "cursors.other" => OtherCursor::NAMES,
         "tools.rightClickWithPaintingTools" => RightClickPaint::NAMES,
         "tools.tabletInput" => TabletInput::NAMES,
@@ -128,10 +152,9 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "unitsAndRulers.columnWidth" | "unitsAndRulers.gutter" => (0.0, 10_000.0),
         "unitsAndRulers.printResolution" | "unitsAndRulers.screenResolution" => (1.0, 10_000.0),
         "rawDefaults.resolution" => (f64::from(*super::RawDefaults::RESOLUTION.start()), f64::from(*super::RawDefaults::RESOLUTION.end())),
-        "guidesGridAndSlices.gridlineEvery" => (0.001, 10_000.0),
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
         "layerMaskOverlay.opacity" => (0.0, 100.0),
-        "type.recentFonts" => (0.0, 50.0),
+        "type.recentFonts" => (0.0, 100.0),
         "integrations.controlPort" => (0.0, 65535.0),
         _ => return None,
     })
@@ -156,6 +179,7 @@ pub fn is_color(path: &str) -> bool {
             | "sliceColor"
             | "canvasCustomColor"
             | "brushPreviewColor"
+            | "brushLeashColor"
             | "gamutWarningColor"
             | "customLight"
             | "customDark"
@@ -240,6 +264,13 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
     }
     if matches!(path, "performance.renderingMode" | "performance.memoryUsagePercent") && v.is_null() {
         return Ok(()); // Legacy policy, resolved from useGpu and gpuBackend.
+    }
+    if path == "rawDefaults.colorSpace" {
+        return v
+            .as_str()
+            .and_then(RawColorSpace::parse)
+            .map(|_| ())
+            .ok_or_else(|| format!("`{path}` must be a built-in space ({}) or installed:<profile path>", RawColorSpace::NAMES.join("|")));
     }
     if let Some(c) = choices(path) {
         let s = v.as_str().ok_or_else(|| format!("`{path}` must be one of {}", c.join("|")))?;

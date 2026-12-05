@@ -5,6 +5,7 @@
 
 mod cache_units;
 mod cargo_env;
+mod changed_test_candidates;
 mod corpus;
 mod corpus_pins;
 #[cfg(feature = "framework-checks")]
@@ -14,6 +15,7 @@ mod layers;
 mod panel_commands;
 mod perf;
 mod pinned;
+mod pr_test_priority;
 mod scorecard;
 mod shards;
 mod stats;
@@ -290,10 +292,6 @@ fn cmd_test() -> Result<(), String> {
     run(c, &format!("cargo {tool} {}", TEST_TARGETS.join(" ")))
 }
 
-/// What the CI gate adds to every build: `--locked`, and the optional craft-heif decoder that
-/// official builds open HEIC photos with.
-const GATE_ARGS: [&str; 4] = ["--workspace", "--locked", "--features", "heif"];
-
 /// Where a `ci` step runs when the gate splits the work over its jobs. `cargo xtask ci` alone runs
 /// every step, in the order of [`CI_STEPS`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -375,13 +373,13 @@ fn step_fmt(_: &CiOptions) -> Result<(), String> {
 
 fn step_clippy(_: &CiOptions) -> Result<(), String> {
     let mut c = cargo();
-    c.arg("clippy").args(GATE_ARGS).args(["--all-targets", "--keep-going", "--", "-D", "warnings"]);
+    c.arg("clippy").args(gate_args(&[], false)).args(["--all-targets", "--keep-going", "--", "-D", "warnings"]);
     run(c, "cargo clippy --workspace --locked --features heif --all-targets --keep-going -- -D warnings")
 }
 
 fn step_doctest(o: &CiOptions) -> Result<(), String> {
     let mut c = cargo();
-    c.arg("test").args(gate_args(&o.exclude)).arg("--doc");
+    c.arg("test").args(gate_args(&o.exclude, false)).arg("--doc");
     if cache_units::file().is_some() {
         c.args(["--message-format", "json-render-diagnostics"]);
     }
@@ -397,9 +395,26 @@ fn step_i18n(_: &CiOptions) -> Result<(), String> {
     Ok(())
 }
 
-/// GATE_ARGS without the excluded packages.
-fn gate_args(exclude: &[String]) -> Vec<String> {
-    let mut args: Vec<String> = GATE_ARGS.iter().map(|a| a.to_string()).collect();
+/// Workspace packages that expose the optional decoder used by official builds.
+const HEIF_PACKAGES: [&str; 4] = ["photocraft", "photocraft-cli", "photocraft-io", "photocraft-web"];
+
+/// The archive's real-file tests require the corpus fetched by scripts/ci-test-shard.sh.
+const CORPUS_FEATURES: [(&str, &str); 2] = [("photocraft-io", "photocraft-io/corpus"), ("photocraft-engine", "photocraft-engine/corpus")];
+
+fn gate_args(exclude: &[String], corpus: bool) -> Vec<String> {
+    let selected = |package: &str| !exclude.iter().any(|excluded| excluded == package);
+    let mut features = Vec::new();
+    // Cargo rejects --features heif when all packages exposing it are excluded.
+    if HEIF_PACKAGES.into_iter().any(selected) {
+        features.push("heif");
+    }
+    if corpus {
+        features.extend(CORPUS_FEATURES.into_iter().filter_map(|(package, feature)| selected(package).then_some(feature)));
+    }
+    let mut args = vec!["--workspace".to_string(), "--locked".to_string()];
+    if !features.is_empty() {
+        args.extend(["--features".to_string(), features.join(",")]);
+    }
     for package in exclude {
         args.extend(["--exclude".to_string(), package.clone()]);
     }
@@ -407,22 +422,8 @@ fn gate_args(exclude: &[String]) -> Vec<String> {
 }
 
 /// The test build every test step shares: the gate's packages and features, TEST_TARGETS.
-/// Packages whose real-file corpus tests (`feature = "corpus"`) the gate builds in with
-/// PHOTOCRAFT_CORPUS_TESTS=1. Those tests fail when the corpus is missing, so the gate's shards
-/// fetch it first (scripts/ci-test-shard.sh); a local `ci tests` leaves them out.
-const CORPUS_FEATURES: [&str; 2] = ["photocraft-io/corpus", "photocraft-engine/corpus"];
-
 fn test_build_args(exclude: &[String], corpus: bool) -> Vec<String> {
-    let mut args = gate_args(exclude);
-    if corpus {
-        // `--features pkg/feature` names a package `--exclude` removed from the build: leave it out.
-        let extra: Vec<&str> = CORPUS_FEATURES.iter().copied().filter(|f| !exclude.iter().any(|e| f.split('/').next() == Some(e.as_str()))).collect();
-        if let Some(i) = args.iter().position(|a| a == "--features")
-            && !extra.is_empty()
-        {
-            args[i + 1] = format!("{},{}", args[i + 1], extra.join(","));
-        }
-    }
+    let mut args = gate_args(exclude, corpus);
     args.extend(TEST_TARGETS[1..].iter().map(|a| a.to_string()));
     args
 }
@@ -525,10 +526,20 @@ fn step_tests(o: &CiOptions, panic_hunt: bool) -> Result<(), String> {
     } else {
         let gpu = if o.selection == Selection::All { None } else { Some(read_gpu_filter()?) };
         let shard = match (&o.from, o.shard) {
-            (Some(from), Some(k)) => read_shard_filter(from, k, o.selection)?,
+            (Some(from), Some(k)) => Some(read_shard(from, k, o.selection)?),
             _ => None,
         };
-        c.args(nextest_args(o, panic_hunt, gpu.as_deref(), shard.as_deref()));
+        let filter = shard.as_ref().and_then(shards::Shard::filter);
+        let mut args = nextest_args(o, panic_hunt, gpu.as_deref(), filter.as_deref());
+        if cfg!(target_os = "linux")
+            && !panic_hunt
+            && o.selection == Selection::NoGpu
+            && let (Some(from), Some(shard)) = (&o.from, &shard)
+            && let Some(config) = pr_test_priority::write_config(from, shard)
+        {
+            drop(args.splice(1..1, ["--tool-config-file".into(), config]));
+        }
+        c.args(args);
     }
     let what = shown(&c);
     run(c, &what)
@@ -622,7 +633,27 @@ fn build_shard_archives(o: &CiOptions, dir: &Path, name: &str, shards: usize, gp
     };
     let listing = nextest_list(o, &["--run-ignored", "all", "-E", &filter], false)?;
     let (binaries, target) = shards::parse_listing(&listing, gpu_shard)?;
-    let plan = shards::plan(&binaries, &times, shards, gpu_shard)?;
+    let mut plan = shards::plan(&binaries, &times, shards, gpu_shard)?;
+    if cfg!(target_os = "linux") && gpu_shard {
+        match pr_test_priority::select(&root(), &binaries, &listing) {
+            Ok(tests) => {
+                let mut count = 0;
+                for test in tests {
+                    let mut owners = plan.shards[1..].iter_mut().filter(|shard| shard.contains_test(&test));
+                    if let Some(owner) = owners.next()
+                        && owners.next().is_none()
+                    {
+                        owner.prioritized.push(test);
+                        count += 1;
+                    }
+                }
+                if count > 0 {
+                    eprintln!("PR test priority: {count} exact changed tests in their existing shards");
+                }
+            }
+            Err(message) => eprintln!("note: PR test priority unavailable ({message}); using ordinary order"),
+        }
+    }
     eprint!("{}", plan.summary());
     let plan_path = target.join(shards::PLAN_FILE);
     let json = serde_json::to_string_pretty(&plan).map_err(|e| format!("shard plan: {e}"))?;
@@ -654,7 +685,7 @@ fn build_shard_archives(o: &CiOptions, dir: &Path, name: &str, shards: usize, gp
 
 /// Shard `k`'s filterset from the plan its archive carries, extracted to `from`, once the plan is
 /// checked against the archive and the selection.
-fn read_shard_filter(from: &Path, k: usize, selection: Selection) -> Result<Option<String>, String> {
+fn read_shard(from: &Path, k: usize, selection: Selection) -> Result<shards::Shard, String> {
     let read = |path: PathBuf| -> Result<String, String> { std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display())) };
     let plan_path = from.join("target").join(shards::PLAN_FILE);
     let plan: shards::Plan = serde_json::from_str(&read(plan_path.clone())?).map_err(|e| format!("{}: {e}", plan_path.display()))?;
@@ -671,7 +702,7 @@ fn read_shard_filter(from: &Path, k: usize, selection: Selection) -> Result<Opti
         shard.binaries.len(),
         if shard.parts.is_empty() { String::new() } else { format!(", part of {}", shard.parts.keys().cloned().collect::<Vec<_>>().join(", ")) }
     );
-    Ok(shard.filter())
+    Ok(shard.clone())
 }
 
 /// nextest does not run doctests.
@@ -888,6 +919,18 @@ mod ci_tests {
     }
 
     #[test]
+    fn reduced_test_builds_only_request_features_of_selected_packages() {
+        let mut excluded = ["photocraft", "photocraft-cli", "photocraft-io", "photocraft-web", "photocraft-engine"].map(String::from).to_vec();
+        for args in [test_build_args(&excluded, true), gate_args(&excluded, false)] {
+            assert!(!args.iter().any(|arg| arg == "--features"), "{args:?}");
+            assert!(args.iter().any(|arg| arg == "--locked"), "{args:?}");
+        }
+        excluded.pop();
+        let args = test_build_args(&excluded, true).join(" ");
+        assert!(args.contains("--features photocraft-engine/corpus "), "{args}");
+    }
+
+    #[test]
     fn a_shard_archive_runs_its_part_and_no_partition() {
         let (_, options) = ci_from_args(&["tests", "--from", "x", "--shard", "2", "--no-gpu"], Vec::new()).unwrap();
         assert_eq!((options.shard, options.partition.as_deref()), (Some(2), None));
@@ -945,7 +988,7 @@ mod ci_tests {
     #[test]
     fn shard_archive_args_use_fast_zstd_and_shard_filter() {
         let o = ci_from_args(&[], vec!["photocraft-web".into()]).unwrap().1;
-        let shard = shards::Shard { binaries: ["photocraft-geom".into()].into_iter().collect(), parts: Default::default(), seconds: 0.1 };
+        let shard = shards::Shard { binaries: ["photocraft-geom".into()].into_iter().collect(), seconds: 0.1, ..Default::default() };
         let args: Vec<String> = shard_archive_args(&o, &shard, Path::new("/tmp/1/a.tar.zst")).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.windows(2).any(|w| w == ["--zstd-level", "1"]));
         assert!(args.windows(2).any(|w| w == ["--archive-file", "/tmp/1/a.tar.zst"]));
