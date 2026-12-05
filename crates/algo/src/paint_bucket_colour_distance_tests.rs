@@ -1,11 +1,14 @@
 //! #17739: the Paint Bucket matches two opaque colours by every channel and by each channel
-//! pair's half-difference, as the reference application does. Semi-transparent and transparent
-//! seeds and pixels, the other modes, depths and locked fills, the Magic Wand and the Magic
-//! Eraser keep their rule.
+//! pair's half-difference, as the reference application does, with Lock Transparency off and on.
+//! Semi-transparent and transparent seeds and pixels, the other modes and depths, the Magic Wand
+//! and the Magic Eraser keep their rule.
 
+use photocraft_color::PixelFormat;
 use photocraft_geom::Rect;
+use photocraft_raster::{Surface, from_rgba};
 
 use super::{BucketAlpha, ColorDistance, Region, wand_region, wand_region_bucket, wand_region_by};
+use crate::paint::bucket_fill;
 
 const SEED: [u8; 4] = [100, 100, 100, 255];
 
@@ -160,7 +163,7 @@ fn the_unmeasured_cases_keep_the_largest_channel_difference() {
 
     let band =
         |img: &[[u8; 4]], seed: (i32, i32), contiguous: bool| wand_region_bucket(img, Rect::new(0, 0, 2, 1), seed, 32.0, contiguous, false, BucketAlpha::Band);
-    assert_eq!(fills_next_to(SEED, opposite, band), [true; 2], "the other modes, depths and locked fills");
+    assert_eq!(fills_next_to(SEED, opposite, band), [true; 2], "the other modes and depths");
     assert_eq!(fills_next_to([100, 100, 100, 60], [132, 68, 100, 200], measured), [true; 2], "a semi-transparent seed");
     assert_eq!(fills_next_to(SEED, [132, 68, 100, 128], measured), [true; 2], "a semi-transparent pixel");
     // The Magic Wand and the Magic Eraser keep their rules: the wand fills it; the eraser's spread
@@ -172,4 +175,66 @@ fn the_unmeasured_cases_keep_the_largest_channel_difference() {
     };
     assert_eq!(fills_next_to(SEED, opposite, eraser), [false; 2], "the Magic Eraser");
     assert_eq!(fills_next_to(SEED, [120, 120, 120, 255], eraser), [true; 2], "a colour the eraser does fill");
+}
+
+/// Whether each pixel of the `width`-wide `img` took the fill of a Paint Bucket click at `seed`
+/// with Tolerance `tolerance`, with Lock Transparency as `lock`.
+fn took_the_fill(format: PixelFormat, width: usize, img: &[[u8; 4]], seed: (i32, i32), tolerance: i32, lock: bool) -> Vec<bool> {
+    let mut s = Surface::new(format);
+    for (i, c) in img.iter().enumerate() {
+        s.write_pixel((i % width) as i32, (i / width) as i32, &from_rgba(&format, c.map(|v| f32::from(v) / 255.0)));
+    }
+    let before: Vec<[f32; 4]> = (0..img.len()).map(|i| pixel_at(&s, width, i)).collect();
+    assert!(bucket_fill(
+        &mut s,
+        Rect::new(0, 0, width as i32, (img.len() / width) as i32),
+        seed,
+        tolerance as f32,
+        false,
+        false,
+        [1.0, 0.0, 0.0, 1.0],
+        1.0,
+        None,
+        lock
+    ));
+    (0..img.len()).map(|i| pixel_at(&s, width, i) != before[i]).collect()
+}
+
+/// Pixel `i` of the `width`-wide surface, in reading order.
+fn pixel_at(s: &Surface, width: usize, i: usize) -> [f32; 4] {
+    s.rgba((i % width) as i32, (i / width) as i32)
+}
+
+#[test]
+fn a_locked_fill_matches_opaque_colours_as_an_unlocked_fill_does() {
+    // With Lock Transparency on, an opaque image fills as it does with it off, at 8 and at 16
+    // bits: the issue's colours at Tolerance 32.
+    let mut img = vec![SEED];
+    img.extend(AT_32.iter().map(|(p, _)| *p));
+    for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+        let unlocked = took_the_fill(format, img.len(), &img, (0, 0), 32, false);
+        let locked = took_the_fill(format, img.len(), &img, (0, 0), 32, true);
+        assert_eq!(locked, unlocked, "{format:?}");
+        for (i, (p, fills)) in AT_32.iter().enumerate() {
+            assert_eq!(locked[1 + i], *fills, "locked, {format:?}: {p:?}");
+        }
+    }
+}
+
+#[test]
+fn a_locked_fill_keeps_the_alpha_band_of_a_semi_transparent_seed() {
+    // #17733's image: pixel (x, y) is grey 100 + (x − 60) at alpha y. A locked fill with a
+    // semi-transparent seed was not measured, so it matches as the unmeasured class does.
+    let width = 121;
+    let img: Vec<[u8; 4]> = (0..=255u8).flat_map(|y| (0..width).map(move |x| [(40 + x) as u8, (40 + x) as u8, (40 + x) as u8, y])).collect();
+    let area = Rect::new(0, 0, width as i32, 256);
+    for alpha in [1, 40, 128, 254] {
+        let seed = (60, alpha);
+        let band = wand_region_bucket(&img, area, seed, 32.0, false, false, BucketAlpha::Band).expect("the seed is in the image");
+        let locked = wand_region_bucket(&img, area, seed, 32.0, false, false, BucketAlpha::Locked).expect("the seed is in the image");
+        assert_eq!(locked.mask, band.mask, "seed alpha {alpha}: the two classes match alike");
+        // Through the fill as well: a locked RGB/8 fill takes the pixels of the band.
+        let expected: Vec<bool> = (0..img.len()).map(|i| band.at((i % width) as i32, (i / width) as i32) == 1.0).collect();
+        assert_eq!(took_the_fill(PixelFormat::RGBA8, width, &img, seed, 32, true), expected, "seed alpha {alpha}");
+    }
 }

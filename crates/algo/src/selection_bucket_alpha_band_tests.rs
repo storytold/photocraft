@@ -217,7 +217,7 @@ mod surfaces {
     }
 
     #[test]
-    fn unmeasured_modes_float_depth_and_locked_transparency_keep_the_previous_rule() {
+    fn unmeasured_modes_float_depth_and_a_semi_transparent_locked_fill_keep_the_previous_rule() {
         let area = Rect::new(0, 0, 2, 1);
         let bytes = [100, 100, 100, 40, 120, 120, 120, 197];
         let rgb = Surface::from_interleaved(PixelFormat::RGBA8, area, &bytes);

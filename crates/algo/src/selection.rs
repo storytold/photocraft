@@ -625,8 +625,12 @@ pub(crate) enum BucketAlpha<'a> {
     Visible,
     /// RGB/16: apply the measured rule only to alpha values on the 8-bit step lattice.
     Stepped16(&'a Surface),
-    /// Unmeasured modes, depths and transparency-locked fills retain their previous alpha band.
+    /// Unmeasured modes and depths retain their previous alpha band.
     Band,
+    /// Transparency-locked fills of the RGB/8 and RGB/16 samples: the previous alpha band, since
+    /// #17733 did not measure a locked fill with a semi-transparent seed, and the measured rule
+    /// for two opaque colours (#17739), which the lock does not change.
+    Locked,
 }
 
 /// Whether a stored 16-bit alpha is an exact 8-bit step. Intermediate values were not measured
@@ -653,8 +657,8 @@ enum MatchRule<'a> {
 /// `alpha` rule preserves the previous alpha band for inputs that were not measured.
 ///
 /// Two opaque colours are measured by channel and by halved channel pair (#17739,
-/// [`ColorDistance::HalvedPairs`]) in the same RGB/8 and RGB/16 samples; the other modes, depths and
-/// locked fills keep the largest channel difference.
+/// [`ColorDistance::HalvedPairs`]) in the same RGB/8 and RGB/16 samples, locked or not; the other
+/// modes and depths keep the largest channel difference.
 pub(crate) fn wand_region_bucket(
     img: &[[u8; 4]],
     area: Rect,
@@ -665,7 +669,7 @@ pub(crate) fn wand_region_bucket(
     alpha: BucketAlpha<'_>,
 ) -> Option<Region> {
     let distance = match alpha {
-        BucketAlpha::Visible | BucketAlpha::Stepped16(_) => ColorDistance::HalvedPairs,
+        BucketAlpha::Visible | BucketAlpha::Stepped16(_) | BucketAlpha::Locked => ColorDistance::HalvedPairs,
         BucketAlpha::Band => ColorDistance::LargestChannel,
     };
     region_by_rule(img, area, seed, None, tolerance, contiguous, anti_alias, None, distance, MatchRule::Bucket(alpha))
