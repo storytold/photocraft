@@ -35,9 +35,13 @@ pub(crate) fn opacity_param() -> Param {
 }
 
 /// New Layer's opacity row (#17373): a whole-percent field whose arrow opens a 0-100 % slider, as in the reference
-/// application. The arrow is no Tab stop.
+/// application. The arrow is no Tab stop. Hovering the field or the slider's knob shows the range (#19643).
 pub(crate) fn layer_opacity_param() -> Param {
-    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear)).decimals(0).unit(UnitKind::Percent).popup_slider()
+    Param::new("opacity", tl!("Opacity:"), ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .tooltip(tl!("Minimum: 0%, Maximum: 100%"))
 }
 
 pub(crate) fn layer_mode_param(doc: &Document) -> Param {
@@ -269,3 +273,7 @@ mod tests {
 #[cfg(test)]
 #[path = "new_layer_opacity_slider_tests.rs"]
 mod new_layer_opacity_slider_tests;
+
+#[cfg(test)]
+#[path = "new_layer_opacity_tooltip_tests.rs"]
+mod new_layer_opacity_tooltip_tests;
