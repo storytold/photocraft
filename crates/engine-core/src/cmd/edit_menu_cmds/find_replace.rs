@@ -189,6 +189,26 @@ fn text_of(doc: &Document, id: LayerId) -> Option<&str> {
     }
 }
 
+/// The `nextLayer` action (Enter in the window's fields) counts the layer it searches as done: the layer of the
+/// current match, or the active layer before a search starts. The cursor moves to that layer's far end in the
+/// search direction, so the next match is the first one of the next layer; a new round starts from there.
+/// `None` when that layer is not a searchable type layer: the search then starts as a plain Find does.
+fn next_layer_cursor(doc: &Document, query: &Query, cursor: Option<&FindCursor>, active: Option<LayerId>, searchable: &[LayerId]) -> Option<FindCursor> {
+    let layer = cursor.filter(|c| query.accepts_cursor(doc, c)).map(|c| c.layer).or(active).filter(|id| searchable.contains(id))?;
+    let at = if query.forward { text_of(doc, layer)?.len() } else { 0 };
+    Some(FindCursor {
+        layer,
+        start: at,
+        end: at,
+        find: query.find.to_string(),
+        case_sensitive: query.case,
+        whole_word: query.whole,
+        ignore_accents: query.accents,
+        forward: query.forward,
+        all_layers: query.all_layers,
+    })
+}
+
 /// The blocked type layer a window would reach next. The check does not change the search cursor
 /// or the document. Once the user acknowledges the warnings, the ordinary command does the work.
 pub fn find_replace_warning(
@@ -203,9 +223,18 @@ pub fn find_replace_warning(
     let window_layer = if query.all_layers { None } else { layer_param(s, params).ok() };
     let layers: Vec<_> = all_text_layers(doc).filter(|(_, id)| query.includes(*id, window_layer)).map(|(p, id)| (id, blocked(doc, &p))).collect();
 
-    let find = str_or(params, "action", "changeAll") == "find";
-    let cursor = cursor.filter(|c| find && query.accepts_cursor(doc, c));
+    let action = str_or(params, "action", "changeAll");
+    let find = matches!(action, "find" | "nextLayer");
     let ids: Vec<_> = layers.iter().map(|(id, _)| *id).collect();
+    let stepped = if action == "nextLayer" {
+        let searchable: Vec<_> = layers.iter().filter(|(_, reason)| reason.is_none()).map(|(id, _)| *id).collect();
+        next_layer_cursor(doc, &query, cursor, s.active().and_then(|st| st.active_layer), &searchable)
+    } else {
+        None
+    };
+    // Enter starts a new round at the layer it leaves.
+    let (cursor, round_start) = if action == "nextLayer" { (stepped.as_ref(), None) } else { (cursor, round_start) };
+    let cursor = cursor.filter(|c| find && query.accepts_cursor(doc, c));
     let start = cursor
         .and_then(|c| layers.iter().position(|(id, reason)| *id == c.layer && reason.is_none()))
         .unwrap_or_else(|| if find { start_index(doc, &ids, s.active().and_then(|st| st.active_layer)) } else { 0 });
@@ -283,7 +312,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
             s.edit_state.find_start = None;
             Ok(json!({"count": count, "layers": plan.len()}))
         }
-        "find" | "change" | "changeFind" => {
+        "find" | "nextLayer" | "change" | "changeFind" => {
             let doc = st.doc.clone();
             let same_query = s.edit_state.find_cursor.as_ref().is_some_and(|c| {
                 c.find == find
@@ -299,9 +328,14 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 s.edit_state.find_cursor = None;
                 s.edit_state.find_start = None;
             }
+            if action == "nextLayer" {
+                let query = Query::parse(p)?;
+                s.edit_state.find_cursor = next_layer_cursor(&doc, &query, s.edit_state.find_cursor.as_ref(), active_layer, &layers);
+                s.edit_state.find_start = None;
+            }
             let cursor = s.edit_state.find_cursor.as_ref().map(|c| (c.layer, c.start, c.end));
             let mut changed = None;
-            if action != "find"
+            if matches!(action.as_str(), "change" | "changeFind")
                 && let Some((id, a, b)) = cursor
                 && text_of(&doc, id).is_some_and(|t| matches(&t).contains(&(a, b)))
             {
@@ -393,7 +427,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
             s.edit_state.find_start = None;
             Ok(json!({"found": null, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b}))}))
         }
-        other => Err(bad(cmd, format!("unknown action `{other}` (find|change|changeFind|changeAll)"))),
+        other => Err(bad(cmd, format!("unknown action `{other}` (find|nextLayer|change|changeFind|changeAll)"))),
     }
 }
 

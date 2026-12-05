@@ -53,6 +53,8 @@ impl Fields {
 enum Action {
     Done,
     Find,
+    /// Enter in Find What or Change To: the first match of the next type layer (#18261).
+    NextLayer,
     Change,
     ChangeAll,
     ChangeFind,
@@ -63,6 +65,7 @@ impl Action {
         match self {
             Self::Done => "done",
             Self::Find => "find",
+            Self::NextLayer => "nextLayer",
             Self::Change => "change",
             Self::ChangeAll => "changeAll",
             Self::ChangeFind => "changeFind",
@@ -162,6 +165,8 @@ struct Open {
     round_skips: SkippedKinds,
     canvas_match: Option<CanvasMatch>,
     focus: Option<FocusField>,
+    /// The field Enter was pressed in keeps the focus, with its text as it was.
+    refocus: Option<FocusField>,
     pending: Option<PendingSearch>,
     /// Find What or Change To had the keyboard focus in the last pass.
     field_focused: bool,
@@ -192,6 +197,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
             round_skips: SkippedKinds::default(),
             canvas_match: None,
             focus: Some(FocusField::Find),
+            refocus: None,
             pending: None,
             field_focused: false,
         });
@@ -282,11 +288,12 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
         authorize(COMMAND, &params)?;
     }
     let cursor = window.cursor.clone();
+    // Enter starts a new round at the layer it leaves; Find Next goes on with the current one.
     if action == Action::Find {
         skips.kinds.hidden |= window.round_skips.hidden;
         skips.kinds.locked |= window.round_skips.locked;
     }
-    if matches!(action, Action::Find | Action::ChangeAll) {
+    if matches!(action, Action::Find | Action::NextLayer | Action::ChangeAll) {
         let warning = find_replace_warning(&app.session, &params, cursor.as_ref(), window.start, |id, reason| {
             skips.contains(id, reason) || super::alerts::dismissed(app, warning_pref(reason))
         })
@@ -320,11 +327,11 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     window.start = start;
     if window.cursor.is_none() {
         window.round_skips = SkippedKinds::default();
-    } else if action == Action::Find {
+    } else if matches!(action, Action::Find | Action::NextLayer) {
         window.round_skips = skips.kinds;
     }
     window.canvas_match = show_match(app, &reply["found"]);
-    if window.canvas_match.is_some() {
+    if window.canvas_match.is_some() && action != Action::NextLayer {
         window.focus = Some(FocusField::Replace);
     }
     app.ui.find_replace.open = Some(window);
@@ -409,6 +416,7 @@ pub(crate) fn command(app: &mut PhotocraftApp, action: &str) -> Result<Value, St
         "skipAll" => return answer(app, WarningChoice::SkipAll, true),
         "cancelSearch" => return answer(app, WarningChoice::Cancel, true),
         "find" => Action::Find,
+        "nextLayer" => Action::NextLayer,
         "change" => Action::Change,
         "changeAll" => Action::ChangeAll,
         "changeFind" => Action::ChangeFind,
@@ -418,15 +426,26 @@ pub(crate) fn command(app: &mut PhotocraftApp, action: &str) -> Result<Value, St
 }
 
 /// A labelled text field with the edit menu on right-click (#18268). `focus` moves the focus to it with its whole
-/// text selected, so typing replaces it. Enter submits; Escape keeps the text and goes on to close the window.
-fn field(ui: &mut egui::Ui, label: &'static str, key: DocKey, buffer: &mut String, focus: bool) -> EditResponse<String> {
+/// text selected, so typing replaces it, as does reaching it by Tab or Shift+Tab (#18267); `refocus` moves the focus
+/// back to it with its text as it is. Enter submits; Escape keeps the text and goes on to close the window.
+fn field(ui: &mut egui::Ui, label: &'static str, key: DocKey, buffer: &mut String, focus: bool, refocus: bool) -> EditResponse<String> {
     ui.label(label);
-    let focus = focus && !ui.is_sizing_pass();
-    let shown = TextField::new(label, Bind::bound(buffer)).doc_key(key).keeps_on_escape().submits().select_all(focus).show(ui);
-    if focus {
+    let sizing = ui.is_sizing_pass();
+    let focus = focus && !sizing;
+    let shown = TextField::new(label, Bind::bound(buffer)).doc_key(key).keeps_on_escape().submits().select_on_focus().select_all(focus).show(ui);
+    if focus || (refocus && !sizing) {
         let _ = focus::request(ui.ctx(), FocusTarget::Doc(key));
     }
     shown
+}
+
+/// A checkbox a click toggles. Space on the focused box leaves it as it is, as in the reference (#18267).
+fn checkbox(ui: &mut egui::Ui, value: &mut bool, label: &str) {
+    let before = *value;
+    let response = ui.checkbox(value, label);
+    if *value != before && response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Space) && !i.pointer.any_click()) {
+        *value = before;
+    }
 }
 
 pub(crate) fn escape(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
@@ -453,16 +472,22 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
     let warning_was_open = window.pending.is_some();
     let can_change = has_match(app, window);
     let focus = window.focus;
+    // A layer warning keeps the keyboard until it is answered.
+    let refocus = window.refocus.filter(|_| !warning_was_open);
     let mut fields = app.ui.find_replace.fields.clone();
     let mut action = None;
     let mut focused = false;
     let mut field_focused = false;
+    let mut entered = None;
+    // The title-bar X closes the window as Done does (#18270).
+    let mut keep_open = true;
     let t = Tokens::get(ctx);
     let window = egui::Window::new(tl!(TITLE))
         .id(egui::Id::unique(CONTROL_ID))
         .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
+        .open(&mut keep_open)
         .default_pos(ctx.content_rect().center() - SIZE / 2.0)
         .frame(egui::Frame::window(&ctx.global_style()).fill(t.card).inner_margin(egui::Margin::same(14)));
     let response = window.show(ctx, |ui| {
@@ -473,27 +498,38 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
             let button_width = buttons.iter().map(|label| label.chars().count() as f32 * 8.0 + 16.0).fold(96.0, f32::max);
             ui.vertical(|ui| {
                 ui.set_width((width - button_width - 22.0).max(155.0));
-                let find = field(ui, tl!("Find What:"), FIND_FIELD, &mut fields.find, matches!(focus, Some(FocusField::Find)));
-                let replace = field(ui, tl!("Change To:"), REPLACE_FIELD, &mut fields.replace, matches!(focus, Some(FocusField::Replace)));
+                let find = field(ui, tl!("Find What:"), FIND_FIELD, &mut fields.find, focus == Some(FocusField::Find), refocus == Some(FocusField::Find));
+                let replace =
+                    field(ui, tl!("Change To:"), REPLACE_FIELD, &mut fields.replace, focus == Some(FocusField::Replace), refocus == Some(FocusField::Replace));
                 focused = !ui.is_sizing_pass();
                 field_focused = [&find, &replace].iter().any(|f| focus::has(ui.ctx(), f.response.id));
                 // A field keeps its text on Escape and takes that Escape; it closes the window too.
                 let escaped = find.escaped || replace.escaped;
-                if find.submitted && !fields.find.is_empty() {
-                    action = Some(Action::Find);
-                } else if replace.submitted || escaped {
+                // Enter in either field steps to the next type layer and keeps the window open; with Search All
+                // Layers off it closes the window (#18261).
+                let submitted = if find.submitted {
+                    Some(FocusField::Find)
+                } else if replace.submitted {
+                    Some(FocusField::Replace)
+                } else {
+                    None
+                };
+                if escaped || (submitted.is_some() && !fields.all_layers) {
                     action = Some(Action::Done);
+                } else if submitted.is_some() && !fields.find.is_empty() {
+                    action = Some(Action::NextLayer);
+                    entered = submitted;
                 }
                 ui.add_space(8.0);
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.checkbox(&mut fields.all_layers, tl!("Search All Layers"));
-                        ui.checkbox(&mut fields.forward, tl!("Forward"));
+                        checkbox(ui, &mut fields.all_layers, tl!("Search All Layers"));
+                        checkbox(ui, &mut fields.forward, tl!("Forward"));
                     });
                     ui.vertical(|ui| {
-                        ui.checkbox(&mut fields.case_sensitive, tl!("Case Sensitive"));
-                        ui.checkbox(&mut fields.whole_word, tl!("Whole Word Only"));
-                        ui.checkbox(&mut fields.ignore_accents, tl!("Ignore Accents"));
+                        checkbox(ui, &mut fields.case_sensitive, tl!("Case Sensitive"));
+                        checkbox(ui, &mut fields.whole_word, tl!("Whole Word Only"));
+                        checkbox(ui, &mut fields.ignore_accents, tl!("Ignore Accents"));
                     });
                 });
             });
@@ -512,9 +548,15 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
             });
         });
     });
+    if !keep_open && action.is_none() {
+        action = Some(Action::Done);
+    }
     if let Some(window) = app.ui.find_replace.open.as_mut() {
         if focused {
             window.focus = None;
+            if refocus.is_some() {
+                window.refocus = None;
+            }
         }
         window.field_focused = field_focused;
     }
@@ -524,6 +566,12 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
     {
         app.ui.status = error;
         app.ui.status_error = true;
+    }
+    if let Some(field) = entered
+        && let Some(window) = app.ui.find_replace.open.as_mut()
+    {
+        window.refocus = Some(field);
+        ctx.request_repaint();
     }
     show_warning(app, ctx, warning_was_open).or_else(|| response.map(|r| r.response.rect))
 }
@@ -576,3 +624,15 @@ fn show_warning(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bo
 #[cfg(test)]
 #[path = "find_replace_dialog_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "find_replace_enter_key_tests.rs"]
+mod enter_key_tests;
+
+#[cfg(test)]
+#[path = "find_replace_tab_order_tests.rs"]
+mod tab_order_tests;
+
+#[cfg(test)]
+#[path = "find_replace_title_bar_x_tests.rs"]
+mod title_bar_x_tests;

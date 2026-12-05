@@ -226,7 +226,8 @@ fn modeless_window_focus_enter_tab_and_escape() {
     assert_eq!(inspect(h.state()).unwrap()["fields"]["replace"], "before find");
     open(h.state_mut()).unwrap();
     h.run_steps(2);
-    h.key_press(Key::Enter);
+    // Find Next hands the focus to Change To (Enter in a field steps to the next layer, #18261).
+    command(h.state_mut(), "find").unwrap();
     h.run_steps(3);
     assert_eq!(inspect(h.state()).unwrap()["hasMatch"], true);
     h.event(Event::Text("after find".into()));
