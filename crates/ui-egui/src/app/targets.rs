@@ -209,7 +209,7 @@ impl PhotocraftApp {
             self.ui.filter_mask_target = None;
         }
         let mask = self.layer_mask_targeted() || self.filter_mask_targeted();
-        self.session.tools.target_mask(mask);
+        self.session.set_tools_mask_target(mask);
         self.session.sync_tools_quick_mask();
     }
 }

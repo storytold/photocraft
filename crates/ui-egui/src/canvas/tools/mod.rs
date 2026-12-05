@@ -722,6 +722,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let primary = host.is_primary(app);
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
+    if primary
+        && !ToolHost::in_gesture(&ctx, host.canvas_id())
+        && (!matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee) || app.current_zoom() != 1.0)
+    {
+        tools.selection.cancel_rectangle_scan();
+    }
     // A tool switch ends the other lassos' outlines between presses; a gesture keeps its tool (`ToolHost`).
     if primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
         tools.selection.end_outlines_but(tool);

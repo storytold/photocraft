@@ -30,6 +30,9 @@ struct Key {
     exclude: Vec<LayerId>,
     /// The grid step's bits: the preferences change it without a document edit.
     grid: Option<[u64; 2]>,
+    /// The box a live Move-tool layer drag started from, while it runs: it joins the targets
+    /// (#16855), and it changes with the drag rather than with the document.
+    start: Option<[f64; 4]>,
 }
 
 /// The last built targets, kept at `PhotocraftApp::snap_cache`.
@@ -102,12 +105,29 @@ fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<Layer
     set
 }
 
+/// The box the live Move-tool drag started from, while a whole-layer drag of one single layer runs:
+/// the start position counts as a target like another layer's box (#16855). The gate is one
+/// non-group layer of any content kind, which is what the drag moves; a group, a multi-layer or
+/// linked set, floating pixels, a Cmd stand-in and an open Free Transform keep today's behaviour, so
+/// no box comes back for them. Which content kinds a single non-group layer may be is not measured
+/// beyond the pixel layer of the issue's table, so the gate stays on the layer count.
+fn start_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
+    if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
+        return None;
+    }
+    let (rect, _) = app.canvas_tools.mover.dragged_box()?;
+    let st = app.session.active()?;
+    let moved = move_targets(&st.doc, st.selected_layers());
+    let one_layer = matches!(moved.as_slice(), [only] if st.doc.layer(*only).is_some_and(|l| !l.is_group()));
+    one_layer.then_some(rect)
+}
+
 /// View › Snap To and View › Show › Smart Guides.
-pub(crate) fn options(app: &PhotocraftApp) -> SnapOptions {
+pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
     let st = &app.ui.view.snap_to;
     let e = &app.ui.extras;
     let mut o = SnapOptions::default();
-    o.on = e.snap;
+    o.on = app.document_snap(doc);
     o.guides = st.guides && e.guides && app.ui.view.shows(app.ui.view.show.canvas_guides);
     o.grid = st.grid && e.grid;
     o.layers = st.layers;
@@ -127,7 +147,7 @@ fn grid(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> (Point, Vec2) 
     (Point::ORIGIN, Vec2::new(x, y))
 }
 
-fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[LayerId], grid: (Point, Vec2)) -> SnapTargets {
+fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[LayerId], grid: (Point, Vec2), start: Option<[f64; 4]>) -> SnapTargets {
     let doc = &st.doc;
     let bounds = Rect::new(0.0, 0.0, doc.size.width as f64, doc.size.height as f64);
     let guides = doc.guides.vertical.iter().map(|g| (Axis::Y, *g)).chain(doc.guides.horizontal.iter().map(|g| (Axis::X, *g)));
@@ -143,6 +163,12 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
                 t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
             }
         }
+        // The live Move-tool drag's own start position joins the targets like another layer's box
+        // (#16855). It was just excluded from the walk with the layers that move; its box at the
+        // press stands in, so the drag lines up with and pulls to where it started.
+        if let Some(r) = start {
+            t.add_rect(Rect::new(r[0], r[1], r[2], r[3]), SnapKind::LayerEdge, SnapKind::LayerCenter);
+        }
     }
     if options.selection
         && let Some(sel) = &doc.selection
@@ -157,7 +183,8 @@ fn build(st: &photocraft_engine::DocState, options: &SnapOptions, exclude: &[Lay
 
 #[cfg(test)]
 fn targets(app: &PhotocraftApp, idx: usize, exclude: &[LayerId]) -> Arc<SnapTargets> {
-    targets_with_options(app, idx, exclude, options(app))
+    let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    targets_with_options(app, idx, exclude, options(app, doc))
 }
 
 /// Once a Move gesture owns the press, use its actual kind and selection to exclude targets.
@@ -167,16 +194,18 @@ pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: Sn
     targets_with_options(app, idx, &exclude, options)
 }
 
-/// Build or reuse the snap targets for a document revision, options, grid and excluded layers.
+/// Build or reuse the snap targets for a document revision, options, grid and excluded layers. The
+/// same `Arc` comes back while those stay, plus a live drag's start box.
 fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let grid = grid(app, st);
-    let key = Key { doc: st.doc.id, revision: st.revision, options, exclude: exclude.to_vec(), grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]) };
+    let start = if app.session.active_index() == Some(idx) { start_box(app) } else { None };
+    let key = Key { doc: st.doc.id, revision: st.revision, options, exclude: exclude.to_vec(), grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]), start };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(c) = cache.as_ref().filter(|c| c.key == key) {
         return c.targets.clone();
     }
-    let targets = Arc::new(build(st, &options, exclude, grid));
+    let targets = Arc::new(build(st, &options, exclude, grid, start));
     *cache = Some(SnapCache { key, targets: targets.clone() });
     targets
 }
@@ -186,7 +215,8 @@ fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], op
 pub(crate) fn snap(app: &PhotocraftApp, idx: usize) -> Snap {
     let active = app.session.active_index() == Some(idx);
     let exclude = if active { moving_set(app) } else { Vec::new() };
-    let options = options(app);
+    let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    let options = options(app, doc);
     Snap::new(targets_with_options(app, idx, &exclude, options), options).whole_pixels(active && pixel_grid(app))
 }
 
@@ -236,5 +266,11 @@ pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {
         .map(|c| DataColor::new(Color32::from_rgb(c[0], c[1], c[2])))
 }
 
+#[cfg(test)]
+#[path = "snap_centre_line_tests.rs"]
+mod snap_centre_line_tests;
+#[cfg(test)]
+#[path = "snap_start_position_tests.rs"]
+mod snap_start_position_tests;
 #[cfg(test)]
 mod tests;

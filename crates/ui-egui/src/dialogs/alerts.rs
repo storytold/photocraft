@@ -106,6 +106,8 @@ fn warning_pref(prompt: &StandardPrompt) -> Option<&'static str> {
         Some(DELETE_NOTE_PREF)
     } else if prompt.tag_as::<replace_layer_mask_prompt::ReplaceMask>().is_some() {
         Some(replace_layer_mask_prompt::PREF)
+    } else if let Some(replace) = prompt.tag_as::<super::replace_vector_mask_prompt::ReplaceVectorMask>() {
+        replace.pref()
     } else if let Some(trash) = prompt.tag_as::<mask_trash_prompt::MaskTrash>() {
         trash.pref()
     } else {

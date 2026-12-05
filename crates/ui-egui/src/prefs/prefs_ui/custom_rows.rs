@@ -10,7 +10,7 @@ use craft::theme_store::ui::AppearancePage;
 use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use super::fields::{PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
-use photocraft_engine::prefs::{RawSharpen, RawSharpenAmount};
+use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
 
 pub(super) mod artboard_guides;
 
@@ -120,7 +120,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
-            GPU_ADAPTER => self.gpu_rows(ui, draft),
+            GPU_BACKEND => self.gpu_rows(ui, draft),
             SCRATCH_DISKS => scratch_disks_row(ui, draft),
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
@@ -233,6 +233,28 @@ fn raw_xmp_sidecars_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 /// The choices a preference path lists, with their shown labels.
 fn choices_of(path: &str) -> Vec<(String, String)> {
     prefs::choices(path).unwrap_or(&[]).iter().map(|o| (o.to_string(), choice_label(o))).collect()
+}
+
+/// Whether this system has the graphics backend `id`: the table startup keeps (`gpu_startup::sanitize` turns the others
+/// into Automatic).
+fn backend_available(id: &str) -> bool {
+    if cfg!(windows) {
+        id != "metal"
+    } else if cfg!(target_os = "macos") {
+        !matches!(id, "vulkan" | "dx12" | "gl")
+    } else {
+        !matches!(id, "dx12" | "metal")
+    }
+}
+
+/// The backends this system can use. A saved one it can't use stays listed, so opening the window doesn't change the
+/// choice.
+fn backend_choices(current: &str) -> Vec<(String, String)> {
+    let mut choices: Vec<(String, String)> = choices_of(GPU_BACKEND).into_iter().filter(|(id, _)| backend_available(id) || id == current).collect();
+    if !choices.iter().any(|(id, _)| id == current) {
+        choices.push((current.to_string(), choice_label(current)));
+    }
+    choices
 }
 
 /// A modal validation message left by a custom numeric row for the dialog host.
@@ -463,7 +485,7 @@ impl PrefsCustom {
         help(ui, tl!("Applies at next launch."));
         Section::new(tl!("Advanced")).initially_open(false).show(ui, |ui, _| {
             let backend: String = draft.get(GPU_BACKEND).unwrap_or_else(|| "auto".into());
-            if let Some(next) = choose(ui, tl!("GPU Backend"), "graphics-backend", backend, &choices_of(GPU_BACKEND)) {
+            if let Some(next) = choose(ui, tl!("GPU Backend"), "graphics-backend", backend.clone(), &backend_choices(&backend)) {
                 draft.set(GPU_BACKEND, &next);
             }
             if prefs::is_hidden(GPU_ADAPTER) {
@@ -656,8 +678,10 @@ fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 }
 
 const CURSOR_PAINTING: &str = "cursors.painting";
+const CURSOR_OUTLINE: &str = "cursors.brushTipOutline";
 const CURSOR_CROSSHAIR: &str = "cursors.showCrosshairInBrushTip";
 const CURSOR_ONLY: &str = "cursors.showOnlyCrosshairWhilePainting";
+const CURSOR_HIDE: &str = "cursors.noCursorWhilePainting";
 const CURSOR_OTHER: &str = "cursors.other";
 const CURSOR_COLOR: &str = "cursors.brushPreviewColor";
 
@@ -684,6 +708,7 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             if painting != before {
                 draft.set(CURSOR_PAINTING, &painting);
             }
+            brush_tip_outline_row(ui, draft);
             let enabled = matches!(painting.as_str(), "normalTip" | "fullSizeTip");
             let stored: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
             let mut checked = stored || painting == "precise";
@@ -695,15 +720,33 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             if enabled && checked != stored {
                 draft.set(CURSOR_CROSSHAIR, &checked);
             }
-            let stored: bool = draft.get(CURSOR_ONLY).unwrap_or(false);
-            let mut checked = stored;
+            // Only Crosshair and No Cursor grey each other out. An edited file can store both on: Only Crosshair
+            // wins there as it does on the canvas, so No Cursor shows unchecked and greyed.
+            let only: bool = draft.get(CURSOR_ONLY).unwrap_or(false);
+            let hide = !only && draft.get::<bool>(CURSOR_HIDE).unwrap_or(false);
+            let only_enabled = enabled && !hide;
+            let mut checked = only;
             Checkbox::new(Bind::bound(&mut checked))
                 .label(tl!("Show Only Crosshair While Painting"))
                 .tooltip(tl!("Shows just a crosshair during a stroke, which keeps large brushes responsive."))
-                .enabled(enabled)
+                .enabled(only_enabled)
                 .show(ui);
-            if enabled && checked != stored {
+            if only_enabled && checked != only {
                 draft.set(CURSOR_ONLY, &checked);
+                if !checked {
+                    // Drops a stale No Cursor from an edited file, so unchecking does not bring it back on.
+                    draft.set(CURSOR_HIDE, &false);
+                }
+            }
+            let hide_enabled = !only;
+            let mut checked = hide;
+            Checkbox::new(Bind::bound(&mut checked))
+                .label(tl!("No Cursor While Painting"))
+                .tooltip(tl!("Hides the cursor during a stroke, which keeps large brushes responsive."))
+                .enabled(hide_enabled)
+                .show(ui);
+            if hide_enabled && checked != hide {
+                draft.set(CURSOR_HIDE, &checked);
             }
         });
         GroupBox::new(tl!("Other Cursors"), None).fill(false).show(ui, |ui, _| {
@@ -735,6 +778,27 @@ fn cursors_rows(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Op
             });
         });
     });
+}
+
+/// Brush Tip Outline: enabled under every Painting Cursors choice, as in the reference application, though only the
+/// brush tip settings draw an outline.
+fn brush_tip_outline_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let stored: BrushTipOutlineWeight = draft.get(CURSOR_OUTLINE).unwrap_or_default();
+    let mut weight = stored;
+    let options = [
+        Entry::new(BrushTipOutlineWeight::Thin, tl!("Thin").to_string()),
+        Entry::new(BrushTipOutlineWeight::Normal, tl!("Normal").to_string()),
+        Entry::new(BrushTipOutlineWeight::Bold, tl!("Bold").to_string()),
+        Entry::new(BrushTipOutlineWeight::ExtraBold, tl!("Extra Bold").to_string()),
+    ];
+    let label = tl!("Brush Tip Outline");
+    // The label goes above the dropdown: beside it, the row widens the group and squeezes the Brush Preview group.
+    Field::new(label.to_string()).layout(FieldLayout::Above).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::bound(&mut weight), &options).tooltip(tl!("How thick the brush outline is drawn on the canvas.")).show(ui);
+    });
+    if weight != stored {
+        draft.set(CURSOR_OUTLINE, &weight);
+    }
 }
 
 // These previews read only the radio choice and (for rings) the stored centre-mark choice.

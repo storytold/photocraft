@@ -324,8 +324,7 @@ pub(crate) fn show_field(ui: &mut egui::Ui, app: &mut PhotocraftApp, enabled: bo
         enabled,
         clone_stamp: app.ui.tool == Tool::CloneStamp,
         state: &mut app.ui.brush_picker_state,
-        // The Background Eraser's field is #15857's.
-        compact: if app.ui.tool == Tool::ColorReplacement { compact_input(app.ui.tool, &tools.brush, &app.ui.tool_options) } else { None },
+        compact: compact_input(app.ui.tool, &tools.brush, &app.ui.tool_options),
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("brush-preset-field", props, field_view).show(ui);
