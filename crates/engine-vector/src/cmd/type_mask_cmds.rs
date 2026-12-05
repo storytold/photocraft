@@ -7,8 +7,10 @@
 //! layer behind. Scripts can skip the layer and pass `type.create`'s keys directly.
 
 use photocraft_algo::selection::{self as sel, SelectionMode};
+use photocraft_color::{BlendMode, ColorMode};
 use photocraft_doc::text::AntiAlias;
-use photocraft_doc::{Document, LayerContent, TextLayer};
+use photocraft_doc::{Document, LayerContent, LayerId, TextLayer};
+use photocraft_engine_core::pixel_fill::{Blend, Source, blend_into, keep_in_color_table};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -41,10 +43,9 @@ fn antialias(p: &Value) -> Result<Option<AntiAlias>> {
     })
 }
 
-/// Glyph coverage of `t` (0..=1 per pixel) over its rendered bounds, past the canvas edge too: the
-/// reference application keeps a Type Mask's off-canvas part (#12074). The text colour's own alpha
-/// doesn't thin the selection: every run renders opaque.
-fn coverage(doc: &Document, t: &TextLayer) -> Result<(Vec<f32>, Rect)> {
+/// The glyphs over their rendered bounds, including their off-canvas coverage (#12074).
+/// The text colour's alpha does not thin the outline: every run renders opaque.
+fn glyph_pixels(doc: &Document, t: &TextLayer) -> Result<(Vec<[f32; 4]>, Rect)> {
     let mut t = t.clone();
     for r in &mut t.runs {
         r.style.color.alpha = 1.0;
@@ -59,9 +60,39 @@ fn coverage(doc: &Document, t: &TextLayer) -> Result<(Vec<f32>, Rect)> {
     let len = (area.width() as usize).checked_mul(area.height() as usize).ok_or_else(|| crate::allocation::error(PURPOSE, "requested size overflowed"))?;
     let mut px = crate::allocation::filled(len, [0.0f32; 4], PURPOSE)?;
     surface.read_rgba_into(area, &mut px);
-    let mut alpha = crate::allocation::capacity(len, PURPOSE)?;
-    alpha.extend(px.iter().map(|p| p[3]));
-    Ok((alpha, area))
+    Ok((px, area))
+}
+
+/// Fill the existing image only where both the glyphs and the previous selection allow it.
+fn fill_glyphs(doc: &mut Document, target: LayerId, text_area: Rect, mut pixels: Vec<[f32; 4]>) -> Result<()> {
+    let selection = doc.selection.clone();
+    let mut area = text_area.intersect(&doc.bounds());
+    if let Some(mask) = &selection {
+        area = area.intersect(&mask.content_bounds());
+    }
+    if area.is_empty() {
+        return Ok(());
+    }
+    // Bitmap glyphs were rendered in the document's grey format. Snap their colour before
+    // blending so neither the source nor the thresholded coverage can write intermediate values.
+    if doc.mode == ColorMode::Bitmap {
+        for [r, g, b, _] in &mut pixels {
+            let gray = if *r >= 0.5 { 1.0 } else { 0.0 };
+            *r = gray;
+            *g = gray;
+            *b = gray;
+        }
+    }
+    let palette = doc.color_table.clone().filter(|table| doc.mode == ColorMode::Indexed && !table.colors.is_empty());
+    let (surface, keep_alpha) = crate::channel_cmds::target_surface(doc, Some(target), &Value::Null)?;
+    let before = palette.as_ref().map(|_| surface.clone());
+    let source = Source::Pixels(text_area, pixels);
+    let blend = Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha, restore: false, threshold: true };
+    blend_into(surface, area, &source, selection.as_ref(), blend)?;
+    if let (Some(table), Some(before)) = (palette, before) {
+        keep_in_color_table(&table, &before, surface, area, keep_alpha);
+    }
+    Ok(())
 }
 
 fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
@@ -76,6 +107,10 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let remove = match p.get("removeLayer") {
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| bad("removeLayer must be true or false"))?,
+    };
+    let fill = match p.get("fillGlyphs") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("fillGlyphs must be true or false"))?,
     };
     let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let layer = crate::commands::explicit_layer(s, p)?;
@@ -92,7 +127,27 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(aa) = aa {
         t.antialias = aa;
     }
-    let (mask, text_area) = coverage(&doc, &t)?;
+    if fill && !(remove && mode == SelectionMode::Replace && crate::type_cmds::commits_as_selection(doc.mode, &t)) {
+        return Err(bad("fillGlyphs requires replacing the selection from a horizontal point Type layer in Indexed Color or Bitmap and removing that layer"));
+    }
+    // Fill only an unambiguous raster destination. Retained editable Type is not a destination.
+    let target = if fill {
+        let layers = doc.walk();
+        let mut images = layers.iter().filter(|(_, _, layer)| matches!(layer.content, LayerContent::Raster(_)));
+        match (images.next(), images.next()) {
+            (Some((_, _, image)), None) => Some(image.id),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if target.is_some() {
+        t.antialias = AntiAlias::None;
+    }
+    let (pixels, text_area) = glyph_pixels(&doc, &t)?;
+    let mut mask = crate::allocation::capacity(pixels.len(), PURPOSE)?;
+    mask.extend(pixels.iter().map(|p| p[3]));
+    let paint = target.map(|id| (id, pixels));
     // `combine_band` builds the new selection over the text's band where running out of memory
     // aborts, and the band is no longer bounded by the canvas: check first that it fits, so a text
     // too big for it is an error that changes nothing. Per pixel that is the new 8-bit grey tiles.
@@ -104,7 +159,11 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = (text_area.width() as usize).checked_mul(text_area.height() as usize).and_then(|n| n.checked_mul(per_pixel));
     let bytes = bytes.ok_or_else(|| crate::allocation::error(PURPOSE, "requested size overflowed"))?;
     drop(crate::allocation::capacity::<u8>(bytes, PURPOSE)?);
-    let selected = s.edit("Type Mask", |doc, active| {
+    let label = if fill { crate::type_cmds::NEW_TYPE_LAYER_LABEL } else { "Type Mask" };
+    let selected = s.edit(label, |doc, active| {
+        if let Some((id, pixels)) = paint {
+            fill_glyphs(doc, id, text_area, pixels)?;
+        }
         // Replace and Intersect leave nothing outside the text; Add and Subtract keep the rest of
         // the selection as it is, its part past the canvas too, without a buffer spanning both.
         doc.selection = sel::combine_band(doc.selection.as_ref(), &mask, text_area, mode);
@@ -120,9 +179,11 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(doc.selection.as_ref().map(|m| m.content_bounds()))
     })?;
-    // The Type Mask tools' whole typing session is this one step.
-    if let Some(st) = s.active_mut() {
-        st.history.set_current_label("Type Mask");
+    // Coalescing may reuse the label of a prior step in the Type session.
+    if fill {
+        crate::type_cmds::name_selection_commit(s);
+    } else if let Some(st) = s.active_mut() {
+        st.history.set_current_label(label);
     }
     Ok(json!({ "selected": selected.is_some(), "bounds": selected.map(|r| [r.x0, r.y0, r.x1, r.y1]) }))
 }
@@ -133,7 +194,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Type Mask",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?, …without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
+        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillGlyphs":bool=false (Indexed/Bitmap horizontal point Type commit: fill the existing image inside its prior selection, then select the glyphs; requires removeLayer and operation new), …without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
         enabled: has_doc,
         journal: true,
         run: create_selection,
@@ -143,6 +204,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "type_mask_off_canvas_tests.rs"]
 mod off_canvas_tests;
+
+#[cfg(test)]
+#[path = "type_indexed_bitmap_fill_tests.rs"]
+mod indexed_bitmap_fill_tests;
 
 #[cfg(test)]
 mod tests {
