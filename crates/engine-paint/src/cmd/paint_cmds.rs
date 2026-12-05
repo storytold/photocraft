@@ -152,7 +152,10 @@ pub const GRADIENT_BITMAP_ERROR: &str =
     "Could not use the gradient tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).";
 
 fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
-    if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap) {
+    // Measured on pixels only: a mask, alpha channel or Quick Mask keeps today's behaviour.
+    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)
+    {
         return Err(EngineError::Other(GRADIENT_BITMAP_ERROR.into()));
     }
     let from = point(p, "from").ok_or_else(|| EngineError::BadParams { cmd: "paint.gradient".into(), msg: "missing from".into() })?;

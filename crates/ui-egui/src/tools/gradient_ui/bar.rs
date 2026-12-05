@@ -114,7 +114,9 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if classic || mask_controls {
             let fill_opacity = app.ui.tool_options.fill_opacity;
             {
-                let bitmap = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap);
+                let bitmap = classic
+                    && crate::brush_refusal::pixels_target(&target)
+                    && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap);
                 let o = &app.ui.tool_options;
                 // #17540: in a Bitmap document the Mode field reads Threshold without altering the stored mode or the
                 // list. Pass Through is never a gradient entry, so the field shows its unlisted label.
@@ -288,5 +290,32 @@ mod bitmap_threshold_label_tests {
         let entries = super::mode_entries(h.state());
         assert!(entries.iter().any(|e| e.value() == Some(&Some(BlendMode::Normal))), "the list keeps its Normal entry");
         assert!(!entries.iter().any(|e| e.label().as_str() == "Threshold"), "the list gains no Threshold entry");
+    }
+
+    /// The Threshold reading was measured on pixels: a targeted mask keeps its own Mode field and the user's choice.
+    #[test]
+    fn mode_field_on_a_targeted_mask_in_bitmap_keeps_the_stored_mode() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 64, "height": 32, "mode": "bitmap", "background": "white"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
+        app.ui.tool = Tool::Gradient;
+        app.ui.tool_options.gradient_classic = true;
+        app.ui.tool_options.gradient_blend_mode = BlendMode::Multiply;
+        app.sync_views();
+        crate::theme::install_fonts(app.ctx());
+        crate::theme::apply(app.ctx(), &crate::theme::AppTheme::pro());
+        let ctx = app.ctx().clone();
+        let mut h = Harness::builder().with_context(ctx).with_size(vec2(2400.0, 300.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+            move |ui, app: &mut Box<PhotocraftApp>| {
+                crate::panels::options_bar(app, ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        let values: Vec<String> = h.query_all_by_role(Role::ComboBox).filter_map(|n| n.accesskit_node().value()).collect();
+        assert!(!values.iter().any(|v| v == "Threshold"), "a mask target's Mode field does not read Threshold: {values:?}");
+        assert_eq!(h.state().ui.tool_options.gradient_blend_mode, BlendMode::Multiply, "stored mode stays unchanged");
     }
 }
