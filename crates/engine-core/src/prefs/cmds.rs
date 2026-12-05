@@ -16,6 +16,8 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "quickMask.noPixelsSelected",
     "ellipseMarquee.noPixelsSelected",
     "rectMarquee.noPixelsSelected",
+    "polygonLasso.noPixelsSelected",
+    "magicWand.noPixelsSelected",
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",

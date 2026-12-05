@@ -116,10 +116,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 // Automation reports the same outcomes as the gesture warnings without opening UI
                 // (#18106 empty ellipse, #18125 empty intersect, #18107 nothing above 50 %). Every
                 // other result keeps its `null` reply.
-                let selection = s.active().map(|st| st.doc.selection.as_ref().map(|mask| no_pixels_above_half(mask, st.doc.bounds())));
+                // Only an ellipse scans the mask for a level above 50 %: a rectangle's result never warns about it.
+                let selection = s.active().map(|st| st.doc.selection.as_ref().map(|mask| ellipse && no_pixels_above_half(mask, st.doc.bounds())));
                 match selection {
                     Some(None) if ellipse || mode == "intersect" => Ok(serde_json::json!({"noPixels": true})),
-                    Some(Some(true)) if ellipse => Ok(serde_json::json!({"noPixelsAbove50Percent": true})),
+                    Some(Some(true)) => Ok(serde_json::json!({"noPixelsAbove50Percent": true})),
                     _ => Ok(Value::Null),
                 }
             }

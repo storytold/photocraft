@@ -772,9 +772,13 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
 /// Nothing for a letter no tool has. The field took the press, so the shortcut runtime never fires it itself.
 pub(crate) fn tap_tool_letter(app: &mut PhotocraftApp, letter: char, shift: bool, at: f64) {
     let letter = letter.to_ascii_uppercase();
+    // The tool's own main key, or an alternate key the user gave it, as outside the field.
+    let key = letter.to_string();
     let own = Tool::ALL.into_iter().find(|tool| {
-        !crate::tool_shortcuts::uses_default(app, *tool)
-            && crate::shortcuts::effective_shortcut(app, &crate::tool_shortcuts::id(*tool), None).is_some_and(|key| key == letter.to_string())
+        let id = crate::tool_shortcuts::id(*tool);
+        let main = crate::shortcuts::effective_shortcut(app, &id, None);
+        (!crate::tool_shortcuts::uses_default(app, *tool) && main.as_deref() == Some(key.as_str()))
+            || app.session.prefs().alternates(&id, main.as_deref()).contains(&key)
     });
     let group = Tool::ALL.into_iter().filter(|tool| tool.key() == letter && crate::tool_shortcuts::uses_default(app, *tool)).count();
     let (command, cycle) = match own {

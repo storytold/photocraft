@@ -912,10 +912,7 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         // command is not run at all - gated on the shared #12863 predicate, so a plain-group
         // click and the flat-area answers keep running and commit their selection (#12863).
         let here = photocraft_geom::Rect::from_xywh((end[0] as f32).floor() as i32, (end[1] as f32).floor() as i32, 1, 1);
-        let no_pixels = app
-            .session
-            .active()
-            .is_some_and(|st| photocraft_engine::smartselect_cmds::point_reports_sampled_pixels_error(&st.doc, st.active_layer, sample_all, here));
+        let no_pixels = photocraft_engine::smartselect_cmds::click_reports_sampled_pixels_error(&app.session, sample_all, here);
         if !no_pixels {
             let _ = app.run("select.object", json!({"point": [end[0], end[1]], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge}));
         }

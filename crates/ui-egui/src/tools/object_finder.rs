@@ -34,7 +34,7 @@ use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_algo::selection::Region;
 use photocraft_doc::{DocId, Document, LayerId};
-use photocraft_engine::smartselect_cmds::{find_all_objects, find_object, plain_group_active, point_reports_sampled_pixels_error, sampled_target};
+use photocraft_engine::smartselect_cmds::{click_reports_sampled_pixels_error, find_all_objects, find_object, plain_group_active, sampled_target};
 
 use crate::PhotocraftApp;
 use crate::canvas::tools::in_gesture;
@@ -104,7 +104,7 @@ pub(crate) struct Update {
     pub hint: Option<&'static str>,
 }
 
-/// The status-bar hint while hovering where the click answers #5246's error ([`point_reports_sampled_pixels_error`]).
+/// The status-bar hint while hovering where the click answers #5246's error ([`click_reports_sampled_pixels_error`]).
 fn empty_layer_hint() -> &'static str {
     tl!("The active layer has no pixels here — turn on Sample All Layers or select a layer with pixels")
 }
@@ -285,7 +285,7 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     // The click answers #5246's error at exactly the points the shared predicate names; the
     // hover hints there, and nowhere else on the canvas (#15472 review).
     let here = photocraft_geom::Rect::from_xywh(px[0], px[1], 1, 1);
-    if doc_arc.bounds().contains(px[0], px[1]) && point_reports_sampled_pixels_error(&doc_arc, layer, all_layers, here) {
+    if doc_arc.bounds().contains(px[0], px[1]) && click_reports_sampled_pixels_error(&app.session, all_layers, here) {
         return Update {
             all,
             #[cfg(test)]
@@ -539,10 +539,17 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
     if up.shown.is_none() && up.all.is_none() {
         return;
     }
-    let Some(look) = overlay_look(&app.ui.tool_options) else { return };
-    if !overlay_draws(&look) {
-        return;
-    }
+    // Object Selection's Overlay Options shape only its own preview: the Adjustment Brush's "Choose an
+    // object" keeps the default hover look (#17619).
+    let look = if app.ui.tool == Tool::AdjustmentBrush {
+        None
+    } else {
+        let Some(look) = overlay_look(&app.ui.tool_options) else { return };
+        if !overlay_draws(&look) {
+            return;
+        }
+        Some(look)
+    };
     let Some(f) = app.object_finder.as_mut() else { return };
     let mask = match &up.all {
         // Show all objects: every object and the one under the pointer, as one mask.
@@ -562,11 +569,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
     let Some(mask) = mask else { return };
     // Shown at the body's rect: the control measures no size of its own, so `show` would place it
     // at an empty rect and the tint would never paint.
-    HoverOutline::new(tl!("Object Finder"), Some(HoverShape::Mask(mask.clone())))
-        .color(DataColor::new(look.color))
-        .tint_opacity(look.opacity)
-        .edge_width(look.outline)
-        .show_at(ui, rect);
+    let outline = HoverOutline::new(tl!("Object Finder"), Some(HoverShape::Mask(mask.clone())));
+    let outline = match look {
+        Some(look) => outline.color(DataColor::new(look.color)).tint_opacity(look.opacity).edge_width(look.outline),
+        None => outline,
+    };
+    outline.show_at(ui, rect);
 }
 
 #[cfg(test)]

@@ -678,7 +678,8 @@ fn canvas_controls(
         }
     }
     crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
-    crate::tools::brush_feedback::show(ui, app, rect, pointer);
+    let active = app.session.active_index() == Some(host.idx);
+    crate::tools::brush_feedback::show(ui, app, rect, pointer, active);
     // A press belongs to the active document, so only its tile shows the "Choose an object" rectangle.
     if app.session.active_index() == Some(host.idx) {
         crate::adjustment_brush::show_choose_rect(app, ui, rect);
