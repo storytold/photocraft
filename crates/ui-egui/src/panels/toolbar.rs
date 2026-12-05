@@ -500,9 +500,10 @@ pub fn toolbar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     }
-    // A click on the Edit Toolbar cell while Extra Tools is empty makes its pseudo-tool current and opens nothing, as in
-    // the reference application (#17833); while the drawer is open the click keeps it open. The Edit Toolbar row of
-    // the cell's flyout opens the drawer.
+    // A click on the Edit Toolbar cell while Extra Tools is empty (not the release ending a hold, which opens its flyout,
+    // #17831) makes its pseudo-tool current and opens nothing, as in the reference application (#17833); while the
+    // drawer is open the click keeps it open. The Edit Toolbar row of its flyout or of the Extra Tools slot's flyout
+    // opens the drawer.
     if out.edit_toolbar_clicked && !editing {
         crate::tool_memory::select(app, Tool::EditToolbar);
     }

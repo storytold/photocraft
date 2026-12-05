@@ -69,6 +69,8 @@ pub mod theme;
 pub mod tone;
 pub(crate) mod tool_memory;
 pub mod updates_ui;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod warm;
 
 use std::collections::HashMap;
 
@@ -948,6 +950,8 @@ mod tool_shortcut_tests;
 mod toolbar_custom_group_layout_tests;
 #[cfg(test)]
 mod toolbar_ellipsis_click_pseudo_tool_tests;
+#[cfg(test)]
+mod toolbar_ellipsis_slot_flyout_tests;
 #[cfg(test)]
 mod toolbar_extras_slot_tools_tests;
 #[cfg(test)]
