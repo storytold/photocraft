@@ -407,6 +407,9 @@ pub struct ToolState {
     /// and the alternate pair used while targeting masks.
     /// Each association also records its RGB stand-in.
     pub cmyk_roles: CmykRoles,
+    /// The HSB values (H 0..360, S and B 0..100) the current foreground (0) and background (1) were picked as, with
+    /// their RGB: black keeps its hue and saturation across a reopen of the picker while its RGB is unchanged (#19690).
+    pub hsb_roles: [Option<([f32; 3], [f32; 3])>; 2],
     /// The active document is in Quick Mask ([`ToolState::quick_mask`]).
     pub quick_mask_on: bool,
     /// The pair Quick Mask put aside, with its CMYK roles: the Quick Mask pair outside Quick
@@ -454,6 +457,18 @@ impl ToolState {
     /// Clear an association when its colour is explicitly replaced.
     pub fn clear_role_cmyk(&mut self, role: usize) {
         self.cmyk_roles[0][role] = None;
+    }
+
+    /// Store the HSB values the current foreground (0) or background (1) was picked as.
+    pub fn remember_role_hsb(&mut self, role: usize, hsb: [f32; 3]) {
+        let color = if role == 0 { self.foreground } else { self.background };
+        self.hsb_roles[role] = Some(([color[0], color[1], color[2]], hsb));
+    }
+
+    /// The HSB values of a role, only while their RGB still matches.
+    pub fn picked_role_hsb(&self, role: usize) -> Option<[f32; 3]> {
+        let color = if role == 0 { self.foreground } else { self.background };
+        self.hsb_roles[role].filter(|(rgb, _)| *rgb == [color[0], color[1], color[2]]).map(|(_, hsb)| hsb)
     }
 
     /// Resolve an explicitly supplied RGB colour only when its native inks
@@ -508,6 +523,7 @@ impl ToolState {
             return false;
         }
         self.mask_targeted = mask;
+        self.hsb_roles = [None; 2];
         // In Quick Mask the pixel or mask pair is the one Quick Mask put aside.
         if self.quick_mask_on {
             let (pair, roles) = &mut self.quick_mask_aside;
@@ -531,6 +547,7 @@ impl ToolState {
             return false;
         }
         self.quick_mask_on = on;
+        self.hsb_roles = [None; 2];
         let (pair, roles) = &mut self.quick_mask_aside;
         std::mem::swap(&mut self.foreground, &mut pair[0]);
         std::mem::swap(&mut self.background, &mut pair[1]);
@@ -566,6 +583,7 @@ impl Default for ToolState {
             other_colors: Self::MASK_COLORS,
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
+            hsb_roles: [None; 2],
             quick_mask_on: false,
             quick_mask_aside: (Self::MASK_COLORS, [None; 2]),
             sampled_brushes: 0,
