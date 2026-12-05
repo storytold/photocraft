@@ -13,6 +13,7 @@ on:
       - packaging/linux/promote-024-oci.py
       - packaging/linux/promote-024-oci-tests.py
       - packaging/nightly-release-tests.py
+      - docs/photocraft-024-oci-promotion.md
   workflow_dispatch:
     inputs:
       oci_draft_id:
@@ -37,6 +38,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  reject-missing-oci-draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.oci_publish && inputs.oci_draft_id == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Reject incomplete OCI publish request
+        run: |
+          echo "::error::oci_publish requires oci_draft_id."
+          exit 1
+
   # Regenerates contributors/contributors.json for the release commit; every build bundles it.
   credits:
     if: inputs.oci_draft_id == '' && !inputs.oci_publish

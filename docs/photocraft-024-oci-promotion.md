@@ -6,8 +6,8 @@ GitHub release, change Docker Hub, or deploy the website.
 
 After the release team reviews and installs the workflow on the protected
 `release` ref through normal change control, dispatch it there with the exact
-signed draft ID; leave `publish` false for the first run. Confirm both platform
-digests and package smoke results. Then dispatch with `publish` true. Inspect
+inputs `oci_draft_id: "470496413"` and `oci_publish: false` for verification. Confirm both platform
+digests and package smoke results. Then change only `oci_publish` to `true`. Inspect
 both version and stable tags and verify the public Flatpak index and lookaside
 before announcing distribution. If one tag update fails after another succeeds,
 keep the GitHub release unpublished; inspect the tags and rerun only this exact
