@@ -81,11 +81,40 @@ fn collect(shape: &Shape, out: &mut Painted) {
     }
 }
 
+/// SmartGuides paints a notched label as consecutive top, middle and bottom fill bands.
+/// Recover its outer bounds without counting the bands as three labels, or combining nearby labels.
+/// An older unnotched label (one rectangle) remains one label.
+fn label_bounds(mut parts: &[egui::Rect]) -> Vec<egui::Rect> {
+    let mut labels = Vec::new();
+    while let Some(first) = parts.first() {
+        if let [top, middle, bottom, ..] = parts {
+            let notch = top.height();
+            if notch > 0.0
+                && bottom.height() == notch
+                && top.bottom() == middle.top()
+                && middle.bottom() == bottom.top()
+                && top.left() == bottom.left()
+                && top.right() == bottom.right()
+                && top.left() - middle.left() == notch
+                && middle.right() - top.right() == notch
+            {
+                labels.push(top.union(*middle).union(*bottom));
+                parts = &parts[3..];
+                continue;
+            }
+        }
+        labels.push(*first);
+        parts = &parts[1..];
+    }
+    labels
+}
+
 fn painted(h: &Harness<'static, Box<PhotocraftApp>>) -> Painted {
     let mut out = Painted::default();
     for shape in &h.output().shapes {
         collect(&shape.shape, &mut out);
     }
+    out.labels = label_bounds(&out.labels);
     out
 }
 
