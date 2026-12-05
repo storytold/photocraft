@@ -4,6 +4,7 @@
 use craft::behavior::IconId;
 use craft::ui::contract::Bind;
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use craft::ui::shell::{StartAction, StartLink, StartScreen};
 
 use super::PhotocraftApp;
@@ -52,6 +53,14 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         if action == StartAction::New {
             crate::new_doc_ui::open(app);
         }
+    }
+    if !app.session.documents().is_empty()
+        && !app.dialog_open()
+        && !ctx.any_popup_open()
+        && !overlay::any_open(&ctx, OpenFilter::Keys)
+        && crate::window_keys::take_escape(&ctx)
+    {
+        app.ui.chrome.home = None;
     }
 }
 
@@ -124,3 +133,7 @@ pub(crate) fn escape_home(app: &mut PhotocraftApp, ctx: &egui::Context, blocked_
 #[cfg(test)]
 #[path = "start_screen/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../home_screen_escape_tests.rs"]
+mod home_screen_escape_tests;

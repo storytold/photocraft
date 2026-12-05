@@ -13,7 +13,7 @@ use serde_json::json;
 
 /// Shows the bar under the selected frame inside `at` (the canvas rect), while [`wanted`] picks a frame and no
 /// gesture, transform or dialog is running.
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) {
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) -> bool {
     if crate::canvas::tools::in_gesture(app)
         || app.ui.transform.is_some()
         || app.dialog_open()
@@ -21,11 +21,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) {
         // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841).
         || crate::view_cmds::chrome_hiding(app)
     {
-        return;
+        return false;
     }
-    let Some(l) = wanted(app) else { return };
+    let Some(l) = wanted(app) else { return false };
     let (id, empty) = (l.id, l.children().is_none_or(|c| c.is_empty()));
-    let Some(f) = &l.frame else { return };
+    let Some(f) = &l.frame else { return false };
     let b = f.bounds();
     let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
     let anchor = [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)];
@@ -55,6 +55,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect) {
         let r = app.run("layer.frame.fit", json!({"layer":id.0,"mode":"contentToFrame"}));
         report(app, r);
     }
+    true
 }
 
 /// The frame the bar is for (#19677). A rectangle frame at the top of the layer stack, as measured in the reference,

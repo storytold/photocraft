@@ -124,9 +124,9 @@ fn each_tool_resets_and_first_uses_its_own_tip() {
         assert_ne!(live(&a), starting(&a, tool), "{tool:?}: the scrambled tip is not its starting tip");
         invoke(&mut a, "tool.reset", json!({}));
         // The Eraser's Reset Tool keeps Pressure for Size as it was (#17700), and so do the Background
-        // Eraser's (#18058) and the Pencil's (#17768).
+        // Eraser's (#18058), the Pencil's (#17768) and the History Brush's (#17825).
         let mut want = starting(&a, tool);
-        want.pressure_size |= matches!(tool, Tool::Eraser | Tool::BackgroundEraser | Tool::Pencil);
+        want.pressure_size |= matches!(tool, Tool::Eraser | Tool::BackgroundEraser | Tool::Pencil | Tool::HistoryBrush);
         assert_eq!(live(&a), want, "{tool:?}: Reset Tool");
 
         // Reset All Tools with the tool active, then with it picked later.
@@ -159,11 +159,15 @@ fn each_tool_resets_and_first_uses_its_own_tip() {
         let previous = live(&a);
         pick(&mut a, tool);
         let first_smoothing = starting(&a, other(tool)).smoothing;
-        let want = match rule {
+        let mut want = match rule {
             FirstUse::Fresh => starting(&a, tool),
             FirstUse::SizeOnly => Tip { size: starting(&a, tool).size, smoothing: first_smoothing, ..previous },
             FirstUse::Current => Tip { smoothing: first_smoothing, ..previous },
         };
+        // Blur's Pressure for Size is its own bar control: off at first use whatever the other tool had (#12648).
+        if tool == Tool::Blur {
+            want.pressure_size = false;
+        }
         assert_eq!(live(&a), want, "{tool:?}: first use ({rule:?})");
         a.session.tools.brush.size = 42.0;
         pick(&mut a, other(tool));

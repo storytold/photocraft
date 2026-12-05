@@ -184,7 +184,13 @@ mod tests;
 mod path_drag_preview_tests;
 
 #[cfg(test)]
+mod path_selection_shape_preview_tests;
+
+#[cfg(test)]
 mod path_selection_tests;
+
+#[cfg(test)]
+mod path_selection_readout_tests;
 
 #[cfg(test)]
 mod pen_draw_tests;
@@ -205,6 +211,9 @@ mod pen_rubber_band_tests;
 
 #[cfg(test)]
 mod paint_tests;
+
+#[cfg(test)]
+mod polygon_press_path_ops_tests;
 
 #[cfg(test)]
 mod triangle_box_geometry_tests;
