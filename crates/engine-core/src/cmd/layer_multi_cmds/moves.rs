@@ -242,14 +242,12 @@ fn board_by_area(boards: &[(LayerId, photocraft_geom::Rect)], bounds: photocraft
     best.map(|(id, _)| id)
 }
 
-/// The artboard a moved layer at `bounds` belongs to, as in Photoshop: the board under its centre
-/// ([`board_under`]); with its centre on no board, its own board `from` while it still overlaps it
-/// (#18140), else a board holding more than a tenth of its area ([`board_by_area`], #18152), else
-/// none (the top level).
-fn board_after_move(boards: &[(LayerId, photocraft_geom::Rect)], from: Option<LayerId>, bounds: photocraft_geom::Rect) -> Option<LayerId> {
-    board_under(boards, bounds)
-        .or_else(|| from.filter(|f| boards.iter().any(|(id, r)| id == f && !r.intersect(&bounds).is_empty())))
-        .or_else(|| board_by_area(boards, bounds))
+/// A moved layer joins the visible artboard under the centre of its `bounds` ([`board_under`]).
+/// If its centre is off every visible board, it stays in its source board while it still overlaps
+/// it (#18140). Otherwise it joins a visible board holding more than a tenth of its area
+/// ([`board_by_area`], #18152) or moves to the top level.
+fn board_after_move(boards: &[(LayerId, photocraft_geom::Rect)], overlapping_source: Option<LayerId>, bounds: photocraft_geom::Rect) -> Option<LayerId> {
+    board_under(boards, bounds).or(overlapping_source).or_else(|| board_by_area(boards, bounds))
 }
 
 /// One planned auto-nest move: its order (walk order, then its place above a clip base), the
@@ -281,8 +279,9 @@ type Nest = ((usize, usize), LayerId, Option<LayerId>);
 /// of other boards are never taken.
 /// Returns the layers that changed board, bottom to top.
 fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
-    let boards: Vec<(LayerId, photocraft_geom::Rect)> = doc.artboards().into_iter().rev().map(|(id, _, board)| (id, board.rect)).collect();
-    if boards.is_empty() {
+    let boards: Vec<_> =
+        doc.layers.iter().rev().filter(|layer| layer.visible).filter_map(|layer| layer.artboard().map(|board| (layer.id, board.rect))).collect();
+    if boards.is_empty() && !doc.has_artboards() {
         return Vec::new();
     }
     let locked_board = |doc: &Document, id: LayerId| doc.layer(id).is_some_and(|l| l.locks.artboard || l.locks.all);
@@ -309,14 +308,11 @@ fn auto_nest(doc: &mut Document, ids: &[LayerId]) -> Vec<LayerId> {
         let Some(bounds) = bounds.filter(|b| !b.is_empty()) else { continue };
         let from = doc.artboard_of(l.id);
         let to = if moved {
-            let to = board_after_move(&boards, from, bounds);
+            let overlapping_source = from.filter(|id| doc.layer(*id).and_then(Layer::artboard).is_some_and(|board| !board.rect.intersect(&bounds).is_empty()));
+            let to = board_after_move(&boards, overlapping_source, bounds);
             // A board locked against auto-nesting takes nothing in (#18156): the layer stays in its own
             // board while it still overlaps it, else it leaves for the top level.
-            if to.is_some_and(|b| locked_board(doc, b)) {
-                from.filter(|f| boards.iter().any(|(id, r)| id == f && !r.intersect(&bounds).is_empty()))
-            } else {
-                to
-            }
+            if to.is_some_and(|b| locked_board(doc, b)) { overlapping_source } else { to }
         } else {
             // A loose layer joins a moved board holding more than a tenth of its area.
             board_by_area(&takers, bounds)
