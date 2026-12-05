@@ -385,6 +385,8 @@ impl PhotocraftApp {
         // Ordinary edits replace the snapshot and advance its revision; a replaced snapshot
         // without a newer revision is a reopened document, even with the same ID.
         let document = self.session.active().map(|st| (st.doc.id, st.revision, std::sync::Arc::downgrade(&st.doc)));
+        // The document that was active before this sync, which a new document opens next to (#19797).
+        let previous = self.path_document.as_ref().map(|(id, ..)| *id);
         // Crop's Fill goes back to its default entry when another document that was already open
         // becomes active (a tab switch, or closing the active one), as in the reference
         // application. A new or opened document isn't in `view_docs` yet, so it keeps the setting,
@@ -432,6 +434,12 @@ impl PhotocraftApp {
         }
         self.ui.views = views.into_iter().map(Option::unwrap_or_default).collect();
         canvas::document_windows::sync_documents(self, &ids);
+        if self.session.prefs().workspace.open_documents_as_tabs
+            && let Some(previous) = previous
+        {
+            let new_docs: Vec<DocId> = ids.iter().filter(|id| !self.view_docs.contains(id)).copied().collect();
+            canvas::document_windows::join_active_window(self, previous, &new_docs);
+        }
         if !self.session.prefs().workspace.open_documents_as_tabs {
             let new_docs: Vec<DocId> = ids.iter().filter(|id| !self.view_docs.contains(id)).copied().collect();
             let ctx = self.ctx().clone();
