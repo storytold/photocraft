@@ -63,3 +63,23 @@ fn raw_color_spaces_are_reordered_without_losing_one() {
         assert_eq!(&h.state().session.prefs().raw_defaults.color_space, expected, "{label}");
     }
 }
+
+#[test]
+fn raw_format_handling_rows_name_their_own_format() {
+    let doc = SettingsDocument::new(PrefPages::default()).expect("default preferences").rules(rules(&egui::Context::default()));
+    let pages = PreferencesModel::pages(&doc);
+    for (path, format) in [("rawDefaults.jpegHandling", "JPEG"), ("rawDefaults.tiffHandling", "TIFF")] {
+        let row = pages.iter().flat_map(|p| &p.groups).flat_map(|g| &g.rows).find(|r| r.key == path).expect("format handling row");
+        let RowKind::Choice { options, .. } = &row.kind else { panic!("{path} is not a choice row") };
+        let expected = [
+            ("disable", format!("Disable {format} support")),
+            ("withSettings", format!("Automatically open {format}s with settings")),
+            ("allSupported", format!("Automatically open all supported {format}s")),
+        ];
+        assert_eq!(options.len(), expected.len());
+        for (id, label) in expected {
+            let entry = options.iter().find(|entry| entry.value().is_some_and(|value| value == id)).expect("the stored choice");
+            assert_eq!(entry.label().as_ref(), label, "{path} {id}");
+        }
+    }
+}

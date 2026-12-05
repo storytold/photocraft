@@ -126,7 +126,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
-                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
+                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label_for(&path, id))).collect();
                 let refs: Vec<(&str, &str)> = labelled.iter().map(|(id, label)| (*id, label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some((lo, hi)) = prefs::range(&path) {
@@ -301,6 +301,19 @@ fn label_override(key: &str) -> Option<&'static str> {
     })
 }
 
+/// RAW format handling shares stored values, but each dropdown names its own format.
+fn choice_label_for(path: &str, id: &str) -> String {
+    match (path, id) {
+        ("rawDefaults.jpegHandling", "disable") => "Disable JPEG support".into(),
+        ("rawDefaults.jpegHandling", "withSettings") => "Automatically open JPEGs with settings".into(),
+        ("rawDefaults.jpegHandling", "allSupported") => "Automatically open all supported JPEGs".into(),
+        ("rawDefaults.tiffHandling", "disable") => "Disable TIFF support".into(),
+        ("rawDefaults.tiffHandling", "withSettings") => "Automatically open TIFFs with settings".into(),
+        ("rawDefaults.tiffHandling", "allSupported") => "Automatically open all supported TIFFs".into(),
+        _ => choice_label(id),
+    }
+}
+
 /// The English label of a stored choice value (`windowsInk` -> "Windows Ink (default)").
 pub(super) fn choice_label(v: &str) -> String {
     match v {
@@ -328,10 +341,6 @@ pub(super) fn choice_label(v: &str) -> String {
         "srgb" => "sRGB IEC61966-2.1".into(),
         "glossy" => "Glossy Paper".into(),
         "matte" => "Matte Paper".into(),
-        // RAW Defaults › JPEG and TIFF Handling (#17779).
-        "disable" => "Disable support".into(),
-        "withSettings" => "Automatically open files with settings".into(),
-        "allSupported" => "Automatically open all supported files".into(),
         v => spelled(v),
     }
 }
