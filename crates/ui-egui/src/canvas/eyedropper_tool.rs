@@ -8,6 +8,9 @@
 //! Triangle or Custom Shape stand-in, a sample also becomes the tool's solid Fill, and Shift+Alt
 //! samples as Alt does (#13364, #15856).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use craft::behavior::{CancelReason, Cursor, IconId, PaintedCursor, PointerButton};
 use craft::color_ui::ui::{EyedropperRing, EyedropperTool, SampleSize, SampleSource};
 use craft::keymap::Mods;
@@ -64,6 +67,8 @@ pub(crate) struct PcEyedropper<'a> {
     precise_target: bool,
     /// The canvas the tool runs on, which keeps the sampling ring.
     canvas: egui::Id,
+    /// Whether the sample being taken may read the pasteboard off the image ([`Self::arm_pasteboard`]).
+    on_pasteboard: Rc<Cell<bool>>,
 }
 
 /// The Eyedropper tool, for `Tool::Eyedropper`.
@@ -92,9 +97,17 @@ impl<'a> PcEyedropper<'a> {
         options.show_ring &= !precise;
         let native = std::rc::Rc::new(std::cell::Cell::new(None));
         let sampled_native = native.clone();
+        let on_pasteboard = Rc::new(Cell::new(false));
+        let pasteboard = Rc::clone(&on_pasteboard);
         let sample = move |at: [f64; 2], size: SampleSize, source: SampleSource| {
             scope
                 .with_app(|app| {
+                    // Off the image, the Eyedropper takes the pasteboard as drawn, whatever the Sample mode (#11755).
+                    // A pick from a targeted layer mask is not measured there and keeps picking nothing.
+                    if pasteboard.get() && sampling::off_image(app, at) && !sampling::samples_mask(app, source) {
+                        sampled_native.set(None);
+                        return Some(sampling::pasteboard_rgb(app));
+                    }
                     let picked = sampling::native_pick(app, at, size, source);
                     sampled_native.set(picked.map(|(_, inks)| inks));
                     picked.map(|(rgb, _)| rgb).or_else(|| sampling::pick(app, at, size, source))
@@ -113,7 +126,15 @@ impl<'a> PcEyedropper<'a> {
             shape_fill: stand_in && shape_fill,
             precise_target: precise && !stand_in,
             canvas,
+            on_pasteboard,
         }
+    }
+
+    /// Whether a sample at `pointer` may take the pasteboard's colour: the Eyedropper tool itself, without Alt, over
+    /// the canvas. Alt's background pick and the painting tools' Alt stand-in outside the image are not measured, so
+    /// they keep picking nothing there; past the canvas (another panel) the window's pixels are not read here either.
+    fn arm_pasteboard(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+        self.on_pasteboard.set(!self.stand_in && !pointer.mods.alt && cx.rect.contains(pointer.pos));
     }
 
     /// Keeps the ring the inner tool holds after a pointer call, for the next pass's tool.
@@ -230,6 +251,7 @@ impl CanvasTool for PcEyedropper<'_> {
             self.state.sampler_added = true;
             return ToolAction::Claimed;
         }
+        self.arm_pasteboard(pointer, cx);
         let action = self.inner.press(pointer, cx);
         self.keep_ring();
         self.apply();
@@ -243,6 +265,7 @@ impl CanvasTool for PcEyedropper<'_> {
         if self.state.sampler_added || (self.shift_adds_samplers() && pointer.mods.shift) {
             return;
         }
+        self.arm_pasteboard(pointer, cx);
         self.inner.drag(pointer, cx);
         self.keep_ring();
         self.apply();
@@ -296,3 +319,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../brush_shift_alt_sampler_tests.rs"]
 mod brush_shift_alt_sampler_tests;
+
+#[cfg(test)]
+#[path = "../eyedropper_outside_document_tests.rs"]
+mod eyedropper_outside_document_tests;
