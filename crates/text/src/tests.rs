@@ -2291,6 +2291,10 @@ fn word_and_line_navigation() {
     assert_eq!(word_boundary("hello big world", 7, false), 6);
     assert_eq!(word_boundary("hello big world", 15, false), 10);
     assert_eq!(word_boundary("hello", 0, false), 0);
+    // Thai vowels and tone marks stay in their word: กี่ปี is one word, น้ำ another.
+    assert_eq!(word_boundary("กี่ปี น้ำ", 0, true), 5);
+    assert_eq!(word_boundary("กี่ปี น้ำ", 9, false), 6);
+    assert_eq!(word_boundary("กี่ปี น้ำ", 5, false), 0);
     assert_eq!(word_boundary("hello", 5, true), 5);
     assert_eq!(word_boundary("", 4, true), 0);
     assert_eq!(word_boundary("ab", 100, true), 2);
