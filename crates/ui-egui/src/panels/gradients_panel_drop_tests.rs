@@ -1,6 +1,6 @@
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use photocraft_doc::{Fill, LayerContent, LayerId};
 use serde_json::json;
 
@@ -29,7 +29,7 @@ fn gradient_drop_hits_the_layer_under_the_pointer_and_ignores_pasteboard() -> Re
     app.run("file.new", json!({"width": 96, "height": 64, "background": "white"}))?;
     let hit = app.run("layer.new.layer", json!({"name": "Drop target"}))?;
     let hit = LayerId(hit["layer"].as_u64().unwrap());
-    app.run("edit.fill", json!({"color": "#ff0000"}))?;
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"}))?;
     let active = app.run("layer.new.layer", json!({"name": "Above, clear"}))?;
     let active = LayerId(active["layer"].as_u64().unwrap());
     let mut h = app_harness(app);
@@ -37,10 +37,24 @@ fn gradient_drop_hits_the_layer_under_the_pointer_and_ignores_pasteboard() -> Re
     crate::menus::invoke(h.state_mut(), &ctx, "window.panel.gradients", json!({"show": true}))?;
     h.run_steps(6);
     let to = crate::canvas::testing::to_screen(h.state(), [32.0, 24.0]);
+    let before = h.state().session.active().unwrap();
+    assert_eq!(before.doc.layers.len(), 3, "the Background and two pixel layers are present before dragging");
+    let target = photocraft_engine::pick_cmds::gradient_drop_target(&before.doc, 32, 24);
+    assert_eq!(target, Some(hit), "the opaque pixel layer is the hit target");
+    assert_eq!(
+        super::panel_act(
+            h.state(),
+            super::GRADIENTS,
+            &super::PresetEvent::drop_at(super::PresetKey::Item("Black, White".into()), to, craft::keymap::Mods::default()),
+        ),
+        Some(super::Act::Run("gradient.presets.apply".into(), json!({"preset": "Black, White", "layer": hit.0}))),
+        "the real drop coordinates dispatch the expected command",
+    );
     drag_gradient(&mut h, to);
 
     let state = h.state().session.active().unwrap();
-    let [_, base, fill, still_present] = state.doc.layers.as_slice() else { panic!("one fill between the hit layer and the old active layer") };
+    assert_eq!(state.doc.layers.len(), 4, "one fill between the hit layer and the old active layer; status: {}", h.state().ui.status);
+    let [_, base, fill, still_present] = state.doc.layers.as_slice() else { return Err("expected four layers after the drop".into()) };
     assert_eq!(base.id, hit);
     assert_eq!(still_present.id, active);
     assert!(fill.clipped && matches!(fill.content, LayerContent::Fill(Fill::Gradient { .. })));

@@ -63,7 +63,8 @@ fn drops_edit_shape_and_gradient_fill_in_place() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(shape_content(&s).fill, before.fill);
 
-    let fill = s.execute("gradient.presets.apply", json!({"stops": ["#ff0000", "#00ff00"], "angle": 20, "style": "radial"})).unwrap();
+    s.execute("gradient.presets.new", json!({"name": "Existing fill", "stops": [[0, "#ff0000"], [1, "#00ff00"]]})).unwrap();
+    let fill = s.execute("gradient.presets.apply", json!({"preset": "Existing fill", "angle": 20, "style": "radial"})).unwrap();
     let fill = LayerId(fill["layer"].as_u64().unwrap());
     let colors = |s: &Session| {
         let LayerContent::Fill(Fill::Gradient { stops, angle, style, .. }) = &s.active().unwrap().doc.layer(fill).unwrap().content else {
