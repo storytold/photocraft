@@ -120,10 +120,14 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .unit("px", 1.0)
         .unit("pixels", 1.0)
         .unit(&units.symbol(UnitKind::Pixels), 1.0)
-        .unit(units.name(UnitKind::Pixels).as_str(), 1.0);
-    // In the measured comma locale a dot is invalid, not a thousands separator. Other locales keep their grouping.
+        .unit(units.name(UnitKind::Pixels).as_str(), 1.0)
+        // `50%` is 50 px in the reference application (#19768).
+        .unit("%", 1.0);
+    // The other decimal mark (a comma in a dot region, a dot in a comma region) is read by `other_mark_entry`, not
+    // as the reader's grouping. Other locales keep their grouping.
+    let other = if decimal == ',' { '.' } else { ',' };
     if decimal != ','
-        && let Some(group) = group
+        && let Some(group) = group.filter(|group| *group != other)
     {
         reader = reader.group(group);
     }
@@ -143,18 +147,15 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 .step(0.1)
                 .commit_decimals(1)
                 .unit_kind(UnitKind::Pixels)
-                .codec(NumberCodec::new(reader.clone(), 1).fixed())
+                .codec(NumberCodec::new(reader.clone(), 1).fixed().or_parse(other_mark_entry(reader.clone(), other)))
                 .scrub_by_label()
                 .show(ui)
         })
         .inner;
     let Some(shown) = shown else { return };
+    // A value outside 0 to 1000 is clamped without an alert, as in the reference application (#19768).
     if let Some(next) = shown.value().copied().flatten() {
         app.ui.tool_options.feather = next as f32;
-    }
-    if let Some(mut range) = shown.out_of_range.clone() {
-        range.decimals = 1..=1;
-        crate::tools::option_cells::range_alert(app, ui, &range);
     }
     let invalid_id = shown.edit.response.id.with("invalid-feather-entry");
     let was_unparsed = ui.data(|data| data.get_temp::<bool>(invalid_id)).unwrap_or(false);
@@ -171,6 +172,30 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             &[("low", low.as_str()), ("high", high.as_str())],
         );
         crate::dialogs::alerts::alert(app, message);
+    }
+}
+
+/// What Feather reads when `reader` refuses text holding `other`, the other decimal mark, as the reference application
+/// does (#19768): marks that each sit after a digit and before exactly three digits group thousands (`1,000` in a dot
+/// region, `1.000` in a comma region); any other use makes the entry 0 (`2,5` in a dot region, `2.5` in a comma
+/// region). Text that does not read as a number either way stays refused.
+fn other_mark_entry(reader: Reader, other: char) -> impl Fn(&str) -> Option<f64> + Send + Sync + 'static {
+    let grouped = reader.clone().group(other);
+    move |text| {
+        if !text.contains(other) {
+            return None;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let groups = chars.iter().enumerate().filter(|(_, c)| **c == other).all(|(at, _)| {
+            let after_digit = at.checked_sub(1).and_then(|before| chars.get(before)).is_some_and(char::is_ascii_digit);
+            let digits = chars.iter().skip(at.saturating_add(1)).take_while(|c| c.is_ascii_digit()).count();
+            after_digit && digits == 3
+        });
+        if groups {
+            return grouped.read(text, None).ok();
+        }
+        let decimal = reader.decimal_separator().to_string();
+        reader.read(&text.replace(other, &decimal), None).is_ok().then_some(0.0)
     }
 }
 
@@ -441,3 +466,7 @@ mod marquee_held_shift_mode_tests;
 #[cfg(test)]
 #[path = "../../marquee_feather_field_tests.rs"]
 mod feather_tests;
+
+#[cfg(test)]
+#[path = "../../marquee_feather_other_separator_tests.rs"]
+mod feather_other_separator_tests;
