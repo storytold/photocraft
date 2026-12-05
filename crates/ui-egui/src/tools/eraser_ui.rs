@@ -122,7 +122,19 @@ pub(crate) fn background_eraser_params(app: &PhotocraftApp, points: &[[f64; 3]])
 /// The tool a drag with `tool` runs as: the History Brush for an Eraser that erases to history. ⌥
 /// at the press reverses the option for that stroke, as in Photoshop.
 pub fn drag_tool(app: &PhotocraftApp, tool: Tool, alt: bool) -> Tool {
-    if tool == Tool::Eraser && app.ui.tool_options.erase_to_history != alt { Tool::HistoryBrush } else { tool }
+    if tool == Tool::Eraser && erase_to_history(app) != alt { Tool::HistoryBrush } else { tool }
+}
+
+/// Erase to History as it applies now: off, whatever the option stores, while the History source
+/// has no layer for the active one. A plain stroke then erases and ⌥ meets the refusal's alert,
+/// as in Photoshop (#17692). Other tools never use the option, so only the Eraser looks it up.
+pub fn erase_to_history(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.erase_to_history && !(app.ui.tool == Tool::Eraser && history_layer_missing(app))
+}
+
+/// The History source holds several layers but not the active one (#17692).
+pub fn history_layer_missing(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| photocraft_engine::retouch_cmds::erase_to_history_layer_missing(st, &crate::canvas::paint_target(app)))
 }
 
 /// Whether `tool` is the Eraser in Pencil mode: it erases hard, aliased pixels through

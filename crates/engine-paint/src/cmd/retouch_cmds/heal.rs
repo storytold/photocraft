@@ -160,7 +160,7 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
         {
             // A missing layer is distinct from an existing layer without a mask. Only the former
             // was measured for the History Eraser; channels and the brushes keep their refusals.
-            Err(EngineError::Other("Cannot erase to history because the source history state has no matching layer.".into()))
+            Err(EngineError::Other(ERASER_NO_MATCHING_LAYER.into()))
         }
         Err(_)
             if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
@@ -189,8 +189,32 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
             let only = only.surface().ok_or_else(missing)?;
             Ok(if only.format() == fmt { only.clone() } else { only.convert(fmt) })
         }
+        Err(_) if cmd == "paint.historyBrush" && flag(p, "eraseToHistory", false) && missing_layer(&source_doc, &st.doc, id, p) => {
+            Err(EngineError::Other(ERASER_NO_MATCHING_LAYER.into()))
+        }
         Err(_) => Err(missing()),
     }
+}
+
+/// The History Eraser's refusal when its source has no layer for the target: a mask whose layer is
+/// missing (#17709), or a pixel layer missing from a source of several layers (#17692).
+pub const ERASER_NO_MATCHING_LAYER: &str = "Cannot erase to history because the source history state has no matching layer.";
+
+/// The pixel layer `id` is absent from `source`, which holds more than one root layer: a
+/// one-layer source restores into any layer (#12620), so it is never missing there.
+fn missing_layer(source: &Document, doc: &Document, id: Option<LayerId>, p: &Value) -> bool {
+    crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && source.layers.len() > 1
+        && id.is_some_and(|id| source.layer(id).is_none() && doc.layer(id).is_some_and(|l| l.surface().is_some()))
+}
+
+/// The Eraser's Erase to History has no source pixels for the active layer on `target`: the
+/// option is off in effect and a plain stroke erases, as in Photoshop (#17692). An unusable
+/// source (deleted, another canvas size or colour mode, refused first by [`history_source`]) is
+/// not this case.
+pub fn erase_to_history_layer_missing(st: &crate::DocState, target: &Value) -> bool {
+    let p = json!({ "target": target });
+    matches!(crate::history_source::checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Ok(source)) if source.mode == st.doc.mode && missing_layer(&source, &st.doc, st.active_layer, &p))
 }
 
 /// The History Brush has the same restricted blend modes as Fill in Indexed and Bitmap documents.
