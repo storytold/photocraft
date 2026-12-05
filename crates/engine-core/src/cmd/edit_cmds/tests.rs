@@ -1224,10 +1224,9 @@ fn new_guides_keep_their_own_colour_through_moves_deletes_and_undo() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 200})).unwrap();
     let color = |s: &Session, vertical: bool, p: f64| s.active().unwrap().doc.guides.color(vertical, p);
-    // Without a colour a guide uses the preference colour, as ruler-drag guides always did.
+    // Without an explicit colour, the new guide records the preference.
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 10})).unwrap();
-    assert_eq!(color(&s, true, 10.0), None);
-    assert!(s.active().unwrap().doc.guides.colors.is_empty());
+    assert_eq!(color(&s, true, 10.0), Some([0x4a, 0xff, 0xff]));
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 20, "color": "magenta"})).unwrap();
     s.execute("view.newGuide", json!({"orientation": "horizontal", "position": 20, "color": "#123456"})).unwrap();
     s.execute("view.newGuide", json!({"orientation": "vertical", "position": 30, "color": "LightBlue"})).unwrap();
@@ -1243,7 +1242,7 @@ fn new_guides_keep_their_own_colour_through_moves_deletes_and_undo() {
     // Deleting drops it; clearing drops them all.
     s.execute("view.deleteGuide", json!({"orientation": "vertical", "index": 2})).unwrap();
     assert_eq!(color(&s, true, 30.0), None);
-    assert_eq!(s.active().unwrap().doc.guides.colors.len(), 2);
+    assert_eq!(s.active().unwrap().doc.guides.colors.len(), 3);
     s.execute("view.clearGuides", json!({})).unwrap();
     assert!(s.active().unwrap().doc.guides.colors.is_empty());
 }
