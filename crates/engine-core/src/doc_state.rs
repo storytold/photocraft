@@ -601,6 +601,15 @@ pub struct CopiedStyle {
     pub mode: photocraft_color::ColorMode,
 }
 
+/// Copy Shape Attributes (#18487): a shape layer's fill and stroke, each `None` when it had none (pasting that
+/// clears the target's), and the document patterns they refer to, which a paste into another document brings along.
+#[derive(Clone, Debug)]
+pub struct CopiedShapeAttributes {
+    pub fill: Option<photocraft_doc::Fill>,
+    pub stroke: Option<photocraft_doc::ShapeStroke>,
+    pub patterns: Vec<photocraft_doc::Pattern>,
+}
+
 /// The commands whose [`Session::precheck`] is complete: it accepts what `execute` does (Free
 /// Transform applies its box before these, and only when they will run), but for the group
 /// nesting limit ([`photocraft_doc::MAX_GROUP_DEPTH`]): grouping layers already that deep is

@@ -176,6 +176,7 @@ fn the_commands_work_headless_and_refuse_what_they_cannot_do() {
     s.execute("layer.select", json!({"layers": [plain.0]})).unwrap();
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
     let locked = s.active().unwrap().doc.layer(plain).unwrap().clone();
+    assert!(!s.is_enabled(PASTE), "Paste is off for a locked layer");
     assert!(s.execute(PASTE, json!({"layer": plain.0})).is_err(), "a locked layer takes none");
     assert_eq!(s.active().unwrap().doc.layer(plain), Some(&locked), "the refusals change nothing");
     assert_eq!(s.active().unwrap().doc.layer(pixel), revision.layer(pixel));
@@ -183,4 +184,35 @@ fn the_commands_work_headless_and_refuse_what_they_cannot_do() {
     let out = s.execute(PASTE, json!({"layer": plain.0})).unwrap();
     assert_eq!(out["layers"], json!([plain.0]));
     assert_eq!(shape(&app, plain).stroke, shape(&app, stroked).stroke);
+}
+
+/// A pattern fill pasted into another document brings its pattern along, once, so the target draws the same
+/// pattern and not one of its own that shares the name.
+#[test]
+fn a_paste_into_another_document_brings_the_fills_pattern() {
+    let Doc { mut app, stroked, .. } = setup();
+    let s = &mut app.session;
+    let mut pattern = None;
+    s.edit("pattern", |doc, _| {
+        let made = photocraft_doc::Pattern::new("Dots", photocraft_raster::Surface::new(doc.pixel_format()), 4, 4);
+        let fill = photocraft_doc::Fill::Pattern { name: made.name.clone(), scale: 1.0, id: made.id.clone(), angle: 0.0, link: true, phase: (0.0, 0.0) };
+        if let Some(LayerContent::Shape(shape)) = doc.layer_mut(stroked).map(|l| &mut l.content) {
+            shape.fill = Some(fill);
+        }
+        doc.patterns.push(made.clone());
+        pattern = Some(made);
+        Ok(())
+    })
+    .unwrap();
+    let pattern = pattern.unwrap();
+    s.execute(COPY, json!({"layer": stroked.0})).unwrap();
+    s.execute("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    let target = made(s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40], "fill": "#0000ff"})).unwrap());
+    assert!(!s.active().unwrap().doc.patterns.iter().any(|p| p.id == pattern.id), "the new document lacks the pattern");
+    for _ in 0..2 {
+        s.execute(PASTE, json!({"layer": target.0})).unwrap();
+    }
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.patterns.iter().filter(|p| p.id == pattern.id).count(), 1, "the pattern comes along once");
+    assert!(matches!(&shape(&app, target).fill, Some(photocraft_doc::Fill::Pattern { id, .. }) if *id == pattern.id));
 }

@@ -9,7 +9,8 @@
 //!
 //! A selection with other layers than shape layers in it was not measured: Paste is off there.
 
-use photocraft_doc::{Fill, LayerContent, LayerId};
+use photocraft_doc::{Fill, LayerContent, LayerId, Pattern};
+use photocraft_engine_core::CopiedShapeAttributes;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -50,7 +51,31 @@ fn paste_enabled(s: &Session) -> std::result::Result<(), String> {
         return Err("no shape attributes have been copied".into());
     }
     let ids = paste_targets(s, &json!({})).map_err(|e| e.to_string())?;
-    if ids.iter().all(|id| is_shape(s, *id)) { Ok(()) } else { Err("a selected layer is not a shape layer".into()) }
+    if !ids.iter().all(|id| is_shape(s, *id)) {
+        return Err("a selected layer is not a shape layer".into());
+    }
+    let d = s.active().ok_or("no document open")?;
+    if ids.iter().any(|id| locked(&d.doc, *id)) { Err("a selected shape layer is locked".into()) } else { Ok(()) }
+}
+
+/// Whether the locks keep a shape layer's fill and stroke as they are.
+fn locked(doc: &photocraft_doc::Document, id: LayerId) -> bool {
+    let locks = doc.effective_locks(id);
+    locks.all || locks.pixels
+}
+
+/// The patterns of `doc` that `fills` refer to, by id.
+fn referenced_patterns<'a>(doc: &photocraft_doc::Document, fills: impl IntoIterator<Item = &'a Fill>) -> Vec<Pattern> {
+    let mut out: Vec<Pattern> = Vec::new();
+    for fill in fills {
+        if let Fill::Pattern { id, .. } = fill
+            && !out.iter().any(|p| &p.id == id)
+            && let Some(pattern) = doc.patterns.iter().find(|p| &p.id == id)
+        {
+            out.push(pattern.clone());
+        }
+    }
+    out
 }
 
 fn copy(s: &mut Session, p: &Value) -> Result<Value> {
@@ -60,12 +85,14 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     let LayerContent::Shape(shape) = &l.content else {
         return Err(EngineError::Other(format!("layer {} is {} {} layer, not a shape layer", id.0, l.content.article(), l.content.kind_name())));
     };
-    s.shape_attributes_clipboard = Some((shape.fill.clone(), shape.stroke.clone()));
+    let patterns = referenced_patterns(&d.doc, shape.fill.iter().chain(shape.stroke.as_ref().map(|stroke| &stroke.paint)));
+    s.shape_attributes_clipboard = Some(CopiedShapeAttributes { fill: shape.fill.clone(), stroke: shape.stroke.clone(), patterns });
     Ok(Value::Null)
 }
 
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
-    let (fill, stroke) = s.shape_attributes_clipboard.clone().ok_or_else(|| EngineError::Other("no shape attributes have been copied".into()))?;
+    let CopiedShapeAttributes { fill, stroke, patterns } =
+        s.shape_attributes_clipboard.clone().ok_or_else(|| EngineError::Other("no shape attributes have been copied".into()))?;
     let ids = paste_targets(s, p)?;
     {
         let d = s.active().ok_or(EngineError::NoDocument)?;
@@ -74,13 +101,18 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             if !matches!(l.content, LayerContent::Shape(_)) {
                 return Err(EngineError::Other(format!("layer {} is {} {} layer, not a shape layer", id.0, l.content.article(), l.content.kind_name())));
             }
-            let locks = d.doc.effective_locks(id);
-            if locks.all || locks.pixels {
+            if locked(&d.doc, id) {
                 return Err(EngineError::Other(format!("shape layer {} is locked", id.0)));
             }
         }
     }
     s.edit(PASTE_STEP, |doc, _| {
+        // Pasted into another document, the fill and stroke still find their patterns, as a layer copied across does.
+        for pattern in patterns {
+            if !doc.patterns.iter().any(|p| p.id == pattern.id) {
+                doc.patterns.push(pattern);
+            }
+        }
         for &id in &ids {
             let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
             let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
