@@ -91,6 +91,10 @@ pub fn sync_tool_brush(app: &mut PhotocraftApp) {
                 BrushSettings { smoothing: first_smoothing(), mode: photocraft_color::BlendMode::Normal, opacity, flow, size, pressure_size, ..current };
             // Color Replacement's size follows pen pressure from its first use, as after Reset Tool (#17785).
             if tool == Tool::ColorReplacement {
+                // Enabling pressure must not wake dynamics that the outgoing tool had turned off.
+                if !b.shape_dynamics.enabled {
+                    b.shape_dynamics = Default::default();
+                }
                 crate::bg_eraser_popup::set_size_control(&mut b, crate::bg_eraser_popup::PEN_PRESSURE);
             }
             b
