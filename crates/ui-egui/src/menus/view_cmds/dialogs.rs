@@ -208,6 +208,15 @@ fn selected_artboards(app: &PhotocraftApp) -> Vec<u64> {
     st.selected_layers().iter().copied().filter(is_board).map(|id| id.0).collect()
 }
 
+/// Artboards to Files' Export Selected Artboards boards (#13632): [`selected_artboards`], unless a hidden board is
+/// among them. That case was not measured, so it keeps the export of every board (the checkbox greyed).
+fn selected_visible_artboards(app: &PhotocraftApp) -> Vec<u64> {
+    let selected = selected_artboards(app);
+    let Some(st) = app.session.active() else { return Vec::new() };
+    let hidden = |id: &u64| st.doc.layers.iter().any(|l| l.id.0 == *id && !l.visible);
+    if selected.iter().any(hidden) { Vec::new() } else { selected }
+}
+
 /// Artboards to PDF's Export Selected Artboards (#13647): a checkbox over the command's own `artboards`, the ids of
 /// `selected`. It opens ticked when there are any, else greyed and unticked, and it is set from the selection at every
 /// open (a host-drawn row remembers nothing). Unticked, `artboards` is null and the command exports every board.
@@ -348,6 +357,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                         Some("overlapping".to_owned()),
                     ),
                 ),
+                // Export Selected Artboards, below the overlap radios (#13632): as Artboards to PDF's, ticked when an
+                // artboard is the active layer, else greyed, and set from the selection at every open.
+                export_selected_artboards(selected_visible_artboards(app)),
                 // Include Background in Export, ticked, the last control before the file type (#13631). Unticked, each board's
                 // white fill is left out of PNG, TIFF and WebP files.
                 Param::new("includeBackground", tl!("Include Background in Export"), ParamKind::bool(true)),
@@ -414,7 +426,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             plain(vec![
                 destination,
                 Param::new("naming", tl!("File Naming"), ParamKind::text("{name}")),
-                choice("format", tl!("File Type"), export_formats(), "png"),
+                choice("extension", tl!("File Extension"), opts(&[(".psd", ".psd"), (".PSD", ".PSD")]), ".psd"),
             ])
         }
         "layer.new.artboard" => {
@@ -756,6 +768,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         list.extend([("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
         opts(&list)
     };
+    // The Calculations channel options, for dropping a remembered channel the document no longer lists.
+    let mut calculations_ids: Vec<String> = Vec::new();
     let rows = match id {
         "select.saveSelection" => vec![
             choice("channel", tl!("Channel"), channels(&alphas), "new"),
@@ -803,26 +817,57 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let alpha_names: Vec<String> = d.channels.iter().map(|c| c.name.clone()).collect();
             let (list, default) =
                 calculations_channels(mode, None, d.background().is_some(), &alpha_names).unwrap_or_else(|| (channels(&load), chans[0].clone()));
+            calculations_ids = list.iter().map(|(id, _)| id.clone()).collect();
+            // Blending is remembered for every document; the other rows come back only on the document the last OK
+            // ran on (#14531, `calculations_opened`).
             vec![
-                choice("source1Channel", tl!("Source 1 Channel"), list.clone(), &default),
-                Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)),
-                choice("source2Channel", tl!("Source 2 Channel"), list, &default),
-                Param::new("source2Invert", tl!("Invert Source 2"), ParamKind::bool(false)),
+                choice("source1Channel", tl!("Source 1 Channel"), list.clone(), &default).not_remembered(),
+                Param::new("source1Invert", tl!("Invert Source 1"), ParamKind::bool(false)).not_remembered(),
+                choice("source2Channel", tl!("Source 2 Channel"), list, &default).not_remembered(),
+                Param::new("source2Invert", tl!("Invert Source 2"), ParamKind::bool(false)).not_remembered(),
                 choice("blending", tl!("Blending"), blend_modes(), "multiply"),
-                Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)),
+                Param::new("opacity", tl!("Opacity"), ParamKind::number(Some(0.0), Some(100.0), 100.0, 1.0, 0)).not_remembered(),
                 choice(
                     "result",
                     tl!("Result"),
                     opts(&[("newChannel", tl!("New Channel")), ("newDocument", tl!("New Document")), ("selection", tl!("Selection"))]),
                     "newChannel",
-                ),
+                )
+                .not_remembered(),
             ]
         }
         // `params_for` routes only the four ids above here, so this asks for a new arm instead of
         // letting a fifth channel command quietly take the Calculations rows.
         _ => return None,
     };
-    Some((rows, DialogFields::new()))
+    let fields = if id == "image.calculations" { calculations_opened(app, d.id, &calculations_ids) } else { DialogFields::new() };
+    Some((rows, fields))
+}
+
+/// Where the confirmed Calculations values of a document are kept for this session (#14531).
+fn calculations_memory(doc: photocraft_doc::DocId) -> egui::Id {
+    egui::Id::unique("photocraft.image.calculations").with(doc.0)
+}
+
+/// The values Calculations opens with on `doc`: those of the last OK on it, Blending aside (the dialog's own memory
+/// keeps that for every document); a channel no longer in `channels` falls back to the default.
+fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels: &[String]) -> DialogFields {
+    let mut fields: DialogFields = app.ctx().data(|d| d.get_temp(calculations_memory(doc))).unwrap_or_default();
+    for key in ["source1Channel", "source2Channel"] {
+        if fields.text(key).is_some_and(|name| !channels.iter().any(|c| c == name)) {
+            fields.remove(key);
+        }
+    }
+    fields
+}
+
+/// After a successful OK in Calculations opened on `doc`: keeps its values for the next opening on that document.
+pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::DocId, fields: &DialogFields) {
+    let mut kept = fields.clone();
+    // Blending is the dialog's own memory, and the Preview box (#14530) is not a value of the run.
+    kept.remove("blending");
+    kept.remove("preview");
+    app.ctx().data_mut(|d| d.insert_temp(calculations_memory(doc), kept));
 }
 
 /// Apply Image's Source (#14480): the index of one of [`apply_image_documents`], the target by default.
@@ -1477,9 +1522,12 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             let (doc, layer) = (st.doc.id, st.active_layer?);
             Some(app.pick_file_bytes(move |app, name, bytes| {
                 app.with_document(doc, |app| {
-                    let r = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
+                    let result = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
                     app.sync_views();
-                    r
+                    if let Ok(value) = &result {
+                        crate::notices::io_result_warnings(app, value, tl!("Replaced Smart Object contents"));
+                    }
+                    result
                 })
             }))
         }
@@ -1493,7 +1541,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 if !std::path::Path::new(&path).is_absolute() {
                     return Err(format!("{path}: Relink to File needs a file on disk"));
                 }
-                app.with_document(doc, |app| app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path})))
+                app.with_document(doc, |app| {
+                    let value = app.run("layer.smartObjects.relinkToFile", json!({"layer": layer.0, "path": path}))?;
+                    crate::notices::io_result_warnings(app, &value, tl!("Relinked Smart Object"));
+                    Ok(value)
+                })
             }))
         }
         "layer.smartObjects.convertToLinked" => {
@@ -1504,7 +1556,11 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e.to_string())),
             };
             Some(app.pick_save(&name, move |app, path| {
-                app.with_document(doc, |app| app.run("layer.smartObjects.convertToLinked", json!({"layer": layer.0, "path": path})))
+                app.with_document(doc, |app| {
+                    let value = app.run("layer.smartObjects.convertToLinked", json!({"layer": layer.0, "path": path}))?;
+                    crate::notices::io_result_warnings(app, &value, tl!("Converted to a linked Smart Object"));
+                    Ok(value)
+                })
             }))
         }
         "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage" => {
@@ -1635,6 +1691,9 @@ fn export_contents(app: &mut PhotocraftApp) -> Result<Value, String> {
     })
 }
 
+#[cfg(test)]
+#[path = "../../artboards_to_files_selected_tests.rs"]
+mod artboards_to_files_selected_tests;
 #[cfg(test)]
 #[path = "../../artboards_to_pdf_dialog_tests.rs"]
 mod artboards_to_pdf_dialog_tests;

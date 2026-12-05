@@ -36,15 +36,15 @@ pub fn eligible(app: &PhotocraftApp) -> bool {
 }
 
 /// Shows the bar under the active document's crop frame, inside `area` (the canvas body's rect).
-pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
+pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     // The canvas run that shows the bar reports where; a replay of that run shows it there still.
     app.ui.task_bar_shown = None;
     // A crop applied or discarded while the bar is hidden still ends that frame's context.
     track_crop_frame(app);
     if !wanted(app) {
-        return;
+        return false;
     }
-    let Some(frame) = app.canvas_tools.crop.tool.frame() else { return };
+    let Some(frame) = app.canvas_tools.crop.tool.frame() else { return false };
     let corners = frame.corners();
     enter_context(app);
     // The body borrows `app`, so the place lives in a local while the bar is shown.
@@ -71,10 +71,11 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     app.ui.panels.task_bar = place;
     if output.output.hide {
         app.ui.panels.context_task_bar = false;
-        return;
+        return true;
     }
     let r = output.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    true
 }
 
 fn label(text: &str) -> Label {

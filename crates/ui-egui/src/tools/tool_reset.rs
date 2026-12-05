@@ -96,9 +96,10 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         crate::paint_mouse::sync_tool_brush(app);
         app.ui.tool_brushes.retain(|(t, _)| *t != tool);
         // Reset the tip but keep Pressure for Size and Pressure for Opacity for the Eraser
-        // (#17700), Pencil (#17768) and Art History Brush (#18335). Background Eraser keeps only Size (#18058).
+        // (#17700), Pencil (#17768), Art History Brush (#18335) and History Brush (#17825).
+        // Background Eraser keeps only Size (#18058).
         let brush = &app.session.tools.brush;
-        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush | Tool::Pencil);
+        let keep_opacity = matches!(tool, Tool::Eraser | Tool::ArtHistoryBrush | Tool::Pencil | Tool::HistoryBrush);
         let size = (keep_opacity || tool == Tool::BackgroundEraser).then_some(brush.pressure_size);
         let opacity = keep_opacity.then_some(brush.pressure_opacity);
         reset_session_brush(app);
@@ -154,6 +155,8 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::Zoom => &["zoom_in"],
         Tool::Patch => &["patch_structure", "patch_color"],
         Tool::ContentAwareMove => &["cam_mode"],
+        // "Choose an object" stays as the user left it, as the reference application's does (#17619).
+        Tool::AdjustmentBrush => &["adjustment_brush_choose_object"],
         _ => &[],
     }
 }
@@ -246,8 +249,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Brush => reset!(brush_clear),
         Tool::Pencil => reset!(pencil_auto_erase, pencil_clear),
         Tool::Eraser => reset!(eraser_mode, erase_to_history),
-        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke),
-        Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay),
+        Tool::Remove => reset!(remove_new_layer, remove_after_each_stroke, remove_subtract),
+        Tool::AdjustmentBrush => reset!(adjustment_brush_kind, adjustment_brush_subtract, adjustment_brush_overlay, adjustment_brush_choose_object),
         Tool::BackgroundEraser => reset!(bg_sampling, bg_limits, bg_tolerance, bg_protect_fg, bg_tolerance_control),
         Tool::ColorReplacement => reset!(cr_mode, cr_sampling, cr_limits, cr_tolerance, cr_anti_alias, cr_tolerance_control),
         Tool::MagicEraser => reset!(tolerance, anti_alias, contiguous, magic_eraser_opacity),
@@ -321,7 +324,6 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             shape_stroke,
             shape_fill_gradient,
             shape_stroke_gradient,
-            corner_radius,
             align_edges,
             polygon_sides,
             star_points,
@@ -531,6 +533,10 @@ mod pencil_reset_keeps_pressure_tests;
 #[cfg(test)]
 #[path = "bg_eraser_reset_pressure_tests.rs"]
 mod bg_eraser_reset_pressure_tests;
+
+#[cfg(test)]
+#[path = "history_brush_reset_keeps_pressure_tests.rs"]
+mod history_brush_reset_keeps_pressure_tests;
 
 #[cfg(test)]
 #[path = "zoom_reset_all_keeps_mode_tests.rs"]

@@ -5,6 +5,8 @@ use crate::cmd::{
 };
 use photocraft_color::BlendMode;
 
+mod replace_adjustment;
+
 /// Layer menu, first run: new layers and groups to the solid color fill layer.
 pub fn specs_before_gradient() -> Vec<CommandSpec> {
     [creation(), duplication(), deletion_and_selection(), order_and_clipping(), masks(), merging(), solid_color_fill()].into_iter().flatten().collect()
@@ -12,7 +14,7 @@ pub fn specs_before_gradient() -> Vec<CommandSpec> {
 
 /// Layer menu, last run: adjustment layers, move and translate.
 pub fn specs_after_gradient() -> Vec<CommandSpec> {
-    [adjustments(), placement()].into_iter().flatten().collect()
+    [adjustments(), vec![replace_adjustment::spec()], placement()].into_iter().flatten().collect()
 }
 
 /// New layers and groups, and grouping the selected layers.
@@ -57,7 +59,7 @@ fn creation() -> Vec<CommandSpec> {
             ["Layer"],
             Some("Cmd+G"),
             r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts collapsed)"##,
-            has_layer,
+            crate::layer_multi_cmds::can_group_layers,
             crate::layer_multi_cmds::group_layers
         ),
     ]
@@ -70,11 +72,18 @@ fn duplication() -> Vec<CommandSpec> {
         "Duplicate Layer…",
         ["Layer"],
         None,
-        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies),"name":str? (one layer: the copy's name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
+        r##"{"layer":id?,"inPlace":bool=false (artboards: keep the copy on the original instead of beside it),"withLinks":bool=false (also copy every layer linked to a selected one; the copies are linked only among themselves, as the Move tool's Alt-drag copies; not with "document":"new"),"name":str? (one copy: its name),"document":index|"new"=same document (Photoshop's Destination: "new" makes a new document the size of this canvas holding just the copies),"documentName":str? (the new document's name)} (no layer: every selected layer)"##,
         has_layer,
         |s, p| {
+            let with_links = p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
             if let Some(d) = p.get("document") {
                 if d.as_str() == Some("new") {
+                    if with_links {
+                        return Err(EngineError::BadParams {
+                            cmd: "layer.duplicate".into(),
+                            msg: "`withLinks` is not supported with \"document\": \"new\"".into(),
+                        });
+                    }
                     return crate::layer_copy_cmds::duplicate_to_new_document(s, p);
                 }
                 let same = d.as_u64().is_some_and(|i| s.active_index().is_some_and(|a| i == a as u64));
@@ -91,10 +100,8 @@ fn duplication() -> Vec<CommandSpec> {
             }
             let in_place = p.get("inPlace").and_then(Value::as_bool).unwrap_or(false);
             let name = p.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_string);
-            // A lone layer without linked partners takes the plain copy below, which names it `name`.
-            let with_links = p.get("layer").is_none() && p.get("withLinks").and_then(Value::as_bool).unwrap_or(false);
-            if with_links && s.active().is_some_and(|d| crate::layer_multi_cmds::move_targets(&d.doc, d.selected_layers()).len() > 1) {
-                return crate::layer_multi_cmds::duplicate_selected_with_links(s, in_place, "Duplicate Layers");
+            if p.get("layer").is_none() && with_links {
+                return crate::layer_multi_cmds::duplicate_selected_with_links(s, in_place, name.as_deref(), "Duplicate Layers");
             }
             if crate::layer_multi_cmds::multi(s, p) {
                 return crate::layer_multi_cmds::duplicate_selected(s, in_place, "Duplicate Layer");
@@ -128,29 +135,71 @@ fn duplication() -> Vec<CommandSpec> {
     )]
 }
 
+/// `layer.delete`: one layer, or every selected one. A group's step is named Delete Group (#17361).
+/// With `groupOnly` the group goes and its children take its place in the stack, the topmost
+/// one active; without it the group goes with its contents and the row below becomes active.
+fn delete_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    let group_only = p.get("groupOnly").and_then(Value::as_bool).unwrap_or(false);
+    if crate::layer_multi_cmds::multi(s, p) {
+        if group_only {
+            return Err(EngineError::Other("groupOnly deletes one group: name it with \"layer\" or select only the group".into()));
+        }
+        return crate::layer_multi_cmds::delete_selected(s);
+    }
+    let id = layer_param(s, p)?;
+    let is_group = s.active().and_then(|st| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Group(_)));
+    if group_only && !is_group {
+        return Err(EngineError::Other("groupOnly needs a group; this layer is not one".into()));
+    }
+    s.edit(if is_group { "Delete Group" } else { "Delete Layer" }, |doc, active| {
+        let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
+        let before = crate::clip_group::Before::read(doc, &[id]);
+        let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+        let mut removed = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+        let mut top = None;
+        if group_only && let Some(children) = removed.children_mut() {
+            let (&index, parent) = path.split_last().ok_or(EngineError::NoLayer(id))?;
+            let siblings =
+                if parent.is_empty() { &mut doc.layers } else { doc.layer_at_mut(parent).and_then(Layer::children_mut).ok_or(EngineError::NoLayer(id))? };
+            top = children.last().map(|l| l.id);
+            // The group's bottom clipped run has no base inside it and draws unclipped; promoted as it is, it would
+            // clip to the layer below the group. Clipped children above an unclipped one keep their base.
+            for child in children.iter_mut() {
+                if !child.clipped {
+                    break;
+                }
+                child.clipped = false;
+            }
+            for (k, child) in std::mem::take(children).into_iter().enumerate() {
+                siblings.insert(index + k, child);
+            }
+        }
+        crate::clip_group::settle(doc, &[], &before, false);
+        if doc.layers.is_empty() {
+            return Err(EngineError::Other("a document must keep at least one layer".into()));
+        }
+        if top.is_some() {
+            *active = top;
+        } else if active.is_some_and(|current| doc.layer(current).is_none()) {
+            *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
+        }
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
 /// Deleting and selecting layers, and setting their properties.
 fn deletion_and_selection() -> Vec<CommandSpec> {
     vec![
-        cmd!("layer.delete", "Delete Layer", ["Layer", "Delete"], None, r##"{"layer":id?} (no layer: every selected layer)"##, has_layer, |s, p| {
-            if crate::layer_multi_cmds::multi(s, p) {
-                return crate::layer_multi_cmds::delete_selected(s);
-            }
-            let id = layer_param(s, p)?;
-            s.edit("Delete Layer", |doc, active| {
-                let neighbours = crate::layer_multi_cmds::deletion_neighbours(doc, id);
-                let before = crate::clip_group::Before::read(doc, &[id]);
-                doc.remove(id).ok_or(EngineError::NoLayer(id))?;
-                crate::clip_group::settle(doc, &[], &before, false);
-                if doc.layers.is_empty() {
-                    return Err(EngineError::Other("a document must keep at least one layer".into()));
-                }
-                if active.is_some_and(|current| doc.layer(current).is_none()) {
-                    *active = neighbours.into_iter().find(|candidate| doc.layer(*candidate).is_some());
-                }
-                Ok(())
-            })?;
-            Ok(Value::Null)
-        }),
+        cmd!(
+            "layer.delete",
+            "Delete Layer",
+            ["Layer", "Delete"],
+            None,
+            r##"{"layer":id?,"groupOnly":bool?=false} (no layer: every selected layer; groupOnly: delete one group and keep its contents in its place)"##,
+            has_layer,
+            delete_layer
+        ),
         cmd!(
             "layer.select",
             "Select Layer",
@@ -366,18 +415,30 @@ fn adjustments() -> Vec<CommandSpec> {
         "Adjustment Properties",
         [],
         None,
-        r##"{"layer":id?, …params of that adjustment kind} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only)"##,
+        r##"{"layer":id?, …params of that adjustment kind, "historyName":"Reset"? (History state "Reset <kind>" instead of "Modify <kind> Layer")} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1} or {"point",…,"color":[r,g,b] 0..1} = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only)"##,
         has_layer,
         |s, p| {
+            // The Properties panel's Reset of a Vibrance layer is a state of its own, "Reset <kind>" (#19660).
+            let reset = match p.get("historyName") {
+                None | Some(Value::Null) => false,
+                Some(v) if v.as_str() == Some("Reset") => true,
+                Some(_) => return Err(bad("layer.setAdjustment", "`historyName` must be \"Reset\" or null")),
+            };
+            let mut rest = p.clone();
+            if let Some(o) = rest.as_object_mut() {
+                o.remove("historyName");
+            }
+            let p = &rest;
             let id = layer_param(s, p)?;
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(adj)) if reset => format!("Reset {}", adj.label()),
                 Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.label()),
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
             };
-            s.edit(&label, |doc, _| {
+            let warnings = s.edit(&label, |doc, _| {
                 let mode = doc.mode;
                 let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                 let LayerContent::Adjustment(adj) = &mut l.content else { return Err(EngineError::Other("not an adjustment layer".into())) };
@@ -393,9 +454,9 @@ fn adjustments() -> Vec<CommandSpec> {
                 } else {
                     crate::adjust_params::from_params(kind, p, Some(adj), mode)?
                 };
-                Ok(())
+                Ok(crate::adjust_params::warnings(kind, p))
             })?;
-            Ok(Value::Null)
+            Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
         }
     )]
 }
@@ -561,3 +622,7 @@ fn set_locks(l: &mut Layer, m: &serde_json::Map<String, Value>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "delete_group_only_clip_tests.rs"]
+mod delete_group_only_clip_tests;

@@ -9,6 +9,9 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
+#[path = "floating_first_window_origin_tests.rs"]
+mod floating_first_window_origin_tests;
+
 /// The app window as the host reports it: 1000 x 720 desktop points, its top-left far from the screen's origin, as
 /// the reference measurement of #16883 had it (the app window at 816, 414).
 fn app_window() -> Rect {
