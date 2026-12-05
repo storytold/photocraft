@@ -44,5 +44,7 @@ fn the_ring_stays_over_the_pasteboard() {
     let off = testing::to_screen(&app, [-40.0, 150.0]);
     assert!(ring_shown(&mut app, off), "the ring follows the pointer onto the pasteboard");
     tool_event(&mut app, ToolEvent::Up { x: -40.0, y: 150.0 }, NONE);
-    assert_eq!(app.session.tools.foreground, [1.0, 0.0, 0.0, 1.0], "the pasteboard picks nothing yet (#11755)");
+    let canvas = app.ui.theme.tokens().canvas;
+    let [r, g, b, _] = app.session.tools.foreground;
+    assert_eq!([r, g, b].map(|v| (v * 255.0).round() as u8), [canvas.r(), canvas.g(), canvas.b()], "the pasteboard picks its colour as drawn (#11755)");
 }

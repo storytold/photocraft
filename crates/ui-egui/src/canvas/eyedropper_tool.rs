@@ -8,12 +8,17 @@
 //! Triangle or Custom Shape stand-in, a sample also becomes the tool's solid Fill, and Shift+Alt
 //! samples as Alt does (#13364, #15856).
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use craft::behavior::{CancelReason, Cursor, IconId, PaintedCursor, PointerButton};
 use craft::color_ui::ui::{EyedropperRing, EyedropperTool, SampleSize, SampleSource};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHost, ToolHostResponse, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
+use craft::ui::runtime::windows::{ScreenshotSlot, WindowHost};
 use serde_json::json;
 
 use super::cursor_policy::shape_alt_sets_fill;
@@ -35,6 +40,10 @@ mod eyedropper_32bit_tests;
 mod other_precise_cursor_tests;
 
 #[cfg(test)]
+#[path = "eyedropper_drag_autoscroll_tests.rs"]
+mod eyedropper_drag_autoscroll_tests;
+
+#[cfg(test)]
 #[path = "eyedropper_ring_drawn_tests.rs"]
 mod ring_drawn_tests;
 
@@ -49,6 +58,9 @@ mod ring_look_tests;
 /// The tip of the Color Sampler tool's pipette in its 24-unit icon box, as the framework places it.
 const SAMPLER_HOTSPOT: [f32; 2] = [2.0, 22.0];
 
+/// The most one grab of the window's frame may hold, for the Eyedropper's samples outside the image area.
+const FRAME_BYTES: usize = 256 * 1024 * 1024;
+
 /// The gesture's flags, kept in `CanvasTools::eyedropper`.
 #[derive(Debug, Default)]
 pub(crate) struct EyedropperState {
@@ -61,6 +73,18 @@ pub(crate) struct EyedropperState {
     /// The sampling ring the held button shows, with the canvas it shows on. The tool is built anew each pass, so
     /// the next pass's tool takes it back and a pass with no pointer input still paints it (#17931).
     ring: Option<(egui::Id, EyedropperRing)>,
+    /// The window's frame grab on its way, while a drag runs outside the image area (#11755).
+    frame_slot: Option<ScreenshotSlot>,
+    /// The window's last grabbed frame, which a drag outside the image area samples.
+    pub(crate) frame: Option<Arc<egui::ColorImage>>,
+}
+
+impl EyedropperState {
+    /// Drops the gesture's frame grab.
+    fn end_frame(&mut self) {
+        self.frame_slot = None;
+        self.frame = None;
+    }
 }
 
 /// A Shift drag that started on a colour sampler.
@@ -94,6 +118,8 @@ pub(crate) struct PcEyedropper<'a> {
     precise_target: bool,
     /// The canvas the tool runs on, which keeps the sampling ring.
     canvas: egui::Id,
+    /// Whether the sample being taken may read the pasteboard off the image ([`Self::arm_pasteboard`]).
+    on_pasteboard: Rc<Cell<bool>>,
 }
 
 /// The Eyedropper tool, for `Tool::Eyedropper`.
@@ -118,16 +144,28 @@ impl<'a> PcEyedropper<'a> {
             let precise = app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise;
             (app.ui.tool_options.eyedropper, Srgba::rgb(r, g, b), precise, shape_alt_sets_fill(app.ui.tool))
         });
+        // The document window's scroll bars show in Standard Screen Mode (`document_display`); they lie outside the
+        // image area, so a drag over them scrolls.
+        let bars = scope.with_app(|app| !app.ui.view.hides_chrome());
         // The sampling ring is the colour preview while held, separate from the pointer.
         options.show_ring &= !precise;
         let native = std::rc::Rc::new(std::cell::Cell::new(None));
         let sampled_native = native.clone();
+        let on_pasteboard = Rc::new(Cell::new(false));
+        let pasteboard = Rc::clone(&on_pasteboard);
         let sample = move |at: [f64; 2], size: SampleSize, source: SampleSource| {
             scope
                 .with_app(|app| {
-                    let picked = sampling::native_pick(app, at, size, source);
-                    sampled_native.set(picked.map(|(_, inks)| inks));
-                    picked.map(|(rgb, _)| rgb).or_else(|| sampling::pick(app, at, size, source))
+                    // Off the image, the Eyedropper takes the pasteboard as drawn, whatever the Sample mode (#11755).
+                    // A pick from a targeted layer mask is not measured there and keeps picking nothing; nor is a
+                    // drag off an inactive document's image (#17719), which reads that document only.
+                    if pasteboard.get() && !sampling::has_inactive_source(app) && sampling::off_image(app, at) && !sampling::samples_mask(app, source) {
+                        sampled_native.set(None);
+                        return Some(sampling::pasteboard_rgb(app));
+                    }
+                    let picked = sampling::eyedropper_pick(app, at, size, source);
+                    sampled_native.set(picked.and_then(|(_, inks)| inks));
+                    picked.map(|(rgb, _)| rgb)
                 })
                 .map(|c| Srgba::rgb(c[0], c[1], c[2]))
         };
@@ -137,13 +175,51 @@ impl<'a> PcEyedropper<'a> {
         PcEyedropper {
             scope,
             state,
-            inner: EyedropperTool::new(options, sample).foreground(foreground).held(ring),
+            inner: EyedropperTool::new(options, sample).foreground(foreground).held(ring).scroll_bars(bars),
             native,
             stand_in,
             shape_fill: stand_in && shape_fill,
             precise_target: precise && !stand_in,
             canvas,
+            on_pasteboard,
         }
+    }
+
+    /// Where a sample at `pointer` off the image reads, for the Eyedropper tool itself without Alt (#11755): inside
+    /// the image area the pasteboard's colour (armed here for the sample function), outside it (the scroll bars, the
+    /// rulers, another panel) the window as drawn, which the caller samples: returns whether it may. Alt's background
+    /// pick and the painting tools' Alt stand-in outside the image are not measured, so they keep picking nothing there.
+    fn arm_pasteboard(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
+        let eyedropper = !self.stand_in && !pointer.mods.alt;
+        let inside = self.inner.image_area(cx).is_some_and(|area| area.contains(pointer.pos));
+        self.on_pasteboard.set(eyedropper && inside);
+        eyedropper && !inside
+    }
+
+    /// The colour the window shows at `pointer` while it is off the image and outside the image area (#11755): the
+    /// last grabbed frame's pixel there. Each call asks for a newer frame, which arrives in a later pass, so the first
+    /// call of a gesture finds none, and the sample follows the window as it changes.
+    fn sample_window(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> Option<Srgba> {
+        let at = cx.space()?.view.to_doc(pointer.pos);
+        if !self.scope.with_app(|app| sampling::off_image(app, [at.x, at.y])) {
+            return None;
+        }
+        let windows = WindowHost::of(self.scope.ctx());
+        let viewport = windows.current();
+        let facts = windows.screenshot_facts(viewport)?;
+        match self.state.frame_slot.as_ref().and_then(ScreenshotSlot::take) {
+            Some(Ok(frame)) => {
+                self.state.frame = Some(frame);
+                self.state.frame_slot = None;
+            }
+            Some(Err(_)) => self.state.frame_slot = None,
+            None => {}
+        }
+        if self.state.frame_slot.is_none() {
+            self.state.frame_slot = Some(windows.screenshot(viewport, FRAME_BYTES));
+        }
+        cx.request_repaint();
+        frame_pixel(self.state.frame.as_deref()?, facts.pixels_per_point, pointer.pos)
     }
 
     /// Keeps the ring the inner tool holds after a pointer call, for the next pass's tool.
@@ -155,10 +231,14 @@ impl<'a> PcEyedropper<'a> {
     /// solid, so it follows the foreground (`vector_ui::shapes::tool_paint`).
     fn apply(&mut self) {
         let Some(pick) = self.inner.take() else { return };
-        let key = if !self.stand_in && pick.background { "background" } else { "foreground" };
-        let c = pick.color;
-        let shape_fill = self.shape_fill;
         let inks = self.native.get();
+        self.set_color(pick.color, !self.stand_in && pick.background, inks);
+    }
+
+    /// Writes `c` to the background or the foreground swatch, with the document's own ink values when it has them.
+    fn set_color(&mut self, c: Srgba, background: bool, inks: Option<[f32; 4]>) {
+        let key = if background { "background" } else { "foreground" };
+        let shape_fill = self.shape_fill;
         self.scope.with_app(|app| {
             let mut params = json!({ key: [c.r, c.g, c.b, 1.0] });
             if let Some(inks) = inks {
@@ -270,6 +350,17 @@ fn shift_click(app: &mut PhotocraftApp, x: f64, y: f64, alt: bool) {
     }
 }
 
+/// The colour of `frame` (the window's pixels at `pixels_per_point`) under the window point `at`.
+fn frame_pixel(frame: &egui::ColorImage, pixels_per_point: f32, at: egui::Pos2) -> Option<Srgba> {
+    let [w, h] = frame.size;
+    let (x, y) = (at.x * pixels_per_point, at.y * pixels_per_point);
+    if !(x >= 0.0 && y >= 0.0 && x < w as f32 && y < h as f32) {
+        return None;
+    }
+    let c = frame.pixels.get(y as usize * w + x as usize)?;
+    Some(Srgba::rgb(f32::from(c.r()) / 255.0, f32::from(c.g()) / 255.0, f32::from(c.b()) / 255.0))
+}
+
 /// Whether document point (x, y) is on a colour sampler, within the Color Sampler tool's reach of one.
 fn on_sampler(app: &PhotocraftApp, x: f64, y: f64) -> bool {
     let tol = app.tool_reach();
@@ -281,6 +372,7 @@ impl CanvasTool for PcEyedropper<'_> {
         self.state.sampler_added = false;
         self.state.sampler_drag = None;
         self.state.ring = None;
+        self.state.end_frame();
         if self.shift_edits_samplers() && pointer.mods.shift {
             self.shift_press(pointer, cx);
             self.state.sampler_added = true;
@@ -290,6 +382,7 @@ impl CanvasTool for PcEyedropper<'_> {
             self.state.sampler_added = true;
             return ToolAction::Claimed;
         }
+        let _ = self.arm_pasteboard(pointer, cx);
         let action = self.inner.press(pointer, cx);
         self.keep_ring();
         self.apply();
@@ -310,19 +403,35 @@ impl CanvasTool for PcEyedropper<'_> {
         if self.state.sampler_added || (self.shift_adds_samplers() && pointer.mods.shift) {
             return;
         }
+        let window = self.arm_pasteboard(pointer, cx);
+        self.native.set(None);
         self.inner.drag(pointer, cx);
         self.keep_ring();
         self.apply();
+        if window && let Some(c) = self.sample_window(pointer, cx) {
+            self.set_color(c, false, None);
+        }
     }
 
+    /// A release past the edge of the image area scrolls a last step and samples there; off the image outside the
+    /// image area the window's colour at the release point wins (#11755).
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        self.state.sampler_added = false;
         self.finish_sampler_drag(pointer, cx);
-        self.inner.release(pointer, cx);
+        if !std::mem::take(&mut self.state.sampler_added) {
+            let window = self.arm_pasteboard(pointer, cx);
+            self.native.set(None);
+            self.inner.release(pointer, cx);
+            self.apply();
+            if window && let Some(c) = self.sample_window(pointer, cx) {
+                self.set_color(c, false, None);
+            }
+        }
         self.keep_ring();
+        self.state.end_frame();
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.state.end_frame();
         self.state.sampler_added = false;
         self.state.sampler_drag = None;
         self.inner.cancel(reason, cx);
@@ -351,7 +460,12 @@ impl CanvasTool for PcEyedropper<'_> {
     }
 
     fn autoscrolls(&self) -> bool {
-        false
+        self.inner.autoscrolls()
+    }
+
+    /// Each pointer move is a drag call: past the edge of the image area each one scrolls a step (#17713).
+    fn takes_every_move(&self) -> bool {
+        self.inner.takes_every_move()
     }
 
     fn command_form(&self) -> ToolPath {
@@ -365,3 +479,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../brush_shift_alt_sampler_tests.rs"]
 mod brush_shift_alt_sampler_tests;
+
+#[cfg(test)]
+#[path = "../eyedropper_outside_document_tests.rs"]
+mod eyedropper_outside_document_tests;

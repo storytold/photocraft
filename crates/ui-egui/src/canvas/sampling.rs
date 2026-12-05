@@ -10,63 +10,78 @@ use serde_json::json;
 use super::PhotocraftApp;
 use crate::state::Tool;
 
-/// The source of an ordinary Eyedropper gesture in an inactive floating canvas. This is a
+/// The source of an ordinary Eyedropper gesture in an inactive canvas. This is a
 /// scoped read target, not document activation (which also changes mask and tool state).
 #[derive(Clone, Copy)]
-struct FloatingSample {
+struct InactiveSample {
     document: photocraft_doc::DocId,
     zoom: f64,
 }
 
-fn floating_key() -> egui::Id {
-    egui::Id::unique("photocraft.floating-eyedropper-source")
+fn inactive_key() -> egui::Id {
+    egui::Id::unique("photocraft.inactive-eyedropper-source")
 }
 
-fn floating_source(app: &PhotocraftApp) -> Option<FloatingSample> {
-    app.ctx().data(|data| data.get_temp::<FloatingSample>(floating_key()))
+fn inactive_source(app: &PhotocraftApp) -> Option<InactiveSample> {
+    app.ctx().data(|data| data.get_temp::<InactiveSample>(inactive_key()))
 }
 
-struct FloatingScope {
+pub(super) fn has_inactive_source(app: &PhotocraftApp) -> bool {
+    inactive_source(app).is_some()
+}
+
+pub(super) fn plain_eyedropper(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
+    let mods = craft::ui::runtime::pointer::mods(ctx);
+    app.ui.tool == Tool::Eyedropper
+        && !app.dialog_open()
+        && !mods.shift
+        && !mods.cmd
+        && !mods.ctrl
+        && !craft::ui::runtime::keys::held(ctx).contains(&craft::keymap::Key::Space)
+}
+
+/// An accepted primary press on the image, excluding the pane's title, controls and pasteboard.
+pub(super) fn inactive_image_press(app: &PhotocraftApp, idx: usize, canvas: &craft::ui::canvas::CanvasOutput) -> bool {
+    use craft::behavior::{PointerButton, PressPhase};
+    let start = match canvas.press.phase {
+        PressPhase::Down { start, .. } | PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Primary => start,
+        _ => return false,
+    };
+    let Some(view) = canvas.space.as_ref().map(|space| space.view) else { return false };
+    let Some(document) = app.session.documents().get(idx) else { return false };
+    let point = view.to_doc(start.origin);
+    point.x.is_finite() && point.y.is_finite() && document.doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32)
+}
+
+struct InactiveScope {
     context: egui::Context,
-    previous: Option<FloatingSample>,
+    previous: Option<InactiveSample>,
 }
 
-impl Drop for FloatingScope {
+impl Drop for InactiveScope {
     fn drop(&mut self) {
         self.context.data_mut(|data| {
             if let Some(previous) = self.previous {
-                data.insert_temp(floating_key(), previous);
+                data.insert_temp(inactive_key(), previous);
             } else {
-                data.remove::<FloatingSample>(floating_key());
+                data.remove::<InactiveSample>(inactive_key());
             }
         });
     }
 }
 
-pub(super) fn in_floating_document<R>(app: &mut PhotocraftApp, document: photocraft_doc::DocId, zoom: f64, sample: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
+pub(super) fn in_inactive_document<R>(app: &mut PhotocraftApp, document: photocraft_doc::DocId, zoom: f64, sample: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
     let context = app.ctx().clone();
-    let previous = floating_source(app);
-    context.data_mut(|data| data.insert_temp(floating_key(), FloatingSample { document, zoom }));
-    let _scope = FloatingScope { context, previous };
+    let previous = inactive_source(app);
+    context.data_mut(|data| data.insert_temp(inactive_key(), InactiveSample { document, zoom }));
+    let _scope = InactiveScope { context, previous };
     sample(app)
 }
 
-/// Reuse the engine's document/layer/size sampler without changing the session's active document.
-/// Unsupported channel/native-color targets leave the swatch alone rather than reading another
-/// document or applying that document's native-ink provenance to the active one's colors.
-fn floating_color(app: &PhotocraftApp, target: FloatingSample, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
-    use photocraft_engine::channel_cmds::ChannelTarget;
-    use photocraft_engine::sample_cmds::{SampleLayers, sample_color_at};
+/// Read the inactive canvas through its actual document, layer, and displayed zoom.
+fn scoped_pick(app: &PhotocraftApp, target: InactiveSample, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<([f32; 3], Option<[f32; 4]>)> {
     let state = app.session.documents().iter().find(|state| state.doc.id == target.document)?;
-    if state.doc.mode != photocraft_color::ColorMode::Rgb
-        || state.channel_view.target != ChannelTarget::Composite
-        || state.doc.quick_mask.is_some()
-        || photocraft_engine::mask_view_cmds::current(state).is_some()
-    {
-        return None;
-    }
-    let [r, g, b, a] = sample_color_at(&state.doc, state.active_layer, at[0], at[1], size.pixels(), Some(target.zoom), SampleLayers::parse(source.id())?);
-    (a > 0.0).then_some([r, g, b])
+    inactive_pick_from(app, state, at, size.pixels(), source, target.zoom, true)
 }
 
 /// Native ink sample and its document-profile RGB stand-in, sharing the RGB sampler's box and source.
@@ -83,7 +98,7 @@ fn native_color_in(st: &DocState, at: [f64; 2], size: u32, zoom: f64, source: Sa
 
 /// Pixel picks retain inks; mask, alpha and Quick Mask picks remain grayscale.
 pub(crate) fn native_pick(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<([f32; 3], [f32; 4])> {
-    if floating_source(app).is_some() {
+    if inactive_source(app).is_some() {
         return None;
     }
     if eyedropper_mask_source(app, source).is_some() || super::paint_target(app) != json!("pixels") {
@@ -108,10 +123,22 @@ pub(crate) fn inactive_pick(app: &PhotocraftApp, idx: usize, at: [f64; 2]) -> Op
     let options = app.ui.tool_options.eyedropper;
     let size = options.size.pixels();
     let zoom = app.ui.views.get(idx).map_or(1.0, |view| f64::from(view.zoom));
-    let source = SampleLayers::parse(options.source.id())?;
+    inactive_pick_from(app, st, at, size, options.source, zoom, false)
+}
+
+fn inactive_pick_from(
+    app: &PhotocraftApp,
+    st: &DocState,
+    at: [f64; 2],
+    size: u32,
+    source: SampleSource,
+    zoom: f64,
+    keep_inks_for_rgb: bool,
+) -> Option<([f32; 3], Option<[f32; 4]>)> {
+    let mask_source = matches!(source, SampleSource::Current | SampleSource::CurrentAndBelow);
+    let source = SampleLayers::parse(source.id())?;
     let view = &st.channel_view;
     let shown_mask = view.shown_layer_mask(&st.doc);
-    let mask_source = matches!(options.source, SampleSource::Current | SampleSource::CurrentAndBelow);
     let plane = if view.target == ChannelTarget::Composite
         && let Some(channel) = &st.doc.quick_mask
     {
@@ -121,9 +148,7 @@ pub(crate) fn inactive_pick(app: &PhotocraftApp, idx: usize, at: [f64; 2]) -> Op
     } else {
         match view.target {
             ChannelTarget::Alpha(i) => st.doc.channels.get(i).map(|channel| &channel.surface),
-            ChannelTarget::LayerMask if matches!(options.source, SampleSource::Current | SampleSource::CurrentAndBelow) => {
-                st.doc.layer(st.active_layer?).and_then(|layer| layer.mask.as_ref()).map(|mask| &mask.surface)
-            }
+            ChannelTarget::LayerMask if mask_source => st.doc.layer(st.active_layer?).and_then(|layer| layer.mask.as_ref()).map(|mask| &mask.surface),
             _ => None,
         }
     };
@@ -136,7 +161,8 @@ pub(crate) fn inactive_pick(app: &PhotocraftApp, idx: usize, at: [f64; 2]) -> Op
     let composite = view.target == ChannelTarget::Composite && shown_mask.is_none();
     if composite && let Some((rgb, inks)) = native_color_in(st, at, size, zoom, source) {
         let target = app.session.active().map(|state| state.doc.as_ref());
-        return Some((rgb, same_cmyk_space(&st.doc, target).then_some(inks)));
+        let retain_inks = same_cmyk_space(&st.doc, target) || (keep_inks_for_rgb && target.is_some_and(|doc| doc.mode == photocraft_color::ColorMode::Rgb));
+        return Some((rgb, retain_inks.then_some(inks)));
     }
     let [r, g, b, a] = sample_color_at(&st.doc, st.active_layer, at[0], at[1], size, Some(zoom), source);
     let rgb = if composite { [r, g, b] } else { [photocraft_color::convert::rgb_to_gray([r, g, b]); 3] };
@@ -162,14 +188,48 @@ pub fn sample_color(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, sou
 /// What the Eyedropper picks at document point `at`: the targeted raster mask's value when the mask
 /// source applies, else the colour (grey unless the paint target is pixels).
 pub fn pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
-    if let Some(target) = floating_source(app) {
-        return floating_color(app, target, at, size, source);
+    if let Some(target) = inactive_source(app) {
+        return scoped_pick(app, target, at, size, source).map(|(rgb, _)| rgb);
     }
     if let Some((surface, canvas)) = eyedropper_mask_source(app, source) {
         return sample_gray_plane(surface, canvas, at, size.pixels());
     }
     sample_color(app, at, size, source)
         .map(|rgb| if super::paint_target(app) == json!("pixels") { rgb } else { [photocraft_color::convert::rgb_to_gray(rgb); 3] })
+}
+
+/// Whether document point `at` lies off the active document's image, on the pasteboard around it.
+pub fn off_image(app: &PhotocraftApp, at: [f64; 2]) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let (w, h) = (f64::from(st.doc.size.width), f64::from(st.doc.size.height));
+    at.iter().all(|v| v.is_finite()) && !((0.0..w).contains(&at[0]) && (0.0..h).contains(&at[1]))
+}
+
+/// Whether the Eyedropper's pick reads the targeted raster mask rather than the image (`pick`).
+pub fn samples_mask(app: &PhotocraftApp, source: SampleSource) -> bool {
+    eyedropper_mask_source(app, source).is_some()
+}
+
+/// The pasteboard's colour as the canvas draws it (#11755): Preferences › Interface's canvas colour, else black in
+/// Full Screen Mode and the theme's canvas surface otherwise (`document_display::pasteboard_color`).
+pub fn pasteboard_rgb(app: &PhotocraftApp) -> [f32; 3] {
+    let color = match crate::prefs_ui::pasteboard_color(app) {
+        Some(color) => color,
+        None if app.ui.view.hides_chrome() => egui::Color32::BLACK,
+        None => app.ui.theme.tokens().canvas,
+    };
+    [color.r(), color.g(), color.b()].map(|v| f32::from(v) / 255.0)
+}
+
+/// Fetch color and optional inks together so an inactive composite is sampled only once.
+pub(super) fn eyedropper_pick(app: &mut PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<([f32; 3], Option<[f32; 4]>)> {
+    if let Some(target) = inactive_source(app) {
+        return scoped_pick(app, target, at, size, source);
+    }
+    if let Some((rgb, inks)) = native_pick(app, at, size, source) {
+        return Some((rgb, Some(inks)));
+    }
+    pick(app, at, size, source).map(|rgb| (rgb, None))
 }
 
 /// What the Eyedropper tool (and a painting tool's ⌥-click) picks at document point `at`: its options
