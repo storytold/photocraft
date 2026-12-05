@@ -128,3 +128,60 @@ fn a_preset_that_includes_colour_converts_with_it() {
     assert!(p.captures.color, "picking it sets the foreground");
     assert_eq!(p.brush.color, red, "the colour the tool preset stored, not the current one");
 }
+
+/// The brush preset Convert All made from the tool preset named `name`.
+fn converted(s: &Session, name: &str) -> photocraft_paint::BrushSettings {
+    s.tools.presets.iter().find(|p| p.group == CONVERTED_GROUP && p.name == name).expect("converted").brush.clone()
+}
+
+/// Selecting the preset replaces a bitmap texture with a procedural one; converting it must too,
+/// not fail on a pattern holding both kinds.
+#[test]
+fn a_preset_whose_texture_kind_differs_from_the_current_one_still_converts() {
+    let mut s = session();
+    let procedural = json!({"procedural": {"style": "dots", "size": 64, "seed": 7}});
+    s.execute("tool.presets.new", json!({"name": "Dots", "tool": "brush", "options": {"brush": {"texture": {"pattern": procedural}}}})).unwrap();
+    s.tools.brush.texture.pattern = photocraft_paint::Pattern::Tile(photocraft_paint::GrayTile::from_fn(4, 4, |x, _| x as f32 / 4.0));
+
+    let r = s.execute("tool.presets.convertAll", json!({}));
+    assert!(r.is_ok(), "differing texture kinds still convert: {r:?}");
+    assert!(converted(&s, "Dots").texture.pattern.bitmap().is_none(), "the saved procedural pattern replaces the current bitmap");
+}
+
+/// A preset that stores only a size scales an enabled Dual Brush with it when selected; the
+/// converted brush keeps the same proportion, and an explicit dual size still wins.
+#[test]
+fn a_size_only_preset_resizes_the_dual_brush_in_proportion() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Big", "tool": "brush", "options": {"brush": {"size": 200.0}}})).unwrap();
+    s.execute("tool.presets.new", json!({"name": "Big fixed", "tool": "brush", "options": {"brush": {"size": 200.0, "dualBrush": {"size": 25.0}}}})).unwrap();
+    let brush = &mut *s.tools.brush;
+    brush.size = 100.0;
+    brush.dual_brush.enabled = true;
+    brush.dual_brush.size = 20.0;
+    let ratio = brush.dual_brush.size / brush.size;
+
+    convert_all(&mut s);
+    let big = converted(&s, "Big");
+    assert!(big.size > 100.0, "the preset's size applies");
+    assert!((big.dual_brush.size / big.size - ratio).abs() < 1e-6, "the dual size keeps its proportion: {} at {}", big.dual_brush.size, big.size);
+    assert_eq!(converted(&s, "Big fixed").dual_brush.size, 25.0, "an explicit dual size is kept");
+}
+
+/// A preset saved with the legacy combined `overrideTilt` turns on both tilt axes when selected;
+/// the converted brush does too, while an axis the preset names keeps its own value.
+#[test]
+fn a_legacy_override_tilt_applies_to_the_axes_the_preset_leaves_out() {
+    let mut s = session();
+    s.execute("tool.presets.new", json!({"name": "Tilt", "tool": "brush", "options": {"brush": {"pose": {"overrideTilt": true}}}})).unwrap();
+    s.execute("tool.presets.new", json!({"name": "Tilt X", "tool": "brush", "options": {"brush": {"pose": {"overrideTilt": true, "overrideTiltY": false}}}}))
+        .unwrap();
+    let pose = &mut s.tools.brush.pose;
+    (pose.override_tilt_x, pose.override_tilt_y) = (false, false);
+
+    convert_all(&mut s);
+    let tilt = converted(&s, "Tilt").pose;
+    assert!(tilt.override_tilt_x && tilt.override_tilt_y, "the legacy flag sets both axes: {tilt:?}");
+    let tilt_x = converted(&s, "Tilt X").pose;
+    assert!(tilt_x.override_tilt_x && !tilt_x.override_tilt_y, "an explicit axis wins over the legacy flag: {tilt_x:?}");
+}

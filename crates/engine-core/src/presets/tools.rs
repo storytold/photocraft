@@ -238,9 +238,15 @@ fn any_convertible(s: &Session) -> std::result::Result<(), String> {
     if s.presets().tool_presets.iter().any(convertible) { Ok(()) } else { Err("there is no tool preset of a brush tool".into()) }
 }
 
-/// Deep-merge `patch` into `base` (objects merge key by key; anything else replaces).
+/// Deep-merge `patch` into `base` (objects merge key by key; anything else replaces). Mirrors
+/// `merge` in engine-paint's `brush_cmds.rs`, which `tool.presets.select` applies through.
 fn merge(base: &mut Value, patch: &Value) {
     match (base, patch) {
+        // A different variant of an externally tagged enum (`{"tile":…}` → `{"procedural":…}`)
+        // replaces the old one instead of merging into a two-variant object.
+        (Value::Object(b), Value::Object(p)) if b.len() == 1 && p.len() == 1 && b.keys().next() != p.keys().next() => {
+            *b = p.clone();
+        }
         (Value::Object(b), Value::Object(p)) => {
             for (k, v) in p {
                 match b.get_mut(k) {
@@ -255,14 +261,39 @@ fn merge(base: &mut Value, patch: &Value) {
     }
 }
 
+/// `patch` laid over `base` as `tool.presets.select` lays it (through `tools.setBrush`, whose
+/// `merge_brush` in engine-paint's `brush_cmds.rs` this mirrors): a legacy `pose.overrideTilt`
+/// sets the axes the patch leaves out, and a new size without its own `dualBrush.size` resizes an
+/// enabled Dual Brush in proportion.
+fn brush_over(base: &photocraft_paint::BrushSettings, patch: &Value) -> std::result::Result<photocraft_paint::BrushSettings, String> {
+    let mut v = serde_json::to_value(base).map_err(|e| e.to_string())?;
+    merge(&mut v, patch);
+    if let Some(pose_patch) = patch.get("pose").and_then(Value::as_object)
+        && let Some(legacy) = pose_patch.get("overrideTilt")
+        && let Some(pose) = v.get_mut("pose").and_then(Value::as_object_mut)
+    {
+        for axis in ["overrideTiltX", "overrideTiltY"] {
+            if !pose_patch.contains_key(axis) {
+                pose.insert(axis.to_string(), legacy.clone());
+            }
+        }
+    }
+    let mut out: photocraft_paint::BrushSettings = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    let dual_size_set = patch.get("dualBrush").is_some_and(|d| !d.is_object() || d.get("size").is_some());
+    if patch.get("size").is_some() && !dual_size_set {
+        let new_size = out.size;
+        out.size = base.size;
+        out.resize_with_dual_brush(new_size);
+    }
+    Ok(out)
+}
+
 /// The brush preset a tool preset converts to: its stored brush over the current one (what
 /// choosing the preset gives the tool) and, when it includes colour, that colour.
 fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) -> Result<photocraft_paint::BrushPreset> {
     let mut brush = (*s.tools.brush).clone();
     if let Some(patch) = t.options.get("brush").filter(|b| b.is_object()) {
-        let mut v = serde_json::to_value(&brush).map_err(|e| bad(cmd, e.to_string()))?;
-        merge(&mut v, patch);
-        brush = serde_json::from_value(v).map_err(|e| bad(cmd, format!("tool preset \"{}\": {e}", t.name)))?;
+        brush = brush_over(&brush, patch).map_err(|e| bad(cmd, format!("tool preset \"{}\": {e}", t.name)))?;
     }
     crate::brush_defs::validate_brush(&brush, cmd)?;
     let color = t.options.get("foreground").is_some();
