@@ -428,6 +428,10 @@ mod tests {
             app.ui.tool = tool;
             // The tool's own brush, which the press would swap in.
             crate::paint_mouse::sync_tool_brush(&mut app);
+            if tool == Tool::BackgroundEraser {
+                // Below 50% the mouse line is suppressed (#18100); use the first visible pitch.
+                app.session.tools.brush.spacing = 0.5;
+            }
             app.session.tools.brush.smoothing.amount = 0.6;
             app.session.tools.brush.smoothing.catch_up_on_end = false;
             let none = egui::Modifiers::NONE;

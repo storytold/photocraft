@@ -1242,4 +1242,6 @@ mod quick_mask_exit_alert_tests;
 mod brush_transfer_control_entries_tests;
 
 #[cfg(test)]
+mod background_eraser_shift_line_spacing_tests;
+#[cfg(test)]
 mod shape_stroke_width_alert_title_tests;
