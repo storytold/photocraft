@@ -26,12 +26,15 @@ pub(super) fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     harness_with(photocraft_engine::Session::new())
 }
 
-/// A key tap: press and release, so the next press isn't a held key's repeat.
+/// A key tap: the press and release share an input time even though the harness runs a frame per event.
 pub(super) fn tap(h: &mut Harness<'_, Box<PhotocraftApp>>, key: Key, modifiers: Modifiers) {
+    let tap_time = h.ctx.input(|input| input.time) + 1.0 / 60.0;
+    let previous_time = h.input_mut().time.replace(tap_time);
     h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
     h.event(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers });
     h.run_steps(2);
+    h.input_mut().time = previous_time;
 }
 
 /// Opens the dialog, gives `command` the key `text` as the dialog's own edit does (taking it from

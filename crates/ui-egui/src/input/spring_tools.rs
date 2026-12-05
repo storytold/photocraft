@@ -1,7 +1,7 @@
 //! Spring-loaded tool keys (#2672): hold a tool's letter for a temporary tool.
 //!
 //! A tool letter switches tools when its command fires (`shortcut_dispatch::run_fired`). If the key is
-//! then held for [`SPRING_HOLD_SECS`] or longer, or the canvas is used while it is down, the switch
+//! then held for the configured Timing Sensitivity or longer, or the canvas is used while it is down, the switch
 //! was only temporary: releasing the key gives back the tool in effect before the press, with its
 //! options. A quick tap with no canvas use stays a permanent switch.
 //!
@@ -26,9 +26,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
-
-/// How long (seconds) a tool letter must stay down for its tool to be temporary.
-pub const SPRING_HOLD_SECS: f64 = 0.3;
 
 /// A tool switch made by a letter that is still down (or whose drag is still finishing).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,7 +71,7 @@ pub fn released(app: &mut PhotocraftApp, letter: char, at: f64) {
 /// when ⇧ or ⌥ was held: those switches are permanent. `at` is the press's input time (`Fired::time`).
 pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool, at: f64) {
     let active = app.ui.spring.as_ref().is_some_and(|s| !s.released);
-    if !plain {
+    if !plain || !app.session.prefs().tools.spring_loaded_tool_shortcuts {
         app.ui.spring = None;
         return;
     }
@@ -112,7 +109,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(mut s) = app.ui.spring.take() else { return };
     // Type editing begun with the temporary Type tool keeps it: the edit owns the tool now. So
     // does a tool picked another way while the letter is down.
-    if app.ui.text_edit.is_some() || app.ui.tool != s.tool {
+    let prefs = &app.session.prefs().tools;
+    if !prefs.spring_loaded_tool_shortcuts || app.ui.text_edit.is_some() || app.ui.tool != s.tool {
         return;
     }
     let button = ctx.input(|i| i.pointer.any_down());
@@ -126,7 +124,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
             app.ui.spring = Some(s);
             return;
         };
-        if !s.used && up - s.since < SPRING_HOLD_SECS {
+        let hold_seconds = f64::from(prefs.spring_loaded_timing_ms) / 1000.0;
+        if !s.used && up < s.since + hold_seconds {
             // A tap: the switch stands.
             return;
         }

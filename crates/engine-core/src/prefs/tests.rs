@@ -395,6 +395,39 @@ fn whole_section_set_merges_keys() {
 }
 
 #[test]
+fn spring_timing_requires_valid_milliseconds_in_leaf_and_section_edits() {
+    let mut prefs = Preferences::default();
+    let timing = "tools.springLoadedTimingMs";
+    prefs.set(timing, json!(1500)).unwrap();
+    let before = prefs.tools.clone();
+
+    for invalid in [json!(199), json!(5000), json!(333.7), json!("300")] {
+        assert!(prefs.set(timing, invalid.clone()).is_err(), "leaf accepted {invalid}");
+        assert!(prefs.set("tools", json!({"springLoadedTimingMs": invalid, "springLoadedToolShortcuts": false})).is_err(), "section accepted {invalid}");
+        assert_eq!(prefs.tools, before, "a rejected edit leaves all tool preferences intact");
+    }
+
+    prefs.set("tools", json!({"springLoadedTimingMs": 700})).unwrap();
+    assert_eq!(prefs.get(timing), Some(json!(700)));
+    prefs.set("tools", json!({"springLoadedToolShortcuts": false})).unwrap();
+    assert!(!prefs.tools.spring_loaded_tool_shortcuts);
+}
+
+#[test]
+fn spring_timing_section_command_keeps_other_members_and_rejects_invalid_edits() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"path": "tools", "value": {"springLoadedTimingMs": 700, "overscroll": false}})).unwrap();
+    s.execute("prefs.set", json!({"path": "tools", "value": {"springLoadedToolShortcuts": false}})).unwrap();
+    let before = s.prefs().tools.clone();
+    assert_eq!(before.spring_loaded_timing_ms, 700);
+    assert!(!before.overscroll);
+    assert!(!before.spring_loaded_tool_shortcuts);
+
+    assert!(s.execute("prefs.set", json!({"path": "tools", "value": {"overscroll": true, "springLoadedTimingMs": 333.7}})).is_err());
+    assert_eq!(s.prefs().tools, before, "an invalid timing rolls back the entire command");
+}
+
+#[test]
 fn json_round_trip_tolerates_unknown_and_missing_keys() {
     let mut s = session();
     s.execute("prefs.set", json!({"values": {"interface.theme": "studioLight", "fileHandling.autosaveMinutes": 5, "shortcuts.edit.fill": "Cmd+Shift+F"}}))
