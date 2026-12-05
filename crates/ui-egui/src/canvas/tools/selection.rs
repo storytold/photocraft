@@ -736,7 +736,11 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 Tool::SingleColumnMarquee => (params["line"], params["antiAlias"]) = (json!("column"), json!(false)),
                 _ => {}
             }
-            run(app, "select.rect", params);
+            if run(app, "select.rect", params) && ellipse && app.session.active().is_some_and(|st| st.doc.selection.is_none()) {
+                // Only a completed tool gesture warns. The engine keeps its one History state;
+                // scripted select.rect and the other selection tools remain non-modal.
+                let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
+            }
         }
         SelectionShape::Polygon(points) => {
             let points: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
@@ -760,6 +764,10 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "../../marquee_no_pixels_warning_tests.rs"]
+mod marquee_no_pixels_warning_tests;
 
 /// Turns what the selection tools reported during the run into engine commands, in order. Each tool's events are
 /// taken once, so a second pass in the same frame finds nothing left to run.

@@ -113,7 +113,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     doc.selection = has_on_canvas_pixels.then_some(combined);
                     Ok(())
                 })?;
-                Ok(Value::Null)
+                // Automation reports the same empty outcome as the gesture warning without
+                // opening UI. Preserve the established reply for every other selection result.
+                if ellipse && s.active().is_some_and(|st| st.doc.selection.is_none()) { Ok(serde_json::json!({"noPixels": true})) } else { Ok(Value::Null) }
             }
         ),
     ]
