@@ -417,23 +417,16 @@ impl CropPolygon {
         Ok(())
     }
 
-    fn clip(&mut self, axis: usize, bound: f64, greater: bool) -> Result<(), photocraft_raster::AllocationError> {
+    fn clip(&mut self, distance: impl Fn((f64, f64)) -> f64) -> Result<(), photocraft_raster::AllocationError> {
         let points = self.points.get(..self.len).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
         let Some(mut previous) = points.last().copied() else { return Ok(()) };
-        let distance = |p: (f64, f64)| (if axis == 0 { p.0 } else { p.1 } - bound) * if greater { 1.0 } else { -1.0 };
         let mut previous_distance = distance(previous);
         let mut out = Self { points: [(0.0, 0.0); 12], len: 0 };
         for &current in points {
             let current_distance = distance(current);
             if (previous_distance >= 0.0) != (current_distance >= 0.0) {
                 let t = previous_distance / (previous_distance - current_distance);
-                let mut point = ((current.0 - previous.0).mul_add(t, previous.0), (current.1 - previous.1).mul_add(t, previous.1));
-                if axis == 0 {
-                    point.0 = bound;
-                } else {
-                    point.1 = bound;
-                }
-                out.push(point)?;
+                out.push(((current.0 - previous.0).mul_add(t, previous.0), (current.1 - previous.1).mul_add(t, previous.1)))?;
             }
             if current_distance >= 0.0 {
                 out.push(current)?;
@@ -478,28 +471,34 @@ impl CropBilinearPlan {
             let height = (self.hi[1].min(y + 1.0) - self.lo[1].max(y)).max(0.0);
             return Ok(width * height * self.inverse_area);
         }
-        // Most source pixels are either wholly inside or wholly outside the quad. The extrema
-        // of a linear half-plane over a unit square classify those without polygon clipping.
+        // Classify the unit cell against the quad first. Only an edge that crosses the cell
+        // can change its coverage, so clip the cell against those edges alone.
         let (dx, dy) = (x - self.points[0].0, y - self.points[0].1);
-        let mut whole = true;
-        for &(nx, ny, offset) in &self.planes {
+        let mut distances = [0.0; 4];
+        let mut boundary = 0u8;
+        for (i, &(nx, ny, offset)) in self.planes.iter().enumerate() {
             let distance = nx.mul_add(dx, ny.mul_add(dy, offset));
             if distance + nx.max(0.0) + ny.max(0.0) <= 0.0 {
                 return Ok(0.0);
             }
-            whole &= distance + nx.min(0.0) + ny.min(0.0) >= 0.0;
-        }
-        if whole {
-            return Ok(self.inverse_area);
-        }
-        let mut polygon = CropPolygon::quad(self.points.map(|p| (p.0 - x, p.1 - y)));
-        for (axis, bound, greater) in [(0, 0.0, true), (0, 1.0, false), (1, 0.0, true), (1, 1.0, false)] {
-            polygon.clip(axis, bound, greater)?;
-            if polygon.len < 3 {
-                return Ok(0.0);
+            if distance + nx.min(0.0) + ny.min(0.0) < 0.0 {
+                distances[i] = distance;
+                boundary |= 1 << i;
             }
         }
-        Ok(polygon.area()?.min(1.0) * self.inverse_area)
+        if boundary == 0 {
+            return Ok(self.inverse_area);
+        }
+        let mut cell = CropPolygon::quad([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+        for (i, (&(nx, ny, _), distance)) in self.planes.iter().zip(distances).enumerate() {
+            if boundary & (1 << i) != 0 {
+                cell.clip(|(u, v)| nx.mul_add(u, ny.mul_add(v, distance)))?;
+                if cell.len < 3 {
+                    return Ok(0.0);
+                }
+            }
+        }
+        Ok(cell.area()?.min(1.0) * self.inverse_area)
     }
 }
 
