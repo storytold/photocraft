@@ -570,7 +570,10 @@ impl LayerTree for PhotoLayers {
     }
 
     fn accepts_mask_drop(&self, from: &LayerId, part: LayerPart, to: &LayerId) -> bool {
-        // The engine moves layer masks only. A layer that has one asks "Replace Layer Mask?" first (#16787).
+        if part == LayerPart::VectorMask {
+            return photocraft_engine::vector_cmds::vector_mask_drop_target(self.doc(), *from, *to).is_some();
+        }
+        // A layer that has a pixel mask asks "Replace Layer Mask?" first (#16787).
         part == LayerPart::LayerMask
             && from != to
             && self.layer(to).is_some_and(|l| l.mask.is_none() || crate::dialogs::replace_layer_mask_prompt::asks_before_replacing(l))
@@ -660,6 +663,7 @@ fn thumbnail_sizes() -> [(ThumbSize, &'static str); 4] {
 pub(crate) const RENAME: &str = "layersPanel:rename";
 /// A vector mask thumbnail's entries: the engine command after the prefix, run on the clicked layer.
 pub(crate) const VECTOR_MASK: &str = "layersPanel:vectorMask:";
+pub(crate) const REPLACE_ADJUSTMENT: &str = "layersPanel:replaceAdjustment:";
 pub(crate) const THUMB_SIZE: &str = "layersPanel:thumbs:";
 pub(crate) const CLIP_THUMBS: &str = "layersPanel:clip:";
 pub(crate) const SELECT_PIXELS: &str = "layersPanel:selectPixels";
@@ -696,6 +700,21 @@ fn text_formatting_rows(app: &PhotocraftApp, text: &TextLayer) -> [MenuRow<Strin
         Entry::separator().into(),
         submenu(&["Type", "Anti-Alias"], tl!("Text Anti-aliasing"), &antialias),
     ]
+}
+
+/// Use the same adjustment kinds and labels as the New Adjustment Layer menu.
+fn replace_adjustment_row(app: &PhotocraftApp, current: &Adjustment) -> MenuRow<String> {
+    let current = photocraft_engine::commands::adjustment_kind(current);
+    let enabled = crate::menus::is_enabled(app, "layer.replaceAdjustment");
+    let rows = crate::menu_catalog::CATALOG.iter().filter_map(|&(path, label, _, id)| {
+        if path != ["Layer", "New Adjustment Layer"] {
+            return None;
+        }
+        let kind = id.strip_prefix("layer.newAdjustmentLayer.")?;
+        let caption = tl!(label).trim_end_matches('…').to_string();
+        Some(Entry::new(format!("{REPLACE_ADJUSTMENT}{kind}"), caption).enabled(enabled && kind != current).into())
+    });
+    MenuRow::Submenu(tl!("Replace Adjustment").to_string().into(), rows.collect())
 }
 
 /// The row menu at `target`: the layer menu (Photoshop's order, trimmed to the kind),
@@ -842,6 +861,16 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             {
                 let mut rows: Vec<_> = out.into_iter().map(MenuRow::from).collect();
                 rows.splice(clipping_mask + 1..clipping_mask + 1, text_formatting_rows(app, text));
+                return rows;
+            }
+            if !target.on_selection
+                && let LayerContent::Adjustment(adjustment) = &l.content
+                && let Some(blending) = out.iter().position(|entry| entry.value().is_some_and(|id| id == "layer.layerStyle.blendingOptions"))
+            {
+                let command = "layer.layerContentOptions";
+                let edit = Entry::new(command.to_string(), tl!("Edit Adjustment…").to_string()).enabled(crate::menus::is_enabled(app, command));
+                let mut rows: Vec<_> = out.into_iter().map(MenuRow::from).collect();
+                rows.splice(blending + 1..blending + 1, [edit.into(), replace_adjustment_row(app, adjustment)]);
                 return rows;
             }
             out
@@ -1017,3 +1046,7 @@ mod layers_group_mask_menu_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_type_entries_tests.rs"]
 mod layers_row_menu_type_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_adjustment_entries_tests.rs"]
+mod layers_row_menu_adjustment_entries_tests;
