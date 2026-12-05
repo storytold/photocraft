@@ -263,7 +263,6 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     if let Some(v) = family {
         s.font_family = v.to_string();
         s.postscript_name = None;
-        s.font_style.clear();
         // Photoshop accepts either a family name or a face's PostScript name in the font field.
         // Resolve only exact PostScript matches here so an unknown family remains untouched.
         let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
@@ -320,7 +319,25 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     }
     // A font named by family (or a style that matched no face) has no PostScript name yet: fill in
     // the installed face's real name, so the PSD does not invent "<Family>-Regular" (#3556).
-    if font_key && s.postscript_name.is_none() {
+    if family.is_some() && font_style.is_none() {
+        if s.postscript_name.is_some() {
+            s.font_style.clear();
+        } else {
+            let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+            // Choose the new family's default face. Keep the old label only when it describes
+            // that face, or states the requested weight and slant when there is no exact face.
+            let face = text.fonts.face_at_weight(&s.font_family, s.weight, s.italic, None);
+            if !s.font_style.is_empty()
+                && !face.as_ref().map_or_else(
+                    || s.font_style.eq_ignore_ascii_case(&photocraft_text::fonts::fallback_style(f32::from(s.weight), s.italic)),
+                    |face| s.font_style.eq_ignore_ascii_case(&face.style),
+                )
+            {
+                s.font_style.clear();
+            }
+            s.postscript_name = face.and_then(|face| face.postscript_name);
+        }
+    } else if font_key && s.postscript_name.is_none() {
         let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
         s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
     }
