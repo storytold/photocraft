@@ -188,14 +188,14 @@ fn a_soft_tip_with_anti_alias_off_replaces_fully_over_the_same_reach() {
 #[test]
 fn anti_alias_off_keeps_wet_edges() {
     let (on, off) = (click_modulated(true, true, false), click_modulated(false, true, false));
-    // Wet Edges keeps half the paint at a dab's centre: the dab's centre pixel is at half strength
-    // with Anti-alias on, and with it off too — not the full replacement.
-    assert_eq!(px(&on, 100, 120), blend_at(0.5), "Anti-alias on: the wet edge keeps the centre at half strength");
+    // Wet Edges keeps 59 % of the paint at a hard dab's centre (#17316): the dab's centre pixel is at that
+    // strength with Anti-alias on, and with it off too — not the full replacement.
+    assert_eq!(px(&on, 100, 120), blend_at(0.59), "Anti-alias on: the wet edge keeps the centre at 59 %");
     assert_eq!(px(&off, 100, 120), px(&on, 100, 120), "Anti-alias off keeps the wet-edge strength");
     assert_ne!(px(&off, 100, 120), full(), "the centre is not flattened to the dab's strength");
-    // The edge stays hard: rim pixels near the wet rim value are fully replaced, pixels are never
-    // a partial mix of its own.
-    assert!(px(&off, 58, 120).iter().zip(&blend_at(1.0)).all(|(a, b)| (a - b).abs() <= 3), "the wet rim still reaches fully: {:?}", px(&off, 58, 120));
+    // The edge stays hard: rim pixels take the wet rim's own strength, the gentle 73 % of a hard tip, with no
+    // mix of the tip's edge.
+    assert!(px(&off, 58, 120).iter().zip(&blend_at(0.73)).all(|(a, b)| (a - b).abs() <= 3), "the wet rim keeps its full strength: {:?}", px(&off, 58, 120));
 }
 
 #[test]

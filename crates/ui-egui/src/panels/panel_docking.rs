@@ -42,11 +42,28 @@ pub(crate) fn is_shown(app: &PhotocraftApp, id: &str) -> bool {
     app.ui.docking.layout().contains(&id.to_owned())
 }
 
-/// Whether `panel`'s Window menu row is checked: it is in the layout, or, in a column collapsed to icons, its flyout is
-/// open.
+/// Whether `panel` is open: it is in the layout, or, in a column collapsed to icons, its flyout is open. The Window
+/// menu ticks by [`window_menu_checked`].
 pub(crate) fn is_checked(app: &PhotocraftApp, id: &str) -> bool {
     let panel = id.to_owned();
     if app.ui.docking.layout().opens_in_flyout(&panel) { app.ui.flyout.as_ref() == Some(&panel) } else { is_shown(app, id) }
+}
+
+/// Whether `panel`'s Window menu row is checked: it is the active tab of its group, docked or floating, as the
+/// reference application ticks it (#19813); a panel behind another tab is not. A minimized group still ticks its active
+/// tab. Not measured, so as [`is_checked`] has it: a column collapsed to icons ticks the panel whose flyout is open, and
+/// a panel in a stack of entries (no tabs) is ticked while it is in the layout.
+pub(crate) fn window_menu_checked(app: &PhotocraftApp, id: &str) -> bool {
+    let panel = id.to_owned();
+    let layout = app.ui.docking.layout();
+    if layout.opens_in_flyout(&panel) {
+        return app.ui.flyout.as_ref() == Some(&panel);
+    }
+    let Some(place) = layout.place(&panel) else { return false };
+    if let Some(Node::Tabs { panels, active, .. }) = layout.node_of(&place) {
+        return panels.get(*active) == Some(&panel);
+    }
+    layout.group(&place).is_none_or(|group| group.active_panel() == Some(&panel))
 }
 
 /// Whether `panel` shows: the active tab of its group in an expanded column, neither the group minimized nor its column
@@ -93,7 +110,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, actions: Vec<Action<String>>) -> Re
 
 /// [`apply`], for the actions of a dock pass whose divider drag or window move is still `dragging`: the steps of a
 /// drag change the workspace, and the layout is remembered once, when the drag commits ([`show`]).
-fn apply_during(app: &mut PhotocraftApp, actions: Vec<Action<String>>, dragging: bool) -> Result<Vec<String>, String> {
+fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragging: bool) -> Result<Vec<String>, String> {
+    if let Some(width) = named_collapse(app, &actions) {
+        actions.push(width);
+    }
     let (next, closed) = planned(app, &actions)?;
     if request_actions(app.ctx(), actions).is_ok() {
         return Ok(closed);
@@ -104,6 +124,38 @@ fn apply_during(app: &mut PhotocraftApp, actions: Vec<Action<String>>, dragging:
         crate::dock::persist(app);
     }
     Ok(closed)
+}
+
+/// When the column arrow or iconic command collapses an expanded dock, start wide enough for the
+/// framework's named rows. A restored iconic column or one with a remembered width keeps its width.
+fn named_collapse(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Action<String>> {
+    use craft::ui::docking::IconicSizes;
+    use craft::ui::style::{StyleCx, TypeRole};
+
+    let [Action::SetIconic { panel, iconic: true, .. }] = actions else { return None };
+    let layout = app.ui.docking.layout();
+    let place @ PanelPlace::Dock { .. } = layout.place(panel)? else { return None };
+    let column = layout.column(&place)?;
+    if column.iconic || column.iconic_width.is_some() {
+        return None;
+    }
+    let ctx = app.ctx();
+    let width = StyleCx::with_root(ctx, |cx| {
+        let sizes = IconicSizes::style(cx);
+        // Commands can collapse a column before the first window pass initializes egui's fonts.
+        if ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT) == 0 {
+            return sizes.labels.ceil();
+        }
+        let longest = column
+            .groups
+            .iter()
+            .flat_map(|group| &group.panels)
+            .filter_map(|id| registry::entry(id))
+            .map(|entry| cx.text_width(TypeRole::Label, &(entry.label)()))
+            .fold(0.0_f32, f32::max);
+        sizes.labels.max(sizes.cell + cx.tokens.space.gap.item + longest).ceil()
+    });
+    Some(Action::resize_iconic(panel.clone(), Some(width)))
 }
 
 /// Whether a workspace gesture of the pass (a divider drag, a window move) is still running after it: its last
@@ -225,7 +277,7 @@ fn spec(specs: &DockSpecs, panel: &str) -> PanelSpec {
         spec = spec.float_size(egui::vec2(width, height));
     }
     if panel == TOOLBAR {
-        // The toolbar floats in the main window, as production's: its tooltips, tool flyouts and Edit Toolbar drawer
+        // The toolbar floats in the main window, as production's: its tooltips and tool flyouts
         // open beside the one-button-wide rail, which its own OS window would clip.
         spec = spec.grid(DockGrid::rail(specs.toolbar_cells)).allow_native(false).allow_float_resize(false);
     }
@@ -258,6 +310,13 @@ impl DockPanels<String> for Panels<'_> {
             id if !is_front(self.app, id) => Some(super::region_versions::hidden_panel(self.app)),
             id => Some(super::region_versions::panel(self.app, id)),
         }
+    }
+
+    /// The document area shows apart from the docked tree: what it shows follows the pointer, so a move over it runs
+    /// only the document area while the tree and every panel in it replay. Its group view (`group_view`) is shown
+    /// for every tab of the canvas group.
+    fn group_view_apart(&self, panels: &[String], _active: usize) -> bool {
+        panels.iter().any(|panel| panel == CANVAS)
     }
 
     /// The canvas group is the document area: it draws its own tabs and documents in the group's rect. The toolbar's
@@ -1103,3 +1162,11 @@ mod tool_presets_default_width_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod native_tests;
+
+#[cfg(test)]
+#[path = "window_menu_front_tab_check_tests.rs"]
+mod window_menu_front_tab_check_tests;
+
+#[cfg(test)]
+#[path = "dock_collapsed_column_names_tests.rs"]
+mod dock_collapsed_column_names_tests;
