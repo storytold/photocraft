@@ -137,6 +137,7 @@ impl PhotocraftApp {
             gallery: None,
             vanishing: None,
             layer_style_target: None,
+            layer_style_loaded: Vec::new(),
             select_mask_target: None,
             guide_layout_doc: None,
             export_open: None,

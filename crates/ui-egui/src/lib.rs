@@ -514,6 +514,8 @@ pub struct PhotocraftApp {
     /// The Layer Style, Select and Mask and parameter dialogs' open targets, one field per family,
     /// keyed by the dialog.
     pub(crate) layer_style_target: Option<(craft::ui::dialog::DialogId, DocId, photocraft_doc::LayerId)>,
+    /// The open Layer Style dialog's loaded instances, each with the snapshot it was loaded with.
+    pub(crate) layer_style_loaded: Vec<(craft::imaging::layer_style::EffectId, String)>,
     pub(crate) select_mask_target: Option<(craft::ui::dialog::DialogId, DocId, photocraft_doc::LayerId, std::sync::Arc<select_mask_ui::PcSelectMaskSource>)>,
     /// The Guide Layout dialog's document.
     pub(crate) guide_layout_doc: Option<(craft::ui::dialog::DialogId, DocId)>,
