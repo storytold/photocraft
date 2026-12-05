@@ -5,7 +5,7 @@
 use craft::behavior::{IconId, Mixed};
 use craft::keymap::CommandRef;
 use craft::ui::buttons::{IconButton, ToggleButton};
-use craft::ui::contract::{Bind, Entry, Gap, GlyphLabel, LabelKind, LabelScheme, Props as _, Show, ShowContainer, SideLabel};
+use craft::ui::contract::{Bind, Entry, Gap, GlyphLabel, LabelKind, LabelScheme, Props as _, Show, ShowContainer, SideLabel, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
@@ -104,6 +104,8 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
         let out = LinkedFields::new(tl!("Canvas Size"), Bind::given(shown), Bind::kept())
             .captions([tl!("W"), tl!("H")])
             .layout(LinkedLayout::Column)
+            // A control keeps its measured width in a row unless it fills; this one takes its half.
+            .sizing(Sizing::FillWidth)
             .lengths(lengths)
             .range(1.0..=MAX_SIDE)
             .show(ui);
