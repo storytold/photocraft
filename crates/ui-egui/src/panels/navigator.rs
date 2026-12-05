@@ -61,6 +61,18 @@ fn picture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &C
     if let Some(texture) = crate::canvas::navigator_texture(app, ctx, idx) {
         painter.picture(texture, rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), 0.0);
     }
+    live_transform(app, ctx, idx, painter, rect);
+}
+
+/// An open Free Transform's moving pixels over the image of the document under its box (#17186), as the canvas shows them.
+fn live_transform(app: &PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &ContentPainterCx<'_>, rect: Rect) {
+    if app.session.active_index() != Some(idx) {
+        return;
+    }
+    let painter = painter.painter.with_clip_rect(rect);
+    for shape in crate::transform_tool::navigator_shapes(app, ctx, rect) {
+        painter.add(shape);
+    }
 }
 
 #[cfg(test)]
