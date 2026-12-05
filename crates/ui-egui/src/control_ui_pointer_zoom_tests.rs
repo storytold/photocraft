@@ -60,6 +60,28 @@ fn zoom_click_steps_one_stop() {
     assert!((zoom(&app) - 2.0).abs() < 1e-5, "click steps to 200 %: {}", zoom(&app));
 }
 
+/// Shift has no Zoom behaviour of its own, so a Shift click, given at the top level or under `modifiers`,
+/// steps the same one stop as a plain click (it is accepted, not an error, and does not change the step).
+#[test]
+fn zoom_shift_click_steps_like_a_plain_click() {
+    let plain = {
+        let mut app = zoom_app(false, true);
+        pointer(&mut app, json!({"tool": "zoom", "events": [{"kind": "down", "x": 16, "y": 16}, {"kind": "up", "x": 16, "y": 16}]}));
+        zoom(&app)
+    };
+    assert!(plain > 1.0, "precondition: the plain click zooms in: {plain}");
+    for params in [
+        json!({"tool": "zoom", "shift": true, "events": [{"kind": "down", "x": 16, "y": 16}, {"kind": "up", "x": 16, "y": 16}]}),
+        json!({"tool": "zoom", "modifiers": {"shift": true}, "events": [{"kind": "down", "x": 16, "y": 16}, {"kind": "up", "x": 16, "y": 16}]}),
+    ] {
+        let mut app = zoom_app(false, true);
+        let reply = pointer(&mut app, params.clone());
+        assert_eq!(reply["ok"], true, "{params}: {reply}");
+        assert_eq!(app.ui.tool, Tool::Zoom);
+        assert!((zoom(&app) - plain).abs() < 1e-5, "{params}: Shift click {} vs plain {plain}", zoom(&app));
+    }
+}
+
 /// With Scrubby Zoom on, a horizontal drag zooms continuously (right in).
 #[test]
 fn zoom_scrub_drag_raises_zoom() {
