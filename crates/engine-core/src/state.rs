@@ -133,6 +133,7 @@ pub struct FindCursor {
     pub find: String,
     pub case_sensitive: bool,
     pub whole_word: bool,
+    pub ignore_accents: bool,
     pub forward: bool,
     pub all_layers: bool,
 }
