@@ -35,6 +35,7 @@ pub(crate) mod edit_session;
 pub mod file_dialog;
 mod file_info_ui;
 pub mod file_open;
+pub mod file_providers;
 pub mod frame_stages;
 pub mod gpu_memo;
 pub mod gpu_status;
@@ -1180,6 +1181,8 @@ mod artboard_from_layers_tool_tests;
 mod artboard_options_bar_tests;
 #[cfg(test)]
 mod artboards_include_name_dialog_tests;
+#[cfg(test)]
+mod file_provider_tests;
 
 #[cfg(test)]
 mod doc_tab_menu_tests;
