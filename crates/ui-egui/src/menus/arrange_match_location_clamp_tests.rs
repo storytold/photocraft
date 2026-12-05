@@ -93,6 +93,51 @@ fn match_location_and_all_stop_at_both_large_image_edges_on_a_hidden_tab() {
 }
 
 #[test]
+fn match_location_and_all_clamp_a_hidden_tab_to_its_arranged_pane() {
+    for action in ACTIONS {
+        for layout in ["twoUpVertical", "twoUpHorizontal"] {
+            for (requested, high) in [([80.0, 80.0], false), ([1920.0, 1420.0], true)] {
+                let mut h = harness(1500);
+                h.state_mut().run("file.new", json!({"width": 2000, "height": 1500, "background": "transparent"})).unwrap();
+                h.state_mut().sync_views();
+                menu(&mut h, &format!("window.arrange.{layout}"));
+                h.run_steps(4);
+
+                let windows = &h.state().ui.document_windows;
+                assert_eq!(windows.docked.len(), 2);
+                let group = windows.docked.iter().find(|group| group.documents.len() > 1).expect("a pane with a hidden tab");
+                let shown = group.shown.expect("a shown tab");
+                let hidden = *group.documents.iter().find(|&&doc| doc != shown).expect("a hidden tab in that pane");
+                let source = windows.docked.iter().find(|other| other.id != group.id).and_then(|other| other.shown).expect("the other pane's document");
+                let index = |id| h.state().session.documents().iter().position(|doc| doc.doc.id == id).unwrap();
+                let (source_idx, shown_idx, hidden_idx) = (index(source), index(shown), index(hidden));
+                menu(&mut h, &format!("window.document.{source_idx}"));
+                set_camera(&mut h, source_idx, requested, 1.0);
+                set_camera(&mut h, hidden_idx, [1000.0, 750.0], if action == MATCH_ALL { 0.6 } else { 1.0 });
+                h.run_steps(4);
+                let space = ToolHost::shown_space(&h.ctx, CanvasHost::main(shown_idx).canvas_id()).expect("the hidden tab's pane is drawn");
+                let before = h.state().ui.views[source_idx].clone();
+
+                menu(&mut h, action);
+                assert_eq!(h.state().ui.views[source_idx], before, "the source camera stays unchanged");
+                menu(&mut h, &format!("window.document.{hidden_idx}"));
+                h.run_steps(4);
+                let actual = active_view(h.state()).expect("the hidden tab now shows");
+                assert_eq!(actual.rect, space.view.rect, "the tab takes its own pane's body");
+                let image = picture(actual, 1500.0);
+                if high {
+                    near(image.right(), actual.rect.right());
+                    near(image.bottom(), actual.rect.bottom());
+                } else {
+                    near(image.left(), actual.rect.left());
+                    near(image.top(), actual.rect.top());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn match_location_and_all_keep_a_fully_visible_small_image_off_center() {
     for action in ACTIONS {
         let mut h = harness(1500);
