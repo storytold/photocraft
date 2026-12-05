@@ -127,7 +127,31 @@ fn field<'a>(h: &'a H, label: &str) -> egui_kittest::Node<'a> {
     let panel = crate::panel_docking::probe::group_rect(h, "properties").expect("the Properties panel");
     h.query_all_by_role(Role::SpinButton)
         .find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == label) && panel.contains(n.rect().center()))
-        .unwrap_or_else(|| panic!("Properties has a {label} field"))
+        .unwrap_or_else(|| {
+            let spin_buttons: Vec<_> = h
+                .query_all_by_role(Role::SpinButton)
+                .map(|node| {
+                    (
+                        node.accesskit_node().label().map(|text| text.to_owned()),
+                        node.accesskit_node().role(),
+                        node.rect(),
+                        node.accesskit_node().numeric_value(),
+                    )
+                })
+                .collect();
+            let named_nodes: Vec<_> = h
+                .query_all_by_label(label)
+                .map(|node| {
+                    (
+                        node.accesskit_node().label().map(|text| text.to_owned()),
+                        node.accesskit_node().role(),
+                        node.rect(),
+                        node.accesskit_node().numeric_value(),
+                    )
+                })
+                .collect();
+            panic!("Properties has a {label} field; panel={panel:?}; spin_buttons={spin_buttons:?}; same_named_nodes={named_nodes:?}");
+        })
 }
 
 fn values(h: &H) -> [f64; 4] {
