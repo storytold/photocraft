@@ -63,7 +63,10 @@ impl Session {
             crate::group_options::below(id, params)?;
         }
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
-            crate::group_options::GroupOptions::parse(id, params)?;
+            let opts = crate::group_options::GroupOptions::parse(id, params)?;
+            if let (Some(blend), Some(st)) = (opts.blend(), self.active()) {
+                crate::pixel_fill::check_group_mode_available(id, &st.doc, blend)?;
+            }
         }
         if id == "layer.new.layerFromBackground" {
             crate::extra_cmds::precheck_layer_from_background(self, params)?;

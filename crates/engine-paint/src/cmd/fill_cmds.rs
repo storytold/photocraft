@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 use crate::color_cmds::swatch_in_doc;
 use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
-pub use crate::pixel_fill::greyed_modes;
 use crate::pixel_fill::{Blend, Source, blend_into, check_mode_available, keep_in_color_table, read_rgba, snap_black_white};
+pub use crate::pixel_fill::{greyed_modes, group_greyed_modes};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
