@@ -10,7 +10,7 @@ use craft::settings::testing::MemoryFiles;
 use craft::settings::{Location, OpenOptions, Settings, SettingsFiles, SettingsStore};
 use craft::ui::patterns::preferences::{PreferencesModel, list_pages, row_matches, shown_position};
 use egui::accesskit::Role;
-use egui::vec2;
+use egui::{Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::prefs::{self, SavedPrefsExt};
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::PhotocraftApp;
+use crate::app::framework::BuildApp as _;
 
 // --- helpers (the idiom of `prefs_ui::tests`) ----------------------------------------------------
 
@@ -240,14 +241,22 @@ fn the_page_shows_its_three_rows_in_order() {
     assert_eq!(texts.iter().filter(|(text, _)| text == "Tooltips").count(), 1, "Tooltips is labelled once");
 }
 
-/// The System alerts row carries no control: the page holds exactly one check box, Tooltips.
+/// The System alerts row carries no control: the page holds exactly one check box, Tooltips, and
+/// neither info line renders as an entry box (the window's own search field aside).
 #[test]
 fn the_system_alerts_row_has_no_control() {
     let (app, files) = app_with_json(&json!({}));
     drop(app);
-    let h = prefs_harness(&files, "notifications");
+    let mut h = prefs_harness(&files, "notifications");
+    h.run_steps(1);
     let boxes: Vec<String> = h.query_all_by_role(Role::CheckBox).map(|node| node.accesskit_node().label().unwrap_or_default().to_string()).collect();
     assert_eq!(boxes, ["Tooltips"], "the page holds one check box");
+    let fields: Vec<String> = h
+        .query_all_by_role(Role::TextInput)
+        .filter(|n| !n.accesskit_node().is_hidden())
+        .map(|node| node.accesskit_node().label().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(fields, ["Search settings"], "the only visible text input is the window's search field");
 }
 
 /// Quiet mode and its three children come with their own items: the page has no row for them, and no
@@ -368,6 +377,61 @@ fn cancel_discards_the_tooltips_change() {
     let prefs = h.state().session.prefs();
     assert_eq!(prefs.get("notifications.showTooltips"), Some(json!(true)), "Cancel wrote nothing");
     assert!(prefs.interface.show_tooltips && prefs.tools.show_tooltips, "Cancel wrote nothing");
+}
+
+/// A file written before the page that has BOTH older keys off loads with Tooltips off too.
+#[test]
+fn a_file_with_both_old_keys_off_loads_off() {
+    let (mut app, _) = app_with_json(&json!({"interface": {"showTooltips": false}, "tools": {"showTooltips": false}}));
+    assert!(!app.session.prefs().interface.show_tooltips && !app.session.prefs().tools.show_tooltips, "both old keys still load");
+    open_preferences(&mut app, "notifications");
+    assert_eq!(draft(&app, "notifications.showTooltips"), Some(json!(false)), "the one row shows the user's off");
+    assert_eq!(app.run("prefs.get", json!({"path": "notifications.showTooltips"})).unwrap(), json!(false), "agents read the same value");
+}
+
+/// A reset of the older sections (which carries their keys back to on) leaves the merged value, and
+/// every reader, consistent with the page: the Notifications page's own key stays off.
+#[test]
+fn a_reset_of_the_old_sections_leaves_the_merged_value_consistent_with_the_page() {
+    let (mut app, _) = app_with_json(&json!({
+        "notifications": {"showTooltips": false},
+        "interface": {"showTooltips": false},
+        "tools": {"showTooltips": false},
+    }));
+    app.run("prefs.reset", json!({"path": "interface"})).expect("reset Interface");
+    app.run("prefs.reset", json!({"path": "tools"})).expect("reset Tools");
+    let prefs = app.session.prefs();
+    assert!(prefs.interface.show_tooltips && prefs.tools.show_tooltips, "the reset carried the two older keys back to on");
+    assert!(!prefs.tooltips_on(), "the page's key stays off, so the merged value is off");
+    open_preferences(&mut app, "notifications");
+    assert_eq!(draft(&app, "notifications.showTooltips"), Some(json!(false)), "the page paints off");
+    assert_eq!(app.run("prefs.get", json!({"path": "notifications.showTooltips"})).unwrap(), json!(false), "agents read off");
+    let ctx = app.ctx().clone();
+    super::super::appearance::sync_tooltips(&app, &ctx);
+    assert_eq!(ctx.global_style().interaction.tooltip_delay, f32::INFINITY, "the legacy-control reader answers off, as the page does");
+}
+
+/// The framework's reader (`app/framework.rs`) follows the merged value as well: after the same reset
+/// of the two older sections, hovering the toolbar shows no tooltip.
+#[test]
+fn the_framework_reader_stays_off_after_a_reset_of_the_old_sections() {
+    let (mut app, _) = app_with_json(&json!({
+        "notifications": {"showTooltips": false},
+        "interface": {"showTooltips": false},
+        "tools": {"showTooltips": false},
+    }));
+    app.run("prefs.reset", json!({"path": "interface"})).expect("reset Interface");
+    app.run("prefs.reset", json!({"path": "tools"})).expect("reset Tools");
+    app.run("file.new", json!({"width": 80, "height": 80})).unwrap();
+    let mut h = Harness::builder().with_size(vec2(400.0, 1800.0)).with_step_dt(1.0 / 60.0).build_app(|ui, app| crate::panels::toolbar(app, ui), app);
+    h.run_steps(4);
+    let brush = h.query_all_by_label_contains("Brush Tool").next().expect("the Brush slot is visible").rect().center();
+    h.hover_at(Pos2::new(380.0, 1780.0));
+    h.run_steps(45);
+    h.hover_at(brush);
+    h.run_steps(45);
+    let shown = h.query_all_by_role(Role::Tooltip).any(|node| node.accesskit_node().label().is_some_and(|label| label.contains("Brush Tool")));
+    assert!(!shown, "the merged value is off, so the framework shows no tooltip");
 }
 
 // --- the window's search ------------------------------------------------------------------------

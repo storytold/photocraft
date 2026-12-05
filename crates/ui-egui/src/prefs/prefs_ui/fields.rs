@@ -104,7 +104,9 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
-            if key == RESET_WARNING_DIALOGS_ROW {
+            // The General button and the two Notifications lines live only in the window's draft; the engine has no
+            // setting behind them, so they must not reach `prefs.set` / `prefs.reset` (#17388).
+            if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS) {
                 continue;
             }
             match value {

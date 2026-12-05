@@ -125,12 +125,12 @@ pub(crate) fn interface_zoom(pref: prefs::UiScale, ctx: &egui::Context) -> f32 {
     display_scale(pref, native) / native_scale
 }
 
-/// Interface › Show Tooltips and Tools › Show Tooltips (either one off hides them): egui never
-/// shows a tooltip whose delay is infinite. Re-checked every frame because a theme change
+/// The one Tooltips switch on the Notifications page (#17388): egui never shows a tooltip whose
+/// delay is infinite. Re-checked every frame because a theme change
 /// rebuilds the style; that's one style read, and a write only when it differs.
 pub(super) fn sync_tooltips(app: &PhotocraftApp, ctx: &egui::Context) {
     let p = app.session.prefs();
-    let delay = if p.interface.show_tooltips && p.tools.show_tooltips { crate::theme::TOOLTIP_DELAY } else { f32::INFINITY };
+    let delay = if p.tooltips_on() { crate::theme::TOOLTIP_DELAY } else { f32::INFINITY };
     if ctx.global_style().interaction.tooltip_delay != delay {
         ctx.global_style_mut(|s| s.interaction.tooltip_delay = delay);
     }

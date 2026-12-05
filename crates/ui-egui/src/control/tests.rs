@@ -1027,6 +1027,24 @@ fn preferences_apply_is_available_over_control_without_closing() {
     }
 }
 
+/// #17388: the Notifications page's two placeholder lines live only in the window's draft. A control
+/// client that writes the page back with its shown text in them still gets an apply, not a refusal.
+#[test]
+fn preferences_apply_over_control_ignores_the_notifications_placeholders() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "edit.preferences.notifications"}));
+    let window = dialogs(&mut app, &ctx).into_iter().find(|d| d["key"] == "preferences").expect("the Preferences window is listed").clone();
+    let id = window["id"].clone();
+    let mut values = window["fields"]["values"].clone();
+    values["notifications"] = json!({"intro": "Set your notification preferences.", "systemAlerts": "System alerts (always active)", "showTooltips": false});
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "values", "value": values}))["ok"], true);
+    let r = call(&mut app, &ctx, "ui.dialog.apply", json!({"dialog": id}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.session.prefs().get("notifications.showTooltips"), Some(json!(false)), "the switch saved");
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": id}))["ok"], true);
+}
+
 #[test]
 fn preferences_apply_respects_the_automation_command_policy() {
     let services = crate::Services {
