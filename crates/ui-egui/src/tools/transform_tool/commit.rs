@@ -566,14 +566,22 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
     }
 }
 
-/// A flip mirrors the box as it lies on screen (#19621). With the box's top edge upright and its
-/// side edge level (a quarter turn either way), Flip Vertical mirrors along the box's own X axis
-/// and Flip Horizontal along its Y; other angles, and a skewed or distorted box whose side edge is
-/// not level (#20787), flip along the box's own axes as before.
+/// A flip mirrors the box as it lies on screen (#19621). With the box's top and bottom edges
+/// upright and both side edges level (a quarter turn either way), Flip Vertical mirrors along the
+/// box's own X axis and Flip Horizontal along its Y; other angles, and a skewed or distorted box
+/// with any edge off that shape (#20787), flip along the box's own axes as before.
 pub(super) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
-    let side = b.quad[3] - b.quad[0];
-    let level = side.hypot() > 1e-9 && (side.atan2().to_degrees().abs() - 90.0).abs() > 90.0 - 1e-6;
-    let upright = (b.angle().abs() - 90.0).abs() < 1e-6 && level;
+    let q = &b.quad;
+    // The edge's angle off the horizontal, folded into 0..=90 degrees; `None` for a collapsed edge.
+    let tilt = |from: usize, to: usize| {
+        let d = q[to] - q[from];
+        (d.is_finite() && d.hypot() > 1e-9).then(|| {
+            let a = d.atan2().to_degrees().abs();
+            a.min(180.0 - a)
+        })
+    };
+    let is = |from, to, want: f64| tilt(from, to).is_some_and(|a| (a - want).abs() < 1e-6);
+    let upright = is(0, 1, 90.0) && is(3, 2, 90.0) && is(0, 3, 0.0) && is(1, 2, 0.0);
     match preset {
         TransformPreset::FlipVertical if upright => TransformPreset::FlipHorizontal,
         TransformPreset::FlipHorizontal if upright => TransformPreset::FlipVertical,

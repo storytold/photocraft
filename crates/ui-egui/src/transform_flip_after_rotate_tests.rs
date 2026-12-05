@@ -135,4 +135,8 @@ fn a_skewed_box_with_an_upright_top_edge_keeps_the_box_axis_flip() {
         b.quad[3].y += 40.0;
     });
     assert_eq!(menu, axis, "a skewed box flips along its own axes");
+    // Distort only the corner opposite the first: edges 0→1 and 0→3 keep the quarter turn, the
+    // edges into corner 2 slant.
+    let (menu, axis) = menu_and_box_axis_flip(|b| b.quad[2].y += 40.0);
+    assert_eq!(menu, axis, "a box distorted at the opposite corner flips along its own axes");
 }
