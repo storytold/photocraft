@@ -1101,6 +1101,7 @@ fn documents_filesystem_path_params(id: &str, params: &str) -> bool {
             | "select.toWorkPath"
             | "layer.vectorMask.add"
             | "layer.vectorMask.edit"
+            | "layer.vectorMask.moveTo"
             | "layer.vectorMask.info"
             | "layer.vectorMask.currentPath"
             | "paint.symmetryFromPath"
