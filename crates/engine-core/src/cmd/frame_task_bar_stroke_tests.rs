@@ -95,3 +95,16 @@ fn a_cancelled_preview_keeps_a_stroke_wider_than_the_range() {
     assert_eq!(width(&s, id), was);
     assert_eq!(entries(&s), steps, "no history step");
 }
+
+#[test]
+fn an_unchanged_stroke_on_one_frame_keeps_another_frames_change_in_the_same_step() {
+    let (mut s, a) = frame();
+    let b = s.execute("layer.new.frame", json!({"x": 100, "y": 100, "width": 100, "height": 100})).unwrap()["layer"].as_u64().unwrap();
+    set(&mut s, b, json!({"color": [1.0, 0.0, 0.0, 1.0], "width": 3}), None);
+    let steps = entries(&s);
+    // One key across both frames: frame A changes, then frame B's stroke is sent back as it is.
+    set(&mut s, a, json!({"color": [0.0, 0.0, 1.0, 1.0], "width": 6}), Some("shared"));
+    set(&mut s, b, json!({"color": [1.0, 0.0, 0.0, 1.0], "width": 3}), Some("shared"));
+    assert_eq!(width(&s, a), Some(6.0), "frame A keeps its change");
+    assert_eq!(entries(&s).len(), steps.len() + 1, "frame A's step stays");
+}

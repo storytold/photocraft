@@ -368,7 +368,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(warning)
     })?;
     // A stroke step that ends where it began, such as a swatch preview the user cancelled, is no step (#19676).
-    if step == SET_FRAME_STROKE && s.active().is_some_and(|st| stroke_unchanged(st, id)) {
+    if step == SET_FRAME_STROKE && s.active().is_some_and(step_unchanged) {
         s.rollback();
     }
     let mut out = info(s.active().and_then(|st| st.doc.layer(id)).ok_or(EngineError::NoLayer(id))?);
@@ -378,10 +378,11 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-/// Whether the latest "Set Frame Stroke" step left frame `id`'s stroke as the step found it.
-fn stroke_unchanged(st: &crate::DocState, id: LayerId) -> bool {
-    let stroke = |doc: &Document| doc.layer(id).and_then(|l| l.frame.as_ref()).map(|f| f.stroke.clone());
-    st.history.undo_label() == Some(SET_FRAME_STROKE) && st.history.recorded_before().is_some_and(|before| stroke(&before) == stroke(&st.doc))
+/// Whether the latest "Set Frame Stroke" step left the whole document as the step found it. A step that a coalesce
+/// key shares with another frame's change is a step still, so taking it back can't drop that change. The documents
+/// share their unchanged tiles, so the comparison doesn't read their pixels.
+fn step_unchanged(st: &crate::DocState) -> bool {
+    st.history.undo_label() == Some(SET_FRAME_STROKE) && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
 }
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::vector_cmds::layer_id(s, p)?;
