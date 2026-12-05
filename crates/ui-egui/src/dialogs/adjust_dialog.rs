@@ -26,6 +26,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::Initial;
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use photocraft_doc::ColorMode;
+use photocraft_engine::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
 use photocraft_engine::channel_cmds::ToneTarget;
 use photocraft_engine::presets::PresetsExt;
 use serde::{Deserialize, Serialize};
@@ -141,7 +142,7 @@ impl StackDialog for HostedAdjustDialog {
         let before = self.inner.value();
         let mut value = before.clone();
         let mut comparing = false;
-        let reset = reset_target("exposure".into());
+        let reset = reset_target("exposure".into(), None);
         let stale = form.setup.lock().map_or(true, |setup| setup.stale);
         let shown = FormDialog::new(tl!("Exposure").to_string(), Bind::bound(&mut value))
             .opened(Bind::bound(&mut form.open))
@@ -354,6 +355,17 @@ fn set_params(app: &mut PhotocraftApp, id: DialogId, params: &Value, change: Cha
     }
     let read = if retargeted && open.unresolved { None } else { values::from_params(&open.kind, params, &shown.cx).ok() };
     let taken = read.is_some();
+    if taken
+        && open.kind == "gradientMap"
+        && let Some(base) = shown.cx.base.as_object_mut()
+    {
+        if let Some(source) = params.get("source") {
+            base.remove("stops");
+            base.insert("source".into(), source.clone());
+        } else if params.get("stops").is_some_and(|stops| !stops.is_null()) {
+            base.remove("source");
+        }
+    }
     match read {
         Some(value) if change == Change::Edit => *dialog.value_mut() = DialogValue { value, ..shown },
         Some(value) => dialog.seed(DialogValue { value, ..shown }),
@@ -553,7 +565,10 @@ pub(crate) fn open_with_params(app: &mut PhotocraftApp, command: &str, params: &
 
 /// [`open_with_params`], with the reason it did not open.
 pub(crate) fn open_with_params_checked(app: &mut PhotocraftApp, command: &str, params: &Value) -> Result<DialogId, Refused> {
-    let params = if params.is_null() { json!({}) } else { Value::Object(params.as_object().ok_or(None)?.clone()) };
+    let mut params = if params.is_null() { json!({}) } else { Value::Object(params.as_object().ok_or(None)?.clone()) };
+    if command == "image.adjustments.gradientMap" {
+        supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&app.session.tools)));
+    }
     let params = complete_params(app, command, &params).unwrap_or(params);
     let mut params = app.with_mask_target(command, params);
     if params.get("target").is_none()
@@ -641,6 +656,9 @@ fn seed(app: &PhotocraftApp, kind: &str, recorded: &Value, smart: Option<&(usize
         if kind == "curves" && supplied.get("gray").is_some_and(|v| !v.is_null()) && supplied.get("points").is_none_or(Value::is_null) {
             p.remove("points");
         }
+        if kind == "gradientMap" && supplied.get("source").is_some_and(Value::is_object) {
+            p.remove("stops");
+        }
         params.extend(p);
     }
     params.extend(supplied);
@@ -720,7 +738,7 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
         histograms,
         pickers_unavailable,
         gradients: if kind == "gradientMap" { adjust_editors::gradient_presets(app) } else { Vec::new() },
-        swatches: adjust_editors::swatches(app),
+        swatches: if kind == "gradientMap" { gradient_map_swatches(&app.session.tools) } else { adjust_editors::swatches(app) },
         tone: None,
         stale: false,
         reported_clipping: Arc::new(Mutex::new(None)),
@@ -745,11 +763,22 @@ fn shared_editor(
 
 /// Alt+Cancel (Reset): engine defaults for the kind and the dialog's mode; Color Balance keeps the user's Preserve
 /// Luminosity (Photoshop 25.4). The dialog stays open, in its context.
-fn reset_target(kind: String) -> impl Fn(&DialogValue, &DialogValue) -> DialogValue + Send + 'static {
+fn reset_target(kind: String, gradient_map: Option<Arc<Mutex<EditorSetup>>>) -> impl Fn(&DialogValue, &DialogValue) -> DialogValue + Send + 'static {
     move |_opening, current| {
         let (mode, isolated) = (current.cx.mode, current.cx.isolated.clone());
-        let Ok(defaults) = photocraft_engine::adjust_params::default_for(&kind, mode) else { return current.clone() };
-        let mut params = photocraft_engine::adjust_params::to_params(&defaults);
+        let mut reset_context = current.cx.clone();
+        let mut params = if let Some(setup) = &gradient_map {
+            let Ok(setup) = setup.lock() else { return current.clone() };
+            let source = gradient_map_default_source(setup.swatches);
+            if let Some(base) = reset_context.base.as_object_mut() {
+                base.remove("stops");
+                base.insert("source".into(), source.clone());
+            }
+            json!({"source": source})
+        } else {
+            let Ok(defaults) = photocraft_engine::adjust_params::default_for(&kind, mode) else { return current.clone() };
+            photocraft_engine::adjust_params::to_params(&defaults)
+        };
         let cx = value_cx(mode, isolated, params.clone());
         if kind == "colorBalance"
             && let Some(preserve) = values::to_params(&current.value, &cx, true).get("preserveLuminosity").cloned()
@@ -758,7 +787,7 @@ fn reset_target(kind: String) -> impl Fn(&DialogValue, &DialogValue) -> DialogVa
             object.insert("preserveLuminosity".into(), preserve);
         }
         let value = values::from_params(&kind, &params, &cx).unwrap_or_else(|_| current.value.clone());
-        DialogValue { value, cx: current.cx.clone() }
+        DialogValue { value, cx: reset_context }
     }
 }
 
@@ -785,7 +814,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         shared_editor(kind.clone(), setup.clone()),
     )
     .context(dynamic, gray)
-    .reset_with(reset_target(kind.clone()))
+    .reset_with(reset_target(kind.clone(), (kind == "gradientMap").then(|| setup.clone())))
     .json_form(json_form)
     .held_ok();
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
@@ -812,6 +841,15 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         normalized,
     });
     Ok(id)
+}
+
+/// Sync the swatches an open Gradient Map will use if Reset is pressed on this pass.
+pub(super) fn feed_gradient_map_reset(app: &PhotocraftApp) {
+    if let Some(open) = app.adjust_open.as_ref().filter(|open| open.kind == "gradientMap")
+        && let Ok(mut setup) = open.setup.lock()
+    {
+        setup.swatches = gradient_map_swatches(&app.session.tools);
+    }
 }
 
 /// Opens the dialog for `command` at the settings last confirmed in it (Photoshop's ⌥ plus the

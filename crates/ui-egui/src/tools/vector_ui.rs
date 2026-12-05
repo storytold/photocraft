@@ -251,6 +251,12 @@ mod test_input;
 mod line_shift_snap_tests;
 
 #[cfg(test)]
+mod shape_draw_snap_tests;
+
+#[cfg(test)]
+mod shape_draw_canvas_snap_tests;
+
+#[cfg(test)]
 mod ellipse_shift_circle_tests;
 
 #[cfg(test)]

@@ -643,8 +643,8 @@ fn outline_snap(
 ) -> craft::behavior::kurbo::Vec2 {
     use craft::behavior::geometry::{SNAP_PX, SnapKinds};
     use craft::behavior::kurbo::Vec2;
-    let options = crate::canvas::snap_ui::options(app);
     let (Some(idx), Some(reach)) = (app.session.active_index(), cx.space().map(|space| space.view.doc_len(SNAP_PX as f32))) else { return Vec2::ZERO };
+    let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if !options.on || craft::ui::canvas::snap_suspended(cx.mods, craft::keymap::Platform::current(), options.suspend, false) {
         return Vec2::ZERO;
     }
