@@ -243,6 +243,10 @@ pub(crate) struct BatchArgs {
     /// Write failed inputs and reasons to this text file
     #[arg(long, value_name = "FILE")]
     pub(crate) error_log: Option<PathBuf>,
+    /// Check the inputs, names and destinations, print each input with the result it would
+    /// write, and stop: no image is opened, no folder created, no result or error log written
+    #[arg(long)]
+    pub(crate) dry_run: bool,
     /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget
     #[arg(long)]
     pub(crate) approve_high_memory: bool,
