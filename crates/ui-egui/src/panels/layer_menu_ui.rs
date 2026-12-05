@@ -5,7 +5,7 @@
 use photocraft_doc::text::TextShape;
 use photocraft_doc::{ColorMode, LabelColor, Layer, LayerContent};
 
-use super::layers_tree::{COLLAPSE_ALL, LAYER_CLEANUP, RENAME};
+use super::layers_tree::{COLLAPSE_ALL, EFFECTS_TOGGLE, LAYER_CLEANUP, RENAME};
 
 /// One entry: label, command id. `None` = separator.
 pub type Entry = Option<(&'static str, &'static str)>;
@@ -49,6 +49,12 @@ pub fn mask_button_command(layer: Option<&Layer>, has_selection: bool, alt: bool
 pub fn single_layer_only(id: &str) -> bool {
     let adds_mask = matches!(id, "layer.layerMask.revealAll" | "layer.layerMask.hideAll" | "layer.layerMask.revealSelection" | "layer.layerMask.hideSelection");
     matches!(id, "layer.layerStyle.blendingOptions" | "layer.layerStyle.copyLayerStyle") || (id.starts_with("layer.layerMask.") && !adds_mask)
+}
+
+/// Entries the row menu leaves out while their command is off instead of greying them: the reference shows Paste
+/// Shape Attributes only once shape attributes were copied (#18487).
+pub(crate) fn hidden_while_off(id: &str) -> bool {
+    id == "layer.pasteShapeAttributes"
 }
 
 /// The untranslated label of a layer row that names one layer or several: Duplicate, Delete and
@@ -286,6 +292,16 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     if multi || (!matches!(l.content, LayerContent::Text(_)) && !l.effects.items.is_empty()) {
         v.push(Some(("Rasterize Layer Style", "layer.rasterize.layerStyle")));
     }
+    // The shape attributes block (#18487): one shape layer copies and pastes, a selection only pastes (it is off,
+    // and left out, unless every selected layer is a shape layer). Paste is left out until something was copied
+    // ([`hidden_while_off`]).
+    if let LayerContent::Shape(_) = l.content {
+        v.push(None);
+        if !multi {
+            v.push(Some((tl!("Copy Shape Attributes"), "layer.copyShapeAttributes")));
+        }
+        v.push(Some((tl!("Paste Shape Attributes"), "layer.pasteShapeAttributes")));
+    }
     v.push(None);
     // A selection has no single mask to toggle, apply or delete, so its menu offers Add Layer Mask only.
     if let Some(mask) = l.mask.as_ref().filter(|_| !multi) {
@@ -337,11 +353,26 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     v
 }
 
-/// The layer style menu of an effect row ("Effects" or one effect) under a layer (#2846), in
-/// Photoshop's order. It acts on that layer, like Layer ▸ Layer Style.
-pub fn effects_entries() -> Vec<Entry> {
+/// The layer style menu of a layer's `fx` badge and its effect rows ("Effects" or one effect) (#2846, #18488), in
+/// Photoshop's order. It acts on that layer, like Layer ▸ Layer Style; `effects_on` says which way the first entry
+/// turns the layer's effects.
+pub fn effects_entries(effects_on: bool) -> Vec<Entry> {
+    let toggle = if effects_on { tl!("Disable Layer Effects") } else { tl!("Enable Layer Effects") };
     vec![
+        Some((toggle, EFFECTS_TOGGLE)),
+        None,
         Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions")),
+        None,
+        Some((tl!("Bevel & Emboss…"), "layer.layerStyle.bevelEmboss")),
+        Some((tl!("Stroke…"), "layer.layerStyle.stroke")),
+        Some((tl!("Inner Shadow…"), "layer.layerStyle.innerShadow")),
+        Some((tl!("Inner Glow…"), "layer.layerStyle.innerGlow")),
+        Some((tl!("Satin…"), "layer.layerStyle.satin")),
+        Some((tl!("Color Overlay…"), "layer.layerStyle.colorOverlay")),
+        Some((tl!("Gradient Overlay…"), "layer.layerStyle.gradientOverlay")),
+        Some((tl!("Pattern Overlay…"), "layer.layerStyle.patternOverlay")),
+        Some((tl!("Outer Glow…"), "layer.layerStyle.outerGlow")),
+        Some((tl!("Drop Shadow…"), "layer.layerStyle.dropShadow")),
         None,
         Some((tl!("Copy Layer Style"), "layer.layerStyle.copyLayerStyle")),
         Some((tl!("Paste Layer Style"), "layer.layerStyle.pasteLayerStyle")),
@@ -384,3 +415,7 @@ mod layers_group_menu_state_tests;
 #[cfg(test)]
 #[path = "layers_multi_row_menu_tests.rs"]
 mod layers_multi_row_menu_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_copy_shape_attributes_tests.rs"]
+mod layers_row_menu_copy_shape_attributes_tests;

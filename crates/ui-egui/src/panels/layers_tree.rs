@@ -16,7 +16,7 @@ use craft::layers::ui::tree::{
 };
 use craft::theme::LabelColor as UiLabel;
 use craft::ui::contract::{Entry, MemoProps, PlainData, ReorderMove, Tracked};
-use craft::ui::list::ThumbSize;
+use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::MenuRow;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
@@ -601,6 +601,23 @@ impl LayerTree for PhotoLayers {
     fn hovered(&self) -> Option<LayerId> {
         self.hovered
     }
+
+    fn thumb_aspect(&self, key: &LayerThumb<LayerId>) -> Option<ThumbAspect> {
+        let doc = self.doc();
+        let shown = match key.kind {
+            LayerThumbKind::Pixels | LayerThumbKind::FrameContent => {
+                let area = crate::app::layer_thumb_area(doc, key.layer);
+                let source = match key.kind {
+                    LayerThumbKind::FrameContent => self.layer(&key.layer).and_then(Layer::children).and_then(|c| c.first()),
+                    _ => self.layer(&key.layer),
+                };
+                source.map_or(area, |l| crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds))
+            }
+            // The masks show the whole canvas.
+            _ => doc.bounds(),
+        };
+        Some(crate::app::thumb_aspect_of(shown))
+    }
 }
 
 /// Whether a plain group is among the selected layers: a multi-selection's row menu is then a group menu (#17357).
@@ -616,8 +633,8 @@ enum MenuKind {
     Thumbnail(LayerId),
     /// A layer mask's thumbnail.
     Mask(LayerId),
-    /// An effects row.
-    Effects,
+    /// A layer's effects menu: its effect rows and its `fx` badge.
+    Effects(LayerId),
     /// The layer menu.
     Layer(LayerId),
     /// A vector mask's thumbnail (#16781).
@@ -629,9 +646,13 @@ enum MenuKind {
 fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
     match &target.row {
         None => MenuKind::Empty,
-        Some(LayerRowKey::Effects(..)) => MenuKind::Effects,
+        Some(LayerRowKey::Effects(id, _)) => MenuKind::Effects(*id),
         Some(LayerRowKey::Layer(id)) => {
             let Some(l) = tree.layer(id) else { return MenuKind::None };
+            // The `fx` badge opens the menu of the layer's Effects row (#18488).
+            if target.on_effects_badge && !l.effects.items.is_empty() {
+                return MenuKind::Effects(*id);
+            }
             // #16777 measured visible, unlocked, unclipped rows and left every other state on today's
             // menu: the short one only where a pixel layer already had it. A Background's own
             // transparency and position locks are measured - its row stands in the table - so only a
@@ -682,6 +703,8 @@ pub(crate) const COLLAPSE_ALL: &str = "layersPanel:collapseAll";
 /// The group menus' Layer Cleanup, always greyed: the reference greys it on every group measured and PhotoCraft
 /// has no such command.
 pub(crate) const LAYER_CLEANUP: &str = "layersPanel:layerCleanup";
+/// The effects menu's Disable (Enable) Layer Effects: the Effects row's eye, run on the clicked layer (#18488).
+pub(crate) const EFFECTS_TOGGLE: &str = "layersPanel:effectsVisible";
 /// A vector mask thumbnail's entries: the engine command after the prefix, run on the clicked layer.
 pub(crate) const VECTOR_MASK: &str = "layersPanel:vectorMask:";
 pub(crate) const THUMB_SIZE: &str = "layersPanel:thumbs:";
@@ -743,6 +766,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                         RENAME => Some(true),
                         COLLAPSE_ALL => Some(app.session.is_enabled("layer.setExpanded")),
                         LAYER_CLEANUP => Some(false),
+                        EFFECTS_TOGGLE => Some(app.session.is_enabled("layer.setEffectsVisible")),
                         _ => None,
                     };
                     if let Some(enabled) = panel {
@@ -753,6 +777,9 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                         continue;
                     }
                     let enabled = !(on_set && crate::layer_menu_ui::single_layer_only(id)) && crate::menus::is_enabled(app, id);
+                    if !enabled && crate::layer_menu_ui::hidden_while_off(id) {
+                        continue;
+                    }
                     let label = if short_background && matches!(id, "layer.quickExportAsPng" | "layer.exportAs") {
                         crate::shortcuts::command_label(app, label, id)
                     } else {
@@ -859,7 +886,22 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 entry("layer.rasterize.vectorMask", tl!("Rasterize Vector Mask")).enabled(mask.enabled),
             ]
         }
-        MenuKind::Effects => commands(crate::layer_menu_ui::effects_entries(), false),
+        MenuKind::Effects(id) => {
+            let Some(l) = tree.layer(&id) else { return Vec::new() };
+            // The ten effects are check items, ticked when the layer has that effect.
+            let has = |kind: &str| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind);
+            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled), false)
+                .into_iter()
+                .map(|entry| {
+                    let kind =
+                        entry.value().and_then(|v| v.strip_prefix("layer.layerStyle.")).filter(|k| crate::layer_style::KINDS.iter().any(|(c, _)| c == k));
+                    match kind.map(has) {
+                        Some(on) => entry.checked(on),
+                        None => entry,
+                    }
+                })
+                .collect()
+        }
         MenuKind::Layer(id) => {
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             let background = tree.doc().is_background(id);
@@ -1087,7 +1129,8 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
         // A tile that fails to read shows zeros, and its pixels again once it reads, without moving its surface's
         // generation: the scratch read-error generation moves with both (#16252).
         let scratch = crate::scratch_reads::generation();
-        let revision = Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, scratch));
+        let area = crate::app::layer_thumb_area(self.doc, key.layer);
+        let revision = Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, (area.x0, area.y0, area.x1, area.y1), scratch));
         if matches!(key.kind, LayerThumbKind::Pixels | LayerThumbKind::FrameContent)
             && let Some(display) = l.surface().and_then(|surface| self.display_for(surface))
         {
@@ -1099,6 +1142,8 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
     fn render(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
         let Some(l) = self.source(key) else { return ThumbRender::Blank };
         let canvas = self.doc.bounds();
+        // A layer's own picture shows its artboard's board inside one; the masks show the canvas.
+        let area = crate::app::layer_thumb_area(self.doc, key.layer);
         let size = |r: photocraft_geom::Rect| craft::behavior::PixelSize::new(r.width().max(1), r.height().max(1));
         let gray = |surface: &photocraft_raster::Surface| {
             let mut v = [0.0f32; 1];
@@ -1125,15 +1170,15 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
                 LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Text(_) if key.kind == LayerThumbKind::Pixels => ThumbRender::Blank,
                 LayerContent::Fill(Fill::Solid(color)) => {
                     let rgba = crate::solid_fill_ui::thumbnail_color(self.app, self.doc.id, l.id, *color).to_rgba8();
-                    ThumbRender::Ready(thumb_image(size(canvas), request.side, |_, _| rgba))
+                    ThumbRender::Ready(thumb_image(size(area), request.side, |_, _| rgba))
                 }
                 LayerContent::Fill(f @ Fill::Gradient { .. }) => {
                     crate::gradient_ui::thumbnail_image(f, request.side).map_or(ThumbRender::Blank, ThumbRender::Ready)
                 }
-                LayerContent::Fill(_) => ThumbRender::Ready(thumb_image(size(canvas), request.side, |_, _| [128, 128, 128, 255])),
+                LayerContent::Fill(_) => ThumbRender::Ready(thumb_image(size(area), request.side, |_, _| [128, 128, 128, 255])),
                 _ => {
                     let Some(surface) = l.surface() else { return ThumbRender::Blank };
-                    let frame = crate::app::layer_thumb_frame(l, canvas, key.contents == ThumbContents::LayerBounds);
+                    let frame = crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds);
                     if let Some(display) = self.display_for(surface) {
                         return ThumbRender::Ready(display.render(surface, frame, request));
                     }
@@ -1162,6 +1207,10 @@ mod layers_vector_mask_menu_tests;
 #[cfg(test)]
 #[path = "indexed_background_name_tests.rs"]
 mod indexed_background_name_tests;
+
+#[cfg(test)]
+#[path = "layers_effects_menu_effect_entries_tests.rs"]
+mod layers_effects_menu_effect_entries_tests;
 
 #[cfg(test)]
 #[path = "layers_thumbnail_menu_tests.rs"]
