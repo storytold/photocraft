@@ -3,6 +3,10 @@
 //! object, which carries its opacity, blend mode, masks and style; a single layer replaces the
 //! smart object directly when those fold into it without changing the look. Smart filters are
 //! discarded (the result reports how many).
+//!
+//! On a scaled, rotated, skewed or distorted smart object the desktop app first asks whether to
+//! retain the transforms (#18468); `retainTransforms: false` unpacks the contents at their own
+//! size, unrotated, centred where the object sits. Without the parameter the transform is kept.
 
 use crate::color_cmds::ColorExt;
 use std::sync::Arc;
@@ -13,7 +17,7 @@ use photocraft_color::BlendMode;
 use photocraft_doc::{Document, Group, Knockout, Layer, LayerContent, LayerId, Metadata, SmartObject, SmartSource};
 use serde_json::{Value, json};
 
-use super::{authorize_source, authorized_source_bytes, decode_source, detach_psd, other, placement, shift_layer, smart};
+use super::{authorize_source, authorized_source_bytes, bad, decode_source, detach_psd, other, placement, shift_layer, smart, source_box};
 use crate::commands::layer_param;
 use crate::{EngineError, Result, Session};
 
@@ -66,12 +70,50 @@ fn embed_nested(meta: &Metadata, l: &mut Layer) {
     }
 }
 
+fn warped(sm: &SmartObject) -> bool {
+    sm.warp.as_ref().is_some_and(|w| !w.is_identity())
+}
+
+/// Whether the placement does more than move the contents: scaled, rotated, skewed, Distort or
+/// Perspective.
+fn transformed(sm: &SmartObject) -> bool {
+    let [a, b, c, d, ..] = sm.transform.m;
+    sm.perspective.is_some() || [a - 1.0, b, c, d - 1.0].iter().any(|v| v.abs() >= 1e-9)
+}
+
+/// Whether Convert to Layers on `layer` asks to retain the transforms: a smart object that is
+/// scaled, rotated, skewed or distorted. One that is only moved converts without asking; a warped
+/// one, or one whose contents can't be read (a missing linked file), is refused before any question.
+pub fn asks_to_retain_transforms(doc: &Document, layer: &Layer) -> bool {
+    matches!(&layer.content, LayerContent::Smart(sm)
+        if !warped(sm) && transformed(sm) && super::source_bytes(&doc.metadata, &sm.source).is_some())
+}
+
 /// Moves unpacked layers from source pixels to where the smart object placed them: an exact
 /// shift for whole-pixel moves, else its transform (type, shapes and nested smart objects stay
-/// live; Distort and Perspective need them rasterized, as Free Transform does).
-fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer]) -> Result<()> {
-    if sm.warp.as_ref().is_some_and(|w| !w.is_identity()) {
+/// live; Distort and Perspective need them rasterized, as Free Transform does). Without `retain`,
+/// a transformed object's contents keep their own size and only move, by whole pixels, so their
+/// centre lands on the average of the placement's four corners, as Reset Transform centres it.
+fn place(s: &Session, doc: &Document, sm: &SmartObject, layers: &mut [Layer], retain: bool) -> Result<()> {
+    if warped(sm) {
         return Err(other("a warped smart object can't be converted to layers; rasterize it instead (Layer › Smart Objects › Rasterize)"));
+    }
+    if !retain && transformed(sm) {
+        let [x0, y0, x1, y1] = source_box(doc, sm).ok_or_else(|| other("the smart object's contents are unavailable"))?;
+        let h = placement(sm);
+        let (mut sx, mut sy) = (0.0, 0.0);
+        for (u, v) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+            let (px, py) = h.apply(u, v);
+            sx += px;
+            sy += py;
+        }
+        let (dx, dy) = ((sx / 4.0 - (x0 + x1) / 2.0).round(), (sy / 4.0 - (y0 + y1) / 2.0).round());
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err(other("the smart object's placement is not a usable transform"));
+        }
+        // Saturating casts: a placement that far out moves the layers off any canvas either way.
+        layers.iter_mut().for_each(|l| shift_layer(l, dx as i32, dy as i32));
+        return Ok(());
     }
     let [a, b, c, d, e, f] = sm.transform.m;
     let whole = |v: f64| (v - v.round()).abs() < 1e-9;
@@ -180,13 +222,17 @@ fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
 
 pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    let retain = match p.get("retainTransforms") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| bad("layer.smartObjects.convertToLayers", "`retainTransforms` must be true or false"))?,
+    };
     let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
     let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let sm = smart(doc, id)?;
     let mut layers = contents(s, doc, sm, intent, bpc)?;
-    place(s, doc, sm, &mut layers)?;
+    place(s, doc, sm, &mut layers, retain)?;
     let discarded = sm.smart_filters.len();
     let out = unpacked(so, layers);
     let (new_id, group) = (out.id, out.is_group());
@@ -231,3 +277,7 @@ fn check_destination_shapes(
 #[cfg(test)]
 #[path = "contents_unpack_history_names_tests.rs"]
 mod contents_unpack_history_names_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_transforms_tests.rs"]
+mod convert_to_layers_transforms_tests;
