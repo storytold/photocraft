@@ -102,9 +102,6 @@ fn language_label(ctx: &egui::Context, native: &str, code: &str) -> String {
     if can_draw { native.to_string() } else { code.to_string() }
 }
 
-/// The order RAW Defaults lists its color spaces in; a space not named here comes last.
-const RAW_SPACE_ORDER: [&str; 4] = ["adobeRgb", "displayP3", "proPhoto", "srgb"];
-
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
 pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
@@ -126,10 +123,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
-                let mut labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
-                if path == "rawDefaults.colorSpace" {
-                    labelled.sort_by_key(|(id, _)| RAW_SPACE_ORDER.iter().position(|o| o == id).unwrap_or(usize::MAX));
-                }
+                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
                 let refs: Vec<(&str, &str)> = labelled.iter().map(|(id, label)| (*id, label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some((lo, hi)) = prefs::range(&path) {
@@ -213,6 +207,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
     tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
     // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
+    tweak(&mut rules, "rawDefaults.colorSpace", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
