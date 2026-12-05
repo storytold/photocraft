@@ -1872,6 +1872,9 @@ impl Preferences {
         check_value(path, &value)?;
         let mut root = self.to_json();
         set_path(&mut root, path, value)?;
+        if path == "saveFormats" || path.starts_with("saveFormats.") {
+            save_formats::validate_input_shape(&root["saveFormats"]).map_err(|e| format!("invalid value for `{path}`: {e}"))?;
+        }
         let mut next: Preferences = serde_json::from_value(root).map_err(|e| format!("invalid value for `{path}`: {e}"))?;
         if let Some(theme) = legacy_theme {
             next.interface.set_legacy_theme(&theme)?;
