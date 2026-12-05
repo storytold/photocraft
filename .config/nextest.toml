@@ -89,10 +89,18 @@ threads-required = "num-test-threads"
 # The agent link tests start a link over a fresh folder, so it creates its token file. On Windows
 # craft-libs makes that file through whoami and PowerShell and gives up after 10 s, and on a
 # loaded runner PowerShell alone took longer: nothing listened and all three failed (#19378).
-# Each runs alone there; no case or limit changes.
+# Each runs alone there; no case or limit changes. The list names the tests that build their app
+# with `linked_app`; the module's other tests start no link and keep running in parallel. A new
+# test that starts a link is added here.
 [[profile.ci.overrides]]
 platform = 'cfg(target_os = "windows")'
-filter = 'package(photocraft-ui-egui) & test(/^prefs::prefs_ui::agents_tests::/)'
+filter = '''
+  package(photocraft-ui-egui) & (
+    test(=prefs::prefs_ui::agents_tests::preferences_start_and_stop_the_agent_link_and_the_policy_follows) |
+    test(=prefs::prefs_ui::agents_tests::with_the_flag_the_launcher_switch_alone_turns_the_agent_link_on_and_off) |
+    test(=prefs::prefs_ui::agents_tests::without_the_flag_the_launcher_switch_means_nothing)
+  )
+'''
 threads-required = "num-test-threads"
 
 # Keep phase timings for the remaining expensive Windows GPU regressions visible. This does
