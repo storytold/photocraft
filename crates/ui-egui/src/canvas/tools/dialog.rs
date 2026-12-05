@@ -81,9 +81,10 @@ impl CanvasTool for DialogTool<'_> {
             && cx.rect.contains(pointer.pos)
             && cx.space().is_some_and(|space| self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard())));
         if pointer.button == PointerButton::Secondary {
-            // The secondary press is let through to the canvas menu only under the Eyedropper, whose menu holds the
-            // sampling options. Under any other tool it would open that tool's menu behind the modal picker.
-            let eyedropper = self.scope.with_app(|app| app.ui.tool == Tool::Eyedropper);
+            // The secondary press on the image is let through to the canvas menu only under the foreground or
+            // background picker's Eyedropper, whose menu holds the sampling options (#19715). Under any other tool it
+            // would open that tool's menu behind the modal picker; a dialog's picker (Fill) keeps it blocked.
+            let eyedropper = self.scope.with_app(|app| app.ui.tool == Tool::Eyedropper && canvas_input::tool_color_picker(app));
             return if sampled_pasteboard || !eyedropper { ToolAction::Done } else { ToolAction::Ignored };
         }
         let (pick, mods) = (self.pick, pointer.mods);

@@ -162,6 +162,13 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     crate::tool_memory::ended_by_tool(app);
 }
 
+/// Is the armed dropper the foreground or background Color Picker's (not a dialog's, like Fill's)?
+pub(crate) fn tool_color_picker(app: &PhotocraftApp) -> bool {
+    app.dialog_dropper
+        .as_ref()
+        .is_some_and(|(dialog, _)| matches!(crate::color_picker_ui::target(app, *dialog), Some(PickTarget::Foreground | PickTarget::Background)))
+}
+
 /// The Color Picker keeps its canvas open. Renew the app's extra button from the dialog pass, even while the canvas
 /// replays. The sampler joins it to the same canvas only while the Picker is the top modal.
 fn pass_pasteboard_secondary(app: &PhotocraftApp) {
@@ -314,6 +321,11 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "color_picker_pasteboard_sample_tests.rs"]
 mod color_picker_pasteboard_sample_tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "color_picker_canvas_right_click_tests.rs"]
+mod color_picker_canvas_right_click_tests;
 
 /// A press at `at` with a parameter dialog's eyedropper armed. Replace Color keeps its click order in the dialog
 /// (`mods` add or subtract a sample), every other dialog takes the colour under its request key.
