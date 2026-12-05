@@ -1251,7 +1251,9 @@ fn presets_delete(s: &mut Session, p: &Value) -> Result<Value> {
 /// Overwrite an existing preset with the current brush (or the current brush plus a `brush`
 /// patch), in place: no new preset, the position, name and group stay. The preset defaults to the
 /// one the current brush was picked from. A built-in that is updated becomes the user's preset
-/// (built-ins regenerate with their factory settings).
+/// (built-ins regenerate with their factory settings). `toolSettings` sets whether picking the
+/// preset brings back its mode, opacity, flow and pressure buttons; without it the preset keeps
+/// its capture, which the result reports (#20093).
 fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.update";
     let name = match p.get("name").filter(|v| !v.is_null()) {
@@ -1268,9 +1270,10 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))?;
     pr.brush = brush;
     pr.builtin = false;
-    let (name, group) = (pr.name.clone(), pr.group.clone());
+    pr.captures.tool_settings = flag(p, "toolSettings", pr.captures.tool_settings);
+    let (name, group, tool_settings) = (pr.name.clone(), pr.group.clone(), pr.captures.tool_settings);
     s.brush_presets_changed();
-    Ok(json!({ "name": name, "group": group }))
+    Ok(json!({ "name": name, "group": group, "toolSettings": tool_settings }))
 }
 
 /// Mark a preset as the one the current brush was picked from. The tip grids' click copies only
@@ -1720,7 +1723,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "brush.presets.update",
             "Update Brush Preset",
-            r##"{"name":string?=the preset the current brush was picked from,"brush":{…BrushSettings}?=current brush}"##,
+            r##"{"name":string?=the preset the current brush was picked from,"brush":{…BrushSettings}?=current brush,"toolSettings":bool?=the preset's own (true: picking it restores the mode, opacity, flow and pressure buttons; the result says which applies)}"##,
             always,
             presets_update,
             true
@@ -1947,5 +1950,20 @@ mod preset_tool_options_tests {
         let b = &s.tools.brush;
         assert_eq!((b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity), (photocraft_color::BlendMode::Multiply, 0.5, 0.6, true, false));
         assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+
+    #[test]
+    fn updating_a_built_in_with_tool_settings_brings_its_opacity_back_on_pick() {
+        let mut s = crate::session();
+        s.execute("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        s.execute("tools.setBrush", json!({"opacity": 0.5})).unwrap();
+        let r = s.execute("brush.presets.update", json!({})).unwrap();
+        assert_eq!(r["toolSettings"], false, "without the flag a built-in keeps not capturing tool options, and says so");
+        let r = s.execute("brush.presets.update", json!({"toolSettings": true})).unwrap();
+        assert_eq!(r["toolSettings"], true);
+        s.execute("tools.setBrush", json!({"preset": "Hard Round"})).unwrap();
+        s.execute("tools.setBrush", json!({"opacity": 0.9})).unwrap();
+        s.execute("tools.setBrush", json!({"preset": "Chalk"})).unwrap();
+        assert_eq!(s.tools.brush.opacity, 0.5);
     }
 }
