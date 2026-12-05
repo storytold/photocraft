@@ -71,6 +71,9 @@ pub fn previews(doc: &Document) -> SaveOptions {
 /// read while they were rendered: the previews may then hold placeholder pixels, and the
 /// bundle's own scratch checks only cover reads made after it starts.
 fn native_options(doc: &Document, opts: &ExportOptions) -> Result<SaveOptions, AutomationError> {
+    if opts.strip_exif {
+        return Err(photocraft_io::IoError::Unsupported("EXIF removal requires a flat raster output format".into()).into());
+    }
     doc.scratch_health().map_err(AutomationError::Io)?;
     let generation = photocraft_raster::spill::read_error_generation();
     let mut out = previews(doc);
