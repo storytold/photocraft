@@ -19,7 +19,7 @@ fn ids(app: &PhotocraftApp) -> Vec<Option<String>> {
     panel_rows(app)
         .into_iter()
         .filter_map(|row| match row {
-            PanelRow::Command(c) => Some(Some(c.id.clone())),
+            PanelRow::Command(c) | PanelRow::Shortcut(c, _) => Some(Some(c.id.clone())),
             PanelRow::Separator => Some(None),
             _ => None,
         })

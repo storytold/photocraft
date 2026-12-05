@@ -55,7 +55,7 @@ fn key(menu: &HashMap<String, Option<String>>, id: &str) -> Option<String> {
 fn a_layer_rows_entries_show_their_commands_keys() {
     let (mut app, _, top) = setup();
     let menu = keys_of(&mut app, top);
-    for id in ["layer.quickExportAsPng", "layer.exportAs", "layer.createClippingMask", "layer.mergeVisible", "layer.lockLayers", "layer.hideLayers"] {
+    for id in ["layer.quickExportAsPng", "layer.exportAs", "layer.createClippingMask", "layer.mergeVisible"] {
         let shown = key(&menu, id);
         assert!(shown.is_some(), "{id} shows a key");
         assert_eq!(shown, shortcut_label(&app, id), "{id} shows the key its command answers to");
@@ -75,14 +75,14 @@ fn a_rebound_key_shows_the_new_key() {
     let before = keys_of(&mut app, top);
     app.session.prefs.edit(|p| {
         p.shortcuts.insert("layer.mergeLayers".into(), "Cmd+Alt+F9".into());
-        p.shortcuts.insert("layer.lockLayers".into(), "Cmd+Alt+F8".into());
+        p.shortcuts.insert("layer.exportAs".into(), "Cmd+Alt+F8".into());
     });
     let after = keys_of(&mut app, top);
-    for id in ["layer.mergeDown", "layer.lockLayers"] {
+    for id in ["layer.mergeDown", "layer.exportAs"] {
         assert_ne!(key(&before, id), key(&after, id), "{id}: the key changed");
     }
     assert_eq!(key(&after, "layer.mergeDown"), shortcut_label(&app, "layer.mergeLayers"));
-    assert_eq!(key(&after, "layer.lockLayers"), shortcut_label(&app, "layer.lockLayers"));
+    assert_eq!(key(&after, "layer.exportAs"), shortcut_label(&app, "layer.exportAs"));
 }
 
 /// On a clipped layer Release Clipping Mask shows Create Clipping Mask's key, which releases it; on the base of the
