@@ -264,6 +264,10 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
         return Err(tl!("Find a match before changing it").into());
     }
     let mut params = serde_json::to_value(fields).map_err(|err| err.to_string())?;
+    // The command has no `ignoreAccents` until #14663, and it refuses unknown parameters.
+    if let Some(map) = params.as_object_mut() {
+        map.remove("ignoreAccents");
+    }
     params["action"] = json!(action.command());
     if !fields.all_layers {
         params["layer"] = json!(window.layer.ok_or("no layer was selected when Find and Replace Text opened")?.0);
