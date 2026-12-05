@@ -147,7 +147,10 @@ fn frame_from_layers_menu_and_named_row_requests_open_before_a_single_confirmed_
     app.run("file.new", json!({"width":600,"height":400})).unwrap();
     app.run("shape.create", json!({"kind":"rect","rect":[200,60,80,60],"fill":"#e07020"})).unwrap();
     app.run("layer.setProps", json!({"name":"Rect"})).unwrap();
+    // Single shape layers take Convert to Frame; this menu exercise needs eligible pixel layers.
+    app.run("layer.rasterize.shape", json!({})).unwrap();
     app.run("shape.create", json!({"kind":"rect","rect":[300,200,120,60],"fill":"#2040e0"})).unwrap();
+    app.run("layer.rasterize.shape", json!({})).unwrap();
     let selected = app.session.active().unwrap().active_layer.unwrap();
     let before = history(&app);
     let menu_label = crate::menus::menu_rows(&app).into_iter().find(|row| row.command.id == FROM_LAYERS).unwrap().label;
