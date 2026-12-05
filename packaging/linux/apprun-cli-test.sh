@@ -13,6 +13,10 @@ printf '[Desktop Entry]\nType=Application\nName=PhotoCraft\nExec=photocraft %%F\
   >"$app_dir/usr/share/applications/ai.storyteller.photocraft.desktop"
 cat >"$app_dir/usr/bin/photocraft" <<'EOF'
 #!/bin/sh
+if [ "${1-}" = --launch-profile ] && [ "${PHOTOCRAFT_CONFIG_DIR+x}" = x ]; then
+  printf 'nightly configuration override rejected\n' >&2
+  exit 38
+fi
 printf 'gui\n'
 for arg do printf '<%s>\n' "$arg"; done
 EOF
@@ -23,6 +27,10 @@ case "${1:-}" in
     IFS= read -r request
     printf '%s\n' "$request"
     printf 'cli stderr\n' >&2
+    ;;
+  --launch-desktop)
+    printf '<%s>\n' "${PHOTOCRAFT_CONFIG_DIR-unset}"
+    ARGV0="$APPIMAGE" exec "$TEST_NIGHTLY_APPRUN"
     ;;
   --exit-37) exit 37 ;;
   --settings) printf '<%s>\n' "${PHOTOCRAFT_CONFIG_DIR-unset}" ;;
@@ -92,6 +100,20 @@ expected=$'gui\n<--launch-profile>\n<nightly-v1>\n<--profile-root>\n'"<$XDG_DATA
 [[ "$out" = "$expected" ]] || fail "nightly GUI profile or arguments changed: $out"
 out="$("$app_dir/AppRun" --version)"
 [[ "$out" = $'gui\n<--version>' ]] || fail "nightly GUI version route changed: $out"
+# Stand in for the CLI starting the original AppImage with its inherited environment.
+export TEST_NIGHTLY_APPRUN="$app_dir/AppRun"
+out="$("$app_dir/AppRun" --cli --launch-desktop)" || fail "nightly CLI could not relaunch the GUI"
+expected="<$XDG_DATA_HOME/photocraft-nightly>"$'\ngui\n<--launch-profile>\n<nightly-v1>\n<--profile-root>\n'"<$XDG_DATA_HOME/photocraft-nightly>"$'\n<-->'
+[[ "$out" = "$expected" ]] || fail "nightly CLI and relaunched GUI use different profiles: $out"
+out="$(ARGV0=./photocraft-cli "$app_dir/AppRun" --launch-desktop)" || fail "nightly CLI alias could not relaunch the GUI"
+[[ "$out" = "$expected" ]] || fail "nightly CLI alias and relaunched GUI use different profiles: $out"
+status=0
+PHOTOCRAFT_CONFIG_DIR='' "$app_dir/AppRun" >/dev/null 2>"$test_dir/stderr" || status=$?
+[[ "$status" = 38 ]] || fail "an explicit GUI settings override bypassed nightly validation"
+status=0
+PHOTOCRAFT_CONFIG_DIR="$test_dir/custom" "$app_dir/AppRun" --cli --launch-desktop >"$test_dir/custom-out" 2>"$test_dir/stderr" || status=$?
+[[ "$status" = 38 ]] || fail "a custom CLI profile silently launched the default desktop profile"
+[[ "$(cat "$test_dir/custom-out")" = "<$test_dir/custom>" ]] || fail "the CLI lost its custom settings"
 [[ ! -e "$XDG_DATA_HOME" ]] || fail "nightly AppImage performed desktop integration"
 
 # Both launchers must fail visibly if an AppImage is missing the CLI binary.
