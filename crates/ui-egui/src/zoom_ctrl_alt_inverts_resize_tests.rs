@@ -7,18 +7,8 @@ use egui::{Event, InputState, Key, Modifiers};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::document_windows::{invert_resize_for_ctrl_alt_zoom, wants_wrap};
+use crate::canvas::document_windows::invert_resize_for_ctrl_alt_zoom;
 use crate::input::shortcut_dispatch::{command_rows, overrides};
-use crate::state::View;
-
-/// A view at `zoom`, asking for Fit Screen or Fill Screen when `fit` / `fill`.
-fn view(zoom: f32, fit: bool, fill: bool) -> View {
-    let pending = [(fit, ViewCommands::FitOnScreen), (fill, ViewCommands::FillScreen)]
-        .into_iter()
-        .filter_map(|(asked, command)| asked.then_some(craft::ui::canvas::ViewRequest::Place(command)))
-        .collect();
-    View { zoom, pending, ..View::default() }
-}
 
 fn key(key: Key, modifiers: Modifiers) -> Event {
     Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
@@ -28,18 +18,6 @@ fn input_with(events: Vec<Event>) -> InputState {
     let mut input = InputState::default();
     input.events = events;
     input
-}
-
-#[test]
-fn ctrl_alt_zoom_inverts_whether_a_zoom_wraps_the_window() {
-    let before = view(1.0, false, false);
-    let after = view(2.0, false, false);
-    // Preference on: a plain zoom wraps; Ctrl+Alt keeps the window size.
-    assert!(wants_wrap(true, &before, &after));
-    assert!(!wants_wrap(true ^ true, &before, &after));
-    // Preference off: a plain zoom keeps the size; Ctrl+Alt wraps.
-    assert!(!wants_wrap(false, &before, &after));
-    assert!(wants_wrap(false ^ true, &before, &after));
 }
 
 #[test]
@@ -76,16 +54,34 @@ fn ctrl_alt_zoom_bindings_reach_zoom_in_and_zoom_out() {
     assert!(zoom_out.iter().any(|bound| bound == "Cmd+Alt+-"), "Zoom Out missing Cmd+Alt+-: {zoom_out:?}");
 }
 
+/// Presses `modifiers` + `=` in an app with a floating 400x300 document and Resize Windows to Fit set to
+/// `preference`; returns the stored preference and the zoom afterwards. The harness has no OS window, so the
+/// window's wrap itself cannot be observed here; the key route and the preference can.
+fn press_zoom_in(preference: bool, modifiers: Modifiers) -> (bool, f32) {
+    let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.session.prefs.edit(|p| p.general.zoom_resizes_windows = preference);
+        app.run("file.new", json!({"width": 400, "height": 300, "name": "floating"})).unwrap();
+        app.sync_views();
+        app
+    });
+    harness.run_steps(6);
+    let ctx = harness.ctx.clone();
+    let document = serde_json::to_value(harness.state().session.documents()[0].doc.id).unwrap();
+    crate::menus::invoke(harness.state_mut(), &ctx, "window.arrange.floatInWindow", json!({"document": document})).unwrap();
+    harness.run_steps(6);
+    harness.key_press_modifiers(modifiers, Key::Equals);
+    harness.run_steps(10);
+    (harness.state().session.prefs().general.zoom_resizes_windows, harness.state().ui.views[0].zoom)
+}
+
 #[test]
-fn inverting_a_zoom_leaves_the_resize_preference_unchanged() {
-    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 800, "height": 1200})).unwrap();
-    app.session.prefs.edit(|p| p.general.zoom_resizes_windows = true);
-    assert!(app.session.prefs().general.zoom_resizes_windows);
-    // The wrap path XORs a one-shot invert; it must not write the preference.
-    let _ = wants_wrap(app.session.prefs().general.zoom_resizes_windows ^ true, &view(1.0, false, false), &view(2.0, false, false));
-    assert!(app.session.prefs().general.zoom_resizes_windows, "Ctrl+Alt zoom must not flip the stored preference");
-    app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
-    let _ = wants_wrap(app.session.prefs().general.zoom_resizes_windows ^ true, &view(1.0, false, false), &view(2.0, false, false));
-    assert!(!app.session.prefs().general.zoom_resizes_windows);
+fn ctrl_alt_zoom_in_on_a_floating_window_zooms_and_leaves_the_preference() {
+    let ctrl_alt = Modifiers { command: true, alt: true, ..Modifiers::NONE };
+    for preference in [true, false] {
+        let (stored, zoom) = press_zoom_in(preference, ctrl_alt);
+        assert!(zoom > 1.0, "Ctrl+Alt+= zooms in with the preference {preference}");
+        assert_eq!(stored, preference, "Ctrl+Alt+= must not write the stored preference");
+    }
 }
