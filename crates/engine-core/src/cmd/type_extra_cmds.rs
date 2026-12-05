@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, explicit_layer, layer_param};
 use crate::type_cmds::{
-    check_text_unlocked, format_targets, has_format_target, is_auto_named, layer_name, refresh_at, replace_text, style_paragraphs, style_range, typed_name,
-    with_text_targets,
+    apply_char_props, check_text_unlocked, format_targets, has_format_target, is_auto_named, layer_name, refresh_at, replace_text, style_paragraphs,
+    style_range, typed_name, with_text_targets,
 };
 use crate::{EngineError, Result, Session};
 
@@ -1006,6 +1006,9 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
     }
     // The state is named after what ran: the fonts of a map, or all of them (#18324).
     let name = if all { "Replace All Missing Fonts" } else { "Replace Fonts" };
+    // Choosing a face clears the old weight axis. Clear the italic and slant axes too so
+    // they cannot override the replacement's upright face.
+    let regular = json!({"fontStyle": "Regular", "variations": {"ital": null, "slnt": null}});
     let mut n = 0;
     s.edit(name, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
@@ -1020,10 +1023,10 @@ fn replace_fonts(s: &mut Session, map: &serde_json::Map<String, Value>, all: boo
                         style_font_missing(&mut engine.fonts, &r.style)
                     };
                     if missing_run && let Some(to) = pick(&r.style.font_family) {
-                        style_range(t, at, at + r.len, &|st| {
-                            st.font_family = to.clone();
-                            st.postscript_name = None;
-                        });
+                        let mut style = r.style;
+                        style.font_family = to;
+                        apply_char_props(&mut style, &regular);
+                        style_range(t, at, at + r.len, &|st| st.clone_from(&style));
                         changed = true;
                     }
                     at += r.len;
@@ -1238,6 +1241,10 @@ mod anti_alias_history_tests;
 #[cfg(test)]
 #[path = "type_missing_fonts_history_tests.rs"]
 mod missing_fonts_history_tests;
+
+#[cfg(test)]
+#[path = "type_missing_fonts_style_tests.rs"]
+mod missing_fonts_style_tests;
 
 #[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]
