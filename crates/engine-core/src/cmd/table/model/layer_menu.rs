@@ -5,6 +5,8 @@ use crate::cmd::{
 };
 use photocraft_color::BlendMode;
 
+mod replace_adjustment;
+
 /// Layer menu, first run: new layers and groups to the solid color fill layer.
 pub fn specs_before_gradient() -> Vec<CommandSpec> {
     [creation(), duplication(), deletion_and_selection(), order_and_clipping(), masks(), merging(), solid_color_fill()].into_iter().flatten().collect()
@@ -12,7 +14,7 @@ pub fn specs_before_gradient() -> Vec<CommandSpec> {
 
 /// Layer menu, last run: adjustment layers, move and translate.
 pub fn specs_after_gradient() -> Vec<CommandSpec> {
-    [adjustments(), placement()].into_iter().flatten().collect()
+    [adjustments(), vec![replace_adjustment::spec()], placement()].into_iter().flatten().collect()
 }
 
 /// New layers and groups, and grouping the selected layers.
@@ -57,7 +59,7 @@ fn creation() -> Vec<CommandSpec> {
             ["Layer"],
             Some("Cmd+G"),
             r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts collapsed)"##,
-            has_layer,
+            crate::layer_multi_cmds::can_group_layers,
             crate::layer_multi_cmds::group_layers
         ),
     ]

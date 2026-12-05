@@ -749,7 +749,7 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
 
 fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {
     // Installed profiles scan OS and user directories even without a request path.
-    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.installedProfiles" | "view.proofSetup") {
+    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles" | "view.proofSetup") {
         return true;
     }
     // New Document skips exact `working` and `none`; the other working aliases resolve
@@ -799,12 +799,15 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "plugin.install"
         | "swatches.import"
         | "style.presets.importAsl"
-        | "layer.layerStyle.contours.load" => {
+        | "layer.layerStyle.contours.load"
+        | "curves.presets.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" => params.get("path").is_some(),
+        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" => {
+            params.get("path").is_some()
+        }
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())

@@ -168,7 +168,7 @@ pub(crate) fn bicubic(t: f64) -> [f64; 4] {
 /// The result has the same format as `src`, with alpha added if `src` had none; pixels outside
 /// the warped quad are transparent.
 pub fn warp_surface(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, None, &Interrupt::NONE, false)
+    warp(src, src_rect, h, interp, None, &Interrupt::NONE, false, None)
 }
 
 /// [`warp_surface`] reporting progress per destination tile; `Ok(None)` once `ctl` is cancelled.
@@ -179,7 +179,7 @@ pub fn warp_surface_with(
     interp: Interp,
     ctl: &Interrupt,
 ) -> Result<Option<Surface>, photocraft_raster::AllocationError> {
-    let out = warp(src, src_rect, h, interp, None, ctl, false)?;
+    let out = warp(src, src_rect, h, interp, None, ctl, false, None)?;
     Ok((!ctl.cancelled()).then_some(out))
 }
 
@@ -187,7 +187,7 @@ pub fn warp_surface_with(
 /// `clip` even when part of the source lies at or beyond the map's horizon (a Perspective Crop of a
 /// layer that reaches far past the crop quad), which would make the full warped extent unbounded.
 pub fn warp_surface_clipped(src: &Surface, src_rect: Rect, h: &Homography, interp: Interp, clip: Rect) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, false)
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, false, None)
 }
 
 /// Perspective Crop's clipped warp. Bilinear reductions average the source pixels covered by each
@@ -199,7 +199,21 @@ pub fn warp_surface_clipped_for_crop(
     interp: Interp,
     clip: Rect,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
-    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, true)
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, true, None)
+}
+
+/// [`warp_surface_clipped_for_crop`] for a layer of a document whose canvas is `canvas`: the Bicubic
+/// pre-reduction repeats the canvas edge instead of fading into transparency there, as Image Size's
+/// [`crate::resample::resize_surface_in_canvas`] does (#18072).
+pub fn warp_surface_clipped_for_crop_in_canvas(
+    src: &Surface,
+    src_rect: Rect,
+    h: &Homography,
+    interp: Interp,
+    clip: Rect,
+    canvas: Rect,
+) -> Result<Surface, photocraft_raster::AllocationError> {
+    warp(src, src_rect, h, interp, Some(clip), &Interrupt::NONE, true, Some(canvas))
 }
 
 /// Is `q` (TL, TR, BR, BL) a usable Perspective Crop quad: finite, strictly convex with every
@@ -552,6 +566,7 @@ fn sample_crop_bilinear(plan: CropBilinearPlan, at: &impl Fn(i32, i32, usize) ->
 }
 
 /// A cancelled `ctl` skips the remaining tiles; the caller discards the result.
+#[allow(clippy::too_many_arguments)] // one argument per warp mode; every entry point passes its own
 fn warp(
     src: &Surface,
     src_rect: Rect,
@@ -560,6 +575,7 @@ fn warp(
     clip: Option<Rect>,
     ctl: &Interrupt,
     crop_bilinear: bool,
+    canvas: Option<Rect>,
 ) -> Result<Surface, photocraft_raster::AllocationError> {
     let crop_bilinear = crop_bilinear && interp == Interp::Bilinear;
     let mut fmt = src.format();
@@ -592,7 +608,13 @@ fn warp(
     // Perspective Crop's Bilinear reduction is averaged per output pixel below.
     if interp == Interp::Bicubic && scale < 0.999 && scale > 0.0 {
         let f = scale.max(1.0 / 64.0);
-        reduced = resize_surface(src, f, f, Resample::Bicubic);
+        // With the document's canvas, the pre-reduction repeats its edge instead of mixing in the
+        // default pixel, so a quad that touches the canvas keeps its edge colour and opacity (#18072);
+        // without one (a layer on its own) the outside stays transparent as before.
+        reduced = match canvas {
+            Some(c) => crate::resample::resize_surface_in_canvas(src, f, f, Resample::Bicubic, c),
+            None => resize_surface(src, f, f, Resample::Bicubic),
+        };
         src = &reduced;
         h = h.mul(&Homography([1.0 / f, 0.0, 0.0, 0.0, 1.0 / f, 0.0, 0.0, 0.0, 1.0]));
         src_rect = crate::resample::scaled_rect(src_rect, f, f);

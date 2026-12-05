@@ -6,17 +6,32 @@
 //! as it was.
 //!
 //! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names), so `ui.inspect` reads it and
-//! `ui.dialog.set` changes it. Dragging rows and groups between the lists is #14618. The rail's "…" button keeps the
-//! Edit Toolbar drawer.
+//! `ui.dialog.set` changes it. The rail's "…" button keeps the Edit Toolbar drawer.
+//!
+//! Drag and drop (#14618): the lists are the framework's `List`s. A tool row dropped on the line between two rows of a
+//! group joins that group there; dropped on any other line it becomes a one-tool group there; within a list or across
+//! to the other one, into an empty list too. The room under a group's last row (the rule between groups, the blank band
+//! under the last group) drags the whole group, which lands only between groups. A group a move empties goes, so the
+//! only tool of a group moves its group. While dragging, a see-through copy of the row or group follows the pointer, a
+//! dragged group's rows draw dimmed and the insertion line marks the drop; nothing changes until the drop, and nothing
+//! is stored until Done. The `move` field makes the same moves over the control channel (`Move::from_json`).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use craft::ui::contract::{Bind, Show as _};
+use craft::behavior::{DisplayOrder, EditEvent, ItemSource};
+use craft::ui::contract::{
+    Bind, CollectionEvent, DragScope, DropAt, DropKind, DropPlace, ListDrag, ReorderRule, RowPreview, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _,
+};
 use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
-use craft::ui::display::Icon;
+use craft::ui::display::Text;
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::list::{List, ListRow, RowInk};
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::drag;
 use craft::ui::runtime::env::Label;
 use craft::ui::sections::{DialogRole, FooterButton};
 use egui::RichText;
@@ -68,6 +83,20 @@ impl ToolLists {
 /// What a row shows besides its icon: the tool's translated name and its current letter.
 type Rows = Arc<HashMap<Tool, (String, String)>>;
 
+/// The row height the first pass assumes, before the lists have drawn a row to measure.
+const FIRST_ROW_HEIGHT: f32 = 24.0;
+
+/// Where the height a list row took last pass is kept.
+fn row_height_id() -> egui::Id {
+    egui::Id::unique("customize-toolbar-row-height")
+}
+
+/// How many rows fit `height`, by the row height the lists drew last pass; at least four.
+fn shown_rows(ctx: &egui::Context, height: f32) -> u16 {
+    let row = ctx.data(|data| data.get_temp::<f32>(row_height_id())).filter(|row| *row > 0.0).unwrap_or(FIRST_ROW_HEIGHT);
+    (height / row).floor().clamp(4.0, f32::from(u16::MAX)) as u16
+}
+
 /// The open Customize Toolbar dialog.
 pub(crate) struct CustomizeToolbarDialog {
     lists: ToolLists,
@@ -84,41 +113,455 @@ fn parse_groups(field: &str, value: Value) -> Result<Vec<Vec<String>>, String> {
     serde_json::from_value(value).map_err(|e| format!("`{field}` must be a list of tool groups, each a list of tool names: {e}"))
 }
 
-/// One list: its title over a scrolling column of framed groups.
-fn list(ui: &mut egui::Ui, title: &str, groups: &[Vec<String>], rows: &Rows, dimmed: bool, salt: &str, height: f32) {
-    let t = Tokens::get(ui.ctx());
-    ui.vertical(|ui| {
-        ui.label(RichText::new(tl!(title)).color(t.text).strong());
-        egui::Frame::new().stroke(egui::Stroke::new(1.0, t.field_border)).inner_margin(6.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical().id_salt(salt).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
-                for group in groups {
-                    egui::Frame::new().stroke(egui::Stroke::new(1.0, t.card_border)).corner_radius(3.0).inner_margin(4.0).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        for name in group {
-                            let Some(tool) = Tool::from_name(name) else { continue };
-                            let Some((text, letter)) = rows.get(&tool) else { continue };
-                            row(ui, tool, text, letter, dimmed);
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
-            });
-        });
-    });
+/// One of the dialog's two lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Toolbar,
+    Extras,
 }
 
-/// A row: the tool's icon, its name, and its current letter at the end.
-fn row(ui: &mut egui::Ui, tool: Tool, text: &str, letter: &str, dimmed: bool) {
-    let t = Tokens::get(ui.ctx());
-    let color = if dimmed { t.text_dim } else { t.text };
-    ui.horizontal(|ui| {
-        Icon::new(IconSpec::svg(crate::icons::tool_icon(tool))).show(ui);
-        ui.label(RichText::new(text).color(color));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(letter).color(color));
+impl Side {
+    fn of_name(name: &str) -> Option<Side> {
+        match name {
+            "toolbar" => Some(Side::Toolbar),
+            "extras" => Some(Side::Extras),
+            _ => None,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Side::Toolbar => "Toolbar",
+            Side::Extras => "Extra Tools",
+        }
+    }
+}
+
+/// What a drag or a `move` picks up, by tool name: that tool, or the whole group it is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Grab {
+    Tool(String),
+    Group(String),
+}
+
+/// Where a move lands in a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Into the group `group`, before its entry `index` (its length: after the last).
+    Into { group: usize, index: usize },
+    /// A group of its own before the group `before` (the list's group count: after the last group).
+    Between(usize),
+}
+
+/// Where a drag picked its tool up: the list, the group and the entry (for a group, the entry of the tool naming it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Source {
+    pub(crate) side: Side,
+    pub(crate) group: usize,
+    pub(crate) index: usize,
+}
+
+/// One move: what, to which list, where. Drags and the `move` field both end here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Move {
+    pub(crate) grab: Grab,
+    pub(crate) to: Side,
+    pub(crate) place: Place,
+    /// Where a drag picked the tool up; `None` for the `move` field, which finds the tool by name. The lists set over
+    /// the control channel may hold a tool twice, and a drag moves the row it took, not the first of that name.
+    pub(crate) from: Option<Source>,
+}
+
+impl Move {
+    /// The `move` field's value: `{"tool": NAME}` or `{"group": NAME}` (the group that tool is in); `"to"`: `"toolbar"`
+    /// or `"extras"`; and either `"into": [group, index]` (join that group before that entry) or `"before": group` (a
+    /// group of its own before that group; the list's group count puts it last).
+    fn from_json(value: &Value) -> Result<Move, String> {
+        // A selector that is there must be a tool name: a stray `"group": 42` beside `"tool"` is refused, not ignored.
+        let selector = |key: &str| match value.get(key) {
+            None => Ok(None),
+            Some(Value::String(name)) => Ok(Some(name.clone())),
+            Some(other) => Err(format!("field `move`: `{key}` takes a tool name, not {other}")),
+        };
+        let grab = match (selector("tool")?, selector("group")?) {
+            (Some(tool), None) => Grab::Tool(tool),
+            (None, Some(tool)) => Grab::Group(tool),
+            _ => return Err("field `move` names either a `tool` or a `group` (by one of its tools)".into()),
+        };
+        let to = value.get("to").and_then(Value::as_str).and_then(Side::of_name).ok_or("field `move` needs `to`: \"toolbar\" or \"extras\"")?;
+        let position = |value: &Value| value.as_u64().and_then(|n| usize::try_from(n).ok());
+        let place = match (value.get("into"), value.get("before")) {
+            (Some(into), None) => match into.as_array().map(|pair| pair.iter().map(position).collect::<Option<Vec<_>>>()) {
+                Some(Some(pair)) if pair.len() == 2 => Place::Into { group: pair[0], index: pair[1] },
+                _ => return Err("field `move`: `into` takes [group, index]".into()),
+            },
+            (None, Some(before)) => Place::Between(position(before).ok_or("field `move`: `before` takes a group position")?),
+            _ => return Err("field `move` needs either `into` or `before`".into()),
+        };
+        Ok(Move { grab, to, place, from: None })
+    }
+}
+
+/// Whether two names in the lists name the same tool.
+fn same_tool(a: &str, b: &str) -> bool {
+    a == b || matches!((Tool::from_name(a), Tool::from_name(b)), (Some(a), Some(b)) if a == b)
+}
+
+impl ToolLists {
+    fn side(&self, side: Side) -> &Vec<Vec<String>> {
+        match side {
+            Side::Toolbar => &self.toolbar,
+            Side::Extras => &self.extras,
+        }
+    }
+
+    /// Makes `mv`; an error says why it cannot be made and changes nothing. A group lands only between groups. The
+    /// group a move empties goes; a group that was empty before stays.
+    pub(crate) fn apply(&mut self, mv: &Move) -> Result<(), String> {
+        let Move { grab, to, place, from } = mv;
+        let (Grab::Tool(name) | Grab::Group(name)) = grab;
+        if matches!((grab, place), (Grab::Group(_), Place::Into { .. })) {
+            return Err("a group lands only between groups".into());
+        }
+        let found = match from {
+            Some(Source { side, group, index }) => {
+                let there = self.side(*side).get(*group).and_then(|tools| tools.get(*index)).is_some_and(|tool| same_tool(tool, name));
+                there.then_some((*side, *group, *index))
+            }
+            None => [Side::Toolbar, Side::Extras].into_iter().find_map(|side| {
+                self.side(side)
+                    .iter()
+                    .enumerate()
+                    .find_map(|(group, tools)| tools.iter().position(|tool| same_tool(tool, name)).map(|index| (side, group, index)))
+            }),
+        };
+        let Some((from, group, index)) = found else {
+            return Err(match from {
+                Some(_) => format!("`{name}` is no longer where the drag picked it up"),
+                None => format!("`{name}` is in neither list"),
+            });
+        };
+        let fits = match *place {
+            Place::Into { group, index } => self.side(*to).get(group).is_some_and(|tools| index <= tools.len()),
+            Place::Between(before) => before <= self.side(*to).len(),
+        };
+        if !fits {
+            return Err(format!("{place:?} is outside the {} list", to.title()));
+        }
+        // The moved entries leave a `None` behind, so every position stays put until they have landed; then the marks
+        // go, and with them a group that holds nothing else.
+        let marked = |groups: &[Vec<String>]| -> Vec<Vec<Option<String>>> { groups.iter().map(|tools| tools.iter().cloned().map(Some).collect()).collect() };
+        let mut sides = [marked(&self.toolbar), marked(&self.extras)];
+        let at = |side: Side| usize::from(side == Side::Extras);
+        let moved: Vec<Option<String>> = match grab {
+            Grab::Tool(_) => vec![sides[at(from)][group][index].take()],
+            Grab::Group(_) => sides[at(from)][group].iter_mut().map(Option::take).collect(),
+        };
+        let target = &mut sides[at(*to)];
+        match *place {
+            Place::Into { group, index } => {
+                target[group].splice(index..index, moved);
+            }
+            Place::Between(before) => target.insert(before, moved),
+        }
+        let sweep = |groups: Vec<Vec<Option<String>>>| -> Vec<Vec<String>> {
+            groups
+                .into_iter()
+                .filter(|tools| tools.is_empty() || tools.iter().any(Option::is_some))
+                .map(|tools| tools.into_iter().flatten().collect())
+                .collect()
+        };
+        let [toolbar, extras] = sides;
+        self.toolbar = sweep(toolbar);
+        self.extras = sweep(extras);
+        Ok(())
+    }
+}
+
+/// One entry of a list: a tool row, or the room under a group's last row (the rule before the next group, a blank band
+/// under the last group), which drags the whole group. Positions are those in the list's groups.
+#[derive(Clone, Copy, Debug)]
+enum Entry {
+    Tool {
+        group: usize,
+        index: usize,
+        tool: Tool,
+    },
+    Foot {
+        group: usize,
+        last: bool,
+    },
+    /// The one blank row of a list with no tools, which takes no press: the framework's list takes a drop from
+    /// another list only over a row that senses the pointer (not over a spacer, nor in an empty list), so an empty list
+    /// keeps a row to drop on.
+    Empty,
+}
+
+/// A list's groups as rows, keyed by position, each group followed by its foot. Names that are no tool are left out.
+struct Entries {
+    entries: Vec<Entry>,
+    /// The list's group count, shown or not.
+    groups: usize,
+}
+
+impl Entries {
+    fn of(groups: &[Vec<String>]) -> Self {
+        let mut entries = Vec::new();
+        for (at, group) in groups.iter().enumerate() {
+            let before = entries.len();
+            entries.extend(group.iter().enumerate().filter_map(|(index, name)| Tool::from_name(name).map(|tool| Entry::Tool { group: at, index, tool })));
+            if entries.len() > before {
+                entries.push(Entry::Foot { group: at, last: false });
+            }
+        }
+        match entries.last_mut() {
+            Some(Entry::Foot { last, .. }) => *last = true,
+            _ => entries.push(Entry::Empty),
+        }
+        Entries { entries, groups: groups.len() }
+    }
+
+    /// What a drag of the row at `at` picks up, with the group and entry it sits at: its tool, or for a group's foot the
+    /// group (named by its first tool).
+    fn grab(&self, at: usize, groups: &[Vec<String>]) -> Option<(Grab, usize, usize)> {
+        let name = |group: usize, index: usize| groups.get(group)?.get(index).cloned();
+        match *self.entries.get(at)? {
+            Entry::Tool { group, index, .. } => name(group, index).map(|name| (Grab::Tool(name), group, index)),
+            Entry::Empty => None,
+            Entry::Foot { group, .. } => self.entries.iter().find_map(|entry| match *entry {
+                Entry::Tool { group: of, index, .. } if of == group => name(group, index).map(|name| (Grab::Group(name), group, index)),
+                _ => None,
+            }),
+        }
+    }
+
+    /// Where a drop on the line before row `insert` lands: between two rows of one group it joins that group there; on
+    /// any other line (a group's top or foot, either end of the list) it is a group of its own.
+    fn place(&self, insert: usize) -> Place {
+        let above = insert.checked_sub(1).and_then(|at| self.entries.get(at));
+        match (above, self.entries.get(insert)) {
+            (Some(Entry::Tool { group: of, .. }), Some(&Entry::Tool { group, index, .. })) if *of == group => Place::Into { group, index },
+            (_, Some(&Entry::Tool { group, .. })) => Place::Between(group),
+            (_, Some(&Entry::Foot { group, .. })) => Place::Between(group + 1),
+            (_, Some(Entry::Empty)) => Place::Between(0),
+            (_, None) => Place::Between(self.groups),
+        }
+    }
+
+    /// The rows of the tools a drag from group `group`, entry `index` picks up: that row for a tool, the whole group for
+    /// a group.
+    fn of_grab(&self, grab: &Grab, (group, index): (usize, usize)) -> Vec<usize> {
+        (0..self.entries.len())
+            .filter(|&at| match (self.entries[at], grab) {
+                (Entry::Tool { group: of, index: entry, .. }, Grab::Tool(_)) => (of, entry) == (group, index),
+                (Entry::Tool { group: of, .. }, Grab::Group(_)) => of == group,
+                _ => false,
+            })
+            .collect()
+    }
+}
+
+impl DisplayOrder<usize> for Entries {
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.entries.len()).then_some(*key)
+    }
+
+    fn is_section(&self, at: usize) -> bool {
+        matches!(self.entries.get(at), Some(Entry::Foot { .. }))
+    }
+
+    fn enabled(&self, at: usize) -> bool {
+        !matches!(self.entries.get(at), Some(Entry::Empty))
+    }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        match self.entries.get(at)? {
+            Entry::Tool { tool, .. } => Some(Cow::Borrowed(name(*tool))),
+            Entry::Foot { .. } | Entry::Empty => None,
+        }
+    }
+}
+
+impl ItemSource<usize> for Entries {}
+
+/// The tool's name as the dialog lists it: its label without " Tool" ("Rectangular Marquee").
+fn name(tool: Tool) -> &'static str {
+    tool.label().trim_end_matches(" Tool")
+}
+
+/// What a row drag carries, for the other list to take.
+#[derive(Clone, Debug)]
+struct Carried {
+    from: Side,
+    /// The row the drag started on.
+    row: usize,
+    /// The group and entry the drag picked up.
+    at: (usize, usize),
+    grab: Grab,
+}
+
+/// Where a list keeps the drag it started last, for the move the framework reports a pass after the release, when the
+/// drag is over.
+fn held_id(side: Side) -> egui::Id {
+    egui::Id::unique(match side {
+        Side::Toolbar => "customize-toolbar-held-toolbar",
+        Side::Extras => "customize-toolbar-held-extras",
+    })
+}
+
+/// A tool row as the lists draw it: the tool's icon, name and letter.
+fn tool_row(tool: Tool, rows: &Rows, ink: RowInk) -> ListRow<'static> {
+    let (text, letter) = rows.get(&tool).cloned().unwrap_or_else(|| (name(tool).to_string(), String::new()));
+    let mut row = ListRow::new(label(&text)).icon(IconSpec::svg(crate::icons::tool_icon(tool)));
+    if !letter.is_empty() {
+        row = row.trailing(label(&letter));
+    }
+    row.ink(ink)
+}
+
+/// One list: its title over its rows; the move a drag dropped on it asks for.
+fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, shown_rows: u16) -> Option<Move> {
+    let title = tl!(side.title());
+    Text::new(label(title)).show(ui);
+    let shown = Entries::of(groups);
+    let carried = drag::active::<Carried>(ui.ctx()).filter(|carried| carried.from == side);
+    // What the drag picked up, kept past its end: a control-channel edit during the drag can put another tool in its
+    // row, and the move must name the tool the drag took, which `apply` then finds where it was or refuses.
+    if let Some(carried) = carried.as_deref() {
+        ui.ctx().data_mut(|data| data.insert_temp(held_id(side), carried.clone()));
+    }
+    let held = carried.as_deref().cloned().or_else(|| ui.ctx().data(|data| data.get_temp::<Carried>(held_id(side))));
+    // The group being dragged out of this list draws dimmed until the drop.
+    let dragged = match carried.as_deref() {
+        Some(Carried { grab: grab @ Grab::Group(_), at, .. }) => shown.of_grab(grab, *at),
+        _ => Vec::new(),
+    };
+    let ink = |at: usize| match side {
+        _ if dragged.contains(&at) => RowInk::Dimmed,
+        Side::Extras => RowInk::Muted,
+        Side::Toolbar => RowInk::Normal,
+    };
+    let grabs: Vec<Option<(Grab, usize, usize)>> = (0..shown.entries.len()).map(|at| shown.grab(at, groups)).collect();
+    let grab_at = |row: usize| grabs.get(row).and_then(Option::as_ref);
+    let source = |group: usize, index: usize| Some(Source { side, group, index });
+    let payloads = grabs.clone();
+    // A tool lands on any line, a group only between groups.
+    let lands = |grab: Option<&Grab>, insert: usize| match grab {
+        Some(Grab::Group(_)) => matches!(shown.place(insert), Place::Between(_)),
+        Some(Grab::Tool(_)) => true,
+        None => false,
+    };
+    // The line the list's own drag is over this pass, with the dragged row, as its drop test saw it.
+    let over = std::cell::Cell::new(None);
+    let out = List::<usize>::new(label(title))
+        .min_rows(shown_rows)
+        .max_rows(shown_rows)
+        // Entries are keyed by position, so a selection would stay on the place a moved row left: the lists select nothing.
+        .select(SelectMode::None)
+        .drag_scope(DragScope::Grabbed)
+        .drag_preview(RowPreview::None)
+        .reorder(ReorderRule::new())
+        .can_drag(|key| grabs.get(*key).is_some_and(Option::is_some))
+        .accepts(|drag: &ListDrag<usize>, _, insert| {
+            let takes = lands(grab_at(drag.grabbed).map(|(grab, ..)| grab), insert);
+            if takes {
+                over.set(Some((drag.grabbed, insert)));
+            }
+            takes
+        })
+        .drag_payload(move |drag: &ListDrag<usize>| {
+            payloads.get(drag.grabbed).cloned().flatten().map(|(grab, group, index)| Carried { from: side, row: drag.grabbed, at: (group, index), grab })
+        })
+        .takes_drop(DropKind::new(DropPlace::Between, |carried: &Carried, at: &DropAt<usize>| match at {
+            DropAt::Gap { insert, .. } => carried.from != side && lands(Some(&carried.grab), *insert),
+            _ => false,
+        }))
+        .show_items(ui, &shown, &mut |key, _| match shown.entries.get(*key) {
+            Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, ink(*key)),
+            Some(Entry::Empty) => ListRow::new(Label::Empty),
+            Some(Entry::Foot { last: true, .. }) => ListRow::spacer(),
+            _ => ListRow::separator(),
         });
+    if let Some(row) = out.shown.iter().find(|row| matches!(shown.entries.get(row.key), Some(Entry::Tool { .. }))) {
+        let height = row.rect.height();
+        ui.ctx().data_mut(|data| data.insert_temp(row_height_id(), height));
+    }
+    if let Some(carried) = carried.as_deref() {
+        let tools: Vec<(Tool, egui::Rect)> = shown
+            .of_grab(&carried.grab, carried.at)
+            .into_iter()
+            .filter_map(|at| match (shown.entries[at], out.shown.iter().find(|row| row.key == at)) {
+                (Entry::Tool { tool, .. }, Some(row)) => Some((tool, row.rect)),
+                _ => None,
+            })
+            .collect();
+        ghost(ui, &tools, rows, if side == Side::Extras { RowInk::Muted } else { RowInk::Normal });
+    }
+    let moved = out.events.into_iter().find_map(|event| match event {
+        CollectionEvent::Reorder(EditEvent::Set { after, .. }) => {
+            let from = after.keys.first().copied()?;
+            // `to` counts the rows without the moved one; the line it was dropped on counts it.
+            let insert = if after.to >= from { after.to + 1 } else { after.to };
+            // A drag's move names what the drag took; a key move (no drag) takes the row as it is.
+            let (grab, group, index) = match held.as_ref().filter(|held| held.row == after.key) {
+                Some(held) => (held.grab.clone(), held.at.0, held.at.1),
+                None => grab_at(after.key)?.clone(),
+            };
+            Some(Move { grab, to: side, place: shown.place(insert), from: source(group, index) })
+        }
+        CollectionEvent::Dropped { at: DropAt::Gap { insert, .. }, payload, .. } => {
+            let carried = payload.get::<Carried>()?;
+            let (group, index) = carried.at;
+            Some(Move { grab: carried.grab.clone(), to: side, place: shown.place(insert), from: Some(Source { side: carried.from, group, index }) })
+        }
+        _ => None,
     });
+    // The framework takes a drop on the line just above or below the dragged row for no move and reports nothing (it
+    // reports a real move a pass after the release). There a tool at its group's edge leaves the group as a group of its
+    // own; for the only tool of a group that changes nothing, which `apply` leaves as it is.
+    let moved = moved.or_else(|| {
+        let released = ui.input(|input| input.pointer.primary_released());
+        let beside = |&(grabbed, insert): &(usize, usize)| insert == grabbed || insert == grabbed + 1;
+        let (grabbed, insert) = over.get().filter(|spot| released && carried.is_some() && beside(spot))?;
+        let held = held.as_ref().filter(|held| held.row == grabbed)?;
+        let (grab, (group, index)) = (held.grab.clone(), held.at);
+        let place = shown.place(insert);
+        matches!((&grab, place), (Grab::Tool(_), Place::Between(_))).then(|| Move { grab, to: side, place, from: source(group, index) })
+    });
+    // A drag that has made its move is done with.
+    if moved.is_some() && carried.is_none() {
+        ui.ctx().data_mut(|data| data.remove::<Carried>(held_id(side)));
+    }
+    moved
+}
+
+/// A see-through copy of the dragged rows (`tools`, with where the list shows them) as the list draws them, moved with
+/// the pointer from where the drag started, so it stays under the pointer where it was grabbed.
+fn ghost(ui: &egui::Ui, tools: &[(Tool, egui::Rect)], rows: &Rows, ink: RowInk) {
+    let ctx = ui.ctx();
+    let (Some(pointer), Some(origin)) = ctx.input(|input| (input.pointer.latest_pos(), input.pointer.press_origin())) else { return };
+    let Some(source) = tools.iter().map(|(_, rect)| *rect).reduce(egui::Rect::union) else { return };
+    let copy = Entries { entries: tools.iter().map(|&(tool, _)| Entry::Tool { group: 0, index: 0, tool }).collect(), groups: 1 };
+    egui::Area::new(egui::Id::unique("customize-toolbar-drag-copy"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(source.min + (pointer - origin))
+        .show(ctx, |ui| {
+            ui.set_width(source.width());
+            ui.multiply_opacity(0.5);
+            List::<usize>::new(label(tl!("Dragged tools"))).select(SelectMode::None).show_items(ui, &copy, &mut |key, _| match copy.entries.get(*key) {
+                Some(&Entry::Tool { tool, .. }) => tool_row(tool, rows, ink),
+                _ => ListRow::spacer(),
+            });
+        });
 }
 
 impl StackDialog for CustomizeToolbarDialog {
@@ -147,14 +590,24 @@ impl StackDialog for CustomizeToolbarDialog {
                 ui.set_width(640.0);
                 ui.add(egui::Label::new(RichText::new(tl!(HELP)).color(t.text)).wrap());
                 ui.add_space(8.0);
-                let width = (ui.available_width() - 12.0) / 2.0;
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui(egui::vec2(width, height + 40.0), |ui| list(ui, "Toolbar", &lists.toolbar, rows, false, "customize-toolbar-list", height));
-                    ui.add_space(12.0);
-                    ui.allocate_ui(egui::vec2(width, height + 40.0), |ui| {
-                        list(ui, "Extra Tools", &lists.extras, rows, true, "customize-toolbar-extras", height)
-                    });
+                // As many rows as the height leaves room for, by the row height the lists drew last pass.
+                let shown_rows = shown_rows(ui.ctx(), height);
+                // The two lists share the width evenly, so an empty Extra Tools list stands as wide as the Toolbar list
+                // and takes drops; sized from their rows they would shrink to their names, and an empty one to nothing.
+                let mut dropped = None;
+                Row::new().fill().show(ui, |ui, _| {
+                    for (side, groups) in [(Side::Toolbar, &lists.toolbar), (Side::Extras, &lists.extras)] {
+                        Stack::new().fill().show(ui, |ui, _| {
+                            if let Some(mv) = list(ui, side, groups, rows, shown_rows) {
+                                dropped = Some(mv);
+                            }
+                        });
+                    }
                 });
+                if let Some(mv) = dropped {
+                    // A drop the lists offered always fits the lists it was offered on.
+                    let _ = lists.apply(&mv);
+                }
                 true
             });
         match shown.picked {
@@ -185,6 +638,7 @@ impl StackDialog for CustomizeToolbarDialog {
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         match field {
+            "move" => self.lists.apply(&Move::from_json(&value)?)?,
             "toolbar" => self.lists.toolbar = parse_groups(field, value)?,
             "extras" => self.lists.extras = parse_groups(field, value)?,
             _ => return Err(format!("the Customize Toolbar dialog has no field `{field}`")),
@@ -223,3 +677,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 #[cfg(test)]
 #[path = "../../customize_toolbar_dialog_tests.rs"]
 mod customize_toolbar_dialog_tests;
+
+#[cfg(test)]
+#[path = "../../customize_toolbar_drag_drop_tests.rs"]
+mod customize_toolbar_drag_drop_tests;
