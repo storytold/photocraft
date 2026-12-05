@@ -5,8 +5,8 @@
 //! default button, Enter) commits the two lists with `edit.toolbar`, Cancel (Esc, the title bar's ×) leaves the toolbar
 //! as it was.
 //!
-//! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names), so `ui.inspect` reads it and
-//! `ui.dialog.set` changes it. The rail's "…" button and the Edit Toolbar row of its flyout open this dialog too.
+//! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names) and `restored` (Restore
+//! Defaults was pressed, so Done also turns every Show flag on), so `ui.inspect` reads it and `ui.dialog.set` changes it. The rail's "…" button and the Edit Toolbar row of its flyout open this dialog too.
 //!
 //! Drag and drop (#14618): the lists are the framework's `List`s. A tool row dropped on the line between two rows of a
 //! group joins that group there; dropped on any other line it becomes a one-tool group there; within a list or across
@@ -843,7 +843,9 @@ impl StackDialog for CustomizeToolbarDialog {
     fn json_fields(&self) -> Option<Value> {
         let letters: serde_json::Map<String, Value> =
             Tool::ALL.into_iter().map(|tool| (format!("{tool:?}"), json!(self.letters.get(&tool).map_or("", String::as_str)))).collect();
-        Some(json!({"__command": "edit.toolbar", "toolbar": self.lists.toolbar, "extras": self.lists.extras, "letters": letters}))
+        Some(
+            json!({"__command": "edit.toolbar", "toolbar": self.lists.toolbar, "extras": self.lists.extras, "restored": self.lists.restored, "letters": letters}),
+        )
     }
 
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
@@ -851,6 +853,7 @@ impl StackDialog for CustomizeToolbarDialog {
             "move" => self.lists.apply(&Move::from_json(&value)?)?,
             "toolbar" => self.lists.toolbar = parse_groups(field, value)?,
             "extras" => self.lists.extras = parse_groups(field, value)?,
+            "restored" => self.lists.restored = value.as_bool().ok_or("`restored` is true or false")?,
             // Each tool's letter as the editor commits it; one refused letter changes none of them.
             "letters" => {
                 let Value::Object(letters) = value else { return Err("`letters` maps tool names to a letter, or \"\" for none".to_string()) };

@@ -20,7 +20,6 @@ use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::ToolbarCustomization;
 use std::sync::Arc;
 
-use super::tool_commands;
 use crate::app::framework::{SourceStates, derived_states};
 
 #[cfg(test)]
