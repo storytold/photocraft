@@ -128,3 +128,30 @@ fn point_type_mask_preview_follows_a_transform_drag_before_it_is_applied() {
         assert!(moved.x0 > before.x0 && moved.y0 > before.y0, "{mode:?}: the cutout moved with the preview: {before:?} -> {moved:?}");
     }
 }
+
+/// The mask preview tags each transform step's key; damage between steps, and from the untransformed mask
+/// preview, still resolves to the text's area instead of forcing a full canvas read.
+#[test]
+fn point_type_mask_preview_transform_steps_keep_bounded_damage() {
+    let mut app = app(ColorMode::Indexed, Tool::Type);
+    click(&mut app, 80.0, 120.0, Modifiers::NONE);
+    type_text(&mut app, "Hi");
+    let (_, base) = crate::canvas::display_doc(&mut app, 0);
+    let quad = crate::type_transform::frame(&mut app).unwrap().state.quad;
+    let (x, y) = ((quad[0].x + quad[2].x) / 2.0, (quad[0].y + quad[2].y) / 2.0);
+    let command = Modifiers { command: true, ctrl: true, ..Modifiers::NONE };
+    tool_event(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, command);
+    tool_event(&mut app, ToolEvent::Move { x: x + 40.0, y, pressure: 1.0 }, command);
+    let (_, first) = crate::canvas::display_doc(&mut app, 0);
+    tool_event(&mut app, ToolEvent::Move { x: x + 80.0, y, pressure: 1.0 }, command);
+    let (_, second) = crate::canvas::display_doc(&mut app, 0);
+    assert!(base != first && first != second);
+
+    let st = &app.session.documents()[0];
+    let (doc, revision, canvas) = (st.doc.id, st.revision, photocraft_geom::Rect::from_size(st.doc.size));
+    for (before, after) in [(base, first), (first, second)] {
+        let damage = crate::type_transform::damage(&app, doc, revision, before, after).expect("the step's damage resolves");
+        let area = |r: photocraft_geom::Rect| u64::from(r.width()) * u64::from(r.height());
+        assert!(!damage.is_empty() && area(damage) < area(canvas), "{damage:?} of {canvas:?}");
+    }
+}

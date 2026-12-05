@@ -116,6 +116,16 @@ fn type_edit_preview(app: &mut PhotocraftApp, idx: usize) -> Option<(std::sync::
         .or_else(|| crate::type_box_preview::display_doc(app, idx))
 }
 
+/// Set on a type edit preview's key when the Type Mask preview hides the working layer in it, so the
+/// memo and textures tell it from the same preview with the layer shown. Type transform preview keys stay below it,
+/// so clearing it gives the preview's own key back for their damage lookup.
+pub(crate) const TYPE_MASK_PREVIEW: u64 = 1 << 54;
+
+/// Key of the Type Mask preview's document with no type edit preview: the session document, working layer hidden.
+pub(crate) fn type_mask_base_key(layer: photocraft_doc::LayerId) -> u64 {
+    (1 << 52) | (layer.0 & ((1 << 40) - 1))
+}
+
 /// [`display_doc`] with the gradient `live` a tool proposes this pass. Nothing is kept for the next pass.
 pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LiveProposal<'_>) -> (std::sync::Arc<Document>, u64) {
     if let Some(shown) = crate::frame_tool::display_doc(app, idx) {
@@ -126,10 +136,9 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
         // composite hides the working layer, so commits and the document retain its visibility.
         // A transform, font, box or colour preview of the edit is built first and the layer hidden
         // in it, so the tint follows the preview before it is applied (#20797).
-        let base = (1 << 52) | (layer.0 & ((1 << 40) - 1));
         let (snapshot, key) = match type_edit_preview(app, idx) {
-            Some((doc, preview)) => (doc, egui::Id::unique(("type mask preview", preview, layer.0)).value() | 1),
-            None => (app.session.documents()[idx].doc.clone(), base),
+            Some((doc, preview)) => (doc, preview ^ TYPE_MASK_PREVIEW),
+            None => (app.session.documents()[idx].doc.clone(), type_mask_base_key(layer)),
         };
         if let Some(doc) = memo_display(app, &snapshot, key, || {
             let mut shown = (*snapshot).clone();

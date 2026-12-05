@@ -415,7 +415,15 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 
 pub(crate) fn damage(app: &PhotocraftApp, doc: DocId, revision: u64, before: u64, after: u64) -> Option<Rect> {
     let p = app.type_transform_preview.as_ref().filter(|p| p.document == doc && p.revision == revision)?;
-    let area = |key| if key == 0 { Some(p.original_area) } else { p.areas.iter().find(|(k, _)| *k == key).map(|(_, r)| *r) };
+    // Under the Type Mask preview the shown keys carry its tag, and its base key stands for the session document.
+    let mask_base = app.ui.text_edit.as_ref().map(|e| crate::canvas::type_mask_base_key(LayerId(e.layer)));
+    let area = |key: u64| {
+        if key == 0 || Some(key) == mask_base {
+            return Some(p.original_area);
+        }
+        let key = key & !crate::canvas::TYPE_MASK_PREVIEW;
+        p.areas.iter().find(|(k, _)| *k == key).map(|(_, r)| *r)
+    };
     Some(area(before)?.union(&area(after)?))
 }
 
