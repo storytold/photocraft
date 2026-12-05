@@ -116,6 +116,8 @@ pub struct OpenPreview {
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
+    /// The file policy of the request that opened the preview, including across later frames.
+    source_authorize: Option<crate::services::AutomationAuthorizeFn>,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
     /// A layer with a style: its pixels composited with the style as the box has them now,
@@ -157,6 +159,7 @@ impl OpenPreview {
             doc,
             textures,
             opacity: 1.0,
+            source_authorize: None,
             above: None,
             styled: None,
             split: None,
@@ -196,7 +199,7 @@ struct Several {
 /// Preview preparation can outlive the automation request that opened the box. Respect the
 /// session's file access policy whenever a preview needs to read a linked source.
 fn preview_authorization(app: &PhotocraftApp) -> Option<crate::services::AutomationAuthorizeFn> {
-    app.session.authorize.or(app.session.automation_gate).or(app.services.automation_authorize)
+    app.session.authorize.or_else(|| if app.automation_input { app.session.automation_gate.or(app.services.automation_authorize) } else { None })
 }
 
 impl Several {

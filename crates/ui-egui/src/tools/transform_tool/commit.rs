@@ -426,6 +426,7 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.
     if let Some(sv) = pv.several.as_mut() {
+        let authorize = pv.source_authorize.or(authorize);
         let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || Several::shown(&st.doc, &sv.ids, &sv.lifted));
         if now.layers != sv.moving.layers {
             sv.moving = now;

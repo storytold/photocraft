@@ -128,3 +128,16 @@ fn a_missing_link_retains_its_last_rendering_during_preview() {
     cancel(&mut app);
     assert!(!smart(&app, id).smart_filters.is_empty());
 }
+
+#[test]
+fn a_filter_that_moves_all_pixels_off_canvas_still_has_a_preview() {
+    let mut app = app_with_square(80, Rect::new(16, 16, 36, 36));
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let id = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("filter.other.offset", json!({"horizontal": 80, "undefinedAreas": "transparent"})).unwrap();
+    assert!(smart(&app, id).cache.as_ref().unwrap().content_bounds().is_empty());
+
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED);
+}

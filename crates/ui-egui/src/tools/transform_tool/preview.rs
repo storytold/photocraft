@@ -120,10 +120,14 @@ pub(crate) fn read_mask(surface: &photocraft_raster::Surface, b: photocraft_geom
     PreviewMask::new(values, density)
 }
 
+pub(super) fn has_rendered_smart_filters(smart: &photocraft_doc::SmartObject) -> bool {
+    smart.filters_enabled && smart.smart_filters.iter().any(|filter| filter.visible)
+}
+
 /// Replace the smart-filter result only in the temporary layer drawn by Free Transform.
 pub(super) fn use_unfiltered_smart_pixels(doc: &Document, layer: &mut photocraft_doc::Layer) -> Option<photocraft_geom::Rect> {
     let LayerContent::Smart(smart) = &mut layer.content else { return None };
-    if !smart.filters_enabled || !smart.smart_filters.iter().any(|filter| filter.visible) {
+    if !has_rendered_smart_filters(smart) {
         return None;
     }
     // A missing linked source can still have a usable cached image. Keep that cache if there
