@@ -106,4 +106,6 @@ fn a_remembered_place_outside_a_smaller_window_is_pulled_back_inside() {
     let shown = picker(&h, &title);
     assert!(shown.min.x >= 0.0 && shown.min.y >= 0.0 && shown.max.x <= window.x + 1.0 && shown.max.y <= window.y + 1.0, "{shown:?} in {window:?}");
     assert!((shown.size() - moved.size()).length() < 1.0, "pulling the picker back keeps its size");
+    // Pulled back from the remembered place, not opened at the default one: it stays against the edges it crossed.
+    assert!(shown.max.x > window.x - 20.0 && shown.max.y > window.y - 20.0, "the picker stays near the remembered place: {shown:?} in {window:?}");
 }
