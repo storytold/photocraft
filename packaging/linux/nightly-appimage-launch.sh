@@ -1,7 +1,7 @@
 #!/bin/sh
 # An extracted or integrated nightly AppImage also uses the nightly launch profile.
 set -eu
-APPDIR="$(CDPATH= cd -- "$(dirname -- "$(readlink -f "$0")")" && pwd)"
+APPDIR="$(dirname -- "$(readlink -f -- "$0")")"
 
 run_cli() {
   # Match the nightly distro wrappers. An explicitly empty override disables settings.
