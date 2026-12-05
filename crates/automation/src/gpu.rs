@@ -10,6 +10,13 @@ use photocraft_io::{BandRenderer, IoError, RenderBand, RenderError};
 use crate::AutomationError;
 
 /// Headless GPU renderer implementing [`BandRenderer`] with device and compositor reuse.
+///
+/// Renders run on the caller's thread (an export or conversion job), never the drawing
+/// thread's. That is safe on an exclusive backend (GL) because every device call made here
+/// goes through a gated `photocraft-gpu` entry point: the compositor build in `ensure_init`,
+/// `render`/`render_bands` and the cache drops, all of which serialize against a pipeline
+/// build compiling elsewhere (see `photocraft_gpu::device_calls`). The context is this
+/// renderer's own windowless device, separate from the app's window device.
 pub struct GpuRenderer {
     context: Option<Arc<NativeContext>>,
     compositor: Option<Compositor>,

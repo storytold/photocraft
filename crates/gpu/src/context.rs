@@ -119,13 +119,19 @@ impl NativeContext {
             log::info!("GPU native context: selected adapter '{}' ({:?}, {:?})", info.name, info.backend, info.device_type);
 
             let limits = adapter.limits();
-            let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("pc_headless_gpu"),
-                required_features: wgpu::Features::empty(),
-                required_limits: limits.clone(),
-                ..Default::default()
-            }))
-            .map_err(|e| GpuContextError::RequestDevice(format!("request_device failed for '{}': {e}", info.name)))?;
+            // Device creation calls the adapter on this init thread; once the backend is known
+            // it takes the gate ([`device_calls`]) like every other off-thread device call, so
+            // creating a headless context cannot race a build compiling in the same process.
+            let (device, queue) = {
+                let _calls = crate::device_calls::device_calls(info.backend);
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("pc_headless_gpu"),
+                    required_features: wgpu::Features::empty(),
+                    required_limits: limits.clone(),
+                    ..Default::default()
+                }))
+                .map_err(|e| GpuContextError::RequestDevice(format!("request_device failed for '{}': {e}", info.name)))?
+            };
 
             let health = DeviceHealth::watch(&device);
             let acc_format = Compositor::preferred_acc_format(&adapter);

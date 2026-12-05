@@ -53,6 +53,10 @@ pub fn render_to_vec_stats(
     doc: &Document,
     rect: Rect,
 ) -> Result<(Vec<[f32; 4]>, Stats), Unsupported> {
+    // The readback's buffer creation, mapping and polls are device calls on the caller's
+    // thread (an export's, typically), so the whole readback takes the gate
+    // ([`device_calls`]) — nested inside `Compositor::render`'s own take of it.
+    let _calls = crate::device_calls::device_calls(device.adapter_info().backend);
     let rect = rect.intersect(&doc.bounds());
     let mut staging: Vec<(Rect, wgpu::Buffer, u32)> = Vec::new();
     let mut bpp = 16u32;
@@ -218,6 +222,12 @@ where
         // another band, instead of finding out only after the next device wait.
         ctl.check().map_err(|_| ReadbackError::Cancelled)?;
 
+        // One band at a time under the gate ([`device_calls`]): this band's render, staging,
+        // mapping and poll are device calls on the caller's thread, and an export must not
+        // race a pipeline build compiling beside it — released before the sink runs, so a
+        // build is never held up by an export's whole document.
+        let _calls = crate::device_calls::device_calls(device.adapter_info().backend);
+
         let mut staging: Vec<(Rect, wgpu::Buffer, u32)> = Vec::new();
         let mut accumulated_staging: u64 = 0;
         let mut alloc_err: Option<ReadbackError<E>> = None;
@@ -368,6 +378,7 @@ where
         }
         drop(staging);
 
+        drop(_calls);
         sink(band_rect, band_pixels).map_err(ReadbackError::Sink)?;
         y = y1;
     }

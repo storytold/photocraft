@@ -41,6 +41,17 @@ fn classify_build_diagnostic(diagnostic: &str) -> BuildFailureKind {
     if diagnostic.contains("X3507") { BuildFailureKind::DeterministicShaderCompilation } else { BuildFailureKind::TransientOrUnknown }
 }
 
+impl Drop for Compositor {
+    /// Dropping the cached textures and pipelines calls the device (`glDelete*` on GL), so a
+    /// compositor dropped on an export thread takes [`device_calls`] first and holds it while
+    /// its fields drop: a build compiling on another thread holds the context lock for seconds,
+    /// and a drop that waited on it past the lock's one-second timeout would panic beside it
+    /// and abort the process (#7331). The guard lives in the last field, which drops last.
+    fn drop(&mut self) {
+        self._drop_calls = crate::device_calls::device_calls(self.backend);
+    }
+}
+
 impl Compositor {
     /// Create a compositor with the default accumulation format ([`ACC_FORMAT`]).
     pub fn new(device: &wgpu::Device) -> Self {
@@ -151,7 +162,7 @@ impl Compositor {
         let dummy = Tex::new(device, "pc_compose_dummy", 1, 1, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING).view;
         let kit = Kit { pipelines, bgl0, bgl1, dummy };
         let effect_maps = if gl { EffectMaps::GlBackend } else { EffectMaps::Built };
-        Self::from_kit(kit, device.limits().max_texture_dimension_2d, acc_format, effect_maps)
+        Self::from_kit(kit, device.limits().max_texture_dimension_2d, acc_format, effect_maps, device.adapter_info().backend)
     }
 
     /// Test hook: how many of the compositor's pipelines have been built so far (shared with its
@@ -165,12 +176,12 @@ impl Compositor {
     /// Texture caches, budgets, focus and timing start at their defaults; no document state is
     /// shared. Render with the same device and queue as this compositor.
     pub fn sibling(&self) -> Self {
-        let mut sibling = Self::from_kit(self.kit.clone(), self.device_max, self.acc_format, self.effect_maps);
+        let mut sibling = Self::from_kit(self.kit.clone(), self.device_max, self.acc_format, self.effect_maps, self.backend);
         sibling.health = self.health.clone();
         sibling
     }
 
-    fn from_kit(kit: Kit, device_max: u32, acc_format: wgpu::TextureFormat, effect_maps: EffectMaps) -> Self {
+    fn from_kit(kit: Kit, device_max: u32, acc_format: wgpu::TextureFormat, effect_maps: EffectMaps, backend: wgpu::Backend) -> Self {
         Self {
             kit,
             pool: Vec::new(),
@@ -204,6 +215,8 @@ impl Compositor {
             cmyk: 0,
             health: None,
             timer: None,
+            backend,
+            _drop_calls: None,
         }
         .with_texture_limit(device_max)
     }
@@ -464,6 +477,7 @@ impl Compositor {
 
     /// Drop GPU textures of a closed document.
     pub fn forget_doc(&mut self, doc: DocId) {
+        let _calls = crate::device_calls::device_calls(self.backend);
         self.residents.retain(|_, r| r.doc != doc);
         self.fx.retain(|_, e| e.doc != doc);
         self.patterns.retain(|_, p| p.doc != doc);
@@ -534,6 +548,7 @@ impl Compositor {
 
     /// Clear all resident layer pages, effect maps, pattern textures and lower-stack composites.
     pub fn reset_cache(&mut self) {
+        let _calls = crate::device_calls::device_calls(self.backend);
         self.residents.clear();
         self.fx.clear();
         self.patterns.clear();
@@ -548,6 +563,7 @@ impl Compositor {
     /// A measurement arrives a frame or two after the refresh it belongs to, so it carries that
     /// refresh's own pixel count; take it with [`Compositor::take_gpu_timing`].
     pub fn measure_gpu_time(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        let _calls = crate::device_calls::device_calls(device.adapter_info().backend);
         // `PHOTOCRAFT_NO_GPU_TIMING` turns it off: a kill switch for a driver whose timestamp
         // queries misbehave, and the control arm for measuring what the queries themselves
         // cost — the device is identical either way, so only the instrumentation varies.

@@ -156,6 +156,13 @@ pub struct Compositor {
     /// Timestamp queries measuring how long the GPU spends on a refresh (see
     /// [`Compositor::measure_gpu_time`]); `None` = not measured.
     timer: Option<timing::GpuTimer>,
+    /// The backend this compositor was built for: what [`device_calls`] decides on when this
+    /// compositor drops textures from a thread of its own.
+    backend: wgpu::Backend,
+    /// The device-call gate, taken in `Drop` so this compositor's texture and pipeline fields
+    /// drop serialized on an exclusive backend. Declared last, so it drops last — fields drop
+    /// in declaration order — after every field above it that holds wgpu objects.
+    _drop_calls: Option<device_calls::DeviceCalls>,
 }
 use W::{F, I, U};
 
@@ -173,6 +180,7 @@ mod pipelines;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod readback;
 mod setup;
+pub use device_calls::{DeviceCalls, device_calls};
 pub use setup::{BuildFailure, BuildFailureKind, device_access_is_exclusive};
 mod textures;
 

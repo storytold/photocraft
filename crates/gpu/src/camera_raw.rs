@@ -100,6 +100,10 @@ impl CameraRawDevelop {
     /// caller keeps the CPU develop (where errors only arrive asynchronously, on WebGPU, creation
     /// is assumed to have worked).
     pub fn new(device: &wgpu::Device) -> Result<Self, Unsupported> {
+        // Building runs the shader compiler under the device's calls, so it takes the same
+        // gate the develop does ([`device_calls`]): callers build on the drawing thread where
+        // the gate decides it, but a build on any other thread must not race one either.
+        let _calls = crate::device_calls::device_calls(device.adapter_info().backend);
         match crate::first_error(device, || Self::build(device)) {
             (dev, None) => Ok(dev),
             (_, Some(e)) => Err(Unsupported(format!("couldn't build the RAW Develop pipeline: {e}"))),
