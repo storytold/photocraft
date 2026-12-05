@@ -118,12 +118,14 @@ struct Editor {
     focus: bool,
 }
 
-/// What the rows asked for in a pass: the tool whose letter a double-click asked to edit, and how the open editor ended
-/// (`Some(true)`: committed with Enter or Tab, `Some(false)`: left without committing).
+/// What the rows asked for in a pass: the tool whose letter a double-click asked to edit, how the open editor ended
+/// (`Some(true)`: committed with Enter or Tab, `Some(false)`: left without committing), and whether the open editor's
+/// field was shown.
 #[derive(Default)]
 struct RowsOut {
     open: Option<Tool>,
     ended: Option<bool>,
+    field_shown: bool,
 }
 
 /// What the rows read and edit: the names, the letters, the open editor and what they asked for.
@@ -564,16 +566,17 @@ fn letter_slot(rect: egui::Rect) -> egui::Rect {
 
 /// Over a shown row's letter `slot`: the letter's tooltip and the double-click that opens its editor, or the open
 /// editor. The row draws the letter; this takes the click on it, and a drag that starts there still drags the row.
-fn letter_spot(ui: &mut egui::Ui, tool: Tool, slot: egui::Rect, cx: &mut RowsCx<'_>) {
+fn letter_spot(ui: &mut egui::Ui, row: usize, tool: Tool, slot: egui::Rect, cx: &mut RowsCx<'_>) {
     let text = cx.rows.get(&tool).map_or_else(|| name(tool).to_string(), String::clone);
     match cx.editor.as_mut() {
         Some(editor) if editor.tool == tool => {
             let mut field = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            cx.out.field_shown = true;
             letter_field(&mut field, &text, editor, cx.out);
         }
         _ => {
             let letter = cx.letters.get(&tool).map_or("", String::as_str);
-            let shown = ui.interact(slot, ui.scope_id().with(("customize-toolbar-letter", tool)), egui::Sense::click());
+            let shown = ui.interact(slot, ui.scope_id().with(("customize-toolbar-letter", row)), egui::Sense::click());
             let name = format!("{}: {text}", tl!("Keyboard Shortcut"));
             shown.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {letter}")));
             if shown.on_hover_text(tl!(LETTER_TIP)).double_clicked() {
@@ -682,7 +685,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], cx: &mut RowsCx<'
         if let Some(&Entry::Tool { tool, .. }) = shown.entries.get(row.key)
             && out.response.rect.contains_rect(row.rect)
         {
-            letter_spot(ui, tool, letter_slot(row.rect), cx);
+            letter_spot(ui, row.key, tool, letter_slot(row.rect), cx);
         }
     }
     if let Some(carried) = carried.as_deref() {
@@ -803,6 +806,11 @@ impl StackDialog for CustomizeToolbarDialog {
                 }
                 true
             });
+        // A field its row no longer shows wholly (scrolled away, moved, cleared) cannot lose focus where the edit sees it:
+        // the edit ends without committing, and the row shows its letter again.
+        if self.editor.is_some() && !out.field_shown && out.ended.is_none() {
+            out.ended = Some(false);
+        }
         if out.open.is_some() || out.ended.is_some() {
             ui.ctx().request_repaint();
         }
@@ -897,20 +905,22 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             // key away from another command (`removeConflicts: false`).
             let taken = taken_letters(app);
             let mut refused = None;
-            let (mut reset, mut set) = (Vec::new(), serde_json::Map::new());
+            let mut set = serde_json::Map::new();
             for (tool, letter) in letters {
                 if let Some((c, command)) = letter.as_deref().and_then(|l| l.chars().next()).and_then(|c| taken.get(&c).map(|command| (c, command))) {
                     refused.get_or_insert_with(|| in_use(c, command));
                     continue;
                 }
                 let id = crate::tool_shortcuts::id(tool);
+                // `null` drops only the letter's override, so the tool keeps its alternate keys and, back at its
+                // default, its group's Shift cycling; `reset` would take the alternates too.
                 if letter == crate::tool_shortcuts::default(tool) {
-                    reset.push(id);
+                    set.insert(id, Value::Null);
                 } else {
                     set.insert(id, json!(letter.unwrap_or_default()));
                 }
             }
-            done = app.run("edit.keyboardShortcuts", json!({"reset": reset, "set": set, "removeConflicts": false})).map(|_| ());
+            done = app.run("edit.keyboardShortcuts", json!({"set": set, "removeConflicts": false})).map(|_| ());
             if let Some(message) = refused {
                 crate::dialogs::alerts::show(app, Alert::new(tl!(TITLE), message));
             }

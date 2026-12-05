@@ -369,3 +369,17 @@ fn done_refuses_a_letter_a_command_took_while_the_dialog_was_open() {
         .collect();
     assert!(messages.iter().any(|m| m.starts_with("The shortcut 'J' is already in use by ")), "the refusal is shown: {messages:?}");
 }
+
+#[test]
+fn giving_a_tool_back_its_default_letter_keeps_its_alternate_keys() {
+    // Move has the letter Y and the alternate key K; Done with V again drops only the letter's override, so K still
+    // selects Move (CodeRabbit on #20049).
+    let mut app = app();
+    let id = crate::tool_shortcuts::id(Tool::Move);
+    app.run("edit.keyboardShortcuts", json!({"set": {id.as_str(): "Y"}, "alternates": {id.as_str(): ["K"]}, "removeConflicts": false})).unwrap();
+    let dialog_id = open_dialog(&mut app);
+    dialog_mut(&mut app).set_letter(Tool::Move, "V").unwrap();
+    confirm(&mut app, dialog_id).unwrap();
+    assert!(crate::tool_shortcuts::uses_default(&app, Tool::Move), "Move is back at its default letter");
+    assert_eq!(app.session.prefs().alternate_shortcuts.get(&id), Some(&vec!["K".to_string()]), "the alternate key stays");
+}
