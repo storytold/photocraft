@@ -8,8 +8,9 @@
 //! [`secondary_takes`] says what a secondary press does for the paint tool; [`context_popup`] is the
 //! one router that says which popup a press the tool refused opens, for every canvas tool.
 
+use craft::behavior::{PointerButton, PressPhase};
 use craft::keymap::Mods;
-use craft::ui::canvas::ContextSource;
+use craft::ui::canvas::{CanvasOutput, ContextRequest, ContextSource};
 use photocraft_engine::BrushSettings;
 use photocraft_engine::prefs::RightClickPaint;
 use photocraft_engine::preset_store::PresetStoreExt;
@@ -321,6 +322,25 @@ pub(crate) enum ContextPopup {
     BrushPicker,
 }
 
+/// A plain secondary click on the active canvas background ends a live Type edit (#19576).
+/// The editor's own context request comes from its overlay, which already uses the live text frame.
+pub(crate) fn commit_type_on_background_click(app: &mut PhotocraftApp, tool: Tool, canvas: &CanvasOutput, request: ContextRequest) -> bool {
+    use super::document_display::CanvasHost;
+    use crate::canvas_tool_menu as menu;
+
+    if !menu::editing_text(app, tool)
+        || request.source != ContextSource::Pointer
+        || request.mods != Mods::NONE
+        || !matches!(canvas.press.phase, PressPhase::Release { start, pos, click: true, .. } if start.button == PointerButton::Secondary && pos == request.at)
+        || !app.session.active_index().is_some_and(|idx| CanvasHost::primary(app, idx).canvas_id() == canvas.response.id)
+    {
+        return false;
+    }
+    crate::type_tool::commit(app);
+    menu::close_stale(app);
+    true
+}
+
 /// The popup a context press (a press its tool refused, or a press with no tool use) of `tool` with
 /// `mods` held at document point `doc` opens, in the order the canvas menus have: the brush mode
 /// menu; the layer list of Cmd or the Move tool (the pasteboard colour menu off the image without
@@ -407,6 +427,10 @@ mod tests;
 #[cfg(test)]
 #[path = "selection_alt_right_click_tests.rs"]
 mod selection_alt_right_click_tests;
+
+#[cfg(test)]
+#[path = "type_edit_right_click_outside_tests.rs"]
+mod type_edit_right_click_outside_tests;
 
 #[cfg(test)]
 #[path = "define_brush_preset_tool_switch_tests.rs"]
