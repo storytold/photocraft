@@ -3,7 +3,6 @@ use craft::text::ui::editor::{EditKind, TextEditorHost};
 use photocraft_doc::{LayerContent, LayerId};
 use serde_json::json;
 
-use crate::state::{clear_styled_clipboard, styled_clipboard};
 use crate::{PhotocraftApp, Services};
 
 use super::super::host::LayerHost;
@@ -34,7 +33,6 @@ fn undo_label(app: &PhotocraftApp) -> Option<String> {
 /// Copy "Hello" (bold, large, red, tracked, underlined) and paste after "World" (blue, smaller).
 #[test]
 fn paste_keeps_copied_character_runs_when_clipboard_text_matches() {
-    clear_styled_clipboard();
     let mut app = app();
     let hello = app
         .run(
@@ -77,7 +75,7 @@ fn paste_keeps_copied_character_runs_when_clipboard_text_matches() {
         (ed.anchor, ed.caret) = (0, 5);
     }
     super::remember_current_selection(&mut app);
-    let clip = styled_clipboard().expect("styled copy stored");
+    let clip = app.ui.styled_text_clipboard.clone().expect("styled copy stored");
     assert_eq!(clip.text, "Hello");
     assert_eq!(clip.runs.len(), 1);
     assert_eq!(clip.runs[0].0, 5);
@@ -110,7 +108,6 @@ fn paste_keeps_copied_character_runs_when_clipboard_text_matches() {
 /// After a type-edit step exists, Copy renames that step "Copy Text" for Edit › Undo.
 #[test]
 fn copy_renames_the_open_type_edit_history_step() {
-    clear_styled_clipboard();
     let mut app = app();
     let id = app.run("type.create", json!({"text": "Ab", "font": "Inter", "size": 18, "x": 10, "y": 40})).unwrap()["layer"].as_u64().unwrap();
     begin_edit(&mut app, LayerId(id));
@@ -121,13 +118,12 @@ fn copy_renames_the_open_type_edit_history_step() {
     }
     super::remember_current_selection(&mut app);
     assert_eq!(undo_label(&app).as_deref(), Some("Copy Text"));
-    assert_eq!(styled_clipboard().expect("stored").text, "Ab");
+    assert_eq!(app.ui.styled_text_clipboard.clone().expect("stored").text, "Ab");
 }
 
 /// Plain text that does not match the stored copy takes the caret's style, as today.
 #[test]
 fn paste_of_other_text_uses_caret_style() {
-    clear_styled_clipboard();
     let mut app = app();
     let id = app
         .run(
@@ -163,7 +159,6 @@ fn paste_of_other_text_uses_caret_style() {
 /// Cut stores the same styled runs as Copy.
 #[test]
 fn cut_stores_character_runs_for_paste() {
-    clear_styled_clipboard();
     let mut app = app();
     let id = app
         .run(
@@ -186,7 +181,7 @@ fn cut_stores_character_runs_for_paste() {
         (ed.anchor, ed.caret) = (0, 2);
     }
     super::remember_current_selection(&mut app);
-    let clip = styled_clipboard().expect("styled cut stored");
+    let clip = app.ui.styled_text_clipboard.clone().expect("styled cut stored");
     assert_eq!(clip.text, "Hi");
     assert_eq!(clip.runs[0].1.size_pt, 36.0);
     assert!(clip.runs[0].1.underline);

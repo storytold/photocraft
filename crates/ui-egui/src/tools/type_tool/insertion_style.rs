@@ -4,7 +4,7 @@ use craft::text::ui::editor::{EditKind, TextSelection};
 
 use super::options_bar::styles_at;
 use super::{LayerId, PhotocraftApp, json, text_layer};
-use crate::state::{StyledTextClipboard, TypeInsertionStyle, store_styled_clipboard, styled_clipboard};
+use crate::state::{StyledTextClipboard, TypeInsertionStyle};
 
 pub(super) fn pending(app: &PhotocraftApp) -> Option<&TypeInsertionStyle> {
     let ed = app.ui.text_edit.as_ref()?;
@@ -130,7 +130,7 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
     if runs.is_empty() {
         return;
     }
-    store_styled_clipboard(StyledTextClipboard { text, runs });
+    app.ui.styled_text_clipboard = Some(StyledTextClipboard { text, runs });
     // Rename only the open type-edit History step, so Copy does not retitle an earlier create.
     if let Some(st) = app.session.active_mut()
         && st.coalesce.as_deref() == Some(ed.session.as_str())
@@ -140,8 +140,8 @@ fn remember_range(app: &mut PhotocraftApp, a: usize, b: usize) {
 }
 
 /// When `text` still matches the in-app styled copy, its character runs for a paste at `start`.
-fn matching_styled_runs(text: &str, start: usize) -> Option<Vec<serde_json::Value>> {
-    let clip = styled_clipboard()?;
+fn matching_styled_runs(app: &PhotocraftApp, text: &str, start: usize) -> Option<Vec<serde_json::Value>> {
+    let clip = app.ui.styled_text_clipboard.as_ref()?;
     if normalised_plain(text) != clip.text {
         return None;
     }
@@ -232,7 +232,7 @@ fn run_props(start: usize, end: usize, style: &photocraft_doc::text::CharStyle) 
 /// Replace and style the inserted characters atomically, including paste and a composition's marked text.
 pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &str, kind: EditKind) -> bool {
     let Some(ed) = app.ui.text_edit.clone() else { return false };
-    let styled_runs = (kind == EditKind::Pasted).then(|| matching_styled_runs(text, start)).flatten();
+    let styled_runs = (kind == EditKind::Pasted).then(|| matching_styled_runs(app, text, start)).flatten();
     let pending = pending(app).cloned().or_else(|| pending_across_deletion(app, start, end, kind));
     let caret = start.saturating_add(stored_chars(text));
     let mut params = json!({"layer": ed.layer, "replace": {"start": start, "end": end, "text": text}, "coalesce": ed.session});
