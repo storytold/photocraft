@@ -258,6 +258,8 @@ fn claim_single_instance(
     // launch that sets only `PHOTOCRAFT_PRESENT_MODE` (say) has per-process options too, so it
     // keeps its own process instead of handing its files over and being ignored.
     launch_options.extend_from_slice(&single_instance::env_launch_options());
+    // The CPU-compatibility relaunch's `--safe-gpu` is not a person's: it takes part.
+    let launch_options = single_instance::without_relaunch_safe_gpu(launch_options, std::env::var_os("PHOTOCRAFT_GPU_STARTUP_FAILURE").as_deref());
     let context = single_instance::LaunchContext {
         per_user_settings: launch_profile::current().is_nightly() || app_dirs::current().mode == app_dirs::Mode::Platform,
         new_instance_flag: new_instance && !nightly,
@@ -451,35 +453,38 @@ fn report_launch_profile_error(error: &str) {
 
 /// Select the immutable launch profile before any startup service or side effect.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
-    // The trusted Launcher protocol is decided before logger/crash/update/font/prefs access.
+    // The trusted Launcher protocol and direct nightly self-isolation are decided before
+    // logger/crash/update/font/prefs access.
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
-    // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before root validation, process identity, IPC or any window.
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv)) {
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "PhotoCraft {}", build_flavor::version(build_flavor::COMPILED, env!("PHOTOCRAFT_BUILT_VERSION")));
         return None;
     }
-    let early = launch_profile::parse_startup(argv, std::env::var_os("PHOTOCRAFT_GPU_STARTUP_FAILURE").is_some())
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            initialize_nightly_process_identity().map_err(|error| error.to_string())?;
-            Ok(launch)
-        })
-        .and_then(|launch| {
-            launch_profile::prepare(launch, |root| launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref()))
-        })
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        });
+    let spec = launch_profile::profile_spec();
+    let options = launch_profile::startup_options();
+    let early = craft_nightly::prepare_launch(build_flavor::COMPILED, &spec, argv, &options).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
+    // --version`: answered before process identity, IPC or any window.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && early.is_version_query() {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "PhotoCraft {}", build_flavor::version(build_flavor::COMPILED, env!("PHOTOCRAFT_BUILT_VERSION")));
+        return None;
+    }
+    if let Err(error) = initialize_nightly_process_identity() {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2);
+    }
     let identity = if early.profile.is_nightly() { os_window::LaunchIdentity::NightlyV1 } else { os_window::LaunchIdentity::Stable };
-    if let Err(error) = launch_profile::install(early.profile).and_then(|()| os_window::select_identity(identity)) {
+    if let Err(error) = os_window::select_identity(identity) {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
 
-    Some(early.args)
+    Some(launch_profile::app_args(early))
 }
 
 /// The allocator on Windows: mimalloc instead of the system heap. The UI builds and frees many small values every
@@ -533,6 +538,12 @@ fn main() -> eframe::Result {
         mut launch_options,
     } = launch;
 
+    // Imported ICC profiles (Edit › Color Settings › Load…, `edit.importProfile`) live next to
+    // the other settings and stay available as working spaces, proofs and printer profiles.
+    if let Some(dir) = services::config_dir() {
+        photocraft_engine::installed_profiles::set_user_dir(Some(dir.join("Profiles")));
+    }
+
     attach_log_file(logger);
 
     // The saved preferences the launch needs before the window opens, read once without opening
@@ -556,6 +567,12 @@ fn main() -> eframe::Result {
     let single_instance = &single_instance;
     #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
+
+    // The primary's one-time work that doesn't need the window runs while the window and the
+    // graphics device are created (#20818): opening the settings store (a second read of the
+    // file), the brush tips, interface fonts and catalogs. The window's callback takes the store.
+    let settings = std::thread::Builder::new().name("settings-store".into()).spawn(services::settings_store).ok();
+    photocraft_ui_egui::warm::startup(&prefs.interface.language);
 
     // Bind and authenticate the authorized control listener before display/GPU initialization.
     let ControlSetup { control, warning: control_warning } = if launch_profile::current().is_nightly() {
@@ -698,7 +715,8 @@ fn main() -> eframe::Result {
                 let ctx = cc.egui_ctx.clone();
                 craft::host::Wake::new(move || ctx.request_repaint())
             };
-            let mut services = services::native(automation, wake);
+            let settings = settings.and_then(|thread| thread.join().ok()).unwrap_or_else(services::settings_store);
+            let mut services = services::native(automation, wake, settings);
             services.preset_store = presets;
             #[cfg(target_os = "linux")]
             let display = tablet::DisplayKind::of(cc);

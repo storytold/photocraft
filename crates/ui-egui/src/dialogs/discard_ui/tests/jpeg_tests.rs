@@ -96,6 +96,24 @@ fn save_as_to_a_jpeg_asks_for_jpeg_options() {
     assert_eq!(h.state().session.active().unwrap().path.as_deref(), Some("p.jpg"));
 }
 
+/// Saving a JPEG is keyboard-ready: the opening key changes Quality, then Enter saves that quality.
+#[test]
+fn jpeg_quality_arrow_keys_work_immediately_and_enter_saves() {
+    for (key, expected) in [(Key::ArrowUp, 11), (Key::ArrowDown, 9)] {
+        let (mut h, writes) = jpeg_app("unused.jpg");
+        h.state_mut().save_as(Some("p.jpg".into())).unwrap();
+        h.run_steps(3);
+        assert_eq!(shown(&h).0, 10);
+        h.key_press(key);
+        h.run_steps(3);
+        assert_eq!(shown(&h).0, u64::from(expected));
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(writes.borrow().as_slice(), &[("p.jpg".to_string(), asked(pct(expected), JpegFormat::Baseline))]);
+        assert!(h.state().parked_save.is_none());
+    }
+}
+
 /// Re-saving an opened JPEG starts at the file's own quality (`file_encoding`, as File › Save
 /// keeps it since #4032), not the Export preference's; left there, OK writes that quality exactly
 /// rather than its nearest step on the 0–12 scale (95 would come back as 92), and the recorded step
