@@ -379,10 +379,18 @@ pub fn local_blur3x3(
 
 /// Gaussian sigma of the Protect Detail sharpen in [`local_sharpen`], in pixels. It reads
 /// `ceil(3·sigma)` pixels around each output pixel.
-pub const PROTECT_DETAIL_SIGMA: f32 = 2.5;
+pub const PROTECT_DETAIL_SIGMA: f32 = 4.0;
+
+/// Gaussian sigma of the wide mean a Protect Detail pixel is measured against, in pixels (#13040).
+/// It reads `ceil(3·sigma)` pixels around each output pixel.
+pub const PROTECT_DETAIL_WIDE_SIGMA: f32 = 12.0;
 
 /// Largest change one Protect Detail pass makes to a pixel (6 levels of 255), approached softly.
 const PROTECT_DETAIL_LIMIT: f32 = 6.0 / 255.0;
+
+/// The same limit for a pixel that gets darker: the reference's repeated drags take the dark side
+/// of a step much further than the light side (#13040).
+const PROTECT_DETAIL_DARK_LIMIT: f32 = 8.0 / 255.0;
 
 /// Unsharp-mask sharpen of a window (same layout as [`local_blur`]): `v + amount·d` with
 /// `d = v − blur(v)`, against a Gaussian of sigma 1.
@@ -392,7 +400,9 @@ const PROTECT_DETAIL_LIMIT: f32 = 6.0 / 255.0;
 /// low halo a few pixels wide, and each difference is soft-limited to `L` = 6 levels:
 /// `v + amount·d·L/(L + |d|)`. Fine detail is sharpened about as much as without it, while a
 /// strong edge or a lone bright pixel moves by less than `L` per pass instead of overshooting.
-/// Uniform areas stay exactly as they are.
+/// Uniform areas stay exactly as they are. A pixel only moves away from its mean over
+/// [`PROTECT_DETAIL_WIDE_SIGMA`], and a darker pixel may move further than a lighter one, so repeated
+/// drags deepen a halo towards its edge without an opposite lobe further out (#13040).
 ///
 /// Without `protect_detail`, alpha is sharpened by the same rule as colour and clamped to 0..1
 /// (#12940): a semi-transparent edge gets crisper while the colour stays, since the colour is
@@ -415,6 +425,9 @@ pub fn local_sharpen(
         return Vec::new();
     }
     let blur = local_blur(data, w, h, ch, alpha, win, if protect_detail { PROTECT_DETAIL_SIGMA } else { 1.0 });
+    // Protect Detail moves a pixel only away from the wide mean around it, so a halo deepens
+    // towards its edge instead of adding an opposite lobe further out (#13040).
+    let wide = protect_detail.then(|| local_blur(data, w, h, ch, alpha, win, PROTECT_DETAIL_WIDE_SIGMA));
     let mut out = vec![0.0f32; blur.len()];
     let stride = ow * ch;
 
@@ -431,9 +444,20 @@ pub fn local_sharpen(
                     dst[o + c] = if protect_detail { v } else { (v + amount * (v - blur_row[o + c])).clamp(0.0, 1.0) };
                     continue;
                 }
-                let d = v - blur_row[o + c];
+                let mut d = v - blur_row[o + c];
+                if let Some(wide) = &wide {
+                    let away = v - wide[oy * stride + o + c];
+                    if d * away < 0.0 {
+                        d = 0.0;
+                    }
+                }
                 // `PROTECT_DETAIL_LIMIT + |d|` is never zero, so this can't divide by zero.
-                let d = if protect_detail { d * PROTECT_DETAIL_LIMIT / (PROTECT_DETAIL_LIMIT + d.abs()) } else { d };
+                let d = if protect_detail {
+                    let limit = if d < 0.0 { PROTECT_DETAIL_DARK_LIMIT } else { PROTECT_DETAIL_LIMIT };
+                    d * limit / (limit + d.abs())
+                } else {
+                    d
+                };
                 dst[o + c] = v + amount * d;
             }
         }

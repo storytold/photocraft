@@ -88,7 +88,7 @@ fn uniform_areas_and_alpha_stay_exactly_as_they_were() {
 }
 
 #[test]
-fn three_drags_widen_the_halo_without_ringing_between_black_and_white() {
+fn three_drags_deepen_the_halo_without_ringing_between_black_and_white() {
     // A drag of a 40 px tip at 25 % spacing passes about four dabs over each point; each drag is a
     // stroke of its own, rounded to 8 bits when it ends.
     let (w, h, edge) = (80, 5, 40);
@@ -100,7 +100,7 @@ fn three_drags_widen_the_halo_without_ringing_between_black_and_white() {
         }
         data = data.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0).collect();
         let row = levels(&data)[h / 2 * w..(h / 2 + 1) * w].to_vec();
-        halos.push(row.iter().enumerate().filter(|&(x, &v)| (v - if x < edge { 96 } else { 160 }).abs() >= 2).count());
+        halos.push(96 - row[edge - 6]);
         // Darker towards the edge on the dark side, lighter towards it on the light side.
         for x in edge - 5..edge - 1 {
             assert!(row[x] >= row[x + 1], "dark side rises at x {x}: {row:?}");
@@ -110,7 +110,7 @@ fn three_drags_widen_the_halo_without_ringing_between_black_and_white() {
         }
         assert!(row[..edge].iter().all(|&v| v < 255) && row[edge..].iter().all(|&v| v > 0), "no black–white ringing: {row:?}");
     }
-    assert!(halos[0] < halos[2], "the halo widens with every drag: {halos:?}");
+    assert!(halos.windows(2).all(|w| w[0] < w[1]), "the halo deepens with every drag: {halos:?}");
 }
 
 #[test]

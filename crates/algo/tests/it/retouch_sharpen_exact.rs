@@ -1,6 +1,10 @@
 //! Frozen scalar sharpen from main, used as an exact-output oracle. Its Protect Detail branch
-//! follows #12938: a wider unsharp mask whose differences are soft-limited to 6 levels.
-use photocraft_algo::retouch::{PROTECT_DETAIL_SIGMA, local_blur, local_sharpen};
+//! follows #12938 and #13040: a wider unsharp mask whose differences are soft-limited to 6 levels
+//! (8 for a darker pixel) and that moves a pixel only away from its much wider mean.
+use photocraft_algo::retouch::{PROTECT_DETAIL_SIGMA, PROTECT_DETAIL_WIDE_SIGMA, local_blur, local_sharpen};
+
+const LIMIT: f32 = 6.0 / 255.0;
+const DARK_LIMIT: f32 = 8.0 / 255.0;
 
 #[test]
 fn matches_scalar_sharpen_bit_for_bit_across_layouts_edges_and_hdr() {
@@ -53,8 +57,8 @@ fn scalar_local_sharpen(
         return Vec::new();
     }
     let blur = local_blur(data, w, h, ch, alpha, win, if protect_detail { PROTECT_DETAIL_SIGMA } else { 1.0 });
+    let wide = protect_detail.then(|| local_blur(data, w, h, ch, alpha, win, PROTECT_DETAIL_WIDE_SIGMA));
     let mut out = vec![0.0f32; blur.len()];
-    let limit = 6.0f32 / 255.0;
     for y in y0..y1 {
         for x in x0..x1 {
             let o = ((y - y0) * ow + (x - x0)) * ch;
@@ -65,8 +69,18 @@ fn scalar_local_sharpen(
                     out[o + c] = if protect_detail { v } else { (v + amount * (v - blur[o + c])).clamp(0.0, 1.0) };
                     continue;
                 }
-                let d = v - blur[o + c];
-                let d = if protect_detail { d * limit / (limit + d.abs()) } else { d };
+                let mut d = v - blur[o + c];
+                if let Some(wide) = &wide
+                    && d * (v - wide[o + c]) < 0.0
+                {
+                    d = 0.0;
+                }
+                let d = if protect_detail {
+                    let limit = if d < 0.0 { DARK_LIMIT } else { LIMIT };
+                    d * limit / (limit + d.abs())
+                } else {
+                    d
+                };
                 out[o + c] = v + amount * d;
             }
         }

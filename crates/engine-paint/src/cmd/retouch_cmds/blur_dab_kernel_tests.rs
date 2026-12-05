@@ -166,7 +166,7 @@ fn the_default_tip_blurs_visibly() {
 fn sharpen_is_unchanged() {
     let cases = [
         (json!([[400, 300]]), json!({"strength": 100, "protectDetail": false}), [105, 104, 99, 76, 231, 208, 203, 202]),
-        (json!([[400, 300]]), json!({"strength": 50, "protectDetail": true}), [96, 94, 92, 92, 194, 194, 194, 193]),
+        (json!([[400, 300]]), json!({"strength": 50, "protectDetail": true}), [93, 92, 91, 91, 194, 194, 194, 194]),
         (json!([[400, 100], [400, 500]]), json!({"strength": 50, "protectDetail": false, "spacing": 25}), [101, 101, 99, 81, 220, 202, 199, 198]),
     ];
     let got: Vec<Vec<i32>> = cases
