@@ -304,16 +304,21 @@ pub(crate) fn titled_name(app: &PhotocraftApp, st: &photocraft_engine::DocState)
     format!("{}{}", if copyrighted { "\u{a9} " } else { "" }, st.doc.name)
 }
 
-/// The documents with a tab in the main window, in document order: every one not floating in its own window.
+/// A document can have a docked tab and a second view in a floating window.
+fn is_docked(app: &PhotocraftApp, doc: DocId) -> bool {
+    app.ui.document_windows.docked.iter().any(|group| group.documents.contains(&doc))
+}
+
+/// The documents with a tab in the main window, in document order.
 pub(super) fn docked_document_indices(app: &PhotocraftApp) -> Vec<usize> {
-    app.session.documents().iter().enumerate().filter(|(_, st)| !crate::view_cmds::document_is_floating(app, st.doc.id)).map(|(i, _)| i).collect()
+    app.session.documents().iter().enumerate().filter(|(_, st)| is_docked(app, st.doc.id)).map(|(i, _)| i).collect()
 }
 
 /// The document the main window's single canvas shows: the active one, or the first docked one while the active
 /// document floats.
 pub(crate) fn main_canvas_document(app: &PhotocraftApp) -> Option<usize> {
     let active = app.session.active()?;
-    if !crate::view_cmds::document_is_floating(app, active.doc.id) {
+    if is_docked(app, active.doc.id) {
         return app.session.active_index();
     }
     docked_document_indices(app).into_iter().next()

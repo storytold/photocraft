@@ -197,7 +197,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     if let Some((window, doc)) = minimized_active
         && app.session.active().is_some_and(|active| active.doc.id == doc)
-        && let Some(next) = frontmost_visible(app, ui.ctx(), window)
+        && let Some(next) = minimize_successor(app, ui.ctx(), window)
     {
         app.session.set_active(next);
     }
@@ -326,11 +326,10 @@ fn follow_minimized(ctx: &egui::Context, window: u64, container: egui::Id) -> bo
     minimized && !was
 }
 
-/// The document of the frontmost visible window other than the floating window `minimized`, in the stacking order
-/// (floating windows never focused behind those that were, the main window last): a floating window that is not
-/// minimized shows its document, and the main window, while not minimized, its docked document. `None` when no other
-/// document is visible.
-fn frontmost_visible(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) -> Option<usize> {
+/// Keeps the active document if any visible window still shows it. Otherwise, use the frontmost visible document,
+/// with unstacked floating windows behind focused ones and the main window last if it has never been focused.
+fn minimize_successor(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) -> Option<usize> {
+    let active = app.session.active_index()?;
     let floating: Vec<u64> = app.ui.document_windows.floating.iter().map(|(group, _)| group.id).collect();
     let stacking = ctx.data_mut(|d| {
         let stacking = d.get_temp_mut_or_default::<Vec<Option<u64>>>(stacking_key());
@@ -339,7 +338,7 @@ fn frontmost_visible(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) -
     });
     let never_focused = floating.iter().rev().filter(|window| !stacking.contains(&Some(**window))).map(|window| Some(*window));
     let main_unstacked = (!stacking.contains(&None)).then_some(None);
-    stacking.iter().rev().copied().chain(never_focused).chain(main_unstacked).find_map(|window| match window {
+    let visible = stacking.iter().rev().copied().chain(never_focused).chain(main_unstacked).filter_map(|window| match window {
         Some(window) if window == minimized => None,
         Some(window) => {
             let hidden = ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(("floating document minimized", window)))).unwrap_or(false);
@@ -349,9 +348,18 @@ fn frontmost_visible(app: &PhotocraftApp, ctx: &egui::Context, minimized: u64) -
         }
         None => {
             let main_minimized = WindowHost::of(ctx).facts(egui::ViewportId::ROOT).is_some_and(|facts| facts.state == WindowState::Minimized);
-            if main_minimized { None } else { super::tabs::main_canvas_document(app).filter(|&doc| app.session.active_index() != Some(doc)) }
+            // The main window can be visible while Home or a job preview occupies its document area.
+            if main_minimized || app.drop_canvas_rect.is_none() { None } else { super::tabs::main_canvas_document(app) }
         }
-    })
+    });
+    let mut next = None;
+    for doc in visible {
+        if doc == active {
+            return None;
+        }
+        next.get_or_insert(doc);
+    }
+    next
 }
 
 /// The title bar of a floating document window with the app-drawn frame (`Frame::Integrated`, the default on Windows
