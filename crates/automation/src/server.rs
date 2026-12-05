@@ -519,6 +519,103 @@ fn ok_json(v: &Value) -> CallToolResult {
     bounded_tool_result(CallToolResult::success(vec![Content::text(text)]))
 }
 
+/// A reply for a tool that publishes an output schema: the JSON object goes out as
+/// `structuredContent` and, unchanged, as the text block older clients read. Both copies count
+/// against the response budget. A value that is not an object (the protocol allows only objects
+/// there) goes out as text alone.
+fn ok_structured(v: &Value) -> CallToolResult {
+    let mut result = ok_json(v);
+    if result.is_error != Some(true) && v.is_object() {
+        result.structured_content = Some(v.clone());
+        return bounded_tool_result(result);
+    }
+    result
+}
+
+/// [`to_result`] for a tool with an output schema.
+fn to_structured_result(r: Result<Value, AutomationError>) -> Result<CallToolResult, McpError> {
+    match r {
+        Ok(v) => Ok(ok_structured(&v)),
+        Err(e) => to_result(Err(e)),
+    }
+}
+
+/// An output schema from its JSON object. Kept free of `$ref` and `$defs`, like the input schemas.
+fn output_schema(v: Value) -> Arc<serde_json::Map<String, Value>> {
+    match v {
+        Value::Object(m) => Arc::new(m),
+        _ => Arc::default(),
+    }
+}
+
+/// `session_list`'s reply: the open documents and the active index.
+fn session_output_schema() -> Arc<serde_json::Map<String, Value>> {
+    output_schema(json!({
+        "type": "object",
+        "properties": {
+            "active": {"type": ["integer", "null"], "description": "Index of the active document; null when none is open."},
+            "documents": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "index": {"type": "integer"},
+                        "name": {"type": "string"},
+                        "path": {"type": ["string", "null"]},
+                        "width": {"type": "integer"},
+                        "height": {"type": "integer"},
+                        "dirty": {"type": "boolean"},
+                        "revision": {"type": "integer"}
+                    },
+                    "required": ["index", "name", "width", "height", "dirty"]
+                }
+            },
+            "foreground": {"description": "The foreground colour."},
+            "background": {"description": "The background colour."},
+            "historyOptions": {"type": "object"}
+        },
+        "required": ["active", "documents"]
+    }))
+}
+
+/// `jobs_list`'s reply: running jobs, then the last few that ended.
+fn jobs_output_schema() -> Arc<serde_json::Map<String, Value>> {
+    output_schema(json!({
+        "type": "object",
+        "properties": {
+            "jobs": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "integer"},
+                        "command": {"type": "string"},
+                        "label": {"type": "string"},
+                        "document": {"type": ["integer", "null"]},
+                        "state": {"type": "string", "enum": ["running", "done", "failed", "cancelled"]},
+                        "progress": {"type": "number"},
+                        "message": {"type": "string"},
+                        "elapsedMs": {"type": "number"},
+                        "result": {},
+                        "error": {"type": "string"}
+                    },
+                    "required": ["id", "command", "label", "state", "progress", "message", "elapsedMs"]
+                }
+            }
+        },
+        "required": ["jobs"]
+    }))
+}
+
+/// A desktop `ui.inspect` reply nests the session summary under `session`; the schema's shape is
+/// the summary itself.
+fn session_summary(reply: Value) -> Value {
+    match reply {
+        Value::Object(mut m) if !m.contains_key("documents") && m.get("session").is_some_and(Value::is_object) => m.remove("session").unwrap_or(Value::Null),
+        other => other,
+    }
+}
+
 fn bounded_tool_result(result: CallToolResult) -> CallToolResult {
     match json_bytes(&result) {
         Ok(_) => result,
@@ -794,15 +891,18 @@ fn downscale_png(png: &[u8], max_side: u32) -> Result<Option<Vec<u8>>, Automatio
 
 #[tool_router]
 impl PhotocraftMcp {
-    #[tool(description = "List open documents (index, name, size, dirty) and the active index.")]
+    #[tool(
+        description = "List open documents (index, name, size, dirty) and the active index.",
+        output_schema = session_output_schema()
+    )]
     async fn session_list(&self) -> Result<CallToolResult, McpError> {
         if let Some(r) = self.headless_op(|h| Ok(h.session_list())).await {
-            return to_result(r);
+            return to_structured_result(r);
         }
         let Some(b) = self.bridge_client() else {
             return Ok(no_backend());
         };
-        to_result(b.call_read("ui.inspect", json!({})).await)
+        to_structured_result(b.call_read("ui.inspect", json!({})).await.map(session_summary))
     }
 
     #[tool(
@@ -1079,16 +1179,19 @@ impl PhotocraftMcp {
         to_result(self.step(p.id, p.params.unwrap_or_else(|| json!({})), p.wait.unwrap_or(true), &mut waiter, (0, 1)).await)
     }
 
-    #[tool(description = "List background jobs: running ones with progress (0-1), message and elapsed time, then the last few \
-        that ended (state done|failed|cancelled with their result or error). Finished jobs are applied first.")]
+    #[tool(
+        description = "List background jobs: running ones with progress (0-1), message and elapsed time, then the last few \
+        that ended (state done|failed|cancelled with their result or error). Finished jobs are applied first.",
+        output_schema = jobs_output_schema()
+    )]
     async fn jobs_list(&self) -> Result<CallToolResult, McpError> {
-        self.jobs_call("jobs.list", json!({}), true).await
+        self.jobs_call("jobs.list", json!({}), true, true).await
     }
 
     #[tool(description = "Cancel a background job by id (or every running job when `job` is omitted). The document is left \
         unchanged.")]
     async fn jobs_cancel(&self, Parameters(p): Parameters<JobCancelParams>) -> Result<CallToolResult, McpError> {
-        self.jobs_call("jobs.cancel", p.job.map_or_else(|| json!({}), |j| json!({"job": j})), false).await
+        self.jobs_call("jobs.cancel", p.job.map_or_else(|| json!({}), |j| json!({"job": j})), false, false).await
     }
 
     #[tool(description = "Run several engine commands in one call, in order (fewer round trips). Returns {completed, failed, \
@@ -1265,15 +1368,17 @@ impl PhotocraftMcp {
     }
 
     /// `jobs.list` / `jobs.cancel` in either backend; `read` picks the bridge's retry rule.
-    async fn jobs_call(&self, method: &'static str, params: Value, read: bool) -> Result<CallToolResult, McpError> {
+    async fn jobs_call(&self, method: &'static str, params: Value, read: bool, structured: bool) -> Result<CallToolResult, McpError> {
         let p2 = params.clone();
-        if let Some(r) = self.headless_op(move |h| h.command_start(method, p2, true)).await {
-            return to_result(r);
-        }
-        let Some(b) = self.bridge_client() else {
-            return Ok(no_backend());
+        let reply = if let Some(r) = self.headless_op(move |h| h.command_start(method, p2, true)).await {
+            r
+        } else {
+            let Some(b) = self.bridge_client() else {
+                return Ok(no_backend());
+            };
+            if read { b.call_read(method, params).await } else { b.call(method, params).await }
         };
-        if read { to_result(b.call_read(method, params).await) } else { to_result(b.call(method, params).await) }
+        if structured { to_structured_result(reply) } else { to_result(reply) }
     }
 
     async fn save_impl(&self, p: SaveParams) -> Result<CallToolResult, McpError> {
