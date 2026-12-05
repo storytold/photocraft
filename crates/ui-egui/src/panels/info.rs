@@ -223,7 +223,7 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     };
 
     if !ui.is_sizing_pass() {
-        let key = ui.id().with("info-tool-hint");
+        let key = ui.scope_id().with("info-tool-hint");
         let previous = ui.ctx().data_mut(|data| {
             let previous = data.get_temp::<Option<&'static str>>(key).flatten();
             data.insert_temp(key, first);
