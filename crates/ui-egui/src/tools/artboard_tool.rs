@@ -14,8 +14,8 @@
 // PLAN: the `craft::draw::ui::{artboard, add_beside}`, `craft::keymap::CommandRef` and
 // `craft::ui::runtime::commands::CommandState` facade paths are assumed from the other `craft::` paths in this crate.
 
-use craft::behavior::EditEvent;
 use craft::behavior::kurbo::{Rect as DocRect, Size};
+use craft::behavior::{EditEvent, GesturePhase};
 use craft::draw::ui::add_beside::{AddBesideHandles, AddSide};
 use craft::draw::ui::artboard::{ArtboardBackground as Shown, ArtboardCommand, ArtboardEvent, ArtboardItem, ArtboardOverlay, ArtboardRules, ArtboardTool};
 use craft::keymap::CommandRef;
@@ -148,8 +148,9 @@ pub(crate) fn items(app: &PhotocraftApp) -> Boards {
     out
 }
 
-/// Where board `id` has content: the bounds of each visible layer in it, a group by its layers, in document pixels.
-/// A press there moves the board; a press on the rest of the board goes to the Move tool.
+/// Where board `id` has content: the whole bounds of each visible layer in it, whatever a pixel selection holds of it,
+/// a group by its layers, in document pixels. A press there moves the board; a press on the rest of the board goes to
+/// the Move tool.
 fn content_rects(doc: &photocraft_doc::Document, id: LayerId) -> Vec<DocRect> {
     let mut out = Vec::new();
     let mut stack: Vec<&Layer> = doc.layer(id).and_then(Layer::children).unwrap_or_default().iter().collect();
@@ -159,7 +160,7 @@ fn content_rects(doc: &photocraft_doc::Document, id: LayerId) -> Vec<DocRect> {
         }
         if let Some(children) = layer.children() {
             stack.extend(children);
-        } else if let Some([x0, y0, x1, y1]) = photocraft_engine::snap::layer_rect(doc, layer.id) {
+        } else if let Some([x0, y0, x1, y1]) = photocraft_engine::snap::target_rect_of(doc, layer) {
             out.push(DocRect::new(x0, y0, x1, y1));
         }
     }
@@ -187,13 +188,17 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut ArtboardTool, _h
 }
 
 /// Takes the tool's events after the host ran. A press on an empty part of a board selects the Move tool and hands it
-/// the press: the host keeps the press open, so the Move tool takes its drag from the next pass (#19827).
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &mut MoveTool, _response: &ToolHostResponse) {
+/// the press: the host keeps the press open, so the Move tool takes its drag from the next pass (#19827). A press the
+/// host already ended in the same pass (a quick click) leaves the Move tool nothing to take.
+pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &mut MoveTool, response: &ToolHostResponse) {
     let mut events = state.take_events();
+    let ended = matches!(response.gesture, Some(GesturePhase::Commit | GesturePhase::Cancel));
     events.retain(|event| match event {
         ArtboardEvent::HandOff { at, mods, .. } => {
             crate::tool_memory::select(app, Tool::Move);
-            mover.take_over([at.x, at.y], *mods);
+            if !ended {
+                mover.take_over([at.x, at.y], *mods);
+            }
             false
         }
         _ => true,

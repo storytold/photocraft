@@ -113,3 +113,22 @@ fn a_hidden_layer_is_no_content_to_press() {
     assert_eq!(app.ui.tool, Tool::Move, "a press over a hidden layer is a press on an empty part of the board");
     assert_eq!(rect(&app, board), before);
 }
+
+#[test]
+fn a_pixel_selection_off_the_content_leaves_the_content_pressable() {
+    let (mut app, board) = board();
+    app.session.execute("select.rect", json!({"x": 300, "y": 300, "width": 40, "height": 40})).unwrap();
+    let before = rect(&app, board);
+    drag(&mut app, [180.0, 180.0], [200.0, 190.0], |_| {});
+    let after = rect(&app, board);
+    assert_eq!(app.ui.tool, Tool::Artboard, "a press on the content is no hand-over, whatever the selection holds");
+    assert!(after.x0 > before.x0 && after.y0 > before.y0, "the board moved: {before:?} -> {after:?}");
+}
+
+#[test]
+fn a_quick_click_on_an_empty_part_of_a_board_leaves_no_press_behind() {
+    let (mut app, _) = board();
+    testing::click(&mut app, [330.0, 330.0], egui::Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Move);
+    assert!(!app.canvas_tools.mover.has_active_press(), "the click ended with its pass; the Move tool waits for no drag");
+}
