@@ -505,6 +505,24 @@ impl Workspace {
     }
 }
 
+/// Preferences › Notifications (#17388). Quiet mode and its children come with their own items;
+/// until then this page holds the one Tooltips switch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Notifications {
+    /// Text-only tool labels on hover. One setting for the whole app: the two older "Show tooltips"
+    /// rows, [`Interface::show_tooltips`] and [`Tools::show_tooltips`], follow it
+    /// ([`Preferences::tooltips_on`] and [`Preferences::set`]), so a file written before the move
+    /// never turns a user's off back on.
+    pub show_tooltips: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self { show_tooltips: true }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Tools {
@@ -1695,6 +1713,7 @@ pub struct Preferences {
     pub general: General,
     pub interface: Interface,
     pub workspace: Workspace,
+    pub notifications: Notifications,
     pub tools: Tools,
     pub history_log: HistoryLog,
     pub file_handling: FileHandling,
@@ -1815,7 +1834,21 @@ pub struct Preferences {
 impl Preferences {
     /// The preferences as JSON (camelCase keys).
     pub fn to_json(&self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Null)
+        let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
+        // #17388: Tooltips is the one switch on the Notifications page. A file written before the move
+        // holds the two older keys and no `notifications` one: every read answers with the merged value,
+        // so a user's off stays off and the next write puts it under the new key as well.
+        if let Some(notifications) = v.get_mut("notifications").and_then(Value::as_object_mut) {
+            notifications.insert("showTooltips".into(), json!(self.tooltips_on()));
+        }
+        v
+    }
+
+    /// The one Tooltips switch: on only when the Notifications page's key and both older "Show
+    /// tooltips" keys, [`Interface::show_tooltips`] and [`Tools::show_tooltips`], are on (#17388).
+    /// The shell still reads those two, so a file with either one off keeps tooltips off.
+    pub fn tooltips_on(&self) -> bool {
+        self.notifications.show_tooltips && self.interface.show_tooltips && self.tools.show_tooltips
     }
 
     /// Read a value by dotted path (`""` = everything).
@@ -1881,6 +1914,15 @@ impl Preferences {
         let mut next: Preferences = serde_json::from_value(root).map_err(|e| format!("invalid value for `{path}`: {e}"))?;
         if let Some(theme) = legacy_theme {
             next.interface.set_legacy_theme(&theme)?;
+        }
+        // #17388: Tooltips is the one switch on the Notifications page, and the shell's two readers still
+        // read the older keys. Writing the new key moves both of them; writing either older one puts the
+        // new key where both now agree, which is off when either says off.
+        if path == "notifications" || path.starts_with("notifications.") {
+            next.interface.show_tooltips = next.notifications.show_tooltips;
+            next.tools.show_tooltips = next.notifications.show_tooltips;
+        } else {
+            next.notifications.show_tooltips = next.interface.show_tooltips && next.tools.show_tooltips;
         }
         if !defer_gridline_range
             && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")

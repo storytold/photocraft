@@ -17,6 +17,7 @@ pub(super) struct PrefPages {
     general: GeneralPage,
     interface: prefs::Interface,
     workspace: prefs::Workspace,
+    notifications: NotificationsPage,
     tools: prefs::Tools,
     history_log: prefs::HistoryLog,
     file_handling: prefs::FileHandling,
@@ -44,8 +45,32 @@ struct GeneralPage {
     reset_warning_dialogs: bool,
 }
 
+/// The Notifications page (#17388), in its order: the intro line, the System alerts info row, and the
+/// one Tooltips switch. The two text values are placeholders the window draws as its own rows and
+/// never writes back; only `showTooltips` is a preference, and it carries the merged value of the two
+/// older "Show tooltips" keys, which the page no longer shows.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct NotificationsPage {
+    intro: String,
+    system_alerts: String,
+    show_tooltips: bool,
+}
+
+impl Default for NotificationsPage {
+    fn default() -> Self {
+        Self { intro: String::new(), system_alerts: String::new(), show_tooltips: true }
+    }
+}
+
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
+/// The one Tooltips switch, on the Notifications page (#17388).
+pub(super) const NOTIFICATIONS_TOOLTIPS: &str = "notifications.showTooltips";
+/// The page's line about the alerts the app always shows; no setting behind it.
+pub(super) const NOTIFICATIONS_SYSTEM_ALERTS: &str = "notifications.systemAlerts";
+/// The page's intro line; no setting behind it.
+pub(super) const NOTIFICATIONS_INTRO: &str = "notifications.intro";
 
 impl PrefPages {
     /// The pages of `prefs`.
@@ -54,6 +79,7 @@ impl PrefPages {
             general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
             interface: prefs.interface.clone(),
             workspace: prefs.workspace.clone(),
+            notifications: NotificationsPage { show_tooltips: prefs.tooltips_on(), ..Default::default() },
             tools: prefs.tools.clone(),
             history_log: prefs.history_log.clone(),
             file_handling: prefs.file_handling.clone(),
@@ -78,7 +104,9 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
-            if key == RESET_WARNING_DIALOGS_ROW {
+            // The General button and the two Notifications lines live only in the window's draft; the engine has no
+            // setting behind them, so they must not reach `prefs.set` / `prefs.reset` (#17388).
+            if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS) {
                 continue;
             }
             match value {
@@ -175,6 +203,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "performance.useGpu",
         "performance.gpuAdapter",
         "rawDefaults.ignoreXmpSidecars",
+        // #17388: Tooltips is one row on the Notifications page; these two settings stay in the file for
+        // the shell's readers and for files written before the move.
+        "interface.showTooltips",
+        "tools.showTooltips",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
@@ -242,6 +274,17 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
+    // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
+    // The intro and the System alerts row have no setting behind them, so the window draws their label and
+    // description and no control; quiet mode and its children come with their own items.
+    tweak(&mut rules, NOTIFICATIONS_INTRO, |r| r.label("Set your notification preferences.").group("Notifications").custom());
+    tweak(&mut rules, NOTIFICATIONS_SYSTEM_ALERTS, |r| {
+        r.label("System alerts (always active)")
+            .help("Error messages, legal consent requests and other messages the app needs.")
+            .group("Notifications")
+            .custom()
+    });
+    tweak(&mut rules, NOTIFICATIONS_TOOLTIPS, |r| r.label("Tooltips").help("Text-only tool labels on hover.").group("Notifications"));
     rules.into_values().collect()
 }
 
