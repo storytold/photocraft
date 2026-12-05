@@ -551,15 +551,16 @@ pub fn blend_rgb_within(mode: BlendMode, cb: [f32; 3], cs: [f32; 3], top: f32) -
         BlendMode::Saturation => set_lum_within(set_sat(cb, sat(cs)), lum(cb), top),
         BlendMode::Color => set_lum_within(cs, lum(cb), top),
         BlendMode::Luminosity => set_lum_within(cb, lum(cs), top),
+        // Near ties (about one 8-bit level) keep the base, as measured for Darker/Lighter Color (#17533).
         BlendMode::DarkerColor => {
-            if lum(cs) < lum(cb) {
+            if lum(cs) < lum(cb) - 1.0 / 255.0 {
                 cs
             } else {
                 cb
             }
         }
         BlendMode::LighterColor => {
-            if lum(cs) > lum(cb) {
+            if lum(cs) > lum(cb) + 1.0 / 255.0 {
                 cs
             } else {
                 cb
@@ -798,3 +799,7 @@ mod key_tests {
         assert_eq!(BlendMode::from_key("no-such-mode"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "blend/darker_lighter_tie_tests.rs"]
+mod darker_lighter_tie_tests;
