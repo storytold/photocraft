@@ -81,6 +81,17 @@ fn native_color_in(st: &DocState, at: [f64; 2], size: u32, zoom: f64, source: Sa
     Some((rgb.map(|v| v.clamp(0.0, 1.0)), inks))
 }
 
+/// The stored L, a and b of a Lab document under the sample, sharing the RGB sampler's box and source; `None` for
+/// other documents, a channel or mask view, and stacks the Lab compositor leaves to the RGB one.
+pub(crate) fn native_lab(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<[f32; 3]> {
+    let st = app.session.active()?;
+    if st.channel_view.target != ChannelTarget::Composite || st.doc.quick_mask.is_some() || photocraft_engine::mask_view_cmds::current(st).is_some() {
+        return None;
+    }
+    let zoom = f64::from(app.current_zoom());
+    photocraft_engine::sample_cmds::sample_lab_at(&st.doc, st.active_layer, at[0], at[1], size.pixels(), Some(zoom), SampleLayers::parse(source.id())?)
+}
+
 /// Pixel picks retain inks; mask, alpha and Quick Mask picks remain grayscale.
 pub(crate) fn native_pick(app: &PhotocraftApp, at: [f64; 2], size: SampleSize, source: SampleSource) -> Option<([f32; 3], [f32; 4])> {
     if floating_source(app).is_some() {

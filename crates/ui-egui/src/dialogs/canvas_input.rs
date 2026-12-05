@@ -257,6 +257,19 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, at: [f64; 2]) -> bool {
     // (#16746); the other pickers sample every layer, the composite when the native read has nothing.
     let toolbar = matches!(crate::color_picker_ui::target(app, id), Some(PickTarget::Foreground | PickTarget::Background));
     let source = if toolbar { options.source } else { craft::color_ui::ui::SampleSource::All };
+    // A Lab document's pixel is taken as its stored L, a and b, without rounding it through 8-bit RGB first (#19720).
+    if crate::color_picker_ui::lab_document(app)
+        && let Some(lab) = crate::canvas::sampling::native_lab(app, at, options.size, source)
+    {
+        use craft::color_ui::ui::PickedColor;
+        use craft::theme::{ColorModel as _, LabModel, ModelValues};
+
+        let Some(picker) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id) else { return false };
+        let alpha = picker.current().map_or(1.0, |picked| picked.color.a);
+        let values = ModelValues::new("lab", &lab);
+        picker.set_color(PickedColor::in_model(LabModel.to_srgb(&values.values).with_alpha(alpha), values));
+        return true;
+    }
     let native = crate::canvas::sampling::native_color(app, at, options.size, source);
     let fallback = |app: &mut PhotocraftApp| {
         if toolbar { crate::canvas::sampling::sample_color(app, at, options.size, source).map(Srgba::from_rgb_array) } else { sampled(app, at) }

@@ -16,6 +16,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDia
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
 use photocraft_doc::{DocId, LayerId};
+use photocraft_engine::RoleModel;
 use photocraft_engine::color_cmds::ColorExt;
 use serde_json::{Value, json};
 use std::hash::Hash;
@@ -174,6 +175,10 @@ fn converter(app: &PhotocraftApp) -> CmykConverter {
 /// button: the reference application's picker has none and samples by a click on the canvas (#17017).
 fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<DialogId>, target: PickTarget) -> DialogId {
     let mut dialog = dialog.cmyk(&converter(app)).canvas_samples(true).eyedropper(false).add_to_swatches(true).instance(target.identity());
+    // In a Lab document the picker opens on `L:` (#19716) and keeps the Lab values it shows (#19720).
+    if lab_document(app) {
+        dialog = dialog.focus_lab_lightness().lab_values_as_shown();
+    }
     if let Some(idx) = app.session.active_index() {
         dialog = dialog.canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     }
@@ -182,6 +187,12 @@ fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<Dia
     live_preview::begin(app, id, &target);
     app.color_targets.insert(id, target);
     id
+}
+
+/// Whether the active document is 8-bit Lab, where the picker works in Lab as the reference application's does. Lab
+/// 16-bit is not measured and keeps the RGB picker.
+pub(crate) fn lab_document(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Lab && st.doc.depth == photocraft_doc::SampleType::U8)
 }
 
 /// Where the foreground and background pickers open: one place for both, the one the last of them was closed at, as in
@@ -199,9 +210,14 @@ pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
     // A colour that was picked as CMYK shows the inks it was picked as, not what its sRGB stand-in converts to (#4196).
     if let Some(inks) = app.session.tools.picked_role_cmyk(usize::from(background)) {
         dialog = dialog.kept(inks_model(inks));
-    } else if let Some(hsb) = app.session.tools.picked_role_hsb(usize::from(background)) {
-        // A black picked as H 220 S 100 B 0 reopens with that hue and saturation, not H 0 S 0 (#19690).
-        dialog = dialog.kept(ModelValues::new("hsb", &hsb));
+    } else if let Some((model, values)) = app.session.tools.picked_role_model(usize::from(background)) {
+        // A black picked as H 220 S 100 B 0 reopens with that hue and saturation, not H 0 S 0 (#19690); a colour
+        // picked in a Lab document with its L, a and b (#19720).
+        let id = match model {
+            RoleModel::Hsb => "hsb",
+            RoleModel::Lab => "lab",
+        };
+        dialog = dialog.kept(ModelValues::new(id, &values));
     }
     launch(app, dialog, None, if background { PickTarget::Background } else { PickTarget::Foreground })
 }
@@ -406,6 +422,10 @@ fn set_tool_color(app: &mut PhotocraftApp, which: &str, picked: &PickedColor) ->
     if let Some(m) = picked.model.as_ref().filter(|m| m.model == "hsb") {
         params[format!("{which}Hsb")] = json!(&m.values[..3]);
     }
+    // In a Lab document the Lab values typed or sampled stay with the colour, not their sRGB round trip (#19720).
+    if let Some(m) = picked.model.as_ref().filter(|m| m.model == "lab" && lab_document(app)) {
+        params[format!("{which}Lab")] = json!(&m.values[..3]);
+    }
     let r = app.run("tools.setColors", params)?;
     if which == "foreground" {
         crate::apply_color::foreground_changed(app, None);
@@ -510,3 +530,11 @@ mod eyedropper_tool_tests;
 #[cfg(test)]
 #[path = "color_picker_hsb_black_reopen_tests.rs"]
 mod hsb_black_reopen_tests;
+
+#[cfg(test)]
+#[path = "color_picker_lab_focus_tests.rs"]
+mod lab_focus_tests;
+
+#[cfg(test)]
+#[path = "color_picker_lab_model_tests.rs"]
+mod lab_model_tests;

@@ -257,6 +257,41 @@ pub fn sample_cmyk_at(doc: &Document, active: Option<LayerId>, x: f64, y: f64, s
     (coverage > 0.0).then(|| sum.map(|s| quantize((s / coverage) as f32, doc.depth)))
 }
 
+/// The sampled Lab document's stored L (0..100), a and b (-128..127), before display conversion
+/// (#19720): the Color Picker keeps a canvas click in a Lab document as these values, so the
+/// colour is not rounded through 8-bit RGB first. The same layers and box as the Eyedropper;
+/// coverage weights the mean, and integer documents round it to their channel precision.
+///
+/// `None` for other documents and for stacks the Lab compositor can't work out on stored values
+/// (they keep the RGB pick).
+pub fn sample_lab_at(doc: &Document, active: Option<LayerId>, x: f64, y: f64, size: u32, zoom: Option<f64>, which: SampleLayers) -> Option<[f32; 3]> {
+    if doc.mode != ColorMode::Lab {
+        return None;
+    }
+    let rect = sample_rect_at(x, y, size, zoom, doc.bounds())?;
+    let src = sampled_document(doc, active, which)?;
+    let flat = photocraft_compose::native_lab::flatten_lab(&src, rect, PixelFormat::new(ColorMode::Lab, SampleType::F32, true), false)?;
+    let px = flat.read_region(rect);
+    let mut sum = [0.0f64; 3];
+    let mut coverage = 0.0f64;
+    for p in px.as_chunks::<4>().0 {
+        let a = p[3];
+        if !a.is_finite() || a <= 0.0 || p[..3].iter().any(|v| !v.is_finite()) {
+            continue;
+        }
+        let weight = f64::from(a.clamp(0.0, 1.0));
+        for (s, v) in sum.iter_mut().zip(&p[..3]) {
+            *s += f64::from(*v) * weight;
+        }
+        coverage += weight;
+    }
+    if coverage <= 0.0 {
+        return None;
+    }
+    let [l, a, b] = sum.map(|s| quantize((s / coverage) as f32, doc.depth));
+    Some([l * 100.0, a * 255.0 - 128.0, b * 255.0 - 128.0])
+}
+
 #[cfg(test)]
 #[path = "sample_cmds/cmyk_pick_tests.rs"]
 mod cmyk_pick_tests;
