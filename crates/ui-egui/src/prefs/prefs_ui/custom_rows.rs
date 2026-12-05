@@ -801,16 +801,17 @@ fn brush_tip_outline_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-// These previews read only the radio choice and (for rings) the stored centre-mark choice.
+// These previews read the radio choice and (for rings) the draft centre mark and outline weight.
 // Painting-time cursor suppression and leash settings do not describe a preset preview.
 fn painting_preview(draft: &SettingsDraft) -> PaintedCursor {
     let painting: String = draft.get(CURSOR_PAINTING).unwrap_or_else(|| "normalTip".into());
     let centre: bool = draft.get(CURSOR_CROSSHAIR).unwrap_or(false);
+    let weight = crate::brush_cursor::outline_weight(draft.get::<BrushTipOutlineWeight>(CURSOR_OUTLINE).unwrap_or_default());
     match painting.as_str() {
         "standard" => PaintedCursor::tool(crate::icons::tool_icon(crate::state::Tool::Brush), egui::vec2(12.0, 12.0), None),
         "precise" => PaintedCursor::PreciseCrosshair,
-        "fullSizeTip" => PaintedCursor::circle(10.0).marked(centre, None),
-        _ => PaintedCursor::circle(5.0).marked(centre, None),
+        "fullSizeTip" => PaintedCursor::circle(10.0).marked(centre, None).weighted(weight),
+        _ => PaintedCursor::circle(5.0).marked(centre, None).weighted(weight),
     }
 }
 
