@@ -3,8 +3,8 @@
 //! Photoshop. The picker's head shows Size, Hardness and the tip widget. [`rows`] adds Spacing,
 //! Angle, Roundness and the "Size:" and "Tolerance:" pen selects, with their tablet warnings.
 //!
-//! The Color Replacement tool's popup (#11931) uses the same fields and additionally reports
-//! values typed out of range for the caller's alert.
+//! The Color Replacement tool's popup (#11931) uses the same fields. Both report values typed out
+//! of range for the caller's alert.
 //!
 //! The rows edit the caller's copy of the brush; the Tolerance control is a tool option
 //! (`ToolOptions::bg_tolerance_control`, `ToolOptions::cr_tolerance_control`).
@@ -74,28 +74,20 @@ fn warning(ui: &mut egui::Ui) {
     Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).label(tl!(PRESSURE_WARNING).to_owned()).show(ui);
 }
 
-/// The Background Eraser's rows under the compact picker's head. Returns the coalesce key of a
-/// brush edit, so the caller commits a scrub as one history step.
-pub fn rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> Option<String> {
-    let (key, _) = spacing_row(ui, brush);
-    let tip = tip_rows(ui, brush);
-    pen_rows(ui, brush, tolerance_control);
-    key.or(tip.key)
-}
-
-/// What the Color Replacement rows report: the coalesce key of a brush edit, and a value typed out of
-/// range for the caller's alert.
+/// What the compact rows report: the coalesce key of a brush edit, and a value typed out of range for
+/// the caller's alert.
 #[derive(Default)]
 pub struct RowsOutput {
     pub key: Option<String>,
     pub out_of_range: Option<RangeAlert>,
 }
 
-/// The Color Replacement tool's rows under the compact picker's head (#11931), in the reference's
-/// order: Spacing (1 to 1000 %, the range alert for a typed value outside it), the Angle and
-/// Roundness fields, then the "Size:" and "Tolerance:" selects with their tablet warnings. The Angle
-/// is the brush's own, so it is the value the options bar and the Brush Settings panel show.
-pub fn color_replacement_rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> RowsOutput {
+/// The Background Eraser's (#11910) and the Color Replacement tool's (#11931) rows under the compact
+/// picker's head, in the reference's order: Spacing (1 to 1000 %), the Angle and Roundness fields,
+/// then the "Size:" and "Tolerance:" selects with their tablet warnings. A value typed out of range
+/// takes the closest one and is reported for the range alert (#20732). The Angle is the brush's own,
+/// so it is the value the options bar and the Brush Settings panel show.
+pub fn rows(ui: &mut egui::Ui, brush: &mut BrushSettings, tolerance_control: &mut String) -> RowsOutput {
     let (spacing_key, spacing_alert) = spacing_row(ui, brush);
     let tip = tip_rows(ui, brush);
     pen_rows(ui, brush, tolerance_control);
