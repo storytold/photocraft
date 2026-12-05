@@ -1782,7 +1782,7 @@ pub fn open(app: &mut PhotocraftApp, tool: Tool, kind: MenuKind, at: Pos2, doc: 
             // The Eyedropper reads the colour now, under the right-click: all layers, with the Sample
             // Size, whatever its Sample setting (#11747). Picking a row later copies this colour.
             if tool == Tool::Eyedropper {
-                menu.color = super::sampling::clipboard_color(app, doc[0], doc[1]);
+                menu.color = crate::canvas::composite_color(app, doc[0], doc[1]);
             }
         }
     }

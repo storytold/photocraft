@@ -23,7 +23,7 @@ fn copied(app: &mut PhotocraftApp, command: &str) -> Vec<String> {
 }
 
 #[test]
-fn eyedropper_copy_switches_to_linear_components_only_at_32_bits() {
+fn eyedropper_copy_preserves_integer_codes_and_uses_linear_float_codes() {
     for (color, linear) in [("808080", "373737"), ("ff8000", "ff3700"), ("0000ff", "0000ff")] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
@@ -36,4 +36,22 @@ fn eyedropper_copy_switches_to_linear_components_only_at_32_bits() {
             assert_eq!(copied(&mut app, EYEDROPPER_COPY_HTML), [format!("color=\"#{expected}\"")], "{color}, {depth}");
         }
     }
+}
+
+#[test]
+fn eyedropper_copy_uses_stored_linear_components_in_a_native_float_document() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb", "depth": 32, "background": "transparent"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("Seed linear RGB", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &[1.0, 0.21586, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.ui.tool = Tool::Eyedropper;
+
+    assert_eq!(copied(&mut app, EYEDROPPER_COPY_HEX), ["ff3700"]);
+    assert_eq!(copied(&mut app, EYEDROPPER_COPY_HTML), ["color=\"#ff3700\""]);
 }
