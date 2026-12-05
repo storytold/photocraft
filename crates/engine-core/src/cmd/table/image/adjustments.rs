@@ -48,7 +48,11 @@ pub fn specs() -> Vec<CommandSpec> {
         ("invert", "Invert", "{}"),
         ("posterize", "Posterize…", r##"{"levels":2..255=4}"##),
         ("threshold", "Threshold…", r##"{"level":1..255=128}"##),
-        ("gradientMap", "Gradient Map…", r##"{"stops":json,"reverse":bool=false,"dither":bool=false} (stops [[location 0..1, "#rrggbb"], …], 2..64)"##),
+        (
+            "gradientMap",
+            "Gradient Map…",
+            r##"{"stops":json?,"source":{"stops":json,"midpoints":json?,"smoothness":0..1=0,"method":"classic|perceptual|linear|smooth"="classic"}?,"reverse":bool=false,"dither":bool=false} (1..64 stops [[location 0..1, "#rrggbb"], …]; one stop maps to a uniform color; unknown source methods use Classic; source:null keeps plain stops. Image > Adjustments uses the current foreground and background, Classic, Smoothness 100 when neither stops nor source is given.)"##,
+        ),
         (
             "selectiveColor",
             "Selective Color…",
@@ -104,7 +108,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(adj) => adj,
                     None => crate::adjust_params::from_params(&kind, p, None, doc_mode(s))?,
                 };
-                new_adjustment(s, adj, p, &format!("layer.newAdjustmentLayer.{kind}"))
+                let warnings = crate::adjust_params::warnings(&kind, p);
+                let result = new_adjustment(s, adj, p, &format!("layer.newAdjustmentLayer.{kind}"))?;
+                Ok(crate::adjust_params::with_warnings(result, warnings))
             },
             journal: true,
         });
@@ -122,15 +128,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 _ => None,
             },
             params,
-            // Brightness/Contrast also refuses a hidden pixel layer (#14359).
+            // Brightness/Contrast also refuses a hidden pixel layer (#14359); Channel Mixer refuses
+            // some modes, a hidden or fill layer and a layer mask (#14406).
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
+                "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
                 let kind = p.get("__kind").and_then(Value::as_str).unwrap_or("invert").to_string();
                 if kind == "brightnessContrast" {
                     crate::adjust_cmds::brightness_contrast_empty_refusal(s, p)?;
+                }
+                if kind == "channelMixer" {
+                    crate::adjust_cmds::channel_mixer_refusal(s, p)?;
                 }
                 let filled;
                 let p = if kind == "colorLookup" {
@@ -174,12 +185,13 @@ pub fn specs() -> Vec<CommandSpec> {
                     adj
                 };
                 let label = adj.label().to_string();
+                let warnings = crate::adjust_params::warnings(&kind, p);
                 // A smart object records the adjustment as a smart filter (Photoshop), which
                 // re-runs from the source instead of baking into a copy of the pixels.
                 if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, &label, recorded.as_ref().unwrap_or(p))? {
-                    return Ok(Value::Null);
+                    return Ok(crate::adjust_params::with_warnings(Value::Null, warnings));
                 }
-                destructive_adjust(s, &label, adj, p)
+                Ok(crate::adjust_params::with_warnings(destructive_adjust(s, &label, adj, p)?, warnings))
             },
             journal: true,
         });

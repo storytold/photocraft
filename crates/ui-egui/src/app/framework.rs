@@ -74,10 +74,11 @@ pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<De
     // benches, the web) gets none: otherwise the held buttons Windows reports (no real button is down) end every
     // scripted press as a lost release.
     let desktop: Arc<dyn WindowSystem> = if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) };
-    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop)
-        .wheel(wheel)
-        .app_id(crate::os_window::app_id())
-        .system(SystemReader::start(move || wake.request_repaint()));
+    // The same goes for the OS's appearance: a headless context starts no desktop watcher. Each watcher has a worker
+    // thread, and a test binary that runs every test in one process (plain `cargo test` on FreeBSD and Windows) would
+    // otherwise keep one per context until it can spawn no more threads.
+    let system = if frame.is_some() { SystemReader::start(move || wake.request_repaint()) } else { SystemReader::unwatched() };
+    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
     if let Some(decision) = frame {
         spec = spec.frame(decision);
     }
@@ -120,8 +121,9 @@ pub struct Framework {
     /// The runtime's keymap overrides. The runtime rebuilds its keymap when the `Arc` changes, so
     /// it is replaced only when the bindings it carries change.
     overrides: Arc<Overrides>,
-    /// What `overrides` was built from: the preferences' catalog revision and the catalog's generation.
-    overrides_key: Option<(u64, u64)>,
+    /// What `overrides` was built from: the preferences' catalog revision, the catalog's generation and whether the
+    /// legacy channel keys applied ([`legacy_channel_keys_on`](crate::shortcut_dispatch::legacy_channel_keys_on)).
+    overrides_key: Option<(u64, u64, bool)>,
     /// Advances each time `overrides` is replaced.
     overrides_generation: u64,
     /// The app's command catalog, built from `catalog_rows`.
@@ -294,8 +296,8 @@ fn base_root() -> RootEnv {
     root.sizes = Arc::clone(app_sizes());
     // Photoshop's Tab hides the panels, Shift+Tab all but the tools, over the canvas.
     root.tab_toggles_chrome = true;
-    // Tab in a dialog moves between its fields, as in Photoshop.
-    root.dialog_tab = TabReach::Fields;
+    // Tab in a dialog reaches its controls in order and wraps inside the dialog.
+    root.dialog_tab = TabReach::Root;
     // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
     // shows as Windows' four-way Move cursor (#16993).
     root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
@@ -601,7 +603,7 @@ impl Framework {
     /// (Window › Color, Select › Modify › Feather) until those are a framework `CommandSet`. The
     /// held `Arc` is replaced only when the bindings differ, so the runtime rebuilds its keymap
     /// only on a change.
-    fn set_overrides(&mut self, key: (u64, u64), mut overrides: Overrides) {
+    fn set_overrides(&mut self, key: (u64, u64, bool), mut overrides: Overrides) {
         self.overrides_key = Some(key);
         for command in [NavCommand::NextPane, NavCommand::PreviousPane] {
             overrides.insert(CommandRef::from(command).key(), Vec::new());
@@ -761,7 +763,7 @@ impl PhotocraftApp {
                 self.framework.set_catalog(actions_rev, actions, rows);
             }
         }
-        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation);
+        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation, crate::shortcut_dispatch::legacy_channel_keys_on(self));
         if self.framework.overrides_key != Some(overrides_key) {
             let overrides = crate::shortcut_dispatch::overrides(self, &self.framework.catalog_rows);
             self.framework.set_overrides(overrides_key, overrides);
@@ -774,6 +776,7 @@ impl PhotocraftApp {
         self.framework.held_states = held;
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
+        crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
@@ -921,6 +924,10 @@ pub(crate) fn keys_pass(app: &mut PhotocraftApp, ctx: &egui::Context, input: egu
     app.framework_before_input(ctx);
     crate::shortcuts::handle(app, ctx);
 }
+
+#[cfg(test)]
+#[path = "../dialogs/dialog_tab_order_tests.rs"]
+mod dialog_tab_order_tests;
 
 #[cfg(test)]
 mod tests {

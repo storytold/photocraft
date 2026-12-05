@@ -353,6 +353,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
         pasteboards(app, ui, body.rect, idx, border, label.clone());
         guides = super::rulers::show(app, ui, host, ruler_guide(&body.env));
+        if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
+            // The ordinary Type selection stays visible over the tint.
+            crate::type_tool::mask_tint(app, ui, body.rect, layer);
+        }
         selection_controls(app, ui, body.rect, idx, &label);
         // The Levels clipping display, over the picture and under the controls: it joins the canvas's picture slot
         // after the picture.
@@ -388,6 +392,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             if primary {
                 let (tool, active) = (app.ui.tool, !app.dialog_open());
                 crate::alt_grab::watch(app, ui.ctx(), egui::Id::unique(("pc-alt-grab", host.idx)), input.rect, tool, active);
+                if tool == crate::state::Tool::RotateView {
+                    body_shown.move_snap = craft::ui::canvas::canvas_snap(&body.env);
+                }
             }
             hosted = Some(tools::run(app, ui, host, &input, body_shown));
         }
@@ -599,8 +606,9 @@ fn canvas_controls(
     crate::blur_pins::overlay(app, ui, rect);
     let doc = app.session.documents()[host.idx].doc.id;
     if let Some(shown) = crate::vector_ui::overlay::show_paths(app, ui, rect, doc) {
-        let mods = craft::ui::runtime::pointer::mods(ui.ctx());
-        crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, mods);
+        let frame = craft::ui::runtime::pointer::frame(ui.ctx());
+        let pointer = crate::direct_select::edits::PassPointer::of(&frame, &space.view);
+        crate::direct_select::edits::apply(app, &shown.output, &shown.refs, app.ui.tool, frame.mods, pointer);
     }
     crate::type_tool::canvas_controls(app, ui, rect);
     crate::type_path_placement::show(app, ui, rect);
@@ -622,8 +630,10 @@ fn canvas_controls(
     let live = crate::gradient_ui::live_overlay::show(app, ui, rect);
     crate::slice_ui::canvas_controls(ui, app, rect);
     crate::symmetry_ui::canvas_controls(ui, app, rect);
-    crate::perspective_crop_ui::body(app, ui, rect);
-    crate::analysis::canvas::body(app, ui, rect);
+    if primary && app.session.active_index() == Some(host.idx) {
+        crate::perspective_crop_ui::body(app, ui, rect);
+    }
+    crate::analysis::canvas::body(app, ui, rect, host);
     // The frame is the active document's: another document on screen shows none (#18368).
     if primary && app.session.active_index() == Some(host.idx) {
         reported.crop = super::tools::crop::show_frame(app, ui, rect);
@@ -654,20 +664,34 @@ fn canvas_controls(
     }
     // One contextual task bar per window: the active document's tile carries it, not the tile drawn last.
     if app.session.active_index() == Some(host.idx) {
-        crate::crop_task_bar::show(app, ui, bar_area);
+        let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);
         if primary {
-            crate::transform_task_bar::show(app, ui, bar_area);
-            crate::shape_task_bar::show(app, ui, bar_area);
+            drawn |= crate::transform_task_bar::show(app, ui, bar_area);
+            drawn |= crate::shape_task_bar::show(app, ui, bar_area);
+            drawn |= crate::tools::type_tool::task_bar::show(app, ui, bar_area);
+            drawn |= crate::tools::adjustment_brush::task_bar(app, ui, bar_area);
         }
-        crate::frame_tool::task_bar::show(ui, app, bar_area);
+        drawn |= crate::frame_tool::task_bar::show(ui, app, bar_area);
+        // The image bar is the fallback: a pass where another bar drew (one that ended in it, say) shows none.
+        if !drawn {
+            crate::tools::place_action_bar::draw(app, ui, bar_area);
+        }
     }
     crate::vector_ui::shapes::show_preview(app, ui, rect, &space.view);
     crate::tools::brush_feedback::show(ui, app, rect, pointer);
+    // A press belongs to the active document, so only its tile shows the "Choose an object" rectangle.
+    if app.session.active_index() == Some(host.idx) {
+        crate::adjustment_brush::show_choose_rect(app, ui, rect);
+    }
     if shown != space.view {
         *turned = Some(shown);
     }
     live
 }
+
+#[cfg(test)]
+#[path = "../tools/perspective_crop_tiled_panes_tests.rs"]
+mod perspective_crop_tiled_panes_tests;
 
 /// How the document's picture sits on the canvas: the transparency checkerboard under it, its edge, where a reduced or
 /// size-changing picture lies, the pixels past it Crop previews, and View › Pattern Preview's copies around it.
