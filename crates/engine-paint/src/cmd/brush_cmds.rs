@@ -1376,6 +1376,29 @@ fn has_selection_and_pixels(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Where Define Brush Preset reads the tip from (#18233): the merged colour image, one colour channel of it, or a
+/// grey plane (an alpha or spot channel, or the Quick Mask).
+enum TipSource<'a> {
+    Composite,
+    /// The first targeted colour channel in panel order, of an RGB document.
+    Color(usize),
+    Plane(&'a photocraft_doc::AlphaChannel),
+}
+
+fn tip_source(d: &crate::DocState) -> TipSource<'_> {
+    use crate::channel_cmds::ChannelTarget;
+    match d.channel_view.target {
+        ChannelTarget::Alpha(i) => d.doc.channels.get(i).map_or(TipSource::Composite, TipSource::Plane),
+        ChannelTarget::Composite => d.doc.quick_mask.as_ref().map_or(TipSource::Composite, TipSource::Plane),
+        ChannelTarget::Color(_) if d.doc.mode == photocraft_color::ColorMode::Rgb => d
+            .channel_view
+            .color_selection(crate::channel_cmds::color_count(&d.doc))
+            .and_then(|c| c.indices().next())
+            .map_or(TipSource::Composite, TipSource::Color),
+        _ => TipSource::Composite,
+    }
+}
+
 fn define_from_selection(s: &mut Session, p: &Value) -> Result<Value> {
     define_from_selection_with_renderer(s, p, |doc, area, sink| photocraft_compose::try_render_bands(doc, area, 0, sink))
 }
@@ -1413,7 +1436,12 @@ fn define_from_selection_with_renderer(
     let mask_bytes = sel.map_or(0, |sel| (sel.channels() as u64).saturating_mul(4));
     let band_rows = area.height().min(photocraft_compose::band_rows_for(area.width(), 0) as u32);
     let band_bytes = u64::from(area.width()).saturating_mul(u64::from(band_rows)).saturating_mul(16);
-    let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes)).saturating_add(band_bytes);
+    let source_tip = tip_source(d);
+    let plane_bytes = match source_tip {
+        TipSource::Plane(ch) => (ch.surface.channels() as u64).saturating_mul(4),
+        _ => 0,
+    };
+    let dense_bytes = (len as u64).saturating_mul(4u64.saturating_add(mask_bytes).saturating_add(plane_bytes)).saturating_add(band_bytes);
     if dense_bytes > crate::allocation::MAX_DENSE_BYTES {
         return Err(EngineError::Other(format!(
             "defining a brush from the selection would need {} MB of working memory for a {} x {} px area (limit {} MB); the document was not changed",
@@ -1424,6 +1452,10 @@ fn define_from_selection_with_renderer(
         )));
     }
     let mut v = crate::allocation::filled(len, 0.0, "defining a brush from the selection")?;
+    let plane = match source_tip {
+        TipSource::Plane(ch) => Some((crate::allocation::read_region(&ch.surface, area, "defining a brush from the selection")?, ch.surface.channels())),
+        _ => None,
+    };
     let sc = sel.map_or(1, |sel| sel.channels());
     // A selection mask, when present, is a second buffer of the same size; it must fail gracefully too
     // (review of #5469), so read it through the fallible allocator.
@@ -1447,41 +1479,54 @@ fn define_from_selection_with_renderer(
     let mut converted = [0.0f32; 16];
     // Keep the allocation boundary fallible before entering compositor-owned scratch storage.
     crate::allocation::checkpoint("defining a brush from the selection")?;
-    let rendered = render(&d.doc, area, &mut |band| -> Result<()> {
-        for (row, pixels) in band.px.chunks_exact(w).enumerate() {
-            let y = (band.rect.y0 - area.y0) as usize + row;
-            for (x, c) in pixels.iter().enumerate() {
-                let selected = sv.as_ref().map_or(1.0, |sv| sv[(y * w + x) * sc]);
-                // Known-zero contributions leave the freshly zeroed density alone.
-                if selected == 0.0 {
-                    continue;
-                }
-                if c[3] == 0.0 {
-                    continue;
-                }
-                // A sampled profile curve can clamp infinity to a finite endpoint;
-                // reject contributing invalid source values before the CMS can hide them.
-                if c.iter().any(|channel| !channel.is_finite()) {
-                    return Err(bad(cmd, "brush source contains a non-finite colour channel"));
-                }
-                // Composite over white before the nonlinear gray conversion. The
-                // selection scales the resulting density once; alpha is already in it.
-                let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
-                let value = if d.doc.mode == ColorMode::Grayscale {
-                    // The native gray channel already defines density, regardless of its ICC curve.
-                    over_white[0]
-                } else {
-                    gray.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
-                    converted[0]
-                };
-                if !value.is_finite() {
-                    return Err(bad(cmd, "brush source converted to a non-finite gray value"));
-                }
-                v[y * w + x] = ((1.0 - value) * selected).clamp(0.0, 1.0);
-            }
+    let color_channel = match source_tip {
+        TipSource::Color(k) => Some(k),
+        _ => None,
+    };
+    let rendered = if let Some((grey, gc)) = &plane {
+        // The channel as greyscale, dark = density; the image content is ignored.
+        for (i, d) in v.iter_mut().enumerate() {
+            let selected = sv.as_ref().map_or(1.0, |sv| sv[i * sc]);
+            *d = ((1.0 - grey[i * gc]) * selected).clamp(0.0, 1.0);
         }
         Ok(())
-    });
+    } else {
+        render(&d.doc, area, &mut |band| -> Result<()> {
+            for (row, pixels) in band.px.chunks_exact(w).enumerate() {
+                let y = (band.rect.y0 - area.y0) as usize + row;
+                for (x, c) in pixels.iter().enumerate() {
+                    let selected = sv.as_ref().map_or(1.0, |sv| sv[(y * w + x) * sc]);
+                    // Known-zero contributions leave the freshly zeroed density alone.
+                    if selected == 0.0 {
+                        continue;
+                    }
+                    if c[3] == 0.0 {
+                        continue;
+                    }
+                    // A sampled profile curve can clamp infinity to a finite endpoint;
+                    // reject contributing invalid source values before the CMS can hide them.
+                    if c.iter().any(|channel| !channel.is_finite()) {
+                        return Err(bad(cmd, "brush source contains a non-finite colour channel"));
+                    }
+                    if let Some(k) = color_channel {
+                        // One colour channel shown as greyscale: no working-grey conversion.
+                        let value = c[k] * c[3] + (1.0 - c[3]);
+                        v[y * w + x] = ((1.0 - value) * selected).clamp(0.0, 1.0);
+                        continue;
+                    }
+                    // Composite over white before the nonlinear gray conversion. The
+                    // selection scales the resulting density once; alpha is already in it.
+                    let over_white = [c[0], c[1], c[2]].map(|channel| channel * c[3] + (1.0 - c[3]));
+                    gray.eval(&over_white, &mut converted).map_err(|e| bad(cmd, format!("cannot convert brush source to gray: {e}")))?;
+                    if !converted[0].is_finite() {
+                        return Err(bad(cmd, "brush source converted to a non-finite gray value"));
+                    }
+                    v[y * w + x] = ((1.0 - converted[0]) * selected).clamp(0.0, 1.0);
+                }
+            }
+            Ok(())
+        })
+    };
     match rendered {
         Ok(()) => {}
         Err(photocraft_compose::RenderBandsError::Sink(error)) => return Err(error),
@@ -2042,6 +2087,9 @@ mod define_brush_mask_target_tests;
 #[cfg(test)]
 #[path = "brush_indexed_threshold_opacity_tests.rs"]
 mod brush_indexed_threshold_opacity_tests;
+
+#[cfg(test)]
+mod define_brush_channel_target_tests;
 
 #[cfg(test)]
 mod preset_tool_options_tests {
