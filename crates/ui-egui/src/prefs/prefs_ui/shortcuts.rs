@@ -6,7 +6,7 @@
 //! a change; OK writes the preferences once ([`save_keys`], then the menus), and the runtime's
 //! keymap follows the new shortcut preferences (`shortcut_dispatch::overrides`).
 //!
-//! The Toolbar tab is not here: Edit › Toolbar opens the toolbar drawer.
+//! The Toolbar tab is not here: Edit › Toolbar opens Customize Toolbar.
 
 use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::{BTreeMap, BTreeSet};

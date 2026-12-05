@@ -9,7 +9,7 @@ use photocraft_engine::prefs::ToolbarCustomization;
 use super::toolbar::layout_sections;
 use crate::state::Tool;
 
-/// Selecting a tool, as a command: the rail's buttons and the Edit Toolbar drawer's rows run it, and the application
+/// Selecting a tool, as a command: the rail's buttons run it, and the application
 /// routes a fired one to `tool_memory::select`. A tool's letter is the command's default key and its group, so the rail's tooltips and the menus show it; the
 /// tools of one letter cycle through `shortcut_dispatch::run_fired`, and the Shift+letter step is `tool_shortcuts`'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
@@ -407,11 +407,6 @@ impl ToolbarSlots {
             _ => held.insert(std::sync::Arc::new(Tracked::new(now))).clone(),
         }
     }
-}
-
-/// `slots` as the group layout `edit.toolbar {"toolbar": ..}` stores: one list of `Tool` names per slot.
-pub(crate) fn saved_groups(slots: &[ToolSlot<Tool>]) -> serde_json::Value {
-    slots.iter().map(|slot| slot.tools.iter().map(|tool| format!("{:?}", tool.id)).collect::<Vec<String>>()).collect()
 }
 
 #[cfg(test)]

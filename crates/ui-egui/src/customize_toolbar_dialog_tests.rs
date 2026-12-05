@@ -4,7 +4,7 @@
 //! Done; Cancel leaves the toolbar as it was. No history state; it opens with no document; its
 //! state is the `toolbar` and `extras` fields over the control channel.
 
-use craft::ui::dialog::DialogId;
+use craft::ui::dialog::{DialogId, StackDialog as _};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -151,6 +151,32 @@ fn the_dialog_is_read_and_set_over_the_control_channel() {
     let layout = stored(&app);
     assert_eq!(layout.toolbar[..2], [vec!["Brush".to_string(), "Pencil".to_string()], vec!["Move".to_string()]]);
     assert!(layout.extras.contains(&vec!["Zoom".to_string()]));
+}
+
+/// CodeRabbit on #20129: Restore Defaults on lists that already hold the defaults changes only the pending Show flags;
+/// `restored` reads and sets that, and Cancel still drops it.
+#[test]
+fn the_pending_restore_is_read_and_set_over_the_control_channel() {
+    let flag = |app: &PhotocraftApp| app.session.prefs().get("toolbar.showColors");
+    let mut app = app();
+    app.run("edit.toolbar", json!({"showColors": false})).unwrap();
+    let id = open(&mut app);
+    let fields = |app: &PhotocraftApp| app.framework.dialogs.get_by_id::<CustomizeToolbarDialog>(id).unwrap().json_fields().unwrap();
+    assert_eq!(fields(&app)["restored"], false);
+    edit(&mut app, id, ToolLists::restore_defaults);
+    assert_eq!(fields(&app)["restored"], true, "Restore Defaults shows, though the lists did not change");
+    set(&mut app, id, "restored", json!(false)).unwrap();
+    confirm(&mut app, id).unwrap();
+    assert_eq!(flag(&app), Some(json!(false)), "taken back over the channel: Done leaves the flag off");
+    let id = open(&mut app);
+    assert!(set(&mut app, id, "restored", json!("yes")).is_err(), "a non-boolean is refused");
+    set(&mut app, id, "restored", json!(true)).unwrap();
+    cancel(&mut app, id);
+    assert_eq!(flag(&app), Some(json!(false)), "Cancel drops it");
+    let id = open(&mut app);
+    set(&mut app, id, "restored", json!(true)).unwrap();
+    confirm(&mut app, id).unwrap();
+    assert_eq!(flag(&app), Some(json!(true)), "set over the channel, Done turns the flag on");
 }
 
 /// CodeRabbit on #14811: a malformed list is refused when it is set, not stored as an empty layout at Done.
