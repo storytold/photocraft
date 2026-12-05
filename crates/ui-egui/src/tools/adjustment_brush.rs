@@ -82,7 +82,7 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], l
         "zoom": app.point_zoom(),
     });
     if choose {
-        // "Choose an object" (#17619): the press's point, the same one the hover tint followed; the
+        // "Choose an object" (#17619): the release point, where the hover tint was last; the
         // drag rectangle is #17620. The engine's `point` param does the work, so this is headless too.
         if let Some(last) = points.last() {
             p["point"] = json!([last[0], last[1]]);
