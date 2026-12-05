@@ -228,6 +228,7 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "ornaments" => "ornm",
         "ordinals" => "ordn",
         "fractions" => "frac",
+        "justificationAlternates" => "jalt",
         set => stylistic_set_tag(set.strip_prefix("stylisticSets.set")?)?,
     };
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))
