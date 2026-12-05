@@ -49,7 +49,7 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
     Some(match req.method.as_str() {
         "ui.context.choose" => context_choose(app, ctx, &req.params),
         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, req),
-        "engine.commands" => Reply::from_result(app.run("command.list", json!({}))),
+        "engine.commands" => Reply::from_result(engine_commands(app)),
         // Background jobs (#210): running ones with progress, then the last few that ended.
         "jobs.list" => Reply::from_result(app.session.execute("jobs.list", json!({})).map_err(|e| e.to_string())),
         "jobs.cancel" => jobs_cancel(app, &req.params),
@@ -61,6 +61,27 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
         "ui.inspect" => ok(inspect(app, ctx)),
         _ => return None,
     })
+}
+
+fn engine_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {
+    let mut commands = app.run("command.list", json!({}))?;
+    // Free Transform opens an editor session, so its current availability comes from the shell.
+    let Some(&(id, label, menu, shortcut)) = crate::menus::UI_COMMANDS.iter().find(|command| command.0 == "edit.freeTransform") else {
+        return Ok(commands);
+    };
+    if let Some(rows) = commands.as_array_mut() {
+        let enabled = crate::menus::is_enabled(app, id);
+        let reason =
+            (!enabled).then(|| crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id)));
+        let row = json!({"id": id, "label": label, "menu": menu, "shortcut": shortcut, "params": "{}",
+            "enabled": enabled, "disabledReason": reason, "needsDocument": app.session.active().is_none()});
+        if let Some(existing) = rows.iter_mut().find(|entry| entry["id"] == id) {
+            *existing = row;
+        } else {
+            rows.push(row);
+        }
+    }
+    Ok(commands)
 }
 
 /// The menu rows as `ui.menu.list` reports them: one flat entry per row, its menu path in `path`.
@@ -169,8 +190,10 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     // result). `ui.menu.invoke` behaves like a menu click, so it may open the dialog.
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
         return run_waiting(app, wait, |app| {
-            // These bypass `menus::invoke`: a Type box drag in progress applies its box first.
-            crate::type_box_preview::end_drag(app);
+            // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
+            if id != photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND {
+                crate::type_box_preview::end_drag(app);
+            }
             let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
             let result = app.run(id, params);
@@ -725,9 +748,11 @@ impl CropSet {
             let show = parse_like(&crop.guide_show, v, || "cropOverlayShow must be one of auto, always, never".to_string())?;
             writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_show = show));
         }
+        // Up to the Golden Spiral's eight (#17672); a guide with fewer starts over when it shows.
+        let orientations = CropGuide::ALL.iter().map(|g| g.orientations()).max().unwrap_or(1);
         match uint_field(p, "cropOverlayOrientation")? {
-            Some(o) if o < 4 => writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_orientation = o as u8)),
-            Some(_) => return Err("cropOverlayOrientation must be 0, 1, 2 or 3".into()),
+            Some(o) if o < u64::from(orientations) => writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_orientation = o as u8)),
+            Some(_) => return Err(format!("cropOverlayOrientation must be 0 to {}", orientations - 1)),
             None => {}
         }
         // The Crop tool's Fill (#3823): "background" (Background (default), or Transparent
@@ -737,6 +762,12 @@ impl CropSet {
                 return Err("cropFill must be \"background\" or \"contentAware\"".into());
             }
             let fill = parse_like(&crop.fill, v, || "cropFill must be \"background\" or \"contentAware\"".to_string())?;
+            // Greyed in the bar for the active layer (#17686): refused here too, with the bar's reason.
+            if fill == craft::draw::ui::crop::CropFill::ContentAware
+                && let Some(reason) = crate::crop_ui::content_aware_unavailable(app)
+            {
+                return Err(reason);
+            }
             writes.push(Box::new(move |app| app.ui.tool_options.crop.fill = fill));
         }
         // The Crop tool's gear menu: Show Cropped Area and the shield (#1919).
@@ -828,7 +859,9 @@ impl PanelSet {
         writes.extend(preset_browsers_param(app, p)?);
         // The toolbar's width in tool columns: its dock column's steps, from one to the cells of its grid.
         if let Some(columns) = uint_field(p, "toolbarColumns")? {
-            let most = crate::panels::toolbar::cells(app);
+            // With the "…" slot hidden and every tool in the extras the grid has no cell of its own
+            // (#14622); one column is still a width the channel can set.
+            let most = crate::panels::toolbar::cells(app).max(1);
             let steps = u16::try_from(columns).ok().filter(|steps| (1..=most).contains(&usize::from(*steps)));
             let steps = steps.ok_or_else(|| format!("toolbarColumns must be 1 to {most}"))?;
             writes.push(Box::new(move |app| {

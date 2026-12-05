@@ -31,7 +31,7 @@ pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{ObjectFinderMode, OverlayShow, QuickSelectionMode, SampleAllLayers, ToolOptions};
 use tool_options::{default_brush_tool, yes};
-pub use transform::{CamTransform, ContentAwareOptions, Extras, FreeTransform, MadeLayer, SessionWarp};
+pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panels {
@@ -67,6 +67,12 @@ pub enum TaskBarContext {
     Frame { doc: u64, layer: u64 },
     /// A shape layer's bar for that layer.
     Shape { doc: u64, layer: u64 },
+    /// The Type tool's bar for one text layer being edited.
+    Text { doc: u64, layer: u64 },
+    /// The image layer Quick Actions bar for one pixel layer or smart object.
+    Image { doc: u64, layer: u64 },
+    /// The Adjustment Brush's bar for one document (#17621).
+    AdjustmentBrush { doc: u64 },
 }
 
 /// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
@@ -201,6 +207,22 @@ pub struct DocWindow {
     /// A tab dragged off the tab strip opens its window where it was dropped (#3733).
     #[serde(default)]
     pub position: Option<[f32; 2]>,
+}
+
+/// The Snap master is shared by every window of an open document. The last
+/// actual toggle supplies the initial value when no document is active.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DocumentSnap {
+    pub(crate) active: Option<DocId>,
+    pub(crate) generation: u64,
+    pub(crate) values: HashMap<DocId, bool>,
+    pub(crate) last_toggle: bool,
+}
+
+impl Default for DocumentSnap {
+    fn default() -> Self {
+        Self { active: None, generation: 0, values: HashMap::new(), last_toggle: Extras::default().snap }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -395,6 +417,8 @@ pub struct UiState {
     /// View extras: rulers (⌘R), grid (⌘'), guides (⌘;), snapping (⇧⌘;), locked guides (⌥⌘;).
     #[serde(default)]
     pub extras: Extras,
+    #[serde(skip)]
+    pub(crate) document_snap: DocumentSnap,
     /// View / Window / Type preferences: screen mode, Extras, Show and Snap To, flip, arrangement.
     #[serde(default)]
     pub view: crate::view_cmds::ViewOptions,
@@ -540,6 +564,7 @@ impl Default for UiState {
             clone_offset: None,
             pattern_stamp_phase: None,
             extras: Extras::default(),
+            document_snap: Default::default(),
             view: Default::default(),
             actions: Default::default(),
             layer_comp_selected: None,

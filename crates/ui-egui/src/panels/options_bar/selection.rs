@@ -4,13 +4,13 @@ use std::ops::RangeInclusive;
 
 use craft::behavior::geometry::{Constraint, SelectionOperation};
 use craft::behavior::quantity::Reader;
-use craft::behavior::{NumberCodec, PixelSize};
+use craft::behavior::{IconId, NumberCodec, PixelSize};
 use craft::color_ui::ui::{SampleSize, SampleSizeSelect};
 use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
-use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, clicked};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
@@ -126,8 +126,11 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     {
         reader = reader.group(group);
     }
-    // The stored f32 is off the 0.1 grid (10.1 reads 10.1000004), so a down step would snap back to 10.1.
-    let value = (f64::from(app.ui.tool_options.feather) * 10.0).round() / 10.0;
+    let stored = app.ui.tool_options.feather;
+    let value = f64::from(stored);
+    // Recover an exact tenth after f32 storage so NumberField steps from the point on its grid.
+    let tenth = (value * 10.0).round() / 10.0;
+    let value = if tenth as f32 == stored { tenth } else { value };
     let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
     // The keys go to the field's text part, a widget over the field's area of the last pass (it widens as text is typed).
     let field_id = egui::Id::unique("pc-feather-field");
@@ -281,8 +284,21 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 }
 
 /// The Select and Mask… button; its enabled state is [`command_states`]'.
-fn select_and_mask(ui: &mut egui::Ui) {
-    Button::command(SELECT_AND_MASK).show(ui);
+fn select_and_mask(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    if app.session.prefs().workspace.narrow_options_bar() {
+        IconButton::command(IconId::new("layer_mask"), SELECT_AND_MASK).tooltip(label("Select and Mask…")).show(ui);
+    } else {
+        Button::command(SELECT_AND_MASK).show(ui);
+    }
+}
+
+/// The Select Subject action shared by the selection tools.
+pub(crate) fn select_subject(app: &mut PhotocraftApp, ui: &mut egui::Ui, empty: &str) {
+    let compact = app.session.prefs().workspace.narrow_options_bar();
+    if crate::option_cells::action(ui, label("Select Subject"), IconId::new("object_select"), true, compact).clicked() {
+        let result = app.run("select.subject", serde_json::json!({}));
+        crate::retouch_ui::report_smart_result(app, result, empty);
+    }
 }
 
 /// The marquee's Style, Width, swap and Height cells over the stored tool options.
@@ -309,6 +325,34 @@ fn unit_name(kind: UnitKind) -> Option<String> {
 
 /// The Fixed Size cells: they keep exact pixels and show Width and Height each in its own stored unit (#18145).
 fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
+    if !enabled {
+        use craft::behavior::IconId;
+        use craft::ui::bars::BarWords;
+        use craft::ui::buttons::IconButton;
+        use craft::ui::contract::Gap;
+        use craft::ui::layout_components::Row;
+        use craft::ui::pickers::Select;
+
+        // A one-pixel line has no size constraint. Display disabled controls without exposing
+        // or writing the constraint stored for the editable marquees.
+        let words = Env::of(ui).words::<BarWords>();
+        Row::new().gap(Gap::Item).enabled(false).show(ui, |ui, _| {
+            Field::new(words.constraint_style.clone()).id_salt("style").show(ui, |ui, _| {
+                let choices = [Entry::new((), words.constraint_normal.clone())];
+                Select::new(words.constraint_style.clone(), Bind::given(()), &choices).show(ui);
+            });
+            let blank_side = |ui: &mut egui::Ui, key, caption: &Label| {
+                Field::new(caption.clone()).id_salt(key).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                    NumberField::new(caption.clone(), Bind::given(None::<f64>)).show(ui);
+                });
+            };
+            blank_side(ui, "width", &words.constraint_width);
+            IconButton::new(IconId::new("swap_horizontal")).label(words.constraint_swap.clone()).show(ui);
+            blank_side(ui, "height", &words.constraint_height);
+        });
+        return;
+    }
+
     let mut constraint = constraint_of(app);
     let o = &app.ui.tool_options;
     let (width_kind, height_kind) = (unit_kind(&o.marquee_unit), unit_kind(o.marquee_height_unit()));
@@ -344,6 +388,10 @@ fn constraint_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) 
     }
 }
 
+#[cfg(test)]
+#[path = "../../single_line_marquee_options_bar_tests.rs"]
+mod single_line_marquee_options_bar_tests;
+
 /// The English name of a ruler unit in the units menu.
 fn unit_text(unit: Unit) -> &'static str {
     match unit {
@@ -362,13 +410,18 @@ fn marquee(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     operation_segments(app, ui, true);
     divider(ui);
     feather(app, ui);
-    // Photoshop greys Anti-alias for the Rectangular Marquee (its edges are always hard).
-    anti_alias(app, ui, tool == Tool::EllipseMarquee);
+    let sized = matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee);
+    if sized {
+        // Photoshop greys Anti-alias for the Rectangular Marquee (its edges are always hard).
+        anti_alias(app, ui, tool == Tool::EllipseMarquee);
+    } else {
+        let _ = check(ui, label("Anti-alias"), false, false);
+    }
     divider(ui);
     // A single row or column has no style or size: Photoshop greys them.
-    constraint_fields(app, ui, matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee));
+    constraint_fields(app, ui, sized);
     divider(ui);
-    select_and_mask(ui);
+    select_and_mask(app, ui);
 }
 
 /// A faint hint after the members.
@@ -388,7 +441,7 @@ fn lasso(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         magnetic_settings(app, ui);
         divider(ui);
     }
-    select_and_mask(ui);
+    select_and_mask(app, ui);
     let enter = crate::shortcuts::pretty("Enter");
     // The framework's selection tools own the open outline the hints follow.
     if tool == Tool::MagneticLasso {
@@ -475,12 +528,8 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.tool_options.sample_all.magic_wand = next;
     }
     divider(ui);
-    let subject = Button::new(label("Select Subject")).show(ui);
-    if clicked(&subject.response) {
-        let result = app.run("select.subject", serde_json::json!({}));
-        crate::retouch_ui::report_smart_result(app, result, tl!("No subject found — try Object Selection or the Lasso"));
-    }
-    select_and_mask(ui);
+    select_subject(app, ui, tl!("No subject found — try Object Selection or the Lasso"));
+    select_and_mask(app, ui);
 }
 
 /// Shows the members of `tool`'s bar; false for a tool without selection members.

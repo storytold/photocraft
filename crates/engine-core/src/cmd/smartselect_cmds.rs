@@ -504,6 +504,15 @@ impl Sampler for CanvasMemo<'_> {
         }
     }
 }
+/// Object Selection's rectangle search: the object GrabCut finds inside `rect` (document pixels),
+/// sampling `layer` (or the composite). `select.object` with `"rect"` and the Adjustment Brush's
+/// "Choose an object" drag (#17620) share it, so both find the same object.
+pub fn find_object_in_rect(doc: &Document, layer: Option<LayerId>, all_layers: bool, rect: Rect) -> Option<Region> {
+    with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_select(smp, doc.bounds(), rect, OBJECT_SELECT_WORK_PX))
+}
+
+/// Working-resolution budget (pixels) of [`find_object_in_rect`].
+const OBJECT_SELECT_WORK_PX: usize = 160_000;
 
 /// Most objects remembered by [`ObjectFinderCache`].
 pub const OBJECT_FINDER_ENTRIES: usize = 12;
@@ -1037,7 +1046,7 @@ fn object_selection(s: &mut Session, p: &Value) -> Result<Value> {
     }
     check_sampled_pixels(&d.doc, d.active_layer, all_layers, rect)?;
     let canvas = d.doc.bounds();
-    let found = with_sampler(s, all_layers, |smp, doc| grabcut::object_select(smp, doc.bounds(), rect, 160_000))?;
+    let found = find_object_in_rect(&d.doc, d.active_layer, all_layers, rect);
     apply(s, "Object Selection", object_edge(canvas, p, found.as_ref()).as_deref(), mode(p, "replace"))
 }
 

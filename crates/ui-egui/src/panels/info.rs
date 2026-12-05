@@ -321,6 +321,8 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        // The image layer's task bar (#16482) would cover part of this small canvas.
+        app.ui.panels.context_task_bar = false;
         let mut view = View { zoom: 1.0, center: [50.0, 50.0], doc_size: [100, 100], ..Default::default() };
         view.clear_pending();
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
