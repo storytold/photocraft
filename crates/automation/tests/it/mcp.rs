@@ -48,6 +48,15 @@ fn json_of(r: &CallToolResult) -> Value {
     serde_json::from_str(&text(r)).unwrap_or_else(|e| panic!("not JSON ({e}): {}", text(r)))
 }
 
+async fn resource_json(client: &RunningService<RoleClient, Client>, uri: &str) -> Value {
+    let result = client.read_resource(rmcp::model::ReadResourceRequestParams::new(uri)).await.unwrap();
+    let response = serde_json::to_value(result).unwrap();
+    let contents = &response["contents"][0];
+    assert_eq!(contents["uri"], uri);
+    assert_eq!(contents["mimeType"], "application/json");
+    serde_json::from_str(contents["text"].as_str().unwrap()).unwrap()
+}
+
 fn tmp(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("pc-mcp-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -1153,6 +1162,8 @@ async fn bridge_forwards_to_control_protocol() {
     let inspected = json_of(&call(&client, "doc_inspect", json!({"index": 1})).await);
     assert_eq!(inspected["ran"], "document.inspect");
     assert_eq!(inspected["params"], json!({"document": 1}));
+    let resource = resource_json(&client, "photocraft://document/1").await;
+    assert_eq!(resource, inspected);
     let l = json_of(&call(&client, "command_list", json!({})).await);
     assert_eq!(l[0]["id"], "file.new");
     let shot = call(&client, "ui_screenshot", json!({"max_side": 20})).await;
@@ -1667,14 +1678,9 @@ async fn convention_resources_are_live_json() {
     for uri in ["photocraft://document", "photocraft://commands"] {
         assert!(resources.iter().any(|r| r.uri == uri));
     }
-    let read = async |uri: &str| {
-        let r = client.read_resource(rmcp::model::ReadResourceRequestParams::new(uri)).await.unwrap();
-        let v = serde_json::to_value(r).unwrap();
-        serde_json::from_str::<Value>(v["contents"][0]["text"].as_str().unwrap()).unwrap()
-    };
-    assert!(read("photocraft://document").await["document"].is_null());
+    assert!(resource_json(&client, "photocraft://document").await["document"].is_null());
     json_of(&call(&client, "doc_new", json!({"width":8,"height":6})).await);
-    assert_eq!(read("photocraft://document").await["width"], 8);
+    assert_eq!(resource_json(&client, "photocraft://document").await["width"], 8);
     // Edit › Purge › All is enabled while the process-wide effect, mask and stack caches hold
     // anything, and the other tests in this binary fill and purge those caches concurrently, so
     // its `enabled` flag and paired `disabledReason` can flip between the two reads. Validate
@@ -1691,11 +1697,35 @@ async fn convention_resources_are_live_json() {
         }
         v
     };
-    let commands = stable(read("photocraft://commands").await);
+    let commands = stable(resource_json(&client, "photocraft://commands").await);
     assert!(commands.as_array().is_some_and(|a| a.len() > 100), "{commands}");
     assert_eq!(commands, stable(json_of(&call(&client, "command_list", json!({})).await)));
     assert!(client.read_resource(rmcp::model::ReadResourceRequestParams::new("photocraft://missing")).await.is_err());
     let preview = call(&client, "render_preview", json!({"max_side":4})).await;
     assert!(preview.content.iter().any(|c| c.as_image().is_some()));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn indexed_document_resources_read_an_inactive_document_without_selecting_it() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    let templates = client.list_resource_templates(None).await.unwrap();
+    let templates = serde_json::to_value(templates).unwrap();
+    assert_eq!(templates["resourceTemplates"][0]["uriTemplate"], "photocraft://document/{index}");
+    assert_eq!(templates["resourceTemplates"][0]["mimeType"], "application/json");
+
+    for width in [8, 16] {
+        json_of(&call(&client, "doc_new", json!({"width":width,"height":6})).await);
+    }
+    let before = json_of(&call(&client, "session_list", json!({})).await);
+    assert_eq!(before["active"], 1);
+    assert_eq!(resource_json(&client, "photocraft://document/0").await["width"], 8);
+    assert_eq!(resource_json(&client, "photocraft://document/1").await["width"], 16);
+    assert_eq!(resource_json(&client, "photocraft://document").await["width"], 16);
+    for suffix in ["", "words", "+0", "1/2", "0?query=1", "0#fragment", "9999999999999999999999999", "2"] {
+        let uri = format!("photocraft://document/{suffix}");
+        assert!(client.read_resource(rmcp::model::ReadResourceRequestParams::new(uri)).await.is_err(), "{suffix}");
+    }
+    assert_eq!(json_of(&call(&client, "session_list", json!({})).await), before);
     client.cancel().await.unwrap();
 }
