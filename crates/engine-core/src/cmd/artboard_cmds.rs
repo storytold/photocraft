@@ -321,7 +321,7 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
         let take = take_background && doc.artboards().is_empty() && doc.background().is_some();
         let id = doc.insert_above(None, g);
         if take {
-            move_background_into(doc, id);
+            move_background_into(doc, id, rect);
         }
         let shift = fit_canvas(doc);
         *active = Some(id);
@@ -332,9 +332,15 @@ fn new_artboard(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
 }
 
-/// Turns the Background into a normal layer ("Layer 0") and makes it the child of board `board`,
-/// as the reference does when the first artboard is drawn. Does nothing without a Background.
-fn move_background_into(doc: &mut Document, board: LayerId) {
+/// Turns the Background into a normal layer ("Layer 0"). An artboard drawn wholly outside the
+/// old canvas leaves the layer at the bottom of the stack, before fitting the canvas to the board.
+fn move_background_into(doc: &mut Document, board: LayerId, rect: Rect) {
+    if rect.intersect(&doc.bounds()).is_empty() {
+        if let Some(layer) = doc.background_mut() {
+            crate::extra_cmds::unlock_background(layer);
+        }
+        return;
+    }
     let Some(bg) = doc.background().map(|l| l.id) else { return };
     let Some(mut layer) = doc.remove(bg) else { return };
     crate::extra_cmds::unlock_background(&mut layer);
@@ -365,7 +371,7 @@ fn artboard_from_group(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let canvas = d.doc.bounds();
     let background = if apply_background { background_param(p, cmd)?.unwrap_or_default() } else { ArtboardBackground::White };
-    let (rect, shift) = s.edit("Artboard from Group", |doc, active| {
+    let (rect, shift) = s.edit("Artboard From Layer Group", |doc, active| {
         if !doc.layers.iter().any(|t| t.id == id && t.is_group() && t.artboard().is_none()) {
             return Err(EngineError::Other("artboards are made from a top-level layer group".into()));
         }
@@ -1525,6 +1531,9 @@ mod file_types_tests;
 #[path = "artboard_cmds/first_board_background_tests.rs"]
 mod first_board_background_tests;
 #[cfg(test)]
+#[path = "artboard_cmds/first_board_outside_background_tests.rs"]
+mod first_board_outside_background_tests;
+#[cfg(test)]
 #[path = "artboard_cmds/from_group_reset_props_tests.rs"]
 mod from_group_reset_props_tests;
 #[cfg(test)]
@@ -1560,6 +1569,10 @@ mod pdf_document_per_artboard_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_overlapping_areas_tests.rs"]
 mod pdf_overlapping_areas_tests;
+
+#[cfg(test)]
+#[path = "artboard_cmds/from_group_history_name_tests.rs"]
+mod from_group_history_name_tests;
 #[cfg(test)]
 #[path = "artboard_cmds/pdf_page_order_tests.rs"]
 mod pdf_page_order_tests;

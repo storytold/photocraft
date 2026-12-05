@@ -71,11 +71,10 @@ pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     version(app, (item, zoom, message, super::chrome_ui::render_path_label(app), progress))
 }
 
-/// The version of the toolbar's footer: the colour chips' two colours, whether the active document is in Quick Mask and
-/// the screen mode the Screen Mode button shows. A shortcut changed in the keymap reaches the buttons' tooltips through
-/// the framework, which tracks the keymap a view reads.
+/// The version of the toolbar's footer: the colour chips, the active document's Quick Mask state and the screen mode.
+/// A shortcut changed in the keymap reaches the buttons' tooltips through the framework, which tracks the keymap a view reads.
 pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
-    let quick_mask = app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
+    let quick_mask = super::toolbar::QuickMaskState::of(app);
     version(app, (colours(app), quick_mask, app.ui.view.screen_mode))
 }
 
@@ -90,11 +89,14 @@ pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
 /// its menu titles are in, whether the menus are in the bar (not in the macOS menu bar) and whether the bar takes the
 /// menu keys (F10, Alt, Alt+letter), which a dialog or the shortcut recorder holds back: a dialog closed with Escape
 /// runs no command, and the bar registers for the keys again only when it runs. An open menu is an overlay, so the
-/// view runs while one is shown.
+/// view runs while one is shown. View › Zoom Out changes state at the document's minimum.
 pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
     let (gate, _) = crate::menus::menu_gate(app);
     let keys = (gate.modal, gate.recording_shortcut);
-    version(app, (super::title_bar::title_text(app), crate::i18n::current().code(), app.services.native_menu.is_none(), keys))
+    version(
+        app,
+        (super::title_bar::title_text(app), crate::i18n::current().code(), app.services.native_menu.is_none(), keys, crate::menus::zoom_out_at_minimum(app)),
+    )
 }
 
 /// The version of panel `id`'s body. The Navigator shows the active view and the adjustment preview its picture
@@ -122,7 +124,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
-            version(app, (app.hover_doc.map(|at| at.map(f64::to_bits)), app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels(), crop))
+            let pointer = app.hover_doc.map(|at| at.map(f64::to_bits));
+            let sample = (app.current_zoom().to_bits(), app.ui.tool_options.eyedropper.size.pixels());
+            version(app, (pointer, sample, crop, app.ui.analysis.hide_color_samplers))
         }
         "cloneSource" => version(app, app.ui.presets_ui.clone_cursor.map(|(document, at)| (document, at.map(f64::to_bits)))),
         "modifierKeys" => version(app, app.ui.shell.latched),
@@ -293,7 +297,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         &ui.selected_guide,
         &ui.direct_selection,
         &ui.hidden_work_path,
-        (&ui.analysis, &ui.slices, &ui.frame_tool, &ui.artboard_tool),
+        (&ui.analysis, ui.analysis.hide_color_samplers, &ui.slices, &ui.frame_tool, &ui.artboard_tool),
     ));
     let sessions =
         (crate::transform_tool::bar_key(app), crate::puppet_ui::bar_key(app), crate::perspective_ui::bar_key(app), crate::crop_ui::bar::bar_key(app));
