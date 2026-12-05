@@ -65,6 +65,7 @@ const SESSION_MUTATORS: &[&str] = &["undo", "redo", "select_layer", "add_documen
 enum Kind {
     Ident(String),
     Punct(char),
+    Text(String),
     /// Literals and lifetimes: never part of a pattern.
     Other,
 }
@@ -90,8 +91,8 @@ impl Token {
     }
 }
 
-/// Split Rust source into identifiers and punctuation, dropping comments and literals.
-fn lex(src: &str) -> Vec<Token> {
+/// Split Rust source into tokens, dropping comments and optionally retaining string bodies.
+fn lex(src: &str, retain_text: bool) -> Vec<Token> {
     let c: Vec<char> = src.chars().collect();
     let at = |i: usize| c.get(i).copied().unwrap_or('\0');
     let mut out = Vec::new();
@@ -114,21 +115,23 @@ fn lex(src: &str) -> Vec<Token> {
             // r"…", r#"…"#, br#"…"#: skip to the quote followed by the same number of hashes.
             let start_line = line;
             i += hashes.prefix;
-            while i < c.len() {
-                if at(i) == '"' && (1..=hashes.count).all(|k| at(i + k) == '#') {
-                    i += 1 + hashes.count;
-                    break;
-                }
+            let start = i;
+            while i < c.len() && !(at(i) == '"' && (1..=hashes.count).all(|k| at(i + k) == '#')) {
                 if at(i) == '\n' {
                     line += 1;
                 }
                 i += 1;
             }
-            out.push(Token { kind: Kind::Other, line: start_line });
+            let kind = if retain_text { Kind::Text(c[start..i].iter().collect()) } else { Kind::Other };
+            i += 1 + hashes.count;
+            out.push(Token { kind, line: start_line });
         } else if ch == '"' || (ch == 'b' && at(i + 1) == '"') || (ch == 'c' && at(i + 1) == '"') {
             let start_line = line;
-            (i, line) = skip_string(&c, i + if ch == '"' { 1 } else { 2 }, line);
-            out.push(Token { kind: Kind::Other, line: start_line });
+            let start = i + if ch == '"' { 1 } else { 2 };
+            (i, line) = skip_string(&c, start, line);
+            let end = (i - usize::from(at(i - 1) == '"')).min(c.len());
+            let kind = if retain_text { Kind::Text(c.get(start..end).unwrap_or_default().iter().collect()) } else { Kind::Other };
+            out.push(Token { kind, line: start_line });
         } else if ch == '\'' || (ch == 'b' && at(i + 1) == '\'') {
             // Char literal ('a', '\n', b'x') or lifetime/label ('a, 'static).
             let q = if ch == 'b' { i + 1 } else { i };
@@ -288,11 +291,7 @@ fn strip_cfg_test(toks: Vec<Token>) -> Vec<Token> {
             while toks.get(k).is_some_and(|t| t.is_punct('#')) && toks.get(k + 1).is_some_and(|t| t.is_punct('[')) {
                 k = matching(&toks, k + 1) + 1;
             }
-            i = match next_block_or_semi(&toks, k) {
-                Some(e) if toks.get(e).is_some_and(|t| t.is_punct('{')) => matching(&toks, e) + 1,
-                Some(e) => e + 1,
-                None => toks.len(),
-            };
+            i = test_item_end(&toks, k).unwrap_or(toks.len());
             continue;
         }
         if let Some(t) = toks.get(i) {
@@ -303,14 +302,113 @@ fn strip_cfg_test(toks: Vec<Token>) -> Vec<Token> {
     out
 }
 
-fn is_test_attr(toks: &[Token], i: usize) -> bool {
-    let (Some(hash), Some(open), Some(cfg)) = (toks.get(i), toks.get(i + 1), toks.get(i + 2)) else { return false };
-    if !hash.is_punct('#') || !open.is_punct('[') || !cfg.is_ident("cfg") {
-        return false;
+/// Span of the attributed item. Items with a semicolon can contain brace groups in a
+/// type or initializer, so their first such group does not end the item.
+fn test_item_end(toks: &[Token], mut start: usize) -> Option<usize> {
+    if toks.get(start)?.is_ident("pub") {
+        start += 1;
+        if toks.get(start)?.is_punct('(') {
+            start = matching(toks, start) + 1;
+        }
     }
-    let close = matching(toks, i + 1);
-    let inner = toks.get(i + 3..close).unwrap_or_default();
-    inner.iter().any(|t| t.is_ident("test")) && !inner.iter().any(|t| t.is_ident("not"))
+    let keyword = toks.get(start)?.ident();
+    let semicolon = matches!(keyword, Some("static" | "type" | "use"))
+        || (keyword == Some("const") && !toks.get(start + 1).is_some_and(|t| matches!(t.ident(), Some("fn" | "unsafe" | "extern"))));
+    loop {
+        let edge = next_block_or_semi(toks, start)?;
+        if toks[edge].is_punct(';') {
+            return Some(edge + 1);
+        }
+        start = matching(toks, edge) + 1;
+        if !semicolon {
+            return Some(start);
+        }
+    }
+}
+
+fn is_test_attr(toks: &[Token], i: usize) -> bool {
+    let Some(attrs) = attribute(toks, i) else { return false };
+    attrs.first().is_some_and(|t| t.is_ident("test")) || is_test_cfg(attrs)
+}
+
+fn attribute(toks: &[Token], i: usize) -> Option<&[Token]> {
+    if !toks.get(i)?.is_punct('#') || !toks.get(i + 1)?.is_punct('[') {
+        return None;
+    }
+    toks.get(i + 2..matching(toks, i + 1))
+}
+
+fn is_test_cfg(attrs: &[Token]) -> bool {
+    attrs.first().is_some_and(|t| t.is_ident("cfg"))
+        && attrs.get(1).is_some_and(|t| t.is_punct('('))
+        && attrs.get(2..attrs.len().saturating_sub(1)).is_some_and(|cfg| cfg_without_test(cfg) == Some(false))
+}
+
+/// Evaluate with test disabled. Other configuration values are unknown because this lint runs
+/// on every platform's code, regardless of the platform that happens to host it.
+fn cfg_without_test(toks: &[Token]) -> Option<bool> {
+    let name = toks.first()?.ident()?;
+    if toks.len() == 1 {
+        return (name == "test").then_some(false);
+    }
+    if !toks.get(1)?.is_punct('(') || !toks.last()?.is_punct(')') {
+        return None;
+    }
+    let mut values = Vec::new();
+    let mut first = 2;
+    let last = toks.len() - 1;
+    let mut i = first;
+    while i < last {
+        if toks[i].is_punct(',') {
+            values.push(cfg_without_test(&toks[first..i]));
+            first = i + 1;
+        } else if toks[i].is_punct('(') {
+            i = matching(toks, i);
+        }
+        i += 1;
+    }
+    if first < last {
+        values.push(cfg_without_test(&toks[first..last]));
+    }
+    match name {
+        "all" if values.contains(&Some(false)) => Some(false),
+        "all" if values.iter().all(|value| *value == Some(true)) => Some(true),
+        "any" if values.contains(&Some(true)) => Some(true),
+        "any" if values.iter().all(|value| *value == Some(false)) => Some(false),
+        "not" if values.len() == 1 => values[0].map(|value| !value),
+        _ => None,
+    }
+}
+
+/// Identifiers and string bodies in production Rust, with their source lines.
+pub(crate) fn production_text(src: &str) -> impl Iterator<Item = (usize, String)> {
+    let toks = lex(src, true);
+    let mut start = 0;
+    while toks.get(start).is_some_and(|t| t.is_punct('#')) && toks.get(start + 1).is_some_and(|t| t.is_punct('!')) {
+        let open = start + 2;
+        if !toks.get(open).is_some_and(|t| t.is_punct('[')) {
+            break;
+        }
+        let close = matching(&toks, open);
+        if toks.get(open + 1..close).is_some_and(is_test_cfg) {
+            return Vec::new().into_iter();
+        }
+        start = close + 1;
+    }
+    let toks = strip_cfg_test(toks.into_iter().skip(start).collect());
+    let mut words = Vec::new();
+    let mut i = 0;
+    while let Some(t) = toks.get(i) {
+        if attribute(&toks, i).and_then(|attrs| attrs.first()).is_some_and(|a| a.is_ident("doc")) {
+            i = matching(&toks, i + 1) + 1;
+            continue;
+        }
+        if let Kind::Ident(text) | Kind::Text(text) = &t.kind {
+            words.push((t.line, text.clone()));
+        }
+        i += 1;
+    }
+    words.into_iter()
 }
 
 /// `(body open, body close, name)` of every function with a body.
@@ -409,7 +507,7 @@ fn assigned_field(toks: &[Token], i: usize) -> Option<String> {
 /// Names of functions that draw a widget and report an edit: they take a `Ui` and return `bool`
 /// (`fn color_readout(ui: &mut Ui, …) -> bool`). `if widget(…) { … }` is a click handler too.
 pub fn widget_fns(src: &str) -> Vec<String> {
-    let toks = strip_cfg_test(lex(src));
+    let toks = strip_cfg_test(lex(src, false));
     let mut out = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         if !t.is_ident("fn") {
@@ -432,7 +530,7 @@ pub fn widget_fns(src: &str) -> Vec<String> {
 /// Every click handler in `src` that changes the document directly. `file` labels the results.
 /// `widgets` lists the widget functions of the whole tree (see [`widget_fns`]).
 pub fn scan(file: &str, src: &str, widgets: &[String]) -> Vec<Violation> {
-    let toks = strip_cfg_test(lex(src));
+    let toks = strip_cfg_test(lex(src, false));
     let fns = functions(&toks);
     let locals = click_locals(&toks);
     let mut out: Vec<Violation> = Vec::new();
@@ -470,7 +568,7 @@ pub fn scan(file: &str, src: &str, widgets: &[String]) -> Vec<Violation> {
 }
 
 /// Is `path` (relative, `/`-separated) test code?
-fn is_test_file(path: &str) -> bool {
+pub(crate) fn is_test_file(path: &str) -> bool {
     path.ends_with("_tests.rs") || path.ends_with("/tests.rs") || path == "tests.rs" || path.contains("/tests/") || path.starts_with("tests/")
 }
 
@@ -482,7 +580,7 @@ pub fn check<'a>(violations: &[Violation], allow: &'a [Allowed]) -> (Vec<Violati
     (new, stale)
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+pub(crate) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for e in entries {
         let p = e.map_err(|e| format!("{}: {e}", dir.display()))?.path();
