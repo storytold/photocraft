@@ -172,6 +172,8 @@ fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, 
             crate::adjust_editors::black_white_presets::clear_custom(ui);
         }
     }
+    // The open LUT library list sizes itself to the room left above everything drawn after it.
+    crate::lut_library_ui::finish(ui, id);
 }
 
 #[cfg(test)]

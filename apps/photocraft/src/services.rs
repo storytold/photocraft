@@ -93,6 +93,11 @@ pub fn presets_dir() -> Option<PathBuf> {
     config_dir().map(|d| d.join("Presets"))
 }
 
+/// Installed LUT packs for Color Lookup (see `photocraft_engine::lut_library`).
+pub fn luts_dir() -> Option<PathBuf> {
+    presets_dir().map(|d| d.join("LUTs"))
+}
+
 /// Crash-recovery autosaves: under the settings directory, except where that is synced with the
 /// settings: the Windows roaming profile and the Linux config folder (see
 /// [`crate::app_dirs::resolve_recovery`]).
