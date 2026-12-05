@@ -131,6 +131,7 @@ impl ActionsExt for Session {
 /// entry (Last Filter), a smart filter and the step's dialog never see it.
 pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     let mut p = p.clone();
+    forget_attached_indices(id, &mut p);
     if id == "type.create" && (p.get("xPercent").is_some() || p.get("yPercent").is_some()) {
         if p.get("box").is_some() || p.get("x").is_some() || p.get("y").is_some() {
             return Err(bad(id, "recorded type position cannot mix percentages with pixel coordinates or a box"));
@@ -315,13 +316,91 @@ pub(crate) fn shift_action_calls(step: &mut ActionStep, at: usize, count: usize)
         let Some(value) = params.get("action") else { return };
         let Some(index) = num(value).and_then(|i| usize::try_from(i).ok()) else { return };
         if index >= at {
-            params["action"] = if let Some(fractional) = value.as_f64().filter(|_| value.is_f64()) {
+            let shifted = if let Some(fractional) = value.as_f64().filter(|_| value.is_f64()) {
                 json!(fractional + count as f64)
             } else {
                 json!(index.saturating_add(count))
             };
+            // Automatic row shifts move the live selector and its comparison index together.
+            // The authored index still belongs to the unchanged embedded Batch list.
+            if embedded_index(params).is_some() {
+                params[EMBEDDED_INDEX][0] = shifted.clone();
+            }
+            params["action"] = shifted;
         }
     });
+}
+
+/// Relocate numeric selectors from one startup list into the attached list. A missing or
+/// discarded source row must still fail instead of taking a slot in the other list.
+pub(crate) fn relocate_action_indices(list: &mut ActionList, rows: &[Option<usize>]) {
+    for &row in rows.iter().flatten() {
+        for step in 0..list.step_count(row) {
+            let mut edited = list.actions()[row].steps[step].clone();
+            let mut changed = false;
+            visit_calls(step_calls(std::slice::from_mut(&mut edited)), &mut |id, params, _| {
+                match id {
+                    "actions.play" => {}
+                    "file.automate.batch" | "file.automate.createDroplet" if params.get("set").is_none_or(Value::is_null) => {
+                        if params.get("steps").is_some() {
+                            return;
+                        }
+                    }
+                    _ => return,
+                }
+                let Some(index) = params.get("action").and_then(num).and_then(|index| usize::try_from(index).ok()) else { return };
+                let target = rows.get(index).copied().flatten();
+                if target != Some(index) {
+                    let replacement = target.map_or_else(|| json!(-1), |row| json!(row));
+                    if matches!(id, "actions.play" | "file.automate.batch") {
+                        // A named Batch can run these same steps against its own action list.
+                        // Retain the authored index through later attachments and store reloads.
+                        let original = embedded_index(params).unwrap_or(&params["action"]).clone();
+                        params[EMBEDDED_INDEX] = json!([replacement, original]);
+                    }
+                    params["action"] = replacement;
+                    changed = true;
+                }
+            });
+            if changed {
+                let _ = list.replace_step(row, step, edited);
+            }
+        }
+    }
+}
+
+const EMBEDDED_INDEX: &str = "__actionIndexBeforeAttachment";
+
+fn embedded_index(params: &Value) -> Option<&Value> {
+    let [relocated, original] = params.get(EMBEDDED_INDEX)?.as_array()?.as_slice() else { return None };
+    (params.get("action") == Some(relocated) && num(original).is_some()).then_some(original)
+}
+
+fn use_embedded_index(id: &str, params: &mut Value, embedded: bool) {
+    if !matches!(id, "actions.play" | "file.automate.batch") {
+        return;
+    }
+    if embedded && let Some(original) = embedded_index(params).cloned() {
+        params["action"] = original;
+    }
+    if let Some(object) = params.as_object_mut() {
+        object.remove(EMBEDDED_INDEX);
+    }
+}
+
+/// Explicit step settings name their own targets. Attachment metadata belongs only to the
+/// unchanged stored step, so callers receive no marker they could save into an edited step.
+pub(crate) fn forget_attached_indices(id: &str, params: &mut Value) {
+    if id == "actions.play" {
+        use_embedded_index(id, params, false);
+    } else if id == "file.automate.batch" {
+        visit_calls(std::iter::once((id, params)), &mut |id, params, _| use_embedded_index(id, params, false));
+    }
+}
+
+/// A named Batch selects its source in the caller. Its enabled steps run in the supplied list.
+pub(crate) fn restore_embedded_indices(steps: &mut [(String, Value)]) {
+    visit_calls(pair_calls(steps), &mut |id, params, _| use_embedded_index(id, params, true));
 }
 
 /// Capture transitive Play Action, Conditional and Batch dependencies for a standalone droplet
@@ -392,7 +471,9 @@ pub fn called_actions(list: &[Action], steps: &mut [(String, Value)]) -> Vec<Act
     for i in scoped {
         if let Some(action) = list.get(i) {
             slots.insert(i, found.len() + originals.len());
-            originals.push(action.clone());
+            let mut original = action.clone();
+            visit_calls(step_calls(&mut original.steps), &mut |id, params, _| use_embedded_index(id, params, true));
+            originals.push(original);
         }
     }
     // A named Batch selects from the caller before switching to its embedded list. Its source
@@ -402,6 +483,7 @@ pub fn called_actions(list: &[Action], steps: &mut [(String, Value)]) -> Vec<Act
         if !matches!(id, "actions.play" | "file.automate.batch") {
             return;
         }
+        use_embedded_index(id, params, false);
         if scoped
             && let Ok(i) = target(list, params, id)
             && let Some(slot) = slots.get(&i)
@@ -505,7 +587,15 @@ fn list(s: &mut Session, _p: &Value) -> Result<Value> {
 fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let idx = resolve(s.actions().list.actions(), p, "actions.get")?;
     let action = &s.actions().list.actions()[idx];
-    let steps: Vec<Value> = action.steps.iter().map(|step| json!([step.command, step.params])).collect();
+    let steps: Vec<Value> = action
+        .steps
+        .iter()
+        .map(|step| {
+            let mut params = step.params.clone();
+            forget_attached_indices(&step.command, &mut params);
+            json!([step.command, params])
+        })
+        .collect();
     Ok(json!({"name": action.name, "steps": steps, "disabled": action.disabled, "dialogs": action.dialogs, "set": action.set, "color": action.color.name()}))
 }
 

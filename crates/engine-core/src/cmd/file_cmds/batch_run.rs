@@ -891,7 +891,11 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let index = batch_action(s.actions().playable().actions(), p)?;
         let (_, action, _) = crate::actions_cmds::playback_plan(s, &json!({"action": index}))?;
         called_name = Some(action.name.clone());
-        action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect()
+        let mut steps: Vec<_> = action.enabled_steps().map(|(_, step)| (step.command.clone(), step.params.clone())).collect();
+        if p.get("calledActions").is_some_and(|value| !value.is_null()) {
+            crate::actions_cmds::restore_embedded_indices(&mut steps);
+        }
+        steps
     };
     let action_name = s
         .action_history

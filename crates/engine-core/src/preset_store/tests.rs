@@ -452,6 +452,178 @@ fn stored_action_ids_move_to_names_on_load() {
     assert!(!saved.contains(id), "{saved}");
 }
 
+#[test]
+fn startup_attachment_keeps_numeric_calls_in_their_source_list() {
+    use crate::actions_cmds::{Action, ActionStep};
+
+    let mem = MemBackend::default();
+    let store = json!({"version": 1, "actions": [
+        {"name": "Target", "steps": [["layer.new.layer", {"name": "From saved target"}]]},
+        {"name": "Clash", "steps": []},
+        {"name": "Caller", "steps": [["actions.play", {"action": 0}]]},
+        {"name": "Other", "steps": [
+            ["actions.play", {"action": 1}],
+            ["file.automate.batch", {"action": 0}],
+            ["file.automate.createDroplet", {"action": 0}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 0}]]}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 0}]], "calledActions": []}],
+            ["actions.play", {"action": 4}]
+        ]}
+    ]});
+    mem.write(ACTIONS_FILE, &serde_json::to_vec(&store).unwrap()).unwrap();
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action::new("Clash", Vec::new())).unwrap();
+    let early = vec![ActionStep::new("actions.play", json!({"action": 0})), ActionStep::new("actions.play", json!({"action": 2}))];
+    s.actions_mut().list.push(Action::new("Early", early)).unwrap();
+    assert!(s.attach_preset_store(open(Box::new(mem.clone()))).is_empty());
+
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Caller"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.active().unwrap().doc.layers.last().unwrap().name, "From saved target");
+
+    let mut reopened = crate::session();
+    assert!(reopened.attach_preset_store(open(Box::new(mem))).is_empty());
+    let effective_steps = |name| {
+        let action = reopened.actions().list.actions().iter().find(|action| action.name == name).unwrap();
+        action
+            .steps
+            .iter()
+            .map(|step| (&step.command, crate::actions_cmds::playback_params(&reopened, &step.command, &step.params).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(json!(effective_steps("Early")), json!([["actions.play", {"action": 0}], ["actions.play", {"action": -1}]]));
+    assert_eq!(
+        json!(effective_steps("Other")),
+        json!([
+            ["actions.play", {"action": -1}],
+            ["file.automate.batch", {"action": 2}],
+            ["file.automate.createDroplet", {"action": 2}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 2}]]}],
+            ["file.automate.batch", {"steps": [["actions.play", {"action": 0}]], "calledActions": []}],
+            ["actions.play", {"action": -1}]
+        ])
+    );
+
+    let scoped_batch = json!({
+        "source": "open",
+        "action": "Caller",
+        "calledActions": [{"name": "Embedded", "steps": [["layer.new.layer", {"name": "From embedded target"}]]}],
+    });
+    for session in [&mut s, &mut reopened] {
+        if session.active().is_none() {
+            session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+        }
+        let played = session.execute("file.automate.batch", scoped_batch.clone()).unwrap();
+        assert_eq!(played["errors"], json!([]), "{played}");
+        assert_eq!(session.active().unwrap().doc.layers.last().unwrap().name, "From embedded target");
+    }
+
+    let mut steps = [("file.automate.batch".into(), scoped_batch)];
+    let captured = crate::actions_cmds::called_actions(reopened.actions().list.actions(), &mut steps);
+    let mut droplet_session = crate::session();
+    droplet_session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+    droplet_session.actions_mut().list = ActionList::from_file(ActionsFile::new(captured, Vec::new()));
+    let [(command, params)] = steps;
+    let played = droplet_session.execute(&command, params).unwrap();
+    assert_eq!(played["errors"], json!([]), "{played}");
+    assert_eq!(droplet_session.active().unwrap().doc.layers.last().unwrap().name, "From embedded target");
+}
+
+#[test]
+fn duplicating_startup_rows_keeps_live_and_embedded_action_targets() {
+    use crate::actions_cmds::Action;
+
+    for duplicate in [json!({"action": "Early A"}), json!({"set": "Startup"})] {
+        let mem = MemBackend::default();
+        let stored = json!({"version": 1, "actions": [
+            {"name": "Saved Target", "steps": [["layer.new.layer", {"name": "Live target"}]]},
+            {"name": "Caller", "steps": [["actions.play", {"action": 0}]]},
+        ]});
+        mem.write(ACTIONS_FILE, &serde_json::to_vec(&stored).unwrap()).unwrap();
+        let mut s = crate::session();
+        for name in ["Early A", "Early B"] {
+            let mut action = Action::new(name, Vec::new());
+            action.set = Some("Startup".into());
+            s.actions_mut().list.push(action).unwrap();
+        }
+        assert!(s.attach_preset_store(open(Box::new(mem.clone()))).is_empty());
+
+        let duplicate_row = s.execute("actions.duplicate", duplicate.clone()).unwrap()["index"].as_u64().unwrap() as usize;
+        let target_row = s.actions().list.actions().iter().position(|action| action.name == "Saved Target").unwrap();
+        assert!(duplicate_row < target_row && target_row > 2, "the live target shifted after {duplicate}");
+        s.sync_preset_store();
+
+        let mut reopened = crate::session();
+        assert!(reopened.attach_preset_store(open(Box::new(mem))).is_empty());
+        for session in [&mut s, &mut reopened] {
+            session.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+            let played = session.execute("actions.play", json!({"action": "Caller"})).unwrap();
+            assert!(played.get("failed").is_none(), "{duplicate}: {played}");
+            assert_eq!(session.active().unwrap().doc.layers.last().unwrap().name, "Live target");
+
+            let run = session
+                .execute(
+                    "file.automate.batch",
+                    json!({
+                "source": "open",
+                "action": "Caller",
+                "calledActions": [{"name": "Embedded", "steps": [["layer.new.layer", {"name": "Embedded target"}]]}],
+            } ),
+                )
+                .unwrap();
+            assert_eq!(run["errors"], json!([]), "{duplicate}: {run}");
+            assert_eq!(session.active().unwrap().doc.layers.last().unwrap().name, "Embedded target");
+        }
+    }
+}
+
+#[test]
+fn explicitly_edited_steps_keep_their_choice_when_returned_to_a_relocated_index() {
+    use crate::actions_cmds::{Action, restore_embedded_indices};
+
+    let mem = MemBackend::default();
+    let stored = json!({"version": 1, "actions": [
+        {"name": "First", "steps": []},
+        {"name": "Second", "steps": []},
+        {"name": "Caller", "steps": [
+            ["file.automate.batch", {"source": "open", "action": 1}],
+            ["actions.play", {"action": 1}],
+        ]},
+    ]});
+    mem.write(ACTIONS_FILE, &serde_json::to_vec(&stored).unwrap()).unwrap();
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action::new("Early", Vec::new())).unwrap();
+    assert!(s.attach_preset_store(open(Box::new(mem.clone()))).is_empty());
+    s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
+
+    let mut before_edit: Vec<_> = s.actions().list.actions()[3].steps.iter().map(|step| (step.command.clone(), step.params.clone())).collect();
+    assert!(before_edit.iter().all(|(_, p)| p["action"] == 2));
+    let old_settings = before_edit.clone();
+    restore_embedded_indices(&mut before_edit);
+    assert!(before_edit.iter().all(|(_, p)| p["action"] == 1));
+    let get = s.execute("actions.get", json!({"action": "Caller"})).unwrap();
+    assert_eq!(get["steps"], json!([["file.automate.batch", {"source": "open", "action": 2}], ["actions.play", {"action": 2}]]));
+
+    for index in [1, 2] {
+        let mut batch = old_settings[0].1.clone();
+        batch["action"] = json!(index);
+        let edited = s.execute("actions.recordAgain", json!({"action": "Caller", "step": 0, "params": batch})).unwrap();
+        assert_eq!(edited["result"]["errors"], json!([]), "{edited}");
+        let mut play = old_settings[1].1.clone();
+        play["action"] = json!(index);
+        s.execute("actions.delete", json!({"action": "Caller", "step": 1})).unwrap();
+        s.execute("actions.insert", json!({"action": "Caller", "id": "actions.play", "params": play})).unwrap();
+    }
+    s.sync_preset_store();
+
+    let mut reopened = crate::session();
+    assert!(reopened.attach_preset_store(open(Box::new(mem))).is_empty());
+    let mut changed: Vec<_> = reopened.actions().list.actions()[3].steps.iter().map(|step| (step.command.clone(), step.params.clone())).collect();
+    restore_embedded_indices(&mut changed);
+    assert!(changed.iter().all(|(_, p)| p["action"] == 2), "the explicit selection survives: {changed:?}");
+}
+
 /// A large pattern opens as a small preview (texture libraries run to gigabytes) and is read at
 /// full size when it is used; its preview file goes with it on delete.
 #[test]
