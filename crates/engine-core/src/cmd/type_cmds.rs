@@ -157,6 +157,14 @@ pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Whether `p` asks for nothing but a vertical scale of 0 %, which the reference application
+/// ignores: every value and the history stay as they were (#17962).
+fn only_zero_vertical_scale(p: &Value) -> bool {
+    let Some(params) = p.as_object() else { return false };
+    params.get("verticalScale").and_then(Value::as_f64) == Some(0.0)
+        && params.keys().all(|key| matches!(key.as_str(), "layer" | "layers" | "range" | "coalesce" | "metricsAsShown" | "verticalScale"))
+}
+
 /// The PostScript name of the installed face of `family` at exactly `weight`/`italic`. A PSD names
 /// a type layer by PostScript name, and Photoshop treats a name no font has as missing (#3556).
 /// Only an exact face is named: layout picks a named face before weight and italic, so naming a
@@ -355,9 +363,20 @@ fn apply_char_values(s: &mut CharStyle, p: &Value) -> bool {
         }
         _ => {}
     }
-    for (k, f) in [("baselineShift", &mut s.baseline_shift_pt), ("horizontalScale", &mut s.horizontal_scale), ("verticalScale", &mut s.vertical_scale)] {
-        if let Some(v) = f32p(p, k) {
-            *f = if k == "baselineShift" { v } else { (v / 100.0).max(0.01) };
+    if let Some(v) = f32p(p, "baselineShift") {
+        s.baseline_shift_pt = v;
+        hit(true);
+    }
+    if let Some(v) = f32p(p, "horizontalScale") {
+        // A 0 % horizontal scale is kept: the glyphs vanish and the layer stays editable. A value
+        // between 0 and 1 % is 1 %, as the reference application shows.
+        s.horizontal_scale = if v > 0.0 { (v / 100.0).max(0.01) } else { 0.0 };
+        hit(true);
+    }
+    if let Some(v) = f32p(p, "verticalScale") {
+        // A 0 % vertical scale is ignored: the value stays as it was, with no state (#17962).
+        if v > 0.0 {
+            s.vertical_scale = (v / 100.0).max(0.01);
             hit(true);
         }
     }
@@ -1239,6 +1258,16 @@ pub fn specs() -> Vec<CommandSpec> {
             run: |s, p| {
                 check_kerning(p).map_err(|m| bad("type.setStyle", m))?;
                 check_steps(p).map_err(|m| bad("type.setStyle", m))?;
+                if only_zero_vertical_scale(p) {
+                    // A vertical scale of 0 % is ignored: nothing changes, so there is no state.
+                    let ids = format_targets(s, p)?;
+                    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+                    for id in &ids {
+                        check_text_unlocked(doc, *id)?;
+                    }
+                    let id = ids.first().ok_or_else(|| EngineError::Other("select a type layer".into()))?;
+                    return info(s, &json!({ "layer": id.0 }));
+                }
                 let ids = with_text_targets(s, p, "Set Type Style", |t, (a, b)| {
                     let props = shown_style_params(t, p)?;
                     check_size_tracking(&props).map_err(|m| bad("type.setStyle", m))?;
@@ -1364,6 +1393,9 @@ fn step_size(s: &mut Session, p: &Value, up: bool, default_by: f32) -> Result<Va
     info(s, &json!({ "layer": id.0 }))
 }
 
+#[cfg(test)]
+#[path = "type_scale_zero_tests.rs"]
+mod scale_zero_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
