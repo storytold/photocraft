@@ -328,9 +328,66 @@ fn flag_param(p: &Value, cur: bool) -> bool {
     p.get("on").and_then(Value::as_bool).unwrap_or(!cur)
 }
 
+/// Camera centre after toggling `flip` that keeps the document's centre at the same screen coordinates.
+pub(super) fn mirror_center_for_flip(view: &crate::state::View, size: [u32; 2], flip: bool, aspect: f32) -> [f32; 2] {
+    if size[0] == 0 || size[1] == 0 || !view.center[0].is_finite() || !view.center[1].is_finite() {
+        return view.center;
+    }
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
+    let unit = crate::state::View { zoom: 1.0, ..view.clone() };
+    let image_center = craft::behavior::kurbo::Point::new(f64::from(size[0]) * 0.5, f64::from(size[1]) * 0.5);
+    let before = unit.canvas_view(rect, 1.0, !flip, aspect);
+    let after = unit.canvas_view(rect, 1.0, flip, aspect);
+    let delta = after.unmap_vec(after.to_screen(image_center) - before.to_screen(image_center));
+    [view.center[0] + delta.x as f32, view.center[1] + delta.y as f32]
+}
+
+fn mirror_view_for_flip(view: &mut crate::state::View, size: [u32; 2], flip: bool, aspect: f32) {
+    view.center = mirror_center_for_flip(view, size, flip, aspect);
+    if let Some((zoom, from_center)) = view.zoom_from {
+        let from_view = crate::state::View { center: from_center, zoom, ..view.clone() };
+        view.zoom_from = Some((zoom, mirror_center_for_flip(&from_view, size, flip, aspect)));
+    }
+}
+
+/// Toggle the horizontal mirror without moving open documents' centres on screen.
+fn flip_horizontal(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
+    let current = app.ui.view.flip_horizontal;
+    let next = flag_param(p, current);
+    if next == current {
+        return Ok(json!(next));
+    }
+    app.ui.view.flip_horizontal = next;
+    let aspect = app.ui.view.display_aspect();
+    let sizes: Vec<[u32; 2]> = app.session.documents().iter().map(|st| [st.doc.size.width, st.doc.size.height]).collect();
+    for (view, size) in app.ui.views.iter_mut().zip(sizes.iter().copied()) {
+        mirror_view_for_flip(view, size, next, aspect);
+    }
+    let doc_size_by_id: std::collections::HashMap<photocraft_doc::DocId, [u32; 2]> =
+        app.session.documents().iter().map(|st| (st.doc.id, [st.doc.size.width, st.doc.size.height])).collect();
+    let window_doc_sizes: std::collections::HashMap<u64, [u32; 2]> = app
+        .ui
+        .document_windows
+        .floating
+        .iter()
+        .filter_map(|(group, _)| {
+            let doc_id = group.shown.or_else(|| group.documents.first().copied())?;
+            doc_size_by_id.get(&doc_id).copied().map(|size| (group.id, size))
+        })
+        .collect();
+    for (&window_id, view) in &mut app.ui.window_views {
+        let size = window_doc_sizes.get(&window_id).copied().unwrap_or(view.doc_size);
+        mirror_view_for_flip(view, size, next, aspect);
+    }
+    Ok(json!(next))
+}
+
 fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if id == "view.rotateView" {
         return rotate_command(app, p);
+    }
+    if id == "view.flipHorizontal" {
+        return flip_horizontal(app, p);
     }
     // One store: the font picker reads the same preference.
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {
@@ -415,10 +472,6 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         "view.extras" => {
             o.extras = flag_param(p, o.extras);
             Ok(json!(o.extras))
-        }
-        "view.flipHorizontal" => {
-            o.flip_horizontal = flag_param(p, o.flip_horizontal);
-            Ok(json!(o.flip_horizontal))
         }
         "view.pixelAspectRatioCorrection" => {
             o.pixel_aspect_correction = flag_param(p, o.pixel_aspect_correction);

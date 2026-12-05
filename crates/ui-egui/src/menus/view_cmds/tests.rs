@@ -986,3 +986,79 @@ fn rotate_view_params_set_add_reset_and_reject() {
     run(&mut app, json!({"angle": 1.0e20})).unwrap();
     assert!(angle(&app).is_finite() && angle(&app).abs() <= 180.0);
 }
+
+#[test]
+fn flip_horizontal_preserves_image_centre_across_rotations_zooms_and_aspect_ratios() {
+    use craft::behavior::kurbo::Point;
+    use egui::{Rect, pos2, vec2};
+
+    let rect = Rect::from_min_size(pos2(17.0, 31.0), vec2(900.0, 640.0));
+    let size = [320, 180];
+    let image_center = Point::new(f64::from(size[0]) * 0.5, f64::from(size[1]) * 0.5);
+    for zoom in [0.35, 1.0, 2.4] {
+        for rotation in [0.0, 27.0, 90.0, -43.0] {
+            for aspect in [0.5, 1.0, 2.0] {
+                for flip in [false, true] {
+                    let view = crate::state::View { zoom, center: [35.0, 91.0], rotation, ..Default::default() };
+                    let before = view.canvas_view(rect, 1.0, flip, aspect).to_screen(image_center);
+                    let next = !flip;
+                    let mirrored_center = super::dispatch::mirror_center_for_flip(&view, size, next, aspect);
+                    let after_view = crate::state::View { center: mirrored_center, ..view };
+                    let after = after_view.canvas_view(rect, 1.0, next, aspect).to_screen(image_center);
+                    assert!(before.distance(after) < 1e-3, "flip={flip} -> {next} zoom={zoom} rotation={rotation} aspect={aspect}: {before:?} -> {after:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn flip_horizontal_keeps_multi_document_and_floating_window_centres_stable_across_sync() {
+    use craft::behavior::kurbo::Point;
+    use egui::{Rect, pos2, vec2};
+
+    let (mut app, ctx) = app_with(2);
+    let doc0_size = [app.session.documents()[0].doc.size.width, app.session.documents()[0].doc.size.height];
+    let doc1_size = [app.session.documents()[1].doc.size.width, app.session.documents()[1].doc.size.height];
+    app.ui.views[0].center = [35.0, 91.0];
+    app.ui.views[0].rotation = 30.0;
+    app.ui.views[1].center = [22.0, 17.0];
+    app.ui.views[1].rotation = -45.0;
+    app.ui.views[1].zoom_from = Some((1.5, [19.0, 14.0]));
+    app.ui.window_views.insert(42, crate::state::View { center: [15.0, 25.0], doc_size: doc0_size, ..Default::default() });
+    app.ui.views[0].zoom_animating = true;
+
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+    let c0 = Point::new(f64::from(doc0_size[0]) * 0.5, f64::from(doc0_size[1]) * 0.5);
+    let c1 = Point::new(f64::from(doc1_size[0]) * 0.5, f64::from(doc1_size[1]) * 0.5);
+    let s0_before = app.ui.views[0].canvas_view(rect, 1.0, false, 1.0).to_screen(c0);
+    let s1_before = app.ui.views[1].canvas_view(rect, 1.0, false, 1.0).to_screen(c1);
+
+    let history_before = app.session.active().unwrap().history.entries().len();
+    let revision_before = app.session.active().unwrap().revision;
+    menu(&mut app, &ctx, "view.flipHorizontal", json!({})).unwrap();
+    assert!(app.ui.view.flip_horizontal);
+    assert_eq!(app.session.active().unwrap().history.entries().len(), history_before);
+    assert_eq!(app.session.active().unwrap().revision, revision_before);
+    assert!(app.ui.views[0].canvas_view(rect, 1.0, true, 1.0).to_screen(c0).distance(s0_before) < 1e-3);
+    assert!(app.ui.views[1].canvas_view(rect, 1.0, true, 1.0).to_screen(c1).distance(s1_before) < 1e-3);
+    assert_eq!(app.ui.window_views[&42].center, [doc0_size[0] as f32 - 15.0, 25.0]);
+    assert_ne!(app.ui.views[1].zoom_from.unwrap().1, [19.0, 14.0]);
+
+    // Redundant set to the same state is a no-op.
+    let center_mid = app.ui.views[0].center;
+    menu(&mut app, &ctx, "view.flipHorizontal", json!({"on": true})).unwrap();
+    assert_eq!(app.ui.views[0].center, center_mid);
+
+    // Switching active documents and running sync_views, then flipping back, restores both centres.
+    app.run("document.activate", json!({"document": 1})).unwrap();
+    app.sync_views();
+    menu(&mut app, &ctx, "view.flipHorizontal", json!({})).unwrap();
+    assert!(!app.ui.view.flip_horizontal);
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    app.sync_views();
+    assert!((app.ui.views[0].center[0] - 35.0).abs() < 1e-3 && (app.ui.views[0].center[1] - 91.0).abs() < 1e-3);
+    assert!((app.ui.views[1].center[0] - 22.0).abs() < 1e-3 && (app.ui.views[1].center[1] - 17.0).abs() < 1e-3);
+    assert_eq!(app.ui.window_views[&42].center, [15.0, 25.0]);
+    assert!((app.ui.views[1].zoom_from.unwrap().1[0] - 19.0).abs() < 1e-3);
+}
