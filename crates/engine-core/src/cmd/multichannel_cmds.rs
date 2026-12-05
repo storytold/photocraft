@@ -126,6 +126,7 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
     let Some((old, view)) = s.active().map(|st| (st.doc.channels.len(), (st.channel_view.target, st.channel_view.alpha_visible.clone()))) else {
         return Err(EngineError::NoDocument);
     };
+    let target_before = view.0;
     let names = s.edit("Multichannel", |doc, active| {
         // Every ink is built as dense planes over the whole canvas (the flattened image, its
         // colour planes, the inverted densities and each clamped channel), however few tiles
@@ -180,9 +181,16 @@ fn to_multichannel(s: &mut Session, _p: &Value) -> Result<Value> {
             st.channel_view.set_alpha_visible(i, true);
         }
         // The composite was the target: every ink is, as every colour channel is in RGB.
-        if st.channel_view.target == ChannelTarget::Composite {
-            st.channel_view.target = ChannelTarget::Alpha(0);
-            st.channel_view.all_inks = true;
+        // `remap_view` already folded a colour-channel target into the composite, so this reads
+        // the target from before the conversion: a colour channel stays one ink, the one at its
+        // index, and only the composite fans out to every ink.
+        match (target_before, st.channel_view.target) {
+            (ChannelTarget::Color(k), ChannelTarget::Composite) if k < names.len() => st.channel_view.target = ChannelTarget::Alpha(k),
+            (_, ChannelTarget::Composite) => {
+                st.channel_view.target = ChannelTarget::Alpha(0);
+                st.channel_view.all_inks = true;
+            }
+            _ => {}
         }
         crate::channel_cmds::fix_view(st);
     }

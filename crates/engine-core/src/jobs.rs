@@ -1911,6 +1911,7 @@ impl Session {
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
+        let journal_mark = self.journal.len();
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
@@ -1932,6 +1933,8 @@ impl Session {
                     *slot = checkpoint;
                     self.action_history = action_history;
                 }
+                // A plate that was kept before another failed is not a step of the recording.
+                self.journal.truncate(journal_mark);
                 Err(e)
             }
         }

@@ -101,7 +101,7 @@ fn row_presentation(row: Row, context: &RowPresentationContext<'_>, mask_visible
             let channel = &context.doc.channels[i];
             // The engine's real target: one row, or every ink while a Multichannel document has all
             // its inks targeted, as the colour rows are while the composite is (#19850).
-            let targeted = context.view.target == ChannelTarget::Alpha(i) || (context.view.all_inks && channel.spot.is_some());
+            let targeted = context.view.target == ChannelTarget::Alpha(i) || (context.view.all_inks && !context.quick && channel.spot.is_some());
             (channel.name.clone(), context.view.alpha_shown(i), targeted)
         }
         Row::QuickMask => ("Quick Mask".to_string(), !context.view.quick_mask_hidden, context.view.target == ChannelTarget::Composite),

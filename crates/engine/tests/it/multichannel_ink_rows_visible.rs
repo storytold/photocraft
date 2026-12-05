@@ -176,3 +176,14 @@ fn a_brush_stroke_right_after_the_conversion_marks_every_ink_plate() {
         assert_ne!(w, b, "ink plate {i} follows the stroke");
     }
 }
+
+#[test]
+fn converting_with_one_colour_channel_targeted_targets_one_ink() {
+    // CMYK with the Black channel targeted: Black is one ink after the conversion, not every ink.
+    let mut s = document("cmyk", 8);
+    s.active_mut().unwrap().channel_view.target = ChannelTarget::Color(3);
+    convert(&mut s);
+    let v = &s.active().unwrap().channel_view;
+    assert!(!v.all_inks, "a colour-channel target does not become every ink");
+    assert_eq!(v.target, ChannelTarget::Alpha(3), "Black is the target");
+}

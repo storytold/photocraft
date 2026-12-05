@@ -66,3 +66,13 @@ fn spot_channels_in_other_documents_keep_a_single_highlighted_row() {
     assert_eq!(highlighted, [Row::Alpha(0)], "only the targeted spot row");
     assert_eq!(rows(&app)[0].key, Row::Composite, "the composite row is listed");
 }
+
+#[test]
+fn entering_quick_mask_does_not_highlight_the_inks() {
+    // Quick Mask moves the target to the composite while every ink was targeted: the Quick Mask row is the target, not the inks.
+    let mut app = app_with("rgb");
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 50, "height": 50})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    let highlighted: Vec<_> = states(&app).into_iter().filter(|s| s.targeted).map(|s| s.name).collect();
+    assert_eq!(highlighted, ["Quick Mask"]);
+}
