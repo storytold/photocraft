@@ -124,3 +124,18 @@ fn the_gaps_stay_shown_while_the_drag_rests() {
     assert_eq!(resting, moving, "the resting pass shows the last move's gaps once");
     tool_event(&mut app, ToolEvent::Up { x: 155.0, y: 420.0 }, none);
 }
+
+#[test]
+fn holding_the_suspend_key_mid_drag_hides_the_gaps() {
+    let mut app = column(true);
+    let none = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 610.0, y: 510.0, pressure: 1.0 }, none);
+    tool_event(&mut app, ToolEvent::Move { x: 380.0, y: 465.0, pressure: 1.0 }, none);
+    let moving = tool_event_response(&mut app, ToolEvent::Move { x: 155.0, y: 420.0, pressure: 1.0 }, none).measures;
+    assert_eq!(column_ends(&moving).len(), 2, "{moving:?}");
+    let suspend = if cfg!(target_os = "macos") { egui::Modifiers::CTRL } else { egui::Modifiers::COMMAND };
+    crate::canvas::testing::modifiers(&mut app, suspend);
+    let held = app.canvas_tools.last_response.take().unwrap_or_default().measures;
+    assert!(held.is_empty(), "the suspend key held shows no gaps: {held:?}");
+    tool_event(&mut app, ToolEvent::Up { x: 155.0, y: 420.0 }, suspend);
+}

@@ -63,6 +63,8 @@ struct Run {
     /// The equal gaps of the latest drag sample ([`equal_gaps`]): the pass's last move shows them, and a pass without a
     /// move (the pointer resting during the drag) shows them again, since the host keeps nothing between passes.
     gaps: Vec<Measure>,
+    /// The pass time at which `each_pass` showed `gaps` again: a `drag` of the same pass with the same gaps adds none.
+    replayed_at: Option<f64>,
 }
 
 impl Run {
@@ -80,6 +82,7 @@ impl Run {
             floating_before: None,
             picked: false,
             gaps: Vec::new(),
+            replayed_at: None,
         }
     }
 }
@@ -467,10 +470,13 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
         // Measured for layers; a floating selection keeps today's lines alone.
         if run.kind == Kind::Layers {
-            run.gaps = equal_gaps(app, moved, pointer.mods);
+            let gaps = equal_gaps(app, moved, pointer.mods);
             // The host appends what each call of a pass adds, and a pass may bring several moves: only the pass's last
-            // move (the one at the pass's time) shows its gaps, so an earlier sample's gaps never stay on screen.
-            if pointer.time >= cx.time {
+            // move (the one at the pass's time) shows its gaps, so an earlier sample's gaps never stay on screen. A pass
+            // whose `each_pass` already showed these same gaps adds them once only.
+            let shown = run.replayed_at == Some(cx.time) && gaps == run.gaps;
+            run.gaps = gaps;
+            if pointer.time >= cx.time && !shown {
                 cx.add_measures(run.gaps.iter().cloned());
             }
         }
@@ -483,14 +489,20 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
 }
 
 impl CanvasTool for MoveRun<'_> {
-    /// A pass without a pointer move gets no `drag` call: the gaps of the last sample stay shown while the drag rests.
+    /// A pass where neither the pointer nor a held key changed gets no `drag` call: the gaps of the last sample stay
+    /// shown while the drag rests. A changed modifier or key brings a `drag` that shows the gaps anew (the suspend key
+    /// hides them), so nothing is shown here before it.
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
-        if cx.pointer_moved() {
+        let Some(run) = self.state.run.as_mut() else { return };
+        if run.gaps.is_empty() || cx.pointer_moved() {
             return;
         }
-        if let Some(run) = self.state.run.as_ref() {
-            cx.add_measures(run.gaps.iter().cloned());
+        let stirred = self.scope.with_app(|app| craft::ui::runtime::pointer::with_pass_pointer(app.ctx(), |pass| pass.stirred));
+        if stirred {
+            return;
         }
+        cx.add_measures(run.gaps.iter().cloned());
+        run.replayed_at = Some(cx.time);
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
