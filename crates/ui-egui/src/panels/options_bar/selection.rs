@@ -13,13 +13,18 @@ use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
+use craft::ui::layout_components::Row;
+use craft::ui::pickers::Select;
+use craft::ui::popover::Popover;
+use craft::ui::primitives::ContentPainterCx;
+use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::text::NumberField;
 use photocraft_engine::prefs::Unit;
 
 use crate::PhotocraftApp;
-use crate::state::Tool;
+use crate::state::{SelectionOverlayColor, Tool};
 
 /// The ruler units Fixed Size can show, with the framework's kind of each.
 const FIXED_SIZE_UNITS: [(Unit, UnitKind); 7] = [
@@ -423,6 +428,38 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     select_and_mask(app, ui);
 }
 
+/// Whether the Selection Brush's Overlay Option popup is open, kept by the framework per viewer.
+#[derive(Clone, Copy, Default)]
+struct OverlayOpen(bool);
+
+/// The swatch of an overlay colour, in its dropdown row and on the closed dropdown.
+fn overlay_swatch(color: &SelectionOverlayColor, cx: &ContentPainterCx, rect: egui::Rect) {
+    let [r, g, b] = color.rgb();
+    cx.painter.add(egui::Shape::rect_filled(rect, egui::CornerRadius::same(1), egui::Color32::from_rgb(r, g, b)));
+}
+
+/// The gear at the bar's right end and its Overlay Option popup (#16849): one Color dropdown of the
+/// thirteen tint colours, each named and with its swatch. A pick recolours the tint at once.
+fn selection_brush_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let colors: Vec<Entry<SelectionOverlayColor>> = SelectionOverlayColor::ALL.iter().map(|c| Entry::new(*c, label(c.name()))).collect();
+    let current = &mut app.ui.tool_options.selection_brush_overlay;
+    Row::new().show(ui, |ui, cx| {
+        let open = &mut cx.memory.shown::<OverlayOpen>(cx.id).0;
+        let button = IconButton::new(IconId::new("settings")).label(label("Overlay Option")).popup(PopupKind::Dialog).expanded(*open).show(ui).response;
+        if craft::ui::contract::clicked(&button) {
+            *open = !*open;
+        }
+        Popover::new(label("Overlay Option"), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
+            Text::new(label("Overlay Option")).show(ui);
+            Field::new(label("Color:")).show(ui, |ui, _| {
+                Select::new(label("Color:"), Bind::bound(&mut *current), &colors)
+                    .picture(|c: &SelectionOverlayColor, cx: &ContentPainterCx, rect: egui::Rect| overlay_swatch(c, cx, rect))
+                    .show(ui);
+            });
+        });
+    });
+}
+
 /// The Selection Brush's Opacity field, which its Enter puts the keyboard in (#20341).
 const SELECTION_BRUSH_OPACITY: DocKey = DocKey::new("photocraft.selection-brush-opacity");
 
@@ -456,6 +493,7 @@ fn selection_brush(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         crate::tools::option_cells::range_alert(app, ui, alert);
     }
     crate::brush_picker::show_field(ui, app, true);
+    selection_brush_overlay(app, ui);
 }
 
 /// Shows the members of `tool`'s bar; false for a tool without selection members.
@@ -481,3 +519,7 @@ mod feather_tests;
 #[cfg(test)]
 #[path = "../../selection_brush_options_tests.rs"]
 mod selection_brush_options_tests;
+
+#[cfg(test)]
+#[path = "../../selection_brush_overlay_tests.rs"]
+mod selection_brush_overlay_tests;

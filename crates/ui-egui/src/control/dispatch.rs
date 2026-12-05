@@ -1201,8 +1201,9 @@ fn brush_size_param(p: &Value) -> std::result::Result<Option<f64>, String> {
 
 // -- the Selection Brush's options bar (#16848) --
 
-/// `selectionBrush`: any of `mode` (`add`, `subtract`), `opacity` (1-100), `size` (1-5000 px) and
-/// `hardness` (0-100 %), the controls of the tool's options bar. Subtract needs a selection, as the
+/// `selectionBrush`: any of `mode` (`add`, `subtract`), `opacity` (1-100), `size` (1-5000 px),
+/// `hardness` (0-100 %) and `overlayColor` (an Overlay Option colour id such as `magenta`), the
+/// controls of the tool's options bar. Subtract needs a selection, as the
 /// bar's greyed button does. Opacity, Size and Hardness are the tool's own brush, set also while
 /// another tool is active; numbers are whole, as the bar's fields hold them.
 struct SelectionBrushSet {
@@ -1210,14 +1211,15 @@ struct SelectionBrushSet {
     opacity: Option<f32>,
     size: Option<f32>,
     hardness: Option<f32>,
+    overlay: Option<crate::state::SelectionOverlayColor>,
 }
 
 impl SelectionBrushSet {
-    const FIELDS: [&'static str; 4] = ["mode", "opacity", "size", "hardness"];
+    const FIELDS: [&'static str; 5] = ["mode", "opacity", "size", "hardness", "overlayColor"];
 
     fn parse(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<Self>, String> {
         let Some(v) = p.get("selectionBrush") else { return Ok(None) };
-        let o = v.as_object().ok_or_else(|| "selectionBrush must be an object of mode, opacity, size and hardness".to_string())?;
+        let o = v.as_object().ok_or_else(|| "selectionBrush must be an object of mode, opacity, size, hardness and overlayColor".to_string())?;
         if let Some(key) = o.keys().find(|k| !Self::FIELDS.contains(&k.as_str())) {
             return Err(format!("unknown selectionBrush field `{key}` (fields: {})", Self::FIELDS.join(", ")));
         }
@@ -1237,12 +1239,29 @@ impl SelectionBrushSet {
                 .map(|n| Some(n.round() as f32))
                 .ok_or_else(|| format!("selectionBrush.{key} must be a number from {} to {}", range.start(), range.end()))
         };
-        Ok(Some(Self { subtract, opacity: number("opacity", 1.0..=100.0)?, size: number("size", 1.0..=5000.0)?, hardness: number("hardness", 0.0..=100.0)? }))
+        use crate::state::SelectionOverlayColor;
+        let overlay = match o.get("overlayColor") {
+            None => None,
+            Some(v) => Some(SelectionOverlayColor::ALL.into_iter().find(|c| v.as_str() == Some(c.id())).ok_or_else(|| {
+                let ids: Vec<&str> = SelectionOverlayColor::ALL.iter().map(|c| c.id()).collect();
+                format!("selectionBrush.overlayColor must be one of {}", ids.join(", "))
+            })?),
+        };
+        Ok(Some(Self {
+            subtract,
+            opacity: number("opacity", 1.0..=100.0)?,
+            size: number("size", 1.0..=5000.0)?,
+            hardness: number("hardness", 0.0..=100.0)?,
+            overlay,
+        }))
     }
 
     fn apply(&self, app: &mut PhotocraftApp) -> std::result::Result<(), String> {
         if let Some(subtract) = self.subtract {
             app.ui.tool_options.selection_brush_subtract = subtract;
+        }
+        if let Some(overlay) = self.overlay {
+            app.ui.tool_options.selection_brush_overlay = overlay;
         }
         let set = |b: &mut photocraft_engine::BrushSettings| {
             if let Some(size) = self.size {

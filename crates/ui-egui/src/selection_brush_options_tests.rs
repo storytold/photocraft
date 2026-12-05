@@ -243,7 +243,11 @@ fn reset_tool_and_reset_all_tools_restore_the_defaults() {
         let ctx = app.ctx().clone();
         crate::menus::invoke(&mut app, &ctx, command, json!({"confirmed": true})).unwrap();
         crate::paint_mouse::sync_tool_brush(&mut app);
-        assert_eq!(inspect(&mut app), json!({"mode": "add", "subtractEnabled": true, "opacity": 100.0, "size": 200.0, "hardness": 100.0}), "{command}");
+        assert_eq!(
+            inspect(&mut app),
+            json!({"mode": "add", "subtractEnabled": true, "opacity": 100.0, "size": 200.0, "hardness": 100.0, "overlayColor": "magenta"}),
+            "{command}"
+        );
     }
 }
 
@@ -269,7 +273,11 @@ fn its_brush_is_kept_across_a_restart() {
 #[test]
 fn ui_set_and_ui_inspect_reach_every_option() {
     let mut app = app();
-    assert_eq!(inspect(&mut app), json!({"mode": "add", "subtractEnabled": false, "opacity": 100.0, "size": 200.0, "hardness": 100.0}), "the defaults");
+    assert_eq!(
+        inspect(&mut app),
+        json!({"mode": "add", "subtractEnabled": false, "opacity": 100.0, "size": 200.0, "hardness": 100.0, "overlayColor": "magenta"}),
+        "the defaults"
+    );
     // Refusals change nothing.
     for bad in [
         json!({"mode": "subtract"}),
@@ -289,7 +297,10 @@ fn ui_set_and_ui_inspect_reach_every_option() {
     app.run("select.all", json!({})).unwrap();
     let r = control(&mut app, "ui.set", json!({"selectionBrush": {"mode": "subtract", "opacity": 35, "size": 80, "hardness": 20}}));
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(inspect(&mut app), json!({"mode": "subtract", "subtractEnabled": true, "opacity": 35.0, "size": 80.0, "hardness": 20.0}));
+    assert_eq!(
+        inspect(&mut app),
+        json!({"mode": "subtract", "subtractEnabled": true, "opacity": 35.0, "size": 80.0, "hardness": 20.0, "overlayColor": "magenta"})
+    );
     drag(&mut app, (400.0, 300.0), (400.0, 300.0), Modifiers::NONE);
     let (_, p) = app.session.journal.last().unwrap();
     assert_eq!((p["mode"].as_str(), p["opacity"].as_f64(), p["size"].as_f64(), p["hardness"].as_f64()), (Some("subtract"), Some(35.0), Some(80.0), Some(20.0)));

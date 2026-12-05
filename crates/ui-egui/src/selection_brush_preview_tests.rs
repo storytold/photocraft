@@ -11,7 +11,7 @@ use serde_json::json;
 use super::{live, tint_pixels};
 use crate::PhotocraftApp;
 use crate::canvas::{ToolEvent, testing, tool_event};
-use crate::state::Tool;
+use crate::state::{SelectionOverlayColor, Tool};
 
 /// A `w` x `h` document with the Selection Brush picked and a `size` px brush of `hardness` (0..1)
 /// and `opacity` (0..1).
@@ -32,7 +32,7 @@ fn doc_id(app: &PhotocraftApp) -> photocraft_doc::DocId {
 /// What the preview's display reads over the whole document at `factor` (1: 100 %, 4: 25 %).
 fn preview_image(app: &PhotocraftApp, factor: u32) -> Vec<Color32> {
     let preview = live(app, doc_id(app)).expect("a preview while dragging");
-    let source = preview.source();
+    let source = preview.source(SelectionOverlayColor::Magenta);
     let size = source.size();
     let mut out = ColorImage::filled([size.width.div_ceil(factor) as usize, size.height.div_ceil(factor) as usize], Color32::TRANSPARENT);
     source.read(PixelRect::new(0, 0, size.width as i32, size.height as i32), factor, &mut out);
@@ -44,7 +44,7 @@ fn committed_image(app: &PhotocraftApp, factor: u32) -> Vec<Color32> {
     let st = app.session.active().unwrap();
     let empty = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
     let sel = st.doc.selection.as_ref().map_or(empty, |s| s.convert(photocraft_color::PixelFormat::GRAY8));
-    tint_pixels(&sel, Rect::new(0, 0, st.doc.size.width as i32, st.doc.size.height as i32), factor)
+    tint_pixels(&sel, Rect::new(0, 0, st.doc.size.width as i32, st.doc.size.height as i32), factor, SelectionOverlayColor::Magenta.rgb())
 }
 
 fn down(app: &mut PhotocraftApp, p: (f64, f64), mods: Modifiers) {
@@ -104,10 +104,10 @@ fn a_new_segment_on_a_large_document_redraws_only_near_itself() {
     move_to(&mut app, (1010.0, 1000.0), Modifiers::NONE);
     let mut x = 1010.0;
     for _ in 0..20 {
-        let since = live(&app, doc_id(&app)).unwrap().source().revision();
+        let since = live(&app, doc_id(&app)).unwrap().source(SelectionOverlayColor::Magenta).revision();
         x += 25.0;
         move_to(&mut app, (x, 1000.0), Modifiers::NONE);
-        let source = live(&app, doc_id(&app)).unwrap().source();
+        let source = live(&app, doc_id(&app)).unwrap().source(SelectionOverlayColor::Magenta);
         assert_ne!(source.revision(), since, "the segment changed the picture");
         let d = source.damage(since).expect("the preview can tell what changed");
         assert!(d.x0 <= x as i32 && x as i32 <= d.x1 && d.y0 <= 1000 && 1000 <= d.y1, "the damage holds the new segment: {d:?}");
@@ -138,7 +138,7 @@ fn the_preview_follows_undo_and_a_canvas_resize_during_the_drag() {
     assert!(live(&app, doc_id(&app)).is_none(), "no stale preview after the resize");
     move_to(&mut app, (500.0, 350.0), Modifiers::NONE);
     let preview = live(&app, doc_id(&app)).expect("the preview again");
-    let size = preview.source().size();
+    let size = preview.source(SelectionOverlayColor::Magenta).size();
     assert_eq!([size.width, size.height], [600, 400], "the resized canvas");
     assert!(sel(&app, 500, 350) > 0.99, "the stroke reaches the new area");
     up(&mut app, (500.0, 350.0), Modifiers::NONE);

@@ -8,6 +8,9 @@
 //! the area its dabs reach, and the canvas display reads back only that area ([`RasterSource::damage`]),
 //! so a stroke on a large document costs what the stroke covers, not the canvas. The closed-stroke
 //! fill is not previewed: the reference application fills a closed loop's inside with the release.
+//!
+//! Outside a stroke the same tint shows the document's selection while the tool is active
+//! ([`SelectionTint`], #16849), in the colour of the options bar's Overlay Option.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,11 +26,10 @@ use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
 use crate::PhotocraftApp;
-use crate::state::Tool;
+use crate::state::{SelectionOverlayColor, Tool};
 
-/// The tint over the selected area: the reference application's default overlay colour, Magenta
-/// (237, 89, 169), at alpha 140/255 times the selection value (measured, #16849).
-const TINT: [u8; 3] = [237, 89, 169];
+/// The tint's alpha over a fully selected pixel, the same for every overlay colour: 140/255 times the
+/// selection value (measured, #16849).
 const TINT_ALPHA: f32 = 140.0 / 255.0;
 
 /// How many changes a preview remembers for [`RasterSource::damage`]: a display that lags further
@@ -134,9 +136,9 @@ impl Preview {
         &self.shown
     }
 
-    /// The tint over document `idx`'s canvas, for the canvas's raster display.
-    pub fn source(&self) -> TintSource<'_> {
-        TintSource { preview: self }
+    /// The tint over document `idx`'s canvas in `color`, for the canvas's raster display.
+    pub fn source(&self, color: SelectionOverlayColor) -> TintSource<'_> {
+        TintSource { preview: self, rgb: color.rgb() }
     }
 
     fn revision_at(&self, step: u64) -> Revision {
@@ -184,6 +186,7 @@ pub(crate) fn live(app: &PhotocraftApp, doc: DocId) -> Option<&Preview> {
 /// The preview's tint as a raster display reads it.
 pub struct TintSource<'a> {
     preview: &'a Preview,
+    rgb: [u8; 3],
 }
 
 impl RasterSource for TintSource<'_> {
@@ -192,7 +195,7 @@ impl RasterSource for TintSource<'_> {
     }
 
     fn revision(&self) -> Revision {
-        self.preview.revision_at(self.preview.step)
+        Revision::of(&(self.preview.revision_at(self.preview.step), self.rgb))
     }
 
     fn damage(&self, since: Revision) -> Option<PixelRect> {
@@ -202,7 +205,7 @@ impl RasterSource for TintSource<'_> {
         }
         // The step `since` showed, if still remembered; the changes after it are what it lacks.
         let first = p.log.front().map_or(p.step, |(s, _)| s - 1);
-        let seen = (first..p.step).find(|&s| p.revision_at(s) == since)?;
+        let seen = (first..p.step).find(|&s| Revision::of(&(p.revision_at(s), self.rgb)) == since)?;
         let r = p.log.iter().filter(|(s, _)| *s > seen).fold(Rect::EMPTY, |acc, (_, r)| acc.union(r));
         Some(PixelRect::new(r.x0, r.y0, r.x1, r.y1))
     }
@@ -210,23 +213,69 @@ impl RasterSource for TintSource<'_> {
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         let factor = factor.max(1);
         let r = Rect::new(region.x0, region.y0, region.x1, region.y1);
-        let px = tint_pixels(&self.preview.shown, r, factor);
+        let px = tint_pixels(&self.preview.shown, r, factor, self.rgb);
         if px.len() == out.pixels.len() {
             out.pixels = px;
         }
     }
 }
 
-/// The tint over `r` of the selection `s`, one texel per `factor` pixels each way, premultiplied.
-pub(crate) fn tint_pixels(s: &Surface, r: Rect, factor: u32) -> Vec<Color32> {
-    crate::canvas::channel_view::mask_px(s, r, factor, tint)
+/// The tint the selection shows in while the Selection Brush is active and no stroke runs (#16849):
+/// the document's selection in the Overlay Option colour, in place of the marching ants.
+pub struct SelectionTint<'a> {
+    selection: &'a Surface,
+    size: [u32; 2],
+    rgb: [u8; 3],
 }
 
-/// The tint over a pixel of selection value `v` (0..1), premultiplied.
-fn tint(v: f32) -> Color32 {
+impl<'a> SelectionTint<'a> {
+    /// The tint of `selection` over a `size` document in `color`.
+    pub fn new(selection: &'a Surface, size: [u32; 2], color: SelectionOverlayColor) -> Self {
+        SelectionTint { selection, size, rgb: color.rgb() }
+    }
+}
+
+impl RasterSource for SelectionTint<'_> {
+    fn size(&self) -> PixelSize {
+        PixelSize::new(self.size[0], self.size[1])
+    }
+
+    /// Every selection change makes a new surface generation, so an undo, a Deselect or a script
+    /// redraws the tint at once.
+    fn revision(&self) -> Revision {
+        Revision::of(&(self.selection.generation(), self.size, self.rgb))
+    }
+
+    /// A new selection or colour reads the whole tint again: the selection keeps no record of where it changed.
+    fn damage(&self, since: Revision) -> Option<PixelRect> {
+        (since == self.revision()).then(PixelRect::default)
+    }
+
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        let r = Rect::new(region.x0, region.y0, region.x1, region.y1);
+        let px = tint_pixels(self.selection, r, factor.max(1), self.rgb);
+        if px.len() == out.pixels.len() {
+            out.pixels = px;
+        }
+    }
+}
+
+/// Whether document views show the selection as the Selection Brush's tint instead of marching
+/// ants: while the tool is active (#16849).
+pub(crate) fn tints_selection(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::SelectionBrush
+}
+
+/// The tint over `r` of the selection `s` in `rgb`, one texel per `factor` pixels each way, premultiplied.
+pub(crate) fn tint_pixels(s: &Surface, r: Rect, factor: u32, rgb: [u8; 3]) -> Vec<Color32> {
+    crate::canvas::channel_view::mask_px(s, r, factor, |v| tint(v, rgb))
+}
+
+/// The tint in `rgb` over a pixel of selection value `v` (0..1), premultiplied.
+fn tint(v: f32, rgb: [u8; 3]) -> Color32 {
     let a = v.clamp(0.0, 1.0) * TINT_ALPHA;
     let c = |x: u8| (f32::from(x) * a + 0.5) as u8;
-    Color32::from_rgba_premultiplied(c(TINT[0]), c(TINT[1]), c(TINT[2]), (a * 255.0 + 0.5) as u8)
+    Color32::from_rgba_premultiplied(c(rgb[0]), c(rgb[1]), c(rgb[2]), (a * 255.0 + 0.5) as u8)
 }
 
 #[cfg(test)]

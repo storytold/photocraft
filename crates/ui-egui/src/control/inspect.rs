@@ -229,8 +229,8 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
 }
 
 /// The Selection Brush's options bar (#16848): the mode it shows, whether Subtract can be chosen (a
-/// selection exists), and Opacity, Size and Hardness of the tool's own brush, also while another
-/// tool's brush is live, in the bar's units.
+/// selection exists), Opacity, Size and Hardness of the tool's own brush, also while another
+/// tool's brush is live, in the bar's units, and the Overlay Option colour's id (#16849).
 fn selection_brush(app: &PhotocraftApp) -> Value {
     let brush = if app.ui.brush_tool == Tool::SelectionBrush {
         Some((*app.session.tools.brush).clone())
@@ -244,5 +244,6 @@ fn selection_brush(app: &PhotocraftApp) -> Value {
         "opacity": (brush.opacity * 100.0).round(),
         "size": brush.size.round(),
         "hardness": (brush.hardness * 100.0).round(),
+        "overlayColor": app.ui.tool_options.selection_brush_overlay.id(),
     })
 }
