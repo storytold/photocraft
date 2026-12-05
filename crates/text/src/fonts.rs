@@ -669,6 +669,15 @@ impl FontDb {
         traits
     }
 
+    /// The PostScript name for an exact weight and slant, preferring Regular when named styles share those attributes.
+    pub fn postscript_at_weight(&mut self, family: &str, weight: u16, italic: bool) -> Option<String> {
+        self.faces(family)
+            .into_iter()
+            .filter(|face| face.italic == italic && face.weight.round() as u16 == weight)
+            .min_by_key(|face| !face.style.eq_ignore_ascii_case("Regular"))
+            .and_then(|face| face.postscript_name)
+    }
+
     /// Resolve a menu style to its actual metadata instead of guessing from its spelling.
     pub fn named_face(&mut self, family: &str, style: &str) -> Option<FaceInfo> {
         self.faces(family).into_iter().find(|f| f.style.eq_ignore_ascii_case(style))

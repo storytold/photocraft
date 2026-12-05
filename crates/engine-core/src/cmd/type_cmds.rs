@@ -164,9 +164,7 @@ pub fn check_size_tracking(p: &Value) -> std::result::Result<(), String> {
 /// faces) or italic. Without an exact face the style keeps no name and layout matches as before.
 fn installed_postscript(family: &str, weight: u16, italic: bool) -> Option<String> {
     let mut shared = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let faces = shared.fonts.faces(family);
-    let face = faces.iter().find(|f| f.italic == italic && f.weight.round() as u16 == weight)?;
-    face.postscript_name.clone()
+    shared.fonts.postscript_at_weight(family, weight, italic)
 }
 
 /// Photoshop's leading range in points.

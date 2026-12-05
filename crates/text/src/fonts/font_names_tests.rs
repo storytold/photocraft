@@ -62,6 +62,21 @@ fn numeric_subfamilies_with_identical_weights_select_distinct_faces() {
 }
 
 #[test]
+fn an_unspecified_style_prefers_regular_between_faces_with_identical_attributes() {
+    let mut db = FontDb::new();
+    db.register_font_data(numeric_font(&INTER_SEMIBOLD, "Outline", "NumericTestOutline"));
+    db.register_font_data(numeric_font(&INTER_REGULAR, "Regular", "NumericTestRegular"));
+
+    let faces = db.faces("Numeric Test");
+    assert_eq!(faces.iter().map(|face| face.style.as_str()).collect::<Vec<_>>(), ["Outline", "Regular"]);
+    assert!(faces.iter().all(|face| face.weight == 400.0 && !face.italic));
+    assert_eq!(db.postscript_at_weight("Numeric Test", 400, false).as_deref(), Some("NumericTestRegular"));
+    assert_eq!(db.named_face("Numeric Test", "Outline").unwrap().postscript_name.as_deref(), Some("NumericTestOutline"));
+    assert!(db.postscript_at_weight("Numeric Test", 500, false).is_none());
+    assert!(db.postscript_at_weight("Numeric Test", 400, true).is_none());
+}
+
+#[test]
 fn numeric_styles_shape_different_outlines_and_keep_psd_identity() {
     use photocraft_doc::{TextLayer, text::TextRun};
     let mut engine = crate::TextEngine::new();
