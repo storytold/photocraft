@@ -15,15 +15,29 @@ fn pixel(app: &PhotocraftApp, x: i32, y: i32) -> [f32; 4] {
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
 }
 
-/// Stroke on an ordinary adjustment mask is disabled and opens no dialog.
+/// Stroke on an adjustment layer's mask is enabled, as Fill is (#20560): the menu opens its dialog and OK strokes
+/// the mask.
 #[test]
-fn menu_and_canvas_invocations_open_options_but_explicit_params_run_directly() {
+fn an_adjustment_mask_takes_stroke_as_it_takes_fill() {
     let mut app = app();
     let ctx = app.ctx().clone();
     app.run("layer.newAdjustmentLayer.curves", json!({})).unwrap();
-    assert!(!crate::menus::is_enabled(&app, COMMAND), "ordinary adjustment masks retain their existing refusal");
-    assert!(crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).is_err());
-    assert_eq!(open_count(&app), 0);
+    app.run("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
+    assert!(crate::menus::is_enabled(&app, COMMAND), "the adjustment layer's mask takes Stroke");
+    let sample = |app: &PhotocraftApp, x, y| {
+        let st = app.session.active().unwrap();
+        photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, &json!({"target": "mask"})).unwrap().sample_channel(x, y, 0)
+    };
+    let before = sample(&app, 10, 15);
+    crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+    assert_eq!(open_count(&app), 1, "the menu opens the Stroke dialog");
+    let dialog = newest(&app);
+    set(&mut app, dialog, "width", json!(2));
+    set(&mut app, dialog, "location", json!("inside"));
+    set(&mut app, dialog, "color", json!("#000000"));
+    confirm(&mut app, dialog);
+    assert!(sample(&app, 10, 15) < before, "the mask's selected edge is stroked");
+    assert_eq!(sample(&app, 15, 15), before, "the selection's interior is unchanged");
 }
 
 /// A real filter mask supports direct Stroke and must also admit its dialog, selection and Undo.
