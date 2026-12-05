@@ -375,6 +375,8 @@ fn use_swatch(s: &mut Session, p: &Value) -> Result<Value> {
     // shows them and a CMYK document is painted with them, not with the sRGB round trip (#7474).
     let role = if target == "background" { 1 } else { 0 };
     s.tools.clear_role_cmyk(role);
+    // A swatch is a new colour: the HSB the old one was picked as no longer applies, even to the same RGB (#19690).
+    s.tools.hsb_roles[role] = None;
     if let SwatchColor::Cmyk(inks) = color
         && inks.iter().all(|v| v.is_finite())
     {
