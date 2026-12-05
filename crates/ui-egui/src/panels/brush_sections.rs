@@ -5,16 +5,19 @@
 
 use std::ops::RangeInclusive;
 
-use craft::behavior::{EditEvents, Selection};
+use craft::behavior::{EditEvents, IconId, Selection};
 use craft::draw::ui::brush_presets::{BrushCardPart, BrushCardParts};
 use craft::draw::ui::brush_settings::{BrushSizeField, DynamicControl, DynamicControlRow, TipAngle, TipEllipse};
+use craft::theme::variant::Tone;
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::display::{Divider, Icon, Shade, Text};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetState, PresetView};
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::UnitKind;
 use egui::Ui;
 use photocraft_engine::BrushSettings;
@@ -60,6 +63,9 @@ const MAX_DUAL_SIZE: f64 = 2500.0;
 const GRID_HEIGHT: f32 = 104.0;
 /// The longest side of a tile made from a library pattern.
 const LIBRARY_TILE_SIDE: u32 = 256;
+
+/// Accessible name for the warning icon, without adding hover text.
+const PRESSURE_OVERRIDE_LABEL: &str = "Controlled by the options bar pressure toggle";
 
 /// What a pane reports for its pass.
 #[derive(Debug, Default)]
@@ -139,6 +145,8 @@ pub fn preset_tip(p: &BrushPreset) -> (&TipShape, f32, f32, f32, f32, f32) {
 struct Pane<'a> {
     app: &'a mut PhotocraftApp,
     out: SectionOut,
+    pressure_size: bool,
+    pressure_opacity: bool,
 }
 
 impl Pane<'_> {
@@ -233,6 +241,11 @@ impl Pane<'_> {
     /// `Control: [Off ▾] [25] [~]`, with this dynamic's response curve editor under it while it is open.
     /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
     fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
+        let pressure_override = match id {
+            "brush-size-ctl" => self.pressure_size,
+            "brush-opacity-ctl" => self.pressure_opacity,
+            _ => false,
+        };
         // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
         let n = if matches!(id, "brush-opacity-ctl" | "brush-flow-ctl") {
             5
@@ -265,14 +278,21 @@ impl Pane<'_> {
             row.curve_toggled
         };
         let mut curve_toggled = false;
-        if legacy_curve {
+        if pressure_override {
+            Row::new().show(ui, |ui, _| {
+                Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).label(tl!(PRESSURE_OVERRIDE_LABEL).to_owned()).show(ui);
+                Field::new(tl!("Control").to_owned()).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        let entries = [Entry::new(Control::PenPressure, tl!("Pen Pressure").to_owned())];
+                        Select::new(tl!("Control").to_owned(), Bind::given(Control::PenPressure), &entries).enabled(false).show(ui);
+                        curve_toggled |= curve_button(ui, open, shaped);
+                    });
+                });
+            });
+        } else if legacy_curve {
             Row::new().show(ui, |ui, _| {
                 curve_toggled |= draw_row(ui);
-                let toggle = craft::ui::buttons::ToggleButton::new(tl!("Response curve"), Bind::given(open || shaped))
-                    .icon(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("spline")))
-                    .icon_only()
-                    .show(ui);
-                curve_toggled |= !toggle.events.is_empty();
+                curve_toggled |= curve_button(ui, open, shaped);
             });
         } else {
             curve_toggled = draw_row(ui);
@@ -285,7 +305,7 @@ impl Pane<'_> {
         } else {
             open
         };
-        let shows_curve = (legacy_curve && d.control == Control::Rotation) || controls.iter().any(|entry| entry.value == d.control && entry.curve);
+        let shows_curve = pressure_override || legacy_curve || controls.iter().any(|entry| entry.value == d.control && entry.curve);
         if open && shows_curve {
             let mut points = d.curve.points();
             if self.out.note_events(&pressure_curve_ui::editor(ui, tl!("Response curve"), &mut points)) {
@@ -530,6 +550,11 @@ impl Pane<'_> {
     }
 }
 
+fn curve_button(ui: &mut Ui, open: bool, shaped: bool) -> bool {
+    let toggle = ToggleButton::new(tl!("Response curve"), Bind::given(open || shaped)).icon(IconSpec::svg(IconId::new("spline"))).icon_only().show(ui);
+    !toggle.events.is_empty()
+}
+
 /// A grayscale tile of the library pattern `p` for the brush's texture: luminance, sampled so the longer side is at
 /// most `LIBRARY_TILE_SIDE` (a pattern file can declare a padded source of any size).
 fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
@@ -551,7 +576,12 @@ fn library_tile(p: &photocraft_doc::Pattern) -> paint::tile::GrayTile {
 /// last edit.
 pub(crate) fn section_body(app: &mut PhotocraftApp, ui: &mut Ui, b: &mut BrushSettings, i: usize, tool: Tool) -> SectionOut {
     let defaults = BrushSettings::default();
-    let mut pane = Pane { app, out: SectionOut::default() };
+    let mut pane = Pane {
+        app,
+        out: SectionOut::default(),
+        pressure_size: tool == Tool::Pencil && b.pressure_size,
+        pressure_opacity: tool == Tool::Pencil && b.pressure_opacity,
+    };
     match i {
         0 => pane.tip_shape(ui, b, &defaults),
         1 => pane.shape_dynamics(ui, b, &defaults),
@@ -571,3 +601,7 @@ mod tests;
 #[cfg(test)]
 #[path = "brush_pose_pressure_range_tests.rs"]
 mod brush_pose_pressure_range_tests;
+
+#[cfg(test)]
+#[path = "brush_control_pressure_lock_tests.rs"]
+mod brush_control_pressure_lock_tests;

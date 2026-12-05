@@ -1,7 +1,7 @@
 //! The Brush Settings tab on the framework's `BrushSettingsPanel`: the section list, the shown
 //! section's controls (`brush_sections`) and the stroke strip.
 
-use craft::draw::ui::brush_settings::{BrushSection, BrushSettingsPanel, BrushStrokeStrip, StripImage};
+use craft::draw::ui::brush_settings::{BrushSection, BrushSectionEvent, BrushSettingsPanel, BrushStrokeStrip, StripImage};
 use craft::ui::contract::{Bind, ShowContainer as _};
 use craft::ui::layout_components::Stack;
 use craft::ui::primitives::Revision;
@@ -12,18 +12,20 @@ use super::brush_sections::SectionOut;
 use super::brush_settings_events::{apply_action, apply_section_events};
 use super::{brush_preview, brush_sections};
 use crate::PhotocraftApp;
+use crate::state::Tool;
 use crate::theme::Tokens;
 
 /// The panel's height inside the floating window.
 const HEIGHT: f32 = 586.0;
+const TRANSFER: usize = 6;
 
 /// The section rows for `brush`: switches from [`CHECKBOX_ONLY_START`], an enable box and a lock
 /// on every section but Brush Tip Shape.
-fn sections(brush: &mut BrushSettings) -> Vec<BrushSection<usize>> {
+fn sections(brush: &mut BrushSettings, pressure_opacity: bool) -> Vec<BrushSection<usize>> {
     (0..SECTIONS.len())
         .map(|i| {
             let name = tl!(SECTIONS[i].0);
-            let on = section_flag(brush, i).map(|flag| *flag);
+            let on = section_flag(brush, i).map(|flag| *flag || (i == TRANSFER && pressure_opacity));
             let row = match (i >= CHECKBOX_ONLY_START, on) {
                 (true, on) => BrushSection::switch(i, name, on.unwrap_or(false)),
                 (false, Some(on)) => BrushSection::pane(i, name).enabled(on),
@@ -47,10 +49,11 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if app.ui.brush_section >= CHECKBOX_ONLY_START {
         app.ui.brush_section = 0;
     }
-    let rows = sections(&mut brush);
+    let tool = app.ui.tool;
+    let pressure_opacity = tool == Tool::Pencil && brush.pressure_opacity;
+    let rows = sections(&mut brush, pressure_opacity);
     let can_update =
         app.session.tools.current_preset.as_deref().is_some_and(|name| app.session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(name)));
-    let tool = app.ui.tool;
     // The section is bound through a copy so the pane closure can borrow the whole app.
     let mut section = app.ui.brush_section;
     // A frame can run the pane twice and egui gives a frame's input events to the first pass only: the reports of
@@ -73,7 +76,12 @@ pub(super) fn brush_settings(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(name) = reported.picked.take() {
         super::brush_panel::run_or_status(app, "brush.presets.setCurrent", serde_json::json!({ "name": name }));
     }
-    if let Some(out) = out.inner {
+    if let Some(mut out) = out.inner {
+        // The bar controls effective Transfer while the toggle is on. Keep the stored checkbox
+        // intact so turning pressure off immediately restores the preset's Transfer setting.
+        if pressure_opacity {
+            out.sections.retain(|event| !matches!(event, BrushSectionEvent::Enable { key: TRANSFER, .. }));
+        }
         if apply_section_events(&mut brush, &mut app.ui.brush_section, out.sections) {
             let _ = crate::menus::invoke(app, &ctx, "window.panel.brushes", serde_json::json!({}));
         }
