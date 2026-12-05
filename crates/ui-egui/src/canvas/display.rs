@@ -107,18 +107,17 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> (std::sync::Ar
     display_doc_live(app, idx, None)
 }
 
-/// A preview of the open text edit: its colour picked in a Type panel, its transform frame dragged, a font hovered, or
-/// its paragraph box dragged.
+/// A preview of the open point text edit: its colour picked in a Type panel, its transform frame dragged, or a font
+/// hovered. The mask preview takes only point type, so a paragraph box drag never reaches it.
 fn type_edit_preview(app: &mut PhotocraftApp, idx: usize) -> Option<(std::sync::Arc<Document>, u64)> {
     crate::type_panels_ui::color_picker::display_doc(app, idx)
         .or_else(|| crate::type_transform::display_doc(app, idx))
         .or_else(|| crate::type_font_preview::display_doc(app, idx))
-        .or_else(|| crate::type_box_preview::display_doc(app, idx))
 }
 
 /// Set on a type edit preview's key when the Type Mask preview hides the working layer in it, so the
-/// memo and textures tell it from the same preview with the layer shown. Type transform preview keys stay below it,
-/// so clearing it gives the preview's own key back for their damage lookup.
+/// memo and textures tell it from the same preview with the layer shown. Type transform and font preview keys never
+/// carry it, so clearing it gives the preview's own key back for their damage lookup.
 pub(crate) const TYPE_MASK_PREVIEW: u64 = 1 << 54;
 
 /// Key of the Type Mask preview's document with no type edit preview: the session document, working layer hidden.
@@ -134,7 +133,7 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
     if let Some(layer) = crate::type_tool::special_mode_mask_layer(app, idx) {
         // The Type Mask overlay reads glyph coverage from the shown document. Only the canvas
         // composite hides the working layer, so commits and the document retain its visibility.
-        // A transform, font, box or colour preview of the edit is built first and the layer hidden
+        // A transform, font or colour preview of the edit is built first and the layer hidden
         // in it, so the tint follows the preview before it is applied (#20797).
         let (snapshot, key) = match type_edit_preview(app, idx) {
             Some((doc, preview)) => (doc, preview ^ TYPE_MASK_PREVIEW),

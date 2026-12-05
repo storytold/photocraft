@@ -155,3 +155,29 @@ fn point_type_mask_preview_transform_steps_keep_bounded_damage() {
         assert!(!damage.is_empty() && area(damage) < area(canvas), "{damage:?} of {canvas:?}");
     }
 }
+
+/// Hovered fonts under the mask preview: their tagged keys, and the untransformed mask preview's key, still resolve
+/// to the text's area, so each hover does not force a full canvas read.
+#[test]
+fn point_type_mask_preview_font_hovers_keep_bounded_damage() {
+    let mut app = app(ColorMode::Indexed, Tool::Type);
+    click(&mut app, 80.0, 120.0, Modifiers::NONE);
+    type_text(&mut app, "Hi");
+    if let Some(ed) = app.ui.text_edit.as_mut() {
+        (ed.anchor, ed.caret) = (0, 2);
+    }
+    let (_, base) = crate::canvas::display_doc(&mut app, 0);
+    crate::type_font_preview::set(&mut app, "JetBrains Mono".into());
+    let (_, first) = crate::canvas::display_doc(&mut app, 0);
+    crate::type_font_preview::set(&mut app, "Inter".into());
+    let (_, second) = crate::canvas::display_doc(&mut app, 0);
+    assert!(base != first && first != second);
+
+    let st = &app.session.documents()[0];
+    let (doc, revision, canvas) = (st.doc.id, st.revision, photocraft_geom::Rect::from_size(st.doc.size));
+    for (before, after) in [(base, first), (first, second)] {
+        let damage = crate::type_font_preview::damage(&app, doc, revision, before, after).expect("the hover's damage resolves");
+        let area = |r: photocraft_geom::Rect| u64::from(r.width()) * u64::from(r.height());
+        assert!(!damage.is_empty() && area(damage) < area(canvas), "{damage:?} of {canvas:?}");
+    }
+}
