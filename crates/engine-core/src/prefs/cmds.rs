@@ -20,6 +20,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "spotHealing.altClick",
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",
+    "symmetry.unsupportedTool",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
