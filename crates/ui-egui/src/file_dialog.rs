@@ -110,7 +110,7 @@ fn path_string(path: &Path) -> String {
 /// The chosen paths of an answer as text; empty for an answer that has none. A browser's file
 /// names ([`Picked::Contents`]) are not paths, so a command that writes or reads a path refuses
 /// them.
-fn path_strings(picked: &Picked) -> Vec<String> {
+pub(crate) fn path_strings(picked: &Picked) -> Vec<String> {
     match picked {
         Picked::Paths(paths) => paths.iter().map(|p| path_string(p)).collect(),
         Picked::Saved { path, .. } => vec![path_string(path)],
