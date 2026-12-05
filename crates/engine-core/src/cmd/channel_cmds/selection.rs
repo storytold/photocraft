@@ -246,7 +246,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             v.quick_mask_hidden = false;
         }
         if changed {
-            super::keep_view_for_undo_and_redo(s, before);
+            super::keep_view_for_undo_and_redo(s, before, super::RedoView::EnterQuickMask);
         }
     } else {
         // A channel that selects nothing, after entering with a selection, leaves "no pixels
@@ -273,7 +273,7 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
         {
             st.channel_view.target = ink;
             super::fix_view(st);
-            super::keep_view_for_undo_and_redo(s, before);
+            super::keep_view_for_undo_and_redo(s, before, super::RedoView::ExitQuickMask);
         }
         if no_pixels {
             return Ok(json!({ "quickMask": false, "noPixels": true }));
