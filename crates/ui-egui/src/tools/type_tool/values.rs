@@ -11,7 +11,8 @@ use craft::behavior::{EditEvent, Mixed, Preview};
 use craft::font_manager::axes::{FontAxis, NamedInstance};
 use craft::text::ui::DocUnit;
 use craft::text::ui::character::{
-    Caps, CharacterChange, CharacterValues, FaceAxes, Kerning, Leading, ParagraphChange, ParagraphDirection, ParagraphValues, TextAlign,
+    BaselinePosition, Caps, CharacterChange, CharacterRows, CharacterValues, FaceAxes, Kerning, Leading, ParagraphChange, ParagraphDirection, ParagraphValues,
+    TextAlign,
 };
 use craft::text::ui::type_bar::TypeBarChange;
 use craft::text::ui::type_options::{TextAntiAlias, TextOrientation};
@@ -35,6 +36,11 @@ pub(crate) fn doc_unit(app: &PhotocraftApp) -> DocUnit {
         photocraft_engine::prefs::TypeUnit::Millimeters => UnitKind::Millimetres,
     };
     DocUnit::new(kind, f64::from(dpi))
+}
+
+/// The Character controls' rows: the default set with Superscript and Subscript, which set the engine's `baseline`.
+pub(crate) fn character_rows() -> CharacterRows {
+    CharacterRows::default() | CharacterRows::SUPERSCRIPT
 }
 
 /// A value that is `None` where the selection mixes.
@@ -411,8 +417,11 @@ fn character_step(change: &CharacterChange) -> Option<Step> {
             Caps::SmallCaps => "smallCaps",
             _ => "normal",
         }}),
-        // The engine has no superscript/subscript style key; the controls hide those toggles (`superscript` is off).
-        CharacterChange::Position(_) => return None,
+        CharacterChange::Position(p) => json!({"baseline": match p {
+            BaselinePosition::Superscript => "superscript",
+            BaselinePosition::Subscript => "subscript",
+            _ => "normal",
+        }}),
         CharacterChange::Underline(on) => json!({"underline": on}),
         CharacterChange::Strikethrough(on) => json!({"strikethrough": on}),
         CharacterChange::OpenType { tag, on, .. } => return Some(Step::OpenType { tag, on: *on }),
@@ -598,3 +607,7 @@ pub(crate) fn pick_color(app: &mut PhotocraftApp, rgb: Option<[f32; 3]>) {
     let f = app.session.tools.foreground;
     let _ = open_color_picker(app, rgb.unwrap_or([f[0], f[1], f[2]]));
 }
+
+#[cfg(test)]
+#[path = "character_panel_super_sub_tests.rs"]
+mod character_panel_super_sub_tests;
