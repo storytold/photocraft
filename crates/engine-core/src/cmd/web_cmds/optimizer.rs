@@ -3,18 +3,16 @@ use super::{Dither, Document, EngineError, Forced, PaletteKind, Rect, Result, Se
 
 // ---------- the image ----------
 
-/// The document as Save for Web sees it: RGB (converted to sRGB unless told otherwise), resized
-/// by `"width"`/`"height"`/`"percent"`, flattened. Returns the document and the scale factors.
+/// The document as Save for Web sees it: RGB, converted to sRGB unless told otherwise and resized
+/// by the requested dimensions. At the original size, the measured wide-gamut case composites
+/// before conversion. Resized exports keep converting the layers before resampling (#13796).
+/// Returns the document and the scale factors.
 pub fn web_document(doc: &Document, p: &Value, st: &WebSettings) -> Result<(Document, f64, f64)> {
     let mut tmp = Session::new();
     tmp.add_document(doc.clone(), None);
     let mode = doc.mode;
     if mode != photocraft_color::ColorMode::Rgb {
         tmp.execute("image.mode.rgb", json!({}))?;
-    }
-    if st.convert_to_srgb && doc.icc_profile.is_some() {
-        // Documents without a profile are treated as sRGB already.
-        tmp.execute("edit.convertToProfile", json!({"profile": "srgb", "intent": "perceptual"}))?;
     }
     let (w0, h0) = (f64::from(doc.size.width), f64::from(doc.size.height));
     let pct = p.get("percent").and_then(Value::as_f64).filter(|v| *v > 0.0);
@@ -28,12 +26,81 @@ pub fn web_document(doc: &Document, p: &Value, st: &WebSettings) -> Result<(Docu
         _ => (w0, h0),
     };
     let (nw, nh) = (nw.round().max(1.0), nh.round().max(1.0));
-    if (nw - w0).abs() >= 1.0 || (nh - h0).abs() >= 1.0 {
+    let resized = (nw - w0).abs() >= 1.0 || (nh - h0).abs() >= 1.0;
+    if st.convert_to_srgb && doc.icc_profile.is_some() {
+        if !resized && flattens_before_srgb(doc) {
+            // Blend in the source space. The export flatten uses no matte, so alpha survives.
+            tmp.edit("Flatten for export", |d, active| {
+                let format = d.pixel_format();
+                let surface = crate::file_cmds::flattened_checked(d, format, "file.export.saveForWebLegacy")?;
+                let mut flat = photocraft_doc::Layer::raster("Background", format);
+                *crate::pixels_mut(&mut flat)? = surface;
+                *active = Some(flat.id);
+                d.layers = vec![flat].into();
+                Ok(())
+            })?;
+        }
+        // Untagged documents are already treated as sRGB. Other tagged documents retain
+        // the original per-layer conversion, before any resize.
+        tmp.execute("edit.convertToProfile", json!({"profile": "srgb", "intent": "perceptual"}))?;
+    }
+    if resized {
         let resample = p.get("resample").and_then(Value::as_str).unwrap_or("bicubic");
         tmp.execute("image.imageSize", json!({"width": nw, "height": nh, "resample": resample}))?;
     }
     let out = (*tmp.active().ok_or(EngineError::NoDocument)?.doc).clone();
     Ok((out, nw / w0, nh / h0))
+}
+
+/// Whether Convert to sRGB blends first and converts the flattened image (#13796). Only the
+/// measured original-size case: an 8-bit RGB document tagged with an Adobe RGB (1998)-compatible profile whose
+/// visible layers are plain (see [`plain_layers`]). Documents without a profile are sRGB already;
+/// every other document keeps the per-layer conversion until it is measured too.
+pub(super) fn flattens_before_srgb(doc: &Document) -> bool {
+    if doc.mode != photocraft_color::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::U8 {
+        return false;
+    }
+    // The layer check first: it is cheap, and the profile comparison samples a colour grid.
+    if !plain_layers(&doc.layers, 0) {
+        return false;
+    }
+    let Some(profile) = doc.icc_profile.as_deref().and_then(|b| craft_cms::Profile::parse(b).ok()) else {
+        return false;
+    };
+    profile.same_colors(craft_cms::Builtin::AdobeRgbCompat.profile())
+}
+
+/// Whether every visible layer (hidden ones and the contents of hidden groups do not render) is
+/// a pixel layer or a group that blends Normal (a group may pass through) with no active effects,
+/// no active Blend If, no excluded channels and default Advanced Blending. Adjustment, fill,
+/// text, shape and smart object layers (with their smart filters), artboards, frames (Frame Tool
+/// frames and imported frames with a frame stroke) and video layers were not measured, so they
+/// keep the per-layer conversion.
+fn plain_layers(layers: &[photocraft_doc::Layer], depth: usize) -> bool {
+    use photocraft_doc::{BlendMode, LayerContent};
+    if depth > photocraft_doc::MAX_GROUP_DEPTH {
+        return false;
+    }
+    layers.iter().filter(|l| l.visible).all(|l| {
+        let blend_ok = match l.children() {
+            Some(_) => matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough),
+            None => l.blend == BlendMode::Normal,
+        };
+        blend_ok
+            && match &l.content {
+                LayerContent::Raster(_) => true,
+                // An artboard paints its own background and clips; an imported frame draws its stroke.
+                LayerContent::Group(g) => g.artboard.is_none() && g.frame_stroke.is_none(),
+                _ => false,
+            }
+            && l.frame.is_none()
+            && l.video.is_none()
+            && !photocraft_compose::effects::has_effects(l)
+            && !photocraft_compose::blend_if_active(l, photocraft_color::ColorMode::Rgb)
+            && l.excluded_channels == 0
+            && l.advanced.is_default()
+            && l.children().is_none_or(|kids| plain_layers(kids, depth + 1))
+    })
 }
 
 /// An optimised image.
@@ -107,6 +174,22 @@ pub fn optimize(
     xmp: Option<&str>,
     dpi: f32,
     preview: bool,
+) -> Result<Optimized> {
+    optimize_with_jpeg_transfer(px, bw, rect, st, icc, exif, xmp, dpi, preview, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn optimize_with_jpeg_transfer(
+    px: &[[f32; 4]],
+    bw: usize,
+    rect: Rect,
+    st: &WebSettings,
+    icc: Option<&[u8]>,
+    exif: Option<&[u8]>,
+    xmp: Option<&str>,
+    dpi: f32,
+    preview: bool,
+    linear_jpeg_input: bool,
 ) -> Result<Optimized> {
     if bw == 0 || rect.x0 < 0 || rect.y0 < 0 || rect.is_empty() || rect.x1 as usize > bw || (rect.y1 as usize).checked_mul(bw).is_none_or(|end| end > px.len())
     {
@@ -193,8 +276,12 @@ pub fn optimize(
         WebFormat::Jpeg => {
             let mut rgb = Vec::with_capacity(w * h * 3);
             for p in region() {
-                let q = over(p);
-                rgb.extend_from_slice(&[to8(q[0]), to8(q[1]), to8(q[2])]);
+                let [r, g, b, _] = over(p);
+                let mut channels = [r, g, b];
+                if linear_jpeg_input {
+                    channels = channels.map(photocraft_color::convert::linear_to_srgb);
+                }
+                rgb.extend_from_slice(&channels.map(to8));
             }
             // Save for Web's 0–100 quality → encoder 1–100.
             let q = st.quality.max(1);

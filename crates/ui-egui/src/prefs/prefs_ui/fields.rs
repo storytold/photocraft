@@ -45,6 +45,7 @@ struct GeneralPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 
 impl PrefPages {
     /// The pages of `prefs`.
@@ -101,9 +102,6 @@ fn language_label(ctx: &egui::Context, native: &str, code: &str) -> String {
     if can_draw { native.to_string() } else { code.to_string() }
 }
 
-/// The order RAW Defaults lists its color spaces in; a space not named here comes last.
-const RAW_SPACE_ORDER: [&str; 4] = ["adobeRgb", "displayP3", "proPhoto", "srgb"];
-
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
 pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
@@ -125,10 +123,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
-                let mut labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
-                if path == "rawDefaults.colorSpace" {
-                    labelled.sort_by_key(|(id, _)| RAW_SPACE_ORDER.iter().position(|o| o == id).unwrap_or(usize::MAX));
-                }
+                let labelled: Vec<(&str, String)> = options.iter().map(|id| (*id, choice_label(id))).collect();
                 let refs: Vec<(&str, &str)> = labelled.iter().map(|(id, label)| (*id, label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some((lo, hi)) = prefs::range(&path) {
@@ -152,8 +147,18 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
+    // The artboard controls share two rows, with the inactive row gated by the checkbox in between.
+    use super::custom_rows::artboard_guides;
+    for key in ["guidesGridAndSlices.guideColor", "guidesGridAndSlices.guideStyle"] {
+        tweak(&mut rules, key, |r| r.group("Guides"));
+    }
+    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
+    for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
+        tweak(&mut rules, key, |r| r.hidden());
+    }
+
     // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
-    // GPU row draws the adapter, backend and GPU switch together.
+    // Graphics block (the backend's row) draws the adapter on Linux.
     for path in [
         "interface.theme",
         "interface.lightTheme",
@@ -162,7 +167,8 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "interface.density",
         "unitsAndRulers.showRulers",
         "performance.useGpu",
-        "performance.gpuBackend",
+        "performance.gpuAdapter",
+        "rawDefaults.ignoreXmpSidecars",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
@@ -177,6 +183,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
+    tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
+        r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
+            .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
+    });
     // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
     if cfg!(target_os = "windows") {
         tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
@@ -185,20 +195,35 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
 
     // Rows the app draws itself (`PrefsCustom`).
-    for path in ["performance.gpuAdapter", "tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
+    for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
     // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
     // whole-number row does not.
     tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
+    tweak(&mut rules, RECENT_FONTS, |r| r.custom());
+    for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
+        tweak(&mut rules, path, |r| r.custom());
+    }
+    tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
     // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
+    tweak(&mut rules, "rawDefaults.colorSpace", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
-    // themes), Rendering Mode's select, the Memory Usage block and its labelled percent checkbox.
-    for path in ["interface.appearanceMode", "performance.renderingMode", "performance.memoryUsageMb", "performance.memoryUsagePercent"] {
+    // themes), Rendering Mode's select, the Graphics block, the Memory Usage block and its labelled percent checkbox.
+    // The Graphics block hangs on the backend, which every system has, not on the Linux-only adapter.
+    for path in
+        ["interface.appearanceMode", "performance.renderingMode", "performance.gpuBackend", "performance.memoryUsageMb", "performance.memoryUsagePercent"]
+    {
         tweak(&mut rules, path, |r| r.custom_rows());
     }
+    // The web build picks its backends from the page's query string and never reads the backend preference, so it has no
+    // Graphics block to show.
+    if cfg!(target_arch = "wasm32") {
+        tweak(&mut rules, "performance.gpuBackend", |r| r.hidden());
+    }
+    tweak(&mut rules, "rawDefaults.writeXmpSidecars", |r| r.custom_rows());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
@@ -247,17 +272,21 @@ fn label_override(key: &str) -> Option<&'static str> {
         "webpQuality" => "Quality",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
+        "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
+        "showReferencePoint" => "Show Reference Point when using Transform",
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
         "pcraftFullComposite" => "Save Full-Size Composite in .pcraft Files",
         "generatorEnabled" => "Enable Generator",
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
+        // The Graphics block draws its own heading, the backend and the adapter; the label is what the search reads.
+        "gpuBackend" => "Graphics: GPU Backend and GPU Adapter",
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
-        "writeXmpSidecars" => "Write XMP sidecars",
+        "writeXmpSidecars" => "Sidecars",
         _ => return None,
     })
 }
