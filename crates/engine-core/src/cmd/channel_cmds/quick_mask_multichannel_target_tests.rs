@@ -167,3 +167,26 @@ fn leaving_multichannel_in_quick_mask_exits_to_the_composite() {
     quick_mask_round_trip(&mut rgb);
     assert_eq!(view(&s).target, view(&rgb).target, "the target RGB leaves Quick Mask with");
 }
+
+#[test]
+fn undoing_an_exit_after_leaving_multichannel_keeps_the_saved_ink() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    let ink = view(&s).target;
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+
+    assert!(s.undo());
+    assert!(s.active().unwrap().doc.quick_mask.is_some());
+    assert_eq!((view(&s).target, view(&s).before_quick_mask), (ChannelTarget::Composite, Some(ink)), "after undo");
+    assert!(s.redo());
+    assert!(s.active().unwrap().doc.quick_mask.is_none());
+    assert_eq!((view(&s).target, view(&s).before_quick_mask), (ChannelTarget::Composite, None), "after redo");
+
+    assert!(s.undo());
+    assert!(s.undo(), "undo the conversion");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(targeted_name(&s).as_deref(), Some("Cyan"));
+}
