@@ -23,6 +23,7 @@ use crate::PhotocraftApp;
 use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
+pub(crate) use begin::video_layer_to_convert;
 mod commit;
 mod draw;
 mod options_bar;
@@ -128,6 +129,9 @@ pub struct OpenPreview {
     tool: Tool,
     /// Free Transform Path: the path as it was, drawn through the box instead of pixels.
     path: Option<photocraft_doc::vector::Path>,
+    /// Free Transform Points (#13209): the anchors of that path the box moves, `[subpath, knot]`.
+    /// Set, the outline follows the box only there and the rest of the path stays put.
+    path_points: Option<Vec<[usize; 2]>>,
     /// A layer's session keeps `doc` and `opacity` up to date with edits made while the box is
     /// open ([`follow_edits`]); `None` for a lone mask or channel and Transform Selection.
     follow: Option<Follow>,
@@ -159,6 +163,7 @@ impl OpenPreview {
             warp_grid: warp::GridSelection::default(),
             tool,
             path: None,
+            path_points: None,
             follow: None,
             committing: None,
             content_aware: None,
@@ -328,14 +333,29 @@ pub fn split_for_command(id: &str) -> Option<WarpSplit> {
 
 /// The id salt the session's `TransformOverlay` and the Move tool's transform controls share in the canvas body, so
 /// a drag begun on the controls carries on in the session's box.
-pub(crate) const BOX_ID_SALT: &str = "transform-box";
+const BOX_ID_SALT: &str = "transform-box";
 
-/// The persisted Free Transform settings: the stored section with Use Legacy Free Transform from the preferences.
+/// The id the session's `TransformOverlay` and the Move tool's transform controls share, resolved against the canvas
+/// body's `ui`. It is passed as an explicit id, so a child `Ui` (the session's scoped words) does not change it.
+pub(crate) fn box_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with(BOX_ID_SALT)
+}
+
+/// The Free Transform settings, including the two choices shared with Preferences.
 pub(crate) fn settings(app: &PhotocraftApp) -> TransformSettings {
     // PLAN: `ToolOptions::transform: TransformSettings` is written by tools-w71 (M14); the errors in this set come from it and from hub-w1's `state.rs` re-exports, not from this file.
     let mut settings = app.ui.tool_options.transform.clone();
     settings.legacy = app.session.prefs().general.use_legacy_free_transform;
+    settings.show_reference_point = app.session.prefs().tools.show_reference_point;
     settings
+}
+
+/// Change the shared preference as part of a tool reset or preset selection command.
+pub(crate) fn set_reference_point(app: &mut PhotocraftApp, show: bool) {
+    if app.session.prefs().tools.show_reference_point != show {
+        app.session.prefs.edit(|p| p.tools.show_reference_point = show);
+        app.ctx().request_repaint();
+    }
 }
 
 /// The canvas tool of an open session (Enter and Escape in the Warp phase), with the box's snap lines of this frame's
@@ -355,3 +375,6 @@ pub fn tool_keys(app: &mut PhotocraftApp, (apply, discard): (bool, bool)) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reference_point_pref_tests;

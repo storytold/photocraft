@@ -42,15 +42,13 @@ fn plain_round_picker_switches_tips_without_resetting_tool_options() {
         let preset = h.state().session.tools.presets.iter().find(|p| p.name == name).unwrap();
         assert_eq!(h.state().session.tools.brush.hardness, preset.brush.hardness);
     }
-    // A named size variant still restores the options it deliberately captures.
+    // Main preserves diameter and tool options for named round variants too (#19307, #17599).
     h.get_by_label_contains("Hard Round Fine,").click();
     h.run_steps(3);
     let fine = h.state().session.tools.presets.iter().find(|p| p.name == "Hard Round Fine").unwrap();
-    let b = &fine.brush;
-    let captured = (b.size, b.opacity, b.flow, b.mode, b.pressure_size, b.pressure_opacity);
-    assert_ne!(captured, expected, "the named brush has its own tool settings");
-    assert_eq!(options(h.state()), captured);
+    assert_eq!(options(h.state()), expected, "the named round keeps the current diameter and tool options");
+    assert_eq!(h.state().session.tools.brush.hardness, fine.brush.hardness);
     h.get_by_label_contains("Soft Round,").click();
     h.run_steps(3);
-    assert_eq!(options(h.state()), captured, "a plain tip keeps the newly chosen options too");
+    assert_eq!(options(h.state()), expected, "a plain tip keeps the options after the named round too");
 }

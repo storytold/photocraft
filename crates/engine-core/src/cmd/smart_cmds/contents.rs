@@ -159,7 +159,7 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     let prev = s.active;
     s.active = Some(parent);
     s.note_active_change();
-    let r = s.edit("Edit Contents", |doc, _| {
+    let r = s.edit("Update Smart Objects", |doc, _| {
         let ids = instances(doc, link.contents_id);
         if ids.is_empty() {
             return Err(other("the smart object's instances were removed"));
@@ -186,13 +186,12 @@ pub fn commit_child(s: &mut Session, index: usize) -> Result<bool> {
     Ok(true)
 }
 
-/// Called before a document closes: an edited Edit Contents document updates its parent.
+/// Called before a document closes: drops its Edit Contents links. Closing an Edit Contents
+/// document discards its unsaved edits, as `file.close` does for any document (#17250); saving it
+/// ([`commit_child`]) is what updates the smart object.
 pub(crate) fn on_close(s: &mut Session, index: usize) {
     let Some(st) = s.docs.get(index) else { return };
     let id = st.doc.id;
-    if st.is_dirty() && s.smart_links.iter().any(|l| l.child == id) {
-        let _ = commit_child(s, index);
-    }
     s.smart_links.retain(|l| l.child != id && l.parent != id);
     // Decoded sources are shared by content hash across documents, so the closing document's
     // can't be told apart: drop them all. Other documents decode again on their next re-render.
