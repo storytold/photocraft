@@ -158,18 +158,16 @@ def gh_env(repo):
     return {**os.environ, 'GH_REPO': f'{owner}/{name}'}
 
 
+def gh(repo, *args):
+    return subprocess.run(['gh', *args], check=True, capture_output=True, text=True, env=gh_env(repo)).stdout
+
+
 def gh_run(repo, number):
-    return subprocess.run(
-        ['gh', 'run', 'view', '--json', 'databaseId,event,headBranch,status,jobs', '--', number],
-        check=True, capture_output=True, text=True, env=gh_env(repo),
-    ).stdout
+    return gh(repo, 'run', 'view', '--json', 'databaseId,event,headBranch,status,jobs', '--', number)
 
 
 def gh_job(repo, number):
-    return subprocess.run(
-        ['gh', 'run', 'view', '--job', str(number), '--log'],
-        check=True, capture_output=True, text=True, env=gh_env(repo),
-    ).stdout
+    return gh(repo, 'run', 'view', '--job', str(number), '--log')
 
 
 def timing_jobs(os_name, jobs):
