@@ -221,6 +221,7 @@ mod reset_transform_noop_tests;
 mod source;
 
 pub(crate) use contents::on_close;
+pub(crate) use contents::replace_placed_contents;
 pub use contents::{commit_child, contents_of, replace_contents_bytes, replace_contents_from_bytes};
 use contents::{edit_contents, export_contents, is_smart_child, path_param, replace_contents, set_source, update_all};
 use filters::smart_mut;

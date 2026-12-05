@@ -75,6 +75,24 @@ pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, byt
     set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) })
 }
 
+/// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its
+/// contents, placed by `transform`. The layer stays a smart object and its smart filters re-render
+/// over the new contents. Other instances sharing its contents keep theirs, so the layer gets
+/// contents of its own. The old warp, Distort/Perspective and stack mode belonged to the old
+/// contents and are cleared (not measured in the reference application).
+pub(crate) fn replace_placed_contents(doc: &mut Document, id: LayerId, source: SmartSource, transform: photocraft_geom::Affine) -> Result<()> {
+    let sm = smart_mut(doc, id)?;
+    sm.contents_id = SmartContentsId::fresh();
+    sm.source = source;
+    sm.vector_preview = None;
+    sm.transform = transform;
+    sm.perspective = None;
+    sm.warp = None;
+    sm.stack_mode = None;
+    detach_psd(doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?);
+    refresh_or_fail(doc, id)
+}
+
 /// The file name and bytes of smart object `id`'s contents.
 pub fn contents_of(doc: &Document, id: LayerId) -> Result<(String, Arc<Vec<u8>>)> {
     source_bytes(&doc.metadata, &smart(doc, id)?.source).ok_or_else(|| other("the smart object's contents are unavailable"))
