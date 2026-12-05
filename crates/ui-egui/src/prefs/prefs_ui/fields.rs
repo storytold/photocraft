@@ -108,6 +108,11 @@ const RAW_SPACE_ORDER: [&str; 4] = ["adobeRgb", "displayP3", "proPhoto", "srgb"]
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
 pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+    rules_for(ctx, cfg!(target_arch = "wasm32"))
+}
+
+/// [`rules`] for the web build or the desktop one (the tests ask for the one this build is not).
+pub(super) fn rules_for(ctx: &egui::Context, web: bool) -> Vec<SettingRule> {
     let defaults = prefs::Preferences::default().to_json();
     let mut rules: BTreeMap<String, SettingRule> = BTreeMap::new();
     for (section, _) in SECTIONS {
@@ -141,7 +146,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
             } else if default.is_string() && prefs::is_color(&path) {
                 tweak(&mut rules, &path, |r| r.color());
             }
-            if prefs::HIDDEN_UNTIL_IMPLEMENTED.contains(&path.as_str()) {
+            if prefs::HIDDEN_UNTIL_IMPLEMENTED.contains(&path.as_str()) || (web && prefs::NOT_ON_THE_WEB.contains(&path.as_str())) {
                 tweak(&mut rules, &path, |r| r.hidden());
             }
             if prefs::LINUX_ONLY.contains(&path.as_str()) {
