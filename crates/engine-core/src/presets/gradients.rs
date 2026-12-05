@@ -11,6 +11,7 @@ use photocraft_doc::effects::GradientInterpolation;
 use photocraft_doc::{Color, Effect, Fill, Gradient, Layer, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 use super::{Group, Named, always, bad, edit_groups, find, group_index, req_str, str_param, unique_name};
 use crate::commands::CommandSpec;
@@ -485,13 +486,38 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     // Clicking a preset with a shape layer selected fills the shape with it (Photoshop, #5568);
     // a gradient fill keeps its angle, style, scale and reverse.
     if let Some(id) = shape {
-        apply_shape_preset(s, id, &g, "Edit Shape")?;
+        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
+        crate::vector_cmds::with_shape(s, id, "Edit Shape", |sh, _| {
+            let (angle, scale, style, reverse) = match &sh.fill {
+                Some(Fill::Gradient { angle, scale, style, reverse, .. }) => (*angle, *scale, *style, *reverse),
+                _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false),
+            };
+            let mut fill = Fill::gradient(stops_new, angle, scale, style, reverse);
+            if let Fill::Gradient { opacity_stops, .. } = &mut fill {
+                *opacity_stops = opacity_new;
+            }
+            sh.fill = Some(fill);
+            Ok(())
+        })?;
         out["layer"] = json!(id.0);
         return Ok(out);
     }
     // Clicking a preset with a Gradient Fill layer selected changes that layer (Photoshop).
     if apply && let Some(id) = active_gradient_fill(s) {
-        replace_gradient_fill_preset(s, id, &g, "Change Gradient Fill")?;
+        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
+        s.edit("Change Gradient Fill", |doc, _| {
+            let mode = doc.mode;
+            if let Some(l) = doc.layer_mut(id)
+                && let LayerContent::Fill(Fill::Gradient { stops, opacity_stops, midpoints, interpolation, .. }) = &mut l.content
+            {
+                *stops = stops_new.into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
+                *opacity_stops = opacity_new;
+                midpoints.clear();
+                // A preset replaces the gradient, Photoshop's interpolation with it (#13557).
+                *interpolation = None;
+            }
+            Ok(())
+        })?;
         out["layer"] = json!(id.0);
     }
     Ok(out)
@@ -672,9 +698,24 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "gradient.presets.apply";
     let g = preset_param(s, p, CMD)?;
+    let target = match (p.get("layer"), p.get("at")) {
+        (Some(_), Some(_)) => return Err(bad(CMD, "use either layer or at for a canvas drop")),
+        (Some(value), None) => Some(value.as_u64().map(LayerId).ok_or_else(|| bad(CMD, "layer must be a layer ID"))?),
+        (None, Some(at)) => {
+            let point = at.as_array().filter(|xy| xy.len() == 2).ok_or_else(|| bad(CMD, "at must be [x, y]"))?;
+            let pixel =
+                |coord: &Value| coord.as_i64().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| bad(CMD, "at must contain integer document coordinates"));
+            let (x, y) = (pixel(&point[0])?, pixel(&point[1])?);
+            let doc = &s.active().ok_or(crate::EngineError::NoDocument)?.doc;
+            if !doc.bounds().contains(x, y) {
+                return Ok(json!({"layer": null}));
+            }
+            gradient_drop_target(doc, x, y)
+        }
+        (None, None) => None,
+    };
     let mut drop_raster = None;
-    if let Some(value) = p.get("layer") {
-        let id = value.as_u64().map(LayerId).ok_or_else(|| bad(CMD, "layer must be a layer ID"))?;
+    if let Some(id) = target {
         let doc = &s.active().ok_or(crate::EngineError::NoDocument)?.doc;
         let layer = doc.layer(id).ok_or(crate::EngineError::NoLayer(id))?;
         match &layer.content {
@@ -724,6 +765,30 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(id)
     })?;
     Ok(json!({"layer": id.0, "preset": g.name}))
+}
+
+/// Reuse the ordinary alpha/mask hit test, adding type bounds and visible Fill alpha for drops.
+fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
+    let hits: HashSet<_> = photocraft_paint::pick_cmds::layers_at(doc, x, y).into_iter().collect();
+    doc.walk().into_iter().rev().find_map(|(path, _, layer)| {
+        if !(1..=path.len()).all(|depth| doc.layer_at(&path[..depth]).is_some_and(|ancestor| ancestor.visible && ancestor.opacity > 0.0)) {
+            return None;
+        }
+        if !hits.contains(&layer.id) {
+            let LayerContent::Text(text) = &layer.content else { return None };
+            let in_type = text.cache.as_ref().is_some_and(|surface| photocraft_compose::bounds::content_bounds(surface).contains(x, y));
+            let in_board = path.first().and_then(|i| doc.layers.get(*i)).and_then(|top| top.artboard()).is_none_or(|board| board.rect.contains(x, y));
+            let in_mask = layer.mask.as_ref().is_none_or(|mask| mask.value(x, y) > 0.0);
+            return (in_type && in_board && in_mask).then_some(layer.id);
+        }
+        if let LayerContent::Fill(fill @ Fill::Gradient { .. }) = &layer.content {
+            let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
+            let frame = photocraft_compose::fill_frame(layer, doc.bounds());
+            let pixel = photocraft_compose::gradient_fill::render(fill, at, frame);
+            return pixel.first().is_some_and(|rgba| rgba[3] > 0.0).then_some(layer.id);
+        }
+        Some(layer.id)
+    })
 }
 
 fn apply_text_overlay(s: &mut Session, id: LayerId, preset: &GradientPreset) -> Result<()> {
@@ -832,7 +897,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: leak(format!(
-                r##"{{"preset":name?=current|{stops},"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool,"layer":id? (canvas drop target)}} → {{layer}}"##
+                r##"{{"preset":name?=current|{stops},"angle":deg=90,"style":"linear|radial|angle|reflected|diamond"="linear","scale":1..1000=100,"reverse":bool,"layer":id?,"at":[x,y]? (canvas drop)}} → {{layer}}"##
             )),
             enabled: super::has_doc,
             run: apply,

@@ -57,7 +57,7 @@ fn each_preset_event_runs_its_edit_command_for_every_prefix() {
 
 fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.sync_views();
     app
 }
@@ -82,7 +82,7 @@ fn each_panel_uses_a_preset_its_own_way() {
         (STYLES, PresetEvent::select(group("G"), none), None),
         (GRADIENTS, PresetEvent::select(item("g"), none), run("gradient.presets.select", json!({"preset": "g"}))),
         (GRADIENTS, PresetEvent::activate(item("g"), none), Some(Act::Rename("g".into()))),
-        (GRADIENTS, PresetEvent::drop_at(item("g"), at, none), None),
+        (GRADIENTS, PresetEvent::drop_at(item("g"), at, none), run("gradient.presets.apply", json!({"preset": "g"}))),
         (SHAPES, PresetEvent::select(item("Star"), none), Some(Act::CustomShapeTool)),
         (
             SHAPES,
@@ -99,11 +99,6 @@ fn each_panel_uses_a_preset_its_own_way() {
     // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side.
     let drop = canvas_drop_rect(&app).center();
     let c = crate::canvas::document_display::doc_point_at(&app, drop).expect("the drop is on the canvas");
-    let state = app.session.active().unwrap();
-    assert!(state.doc.bounds().contains(c.x.floor() as i32, c.y.floor() as i32));
-    let background = state.active_layer.unwrap();
-    let gradient_drop = PresetEvent::drop_at(item("g"), drop, none);
-    assert_eq!(panel_act(&app, GRADIENTS, &gradient_drop), run("gradient.presets.apply", json!({"preset": "g", "layer": background.0})));
     let side = (48.0_f64 * 0.3).max(8.0);
     let expected = json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side]});
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));

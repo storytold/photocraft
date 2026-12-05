@@ -125,3 +125,34 @@ fn a_drop_cannot_edit_a_fully_locked_fill_or_text_layer() {
         assert_eq!(after.active_layer, Some(id));
     }
 }
+
+#[test]
+fn a_coordinate_drop_skips_transparent_fills_and_leaves_pasteboard_unchanged() {
+    let mut s = session();
+    let background = s.active().unwrap().active_layer.unwrap();
+    let cover = s
+        .edit("transparent gradient", |doc, _| {
+            use photocraft_doc::{Color, Layer};
+            let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, GradientStyle::Linear, false);
+            if let Fill::Gradient { opacity_stops, .. } = &mut fill {
+                *opacity_stops = vec![(0.0, 0.0), (1.0, 0.0)];
+            }
+            let layer = Layer::new("Transparent", LayerContent::Fill(fill));
+            let id = layer.id;
+            doc.layers.push(layer);
+            Ok(id)
+        })
+        .unwrap();
+    let before = s.active().unwrap().history.past_len();
+    let outside = s.execute("gradient.presets.apply", json!({"at": [-1, 5]})).unwrap();
+    assert!(outside["layer"].is_null());
+    assert_eq!(s.active().unwrap().history.past_len(), before);
+    let drop = s.execute("gradient.presets.apply", json!({"at": [5, 5]})).unwrap();
+    let applied = LayerId(drop["layer"].as_u64().unwrap());
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(), [background, applied, cover]);
+    assert!(!doc.layer(applied).unwrap().clipped);
+    history(&s, "New Gradient Fill Layer");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.layer(applied).is_none());
+}

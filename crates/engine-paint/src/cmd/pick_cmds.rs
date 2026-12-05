@@ -3,7 +3,7 @@
 //! canvas right-click layer list). Like Photoshop, Auto-Select hits a type layer anywhere inside its
 //! text's bounds, so a click between letters picks the type rather than the layer under it (#2370).
 
-use photocraft_doc::{Document, Fill, LayerContent, LayerId};
+use photocraft_doc::{Document, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -17,23 +17,6 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 /// Layers with visible pixels at (x, y), topmost first (hidden layers and hidden groups skipped).
 pub fn layers_at(doc: &Document, x: i32, y: i32) -> Vec<LayerId> {
     layers_hit(doc, x, y, false)
-}
-
-/// Topmost visible Gradient drop target, including text bounds and locked layers.
-pub fn gradient_drop_target(doc: &Document, x: i32, y: i32) -> Option<LayerId> {
-    layers_hit(doc, x, y, true).into_iter().find(|id| {
-        let Some(path) = doc.path_of(*id) else { return false };
-        let Some(layer) = doc.layer_at(&path).filter(|layer| layer.opacity > 0.0) else { return false };
-        if !(1..path.len()).all(|n| doc.layer_at(&path[..n]).is_some_and(|group| group.opacity > 0.0)) {
-            return false;
-        }
-        if let LayerContent::Fill(fill @ Fill::Gradient { .. }) = &layer.content {
-            let frame = photocraft_compose::fill_frame(layer, doc.bounds());
-            let at = Rect::from_xywh(x, y, 1, 1);
-            return photocraft_compose::gradient_fill::render(fill, at, frame).first().is_some_and(|pixel| pixel[3] > 0.0);
-        }
-        true
-    })
 }
 
 /// [`layers_at`], but with `type_bounds` a type layer is hit anywhere inside the bounds of its
@@ -371,46 +354,6 @@ mod tests {
         }
         s.execute("select.deselect", json!({})).unwrap();
         (s, ids[0], ids[1])
-    }
-
-    #[test]
-    fn a_gradient_drop_uses_the_fill_alpha_at_the_pointer() {
-        use photocraft_doc::{Color, GradientStyle, Layer};
-
-        let (mut s, pixels, _) = two_squares();
-        let fill = s
-            .edit("gradient fill", |doc, _| {
-                let stops = vec![(0.0, Color::BLACK), (1.0, Color::WHITE)];
-                let mut fill = Fill::gradient(stops, 0.0, 1.0, GradientStyle::Linear, false);
-                if let Fill::Gradient { opacity_stops, .. } = &mut fill {
-                    *opacity_stops = vec![(0.0, 0.0), (0.4, 0.0), (0.6, 1.0), (1.0, 1.0)];
-                }
-                let layer = Layer::new("Gradient", LayerContent::Fill(fill));
-                let id = layer.id;
-                doc.layers.push(layer);
-                Ok(id)
-            })
-            .unwrap();
-        let doc = &s.active().unwrap().doc;
-        assert_eq!(gradient_drop_target(doc, 5, 5), Some(pixels));
-        assert_eq!(gradient_drop_target(doc, 35, 5), Some(fill));
-        assert_eq!(layers_at(doc, 5, 5).first(), Some(&fill), "ordinary layer picking still reaches the fill");
-    }
-
-    #[test]
-    fn a_gradient_drop_passes_through_a_zero_opacity_ancestor() {
-        let (mut s, pixels, _) = two_squares();
-        let background = s.active().unwrap().doc.layers[0].id;
-        s.execute("layer.select", json!({"layer": pixels.0})).unwrap();
-        s.execute("layer.new.groupFromLayers", json!({"name": "Inner"})).unwrap();
-        let outer = s.execute("layer.new.groupFromLayers", json!({"name": "Outer"})).unwrap()["layer"].as_u64().unwrap();
-
-        for (opacity, expected) in [(0.25, pixels), (0.0, background)] {
-            s.execute("layer.setProps", json!({"layer": outer, "opacity": opacity})).unwrap();
-            let doc = &s.active().unwrap().doc;
-            assert_eq!(gradient_drop_target(doc, 5, 5), Some(expected));
-            assert_eq!(layers_at(doc, 5, 5).first(), Some(&pixels), "ordinary layer picking still reaches the child");
-        }
     }
 
     #[test]
