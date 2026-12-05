@@ -13,8 +13,10 @@
 //! image description, so applying the output ICC in PhotoCraft could double-transform it.
 //! Windows: every display attached to the desktop, with the ICC profile
 //! `WcsGetDefaultColorProfile` reports for that device (the current user, then the system
-//! default). A missing reader, a failed call or a profile that is not a usable RGB display
-//! profile leaves the canvas on sRGB. Other platforms report no displays (sRGB, or the profile
+//! default); a display with no profile of its own takes the one `GetICMProfile` reports for
+//! it, the profile Windows uses there (`sRGB Color Space Profile.icm` unless changed; #20939).
+//! A missing reader, a failed call or a profile that is not a usable RGB display profile leaves
+//! the canvas on sRGB. Other platforms report no displays (sRGB, or the profile
 //! chosen in Color Settings).
 
 use std::sync::mpsc::Receiver;
@@ -161,7 +163,8 @@ fn run_helper_input(cmd: &mut std::process::Command, timeout: std::time::Duratio
 /// Windows PowerShell 5.1 compiles this with the C# 5 compiler (`Add-Type`), so the embedded
 /// program stays on that language. `WcsGetDefaultColorProfileSize` reports the name buffer in
 /// bytes; the call then asks `mscms` for the current user's ICC profile (`CPT_ICC`, `CPST_NONE`)
-/// and, if that is unset, the system-wide one.
+/// and, if that is unset, the system-wide one. A display with neither is shown by Windows in
+/// its default profile: `GetICMProfile` on the display's device context names it.
 #[cfg(any(test, target_os = "windows"))]
 const WINDOWS_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
@@ -231,6 +234,15 @@ public static class PcDisplay {
   [DllImport("mscms.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
   static extern bool WcsGetUsePerUserProfiles(string device, uint deviceClass, out bool usePerUserProfiles);
 
+  [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateDC(string driver, string device, string output, IntPtr devMode);
+
+  [DllImport("gdi32.dll", SetLastError = true)]
+  static extern bool DeleteDC(IntPtr dc);
+
+  [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool GetICMProfile(IntPtr dc, ref uint cch, StringBuilder name);
+
   public static string Read() {
     StringBuilder primary = new StringBuilder();
     StringBuilder rest = new StringBuilder();
@@ -257,6 +269,7 @@ public static class PcDisplay {
       string profile = "";
       try {
         string path = ProfilePath(MonitorKey(dd.DeviceName));
+        if (path == null) path = DefaultProfilePath(dd.DeviceName);
         if (path != null) {
           string encoded = ReadIcc(path);
           if (encoded != null) {
@@ -309,6 +322,22 @@ public static class PcDisplay {
       }
     }
     return null;
+  }
+
+  // The profile Windows shows an unprofiled display in (its own default, normally sRGB).
+  static string DefaultProfilePath(string adapter) {
+    IntPtr dc = CreateDC(null, adapter, null, IntPtr.Zero);
+    if (dc == IntPtr.Zero) return null;
+    try {
+      uint cch = 1024;
+      StringBuilder name = new StringBuilder((int)cch);
+      if (!GetICMProfile(dc, ref cch, name)) return null;
+      string found = name.ToString();
+      if (string.IsNullOrEmpty(found) || !File.Exists(found)) return null;
+      return found;
+    } finally {
+      DeleteDC(dc);
+    }
   }
 
   static string ReadIcc(string path) {
@@ -723,6 +752,16 @@ mod tests {
         if !reply.trim().is_empty() {
             let displays = parse_reply_top_left(&reply).expect("Windows returned display rows");
             assert!(displays.iter().all(|d| d.frame.iter().all(|v| v.is_finite())));
+            // A display with no profile of its own is shown in the profile Windows uses for it,
+            // not reported as unprofiled (#20939); the canvas must be able to use that profile.
+            use photocraft_engine::color_cmds::ColorExt;
+            let ids: Vec<u32> = displays.iter().map(|d| d.id).collect();
+            let mut session = photocraft_engine::Session::new();
+            session.color_mut().set_displays(Ok(displays));
+            for id in ids {
+                let st = session.color().monitor_status_for(Some(id));
+                assert_eq!(st.source, "auto", "display {id}: {:?}", st.reason);
+            }
         }
     }
 
