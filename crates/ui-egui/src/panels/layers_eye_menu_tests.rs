@@ -54,7 +54,11 @@ fn right_click(h: &mut H, at: Pos2) {
 fn pick_in_eye_menu(h: &mut H, layer: &str, entry: &str) {
     let eye = h.get_by_label(&format!("Visibility {layer}")).rect().center();
     right_click(h, eye);
-    let item = h.query_all_by_role(Role::MenuItem).find(|node| node.accesskit_node().label().as_deref() == Some(entry));
+    // A colour entry is a check item.
+    let item = [Role::MenuItem, Role::MenuItemCheckBox]
+        .into_iter()
+        .flat_map(|role| h.query_all_by_role(role))
+        .find(|node| node.accesskit_node().label().as_deref() == Some(entry));
     let at = item.unwrap_or_else(|| panic!("the eye menu of {layer} has no entry {entry:?}")).rect().center();
     click(h, at, Modifiers::NONE);
     h.run_steps(3);
