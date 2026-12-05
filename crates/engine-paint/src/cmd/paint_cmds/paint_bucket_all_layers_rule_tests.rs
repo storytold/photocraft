@@ -1,7 +1,7 @@
 //! #17734: with All Layers on, the Paint Bucket matches the composite with its own rule, as a
 //! single-layer fill matches its pixels: a seed of alpha 0 matches only alpha-0 pixels, and a seed
-//! of alpha 1..255 never matches alpha-0 pixels. Anti-alias on and the documents that were not
-//! measured keep the Magic Wand's rule.
+//! of alpha 1..255 never matches alpha-0 pixels. Anti-alias on, a transparency-locked target and
+//! the documents that were not measured keep the Magic Wand's rule.
 
 use super::*;
 use photocraft_geom::Rect;
@@ -43,15 +43,26 @@ fn bucket(all_layers: bool) -> Value {
     json!({"x": 60, "y": 128, "tolerance": 32, "contiguous": false, "antiAlias": false, "sampleAllLayers": all_layers, "color": "#00ff00"})
 }
 
-/// The opaque green pixels of the active layer, as (x, y).
-fn filled(s: &Session) -> Vec<(i32, i32)> {
+/// The pixels of the active layer that are green of at least `alpha`, as (x, y).
+fn green(s: &Session, alpha: f32) -> Vec<(i32, i32)> {
     let d = s.active().unwrap();
     let px = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(d.doc.bounds());
     px.chunks(4)
         .enumerate()
-        .filter(|(_, p)| p[..3].iter().zip([0.0, 1.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-3) && p[3] > 0.999)
+        .filter(|(_, p)| p[..3].iter().zip([0.0, 1.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-3) && p[3] >= alpha)
         .map(|(i, _)| ((i % WIDTH as usize) as i32, (i / WIDTH as usize) as i32))
         .collect()
+}
+
+/// The opaque green pixels of the active layer.
+fn filled(s: &Session) -> Vec<(i32, i32)> {
+    green(s, 0.999)
+}
+
+/// Colour and alpha each within Tolerance of the seed at (60, 128): the Magic Wand's fill of the
+/// image, rows 96..160 and dv −32..32.
+fn wand() -> Vec<(i32, i32)> {
+    (96..=160).flat_map(|y| (28..=92).map(move |x| (x, y))).collect()
 }
 
 /// The issue's fill at (60, 128), Tolerance 32: every pixel of alpha 1..255 whose grey is within 32
@@ -131,15 +142,28 @@ fn a_16_bit_document_s_all_layers_fill_matches_as_its_single_layer_fill_does_bet
 fn anti_alias_on_and_the_documents_that_were_not_measured_keep_the_magic_wand_s_rule() {
     // Colour and alpha each within Tolerance, so rows 96..160 only: Anti-alias on in the measured
     // documents, and 32-bit RGB.
-    let wand: Vec<_> = (96..=160).flat_map(|y| (28..=92).map(move |x| (x, y))).collect();
     let mut s = document(32);
     s.execute("paint.bucket", bucket(true)).unwrap();
-    assert_eq!(filled(&s), wand, "32-bit RGB");
+    assert_eq!(filled(&s), wand(), "32-bit RGB");
     for depth in [8, 16] {
         let mut s = document(depth);
         let mut p = bucket(true);
         p["antiAlias"] = json!(true);
         s.execute("paint.bucket", p).unwrap();
-        assert_eq!(filled(&s), wand, "depth {depth}, Anti-alias on");
+        assert_eq!(filled(&s), wand(), "depth {depth}, Anti-alias on");
+    }
+}
+
+#[test]
+fn a_transparency_locked_target_keeps_the_magic_wand_s_rule_with_all_layers() {
+    // No All Layers fill into a locked layer was measured, so it keeps today's rule. The locked
+    // image layer itself is the target, so the composite is the image: the grey 110 at alpha 255 is
+    // within Tolerance of the seed's grey and far from its alpha 128, and stays as it is.
+    for depth in [8, 16] {
+        let mut s = new_document(depth);
+        s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+        s.execute("paint.bucket", bucket(true)).unwrap();
+        // A locked fill keeps each pixel's own alpha, so every green pixel counts, at any alpha.
+        assert_eq!(green(&s, 0.5 / 255.0), wand(), "depth {depth}: a locked target");
     }
 }
