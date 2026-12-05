@@ -653,6 +653,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.pattern_stamp_angle, -180.0, 180.0, d.pattern_stamp_angle);
     fit(&mut o.patch_structure, 1.0, 7.0, d.patch_structure);
     fit(&mut o.patch_color, 0.0, 10.0, d.patch_color);
+    fit(&mut o.patch_diffusion, 1.0, 7.0, d.patch_diffusion);
     fit(&mut o.cam_structure, 1.0, 7.0, d.cam_structure);
     fit(&mut o.cam_color, 0.0, 10.0, d.cam_color);
     fit(&mut o.exposure, 1.0, 100.0, d.exposure);
@@ -837,5 +838,16 @@ mod tests {
         assert_eq!(app.ui.tool, original_tool, "an invalid selected tool leaves the current tool intact");
         assert_eq!(app.ui.tool_options.tolerance, 42.5, "valid fields still restore");
         assert_eq!(app.ui.tool_options.contiguous, default_contiguous, "a malformed field falls back to its default");
+    }
+
+    /// A damaged file can't start the Patch tool with a Diffusion its options-bar field (1 to 7)
+    /// could never set.
+    #[test]
+    fn sanitize_brings_patch_diffusion_into_its_field_range() {
+        for damaged in [-3.0, 0.0, 99.0, f32::NAN] {
+            let mut o = ToolOptions { patch_diffusion: damaged, ..ToolOptions::default() };
+            sanitize(&mut o);
+            assert!((1.0..=7.0).contains(&o.patch_diffusion), "{damaged} restored as {}", o.patch_diffusion);
+        }
     }
 }
