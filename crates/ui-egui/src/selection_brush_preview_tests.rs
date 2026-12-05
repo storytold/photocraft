@@ -70,7 +70,10 @@ fn during_the_drag_the_canvas_shows_the_selection_the_release_commits() {
             let mut app = app(800, 600, 90.0, hardness, 0.65);
             // A selection the stroke adds to or cuts into.
             app.run("select.rect", json!({"x": 200, "y": 200, "width": 300, "height": 200})).unwrap();
-            let mods = if subtract { Modifiers::ALT } else { Modifiers::NONE };
+            // Subtract from Alt at the press, and from the options bar's Subtract button.
+            let by_bar = subtract && hardness == 1.0;
+            app.ui.tool_options.selection_brush_subtract = by_bar;
+            let mods = if subtract && !by_bar { Modifiers::ALT } else { Modifiers::NONE };
             let steps = app.session.active().unwrap().history.past_len();
             down(&mut app, path[0], mods);
             let mut before = None;

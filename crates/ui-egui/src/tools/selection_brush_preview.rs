@@ -68,16 +68,11 @@ struct Params {
 }
 
 impl Params {
-    /// The values `retouch_ui::selection_brush_stroke` sends to `select.brush`, in the command's units.
-    fn of(app: &PhotocraftApp, subtract: bool) -> Self {
-        let brush = &app.session.tools.brush;
-        // Per cent and back, as the command reads them, so both composite with the same f32 values.
-        Params {
-            size: brush.size.clamp(1.0, 5000.0),
-            hardness: (brush.hardness * 100.0).clamp(0.0, 100.0) / 100.0,
-            opacity: (brush.opacity * 100.0).clamp(1.0, 100.0) / 100.0,
-            subtract,
-        }
+    /// The values the stroke's `select.brush` call gets (`retouch_ui::selection_brush_settings`),
+    /// read back from per cent as the command reads them, so both composite with the same values.
+    fn of(app: &PhotocraftApp, alt: bool) -> Self {
+        let s = crate::retouch_ui::selection_brush_settings(app, alt);
+        Params { size: s.size, hardness: s.hardness / 100.0, opacity: s.opacity / 100.0, subtract: s.subtract }
     }
 }
 
@@ -150,9 +145,9 @@ impl Preview {
 }
 
 /// Feeds the Selection Brush stroke's drag `points` (the whole stroke so far) to the preview, which
-/// the first call of a stroke makes. `subtract`: Alt was held at the press. A Bitmap document shows no
+/// the first call of a stroke makes. `alt`: Alt was held at the press. A Bitmap document shows no
 /// preview, as the command selects nothing there.
-pub(crate) fn feed(app: &mut PhotocraftApp, points: &[[f64; 3]], subtract: bool) {
+pub(crate) fn feed(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool) {
     let Some(st) = app.session.active() else {
         app.selection_brush_preview = None;
         return;
@@ -162,7 +157,7 @@ pub(crate) fn feed(app: &mut PhotocraftApp, points: &[[f64; 3]], subtract: bool)
         return;
     }
     let (doc, revision, size) = (st.doc.id, st.revision, [st.doc.size.width, st.doc.size.height]);
-    let params = Params::of(app, subtract);
+    let params = Params::of(app, alt);
     let stale = app.selection_brush_preview.as_ref().is_none_or(|p| p.doc != doc || p.revision != revision || p.size != size || p.params != params);
     if stale {
         // A new stroke, or the document changed under it: the whole stroke again over today's selection.

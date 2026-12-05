@@ -357,14 +357,14 @@ fn selection_brush_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: boo
         let _ = crate::dialogs::alerts::alert(app, tl!(BITMAP_REFUSAL));
         return;
     }
-    let brush = &app.session.tools.brush;
+    let s = selection_brush_settings(app, alt);
     let xy: Vec<[f64; 2]> = points.iter().map(|q| [q[0], q[1]]).collect();
     let p = json!({
         "points": xy,
-        "size": brush.size.round().clamp(1.0, 5000.0),
-        "hardness": (brush.hardness * 100.0).round().clamp(0.0, 100.0),
-        "opacity": (brush.opacity * 100.0).round().clamp(1.0, 100.0),
-        "mode": if selection_brush_subtracts(app) != alt { "subtract" } else { "add" },
+        "size": s.size,
+        "hardness": s.hardness,
+        "opacity": s.opacity,
+        "mode": if s.subtract { "subtract" } else { "add" },
     });
     if let Err(e) = app.run("select.brush", p) {
         app.ui.status = e;
@@ -372,6 +372,27 @@ fn selection_brush_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: boo
     }
     // A Subtract stroke that removed everything puts the bar back on Add.
     settle_selection_brush_mode(app);
+}
+
+/// What a Selection Brush stroke sends to `select.brush`, in its units (size px, hardness and opacity
+/// in per cent). The live preview (#20340) paints with the same values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SelectionBrushSettings {
+    pub(crate) size: f32,
+    pub(crate) hardness: f32,
+    pub(crate) opacity: f32,
+    pub(crate) subtract: bool,
+}
+
+/// The settings of a Selection Brush stroke now; `alt`: Alt held at the press, which flips the mode.
+pub(crate) fn selection_brush_settings(app: &PhotocraftApp, alt: bool) -> SelectionBrushSettings {
+    let brush = &app.session.tools.brush;
+    SelectionBrushSettings {
+        size: brush.size.round().clamp(1.0, 5000.0),
+        hardness: (brush.hardness * 100.0).round().clamp(0.0, 100.0),
+        opacity: (brush.opacity * 100.0).round().clamp(1.0, 100.0),
+        subtract: selection_brush_subtracts(app) != alt,
+    }
 }
 
 /// Whether the Selection Brush's options bar is on Subtract (#16848): chosen, and the document has
