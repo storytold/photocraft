@@ -254,11 +254,6 @@ pub fn apply_char_props(s: &mut CharStyle, p: &Value) -> bool {
     any
 }
 
-/// Keep a retained style for weight or slant updates. A family-only choice uses that family's default.
-fn postscript_style_hint(style: &str, family_requested: bool, style_requested: bool) -> Option<&str> {
-    (!style.is_empty() && (!family_requested || style_requested)).then_some(style)
-}
-
 fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     let mut any = false;
     let mut hit = |b: bool| any |= b;
@@ -268,6 +263,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     if let Some(v) = family {
         s.font_family = v.to_string();
         s.postscript_name = None;
+        s.font_style.clear();
         // Photoshop accepts either a family name or a face's PostScript name in the font field.
         // Resolve only exact PostScript matches here so an unknown family remains untouched.
         let mut text = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
@@ -325,7 +321,7 @@ fn apply_font_props(s: &mut CharStyle, p: &Value) -> bool {
     // A font named by family (or a style that matched no face) has no PostScript name yet: fill in
     // the installed face's real name, so the PSD does not invent "<Family>-Regular" (#3556).
     if font_key && s.postscript_name.is_none() {
-        let requested_style = postscript_style_hint(&s.font_style, family.is_some(), font_style.is_some());
+        let requested_style = (!s.font_style.is_empty()).then_some(s.font_style.as_str());
         s.postscript_name = installed_postscript(&s.font_family, s.weight, s.italic, requested_style);
     }
     any

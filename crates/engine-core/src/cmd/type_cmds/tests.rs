@@ -30,13 +30,20 @@ fn named_face_metadata_replaces_old_postscript_identity() {
 }
 
 #[test]
-fn postscript_lookup_keeps_a_retained_style_until_the_family_is_chosen_again() {
-    // Unchanged weight and slant leave the existing style populated.
-    assert_eq!(postscript_style_hint("Outline", false, false), Some("Outline"));
-    assert_eq!(postscript_style_hint("Outline", true, false), None);
-    assert_eq!(postscript_style_hint("Outline", true, true), Some("Outline"));
-    // Changed weight or slant clears the style before the lookup.
-    assert_eq!(postscript_style_hint("", false, false), None);
+fn a_family_choice_clears_the_previous_face_label_unless_a_style_is_requested() {
+    let mut style = CharStyle { font_family: "Old Family".into(), font_style: "Outline".into(), weight: 400, italic: false, ..Default::default() };
+    apply_char_props(&mut style, &json!({"weight": 400, "italic": false}));
+    assert_eq!(style.font_style, "Outline");
+    assert!(style.postscript_name.is_none());
+
+    apply_char_props(&mut style, &json!({"font": "Inter"}));
+    assert_eq!(style.font_family, "Inter");
+    assert!(style.font_style.is_empty());
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-Regular"));
+
+    apply_char_props(&mut style, &json!({"family": "Inter", "fontStyle": "SemiBold"}));
+    assert_eq!(style.font_style, "SemiBold");
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-SemiBold"));
 }
 
 /// #3556: a font named by family stores the installed face's PostScript name, so PSD export
