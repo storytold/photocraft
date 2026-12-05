@@ -620,6 +620,40 @@ fn menu_invoke_cannot_edit_document_behind_an_open_dialog() {
 }
 
 #[test]
+fn inspection_reads_documents_without_changing_the_desktop() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    let empty = call(&mut app, &ctx, "session.inspect", json!({}));
+    assert_eq!(empty["result"]["documents"], json!([]));
+    assert_eq!(call(&mut app, &ctx, "document.inspect", json!({}))["result"], json!({"document": null, "session": empty["result"]}));
+    for args in [json!({"index": 0}), json!({"index": -1}), json!({"index": 0.5}), json!({"index": "0"}), json!([])] {
+        let reply = call(&mut app, &ctx, "document.inspect", args);
+        assert_eq!(reply["ok"], false, "{reply}");
+    }
+
+    for width in [50, 60] {
+        app.run("file.new", json!({"width": width, "height": 40, "background": "#3366cc"})).unwrap();
+    }
+    let opened = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "image.adjustments.hueSaturation"}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    let before = dialogs(&mut app, &ctx);
+    assert!(!before.is_empty());
+    let commands_run = app.commands_run;
+    let session = call(&mut app, &ctx, "session.inspect", json!({}))["result"].clone();
+    assert_eq!(session["active"], 1);
+    for (args, width) in [(json!({}), 60), (json!({"index": null}), 60), (json!({"index": 1}), 60), (json!({"index": 0}), 50)] {
+        let reply = call(&mut app, &ctx, "document.inspect", args);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["width"], width);
+    }
+    let invalid = call(&mut app, &ctx, "document.inspect", json!({"index": 2}));
+    assert_eq!(invalid["ok"], false, "{invalid}");
+    assert_eq!(call(&mut app, &ctx, "session.inspect", json!({}))["result"], session);
+    assert_eq!(dialogs(&mut app, &ctx), before);
+    assert_eq!(app.commands_run, commands_run);
+}
+
+#[test]
 fn engine_execute_cannot_change_document_behind_adjustment_dialog() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     let ctx = app.ctx().clone();
