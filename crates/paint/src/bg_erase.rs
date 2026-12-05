@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Stroke;
 use crate::replace::{Limits, Sampling};
-use crate::retouch::{Footprint, Region, StrokeTooLarge, alpha_index, apply_dab_stroke};
+use crate::retouch::{Footprint, Region, StrokeTooLarge, alpha_index, apply_background_eraser_dab_stroke};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -112,7 +112,7 @@ fn graded_weight(d: f32, tol: f32) -> f32 {
 /// alpha channel, an error when the stroke is too large to run.
 pub fn apply_background_eraser(target: &mut Surface, stroke: &Stroke, bs: &BgEraseSettings, selection: Option<&Surface>) -> Result<Rect, StrokeTooLarge> {
     let Some(effect) = background_eraser_effect(target, bs) else { return Ok(Rect::EMPTY) };
-    apply_dab_stroke(target, &background_eraser_stroke(stroke), selection, false, 0, effect)
+    apply_background_eraser_dab_stroke(target, &background_eraser_stroke(stroke), selection, effect)
 }
 
 /// The stroke [`apply_background_eraser`] runs its dabs along: full opacity (the tool has none),
