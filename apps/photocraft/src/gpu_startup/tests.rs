@@ -588,3 +588,18 @@ fn intel_macs_skip_the_indirect_validation_shaders() {
         assert!(!create.instance_descriptor.flags.contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
     }
 }
+
+/// Only CPU mode on a Mac whose Metal lists no adapter draws the window with OpenGL: hardware
+/// mode tries Metal first (its failure relaunches in CPU mode), and a Mac whose Metal can draw
+/// keeps drawing the window with it.
+#[test]
+fn only_cpu_mode_on_a_mac_without_metal_draws_the_window_with_opengl() {
+    let cpu = plan(Auto, None, None, true, Os::Mac);
+    assert_eq!(cpu.backend, Cpu);
+    assert!(opengl_window(&cpu, Os::Mac, || 0));
+    assert!(!opengl_window(&cpu, Os::Mac, || 1), "Metal can draw the window");
+    let hardware = plan(Auto, None, None, false, Os::Mac);
+    assert!(!opengl_window(&hardware, Os::Mac, || 0));
+    let windows = plan(Auto, None, None, true, Os::Windows);
+    assert!(!opengl_window(&windows, Os::Windows, || 0), "WARP draws CPU mode's window on Windows");
+}
