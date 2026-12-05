@@ -42,6 +42,10 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     if app.ui.tool == Tool::Frame && tool != Tool::Frame {
         crate::frame_tool::clear(app);
     }
+    // A tool switch forgets the Shift-click stroke anchor, as in the reference (#17669).
+    if app.ui.tool != tool {
+        app.last_stroke_end = None;
+    }
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
     if app.ui.tool != tool {
         crate::move_hover::tool_switched(app);
