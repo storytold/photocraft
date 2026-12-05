@@ -209,6 +209,11 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if let Some(k) = id.strip_prefix("type.orientation.") {
         return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
     }
+    // The reference shows Justification Alternates unchecked in every state measured, also with
+    // `jalt` on (#18313).
+    if id == "type.openType.justificationAlternates" {
+        return Some(false);
+    }
     let t = t?;
     // The style where the menu reads: the selection start while editing a range (as the Character
     // panel shows it), else the layer's first run.
@@ -228,7 +233,6 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "ornaments" => "ornm",
         "ordinals" => "ordn",
         "fractions" => "frac",
-        "justificationAlternates" => "jalt",
         set => stylistic_set_tag(set.strip_prefix("stylisticSets.set")?)?,
     };
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))

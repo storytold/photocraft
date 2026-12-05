@@ -391,9 +391,15 @@ fn type_menu_checkmarks_follow_the_layer() {
     menu(&mut app, &ctx, "type.openType.fractions", json!({})).unwrap();
     assert_eq!(checked(&app, "type.openType.fractions"), Some(true));
     assert_eq!(checked(&app, "type.openType.standardLigatures"), Some(true));
-    assert_eq!(checked(&app, "type.openType.justificationAlternates"), Some(false));
-    menu(&mut app, &ctx, "type.openType.justificationAlternates", json!({})).unwrap();
-    assert_eq!(checked(&app, "type.openType.justificationAlternates"), Some(true));
+    // Justification Alternates stays greyed and unchecked, as measured in the reference, also
+    // after a headless call turns `jalt` on (#18313).
+    let jalt = "type.openType.justificationAlternates";
+    let jalt_row = |app: &PhotocraftApp| row(&menu_rows(app), jalt).map(|r| (r.enabled, r.kind.checked()));
+    assert_eq!(jalt_row(&app), Some((false, Some(false))));
+    app.run(jalt, json!({})).unwrap();
+    let on = crate::type_tool::target_text(&app).is_some_and(|t| photocraft_engine::type_extra_cmds::feature_on_at(t, 0, "jalt"));
+    assert!(on, "the engine command still turns jalt on");
+    assert_eq!(jalt_row(&app), Some((false, Some(false))));
     assert_eq!(checked(&app, "type.orientation.horizontal"), Some(true));
 }
 
