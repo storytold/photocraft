@@ -107,3 +107,31 @@ fn a_projective_repeat_on_pixels_and_a_smart_object_stays_enabled_and_runs() -> 
     assert_eq!(s.active().ok_or(EngineError::NoDocument)?.history.undo_label(), Some("Transform Again"));
     Ok(())
 }
+
+/// #19416: the engine transforms a selected group's children, and refuses at a type layer however
+/// deep it sits, so Again is disabled for such a group too; a group of pixels alone stays enabled.
+#[test]
+fn a_projective_repeat_on_a_group_holding_type_is_disabled_and_does_not_edit() -> Result<()> {
+    let (mut s, pixels) = document(json!({"rect": FRAME, "quad": PERSPECTIVE}))?;
+    let text = id_of(s.execute("type.create", json!({"x": 55, "y": 48, "text": "Editable"}))?)?;
+    s.execute("layer.select", json!({"layer": text.0}))?;
+    let inner = id_of(s.execute("layer.groupLayers", json!({"name": "Inner"}))?)?;
+    select_both(&mut s, inner, pixels)?;
+    let outer = id_of(s.execute("layer.groupLayers", json!({"name": "Outer"}))?)?;
+    s.execute("layer.select", json!({"layer": outer.0}))?;
+
+    assert!(!s.is_enabled(AGAIN), "type two groups down blocks Again");
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let (before, steps) = (st.doc.clone(), st.history.past_len());
+    let error = s.execute(AGAIN, json!({})).err().map(|e| e.to_string());
+    assert!(error.is_some_and(|e| e.contains("need rasterized type")));
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    assert_eq!(st.doc, before);
+    assert_eq!(st.history.past_len(), steps);
+
+    let (mut s, _) = document(json!({"rect": FRAME, "quad": PERSPECTIVE}))?;
+    s.execute("layer.groupLayers", json!({"name": "Pixels"}))?;
+    assert!(s.is_enabled(AGAIN), "a group of pixels alone keeps Again");
+    s.execute(AGAIN, json!({}))?;
+    Ok(())
+}
