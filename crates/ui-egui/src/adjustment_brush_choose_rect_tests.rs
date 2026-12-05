@@ -100,7 +100,7 @@ fn a_drag_shows_the_rectangle_and_its_width_and_height_instead_of_a_trail() {
     assert_eq!(labels, ["W:", "H:"], "{rows:?}");
     let (w, h) = (number(&rows[0].1), number(&rows[1].1));
     assert!(rows.iter().all(|(_, v)| v.contains("px")), "in pixels: {rows:?}");
-    assert!(w > h && h > 0.0, "the readout follows the drag, wider than tall: {rows:?}");
+    assert_eq!((w, h), (60.0, 30.0), "the drag's own width and height: {rows:?}");
     let wider = readout(&mut app, [140.0, 50.0]).expect("still shown");
     assert!(number(&wider[0].1) > w, "a longer drag reads wider: {wider:?}");
     let stroke = crate::canvas::paint_tool::stroking(&app).expect("the drag is under way");
@@ -165,4 +165,54 @@ fn the_alert_shows_ok_and_dont_show_again_and_once_ticked_stops() {
     drag(h.state_mut(), FLAT);
     assert!(alerts(h.state()).is_empty(), "once ticked it no longer shows");
     assert_eq!(steps(h.state()), before + 1, "the drag still records its state");
+}
+
+#[test]
+fn a_shift_click_while_choosing_takes_no_anchor_from_the_last_stroke() {
+    let mut app = app();
+    // A brush dab first, so a ⇧-click has a last stroke end to connect to.
+    app.ui.tool_options.adjustment_brush_choose_object = false;
+    drag(&mut app, [[20.0, 20.0], [20.0, 20.0]]);
+    assert!(app.last_stroke_end.is_some(), "the dab left an end to connect to");
+    app.ui.tool_options.adjustment_brush_choose_object = true;
+    tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 80.0, pressure: 1.0 }, Modifiers::SHIFT);
+    let first = crate::canvas::paint_tool::stroking(&app).and_then(|s| s.points.first().copied()).expect("the press");
+    assert_eq!([first[0], first[1]], [100.0, 80.0], "the press starts at the click, not at the dab");
+    tool_event(&mut app, ToolEvent::Up { x: 100.0, y: 80.0 }, Modifiers::SHIFT);
+    app.sync_views();
+    assert!(!app.ui.tool_options.adjustment_brush_choose_object, "the click applied the disc");
+    assert_eq!(mask_at(&app, 100, 80), Some(255.0));
+}
+
+#[test]
+fn reset_warning_dialogs_brings_the_alert_back() {
+    let mut app = app();
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(crate::adjustment_brush::NO_OBJECT_PREF.into(), json!({"skip": true}));
+    });
+    drag(&mut app, FLAT);
+    assert!(alerts(&app).is_empty(), "dismissed");
+    app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    drag(&mut app, FLAT);
+    assert_eq!(alerts(&app).len(), 1, "shown again after the reset");
+}
+
+#[test]
+fn the_dashed_rectangle_is_on_the_canvas_while_dragging() {
+    use egui::{Event, PointerButton};
+    const NAME: &str = "Choose an object rectangle";
+    let mut h = crate::guide_cursor_tests::harness(Tool::AdjustmentBrush);
+    h.state_mut().ui.tool_options.adjustment_brush_choose_object = true;
+    let (from, to) = (crate::guide_cursor_tests::screen(&h, 40.0, 40.0), crate::guide_cursor_tests::screen(&h, 160.0, 120.0));
+    h.event(Event::PointerMoved(from));
+    h.run_steps(1);
+    assert!(h.query_by_label(NAME).is_none(), "no rectangle before the press");
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(to));
+    h.run_steps(2);
+    assert!(h.query_by_label(NAME).is_some(), "the dashed rectangle while dragging");
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(h.query_by_label(NAME).is_none(), "gone after the release");
 }

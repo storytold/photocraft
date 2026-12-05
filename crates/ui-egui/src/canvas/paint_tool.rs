@@ -349,9 +349,11 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
     let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
     // ⇧-click connects to the last endpoint, including its pen pressure (#2827), so the renderer
-    // interpolates size and opacity across the segment.
+    // interpolates size and opacity across the segment. A "Choose an object" press is no stroke: it
+    // takes no anchor, so a ⇧-click stays the click and never becomes a rectangle (#17620).
     let active = app.session.active().map(|st| st.doc.id);
-    let from = app.last_stroke_end.filter(|(doc, _)| mods.shift && crate::stroke_constraint::connects(tool) && Some(*doc) == active).map(|(_, p)| {
+    let connects = crate::stroke_constraint::connects(tool) && !crate::adjustment_brush::choosing(app, tool);
+    let from = app.last_stroke_end.filter(|(doc, _)| mods.shift && connects && Some(*doc) == active).map(|(_, p)| {
         let (sx, sy) = snap_aliased_tip(app, tool, p[0], p[1]);
         [sx, sy, p[2]]
     });

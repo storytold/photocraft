@@ -19,7 +19,6 @@ use crate::state::Tool;
 /// main canvas. Called once per pass after the displays, in the order the parts stack.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, pointer: Option<egui::Pos2>) {
     crate::stroke_trail::show(ui, app, rect);
-    crate::adjustment_brush::show_choose_rect(app, ui, rect);
     show_source_marker(ui, app, rect);
     let at = pointer.filter(|p| rect.contains(*p)).and_then(|p| crate::canvas::document_display::doc_point_at(app, p));
     // The Clone Source panel's X/Y read the pairing at the last hover point (#13124): a new point

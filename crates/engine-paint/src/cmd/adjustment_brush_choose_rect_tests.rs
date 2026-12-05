@@ -221,3 +221,38 @@ fn indexed_color_still_refuses_the_rectangle() {
     assert!(e.contains(INDEXED_ALERT), "{e}");
     assert_eq!((layer_count(&s), past(&s)), (n, before));
 }
+
+#[test]
+fn a_fractional_rectangle_finds_the_same_object_as_its_whole_pixel_neighbour() {
+    // The shell sends document points as they come, fractions included.
+    let mut s = doc();
+    s.execute(CMD, rect(AROUND)).unwrap();
+    let whole = mask(&s);
+    let mut s = doc();
+    let r = s.execute(CMD, rect([180.4, 60.6, 139.3, 118.7])).unwrap();
+    assert!(flag(&r, "object"), "{r}");
+    assert!(mask(&s) == whole, "the same square");
+}
+
+#[test]
+fn a_rectangle_over_the_canvas_edge_still_finds_the_object_inside() {
+    let mut s = doc();
+    // From above and right of the canvas down around the square.
+    let r = s.execute(CMD, rect([180.0, -50.0, 200.0, 230.0])).unwrap();
+    assert!(flag(&r, "object"), "{r}");
+    let wrong = off_the_square(&mask(&s));
+    assert!(wrong.is_empty(), "the mask is the square: {:?}", &wrong[..wrong.len().min(8)]);
+}
+
+#[test]
+fn a_rectangle_without_area_finds_nothing_in_one_state() {
+    let mut s = doc();
+    let (n, before) = (layer_count(&s), past(&s));
+    for r in [[250.0, 120.0, 0.0, 0.0], [250.0, 120.0, 60.0, 0.0]] {
+        let out = s.execute(CMD, rect(r)).unwrap();
+        assert!(!flag(&out, "object"), "{r:?}: {out}");
+        assert_eq!(out.get("message").and_then(Value::as_str), Some(NO_OBJECT_ALERT));
+    }
+    assert_eq!(layer_count(&s), n);
+    assert_eq!(past(&s), before + 2, "one state each");
+}

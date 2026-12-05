@@ -218,7 +218,8 @@ fn rect_param(p: &Value) -> Result<Option<photocraft_geom::Rect>> {
 
 /// The reference application's alert for a "Choose an object" rectangle with no object in it
 /// (#17620), the same words Object Selection's rectangle shows. The command's result carries it
-/// as `"message"`, so a script is told too.
+/// as `"message"`, in English like every command result, so a script is told too; the shell shows
+/// its own translated copy (`adjustment_brush::no_object_alert`).
 pub const NO_OBJECT_ALERT: &str = "Couldn't find an object to select. There might not be enough edge contrast, or the object might be too small.";
 
 /// Writes `region` into `mask` the way the reference application's "Choose an object" does: only
@@ -282,8 +283,6 @@ fn run_on_object(s: &mut Session, kind: &str, subtract: bool, pick: Pick) -> Res
             Pick::Rect(r) => photocraft_engine_core::smartselect_cmds::find_object_in_rect(&st.doc, layer, true, r),
         }
     });
-    // An empty cut is no object either.
-    let found = found.filter(|r| r.mask.iter().any(|&v| v >= 128));
     let label = if found.is_some() && !into_active { NEW_LAYER_LABEL } else { STROKE_LABEL };
     let (id, damage) = s.edit(label, |doc, active| {
         let Some(region) = found.as_ref() else {
@@ -427,7 +426,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Adjustment Brush",
         menu: &[],
         shortcut: None,
-        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
+        params: r#"{"kind":"levels|colorVibrance|curves|exposure|hueSaturation|colorBalance|blackWhite|photoFilter|channelMixer|colorLookup|selectiveColor|invert|posterize|threshold|gradientMap"="levels","subtract":bool=false (paint black: remove the adjustment),"points":[[x,y,pressure?],…],"point":[x,y] (the object the finder shows here, on the composite: 255 inside it in the mask, 0 with subtract, hard-edged; no layer is made and only one state is recorded where no object is found),"rect":[x,y,w,h] (the same for the object Object Selection's rectangle search finds inside it; where none is found the result also carries the alert as "message"; "point" or "rect" takes the place of "points"),"size":px=tool size,"hardness":0..1,"opacity":0..1,"flow":0..1,"smoothing":0..1,"seed":u64?,"zoom":number=1} → {"layer"?,"created":bool,"object":bool?,"message"?,"damage"?} (with an adjustment layer of this kind active, the stroke or the object paints its mask; else it makes the layer above the active one, its mask black or the selection, and paints the stroke white)"#,
         enabled,
         run,
         journal: true,
