@@ -131,11 +131,16 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     let portrait = f.height > f.width;
     let square = f.width == f.height;
     Row::new().show(ui, |ui, _| {
-        let to_portrait = ToggleButton::new(tl!("Portrait"), Bind::given(portrait)).icon(IconId::new("orientation_portrait")).icon_only().show(ui);
+        let to_portrait =
+            ToggleButton::new(tl!("Portrait"), Bind::given(portrait)).icon(IconId::new("orientation_portrait")).icon_only().tooltip(tl!("Portrait")).show(ui);
         if to_portrait.events.committed() == Some(&true) && !portrait && !square {
             run.push(canvas_size(extent[1], extent[0]));
         }
-        let to_landscape = ToggleButton::new(tl!("Landscape"), Bind::given(!portrait)).icon(IconId::new("orientation_landscape")).icon_only().show(ui);
+        let to_landscape = ToggleButton::new(tl!("Landscape"), Bind::given(!portrait))
+            .icon(IconId::new("orientation_landscape"))
+            .icon_only()
+            .tooltip(tl!("Landscape"))
+            .show(ui);
         if to_landscape.events.committed() == Some(&true) && portrait {
             run.push(canvas_size(extent[1], extent[0]));
         }
@@ -169,10 +174,11 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     });
 }
 
-/// A group of icon toggles for view commands, each named and enabled by its command.
-fn command_toggles(ui: &mut egui::Ui, toggles: &[(&'static str, &'static str)]) {
-    for &(id, icon) in toggles {
-        ToggleButton::command(CommandRef::new(id)).icon(IconId::new(icon)).icon_only().show(ui);
+/// A group of icon toggles for view commands, each named and enabled by its command. An icon-only button's
+/// tooltip is the caller's, so each one shows its menu label (`menu_catalog.rs`) on hover.
+fn command_toggles(ui: &mut egui::Ui, toggles: &[(&'static str, &'static str, &'static str)]) {
+    for &(id, icon, label) in toggles {
+        ToggleButton::command(CommandRef::new(id)).icon(IconId::new(icon)).icon_only().tooltip(label).show(ui);
     }
 }
 
@@ -198,7 +204,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Rulers & Grids")).show(ui, |ui, _| {
         let units: Vec<Entry<String>> = UNITS.iter().map(|(k, label)| Entry::new((*k).to_string(), *label)).collect();
         Row::new().fill_width().show(ui, |ui, _| {
-            command_toggles(ui, &[("view.rulers", "ruler"), ("view.show.grid", "grid"), ("view.show.pixelGrid", "grid_small")]);
+            command_toggles(
+                ui,
+                &[("view.rulers", "ruler", tl!("Rulers")), ("view.show.grid", "grid", tl!("Grid")), ("view.show.pixelGrid", "grid_small", tl!("Pixel Grid"))],
+            );
             let picked = Select::new(tl!("Units"), Bind::given(ruler.clone()), &units).show(ui);
             if let Some(unit) = picked.events.committed().cloned() {
                 run.push(("prefs.set".into(), json!({"path": "unitsAndRulers.rulers", "value": unit})));
@@ -207,9 +216,9 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     });
     Section::new(tl!("Guides")).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
-            command_toggles(ui, &[("view.show.guides", "layout_grid"), ("view.lockGuides", "lock")]);
-            IconButton::command(IconId::new("plus"), CommandRef::new("view.newGuide")).show(ui);
-            IconButton::command(IconId::new("trash"), CommandRef::new("view.clearGuides")).show(ui);
+            command_toggles(ui, &[("view.show.guides", "layout_grid", tl!("Guides")), ("view.lockGuides", "lock", tl!("Lock Guides"))]);
+            IconButton::command(IconId::new("plus"), CommandRef::new("view.newGuide")).tooltip(tl!("New Guide…")).show(ui);
+            IconButton::command(IconId::new("trash"), CommandRef::new("view.clearGuides")).tooltip(tl!("Clear Guides")).show(ui);
         });
     });
     let ctx = ui.ctx().clone();
