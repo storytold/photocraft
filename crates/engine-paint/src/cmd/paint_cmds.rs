@@ -76,20 +76,36 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Other visible layers can define the region, but the fill still writes only to the target.
     let region = if all {
-        let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
         // All Layers matches the composite as a single-layer fill matches its own pixels (#17734),
-        // measured for RGB/8 and taken for RGB/16, whose composite is the same 8-bit sample. The
-        // other modes and depths keep the Magic Wand's rule.
-        let bucket_rule = s.active().is_some_and(|d| {
-            matches!((d.doc.mode, d.doc.depth), (photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8 | photocraft_color::SampleType::U16))
-        });
-        let region = if bucket_rule {
-            photocraft_algo::selection::bucket_region_rgba8(&img, area, (x, y), tol, contiguous, aa)
+        // measured for RGB/8 with Anti-alias off. RGB/16 takes its single-layer rule too, which reads
+        // a candidate's stored alpha where the seed's is an exact 8-bit step, so its composite is
+        // sampled with those alphas. The other modes and depths, and Anti-alias on, keep the Magic
+        // Wand's rule.
+        let rgb = |depth| s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == depth);
+        if !aa && rgb(SampleType::U8) {
+            let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
+            let region = photocraft_algo::selection::bucket_region_rgba8(&img, None, area, (x, y), tol, contiguous, aa);
+            drop(img);
+            region
+        } else if !aa && rgb(SampleType::U16) {
+            let d = s.active().ok_or(EngineError::NoDocument)?;
+            let area = d.doc.bounds();
+            let rendered = photocraft_compose::render(&d.doc, area);
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let mut stored = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Rgb, SampleType::U16, true));
+            stored.write_region(area, &rendered.px.iter().flatten().copied().collect::<Vec<_>>());
+            let img: Vec<[u8; 4]> = rendered.px.iter().map(|p| p.map(q)).collect();
+            drop(rendered);
+            let region = photocraft_algo::selection::bucket_region_rgba8(&img, Some(&stored), area, (x, y), tol, contiguous, aa);
+            drop(img);
+            drop(stored);
+            region
         } else {
-            photocraft_algo::selection::wand_region(&img, area, (x, y), tol, contiguous, aa)
-        };
-        drop(img);
-        region
+            let (area, img) = crate::selection_cmds::sample_rgba8(s, true)?;
+            let region = photocraft_algo::selection::wand_region(&img, area, (x, y), tol, contiguous, aa);
+            drop(img);
+            region
+        }
     } else {
         None
     };

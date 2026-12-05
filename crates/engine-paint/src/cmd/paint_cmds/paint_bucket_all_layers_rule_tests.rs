@@ -1,7 +1,7 @@
 //! #17734: with All Layers on, the Paint Bucket matches the composite with its own rule, as a
 //! single-layer fill matches its pixels: a seed of alpha 0 matches only alpha-0 pixels, and a seed
-//! of alpha 1..255 never matches alpha-0 pixels. The documents that were not measured keep the
-//! Magic Wand's rule.
+//! of alpha 1..255 never matches alpha-0 pixels. Anti-alias on and the documents that were not
+//! measured keep the Magic Wand's rule.
 
 use super::*;
 use photocraft_geom::Rect;
@@ -97,11 +97,49 @@ fn a_visible_seed_at_full_tolerance_leaves_the_composite_s_transparent_pixels_al
     }
 }
 
+/// Row 128 with stored 16-bit alphas off the exact 8-bit steps, over the image: the seed at (60, 128)
+/// with alpha 32769, and candidates beside it.
+fn off_the_steps(s: &mut Session) {
+    let stored = |levels: u32| levels as f32 / 65535.0;
+    let px = |grey: u32, alpha: u32| [grey as f32 / 255.0, grey as f32 / 255.0, grey as f32 / 255.0, stored(alpha)];
+    s.edit("setup", |doc, active| {
+        let row = [px(100, 32_769), px(110, 257), px(110, 25_701), px(90, 32_769)].concat();
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_region(Rect::new(60, 128, 64, 129), &row);
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
-fn the_documents_that_were_not_measured_keep_the_magic_wand_s_rule() {
-    // 32-bit RGB: colour and alpha each within Tolerance, so rows 96..160 only.
+fn a_16_bit_document_s_all_layers_fill_matches_as_its_single_layer_fill_does_between_the_8_bit_alpha_steps() {
+    // The seed's stored alpha is not an exact 8-bit step, so the single-layer rule keeps its alpha
+    // band: the grey 110 at alpha 1 is too far from the seed's alpha, the grey 90 at it is not.
+    let mut single = new_document(16);
+    off_the_steps(&mut single);
+    single.execute("paint.bucket", bucket(false)).unwrap();
+    let single = filled(&single);
+    assert!(!single.contains(&(61, 128)) && single.contains(&(63, 128)), "the single-layer fill: {single:?}");
+
+    let mut s = new_document(16);
+    off_the_steps(&mut s);
+    s.execute("layer.new.layer", json!({"name": "Top"})).unwrap();
+    s.execute("paint.bucket", bucket(true)).unwrap();
+    assert_eq!(filled(&s), single, "All Layers fills the set the single-layer fill does");
+}
+
+#[test]
+fn anti_alias_on_and_the_documents_that_were_not_measured_keep_the_magic_wand_s_rule() {
+    // Colour and alpha each within Tolerance, so rows 96..160 only: Anti-alias on in the measured
+    // documents, and 32-bit RGB.
+    let wand: Vec<_> = (96..=160).flat_map(|y| (28..=92).map(move |x| (x, y))).collect();
     let mut s = document(32);
     s.execute("paint.bucket", bucket(true)).unwrap();
-    let wand: Vec<_> = (96..=160).flat_map(|y| (28..=92).map(move |x| (x, y))).collect();
-    assert_eq!(filled(&s), wand);
+    assert_eq!(filled(&s), wand, "32-bit RGB");
+    for depth in [8, 16] {
+        let mut s = document(depth);
+        let mut p = bucket(true);
+        p["antiAlias"] = json!(true);
+        s.execute("paint.bucket", p).unwrap();
+        assert_eq!(filled(&s), wand, "depth {depth}, Anti-alias on");
+    }
 }
