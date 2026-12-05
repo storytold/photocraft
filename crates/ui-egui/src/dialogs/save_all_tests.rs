@@ -88,3 +88,42 @@ fn a_cancelled_save_skips_its_document_and_is_reported() {
     let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines.contains(&untitled));
     assert!(reported, "a notice names the unsaved document: {:?}", h.state().ui.notices);
 }
+
+/// A web download leaves its document marked unsaved, so the run counts what was written, not
+/// what was asked: a cancelled Save dialog is still reported.
+#[test]
+fn on_the_web_only_a_written_download_counts_as_saved() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(None, true), (None, true)], &written);
+    h.state_mut().services.write_unconfirmed = true;
+    let cancelled = h.state().session.documents()[0].doc.name.clone();
+    save_all(&mut h);
+    files.answer(Picked::Cancelled);
+    h.run_steps(6);
+    assert!(h.state().file_dialog_open(), "the second document asks next");
+    files.answer(Picked::Paths(vec!["/pics/second.psd".into()]));
+    h.run_steps(6);
+    assert_eq!(*written.borrow(), ["/pics/second.psd"]);
+    assert!(h.state().save_all.is_none());
+    let lines: Vec<String> = h.state().ui.notices.iter().filter(|n| n.tone == Tone::Bad).flat_map(|n| n.lines.clone()).collect();
+    assert_eq!(lines, [cancelled], "only the cancelled document is reported; the downloaded one counts as saved");
+}
+
+/// A later save over an earlier document's file takes that file from it (#6597): the report
+/// doesn't count the earlier document as saved any more.
+#[test]
+fn a_document_whose_file_a_later_save_took_is_reported_unsaved() {
+    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+    let mut h = app_with(files.clone(), &[(Some("/pics/a.psd"), true), (None, true)], &written);
+    let first = h.state().session.documents()[0].doc.id;
+    save_all(&mut h);
+    assert!(h.state().file_dialog_open(), "the untitled document asks after the first one was written");
+    files.answer(Picked::Paths(vec!["/pics/a.psd".into()]));
+    h.run_steps(6);
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/pics/a.psd"]);
+    assert!(h.state().save_all.is_none());
+    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
+    let name = h.state().session.documents().iter().find(|d| d.doc.id == first).map(|d| d.doc.name.clone()).expect("still open");
+    let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
+    assert!(reported, "the first document, now without its file, is named: {:?}", h.state().ui.notices);
+}

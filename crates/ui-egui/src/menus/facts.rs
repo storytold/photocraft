@@ -121,8 +121,8 @@ struct UiRuleFacts<'a> {
     /// Symmetry › Transform.
     symmetry: bool,
     /// The modal state the rows read: open dialogs, the discard prompt, a distort workspace, the shortcut recorder,
-    /// a brush resize.
-    modal: (usize, bool, Option<&'static str>, bool, bool),
+    /// a brush resize, a running Save All.
+    modal: (usize, bool, Option<&'static str>, bool, bool, bool),
     selected_guide: bool,
     zoom_out_at_minimum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
@@ -266,6 +266,7 @@ impl<'a> RuleFacts<'a> {
                     crate::distort_ui::modal_workspace(app),
                     crate::prefs_ui::recording(app),
                     app.brush_resize.active(),
+                    app.save_all.is_some(),
                 ),
                 selected_guide: crate::guide_select::selected(app).is_some(),
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),

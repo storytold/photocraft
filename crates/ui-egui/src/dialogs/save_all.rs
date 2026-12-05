@@ -24,7 +24,11 @@ pub struct Run {
     current: Option<DocId>,
     /// The tab that was active when the run started, shown again at the end.
     active: Option<DocId>,
-    saved: usize,
+    /// The journal's length when the current save started: a save that wrote journals a step.
+    journal: usize,
+    /// The documents saved so far, and whether the platform could not confirm the write (a web
+    /// download, which leaves the document marked unsaved).
+    saved: Vec<(DocId, bool)>,
     /// One line per document left unsaved: its name, and why when its save failed.
     unsaved: Vec<String>,
 }
@@ -50,7 +54,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Valu
     let count = queue.len();
     if count > 0 {
         let active = app.session.active().map(|d| d.doc.id);
-        app.save_all = Some(Run { queue, current: None, active, saved: 0, unsaved: Vec::new() });
+        app.save_all = Some(Run { queue, current: None, active, journal: 0, saved: Vec::new(), unsaved: Vec::new() });
         take(app, ctx);
     }
     Ok(json!({"documents": count}))
@@ -67,6 +71,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         || app.saving()
         || crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(app).is_some()
     {
+        // Nothing else may ask for a pass once the save is done (a format prompt's Cancel, a
+        // background write ending), so look again shortly while the run waits.
+        if app.save_all.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         return;
     }
     ctx.request_repaint();
@@ -80,19 +89,22 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Counts the finished save of `doc`. As for the unsaved-changes prompt's Save, a write the
-/// platform can't confirm (a web download) counts as saved; a document closed meanwhile counts
-/// as neither.
+/// Counts the finished save of `doc`: saved once nothing is left unsaved, or, where the platform
+/// can't confirm a write (a web download leaves the document marked unsaved), once the save
+/// journaled a written step, so a cancelled dialog or format prompt doesn't count. A document
+/// closed meanwhile counts as neither.
 fn judge(app: &mut PhotocraftApp, doc: DocId) {
     let Some(i) = index_of(app, doc) else { return };
-    let saved = app.services.write_unconfirmed || !app.session.documents()[i].is_dirty();
     let name = app.session.documents()[i].doc.name.clone();
-    if let Some(run) = app.save_all.as_mut() {
-        if saved {
-            run.saved += 1;
-        } else {
-            run.unsaved.push(name);
-        }
+    let clean = !app.session.documents()[i].is_dirty();
+    let journal = &app.session.journal;
+    let unconfirmed = app.services.write_unconfirmed;
+    let Some(run) = app.save_all.as_mut() else { return };
+    let wrote = journal.get(run.journal..).is_some_and(|steps| steps.iter().any(|(id, _)| matches!(id.as_str(), "file.save" | "file.saveAs")));
+    if clean || (unconfirmed && wrote) {
+        run.saved.push((doc, !clean));
+    } else {
+        run.unsaved.push(name);
     }
 }
 
@@ -101,6 +113,9 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     let Some(i) = index_of(app, doc).filter(|&i| app.session.documents()[i].is_dirty()) else { return };
     let name = app.session.documents()[i].doc.name.clone();
     app.session.set_active(i);
+    if let Some(run) = app.save_all.as_mut() {
+        run.journal = app.session.journal.len();
+    }
     let result = crate::menus::invoke_unguarded(app, ctx, "file.save", json!({}));
     let Some(run) = app.save_all.as_mut() else { return };
     match result {
@@ -112,12 +127,21 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
 }
 
 /// Ends the run: shows the tab that was active before it, and says what was saved and what not.
+/// A document saved earlier in the run can have lost its file since (a later one was saved over
+/// it, #6597), so each is looked at again.
 fn finish(app: &mut PhotocraftApp) {
-    let Some(run) = app.save_all.take() else { return };
+    let Some(mut run) = app.save_all.take() else { return };
     if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
         app.session.set_active(i);
     }
-    let saved = run.saved.to_string();
+    let mut saved = 0;
+    for (doc, unconfirmed) in std::mem::take(&mut run.saved) {
+        match index_of(app, doc).map(|i| &app.session.documents()[i]) {
+            Some(st) if !unconfirmed && st.is_dirty() => run.unsaved.push(st.doc.name.clone()),
+            _ => saved += 1,
+        }
+    }
+    let saved = saved.to_string();
     if run.unsaved.is_empty() {
         app.ui.status = crate::i18n::fmt(tl!("Documents saved: {saved}"), &[("saved", &saved)]);
         app.ui.status_error = false;
