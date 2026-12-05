@@ -13,6 +13,18 @@ fn hard_ellipse_reference_coverage(u: f32, v: f32, ro: f32, rm: f32, distance: f
     if normal > 0.0 { (0.5 + (rm - distance) * distance / normal).clamp(0.0, 1.0) } else { 1.0 }
 }
 
+// The frozen oracle keeps each computed-tip coverage rule separate from row traversal.
+fn reference_computed_coverage(point: (f32, f32, f32), ro: f32, rm: f32, hardness: f32, aliased: bool, hard_ellipse: bool) -> f32 {
+    let (u, v, distance) = point;
+    if aliased {
+        if distance <= rm { 1.0 } else { 0.0 }
+    } else if hard_ellipse {
+        hard_ellipse_reference_coverage(u, v, ro, rm, distance)
+    } else {
+        dab_coverage(distance, rm, hardness)
+    }
+}
+
 impl BrushContext {
     pub(super) fn rasterize_reference(&self, d: &Dab, dual: bool, rect: Rect, out: &mut Vec<f32>, mut depth: Option<&mut Vec<f32>>) {
         let (w, h) = (rect.width() as usize, rect.height() as usize);
@@ -105,13 +117,7 @@ impl BrushContext {
                             continue;
                         }
                         let dd = d2.sqrt();
-                        let val = if aliased {
-                            if dd <= rm { 1.0 } else { 0.0 }
-                        } else if hard_ellipse {
-                            hard_ellipse_reference_coverage(u, v, ro, rm, dd)
-                        } else {
-                            dab_coverage(dd, rm, hardness)
-                        };
+                        let val = reference_computed_coverage((u, v, dd), ro, rm, hardness, aliased, hard_ellipse);
                         (val, dd / rm)
                     }
                     Some(m) => {
