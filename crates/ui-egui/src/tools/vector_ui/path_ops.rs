@@ -651,7 +651,8 @@ fn outline_snap(
     let targets = crate::canvas::snap_ui::canvas_targets(app, idx, shape);
     let (pull, lines) = targets.snap_rect_of(moved, reach, SnapKinds::ALL);
     if shape.is_some() && options.smart_guides {
-        let at = path.transform(&Affine::translate(travel.x + pull.x, travel.y + pull.y));
+        // Whole pixels, as `snapped_offset` moves the outline the preview shows and the release commits.
+        let at = path.transform(&Affine::translate((travel.x + pull.x).round(), (travel.y + pull.y).round()));
         cx.add_snapped(lines.into_iter().map(|line| meeting_line(&targets, &at, line)));
     }
     pull

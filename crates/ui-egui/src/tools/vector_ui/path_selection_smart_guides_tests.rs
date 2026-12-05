@@ -106,6 +106,18 @@ fn an_edge_line_runs_from_the_target_to_where_the_outline_meets_it() {
 }
 
 #[test]
+fn the_line_ends_on_the_outline_a_fractional_drag_draws() {
+    let (mut app, s) = test_document();
+    // 30.4 px down: nothing pulls across, so only x snaps; the outline lands 30 px down, on whole pixels.
+    let lines = drag_lines(&mut app, centre(S), [A[0] - S[0] + 4.0, 30.4], Modifiers::NONE);
+    let b = shape_bounds(&app, s);
+    assert_eq!((b[0], b[1]), (A[0], S[1] + 30.0), "the drag snapped across only: {b:?}");
+    let x = line(&lines, Axis::Y, A[0]).unwrap_or_else(|| panic!("a vertical line at A's left: {lines:?}"));
+    let anchor_y = (b[1] + b[3]) / 2.0;
+    assert!(x.span.is_some_and(|(_, bottom)| (bottom - anchor_y).abs() < 0.01), "to the anchor the release puts at y {anchor_y}: {x:?}");
+}
+
+#[test]
 fn a_centre_line_runs_from_the_outline_to_the_target_s_far_end() {
     let (mut app, s) = test_document();
     let lines = onto_a_and_b(&mut app, Modifiers::NONE);
