@@ -43,6 +43,9 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
         crate::frame_tool::clear(app);
     }
     // PLAN: R95 puts the end of a Type on a Path proposal (`type_path_placement::propose(app, None)`) in `tools::tool_changed` (canvas/tools/mod.rs), not here.
+    if app.ui.tool != tool {
+        crate::move_hover::tool_switched(app);
+    }
     app.ui.tool = tool;
     ended_by_tool(app);
     crate::dialogs::canvas_input::tool_chosen(app);
@@ -127,14 +130,14 @@ pub fn persist(app: &mut PhotocraftApp, ctx: &egui::Context) {
 fn colors(app: &PhotocraftApp) -> [[[f32; 4]; 2]; 2] {
     let t = &app.session.tools;
     let current = t.outer_pair().0;
-    if t.mask_targeted { [t.other_colors, current] } else { [current, t.other_colors] }
+    if t.mask_swatches_active() { [t.other_colors, current] } else { [current, t.other_colors] }
 }
 
 /// Associations in persistent order: pixel foreground/background, then mask
 /// foreground/background, regardless of the currently selected target.
 fn cmyk_roles(app: &PhotocraftApp) -> CmykRoles {
     let roles = [app.session.tools.outer_pair().1, app.session.tools.cmyk_roles[1]];
-    if app.session.tools.mask_targeted { [roles[1], roles[0]] } else { roles }
+    if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles }
 }
 
 fn persist_colors(app: &mut PhotocraftApp, ctx: &egui::Context) {
@@ -248,7 +251,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
             .collect()
     });
     let [pixels, mask] = pairs;
-    let (current, other) = if app.session.tools.mask_targeted { (mask, pixels) } else { (pixels, mask) };
+    let (current, other) = if app.session.tools.mask_swatches_active() { (mask, pixels) } else { (pixels, mask) };
     [app.session.tools.foreground, app.session.tools.background] = current;
     app.session.tools.other_colors = other;
     if let Some(picks) = picks {
@@ -288,7 +291,7 @@ pub(crate) fn restore_colors(app: &mut PhotocraftApp) {
         }
     }
 
-    app.session.tools.cmyk_roles = if app.session.tools.mask_targeted { [roles[1], roles[0]] } else { roles };
+    app.session.tools.cmyk_roles = if app.session.tools.mask_swatches_active() { [roles[1], roles[0]] } else { roles };
     app.prefs_rt.tool_cmyk_picks = app.session.tools.cmyk_picks.clone();
     app.prefs_rt.tool_cmyk_roles = Some(roles);
     app.prefs_rt.tool_colors = Some(pairs);
@@ -687,6 +690,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.red_eye_darken, 0.0, 100.0, d.red_eye_darken);
     o.polygon_sides = o.polygon_sides.clamp(3, 100);
     fit(&mut o.polygon_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.polygon_corner_radius);
+    fit(&mut o.triangle_corner_radius, *RADIUS_RANGE.start() as f32, *RADIUS_RANGE.end() as f32, d.triangle_corner_radius);
     if !photocraft_engine::sample_cmds::SAMPLE_SIZES.contains(&o.magic_wand_sample_size) {
         o.magic_wand_sample_size = d.magic_wand_sample_size;
     }

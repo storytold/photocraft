@@ -53,6 +53,15 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
     if s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Indexed) {
         return Err(EngineError::Other(INDEXED_REFUSAL.into()));
     }
+    // Shared Clone Source mapping defaults to the Clone Stamp's Aligned setting. Apply
+    // Healing's default to both resolution and successful-anchor bookkeeping. The UI
+    // supplies a bool, so its ordinary stroke path does not copy the parameter object.
+    let defaulted = p.as_object().filter(|fields| fields.get("aligned").and_then(Value::as_bool).is_none()).map(|fields| {
+        let mut fields = fields.clone();
+        fields.insert("aligned".into(), Value::Bool(false));
+        Value::Object(fields)
+    });
+    let p = defaulted.as_ref().unwrap_or(p);
     let (stroke, id) = parse_brush(s, p, CMD)?;
     reject_huge_stroke(CMD, &stroke)?;
     let which = sample_layers(p, CMD)?;
@@ -62,7 +71,7 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // healing solve, composited through `mode` (Normal). It is the command's word, not a blend
     // mode; `blend_param` already accepted it for this command alone.
     let replace = p.get("mode").and_then(Value::as_str) == Some("replace");
-    let aligned = flag(p, "aligned", true);
+    let aligned = flag(p, "aligned", false);
     let map = clone_mapping(s, p, &stroke, CMD)?;
     let off = map.offset();
     let dmg = run_stroke(s, "Healing Brush", id, p, |pre, surf, sel, lock| {
@@ -113,6 +122,11 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(clone_result(dmg, off, aligned, p, &stroke))
 }
 
+/// The regular History Brush cannot find the masked layer in its selected history state.
+pub const HISTORY_BRUSH_MISSING_LAYER: &str = "The selected history state has no matching layer for the History Brush.";
+/// The regular History Brush cannot find the targeted mask or channel in its selected history state.
+pub const HISTORY_BRUSH_MISSING_CHANNEL: &str = "The selected history state has no matching channel for the History Brush.";
+
 /// The History Brush's source: the targeted surface (pixels, mask, channel) as it was in History
 /// panel row `state` or snapshot `snapshot` (default: the source set in the History panel,
 /// `history.setSource`, else the oldest state still held, the "Open" state unless trimmed).
@@ -128,11 +142,15 @@ pub(super) fn healing_brush(s: &mut Session, p: &Value) -> Result<Value> {
 /// or bit depth (Image › Mode › Indexed Color flattens into a new layer), wasn't measured and is
 /// refused as before.
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
+    use crate::channel_cmds::{Target, target_of};
+
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let source_doc = crate::history_source::paint_source(st, p, cmd)?;
+    let target = target_of(p);
+    let erase = flag(p, "eraseToHistory", false);
     // Check before looking up the layer: an Indexed conversion can replace it.
     if cmd == "paint.historyBrush" {
-        if flag(p, "eraseToHistory", false) {
+        if erase {
             if source_doc.mode != st.doc.mode {
                 return Err(EngineError::Other(crate::history_source::ERASER_MODE_MISMATCH.into()));
             }
@@ -145,18 +163,18 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
         Ok(surf) => Ok(surf.clone()),
         Err(_)
             if cmd == "paint.historyBrush"
-                && flag(p, "eraseToHistory", false)
-                && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask
+                && erase
+                && target == Target::Mask
                 && id.is_some_and(|id| source_doc.layer(id).is_none() && st.doc.layer(id).is_some_and(|layer| layer.mask.is_some())) =>
         {
             // A missing layer is distinct from an existing layer without a mask. Only the former
-            // was measured for the History Eraser; channels and the brushes keep their refusals.
+            // was measured for the History Eraser.
             Err(EngineError::Other("Cannot erase to history because the source history state has no matching layer.".into()))
         }
         Err(_)
-            if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+            if target == Target::Pixels
                 && source_doc.layers.len() == 1
-                && (flag(p, "eraseToHistory", false)
+                && (erase
                     || (matches!(cmd, "paint.historyBrush" | "paint.artHistoryBrush")
                         && (source_doc.mode, source_doc.depth) == (st.doc.mode, st.doc.depth)
                         && source_doc.layers.first().is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Raster(_))))) =>
@@ -179,6 +197,17 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
             }
             let only = only.surface().ok_or_else(missing)?;
             Ok(if only.format() == fmt { only.clone() } else { only.convert(fmt) })
+        }
+        Err(_) if cmd == "paint.historyBrush" && !erase => {
+            let message = match target {
+                Target::Mask if id.is_some_and(|id| st.doc.layer(id).is_some_and(|layer| layer.mask.is_some())) => {
+                    if id.is_some_and(|id| source_doc.layer(id).is_none()) { HISTORY_BRUSH_MISSING_LAYER } else { HISTORY_BRUSH_MISSING_CHANNEL }
+                }
+                Target::Alpha(i) if st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()) => HISTORY_BRUSH_MISSING_CHANNEL,
+                Target::QuickMask if st.doc.quick_mask.is_some() => HISTORY_BRUSH_MISSING_CHANNEL,
+                _ => return Err(missing()),
+            };
+            Err(EngineError::Other(message.into()))
         }
         Err(_) => Err(missing()),
     }
@@ -472,3 +501,7 @@ mod history_brush_single_layer_source_tests;
 #[cfg(test)]
 #[path = "history_brush_indexed_threshold_tests.rs"]
 mod history_brush_indexed_threshold_tests;
+
+#[cfg(test)]
+#[path = "history_brush_mask_channel_refusal_tests.rs"]
+mod history_brush_mask_channel_refusal_tests;

@@ -42,7 +42,7 @@ fn brush_mode_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Value {
         "pos": menu.pos,
         "tool": tool,
         "mode": current.and_then(m::Item::label),
-        "choices": m::labels(tool),
+        "choices": m::labels(app, tool),
         "items": m::entries(app, tool, plain).iter().map(entry_json).collect::<Vec<_>>(),
     })
 }
@@ -98,12 +98,22 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     if let (Some(shortcuts), Some(list)) = (crate::prefs_ui::shortcuts::inspect(app), dialogs.as_array_mut()) {
         list.insert(0, shortcuts);
     }
-    // Last frame's task bar rect, unless the bar can't show now (hidden by `ui.set` before the
-    // next draw).
+    // Last frame's task bar rect, unless the bar that drew it can't show now (hidden by `ui.set`
+    // before the next draw): a Crop bar hidden by another tool is not reported as the image bar
+    // that takes its place in the next draw.
+    let (crop, text, image) =
+        (crate::crop_task_bar::eligible(app), crate::tools::type_tool::task_bar::eligible(app), crate::tools::place_action_bar::eligible(app));
+    let still = match app.ui.task_bar_track.context {
+        crate::state::TaskBarContext::Crop { .. } => crop,
+        crate::state::TaskBarContext::Text { .. } => text,
+        crate::state::TaskBarContext::Image { .. } => image,
+        crate::state::TaskBarContext::AdjustmentBrush { .. } => crate::tools::adjustment_brush::task_bar_eligible(app),
+        _ => crop || text || image,
+    };
     let task_bar_rect = app
         .ui
         .task_bar_shown
-        .filter(|_| crate::crop_task_bar::eligible(app))
+        .filter(|_| still)
         .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()))
         .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()));
     // The one open canvas context menu, told apart by its kind.

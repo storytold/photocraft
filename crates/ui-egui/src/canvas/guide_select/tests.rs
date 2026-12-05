@@ -9,6 +9,9 @@ use crate::canvas::{ToolEvent, testing, tool_event};
 use crate::canvas_tool_menu::GUIDE_CLEAR;
 use crate::state::Tool;
 
+#[path = "../guide_menu_selection_tests.rs"]
+mod guide_menu_selection_tests;
+
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// A 200 × 100 document with the Move tool, a vertical guide at 50 and a magenta horizontal one
@@ -117,11 +120,12 @@ fn centred_guide_app() -> Box<PhotocraftApp> {
 fn guide_menu_rows_clear_the_selected_guide_and_lock_guides() {
     let mut h = harness(centred_guide_app());
     h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 20})).unwrap();
+    click(h.state_mut(), 100.0, 70.0);
     let at = guide_on_screen(&h);
     right_click(&mut h, at);
     let ctx = h.ctx.clone();
     crate::canvas_tool_menu::choose(h.state_mut(), &ctx, GUIDE_CLEAR);
-    assert_eq!(guides(h.state()).0, vec![20.0], "only the right-clicked guide goes");
+    assert_eq!(guides(h.state()).0, vec![20.0], "only the selected guide goes");
     h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 100})).unwrap();
     h.run_steps(2);
     let at = guide_on_screen(&h);
@@ -182,6 +186,7 @@ fn edit_selected_guides_opens_new_guide_on_the_guide_and_applies_the_edit() {
     let g = &h.state().session.active().unwrap().doc.guides;
     assert_eq!((g.color(true, 60.0), g.color(false, 30.0)), (Some([0xff, 0x00, 0xff]), None));
     assert_eq!(selected(h.state()), Some((true, 1)), "the edited guide stays selected");
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Edit Selected Guides"));
 }
 
 /// Types `text` into the dialog's Position field and leaves it with Tab, which commits the text.
@@ -254,19 +259,19 @@ fn edit_selected_guides_needs_a_selected_guide() {
     assert!(h.state().framework.dialogs.open_dialogs().is_empty(), "no dialog opens on the host");
 }
 
-/// ⌥-click turns a guide through the point clicked, keeping its colour, as one undoable step, and
+/// ⌥-click turns a guide at its own number (#19588), keeping its colour, as one undoable step, and
 /// leaves it selected; a locked guide can't be turned.
 #[test]
-fn alt_click_turns_a_guide_through_the_point_clicked() {
+fn alt_click_turns_a_guide_at_its_own_number() {
     let mut app = app();
     let alt = Modifiers::ALT;
     tool_event(&mut app, ToolEvent::Down { x: 120.0, y: 30.0, pressure: 1.0 }, alt);
     tool_event(&mut app, ToolEvent::Up { x: 120.0, y: 30.0 }, alt);
-    assert_eq!(guides(&app), (vec![50.0, 120.0], vec![]), "the magenta horizontal guide is now vertical at x = 120");
+    assert_eq!(guides(&app), (vec![50.0, 30.0], vec![]), "the magenta horizontal guide is now vertical at x = 30");
     let g = &app.session.active().unwrap().doc.guides;
-    assert_eq!(g.color(true, 120.0), Some([0xff, 0x00, 0xff]));
+    assert_eq!(g.color(true, 30.0), Some([0xff, 0x00, 0xff]));
     assert_eq!(selected(&app), Some((true, 1)));
-    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Edit Guide"));
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Drag Guide"));
     app.session.undo();
     assert_eq!(guides(&app), (vec![50.0], vec![30.0]));
     app.ui.extras.lock_guides = true;
