@@ -88,10 +88,10 @@ fn neutral_new_layer_above_an_active_child_stays_inside_with_full_canvas_bounds(
 }
 
 #[test]
-fn collapsed_below_hidden_and_locked_neutral_placement_is_unchanged() {
-    // The Layers panel's Alt+click dialog places as the menu does (#20886): new_layer_footer_alt_click_tests.
+fn collapsed_footer_below_hidden_and_locked_neutral_placement_is_unchanged() {
     let cases = [
         (false, true, Locks::default(), json!({}), 1),
+        (true, true, Locks::default(), json!({(super::FOOTER_ORIGIN): true}), 1),
         (true, true, Locks::default(), json!({"position": "below"}), 0),
         (true, false, Locks::default(), json!({}), 1),
         (true, true, Locks { all: true, ..Default::default() }, json!({}), 1),

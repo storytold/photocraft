@@ -2,7 +2,7 @@
 //! does. Fixture, top to bottom: Out (top level), Artboard 2 holding A2in, Artboard 1 holding the
 //! group A1grp (with A1g), A1in and A1bg.
 
-use super::{CMD, FOOTER_ORIGIN};
+use super::{CMD, FOOTER_CTRL, FOOTER_ORIGIN};
 use crate::Session;
 use photocraft_doc::{Artboard, Layer, LayerContent, LayerId, Locks, PixelFormat, Rect};
 use serde_json::{Value, json};
@@ -130,8 +130,23 @@ fn ctrl_click_below_keeps_the_active_layer_anchor() {
 }
 
 #[test]
-fn a_neutral_filled_layer_on_an_active_open_artboard_goes_where_the_menu_puts_it() {
-    // Artboard 1 is off the canvas centre; the menu still puts the neutral layer at its top (#19648).
+fn ctrl_alt_click_keeps_the_active_layer_placement() {
+    // Not measured (Ctrl with Alt): the dialog still places as before #20886, beside the active
+    // layer, not the topmost selected one. Out then A1in: above A1in, inside Artboard 1.
+    let pick = |i: &Ids| vec![i.out, i.a1in];
+    let ctrl_alt = place(open, &pick, json!({(FOOTER_ORIGIN): true, (FOOTER_CTRL): true}));
+    let alt = place(open, &pick, json!({(FOOTER_ORIGIN): true}));
+    let (s, ids) = open();
+    let a1in = s.active().unwrap().doc.path_of(ids.a1in).unwrap();
+    assert_eq!(ctrl_alt[..ctrl_alt.len() - 1], a1in[..a1in.len() - 1], "on A1in's artboard");
+    assert_eq!(ctrl_alt.last().copied(), a1in.last().map(|k| k + 1), "directly above A1in");
+    assert_ne!(ctrl_alt, alt, "Alt alone follows the topmost selected layer");
+}
+
+#[test]
+fn a_neutral_filled_alt_click_layer_on_an_active_open_artboard_keeps_its_placement_above_it() {
+    // Not measured for Alt+click: the footer's neutral layer stays above the open, off-centre
+    // Artboard 1 at the top level, as before #20886; the menu puts it at the board's top (#19648).
     let pick = |i: &Ids| vec![i.a1];
     let params = |footer: bool| {
         let mut p = json!({"mode": "Overlay", "fillNeutral": true});
@@ -140,9 +155,13 @@ fn a_neutral_filled_layer_on_an_active_open_artboard_goes_where_the_menu_puts_it
         }
         p
     };
+    let (s, ids) = open();
+    let board = s.active().unwrap().doc.path_of(ids.a1).unwrap();
+    let footer = place_filled(pick, params(true));
+    assert_eq!(footer.len(), 1, "top level, outside every artboard");
+    assert_eq!(footer[0], board[0] + 1, "directly above Artboard 1");
     let menu = place_filled(pick, params(false));
-    assert_eq!(place_filled(pick, params(true)), menu);
-    assert_eq!(menu, [0, 3]);
+    assert!(menu.len() > 1 && menu[0] == board[0], "the menu still puts it inside Artboard 1");
 }
 
 fn place_filled(pick: impl Fn(&Ids) -> Vec<LayerId>, params: Value) -> Vec<usize> {
