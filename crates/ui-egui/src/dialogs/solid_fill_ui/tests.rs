@@ -7,7 +7,7 @@ use photocraft_doc::{Fill, LayerContent, LayerId};
 use serde_json::json;
 
 use super::*;
-use crate::color_picker_ui::{hex, rgb_hex, testing};
+use crate::color_picker_ui::{rgb_hex, testing};
 
 fn harness(ppp: f32) -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
     let mut s = photocraft_engine::Session::new();
