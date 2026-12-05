@@ -243,6 +243,42 @@ pub fn fill_handles(f: &Fill, frame: Rect) -> Option<([f32; 2], [f32; 2])> {
     }
 }
 
+/// A copied gradient axis, stored as endpoints relative to the source frame.
+#[derive(Clone, Copy, Debug)]
+pub struct GradientAxis {
+    start: [f32; 2],
+    end: [f32; 2],
+}
+
+impl GradientAxis {
+    /// Copy the axis without copying any of the gradient's ramp settings.
+    pub fn copy_from(fill: &Fill, frame: Rect) -> Option<Self> {
+        let (start, end) = fill_handles(fill, frame)?;
+        let (w, h) = frame_dims(frame);
+        let normalize = |p: [f32; 2]| {
+            [(p[0] - frame.x0 as f32) / w, (p[1] - frame.y0 as f32) / h]
+        };
+        Some(Self { start: normalize(start), end: normalize(end) })
+    }
+
+    /// Paste the axis into `frame`, changing only the target gradient's geometry.
+    /// Returns false if the target is not a gradient fill.
+    pub fn paste_into(&self, fill: &mut Fill, frame: Rect) -> bool {
+        let Fill::Gradient { style, angle, scale, offset, .. } = fill else { return false };
+        let (w, h) = frame_dims(frame);
+        let to_document = |p: [f32; 2]| {
+            [frame.x0 as f32 + p[0] * w, frame.y0 as f32 + p[1] * h]
+        };
+        let (new_angle, new_scale, new_offset) = from_handles(
+            *style, to_document(self.start), to_document(self.end), frame, *angle,
+        );
+        *angle = new_angle;
+        *scale = new_scale;
+        *offset = new_offset;
+        true
+    }
+}
+
 /// Angle (degrees), scale and centre offset that put a gradient's start and end points at
 /// `from` and `to` in `frame` (inverse of [`handles`]). A zero-length drag keeps the direction
 /// of `fallback_angle`.
@@ -335,6 +371,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn copied_axis_scales_with_the_target_frame_without_copying_the_ramp() {
+        let source_frame = Rect::new(0, 0, 100, 50);
+        let (angle, scale, offset) = from_handles(
+            GradientStyle::Linear, [10.0, 10.0], [80.0, 40.0], source_frame, 0.0,
+        );
+        let mut source = Fill::gradient(
+            vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], angle, scale, GradientStyle::Linear, false,
+        );
+        let Fill::Gradient { offset: source_offset, .. } = &mut source else { unreachable!() };
+        *source_offset = offset;
+        let axis = GradientAxis::copy_from(&source, source_frame).unwrap();
+
+        let target_frame = Rect::new(300, 20, 500, 170);
+        let target_stops = vec![(0.0, Color::WHITE), (1.0, Color::BLACK)];
+        let target_opacity = vec![(0.0, 0.8), (1.0, 0.3)];
+        let mut target = Fill::gradient(target_stops.clone(), 0.0, 1.0, GradientStyle::Linear, true);
+        let Fill::Gradient { opacity_stops, midpoints, .. } = &mut target else { unreachable!() };
+        *opacity_stops = target_opacity.clone();
+        *midpoints = vec![0.25];
+
+        assert!(axis.paste_into(&mut target, target_frame));
+        let (start, end) = fill_handles(&target, target_frame).unwrap();
+        for (actual, expected) in [(start, [320.0, 50.0]), (end, [460.0, 140.0])] {
+            assert!((actual[0] - expected[0]).hypot(actual[1] - expected[1]) <= 0.01,
+                "expected {expected:?}, got {actual:?}");
+        }
+        let Fill::Gradient { stops, opacity_stops, midpoints, reverse, .. } = target else { unreachable!() };
+        assert_eq!(stops, target_stops);
+        assert_eq!(opacity_stops, target_opacity);
+        assert_eq!(midpoints, vec![0.25]);
+        assert!(reverse);
     }
 
     #[test]
