@@ -5,7 +5,7 @@ use super::*;
 use photocraft_doc::LayerId;
 
 fn session(texts: &[&str]) -> (Session, Vec<LayerId>) {
-    let mut s = Session::new();
+    let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 64, "depth": 8})).unwrap();
     let ids = texts.iter().map(|text| LayerId(s.execute("type.create", json!({"text": text, "x": 2, "y": 12})).unwrap()["layer"].as_u64().unwrap())).collect();
     (s, ids)

@@ -8,7 +8,7 @@ mod hidden_tests;
 
 // ------------------------------------------------------------------ Find and Replace Text
 
-/// The history state of every replacement, as in Photoshop. The window passes one `coalesce` key
+/// The history state of every replacement, as in the reference application. The window passes one `coalesce` key
 /// per session, so all its replacements share one state.
 const HISTORY_NAME: &str = "Find Replace";
 
