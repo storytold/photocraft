@@ -1,4 +1,5 @@
-//! #17745: an ordinary double-click on the already-active Paint Bucket opens its checked group.
+//! #17745: an ordinary double-click on a tool's toolbar button opens its group's flyout with that tool checked; a single
+//! click on the active tool opens nothing.
 
 use super::*;
 use egui::accesskit::{Role, Toggled};
@@ -61,31 +62,34 @@ fn an_active_bucket_single_click_stays_closed_and_double_click_opens_its_checked
     assert_eq!(h.state().ui.views[0], view);
 }
 
+/// The reference application opens the group also when the double-click's first click selects the tool.
 #[test]
-fn a_pair_that_starts_on_an_inactive_bucket_does_not_open_the_group() {
+fn a_double_click_on_an_inactive_bucket_selects_it_and_opens_its_group() {
     let mut h = harness(Tool::Move);
     let at = slot(&h, "Paint Bucket Tool");
     click(&mut h, at, PointerButton::Primary, Modifiers::NONE);
     assert_eq!(h.state().ui.tool, Tool::PaintBucket);
-    click(&mut h, at, PointerButton::Primary, Modifiers::NONE);
-    h.run_steps(4);
-    assert!(rows(&h).is_empty(), "the first selection does not turn an unmeasured inactive pair into an active pair");
-    h.run_steps(60);
-    click(&mut h, at, PointerButton::Primary, Modifiers::NONE);
+    assert!(rows(&h).is_empty(), "the selecting click opens nothing");
     click(&mut h, at, PointerButton::Primary, Modifiers::NONE);
     h.run_steps(4);
     assert_bucket_group(&h);
 }
 
+/// Every group takes the gesture, a one-tool slot (Zoom) with a one-row flyout, and Zoom keeps its 100 % action.
 #[test]
-fn other_active_groups_and_modified_bucket_pairs_do_not_gain_the_new_gesture() {
-    for (tool, label) in [(Tool::Gradient, "Gradient Tool"), (Tool::Rectangle, "Rectangle Tool")] {
+fn other_groups_open_on_a_double_click_and_modified_pairs_do_not() {
+    for (tool, label) in [(Tool::Gradient, "Gradient Tool"), (Tool::Rectangle, "Rectangle Tool"), (Tool::Zoom, "Zoom Tool")] {
         let mut h = harness(tool);
         let at = slot(&h, label);
         click(&mut h, at, PointerButton::Primary, Modifiers::NONE);
         click(&mut h, at, PointerButton::Primary, Modifiers::NONE);
         h.run_steps(4);
-        assert!(rows(&h).is_empty(), "{label}: unmeasured groups keep their behavior");
+        let rows = rows(&h);
+        let checked: Vec<_> = rows.iter().filter(|(_, on)| *on == Some(Toggled::True)).map(|(name, _)| name.as_str()).collect();
+        assert_eq!(checked, [label], "{label}: the group opens with the tool checked");
+        if tool == Tool::Zoom {
+            assert_eq!(rows.len(), 1, "Zoom stands alone in its slot");
+        }
     }
     for modifiers in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::COMMAND, Modifiers::ALT] {
         let mut h = harness(Tool::PaintBucket);
