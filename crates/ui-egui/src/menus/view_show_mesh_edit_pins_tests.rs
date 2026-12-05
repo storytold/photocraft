@@ -65,24 +65,55 @@ fn menu_mesh_reaches_an_open_pin_warp() {
     assert!(!app.distort.puppet.as_ref().unwrap().warp.show_mesh());
 }
 
-#[test]
-fn edit_pins_off_skips_blur_overlay() {
+fn blur_dialog_app() -> Box<PhotocraftApp> {
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
 
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     crate::filter_dialog::open(&mut app, COMMAND).unwrap();
     assert!(app.framework.dialogs.get::<HostedParamDialog>().is_some());
+    app
+}
 
+/// Whether the overlay's gate lets a pass through, and that a pass with the gate shut leaves the dialog as it was.
+#[test]
+fn edit_pins_off_hides_blur_pins_and_on_shows_them() {
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+
+    let mut app = blur_dialog_app();
+    app.ui.view.extras = true;
+    app.ui.view.show.edit_pins = true;
+    assert!(blur_pins::pins_shown(&app));
+    app.ui.view.show.edit_pins = false;
+    assert!(!blur_pins::pins_shown(&app), "Edit Pins off hides the pins");
+
+    // A pass over the open dialog with Edit Pins off draws and changes nothing.
     let ctx = app.ctx().clone();
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
-    app.ui.view.extras = true;
-    app.ui.view.show.edit_pins = false;
-    assert!(!app.ui.view.shows(app.ui.view.show.edit_pins));
-    // Gate returns before drawing; the dialog stays open with its fields untouched.
-    ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| blur_pins::overlay(&mut app, ui, rect)).textures_delta.clear();
-    assert!(app.framework.dialogs.get::<HostedParamDialog>().is_some());
+    let before = app.framework.dialogs.get::<HostedParamDialog>().map(|d| d.fields().clone());
+    crate::testing::run_ui(&ctx, egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| blur_pins::overlay(&mut app, ui, rect));
+    assert_eq!(app.framework.dialogs.get::<HostedParamDialog>().map(|d| d.fields().clone()), before);
+}
 
+/// Show Extras is a separate switch: with it off the pins stay (the gate the PR first used, `View::shows`, hid them).
+#[test]
+fn show_extras_off_does_not_hide_blur_pins() {
+    let mut app = blur_dialog_app();
     app.ui.view.show.edit_pins = true;
-    assert!(app.ui.view.shows(app.ui.view.show.edit_pins));
+    app.ui.view.extras = false;
+    assert!(blur_pins::pins_shown(&app), "Show Extras off hid the pins, which only Edit Pins does");
+    app.ui.view.extras = true;
+    assert!(blur_pins::pins_shown(&app));
+}
+
+#[test]
+fn turning_mesh_on_from_the_options_bar_leaves_show_extras_alone() {
+    let mut app = paint_app();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx, "edit.puppetWarp").unwrap();
+    control(&mut app, &json!({"showMesh": false})).unwrap();
+    app.ui.view.extras = false;
+    control(&mut app, &json!({"showMesh": true})).unwrap();
+    assert!(app.ui.view.show.mesh);
+    assert!(!app.ui.view.extras);
 }

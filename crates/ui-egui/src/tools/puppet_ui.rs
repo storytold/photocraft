@@ -298,9 +298,6 @@ fn apply_edit(app: &mut PhotocraftApp, edit: PinEdit) -> Result<(), String> {
         && let Some(on) = mesh
     {
         app.ui.view.show.mesh = on;
-        if on {
-            app.ui.view.extras = true;
-        }
     }
     result
 }
