@@ -253,6 +253,7 @@ fn spawn(doc: Arc<Document>, layer: Option<LayerId>, all_layers: bool, px: [i32;
 /// survives brush hovers), and the brush's is never kept. Only a Manual Refresh analysis is put
 /// aside: an Auto Refresh finder is dropped, as a tool switch drops it.
 fn trade(app: &mut PhotocraftApp, brush: bool) {
+    drop_stale_kept(app);
     if app.object_finder.as_ref().is_some_and(|f| f.brush == brush) {
         return;
     }
@@ -265,15 +266,19 @@ fn trade(app: &mut PhotocraftApp, brush: bool) {
     }
 }
 
-/// Drops the preview. Auto Refresh forgets the finder; Manual Refresh keeps the analysed
-/// pixels so the pointer leaving or a tool switch doesn't lose them.
-fn idle(app: &mut PhotocraftApp) {
-    // The analysis put aside for Object Selection goes once it can't come back: Auto Refresh, or its
-    // document closed.
+/// Drops the analysis put aside for Object Selection once it can't come back: Auto Refresh, or its
+/// document closed. Runs before [`trade`] could restore it and on every idle pass.
+fn drop_stale_kept(app: &mut PhotocraftApp) {
     let manual = app.ui.tool_options.object_finder_mode == ObjectFinderMode::Manual;
     if app.object_finder_kept.as_ref().is_some_and(|f| !manual || !app.session.documents().iter().any(|st| st.doc.id == f.doc)) {
         app.object_finder_kept = None;
     }
+}
+
+/// Drops the preview. Auto Refresh forgets the finder; Manual Refresh keeps the analysed
+/// pixels so the pointer leaving or a tool switch doesn't lose them.
+fn idle(app: &mut PhotocraftApp) {
+    drop_stale_kept(app);
     // Object Selection's own setting, whatever tool is active now: a switch away from it keeps
     // its Manual Refresh analysis. The Adjustment Brush's finder is never kept.
     if app.ui.tool_options.object_finder_mode == ObjectFinderMode::Manual
