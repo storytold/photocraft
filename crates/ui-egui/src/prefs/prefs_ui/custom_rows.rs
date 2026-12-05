@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use super::fields::{PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
+use super::fields::{NOTIFICATIONS_INTRO, PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
 use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
@@ -126,6 +126,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
             "tools.tabletInput" => tablet_input_row(ui, draft),
+            // The Notifications page's intro line (#17388): one caption, no control and no second label.
+            NOTIFICATIONS_INTRO => help(ui, "Set your notification preferences."),
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),

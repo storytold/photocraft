@@ -101,18 +101,25 @@ fn visible_rows(app: &PhotocraftApp, page: &str) -> Vec<(String, Option<String>)
     })
 }
 
-/// The texts the last frame painted, with each one's laid-out rect.
-fn painted_texts(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, egui::Rect)> {
-    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+/// The texts a viewer actually SEES in the last frame: painted with a non-empty galley and lying
+/// fully inside their clip rect. A shape that is painted but clipped away is not on screen.
+fn visible_texts(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, egui::Rect)> {
+    fn collect(clip: egui::Rect, shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match shape {
-            egui::Shape::Text(text) => out.push((text.galley.text().trim_end_matches(':').to_owned(), text.galley.rect.translate(text.pos.to_vec2()))),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
-            egui::Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).for_each(|shape| collect(shape, out)),
+            egui::Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                let label = text.galley.text().trim_end_matches(':').trim().to_owned();
+                if !label.is_empty() && clip.contains_rect(rect) {
+                    out.push((label, rect));
+                }
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(clip, shape, out)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| collect(clip.intersect(clipped.clip_rect), &clipped.shape, out)),
             _ => {}
         }
     }
     let mut out = Vec::new();
-    h.output().shapes.iter().for_each(|clipped| collect(&clipped.shape, &mut out));
+    h.output().shapes.iter().for_each(|clipped| collect(clipped.clip_rect, &clipped.shape, &mut out));
     out
 }
 
@@ -221,13 +228,14 @@ fn prev_and_next_step_over_the_notifications_page() {
 // --- the page's rows ----------------------------------------------------------------------------
 
 /// The page shows top to bottom: the intro line, the System alerts info row and its description, and
-/// the Tooltips check box and its description; every line is painted once.
+/// the Tooltips check box and its description; every line is painted once. The intro must be text a
+/// viewer SEES (inside its clip rect), not merely a shape in the frame (#17388).
 #[test]
 fn the_page_shows_its_three_rows_in_order() {
     let (app, files) = app_with_json(&json!({}));
     drop(app);
     let h = prefs_harness(&files, "notifications");
-    let texts = painted_texts(&h);
+    let texts = visible_texts(&h);
     let top = |wanted: &str| texts.iter().find(|(text, _)| text == wanted).map(|(_, rect)| rect.top()).unwrap_or_else(|| panic!("{wanted:?} is painted"));
     let order = [
         "Set your notification preferences.",
@@ -239,6 +247,7 @@ fn the_page_shows_its_three_rows_in_order() {
     let tops: Vec<f32> = order.iter().map(|line| top(line)).collect();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "top to bottom {order:?}: {tops:?}");
     assert_eq!(texts.iter().filter(|(text, _)| text == "Tooltips").count(), 1, "Tooltips is labelled once");
+    assert_eq!(texts.iter().filter(|(text, _)| text == "Set your notification preferences.").count(), 1, "the intro line is painted once, not label plus help");
 }
 
 /// The System alerts row carries no control: the page holds exactly one check box, Tooltips, and

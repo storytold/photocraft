@@ -272,7 +272,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
     // The intro and the System alerts row have no setting behind them, so the window draws their label and
     // description and no control; quiet mode and its children come with their own items.
-    tweak(&mut rules, NOTIFICATIONS_INTRO, |r| r.label("Set your notification preferences.").group("Notifications").custom());
+    tweak(&mut rules, NOTIFICATIONS_INTRO, |r| r.label("Set your notification preferences.").group("Notifications").custom_rows());
     tweak(&mut rules, NOTIFICATIONS_SYSTEM_ALERTS, |r| {
         r.label("System alerts (always active)")
             .help("Error messages, legal consent requests and other messages the app needs.")
