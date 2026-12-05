@@ -17,6 +17,7 @@ struct Desktop {
     minimized: Option<ViewportId>,
     reject_focus: bool,
     pointer_press: Option<ViewportId>,
+    pointer_position: Option<Pos2>,
     pointer_keeps_native_focus: bool,
     time: f64,
 }
@@ -90,7 +91,7 @@ impl Desktop {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             focused,
             events: if pressed {
-                let pos = Pos2::new(80.0, 10.0);
+                let pos = shared.borrow().pointer_position.unwrap_or(Pos2::new(80.0, 10.0));
                 vec![
                     egui::Event::PointerMoved(pos),
                     egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
@@ -363,4 +364,31 @@ fn a_pointer_selection_cancels_an_unacknowledged_return() {
     steps(&mut h, &desktop, 8);
     assert_eq!(h.state().session.active().unwrap().doc.id, chosen, "a later timeout cannot choose the physically focused document");
     assert!(desktop.borrow().raised.is_empty());
+}
+
+#[test]
+fn sampling_during_a_pending_return_cancels_restoration_but_defers_activation() {
+    let (mut h, desktop) = floating_pair();
+    let active = start_unacknowledged_return(&mut h, &desktop, 0);
+    let source = h.state().session.documents().iter().position(|state| state.doc.id != active).unwrap();
+    let source_id = h.state().session.documents()[source].doc.id;
+    let window = h.state().ui.document_windows.floating.iter().find(|(group, _)| group.shown == Some(source_id)).unwrap().0.id;
+    let viewport = desktop.borrow().windows.iter().find(|(_, id, _)| *id == window).unwrap().0;
+    let host = CanvasHost { idx: source, window: Some(window) };
+    let at = ToolHost::shown_space(&h.ctx, host.canvas_id()).unwrap().view.rect.center();
+    h.state_mut().ui.tool = crate::state::Tool::Eyedropper;
+    {
+        let mut desktop = desktop.borrow_mut();
+        desktop.pointer_keeps_native_focus = true;
+        desktop.pointer_position = Some(at);
+        desktop.pointer_press = Some(viewport);
+        desktop.raised.clear();
+    }
+    steps(&mut h, &desktop, 1);
+    assert!(h.ctx.data(|data| data.get_temp::<ScreenModeReturn>(egui::Id::unique("screen mode floating document return"))).is_none());
+    assert_eq!(h.state().session.active().unwrap().doc.id, active, "sampling keeps the original painting target");
+    let deferred = h.ctx.data(|data| data.get_temp::<DeferredActivation>(deferred_activation_key())).expect("the sampled window defers activation");
+    assert_eq!(deferred.window, window);
+    assert_eq!(deferred.viewport, viewport);
+    assert!(desktop.borrow().raised.is_empty(), "a cancelled return must not focus its old target");
 }
