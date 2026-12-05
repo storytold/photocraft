@@ -844,10 +844,8 @@ fn psd_placed_layer_renders_from_lnk2_data() {
     assert_eq!(c.rgba(23, 15), [1.0, 0.0, 0.0, 1.0], "left half red, from the source");
     assert_eq!(c.rgba(37, 15), [0.0, 1.0, 0.0, 1.0]);
     assert!(active_smart(&s).psd_raw.is_some(), "filters alone keep the placed-layer block");
-    // Embedding resolves the lnk2 data.
-    assert!(s.is_enabled("layer.smartObjects.convertToEmbedded"));
-    s.execute("layer.smartObjects.convertToEmbedded", json!({})).unwrap();
-    assert!(matches!(active_smart(&s).source, SmartSource::Embedded { ref file_name, .. } if file_name == "in.png"));
+    // The lnk2 file is embedded in the document already: there is nothing to embed (#18653).
+    assert!(!s.is_enabled("layer.smartObjects.convertToEmbedded"));
 }
 
 #[test]

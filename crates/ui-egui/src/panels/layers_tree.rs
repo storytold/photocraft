@@ -193,6 +193,9 @@ pub(crate) struct PhotoLayers {
     empty: Option<Arc<HashSet<LayerId>>>,
     /// The missing linked files, while the filter is Smart Object.
     missing: HashSet<String>,
+    /// The files embedded in an opened PSD, while the filter is Smart Object: PSD import keeps
+    /// their uuids as `Linked` paths ([`photocraft_io::linked::embedded_uuids`]).
+    psd_embedded: HashSet<String>,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
@@ -206,6 +209,7 @@ impl PhotoLayers {
             _ => None,
         };
         let missing = if filter.by == FilterBy::SmartObject { app.session.missing_links() } else { HashSet::new() };
+        let psd_embedded = if filter.by == FilterBy::SmartObject { photocraft_io::linked::embedded_uuids(&st.doc.metadata) } else { HashSet::new() };
         let ui = &app.ui;
         let target = edit_target(app, st);
         Self {
@@ -229,6 +233,7 @@ impl PhotoLayers {
             working_text: working_text(app),
             empty,
             missing,
+            psd_embedded,
             foreign_drag,
             picked,
         }
@@ -403,6 +408,8 @@ impl LayerTree for PhotoLayers {
             }
             FilterBy::SmartObject => match &l.content {
                 LayerContent::Smart(sm) => filter.smart.iter().any(|k| match (k, &sm.source) {
+                    (SmartKind::Embedded, photocraft_doc::SmartSource::Linked { path }) => self.psd_embedded.contains(path),
+                    (_, photocraft_doc::SmartSource::Linked { path }) if self.psd_embedded.contains(path) => false,
                     (SmartKind::Linked, photocraft_doc::SmartSource::Linked { path }) => !self.missing.contains(path),
                     (SmartKind::Missing, photocraft_doc::SmartSource::Linked { path }) => self.missing.contains(path),
                     (SmartKind::Embedded, photocraft_doc::SmartSource::Embedded { .. }) => true,
