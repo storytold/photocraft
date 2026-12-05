@@ -202,7 +202,8 @@ pub fn history_brush_greyed_modes(mode: photocraft_color::ColorMode) -> &'static
     }
 }
 
-pub(super) fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
+/// Check the mode of a History Brush stroke, including the Eraser's Erase to History exception.
+pub fn history_mode(s: &Session, p: &Value) -> Result<BlendMode> {
     const CMD: &str = "paint.historyBrush";
     let mode = blend_param(p, CMD)?;
     if !flag(p, "eraseToHistory", false)
