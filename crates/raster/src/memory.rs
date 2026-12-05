@@ -63,6 +63,16 @@ pub fn budgets(policy: Policy, sample: Snapshot, resident_tiles: u64) -> Budgets
     Budgets { process_ceiling_bytes: ceiling, effective_process_bytes: effective, tile_bytes: tiles, transient_bytes: transient }
 }
 
+/// The total [`budgets`] sizes its percent ceiling and system headroom from. Under a memory
+/// cgroup tighter than the host, the host's installed memory is the wrong base: 5% of a 64 GiB
+/// host is more than a 1.5 GiB container can use, which left a 1 MiB budget that refused a
+/// filter on a 200x200 image (#18045). The process can reach at most what it holds plus what
+/// the cgroup still allows (`cgroup_room`), even when the host's own available memory is lower;
+/// without a readable finite cgroup limit the host total is kept.
+pub fn reachable_total(host_total: u64, process_resident: u64, cgroup_room: Option<u64>) -> u64 {
+    cgroup_room.map_or(host_total, |room| host_total.min(process_resident.saturating_add(room)))
+}
+
 static POLICY: Mutex<Policy> = Mutex::new(Policy { percent: None, absolute_bytes: 8 << 30 });
 static CURRENT: Mutex<(Snapshot, Budgets)> = Mutex::new((
     Snapshot { total_bytes: 0, available_bytes: 0, process_resident_bytes: 0, process_virtual_bytes: 0 },
@@ -88,14 +98,15 @@ pub fn measure() -> Snapshot {
     // The shared detector bounds host memory by the process's cgroup and, on macOS, counts only
     // reclaimable pages. A constraint it could not read keeps the host figure here: the tile
     // budget only decides what to spill, and a fail-closed zero would stall every operation.
-    let available = match system::current() {
-        system::SystemMemory { available_ram: Some(ram), constraint_unreadable: false, .. } => ram,
-        _ => s.available_memory(),
+    let (available, cgroup_room) = match system::current() {
+        system::SystemMemory { available_ram: Some(ram), constraint_unreadable: false, cgroup_room, .. } => (ram, cgroup_room),
+        _ => (s.available_memory(), None),
     };
+    let resident = s.process(pid).map_or(0, |p| p.memory());
     Snapshot {
-        total_bytes: s.total_memory(),
+        total_bytes: reachable_total(s.total_memory(), resident, cgroup_room),
         available_bytes: available,
-        process_resident_bytes: s.process(pid).map_or(0, |p| p.memory()),
+        process_resident_bytes: resident,
         process_virtual_bytes: s.process(pid).map_or(0, |p| p.virtual_memory()),
     }
 }
@@ -233,6 +244,47 @@ mod tests {
         assert!(b.process_ceiling_bytes > 57 << 30);
         assert!(b.effective_process_bytes < 30 << 30);
         assert!(b.tile_bytes + (5 << 30) + b.transient_bytes <= b.effective_process_bytes);
+    }
+    /// #18045: a 1.5 GiB container on a 64 GiB host. Sizing the headroom from the host's total
+    /// (3.2 GiB) left a 1 MiB budget, below what a filter needs on a 200x200 image.
+    #[test]
+    fn a_small_container_on_a_large_host_admits_a_small_filter() {
+        let (host, available, resident) = (64u64 << 30, 1400 * MIB, 60 * MIB);
+        // A filter's working set on a 200x200 RGBA image: three float result buffers.
+        let filter = 200 * 200 * 4 * 4 * 3;
+        for policy in [Policy::default(), Policy { percent: Some(70), absolute_bytes: 8 << 30 }] {
+            let s = Snapshot {
+                total_bytes: reachable_total(host, resident, Some(available)),
+                available_bytes: available,
+                process_resident_bytes: resident,
+                process_virtual_bytes: 0,
+            };
+            let b = budgets(policy, s, 0);
+            assert!(b.transient_bytes >= filter, "{policy:?}: {b:?}");
+            assert!(b.effective_process_bytes <= resident + available, "never more than the cgroup allows: {b:?}");
+        }
+        // Without a cgroup the host's total still sizes the headroom.
+        assert_eq!(reachable_total(host, resident, None), host);
+        assert_eq!(reachable_total(1 << 30, 0, Some(4 << 30)), 1 << 30, "never above the host");
+        assert_eq!(reachable_total(u64::MAX, u64::MAX, Some(u64::MAX)), u64::MAX);
+    }
+    /// The CodeRabbit case on #18249: a 512 MiB container using 60 MiB on a 64 GiB host whose
+    /// own `MemAvailable` (400 MiB) is below the container's remaining 452 MiB. The host's
+    /// figure then supplies available RAM, but the container still caps what the process can
+    /// reach, so the host's total must not size the headroom.
+    #[test]
+    fn a_container_under_host_memory_pressure_admits_a_small_filter() {
+        let (host, host_available, cgroup_room, resident) = (64u64 << 30, 400 * MIB, 452 * MIB, 60 * MIB);
+        let filter = 200 * 200 * 4 * 4 * 3;
+        let s = Snapshot {
+            total_bytes: reachable_total(host, resident, Some(cgroup_room)),
+            available_bytes: host_available,
+            process_resident_bytes: resident,
+            process_virtual_bytes: 0,
+        };
+        let b = budgets(Policy::default(), s, 0);
+        assert!(b.transient_bytes >= filter, "{b:?}");
+        assert!(b.effective_process_bytes <= resident + host_available, "never more than the host has free: {b:?}");
     }
     #[test]
     fn old_absolute_setting_and_missing_measurements_work() {
