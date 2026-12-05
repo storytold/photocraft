@@ -84,6 +84,13 @@ pub(crate) fn moving_set(app: &PhotocraftApp) -> Vec<LayerId> {
     set
 }
 
+/// The Single Row and Single Column Marquee select the line under the pointer: the selection's edges are no target,
+/// or a click on the last selected line would land on the line beside it (#18173). Their press inside the selection
+/// and the selection drag already leave the selection out.
+fn line_marquee(app: &PhotocraftApp) -> bool {
+    matches!(app.ui.tool, Tool::SingleRowMarquee | Tool::SingleColumnMarquee)
+}
+
 /// View › Snap To and View › Show › Smart Guides.
 fn options(app: &PhotocraftApp) -> SnapOptions {
     let st = &app.ui.view.snap_to;
@@ -94,7 +101,7 @@ fn options(app: &PhotocraftApp) -> SnapOptions {
     o.grid = st.grid && e.grid;
     o.layers = st.layers;
     o.document_bounds = st.document_bounds;
-    o.selection = !selection_moves(app);
+    o.selection = !selection_moves(app) && !line_marquee(app);
     o.smart_guides = app.ui.view.shows(app.ui.view.show.smart_guides);
     o
 }
@@ -209,3 +216,7 @@ pub(crate) fn smart_guide_color(app: &PhotocraftApp) -> Option<DataColor> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../single_line_marquee_snap_tests.rs"]
+mod single_line_marquee_snap_tests;
