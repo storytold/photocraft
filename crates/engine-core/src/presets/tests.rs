@@ -786,3 +786,120 @@ fn nested_preset_commands_answer_to_the_authorization_gate() {
     super::call(&mut s, "select.all", json!({})).unwrap();
     assert!(s.active().unwrap().doc.selection.is_some());
 }
+
+// ------------------------------------------------------------------ settings file (#20819)
+
+/// The built-in libraries stay out of the settings file, which every launch reads twice.
+#[test]
+fn the_settings_file_leaves_out_built_in_libraries() {
+    let s = crate::session();
+    let saved = s.saved_prefs().presets;
+    for key in ["gradients", "styles", "shapes", "pattern_groups", "tool_presets", "swatches"] {
+        assert!(saved.get(key).is_none_or(Value::is_null), "built-in `{key}` written");
+    }
+    assert!(s.presets().to_json(&s)["shapes"].is_array(), "the full JSON keeps them");
+}
+
+#[test]
+fn a_changed_library_is_written_to_the_settings_file_and_restored() {
+    let mut s = crate::session();
+    s.presets_mut().shapes.clear();
+    let saved = s.saved_prefs();
+    assert!(saved.presets["shapes"].is_array());
+    let mut next = crate::session();
+    next.set_saved_prefs(saved);
+    assert!(next.presets().shapes.is_empty());
+    assert_eq!(next.presets().styles, crate::session().presets().styles);
+}
+
+/// Another instance reset its libraries (or the file never had them): they load as the built-in
+/// sets, not as what this session held.
+#[test]
+fn a_library_the_settings_file_leaves_out_loads_as_the_built_in_set() {
+    let fresh = crate::session().saved_prefs();
+    let mut s = crate::session();
+    s.presets_mut().shapes.clear();
+    s.presets_mut().gradients.clear();
+    s.set_saved_prefs(fresh);
+    assert_eq!(s.presets().shapes, crate::session().presets().shapes);
+    assert_eq!(s.presets().gradients, crate::session().presets().gradients);
+}
+
+/// The settings store compares what it loaded from the file with what the session hands it: a null
+/// the file can't hold would make them differ and every launch rewrite an unchanged file.
+#[test]
+fn the_saved_presets_hold_no_null() {
+    fn has_null(v: &Value) -> bool {
+        match v {
+            Value::Null => true,
+            Value::Array(items) => items.iter().any(has_null),
+            Value::Object(m) => m.values().any(has_null),
+            _ => false,
+        }
+    }
+    assert!(!has_null(&crate::session().saved_prefs().presets));
+}
+
+/// A file an older version wrote, with the built-in libraries spelled out.
+#[cfg(not(target_arch = "wasm32"))]
+fn spelled_out_file(dir: &std::path::Path) {
+    let old = crate::session();
+    let mut spelled_out = old.saved_prefs();
+    spelled_out.presets = old.presets().to_json(&old);
+    crate::prefs::strip_nulls(&mut spelled_out.presets);
+    let mut writer = craft::settings::SettingsStore::open_with(crate::prefs::store_options(Some(dir))).0;
+    writer.update(|p| *p = spelled_out);
+    writer.flush().expect("the old file is written");
+}
+
+/// A launch on a store: the session takes the store's values, then the store the session's form.
+#[cfg(not(target_arch = "wasm32"))]
+fn launch(store: &mut craft::settings::SettingsStore<crate::prefs::SavedPrefs>) -> crate::Session {
+    let mut s = crate::session();
+    s.set_saved_prefs(store.get().clone());
+    crate::prefs::settle_loaded(store, &s);
+    s
+}
+
+/// One instance: the spelled-out file takes the new form at its next save.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_spelled_out_file_takes_the_new_form_at_its_next_save() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    spelled_out_file(dir.path());
+    let open = || craft::settings::SettingsStore::open_with(crate::prefs::store_options(Some(dir.path()))).0;
+    let mut store = open();
+    assert!(store.get().presets.get("shapes").is_some(), "the old file spells the shapes out");
+    let mut s = launch(&mut store);
+    assert!(!store.is_dirty(), "settling writes nothing");
+    s.prefs.edit(|p| p.general.beep_when_done = !p.general.beep_when_done);
+    store.update(|p| *p = s.saved_prefs());
+    store.flush().expect("saved");
+    let reread = open();
+    assert!(reread.get().presets.get("shapes").is_none(), "the built-in shapes left the file");
+    assert_eq!(reread.get().prefs.general.beep_when_done, s.prefs().general.beep_when_done);
+}
+
+/// Two instances open a spelled-out file. B launches, changes its shapes and saves; only then does
+/// A launch and save an unrelated preference. A's save keeps B's shapes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn settling_at_launch_keeps_another_instances_library_change() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    spelled_out_file(dir.path());
+    let open = || craft::settings::SettingsStore::open_with(crate::prefs::store_options(Some(dir.path()))).0;
+    let (mut a, mut b) = (open(), open());
+    let mut sb = launch(&mut b);
+    sb.presets_mut().shapes.clear();
+    b.update(|p| *p = sb.saved_prefs());
+    b.flush().expect("b saves its shapes");
+    let mut sa = launch(&mut a);
+    sa.prefs.edit(|p| p.general.beep_when_done = !p.general.beep_when_done);
+    a.update(|p| *p = sa.saved_prefs());
+    a.flush().expect("a saves an unrelated preference");
+
+    let mut after = crate::session();
+    after.set_saved_prefs(open().get().clone());
+    assert!(after.presets().shapes.is_empty(), "b's shapes survive a's save");
+    assert_ne!(after.prefs().general.beep_when_done, crate::session().prefs().general.beep_when_done, "and so does a's preference");
+}
