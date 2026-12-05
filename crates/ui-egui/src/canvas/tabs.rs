@@ -174,7 +174,7 @@ fn reorder(app: &mut PhotocraftApp, ctx: &egui::Context, moved: &[DocTab], befor
 }
 
 /// Runs a tab command through the menus' guarded path; a refusal goes to the status line.
-fn run(app: &mut PhotocraftApp, ctx: &egui::Context, id: &'static str, params: serde_json::Value) {
+pub(super) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, id: &'static str, params: serde_json::Value) {
     if let Err(e) = crate::menus::invoke(app, ctx, id, params) {
         app.ui.status = e;
         app.ui.status_error = true;
@@ -184,10 +184,23 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, id: &'static str, params: s
 /// The tab menu for the document a right click (or the menu key) named, at the place the request gave. It closes
 /// when an entry runs, when it is dismissed and when its document is gone.
 fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, strip: &Response) {
-    let Some((id, at)) = cx.keep::<TabMenu>().0 else { return };
+    if let Some((command, params)) = pick_tab_menu(app, ui, cx, strip) {
+        run(app, ui.ctx(), command, params);
+    }
+}
+
+/// Opens the tab menu of the strip in `cx`'s body for document `id` at `at`, as a right click on its tab does.
+pub(super) fn open_tab_menu(cx: &mut BodyCx<'_>, id: DocId, at: Pos2) {
+    cx.keep::<TabMenu>().0 = Some((id, at));
+}
+
+/// Shows the tab menu open in `cx`'s body, if any, and returns the command and parameters of the entry picked, for
+/// the caller to run: a floating window's tab row runs it once every window drew, as it applies the row.
+pub(super) fn pick_tab_menu(app: &PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, strip: &Response) -> Option<(&'static str, serde_json::Value)> {
+    let (id, at) = cx.keep::<TabMenu>().0?;
     let Some(index) = document_index(app, id) else {
         cx.keep::<TabMenu>().0 = None;
-        return;
+        return None;
     };
     let count = app.session.documents().len();
     let has_path = app.session.documents()[index].path.is_some();
@@ -205,9 +218,7 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, str
     if !open || picked.is_some() {
         cx.keep::<TabMenu>().0 = None;
     }
-    if let Some((_, command, params, _)) = picked.and_then(|row| items.into_iter().nth(row)) {
-        run(app, ui.ctx(), command, params);
-    }
+    picked.and_then(|row| items.into_iter().nth(row)).map(|(_, command, params, _)| (command, params))
 }
 
 /// Rows of the document tab menu after which a separator is drawn: after Move to New Window and

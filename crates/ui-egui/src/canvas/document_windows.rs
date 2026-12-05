@@ -9,7 +9,7 @@ use craft::ui::canvas::ToolHost;
 use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
 use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::{DocumentWindow, ScreenMode, Title, TitleBar, Wrapped};
-use craft::ui::tabs::{DocumentTab, DocumentTabs};
+use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent, DocumentTabsOutput};
 use craft::window::policy::Frame;
 use egui::{Rect, Vec2, vec2};
 use photocraft_doc::DocId;
@@ -114,6 +114,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let dock_target = app.dock_drop_rect;
     let mut minimized_active = None;
     let mut tab_rows = Vec::new();
+    let mut tab_commands = Vec::new();
     let main_focused = WindowHost::of(ui.ctx()).facts(egui::ViewportId::ROOT).is_some_and(|facts| facts.focused && facts.state != WindowState::Minimized);
     if main_focused {
         raise_in_stacking(ui.ctx(), None);
@@ -161,12 +162,24 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // A window holding more than one document shows a tab row under its title bar (#19797).
             if let Some((tabs, selected)) = &tab_row {
                 let large = app.session.prefs().workspace.large_tabs;
-                let row = egui::Panel::top(egui::IdSalt::new(("floating document tabs", id)))
+                let mut row = egui::Panel::top(egui::IdSalt::new(("floating document tabs", id)))
                     .resizable(false)
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui))
                     .inner;
+                torn_off_in_main_points(&mut row, window_offset(ui.ctx(), ui.ctx().viewport_id()));
+                // A right click or the menu key on a tab opens the tab menu, as on the main strip (#20773). Its entry
+                // runs once every window drew, with the row's other events: it may close a document.
+                for event in &row.events {
+                    if let DocumentTabsEvent::ContextMenu(request) = event
+                        && let DocTab::Doc(doc) = request.key
+                    {
+                        super::tabs::open_tab_menu(cx, doc, request.at);
+                    }
+                }
+                let response = row.response.clone();
                 tab_rows.push(row);
+                tab_commands.extend(super::tabs::pick_tab_menu(app, ui, cx, &response));
             }
             // The window's status bar along its bottom, before the canvas takes the rest; a zoom typed into it applies
             // to the view the canvas draws this pass.
@@ -244,9 +257,13 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             *v = view;
         }
     }
-    // What was done on the windows' tab rows, once every window drew: a close there may shift document indices.
+    // What was done on the windows' tab rows, once every window drew: a close there may shift document indices. Each
+    // window's body opened its own tab menu.
     for row in tab_rows {
         let _ = super::tabs::apply(app, ui.ctx(), row);
+    }
+    for (command, params) in tab_commands {
+        super::tabs::run(app, ui.ctx(), command, params);
     }
     // Second views closed this pass go first, so none of them is picked as the minimised window's successor.
     for id in closed {
@@ -266,6 +283,31 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         // The OS window closes in the next pass, the first that no longer shows it; nothing else may ask for one.
         ui.ctx().request_repaint();
+    }
+}
+
+/// How far the window `viewport` stands from the main window, in desktop points: zero for the main window and where
+/// the host has not reported both windows yet (the fallback layer draws in the main window).
+fn window_offset(ctx: &egui::Context, viewport: egui::ViewportId) -> Vec2 {
+    if viewport == egui::ViewportId::ROOT {
+        return Vec2::ZERO;
+    }
+    let host = WindowHost::of(ctx);
+    match (host.facts(viewport), host.facts(egui::ViewportId::ROOT)) {
+        (Some(window), Some(main)) => window.inner.min - main.inner.min,
+        _ => Vec2::ZERO,
+    }
+}
+
+/// Moves the release point of a tear-off from a floating window's tab row, which the row reports in that window's
+/// points, by `offset` ([`window_offset`]) into the main window's points: `window.arrange.floatInWindow` takes the
+/// point the main strip reports and adds the main window's desktop origin, so the new window opens under the pointer
+/// (#20771).
+fn torn_off_in_main_points(row: &mut DocumentTabsOutput<DocTab>, offset: Vec2) {
+    for event in &mut row.events {
+        if let DocumentTabsEvent::TornOff { at, .. } = event {
+            *at += offset;
+        }
     }
 }
 
@@ -593,3 +635,7 @@ mod eyedropper_floating_window_tests;
 #[cfg(test)]
 #[path = "new_tab_joins_floating_window_tests.rs"]
 mod new_tab_joins_floating_window_tests;
+
+#[cfg(test)]
+#[path = "floating_tab_row_tests.rs"]
+mod floating_tab_row_tests;
