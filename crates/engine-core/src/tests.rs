@@ -819,6 +819,9 @@ fn move_to_refuses_to_nest_past_the_group_depth_cap() {
     for _ in 0..photocraft_doc::MAX_GROUP_DEPTH - 1 {
         s.execute("layer.groupLayers", json!({"layer": deep})).unwrap();
     }
+    // Group Layers starts open with one layer; close the top group so `Leaf` lands at the root.
+    let top = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setExpanded", json!({"layer": top.0, "expanded": false})).unwrap();
     // `Deep` sits inside MAX - 1 groups. Moving a two-level group (G2 > G1 > Leaf) beside it
     // would put `Leaf` at MAX + 1.
     let path = s.active().unwrap().doc.path_of(photocraft_doc::LayerId(deep)).unwrap();

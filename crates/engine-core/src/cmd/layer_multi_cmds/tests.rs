@@ -1575,6 +1575,8 @@ fn bring_forward_on_a_group_holding_a_video_layer_is_unbounded() {
     .unwrap();
     s.execute("layer.select", json!({"layer": v.0})).unwrap();
     let g = LayerId(s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap());
+    // Group Layers starts open with one layer; close it so the new layer lands beside it.
+    s.execute("layer.setExpanded", json!({"layer": g.0, "expanded": false})).unwrap();
     let b = rect_layer(&mut s, Rect::new(20, 20, 50, 50));
     assert_eq!(doc(&s).layers.iter().map(|l| l.id).skip(1).collect::<Vec<_>>(), vec![g, b]);
     select_all(&mut s, &[g]);
@@ -1956,6 +1958,8 @@ fn duplicating_layers_from_different_parents_stacks_one_block_above_the_topmost(
     let background = doc(&s).layers[0].id;
     let inner = rect_layer(&mut s, Rect::new(0, 0, 3, 3));
     let gid = LayerId(s.execute("layer.groupLayers", json!({"layer": inner.0})).unwrap()["layer"].as_u64().unwrap());
+    // The measured case starts from a closed group; Group Layers opens a one-layer group now.
+    s.execute("layer.setExpanded", json!({"layer": gid.0, "expanded": false})).unwrap();
     let outer = rect_layer(&mut s, Rect::new(2, 2, 6, 6));
     select_all(&mut s, &[inner, outer]);
     let r = s.execute("layer.duplicate", json!({})).unwrap();
@@ -2019,6 +2023,8 @@ fn duplicating_into_a_deeper_block_is_capped_at_the_nesting_limit() {
         s.execute("layer.groupLayers", json!({})).unwrap();
     }
     let outer = s.active().unwrap().active_layer.unwrap();
+    // Group Layers starts open with one layer; close the top group so `inner` lands at the root.
+    s.execute("layer.setExpanded", json!({"layer": outer.0, "expanded": false})).unwrap();
     let inner = rect_layer(&mut s, Rect::new(2, 2, 6, 6));
     s.execute("layer.groupLayers", json!({"layer": inner.0})).unwrap();
     select_all(&mut s, &[outer, inner]);
