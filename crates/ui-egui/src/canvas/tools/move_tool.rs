@@ -57,11 +57,26 @@ struct Run {
     /// Auto-Select (or a ⌘-click) made another layer active at the press: the drag shows the solid arrowhead, not
     /// the hollow one of a drag of the layer that was already active.
     picked: bool,
+    /// The equal gaps of the latest drag sample ([`equal_gaps`]): the pass's last move shows them, and a pass without a
+    /// move (the pointer resting during the drag) shows them again, since the host keeps nothing between passes.
+    gaps: Vec<Measure>,
 }
 
 impl Run {
     fn plain(kind: Kind, start: [f64; 2]) -> Self {
-        Run { kind, gesture: None, start, box_rect: None, delta: [0.0; 2], offset: (0, 0), moved: false, prompted: false, floating_before: None, picked: false }
+        Run {
+            kind,
+            gesture: None,
+            start,
+            box_rect: None,
+            delta: [0.0; 2],
+            offset: (0, 0),
+            moved: false,
+            prompted: false,
+            floating_before: None,
+            picked: false,
+            gaps: Vec::new(),
+        }
     }
 }
 
@@ -312,13 +327,13 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
 /// layers beside it in a row or a column, as the reference application marks them: an arrow across each gap with its
 /// length in the ruler unit beside it (#16854, #19830). The suspend key held marks none; Snap off is not measured and marks
 /// none either.
-fn equal_gaps(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect, mods: Mods) {
-    let Some(idx) = app.session.active_index() else { return };
+fn equal_gaps(app: &PhotocraftApp, moved: kurbo::Rect, mods: Mods) -> Vec<Measure> {
+    let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if !options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
-        return;
+        return Vec::new();
     }
-    let Some(st) = app.session.documents().get(idx) else { return };
+    let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
     let ur = &app.session.prefs().units_and_rulers;
     let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, false);
@@ -326,7 +341,7 @@ fn equal_gaps(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect,
         let extent = f64::from(if gap.along == Axis::Y { size.height } else { size.width });
         format!("{} {}", ur.format(gap.len(), dpi, extent), ur.rulers.suffix())
     };
-    cx.add_measures(targets.equal_gaps(moved).iter().map(|gap| Measure::gap(gap).labelled(label(gap))));
+    targets.equal_gaps(moved).iter().map(|gap| Measure::gap(gap).labelled(label(gap))).collect()
 }
 
 /// Use the host's exact snap reach and modifiers with targets rebuilt after a deferred press.
@@ -373,7 +388,12 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
         // Measured for layers; a floating selection keeps today's lines alone.
         if run.kind == Kind::Layers {
-            equal_gaps(app, cx, moved, pointer.mods);
+            run.gaps = equal_gaps(app, moved, pointer.mods);
+            // The host appends what each call of a pass adds, and a pass may bring several moves: only the pass's last
+            // move (the one at the pass's time) shows its gaps, so an earlier sample's gaps never stay on screen.
+            if pointer.time >= cx.time {
+                cx.add_measures(run.gaps.iter().cloned());
+            }
         }
     }
     if readout {
@@ -384,6 +404,16 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
 }
 
 impl CanvasTool for MoveRun<'_> {
+    /// A pass without a pointer move gets no `drag` call: the gaps of the last sample stay shown while the drag rests.
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if cx.pointer_moved() {
+            return;
+        }
+        if let Some(run) = self.state.run.as_ref() {
+            cx.add_measures(run.gaps.iter().cloned());
+        }
+    }
+
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let at = space.view.to_doc(pointer.pos);

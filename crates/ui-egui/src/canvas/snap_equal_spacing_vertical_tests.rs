@@ -109,3 +109,18 @@ fn smart_guides_off_marks_no_column_gaps() {
     let measures = drag(&mut app, [600.0, 500.0], [145.0, 410.0]);
     assert!(measures.is_empty(), "{measures:?}");
 }
+
+#[test]
+fn the_gaps_stay_shown_while_the_drag_rests() {
+    let mut app = column(true);
+    let none = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 610.0, y: 510.0, pressure: 1.0 }, none);
+    tool_event(&mut app, ToolEvent::Move { x: 380.0, y: 465.0, pressure: 1.0 }, none);
+    let moving = tool_event_response(&mut app, ToolEvent::Move { x: 155.0, y: 420.0, pressure: 1.0 }, none).measures;
+    assert_eq!(column_ends(&moving).len(), 2, "{moving:?}");
+    // A pass with no input: the button is still down and the pointer has not moved.
+    crate::canvas::testing::frame(&mut app);
+    let resting = app.canvas_tools.last_response.take().unwrap_or_default().measures;
+    assert_eq!(resting, moving, "the resting pass shows the last move's gaps once");
+    tool_event(&mut app, ToolEvent::Up { x: 155.0, y: 420.0 }, none);
+}
