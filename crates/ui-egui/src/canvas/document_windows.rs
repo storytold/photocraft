@@ -21,13 +21,23 @@ use crate::state::View;
 /// The smallest a document window gets: the Zoom Resizes Windows wrap never shrinks it below this.
 const MIN_SIZE: Vec2 = vec2(240.0, 160.0);
 
-/// Whether a zoom edit in a window asks the window to wrap the image (Preferences › General › Zoom
-/// Resizes Windows): the preference is on, the zoom differs between `before` and `after` (compared
-/// bitwise, so a NaN never asks again and again), and neither view is waiting for a Fit or Fill
-/// Screen, which size the image to the window and not the window to the image.
-fn wants_wrap(preference: bool, before: &View, after: &View) -> bool {
+/// Whether a window asks to wrap the image (Preferences › General › Zoom Resizes Windows): the
+/// preference is on, the zoom differs from `seen`, the zoom the window last drew (compared bitwise,
+/// and a NaN never asks at all), and neither view is waiting for a Fit or Fill Screen, which
+/// size the image to the window and not the window to the image. `seen` rather than the view the
+/// pass started with: a View › Zoom In, Zoom Out or 100 % edits the document's view in the main
+/// window before the floating one draws, so the change is already in the view the pass starts with
+/// (#18194).
+pub(crate) fn wants_wrap(preference: bool, seen: f32, before: &View, after: &View) -> bool {
     let sizing = |v: &View| v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) || v.asks(craft::ui::canvas::ViewCommands::FillScreen);
-    preference && after.zoom.to_bits() != before.zoom.to_bits() && !sizing(before) && !sizing(after)
+    preference && after.zoom.is_finite() && after.zoom.to_bits() != seen.to_bits() && !sizing(before) && !sizing(after)
+}
+
+/// The zoom a floating window's wrap compares with: the zoom it last drew, when it drew `seen_doc`
+/// then too, else the zoom it starts this pass with. A window whose shown document was removed
+/// shows its group's next one, and that document's zoom is no change of this one's (#18194).
+pub(crate) fn baseline(seen_doc: DocId, shown_doc: DocId, seen_zoom: f32, start_zoom: f32) -> f32 {
+    if seen_doc == shown_doc { seen_zoom } else { start_zoom }
 }
 
 /// Closes the floating window `id`: its own view goes, and its documents return to the docked tabs.
@@ -96,6 +106,15 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let own = app.ui.window_views.contains_key(&id);
         let Some(start) = (if own { app.ui.window_views.get(&id) } else { app.ui.views.get(doc) }).cloned() else { continue };
         let preference = app.session.prefs().general.zoom_resizes_windows;
+        // The zoom this window last drew, which a View › Zoom In, Zoom Out or 100 % changed while the
+        // main window ran and the floating one had not drawn yet (#18194). Remembered with the
+        // document it was drawn for: one the window begins to show starts a fresh baseline.
+        let zoom_key = egui::Id::unique(("floating document zoom", id));
+        let doc_id = app.session.documents()[doc].doc.id;
+        let seen = ui
+            .ctx()
+            .data(|d| d.get_temp::<(DocId, f32)>(zoom_key))
+            .map_or(start.zoom, |(seen_doc, seen_zoom)| baseline(seen_doc, doc_id, seen_zoom, start.zoom));
         let size = app.session.documents()[doc].doc.size;
         let doc_size = Size::new(f64::from(size.width), f64::from(size.height));
         let focused = app.session.active_index() == Some(doc);
@@ -138,13 +157,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 sampling_viewport = ui.ctx().viewport_id();
             }
             // The view the window's canvas showed this pass, kept by the tool host that ran in it.
-            if wants_wrap(preference, &start, &after)
+            if wants_wrap(preference, seen, &start, &after)
                 && let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view)
             {
                 DocumentWindow::wrap_in(cx, canvas, wrapped_canvas(&drawn, doc_size, canvas));
             }
             view = after;
         });
+        ui.ctx().data_mut(|d| d.insert_temp(zoom_key, (doc_id, view.zoom)));
         let output = inner.output;
         dock |= os_move_dropped(app, ui.ctx(), id, output.response.id, bar_rect, dock_target);
         if dock {
@@ -164,7 +184,6 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // Closing a floating document closes the document, as in the reference application, through the
                 // guarded close the tab's × takes: a document with unsaved changes asks first, and the window stays
                 // until it is answered (#16415). The window goes with the document.
-                let doc_id = app.session.documents()[doc].doc.id;
                 super::tabs::close_document(app, ui.ctx(), doc_id);
             }
         }
@@ -485,18 +504,21 @@ mod tests {
 
     #[test]
     fn a_zoom_edit_wraps_the_window_and_a_fit_or_an_unchanged_zoom_does_not() {
-        // (preference, before, after, asks)
+        // (preference, seen zoom, before, after, asks)
         let rows = [
-            (true, view(1.0, false, false), view(2.0, false, false), true),
-            (true, view(1.0, false, false), view(1.0, false, false), false),
-            (true, view(1.0, false, false), view(2.0, true, false), false),
-            (true, view(1.0, false, false), view(2.0, false, true), false),
-            (true, view(1.0, true, false), view(2.0, false, false), false),
-            (false, view(1.0, false, false), view(2.0, false, false), false),
-            (true, view(f32::NAN, false, false), view(f32::NAN, false, false), false),
+            (true, 1.0, view(1.0, false, false), view(2.0, false, false), true),
+            (true, 2.0, view(2.0, false, false), view(2.0, false, false), false),
+            // A View › Zoom In ran in the main window: the view the pass starts with already holds
+            // its zoom, and the window still wraps (#18194).
+            (true, 1.0, view(2.0, false, false), view(2.0, false, false), true),
+            (true, 1.0, view(1.0, false, false), view(2.0, true, false), false),
+            (true, 1.0, view(1.0, false, false), view(2.0, false, true), false),
+            (true, 1.0, view(1.0, true, false), view(2.0, false, false), false),
+            (false, 1.0, view(2.0, false, false), view(2.0, false, false), false),
+            (true, 1.0, view(f32::NAN, false, false), view(f32::NAN, false, false), false),
         ];
-        for (i, (preference, before, after, asks)) in rows.iter().enumerate() {
-            assert_eq!(wants_wrap(*preference, before, after), *asks, "row {i}");
+        for (i, (preference, seen, before, after, asks)) in rows.iter().enumerate() {
+            assert_eq!(wants_wrap(*preference, *seen, before, after), *asks, "row {i}");
         }
     }
 }
