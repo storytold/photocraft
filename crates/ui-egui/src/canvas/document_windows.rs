@@ -154,6 +154,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut bar_rect = None;
         let mut sampling_press = false;
         let mut sampling_viewport = egui::ViewportId::ROOT;
+        let mut row_height = 0.0;
         let inner = DocumentWindow::new(title).first_placed(rect).overlay(|o| o.size_limits(SizeLimits::at_least(MIN_SIZE))).show(ui, |ui, cx| {
             if let Some(bar) = window_title_bar(ui, bar_title.clone()) {
                 if bar.close {
@@ -168,9 +169,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let row = egui::Panel::top(egui::IdSalt::new(("floating document tabs", id)))
                     .resizable(false)
                     .frame(egui::Frame::NONE)
-                    .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui))
-                    .inner;
-                tab_rows.push(row);
+                    .show(ui, |ui| DocumentTabs::new(tl!("Documents"), tabs).selected(*selected).large(large).tear_off(true).show(ui));
+                row_height = row.response.rect.height();
+                tab_rows.push(row.inner);
             }
             // The window's status bar along its bottom, before the canvas takes the rest; a zoom typed into it applies
             // to the view the canvas draws this pass.
@@ -209,6 +210,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             continue;
         }
         follow_os_window(app, ui.ctx(), id, output.response.id);
+        fit_tab_row(app, ui.ctx(), id, row_height);
         if follow_minimized(ui.ctx(), id, output.response.id) && app.session.active_index() == Some(doc) {
             // By identity: a later window's close in this pass may shift the document's index.
             minimized_active = Some((id, app.session.documents()[doc].doc.id));
@@ -398,6 +400,23 @@ fn dropped_on_main(ui: &egui::Ui, window: u64, bar: Rect, target: Option<Rect>) 
     target.translate(main.inner.min.to_vec2()).contains(facts.inner.min + pos.to_vec2())
 }
 
+/// Grows the floating window `window` by its tab row when the row appears and shrinks it by the row when the row goes,
+/// so its canvas keeps its size as the window goes from one document to two and back (#20664). `row` is the height
+/// of the tab row the window showed this pass, `0` without one; the window changes by how far it differs from the
+/// row it was last fitted to, which also follows a row that changes height (Large Tabs).
+fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f32) {
+    let key = egui::Id::unique(("floating document tab row", window));
+    let fitted = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    let grow = row - fitted;
+    if !grow.is_finite() || grow.abs() < 0.5 {
+        return;
+    }
+    if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
+        rect.max.y += grow;
+        ctx.data_mut(|d| d.insert_temp(key, row));
+    }
+}
+
 /// Keeps the rect the floating window `window` is placed at (`DocumentWindow::first_placed`, the container `container`)
 /// where its OS window is. The placed rect is the caller's: the framework puts the window back there on every pass, so
 /// without this a move by the title bar or by the OS snapped back at the next pass (#16415). A minimized or maximized
@@ -414,6 +433,13 @@ fn follow_os_window(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, c
     if !placed.is_finite() || placed.width() <= 0.0 || placed.height() <= 0.0 {
         return;
     }
+    // Only a place the OS reports anew is where the window went: a size the app gave the rect since (a tab row's,
+    // #20664) holds, though the facts of the passes before the OS applies it still have the window where it was.
+    let key = egui::Id::unique(("floating document reported", window));
+    if ctx.data(|d| d.get_temp::<Rect>(key)) == Some(placed) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, placed));
     if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window)
         && *rect != placed
     {

@@ -124,6 +124,48 @@ fn the_joined_window_shows_a_tab_row_whose_tabs_switch_documents() {
     assert_eq!(state.ui.document_windows.floating[0].0.shown, Some(before), "and the window shows it");
 }
 
+/// The floating window's height and its canvas's height, as the last pass drew them.
+fn window_and_canvas(h: &Harness<'_, Box<PhotocraftApp>>) -> (f32, f32) {
+    let app = h.state();
+    let (group, rect) = &app.ui.document_windows.floating[0];
+    let shown = group.shown.or_else(|| group.documents.first().copied()).expect("the window shows a document");
+    let idx = crate::canvas::tabs::document_index(app, shown).expect("its document is open");
+    let canvas = super::CanvasHost { idx, window: Some(group.id) }.canvas_id();
+    let space = craft::ui::canvas::ToolHost::shown_space(&h.ctx, canvas).expect("the window drew its canvas");
+    (rect.height(), space.view.rect.height())
+}
+
+/// #20664: a floating window that gets a second document grows by its tab row, so its canvas keeps its size, and it
+/// shrinks by the row again when it is back to one document.
+#[test]
+fn a_floating_window_grows_by_its_tab_row_and_shrinks_back_without_it() {
+    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 400, "height": 300, "name": "Before"})).unwrap();
+        app.sync_views();
+        invoke(&mut app, "window.arrange.floatAllInWindows", json!({}));
+        app
+    });
+    h.run_steps(6);
+    let (window, canvas) = window_and_canvas(&h);
+
+    h.state_mut().run("file.new", json!({"width": 400, "height": 300, "name": "Joined"})).unwrap();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 2, "the new document joined the window");
+    let (taller, kept) = window_and_canvas(&h);
+    assert!(taller > window + 1.0, "the window grows for its tab row: {window} -> {taller}");
+    assert!((kept - canvas).abs() < 0.5, "and its canvas keeps its height: {canvas} -> {kept}");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).unwrap();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 1, "the window is back to one document");
+    let (back, canvas_back) = window_and_canvas(&h);
+    assert!((back - window).abs() < 0.5, "the window shrinks by the row again: {taller} -> {back}, first {window}");
+    assert!((canvas_back - canvas).abs() < 0.5, "and its canvas still keeps its height: {canvas} -> {canvas_back}");
+}
+
 /// A stand-in for the window system: the floating window's pass runs on the harness's context with its own input and
 /// window facts, as eframe does, and keeps the window's access tree.
 mod desktop {
