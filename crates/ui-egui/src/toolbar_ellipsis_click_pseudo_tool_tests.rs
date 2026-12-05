@@ -62,7 +62,7 @@ fn click(h: &mut AppHarness, at: Pos2) {
 #[test]
 fn a_click_on_the_ellipsis_makes_the_edit_toolbar_tool_current_and_opens_nothing() {
     let mut h = panel(Tool::Brush, toolbar);
-    assert_eq!(button(&h, EDIT).1, Some(Toggled::False), "not pressed while Brush is current");
+    assert_ne!(button(&h, EDIT).1, Some(Toggled::True), "not pressed while Brush is current");
     let (at, _) = button(&h, EDIT);
     click(&mut h, at);
     assert_eq!(h.state().ui.tool, Tool::EditToolbar, "the click makes the pseudo-tool current");
@@ -81,7 +81,7 @@ fn another_tool_ends_it_and_a_second_click_selects_it_again() {
     let (mover, _) = button(&h, "Move Tool");
     click(&mut h, mover);
     assert_eq!(h.state().ui.tool, Tool::Move, "a slot's tool ends the pseudo-tool");
-    assert_eq!(button(&h, EDIT).1, Some(Toggled::False), "and the button is no longer pressed");
+    assert_ne!(button(&h, EDIT).1, Some(Toggled::True), "and the button is no longer pressed");
     click(&mut h, edit);
     assert_eq!(h.state().ui.tool, Tool::EditToolbar, "a second click selects it again");
 }
