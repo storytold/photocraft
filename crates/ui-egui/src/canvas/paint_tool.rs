@@ -538,6 +538,7 @@ impl CanvasTool for PaintTool<'_> {
                     state.background_connection = None;
                     super::strokes::finish(app, stroke);
                     app.trail = None;
+                    crate::selection_brush_preview::clear(app);
                 }
                 stroke => {
                     state.stroke = stroke;
