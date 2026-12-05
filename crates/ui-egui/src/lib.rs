@@ -1200,6 +1200,8 @@ mod doc_tab_menu_tests;
 #[cfg(test)]
 mod preferences_submenu_tests;
 #[cfg(test)]
+mod selection_move_snap_tests;
+#[cfg(test)]
 mod selection_move_step_tests;
 #[cfg(test)]
 mod vertical_type_icon_tests;
