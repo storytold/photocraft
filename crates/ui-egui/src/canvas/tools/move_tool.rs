@@ -104,8 +104,9 @@ pub(crate) struct MoveTool {
     run: Option<Run>,
     /// Rotate View hands over drags while retaining its own click behavior.
     pending_drag: Option<([f64; 2], Mods)>,
-    /// A locked drag's guides on the canvas it ran on, shown there until its alert closes (#19855).
-    held: Option<(CanvasHost, DialogId, Vec<SnapLine>)>,
+    /// A locked drag's guides on the canvas it ran on (its document and window, which a tab opened before it does not
+    /// change), shown there until its alert closes (#19855).
+    held: Option<((photocraft_doc::DocId, Option<u64>), DialogId, Vec<SnapLine>)>,
 }
 
 impl MoveTool {
@@ -145,6 +146,11 @@ impl MoveTool {
 /// The Move family's tool for a pass (`tools::run`), and the ⌘ stand-in of the families that refuse ⌘.
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut MoveTool, host: CanvasHost, drag_only: bool, pass_snap: Option<&'a Snap>) -> FamilyTool<'a> {
     Box::new(MoveRun { scope, state, host, drag_only, pass_snap, refresh_snap: false })
+}
+
+/// The document and window of canvas `host`: unlike its tab index, they stay when a tab opens before it.
+fn canvas_of(app: &PhotocraftApp, host: CanvasHost) -> Option<(photocraft_doc::DocId, Option<u64>)> {
+    app.session.documents().get(host.idx).map(|st| (st.doc.id, host.window))
 }
 
 /// The Move tool as the host runs it: the pass's scope over the app, and the tool's own state.
@@ -590,7 +596,8 @@ impl CanvasTool for MoveRun<'_> {
             if run.moved {
                 let id = self.scope.with_app(crate::move_lock::prompt);
                 cx.add_snapped(run.lines.iter().copied());
-                self.state.held = (!run.lines.is_empty()).then(|| (self.host, id, std::mem::take(&mut run.lines)));
+                let canvas = self.scope.with_app(|app| canvas_of(app, self.host));
+                self.state.held = canvas.filter(|_| !run.lines.is_empty()).map(|canvas| (canvas, id, std::mem::take(&mut run.lines)));
             }
             return;
         }
@@ -630,7 +637,8 @@ impl CanvasTool for MoveRun<'_> {
 
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         // Another canvas's pass neither shows nor drops them.
-        let Some((_, id, lines)) = self.state.held.as_ref().filter(|(host, ..)| *host == self.host) else { return };
+        let here = self.scope.with_app(|app| canvas_of(app, self.host));
+        let Some((_, id, lines)) = self.state.held.as_ref().filter(|(canvas, ..)| Some(*canvas) == here) else { return };
         if self.scope.with_app(|app| crate::move_lock::open(app, *id)) {
             cx.add_snapped(lines.iter().copied());
         } else {
