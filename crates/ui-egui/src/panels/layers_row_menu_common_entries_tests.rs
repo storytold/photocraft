@@ -124,7 +124,10 @@ fn background_and_smart_object_rows_offer_mask_all_objects() {
         .unwrap();
     let so = LayerId(app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap()["layer"].as_u64().unwrap());
     let m = menu(&app, so);
-    assert!(at(&m, "layer.maskAllObjects") > at(&m, "layer.smartObjects.convertToLayers"));
+    let mask_all = at(&m, "layer.maskAllObjects");
+    assert!(mask_all > at(&m, "layer.smartObjects.convertToLayers"), "after the smart object block: {m:?}");
+    let rasterize = at(&m, "layer.rasterize.smartObject");
+    assert!(rasterize > mask_all + 1 && m[mask_all + 1].is_none(), "a separator sets Rasterize Layer off: {m:?}");
 }
 
 #[test]

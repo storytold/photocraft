@@ -54,13 +54,19 @@ fn embedded_smart_object_row_lists_the_measured_entries() {
     assert_eq!(via_copy, convert + 1, "New Smart Object via Copy follows Convert to Smart Object");
     assert!(export > replace, "Export Contents… after Replace Contents…");
     assert!(to_linked < to_layers, "Convert to Linked… before Convert to Layers");
-    // The engine greys Convert on a single layer that is already smart; the row menu follows
-    // the Layer menu (nesting needs a multi-layer selection, which is out of this issue's Where).
-    assert_eq!(
-        m[convert].as_ref().map(|(_, on)| *on),
-        Some(crate::menus::is_enabled(&app, "layer.smartObjects.convertToSmartObject")),
-        "Convert to Smart Object matches the Layer menu"
-    );
+    assert_eq!(m[convert].as_ref().map(|(_, on)| *on), Some(true), "Convert to Smart Object stays live on a smart object");
+}
+
+#[test]
+fn convert_to_smart_object_from_a_smart_object_row_nests_it() {
+    let (mut app, id) = setup();
+    let ctx = app.ctx().clone();
+    let pick = craft::layers::ui::panel::LayersEvent::menu(MenuTarget::new(Some(LayerRowKey::Layer(id))), "layer.smartObjects.convertToSmartObject");
+    crate::panels::layers_events::apply_layers_events(&mut app, &ctx, vec![pick]);
+    let st = app.session.active().unwrap();
+    assert!(st.doc.layer(id).is_none(), "the smart object moved into a new one");
+    let outer = st.active_layer.expect("the new smart object is active");
+    assert!(matches!(st.doc.layer(outer).unwrap().content, photocraft_doc::LayerContent::Smart(_)));
 }
 
 #[test]
