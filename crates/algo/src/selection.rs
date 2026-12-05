@@ -329,9 +329,40 @@ pub fn float_rgb_levels_pixel(p: [f32; 4]) -> [i32; 4] {
     [float_rgb_level(p[0]), float_rgb_level(p[1]), float_rgb_level(p[2]), a]
 }
 
+/// One 32-bit Grayscale value as the Magic Eraser's linear level (#20165): `⌊255·v + 0.5⌋`, the
+/// 8-bit level [`rgba8_image`] gives below `1.0`, unclamped above it. Non-positive and NaN inputs map
+/// to `0`; positive infinity caps at a finite level, as in [`float_rgb_level`].
+pub fn float_gray_level(v: f32) -> i32 {
+    const MAX_LEVEL: f64 = 1_000_000.0;
+    if v.is_nan() || v <= 0.0 {
+        0
+    } else if !v.is_finite() {
+        MAX_LEVEL as i32
+    } else {
+        (255.0 * f64::from(v) + 0.5).floor().min(MAX_LEVEL) as i32
+    }
+}
+
+/// Straight 32-bit Grayscale RGBA (grey in every colour channel) as linear levels, unclamped above
+/// `1.0`, and an 8-bit alpha level (#20165).
+pub fn float_gray_levels_pixel(p: [f32; 4]) -> [i32; 4] {
+    let a = if p[3].is_finite() { (p[3].clamp(0.0, 1.0) * 255.0 + 0.5) as i32 } else { 0 };
+    [float_gray_level(p[0]), float_gray_level(p[1]), float_gray_level(p[2]), a]
+}
+
 /// Straight 32-bit linear RGB surface read over `area` as 2.2-gamma levels (unclamped above `1.0`)
 /// and 8-bit alpha, in parallel bands (#18065).
 pub fn float_rgb_levels_image(s: &Surface, area: Rect) -> Vec<[i32; 4]> {
+    float_levels_image(s, area, float_rgb_levels_pixel)
+}
+
+/// Straight 32-bit Grayscale surface read over `area` as linear levels (unclamped above `1.0`) and
+/// 8-bit alpha, in parallel bands (#20165).
+pub fn float_gray_levels_image(s: &Surface, area: Rect) -> Vec<[i32; 4]> {
+    float_levels_image(s, area, float_gray_levels_pixel)
+}
+
+fn float_levels_image(s: &Surface, area: Rect, level: fn([f32; 4]) -> [i32; 4]) -> Vec<[i32; 4]> {
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut img = vec![[0i32; 4]; w * h];
     if w == 0 || h == 0 {
@@ -344,7 +375,7 @@ pub fn float_rgb_levels_image(s: &Surface, area: Rect) -> Vec<[i32; 4]> {
         let mut rgba = vec![[0.0f32; 4]; chunk.len()];
         s.read_rgba_into(Rect::new(area.x0, y0, area.x1, y0 + rows as i32), &mut rgba);
         for (d, p) in chunk.iter_mut().zip(rgba) {
-            *d = float_rgb_levels_pixel(p);
+            *d = level(p);
         }
     };
     #[cfg(not(target_arch = "wasm32"))]

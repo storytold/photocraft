@@ -10,16 +10,22 @@ use crate::Session;
 /// A `w × 8` 32-bit RGB document whose active layer holds one 4 px strip per linear grey value in
 /// `greys` (column `i` covers `x = 4*i..4*(i+1)`).
 fn float_strips(greys: &[f32]) -> Session {
+    float_strips_in("rgb", greys)
+}
+
+/// [`float_strips`] in a 32-bit document of `mode`.
+fn float_strips_in(mode: &str, greys: &[f32]) -> Session {
     let w = (greys.len() as i32 * 4).max(4);
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": w, "height": 8, "mode": "rgb", "depth": 32})).unwrap();
+    s.execute("file.new", json!({"width": w, "height": 8, "mode": mode, "depth": 32})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
     s.edit("Fill 32-bit strips", |doc, _| {
         let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
         for (i, &v) in greys.iter().enumerate() {
             let x0 = i as i32 * 4;
-            surf.fill_rect(Rect::new(x0, 0, x0 + 4, 8), &[v, v, v, 1.0]);
+            let px: &[f32] = if surf.format().mode == photocraft_color::ColorMode::Grayscale { &[v, 1.0] } else { &[v, v, v, 1.0] };
+            surf.fill_rect(Rect::new(x0, 0, x0 + 4, 8), px);
         }
         Ok(Rect::new(0, 0, w, 8))
     })
@@ -150,4 +156,22 @@ fn eight_and_sixteen_bit_documents_keep_existing_levels() {
         assert!(erased(&s, 0), "{depth}-bit seed erased");
         assert!(!erased(&s, 1), "{depth}-bit adjacent 8-bit level stays distinct at T 0");
     }
+}
+
+/// #20165: 32-bit Grayscale no longer clamps values above 1.0, so a bright seed stops matching
+/// every brighter pixel; below 1.0 it keeps its linear 8-bit levels.
+#[test]
+fn grayscale_32_bit_keeps_values_above_one_apart_and_linear_levels_below() {
+    let mut s = float_strips_in("grayscale", &[1.5, 1.0, 1.51, 3.0]);
+    erase(&mut s, 0, 0, false);
+    assert!(erased(&s, 0), "seed 1.5 erased");
+    assert!(!erased(&s, 1), "1.0 kept");
+    assert!(!erased(&s, 2), "1.51 kept");
+    assert!(!erased(&s, 3), "3.0 kept");
+
+    // Linear levels below 1.0: 0.2 and 0.2005 share level 51, 0.204 is level 52.
+    let mut s = float_strips_in("grayscale", &[0.2, 0.2005, 0.204]);
+    erase(&mut s, 0, 0, false);
+    assert!(erased(&s, 1), "same linear level erased");
+    assert!(!erased(&s, 2), "next linear level kept");
 }

@@ -158,7 +158,15 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         sel::ColorDistance::LargestChannel
     };
-    let region = if mode == ColorMode::Rgb && depth == SampleType::F32 {
+    // #20165: 32-bit Grayscale keeps its linear levels but no longer clamps values above 1.0. Sample
+    // All Layers there was not measured and keeps the 8-bit composite.
+    let gray32 = !sample_all && mode == ColorMode::Grayscale && depth == SampleType::F32;
+    let region = if gray32 {
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::NoLayer(id))?;
+        let area = d.doc.selection.as_ref().filter(|_| contiguous).and_then(|m| hard_bounds(m, d.doc.bounds())).unwrap_or_else(|| d.doc.bounds());
+        sel::wand_region_levels_by(&sel::float_gray_levels_image(surf, area), area, (x, y), tolerance, contiguous, anti_alias, None, distance)
+    } else if mode == ColorMode::Rgb && depth == SampleType::F32 {
         // #18065: 32-bit RGB compares 2.2-gamma levels without clamping values above 1.0.
         let (area, img) = if sample_all {
             let d = s.active().ok_or(EngineError::NoDocument)?;
