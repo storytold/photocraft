@@ -401,9 +401,20 @@ fn name(tool: Tool) -> &'static str {
 #[derive(Clone, Debug)]
 struct Carried {
     from: Side,
+    /// The row the drag started on.
+    row: usize,
     /// The group and entry the drag picked up.
     at: (usize, usize),
     grab: Grab,
+}
+
+/// Where a list keeps the drag it started last, for the move the framework reports a pass after the release, when the
+/// drag is over.
+fn held_id(side: Side) -> egui::Id {
+    egui::Id::unique(match side {
+        Side::Toolbar => "customize-toolbar-held-toolbar",
+        Side::Extras => "customize-toolbar-held-extras",
+    })
 }
 
 /// A tool row as the lists draw it: the tool's icon, name and letter.
@@ -422,6 +433,12 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
     Text::new(label(title)).show(ui);
     let shown = Entries::of(groups);
     let carried = drag::active::<Carried>(ui.ctx()).filter(|carried| carried.from == side);
+    // What the drag picked up, kept past its end: a control-channel edit during the drag can put another tool in its
+    // row, and the move must name the tool the drag took, which `apply` then finds where it was or refuses.
+    if let Some(carried) = carried.as_deref() {
+        ui.ctx().data_mut(|data| data.insert_temp(held_id(side), carried.clone()));
+    }
+    let held = carried.as_deref().cloned().or_else(|| ui.ctx().data(|data| data.get_temp::<Carried>(held_id(side))));
     // The group being dragged out of this list draws dimmed until the drop.
     let dragged = match carried.as_deref() {
         Some(Carried { grab: grab @ Grab::Group(_), at, .. }) => shown.of_grab(grab, *at),
@@ -461,7 +478,7 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
             takes
         })
         .drag_payload(move |drag: &ListDrag<usize>| {
-            payloads.get(drag.grabbed).cloned().flatten().map(|(grab, group, index)| Carried { from: side, at: (group, index), grab })
+            payloads.get(drag.grabbed).cloned().flatten().map(|(grab, group, index)| Carried { from: side, row: drag.grabbed, at: (group, index), grab })
         })
         .takes_drop(DropKind::new(DropPlace::Between, |carried: &Carried, at: &DropAt<usize>| match at {
             DropAt::Gap { insert, .. } => carried.from != side && lands(Some(&carried.grab), *insert),
@@ -493,7 +510,11 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
             let from = after.keys.first().copied()?;
             // `to` counts the rows without the moved one; the line it was dropped on counts it.
             let insert = if after.to >= from { after.to + 1 } else { after.to };
-            let (grab, group, index) = grab_at(after.key)?.clone();
+            // A drag's move names what the drag took; a key move (no drag) takes the row as it is.
+            let (grab, group, index) = match held.as_ref().filter(|held| held.row == after.key) {
+                Some(held) => (held.grab.clone(), held.at.0, held.at.1),
+                None => grab_at(after.key)?.clone(),
+            };
             Some(Move { grab, to: side, place: shown.place(insert), from: source(group, index) })
         }
         CollectionEvent::Dropped { at: DropAt::Gap { insert, .. }, payload, .. } => {
@@ -506,14 +527,20 @@ fn list(ui: &mut egui::Ui, side: Side, groups: &[Vec<String>], rows: &Rows, show
     // The framework takes a drop on the line just above or below the dragged row for no move and reports nothing (it
     // reports a real move a pass after the release). There a tool at its group's edge leaves the group as a group of its
     // own; for the only tool of a group that changes nothing, which `apply` leaves as it is.
-    moved.or_else(|| {
+    let moved = moved.or_else(|| {
         let released = ui.input(|input| input.pointer.primary_released());
         let beside = |&(grabbed, insert): &(usize, usize)| insert == grabbed || insert == grabbed + 1;
         let (grabbed, insert) = over.get().filter(|spot| released && carried.is_some() && beside(spot))?;
-        let (grab, group, index) = grab_at(grabbed)?.clone();
+        let held = held.as_ref().filter(|held| held.row == grabbed)?;
+        let (grab, (group, index)) = (held.grab.clone(), held.at);
         let place = shown.place(insert);
         matches!((&grab, place), (Grab::Tool(_), Place::Between(_))).then(|| Move { grab, to: side, place, from: source(group, index) })
-    })
+    });
+    // A drag that has made its move is done with.
+    if moved.is_some() && carried.is_none() {
+        ui.ctx().data_mut(|data| data.remove::<Carried>(held_id(side)));
+    }
+    moved
 }
 
 /// A see-through copy of the dragged rows (`tools`, with where the list shows them) as the list draws them, moved with

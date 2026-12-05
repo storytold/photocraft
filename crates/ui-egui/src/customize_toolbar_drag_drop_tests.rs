@@ -196,6 +196,30 @@ fn a_drag_moves_the_row_it_took_when_a_tool_is_listed_twice() {
     assert_eq!(after.extras, [group(&["Lasso"])]);
 }
 
+/// A control-channel edit during a drag that puts another tool in the dragged row does not make the drop move that tool
+/// (CodeRabbit on #20046): the move names the tool the drag took, which is no longer where it was, so nothing moves.
+#[test]
+fn a_list_edited_during_a_drag_does_not_move_another_tool() {
+    let mut h = harness();
+    let id = open(&mut h);
+    let target = json!(id.value().to_string());
+    let set = |h: &mut H, value: Value| {
+        let reply = call(h, "ui.dialog.set", json!({"dialog": target, "field": "toolbar", "value": value}));
+        assert!(reply.get("error").is_none() && reply["ok"] != false, "{reply}");
+    };
+    set(&mut h, json!([["Lasso", "Brush"]]));
+    h.run_steps(4);
+    // Lasso is picked up and held over the line under Brush, the group's foot.
+    let (from, to) = (rect(&h, "Lasso").center(), foot(&h, "Brush"));
+    hold_drag(&mut h, from, to);
+    // Meanwhile the list changes under it: Brush now sits where Lasso was.
+    set(&mut h, json!([["Brush", "Lasso"]]));
+    h.run_steps(2);
+    hold_drag_on(&mut h, to, to + egui::vec2(0.0, 1.0));
+    drop_at(&mut h, to + egui::vec2(0.0, 1.0));
+    assert_eq!(lists(&h).toolbar, [group(&["Brush", "Lasso"])], "Brush did not move in Lasso's place");
+}
+
 #[test]
 fn tools_cross_between_the_lists_into_an_empty_extra_tools_list_and_back() {
     let mut h = harness();
