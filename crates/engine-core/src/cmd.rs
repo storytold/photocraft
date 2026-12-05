@@ -39,6 +39,8 @@ pub mod background_cmds;
 mod brightness_contrast_refusals_tests;
 pub mod brush_preset_cmds;
 pub mod channel_cmds;
+#[cfg(test)]
+mod channel_mixer_refusals_tests;
 pub mod color_cmds;
 pub mod color_to_alpha_cmds;
 pub mod contour_lib_cmds;
@@ -78,6 +80,8 @@ pub mod history_source_cmds;
 pub mod image_cmds;
 pub mod layer_copy_cmds;
 #[cfg(test)]
+mod layer_duplicate_multi_history_tests;
+#[cfg(test)]
 mod layer_duplicate_new_document_history_tests;
 #[cfg(test)]
 mod layer_duplicate_new_document_name_tests;
@@ -95,6 +99,8 @@ mod layer_params;
 mod layer_references;
 pub mod lens_cmds;
 pub mod magnetic_cmds;
+#[cfg(test)]
+mod mask_view_backslash_from_gray_tests;
 pub mod mask_view_cmds;
 pub mod migrate_cmds;
 pub mod mode_cmds;
@@ -126,6 +132,8 @@ pub mod sample_cmds;
 
 pub mod select_extra_cmds;
 pub mod selection_cmds;
+#[cfg(test)]
+mod set_colors_range_tests;
 pub mod slice_cmds;
 pub mod smart_cmds;
 pub mod smartselect_cmds;
@@ -138,6 +146,8 @@ mod symmetry_path_delete_tests;
 pub mod table;
 pub mod timeline_cmds;
 pub mod transform_cmds;
+#[cfg(test)]
+mod transform_preset_history_name_tests;
 pub mod type_cmds;
 #[cfg(test)]
 mod type_create_special_modes_refused_tests;

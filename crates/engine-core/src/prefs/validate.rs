@@ -1,9 +1,9 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
-    AppearanceMode, Ask, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata, FontPreview, GpuBackend,
-    GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor, PlaybackPerformance, PointSize,
-    PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput,
-    TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
+    AppearanceMode, Ask, BrushTipOutlineWeight, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ExportLocation, ExportMetadata,
+    FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor,
+    PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawSharpen, RawSharpenAmount, RenderingMode,
+    RightClickPaint, TabletInput, TextEngine, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -105,6 +105,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "export.quickExportLocation" => ExportLocation::NAMES,
         "export.metadata" => ExportMetadata::NAMES,
         "cursors.painting" => PaintingCursor::NAMES,
+        "cursors.brushTipOutline" => BrushTipOutlineWeight::NAMES,
         "cursors.other" => OtherCursor::NAMES,
         "tools.rightClickWithPaintingTools" => RightClickPaint::NAMES,
         "tools.tabletInput" => TabletInput::NAMES,
@@ -153,7 +154,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "rawDefaults.resolution" => (f64::from(*super::RawDefaults::RESOLUTION.start()), f64::from(*super::RawDefaults::RESOLUTION.end())),
         "guidesGridAndSlices.subdivisions" => (1.0, 100.0),
         "layerMaskOverlay.opacity" => (0.0, 100.0),
-        "type.recentFonts" => (0.0, 50.0),
+        "type.recentFonts" => (0.0, 100.0),
         "integrations.controlPort" => (0.0, 65535.0),
         _ => return None,
     })

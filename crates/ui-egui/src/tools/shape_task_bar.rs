@@ -151,11 +151,11 @@ impl Run {
 }
 
 /// Shows the bar under the selected shape layer, inside `area` (the canvas body's rect).
-pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
+pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     let ctx = ui.ctx().clone();
     let Some(t) = target(app) else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
-        return;
+        return false;
     };
     app.ui.enter_task_bar_context(TaskBarContext::Shape { doc: t.doc, layer: t.layer.0 });
     let [x0, y0, x1, y1] = t.bounds;
@@ -224,7 +224,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     }
     let r = shown.output.rect;
     ctx.data_mut(|data| data.insert_temp(shown_id(), ShownRect { layer: t.layer.0, rect: [r.min.x, r.min.y, r.max.x, r.max.y] }));
-    let Some(run) = shown.inner else { return };
+    let Some(run) = shown.inner else { return true };
     apply(app, &ctx, &t, radii, &gradients, run.changes);
     if let Some(which) = run.pick_color {
         // The Color Picker starts from the layer's own paint.
@@ -240,6 +240,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     if let Some(alert) = run.out_of_range {
         crate::option_cells::range_alert(app, ui, &alert);
     }
+    true
 }
 
 /// The Corner radius button and its popover: the radius of all corners, then one field per corner.

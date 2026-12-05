@@ -47,7 +47,7 @@ const BAR_ROWS: [Option<PaintMode>; 10] = [
 fn both_healing_mode_lists_show_replace_and_the_two_separators() {
     assert_eq!(items(Tool::Healing), MENU_ROWS, "the Shift+right-click menu rows");
     assert_eq!(
-        labels(Tool::Healing),
+        labels(&app(), Tool::Healing),
         ["Normal", "Replace", "Multiply", "Screen", "Darken", "Lighten", "Color", "Luminosity"],
         "the labels, separators left out"
     );

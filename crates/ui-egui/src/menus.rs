@@ -305,7 +305,7 @@ mod window_documents_tests {
         window[at..].iter().map(|r| (r.command.id.clone(), r.label.clone(), matches!(r.kind, craft::menu::ItemKind::Check(true)))).collect()
     }
 
-    /// #2991: Window ends with the open documents in tab order, the front one checked, as in
+    /// #2991: Window ends with the open documents, the front one checked, as in
     /// Photoshop; choosing one brings it to the front, through `invoke` and through the control
     /// channel's `ui.menu.invoke`.
     #[test]
@@ -315,7 +315,7 @@ mod window_documents_tests {
             let ctx = app.ctx().clone();
             let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
             let front = docs.checked_sub(1);
-            let want: Vec<_> = (0..docs).map(|i| (format!("window.document.{i}"), names[i].clone(), Some(i) == front)).collect();
+            let want: Vec<_> = (0..docs).map(|i| (format!("window.document.{i}"), format!("{} {}", i + 1, names[i]), Some(i) == front)).collect();
             assert_eq!(listed(&app), want, "{docs} documents");
             if docs < 2 {
                 continue;
@@ -350,10 +350,16 @@ mod window_documents_tests {
             let de = crate::i18n::Lang::from_code("de").unwrap();
             let _lang = crate::i18n::language_scope(de);
             let shown = model(&mut app, &ctx);
-            assert_eq!(row(shown.rows(), "window.document.0").map(|r| r.label.as_str()), Some("Layers"));
+            assert_eq!(row(shown.rows(), "window.document.0").map(|r| r.label.as_str()), Some("1 Layers"));
         }
     }
 }
 
 #[cfg(test)]
+mod window_document_numbers_tests;
+
+#[cfg(test)]
 mod perspective_crop_menu_states_tests;
+
+#[cfg(test)]
+mod view_snap_per_document_tests;

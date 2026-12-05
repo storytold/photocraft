@@ -267,17 +267,16 @@ pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
     commit_ending(app, true);
 }
 
-/// The commit a Layers panel row click makes before it selects `selected` (#5584): a click on
-/// another layer's row is a layer switch (#6483), so an unchanged session records nothing (#12050);
-/// a click on the edited layer's own row ends the edit like any other commit. A multi-row selection
-/// names all its rows, so it is a switch too unless the edited layer is one of them.
+/// A Layers panel row click commits the edit before selecting the row (#19595), whether or not
+/// it was the edited layer. A multi-row selection still behaves as a layer switch when it leaves
+/// the edited layer out.
 pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64]) {
-    let switches = app.ui.text_edit.as_ref().is_some_and(|ed| !selected.is_empty() && !selected.contains(&ed.layer));
+    let switches = selected.len() > 1 && app.ui.text_edit.as_ref().is_some_and(|ed| !selected.contains(&ed.layer));
     commit_ending(app, !switches);
 }
 
 /// [`commit_with`]'s body. `by_user`: the user ended the edit (a commit gesture), rather than a
-/// switch to another layer or document taking the work over, which records nothing for an
+/// layer or document change that takes the work over implicitly and records nothing for an
 /// unchanged session (#12050).
 fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
     app.ui.type_insertion_style = None;
