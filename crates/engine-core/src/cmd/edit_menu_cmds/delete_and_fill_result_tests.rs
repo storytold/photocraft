@@ -188,3 +188,25 @@ fn soft_edges_on_opaque_content_still_give_an_opaque_fill() {
         assert!(lowest > 0.99, "{soft_rows} soft rows: the fill is as opaque as most of the content, lowest alpha {lowest}");
     }
 }
+
+#[test]
+fn a_hole_in_partial_content_stays_partial_next_to_a_larger_opaque_region() {
+    // An uneven split: half-transparent red on the left, a wider opaque blue region on the right.
+    // The sampling window covers both, and blue owns most of the samples.
+    let (mut s, id) = fixture(100, 100, 8, Rect::new(0, 0, 48, 100), 0.5);
+    s.edit("Synthetic opaque region", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(48, 0, 100, 100), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let hole = Rect::new(16, 44, 28, 56);
+    let surrounding = surface(&s, id).pixel(hole.x0 - 1, hole.y0)[3];
+    select(&mut s, hole);
+    s.execute(COMMAND, json!({})).unwrap();
+    let pixels = surface(&s, id).read_region(hole);
+    let highest = pixels.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).fold(0.0, f32::max);
+    assert!(
+        highest < 1.0 && (highest - surrounding).abs() < 0.25,
+        "the fill is about as transparent as its surroundings ({surrounding}), highest alpha {highest}"
+    );
+}

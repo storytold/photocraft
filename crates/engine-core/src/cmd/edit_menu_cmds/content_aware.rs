@@ -415,14 +415,22 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
                     *allowed &= pixel.get(alpha).is_some_and(|a| *a != 0.0);
                 });
             }
-            // Colour adaptation also adjusts alpha. When more than half the usable samples share
-            // one coverage, the fill keeps that coverage (opaque or partial), so a soft or
-            // anti-aliased edge does not make the fill see-through (#20157). Sources with no such
-            // majority keep the existing synthesis behavior.
+            // Colour adaptation also adjusts alpha. When more than half the usable samples around
+            // the hole share one coverage, the fill keeps that coverage (opaque or partial), so a
+            // soft or anti-aliased edge does not make the fill see-through (#20157). Only the ring
+            // next to the hole votes: a larger region of another opacity elsewhere in the sampling
+            // window does not decide the hole's coverage. Without such a majority the existing
+            // synthesis stays.
             let source_alpha = if deselect && fmt.alpha {
                 let alpha = fmt.mode.color_channels();
-                let samples =
-                    || source.iter().zip(img.chunks(fmt.channels().max(1))).filter_map(|(allowed, pixel)| allowed.then(|| pixel.get(alpha).copied()).flatten());
+                let ring = hole_ring(rect.width() as usize, rect.height() as usize, &hole, ALPHA_RING);
+                let samples = || {
+                    source
+                        .iter()
+                        .zip(&ring)
+                        .zip(img.chunks(fmt.channels().max(1)))
+                        .filter_map(|((allowed, near), pixel)| (*allowed && *near).then(|| pixel.get(alpha).copied()).flatten())
+                };
                 // Boyer-Moore majority vote: the only value that can be shared by more than half.
                 let (candidate, _) = samples().fold((None, 0usize), |(candidate, votes), sample| match candidate {
                     _ if votes == 0 => (Some(sample), 1),
@@ -514,6 +522,33 @@ fn each_selected(w: usize, (bx0, by0, bx1, by1): (usize, usize, usize, usize), c
 }
 
 /// Bounds `(x0, y0, x1, y1)` of the set cells of a `w × h` mask (all zero when there are none).
+/// How far around the hole, in pixels, the samples that decide a Delete and Fill's coverage lie.
+const ALPHA_RING: usize = 8;
+
+/// The pixels within `r` pixels (horizontally and vertically) of a pixel of `m`, a `w` x `h` mask.
+fn hole_ring(w: usize, h: usize, m: &[bool], r: usize) -> Vec<bool> {
+    // Within `r` of any set entry of `line`: a running count of set entries over the window.
+    fn dilate(line: impl Iterator<Item = bool>, n: usize, r: usize) -> Vec<bool> {
+        let set: Vec<bool> = line.collect();
+        let mut prefix = vec![0usize; n + 1];
+        for (i, v) in set.iter().enumerate() {
+            prefix[i + 1] = prefix[i] + usize::from(*v);
+        }
+        (0..n).map(|i| prefix[(i + r + 1).min(n)] > prefix[i.saturating_sub(r)]).collect()
+    }
+    if w == 0 || h == 0 || m.len() < w * h {
+        return vec![false; m.len()];
+    }
+    let rows: Vec<bool> = (0..h).flat_map(|y| dilate(m[y * w..(y + 1) * w].iter().copied(), w, r)).collect();
+    let mut out = vec![false; w * h];
+    for x in 0..w {
+        for (y, near) in dilate((0..h).map(|y| rows[y * w + x]), h, r).into_iter().enumerate() {
+            out[y * w + x] = near;
+        }
+    }
+    out
+}
+
 fn mask_bounds(w: usize, h: usize, m: &[bool]) -> (usize, usize, usize, usize) {
     use rayon::prelude::*;
     if w == 0 {
