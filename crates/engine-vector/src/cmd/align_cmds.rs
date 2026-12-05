@@ -290,8 +290,18 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     if want_depth && method != "stack" {
         return Err(bad(cmd, "`depthMap` needs `method`: stack"));
     }
+    // Fill Transparent Areas (#14211): a wrong type is an error, not "off".
+    let fill_transparent = match p.get("contentAwareFill") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err(bad(cmd, "`contentAwareFill` must be a boolean")),
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc: std::sync::Arc<Document> = st.doc.clone();
+    // Its merged layer stamps the visible selected layers: refuse before the blend changes anything.
+    if fill_transparent && !ids.iter().any(|id| doc.layer(*id).is_some_and(|l| l.visible)) {
+        return Err(EngineError::Other("the selected layers are all hidden".into()));
+    }
     let mut union = Rect::EMPTY;
     let mut content_px = 0u64;
     let px_of = |r: &Rect| u64::from(r.width()) * u64::from(r.height());
@@ -468,7 +478,45 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         *active = Some(nid);
         Ok((Some(nid), depth_id))
     })?;
-    Ok(json!({"method": method, "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "blended": new_layer.map(|l| l.0), "depth": depth_layer.map(|l| l.0)}))
+    let merged = if fill_transparent { Some(fill_transparent_areas(s, &ids)?) } else { None };
+    Ok(json!({
+        "method": method,
+        "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(),
+        "blended": new_layer.map(|l| l.0),
+        "depth": depth_layer.map(|l| l.0),
+        "merged": merged.map(|l| l.0),
+    }))
+}
+
+/// Auto-Blend's Fill Transparent Areas (#14211), after the blend: a stamp of the blended layers
+/// (`<top layer> (merged)`, selected alone, history state "Stamp Layers"), a "Trim" state (the
+/// canvas never changes, so it changes nothing) and, where the merged layer has transparent
+/// pixels, "Load Selection" of them and a Content-Aware Fill with its defaults (state "Fill"),
+/// each its own undo step. These are the registered commands, so the fill is the one
+/// `edit.contentAwareFill` makes.
+fn fill_transparent_areas(s: &mut Session, ids: &[LayerId]) -> Result<LayerId> {
+    let layers: Vec<u64> = ids.iter().map(|id| id.0).collect();
+    s.execute("layer.select", json!({"layers": layers}))?;
+    let stamped = s.execute("layer.stampDown", json!({}))?;
+    let merged = stamped.get("layer").and_then(Value::as_u64).map(LayerId).ok_or_else(|| EngineError::Other("Stamp Layers made no layer".into()))?;
+    s.edit("Trim", |_, _| Ok(()))?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let bounds = st.doc.bounds();
+    let transparent = st.doc.layer(merged).and_then(Layer::surface).is_some_and(|surf| {
+        let fmt = surf.format();
+        // A pixel the layer does not hold is transparent, so a layer short of the canvas counts too.
+        let held = surf.content_bounds();
+        held.intersect(&bounds) != bounds || surf.read_region(bounds).chunks(fmt.channels()).any(|px| to_rgba(&fmt, px)[3] < 1.0)
+    });
+    if transparent {
+        s.execute("select.loadSelection", json!({"channel": "transparency", "layer": merged.0, "invert": true}))?;
+        let steps = s.active().ok_or(EngineError::NoDocument)?.history.past_len();
+        s.execute("edit.contentAwareFill", json!({"layer": merged.0}))?;
+        if let Some(st) = s.active_mut().filter(|st| st.history.past_len() > steps) {
+            st.history.set_current_label("Fill");
+        }
+    }
+    Ok(merged)
 }
 
 /// Whether a reveal-all mask on the bottom of two stacked layers draws the same composite as its
@@ -528,7 +576,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "edit.autoBlendLayers",
             "Auto-Blend Layers…",
-            r##"{"method":"panorama|stack","seamlessTones":bool=true,"haloControl":0..8=2,"depthMap":bool=false}"##,
+            r##"{"method":"panorama|stack","seamlessTones":bool=true,"haloControl":0..8=2,"depthMap":bool=false,"contentAwareFill":bool=false (Fill Transparent Areas: adds a "<top layer> (merged)" stamp of the blended layers, selected alone, and fills its transparent pixels as edit.contentAwareFill does)}"##,
             blend_enabled,
             auto_blend
         ),
