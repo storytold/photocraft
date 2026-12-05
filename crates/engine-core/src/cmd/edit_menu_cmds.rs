@@ -371,7 +371,10 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Edit"],
             Some("Cmd+Alt+Shift+C"),
             r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false}"##,
-            |s| pixel_layer(s).map(|_| ()),
+            |s| {
+                crate::distort_cmds::one_layer_distort(s)?;
+                pixel_layer(s).map(|_| ())
+            },
             content_aware_scale
         ),
         spec!(
