@@ -523,7 +523,8 @@ fn text_in_missing_fonts_falls_back_to_an_installed_one() {
 fn text_in_a_font_on_disk_is_set_from_memory() {
     fn inter_on_disk() -> Arc<usvg::fontdb::Database> {
         let mut db = usvg::fontdb::Database::new();
-        let _ = db.load_font_file(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf"));
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let _ = db.load_font_file(std::path::Path::new(&manifest_dir).join("../../assets/fonts/Inter-Regular.ttf"));
         Arc::new(db)
     }
     assert!(inter_on_disk().faces().all(|f| matches!(f.source, usvg::fontdb::Source::File(_))));

@@ -79,12 +79,17 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
 mod tests {
     use super::*;
 
+    fn invert_wasm_path() -> std::path::PathBuf {
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        std::path::Path::new(&manifest_dir).join("../plugins/tests/fixtures/invert.wasm")
+    }
+
     #[test]
     fn installed_plugins_appear_under_filter_plugins_and_run() {
         let _registry = registry_guard();
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         let ctx = app.ctx().clone();
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins/tests/fixtures/invert.wasm");
+        let path = invert_wasm_path();
         app.run("plugin.install", json!({"path": path})).unwrap();
         let rows = crate::menus::menu_rows(&app);
         let pi: Vec<&Row> = rows.iter().filter(|r| r.path == ["Filter", "Plug-ins"]).collect();
@@ -116,7 +121,7 @@ mod tests {
         let ja = crate::i18n::Lang::from_code("ja").expect("registered language");
         let _lang = crate::i18n::language_scope(ja);
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../plugins/tests/fixtures/invert.wasm");
+        let path = invert_wasm_path();
         app.run("plugin.install", json!({"path": path})).unwrap();
         let rows = crate::menus::menu_rows(&app);
         let me = crate::menus::row(&rows, "plugin.filter.org.photocraft.example.invert").expect("plug-in listed");
