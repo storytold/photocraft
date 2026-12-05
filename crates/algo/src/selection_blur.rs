@@ -578,7 +578,7 @@ pub(crate) fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
 
 fn paint_feather_sigma(radius: f32) -> f32 {
     // Paint uses the requested sigma even if selection feathering calibrates its radius.
-    radius.max(0.0).min(MAX_SIGMA)
+    if radius.is_nan() { 0.0 } else { radius.clamp(0.0, MAX_SIGMA) }
 }
 
 pub(crate) fn paint_feather_reach(radius: f32) -> usize {
