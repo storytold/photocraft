@@ -119,7 +119,7 @@ fn partial_locks_and_the_background_keep_the_tip() {
     }
     run(&mut h, "layer.lockLayers", json!({"transparency": true}));
     WindowHost::of(&h.ctx).set_caps_lock(Some(true));
-    assert_eq!(cursor(&mut h), Some(Cursor::Painted(PaintedCursor::Crosshair)), "Caps Lock on Lock Transparent Pixels");
+    assert_eq!(cursor(&mut h), Some(Cursor::Painted(PaintedCursor::PreciseCrosshair)), "Caps Lock on Lock Transparent Pixels");
 
     let mut h = harness(Tool::ColorReplacement);
     let background = h.state().session.active().and_then(|state| state.doc.background().map(|l| l.id));

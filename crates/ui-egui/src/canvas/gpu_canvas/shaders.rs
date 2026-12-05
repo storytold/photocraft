@@ -99,7 +99,7 @@ fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
     let cs = view.h.xy;
     let s = view.c.zw / view.a.z;
     let shift = vec2(s.x * cs.x + s.y * cs.y, -s.x * cs.y + s.y * cs.x);
-    let outer = q <= vec2(0.0) | q >= view.b.zw;
+    let outer = (q <= vec2(0.0)) | (q >= view.b.zw);
     q = select(q, q + shift, outer);
     return VOut(px_to_clip(doc_to_px(q)));
 }
