@@ -169,7 +169,11 @@ impl PlaceSteps {
         let base = if self.input.frame.is_none() { physical_scale(f64::from(src.resolution_dpi), self.input.ppi) } else { 1.0 };
         let scale = match f64_param(p, "scale") {
             Some(k) => (k / 100.0).max(1e-4),
-            None if self.input.frame.is_some() && self.input.fit => (cw / w).max(ch / h),
+            None if self.input.frame.is_some() && self.input.fit => {
+                // Embedded images that fit on both axes keep their pixel size. Larger images
+                // and linked placements retain the existing cover fit.
+                if self.input.linked.is_none() && w <= cw && h <= ch { 1.0 } else { (cw / w).max(ch / h) }
+            }
             None if self.input.fit && (w * base > cw || h * base > ch) => (cw / w).min(ch / h),
             None => base,
         };
