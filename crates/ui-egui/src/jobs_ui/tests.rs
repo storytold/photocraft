@@ -797,16 +797,21 @@ fn interactive_batch_shows_its_read_only_input_and_asks_after_escape() {
             "Batch",
             false,
             move |ctx| {
-                let mut scratch = photocraft_engine::Session::new();
-                scratch.execute("file.new", json!({"name": "input.png", "width": 16, "height": 12, "background": "#00ff00"}))?;
-                ctx.publish_batch_preview("/source/input.png", scratch.active().map(|state| state.doc.clone()));
+                use photocraft_doc::{ColorMode, Document, Layer, SampleType};
+                let mut doc = Document::new("input.exr", photocraft_geom::Size::new(2048, 1), ColorMode::Rgb, SampleType::F32);
+                let mut layer = Layer::raster("Input", doc.pixel_format());
+                let pixels = layer.surface_mut().unwrap();
+                pixels.write_pixel(0, 0, &[-1.0, 0.0, 0.0, photocraft_color::EMISSIVE_ALPHA]);
+                pixels.write_pixel(1, 0, &[0.0, 0.0, 0.0, 0.5]);
+                doc.layers.push(layer);
+                ctx.publish_batch_preview("/source/input.exr", Some(Arc::new(doc)));
                 let _ = ready_tx.send(());
                 while !ctx.batch_take_interrupt() {
                     ctx.check()?;
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 let continued = ctx.batch_wait_for_decision();
-                ctx.publish_batch_preview("/source/input.png", None);
+                ctx.publish_batch_preview("/source/input.exr", None);
                 Ok(json!({"continued": continued, "files": []}))
             },
             |_, result| Ok(result),
@@ -816,8 +821,24 @@ fn interactive_batch_shows_its_read_only_input_and_asks_after_escape() {
         panic!("batch did not start as a job")
     };
     ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let mut paint = h.ctx.clone().run_ui(Default::default(), |ui| assert!(super::batch_preview(h.state_mut(), ui)));
+    let pixels = paint
+        .textures_delta
+        .set
+        .values()
+        .flatten()
+        .find_map(|delta| {
+            let egui::ImageData::Color(image) = &delta.image;
+            (image.size == [1024, 1]).then_some(&image.pixels)
+        })
+        .expect("the Batch preview uploads its reduced image");
+    // The negative red contribution and covered black both darken the first white preview pixel.
+    assert!(pixels[0].r() < pixels[0].g());
+    assert_eq!(pixels[1], egui::Color32::WHITE);
+    paint.textures_delta.clear();
+
     frames_until(&mut h, 1, |h| h.query_by_label("Batch preview").is_some());
-    assert!(h.query_all_by_label("input.png").count() >= 1, "the current input's header and picture appear in the canvas");
+    assert!(h.query_all_by_label("input.exr").count() >= 1, "the current input's header and picture appear in the canvas");
     assert!(h.query_by_label("Batch").is_none(), "the Batch progress readout is hidden while its input is visible");
     assert!(Arc::ptr_eq(&original, &h.state().session.active().unwrap().doc), "preview cannot replace the editable document");
     h.key_press(egui::Key::Escape);
