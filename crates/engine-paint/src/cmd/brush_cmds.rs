@@ -1644,11 +1644,15 @@ fn threshold_indexed_bitmap(mode: photocraft_color::ColorMode, brush: &mut Brush
     brush.hardness = 1.0;
 }
 
-/// The colour table painting on `p`'s target must stay inside: an Indexed Color document's,
-/// when the target is layer pixels (masks and channels are gray, not indexed).
+/// The colour table painting on `p`'s target must stay inside: an Indexed Color document's, or black and white
+/// in a Bitmap one (#17602), when the target is layer pixels (masks and channels are gray, not indexed).
 fn paint_color_table(doc: &photocraft_doc::Document, p: &Value) -> Option<photocraft_doc::ColorTable> {
     let pixels = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
-    doc.color_table.clone().filter(|_| pixels && doc.mode == photocraft_color::ColorMode::Indexed)
+    match doc.mode {
+        photocraft_color::ColorMode::Indexed if pixels => doc.color_table.clone(),
+        photocraft_color::ColorMode::Bitmap if pixels => Some(photocraft_doc::ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None }),
+        _ => None,
+    }
 }
 
 /// The colour `c` paints as in a document with `table` (see [`keep_in_color_table`]).

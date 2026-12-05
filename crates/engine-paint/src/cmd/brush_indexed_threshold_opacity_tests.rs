@@ -4,11 +4,27 @@ use serde_json::json;
 
 use crate::Session;
 
+/// A tile in the top-left corner that the dabs of these tests never reach; `changed_pixels` leaves it out.
+const CORNER: i32 = 8;
+
+/// "Red on white": an Indexed Color document whose colour table holds exactly white and red (the corner tile is
+/// red), so red paint stays red and a half-covered pixel can only snap to one of the two. The paint goes on the
+/// Background.
 fn indexed() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    s.edit("red corner", |doc, _| {
+        let fmt = doc.pixel_format();
+        doc.layer_mut(id)
+            .unwrap()
+            .surface_mut()
+            .unwrap()
+            .fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+        Ok(())
+    })
+    .unwrap();
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
-    s.execute("layer.new.layer", json!({})).unwrap();
     s
 }
 
@@ -20,10 +36,15 @@ fn bitmap() -> Session {
 }
 
 fn paint(s: &mut Session, opacity: f32, flow: f32, hardness: f32, size: f32) {
+    paint_at(s, [40.0, 40.0], opacity, flow, hardness, size);
+}
+
+/// One dab centred on `at`; a tip of odd size centred on a pixel centre (x.5) covers exactly `size` pixels.
+fn paint_at(s: &mut Session, at: [f32; 2], opacity: f32, flow: f32, hardness: f32, size: f32) {
     s.execute(
         "paint.stroke",
         json!({
-            "points": [[40, 40]],
+            "points": [at],
             "size": size,
             "hardness": hardness,
             "opacity": opacity,
@@ -46,13 +67,25 @@ fn changed_pixels(s: &Session) -> usize {
     for y in b.y0..b.y1 {
         for x in b.x0..b.x1 {
             let c = surf.rgba(x, y);
-            // Count pixels that are not the white background.
-            if (c[0] + c[1] + c[2]) < 2.9 {
+            // Count painted pixels: not the white background, not the corner tile.
+            if (x >= CORNER || y >= CORNER) && c[3] > 0.0 && (c[0] + c[1] + c[2]) < 2.9 {
                 n += 1;
             }
         }
     }
     n
+}
+
+/// Horizontal extent in pixels of what is not the white background on row 40, the middle row of the dab.
+fn painted_width(s: &Session) -> i32 {
+    let st = s.active().unwrap();
+    let id = st.active_layer.unwrap();
+    let surf = st.doc.layer(id).unwrap().surface().unwrap();
+    let painted: Vec<i32> = (0..80).filter(|&x| surf.rgba(x, 40).iter().take(3).sum::<f32>() < 2.9 && surf.rgba(x, 40)[3] > 0.0).collect();
+    match (painted.first(), painted.last()) {
+        (Some(first), Some(last)) => last - first + 1,
+        _ => 0,
+    }
 }
 
 #[test]
@@ -84,6 +117,35 @@ fn soft_tip_becomes_a_full_hard_disc() {
     let hard_n = changed_pixels(&hard);
     assert_eq!(soft_n, hard_n, "hardness 0 and 100 paint the same disc width");
     assert!(soft_n > 100, "a 21 px tip covers a disc of that size: {soft_n}");
+}
+
+/// A soft tip paints a disc of its full diameter, as wide as the hard one: 21 px for a 21 px tip and 61 px for a
+/// soft 61 px tip (#17602).
+#[test]
+fn soft_tip_paints_the_full_diameter_in_indexed_and_bitmap() {
+    for size in [21.0_f32, 61.0] {
+        for hardness in [0.0_f32, 1.0] {
+            let mut s = indexed();
+            paint_at(&mut s, [40.5, 40.5], 1.0, 1.0, hardness, size);
+            assert_eq!(painted_width(&s), size as i32, "Indexed, hardness {hardness}, {size} px tip");
+        }
+    }
+    let mut s = bitmap();
+    s.execute(
+        "paint.stroke",
+        json!({
+            "points": [[40.5, 40.5]],
+            "size": 61.0,
+            "hardness": 0.0,
+            "opacity": 1.0,
+            "flow": 0.01,
+            "color": "#000000",
+            "spacing": 1.0,
+            "spacingEnabled": false,
+        }),
+    )
+    .unwrap();
+    assert_eq!(painted_width(&s), 61, "Bitmap, soft 61 px tip at flow 1 %");
 }
 
 #[test]
@@ -142,4 +204,17 @@ fn rgb_keeps_partial_opacity() {
     s.execute("layer.new.layer", json!({})).unwrap();
     paint(&mut s, 0.25, 1.0, 1.0, 21.0);
     assert!(changed_pixels(&s) > 0, "RGB still paints at 25% opacity");
+}
+
+/// A Bitmap dab has only black and white pixels: the soft edge leaves no grey ring.
+#[test]
+fn bitmap_dab_leaves_no_grey_pixels() {
+    let mut s = bitmap();
+    paint_at(&mut s, [40.5, 40.5], 1.0, 0.01, 0.0, 61.0);
+    let st = s.active().unwrap();
+    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    for x in 0..80 {
+        let v = surf.rgba(x, 40)[0];
+        assert!(v == 0.0 || v == 1.0, "pixel {x} is {v}");
+    }
 }
