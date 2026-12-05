@@ -30,7 +30,11 @@ case "${1:-}" in
     ;;
   --launch-desktop)
     printf '<%s>\n' "${PHOTOCRAFT_CONFIG_DIR-unset}"
-    ARGV0="$APPIMAGE" exec "$TEST_NIGHTLY_APPRUN"
+    if [ -n "${APPIMAGE-}" ] && [ "${APPDIR-}" = "$(dirname -- "$TEST_NIGHTLY_APPRUN")" ]; then
+      [ "$APPIMAGE" = "$TEST_NIGHTLY_IMAGE" ] || exit 39
+      ARGV0="$APPIMAGE" exec "$TEST_NIGHTLY_APPRUN"
+    fi
+    exec "$(dirname -- "$0")/photocraft"
     ;;
   --exit-37) exit 37 ;;
   --settings) printf '<%s>\n' "${PHOTOCRAFT_CONFIG_DIR-unset}" ;;
@@ -79,6 +83,9 @@ out="$(ARGV0=another-photocraft-cli "$app_dir/AppRun" mcp)"
 
 # The nightly launcher uses the same CLI entry points with independent settings.
 install -m755 "$HERE/nightly-appimage-launch.sh" "$app_dir/AppRun"
+mv "$app_dir/usr/bin/photocraft" "$app_dir/usr/bin/photocraft-nightly-bin"
+ln -s ../../AppRun "$app_dir/usr/bin/photocraft"
+export APPDIR="$app_dir"
 unset PHOTOCRAFT_CONFIG_DIR
 export XDG_DATA_HOME="$test_dir/nightly data"
 out="$("$app_dir/AppRun" --cli --settings)"
@@ -101,12 +108,19 @@ expected=$'gui\n<--launch-profile>\n<nightly-v1>\n<--profile-root>\n'"<$XDG_DATA
 out="$("$app_dir/AppRun" --version)"
 [[ "$out" = $'gui\n<--version>' ]] || fail "nightly GUI version route changed: $out"
 # Stand in for the CLI starting the original AppImage with its inherited environment.
-export TEST_NIGHTLY_APPRUN="$app_dir/AppRun"
+export TEST_NIGHTLY_APPRUN="$app_dir/AppRun" TEST_NIGHTLY_IMAGE="$APPIMAGE"
 out="$("$app_dir/AppRun" --cli --launch-desktop)" || fail "nightly CLI could not relaunch the GUI"
 expected="<$XDG_DATA_HOME/photocraft-nightly>"$'\ngui\n<--launch-profile>\n<nightly-v1>\n<--profile-root>\n'"<$XDG_DATA_HOME/photocraft-nightly>"$'\n<-->'
 [[ "$out" = "$expected" ]] || fail "nightly CLI and relaunched GUI use different profiles: $out"
 out="$(ARGV0=./photocraft-cli "$app_dir/AppRun" --launch-desktop)" || fail "nightly CLI alias could not relaunch the GUI"
 [[ "$out" = "$expected" ]] || fail "nightly CLI alias and relaunched GUI use different profiles: $out"
+# Without a mount the CLI starts its sibling. A CLI alias belongs to the first invocation only.
+out="$(env -u APPIMAGE -u APPDIR "$app_dir/AppRun" --cli --launch-desktop)" || fail "extracted nightly CLI could not relaunch the GUI"
+[[ "$out" = "$expected" ]] || fail "extracted nightly CLI and desktop use different profiles: $out"
+out="$(env -u APPIMAGE -u APPDIR ARGV0=./photocraft-cli "$app_dir/AppRun" --launch-desktop)" || fail "extracted nightly alias could not relaunch the GUI"
+[[ "$out" = "$expected" ]] || fail "extracted nightly alias and desktop use different profiles: $out"
+out="$(APPIMAGE="$test_dir/other.AppImage" APPDIR="$test_dir/other.AppDir" "$app_dir/AppRun" --cli --launch-desktop)"
+[[ "$out" = "$expected" ]] || fail "unrelated AppImage runtime affected extracted relaunch: $out"
 status=0
 PHOTOCRAFT_CONFIG_DIR='' "$app_dir/AppRun" >/dev/null 2>"$test_dir/stderr" || status=$?
 [[ "$status" = 38 ]] || fail "an explicit GUI settings override bypassed nightly validation"
@@ -114,8 +128,15 @@ status=0
 PHOTOCRAFT_CONFIG_DIR="$test_dir/custom" "$app_dir/AppRun" --cli --launch-desktop >"$test_dir/custom-out" 2>"$test_dir/stderr" || status=$?
 [[ "$status" = 38 ]] || fail "a custom CLI profile silently launched the default desktop profile"
 [[ "$(cat "$test_dir/custom-out")" = "<$test_dir/custom>" ]] || fail "the CLI lost its custom settings"
+status=0
+env -u APPIMAGE -u APPDIR PHOTOCRAFT_CONFIG_DIR="$test_dir/custom" "$app_dir/AppRun" --cli --launch-desktop >"$test_dir/custom-out" 2>"$test_dir/stderr" || status=$?
+[[ "$status" = 38 ]] || fail "the extracted desktop accepted a mismatched custom profile"
+[[ "$(cat "$test_dir/custom-out")" = "<$test_dir/custom>" ]] || fail "the extracted CLI lost its custom settings"
 [[ ! -e "$XDG_DATA_HOME" ]] || fail "nightly AppImage performed desktop integration"
 
+# Restore the stable fixture layout before checking both missing-CLI launchers.
+rm "$app_dir/usr/bin/photocraft"
+mv "$app_dir/usr/bin/photocraft-nightly-bin" "$app_dir/usr/bin/photocraft"
 # Both launchers must fail visibly if an AppImage is missing the CLI binary.
 rm "$app_dir/usr/bin/photocraft-cli"
 for launcher in AppRun nightly-appimage-launch.sh; do

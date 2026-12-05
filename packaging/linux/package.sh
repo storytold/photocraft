@@ -273,6 +273,9 @@ if has appimage; then
   if [[ "$IS_NIGHTLY" = 1 ]]; then
     APPIMAGE_ID="$APP_ID.nightly-v1"
     install -Dm755 "$HERE/nightly-appimage-launch.sh" "$APPDIR/AppRun"
+    # Without an AppImage mount, the CLI starts the desktop entry beside it.
+    mv "$APPDIR/usr/bin/photocraft" "$APPDIR/usr/bin/photocraft-nightly-bin"
+    ln -s ../../AppRun "$APPDIR/usr/bin/photocraft"
     sed -e "s|^Icon=$APP_ID$|Icon=$APPIMAGE_ID|" \
         -e "s|^Name=PhotoCraft$|Name=PhotoCraft Nightly|" \
         -e '/^MimeType=/d' \

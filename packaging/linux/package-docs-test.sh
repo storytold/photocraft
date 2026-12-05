@@ -95,6 +95,9 @@ verify_appimagetool_override() { return 1; }
     env["XDG_DATA_HOME"] = str(temp / "nightly settings")
     run([*package, "appimage"], fixture, dict(env, PHOTOCRAFT_BUILD_CHANNEL="nightly-v1"))
     launcher = target / "linux-package/PhotoCraft.AppDir/AppRun"
+    sibling = launcher.parent / "usr/bin/photocraft"
+    assert sibling.is_symlink() and sibling.resolve() == launcher.resolve(), sibling
+    assert sibling.with_name("photocraft-nightly-bin").read_text() == binary
     result = subprocess.run([str(launcher), "--cli", "--version"], env=env, text=True, capture_output=True, check=True)
     assert result.stdout.strip() == f'{env["XDG_DATA_HOME"]}/photocraft-nightly:--version', result
     assert not result.stderr, result.stderr
