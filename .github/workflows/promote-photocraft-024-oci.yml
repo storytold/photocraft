@@ -2,6 +2,11 @@ name: Promote signed PhotoCraft 0.24.0 Flatpak OCI
 
 # Deliberately separate from build/sign and from GitHub Release publication.
 on:
+  pull_request:
+    paths:
+      - .github/workflows/promote-photocraft-024-oci.yml
+      - packaging/linux/promote-024-oci.py
+      - packaging/linux/promote-024-oci-tests.py
   workflow_dispatch:
     inputs:
       draft_id:
@@ -19,6 +24,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  fixtures:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 packaging/linux/promote-024-oci-tests.py -v
+
   promote:
     if: github.repository == 'storytold/photocraft' && github.ref == 'refs/heads/release' && github.event_name == 'workflow_dispatch'
     environment: release
