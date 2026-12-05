@@ -131,7 +131,7 @@ fn quick_mask_mode_names_the_quick_mask_in_the_tab() {
     h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     let detail = title(&h);
     assert!(detail.contains("Quick Mask"), "Quick Mask mode is named: {detail}");
-    assert!(!detail.contains("Layer 1") && !detail.contains("RGB"), "the layer is not the target: {detail}");
+    assert!(detail.contains("Layer 1") && !detail.contains("RGB"), "the quick mask replaces the mode, the layer stays: {detail}");
 
     h.state_mut().run("select.editInQuickMaskMode", json!({"on": false})).unwrap();
     let detail = title(&h);
@@ -233,4 +233,47 @@ fn tiled_document_close_uses_the_clicked_document_and_save_prompt() {
     assert_eq!(docs.len(), 1);
     assert_eq!(docs[0].doc.id, edited, "the close button removed only the clean document");
     assert!(tiled_control(&h, Role::Tab, "Edited photograph").is_none(), "one document returns to the original single canvas");
+}
+
+#[test]
+fn the_document_overflow_menu_scrolls_to_a_hidden_document() {
+    let mut h = harness(60);
+    h.state_mut().session.set_active(0);
+    h.run_steps(4);
+    assert_eq!(tabs_named(&h, "ch1-p60.png"), 0, "the last tab is in the overflow list");
+    h.get_by_role_and_label(Role::Button, "More tabs").click();
+    h.run_steps(5);
+
+    let popup = h.query_all_by_role(Role::Menu).next().expect("the document overflow menu").rect();
+    assert!(h.ctx.content_rect().expand(1.0).contains_rect(popup), "popup {popup:?} extends outside the window");
+    let showing_last = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        h.query_all_by_role(Role::MenuItemCheckBox)
+            .chain(h.query_all_by_role(Role::MenuItem))
+            .chain(h.query_all_by_role(Role::MenuItemRadio))
+            .any(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("ch1-p60.png")) && popup.contains_rect(node.rect()))
+    };
+    assert!(!showing_last(&h), "the last document starts below the popup's viewport");
+    for _ in 0..90 {
+        if showing_last(&h) {
+            break;
+        }
+        h.event(egui::Event::PointerMoved(popup.center()));
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            phase: egui::TouchPhase::Move,
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -240.0),
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    let last = h
+        .query_all_by_role(Role::MenuItemCheckBox)
+        .chain(h.query_all_by_role(Role::MenuItem))
+        .chain(h.query_all_by_role(Role::MenuItemRadio))
+        .find(|node| node.accesskit_node().label().is_some_and(|label| label.starts_with("ch1-p60.png")) && popup.contains_rect(node.rect()))
+        .expect("scrolling reaches the last document");
+    last.click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.active().unwrap().doc.name, "ch1-p60.png");
 }

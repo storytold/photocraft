@@ -106,7 +106,7 @@ fn app_with_legacy_json(saved: &Value, version: Option<u32>) -> (Box<PhotocraftA
     let path = dir.join("preferences.json");
     std::fs::write(&path, saved.to_string()).unwrap();
     let files = Arc::new(MemoryFiles::new());
-    let legacy = vec![craft::settings::LegacyFile { path, parse: prefs::parse_legacy_prefs }];
+    let legacy = vec![craft::settings::LegacyFile { paths: vec![path], parse: prefs::parse_legacy_slots }];
     let options = OpenOptions::new(Location::Dir(DIR.into())).debounce(Duration::ZERO).files(files.clone()).legacy(legacy);
     let services = crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() };
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
@@ -158,7 +158,7 @@ fn edit(app: &mut PhotocraftApp, key: &str, value: PrefValue) {
 }
 
 /// A kittest harness on an app (built inside it, on the harness's context) with Preferences open on `section`.
-fn prefs_harness(
+pub(super) fn prefs_harness(
     files: &Arc<MemoryFiles>,
     section: &'static str,
     size: egui::Vec2,
@@ -497,7 +497,8 @@ fn theme_star_saves_favorite_and_menu_groups_it() {
     h.run_steps(2);
     h.get_by_label("Add to Favorites: Classic").click();
     h.run_steps(2);
-    h.get_by_label("Apply").click();
+    // The window has no Apply button (#17014): apply as the control channel does and keep it open.
+    apply_window(h.state_mut()).unwrap();
     h.run_steps(2);
     assert_eq!(h.state().session.prefs().interface.favorite_themes, vec!["craft.classic"]);
     assert!(h.query_by_label("Remove from Favorites: Classic").is_some());
@@ -506,6 +507,32 @@ fn theme_star_saves_favorite_and_menu_groups_it() {
     let classic = ThemeChoice::theme(ThemeId::parse("craft.classic").unwrap(), false);
     assert!(listed.contains(&classic.command()), "{listed:?}");
     assert_eq!(listed.len(), 2, "the settings row and the one favourite: {listed:?}");
+}
+
+/// #17096: Comfortable picked in the Appearance page's Size row stays picked, is saved and goes to the suite; before,
+/// the page dropped the pick and showed Compact again on the next frame.
+#[test]
+fn appearance_size_row_keeps_comfortable_and_shares_it_with_the_suite() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
+    let size = |h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>| {
+        h.get_by_role_and_label(Role::ComboBox, "Size").accesskit_node().value().map(|v| v.to_string())
+    };
+    assert_eq!(size(&h).as_deref(), Some("Compact"));
+    h.get_by_role_and_label(Role::ComboBox, "Size").click();
+    h.run_steps(2);
+    h.get_by_label("Comfortable").click();
+    h.run_steps(4);
+    assert_eq!(size(&h).as_deref(), Some("Comfortable"), "the row keeps the pick");
+    apply_window(h.state_mut()).unwrap();
+    h.run_steps(4);
+    let app = h.state_mut();
+    assert_eq!(app.session.prefs().interface.density, prefs::UiDensity::Comfortable);
+    assert_eq!(stored(&files)["interface"]["density"], "comfortable");
+    app.framework.sync_theme(&mut app.session);
+    assert_eq!(app.framework.suite().shown().size, Some(craft::theme::Size::Comfortable), "the suite has it");
 }
 
 // --- the settings store -------------------------------------------------------------------------------------------
@@ -835,7 +862,7 @@ fn restart_cases() -> Vec<Case> {
                 assert_eq!(stored["selectedTool"], json!("Eraser"));
                 assert_eq!(app.ui.tool, Tool::Eraser, "restored before the first frame");
                 assert_eq!(app.ui.group_tool(Tool::Eraser.key()), Some(Tool::Eraser));
-                assert_eq!(app.ui.tool_options, crate::state::ToolOptions::default());
+                assert_eq!(*app.ui.tool_options, crate::state::ToolOptions::default());
             }),
         },
         Case {
@@ -1067,7 +1094,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         json!({"toolOptions": {
             "feather": 1e30, "tolerance": -5.0, "polygon_sides": 0, "eyedropper_size": 7,
             "crop": {"guideOrientation": 9}, "fill_opacity": 0.0, "magnetic": {"width": 1e9},
-            "pattern_stamp_angle": -720.0, "marquee_width": 1e7, "shape_stroke": {"miter_limit": -1.0, "opacity": 5.0},
+            "pattern_stamp_angle": -720.0, "marquee_width": 1e7, "magic_wand_sample_size": 2, "shape_stroke": {"miter_limit": -1.0, "opacity": 5.0},
         }}),
         move |app| {
             let o = &app.ui.tool_options;
@@ -1075,11 +1102,12 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
             assert_eq!((o.feather, o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
             assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, 999.0));
+            assert_eq!(o.magic_wand_sample_size, d.magic_wand_sample_size, "a size the wand refuses takes the default");
             assert_eq!(o.shape_stroke, d.shape_stroke, "an invalid stroke style takes the default");
         },
     ));
     cases.push(loaded("tool options: a good value is left alone", json!({"toolOptions": {"feather": 12.5}}), move |app| {
-        assert_eq!(app.ui.tool_options, crate::state::ToolOptions { feather: 12.5, ..d() });
+        assert_eq!(*app.ui.tool_options, crate::state::ToolOptions { feather: 12.5, ..d() });
         let mut def = d();
         crate::tool_memory::sanitize(&mut def);
         assert_eq!(def, d(), "in-range defaults never change");
@@ -1409,7 +1437,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
         |brushes: &[(Tool, photocraft_engine::BrushSettings)]| brushes.iter().all(|(t, b)| *b == crate::paint_mouse::fresh_brush(*t, b) && b.size != 77.0);
     assert!(starting(&app.ui.tool_brushes), "{saved}");
     let app2 = app_on(&store);
-    assert_eq!(app2.ui.tool_options, crate::state::ToolOptions::default());
+    assert_eq!(*app2.ui.tool_options, crate::state::ToolOptions::default());
     assert!(!app2.ui.tool_brushes.is_empty() && starting(&app2.ui.tool_brushes), "remembered across a restart");
 }
 
@@ -1616,7 +1644,9 @@ fn tool_colors_first_saves_keep_other_instances_separate_edits() {
 fn tool_colors_preserve_finite_hdr_components() {
     let (mut app, store) = app_with_store();
     let fg = [1.5, -0.1, 0.6, 1.0];
-    app.run("tools.setColors", json!({"foreground": fg})).unwrap();
+    // `tools.setColors` clamps array components to 0..1 (#19691), so set the HDR colour on the
+    // session directly: this test is about saving and restoring it, not about the command.
+    app.session.tools.foreground = fg;
     crate::tool_memory::save_on_exit(&mut app).unwrap();
     let restored = app_on(&store);
     assert_eq!(restored.session.tools.foreground, fg);
@@ -1728,6 +1758,64 @@ fn reset_section_on_type_keeps_the_favourite_fonts() {
     assert_eq!(stored(&store)["type"]["favoriteFonts"], json!(["Bebas Neue"]));
 }
 
+/// Artboard settings share the Preferences draft, including changes from the window's colour picker.
+#[test]
+fn artboard_guide_controls_gate_inactive_edits_and_keep_choices_on_reopen() {
+    use crate::color_picker_ui::{self, PickWindow};
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (_, store) = app_with_store();
+    let mut h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 900.0), |_| {});
+    let inactive = ["Inactive artboard guide color", "Inactive artboard guide style", "Choose inactive artboard guide color"];
+    for label in inactive {
+        assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+    }
+    h.get_by_label("Show Inactive Artboard Guides").click();
+    h.run_steps(3);
+    for label in inactive {
+        assert!(!h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+    }
+    h.get_by_role_and_label(Role::ComboBox, inactive[0]).click();
+    h.run_steps(2);
+    h.get_by_label("Green").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ComboBox, "Artboard guide style").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ListBoxOption, "Dashed Lines").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ComboBox, inactive[0]).click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ListBoxOption, "Custom…").click();
+    h.run_steps(3);
+    assert!(color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Show Inactive Artboard Guides").click();
+    h.run_steps(3);
+    assert!(h.get_by_label(inactive[0]).accesskit_node().is_disabled());
+    assert_eq!(h.get_by_label(inactive[0]).accesskit_node().value().as_deref(), Some("Green"));
+    h.get_by_label("Show Inactive Artboard Guides").click();
+    h.run_steps(3);
+    h.get_by_label("Choose artboard guide color").click();
+    h.run_steps(3);
+    assert!(color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
+    let dialog = h.state().top_dialog().expect("artboard colour picker");
+    color_picker_ui::testing::set_color(h.state_mut(), dialog, "#123456");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(!color_picker_ui::window_picker_open(h.state(), PickWindow::Preferences));
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Artboard guide color").accesskit_node().value().as_deref(), Some("Custom…"));
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let reopened = app_on(&store);
+    let prefs = &reopened.session.prefs().guides_grid_and_slices;
+    assert_eq!(prefs.artboard_guide_color, "#123456");
+    assert_eq!(prefs.artboard_guide_style, prefs::GuideLineStyle::Dashed);
+    assert!(prefs.show_inactive_artboard_guides);
+    assert_eq!(prefs.inactive_artboard_guide_color, "#4aff4a");
+    assert_eq!(prefs.inactive_artboard_guide_style, prefs::GuideLineStyle::Dashed);
+}
+
 /// #13588: a scratch disk's Browse… asks for a folder and fills that disk's path in the window's draft only; a
 /// cancelled Browse keeps it, and the system's temporary folder has no Browse.
 #[test]
@@ -1775,6 +1863,7 @@ fn painted_texts(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Vec<
         match shape {
             egui::Shape::Text(text) => out.push((text.galley.text().trim_end_matches(':').to_owned(), text.galley.rect.translate(text.pos.to_vec2()))),
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).for_each(|shape| collect(shape, out)),
             _ => {}
         }
     }
@@ -1810,7 +1899,7 @@ fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_co
 
 /// The rows of Preferences › Performance that draw their own label or heading show it once: the window adds no second
 /// "Rendering mode" beside the select's own, and no "Memory usage (MB)" beside the Memory Usage heading. Memory Usage
-/// Percent's check box shows no text, so the window's label is its only one.
+/// Percent's check box supplies its label, so the window adds none.
 #[test]
 fn self_labelled_performance_rows_show_their_label_once() {
     let (_, files) = app_with_store();
@@ -1820,4 +1909,118 @@ fn self_labelled_performance_rows_show_their_label_once() {
     assert_eq!(count(&|t| t == "rendering mode"), 1, "Rendering Mode is labelled once: {texts:?}");
     assert_eq!(count(&|t| t.starts_with("memory usage") && t != "memory usage percent"), 1, "Memory Usage is labelled once: {texts:?}");
     assert_eq!(count(&|t| t == "memory usage percent"), 1, "Memory Usage Percent is labelled once: {texts:?}");
+}
+
+/// #18831: Performance shows the Graphics block, and its Advanced section the GPU Backend choice, on every system, not
+/// only on Linux where the adapter choice lives. The choice lists the backends the system can use; choosing one and
+/// pressing OK saves it.
+#[test]
+fn the_gpu_backend_choice_shows_on_every_system() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    // A backend this system lists, and one it doesn't (startup turns it into Automatic).
+    let (label, backend, unlisted) = if cfg!(windows) {
+        ("DirectX 12", prefs::GpuBackend::Dx12, "Metal")
+    } else if cfg!(target_os = "macos") {
+        ("Metal", prefs::GpuBackend::Metal, "DirectX 12")
+    } else {
+        ("Vulkan", prefs::GpuBackend::Vulkan, "DirectX 12")
+    };
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
+    assert!(painted_texts(&h).iter().any(|(text, _)| text == "Graphics"), "the Graphics block is shown");
+    h.get_by_role_and_label(Role::Button, "Advanced").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "GPU Backend").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(unlisted).is_none(), "{unlisted} is not offered on this system");
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.prefs().performance.gpu_backend, backend, "the chosen backend is saved");
+}
+
+// --- the window's frame (#17014) -----------------------------------------------------------------------------------
+
+/// The page the open Preferences window shows, as `ui.inspect` reads it.
+fn shown_page(app: &PhotocraftApp) -> String {
+    use craft::ui::dialog::StackDialog as _;
+    let dialog = app.framework.dialogs.get::<super::dialogs::PrefsDialog>().expect("Preferences is open");
+    dialog.json_fields().and_then(|fields| fields["page"].as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// #18850: OK, Cancel, Prev and Next stand in one column at the right of the page, top to bottom, as in the reference
+/// application; they stood in a row there, whose width squeezed the page.
+#[test]
+fn preferences_buttons_stand_in_a_column_beside_the_page() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
+    let rect = |label: &str| h.get_by_label(label).rect();
+    let (ok, cancel, prev, next) = (rect("OK"), rect("Cancel"), rect("Prev"), rect("Next"));
+    assert!(ok.bottom() <= cancel.top() && cancel.bottom() <= prev.top() && prev.bottom() <= next.top(), "top to bottom: {ok:?} {cancel:?} {prev:?} {next:?}");
+    for button in [cancel, prev, next] {
+        assert!((button.left() - ok.left()).abs() < 1.0, "one column under OK: {button:?} vs {ok:?}");
+    }
+    // The page is the body labelled with its title that holds its rows; a row's text alone can end well short of the
+    // page's right edge.
+    let row = painted_texts(&h).into_iter().find(|(text, _)| text == "History states").map(|(_, rect)| rect).expect("the page is shown");
+    let page = h
+        .query_all_by_label("Performance")
+        .map(|node| node.rect())
+        .filter(|rect| rect.contains_rect(row))
+        .reduce(|widest, rect| if rect.right() > widest.right() { rect } else { widest })
+        .expect("the page's body is labelled with its title");
+    assert!(ok.left() >= page.right(), "the buttons stand beside the page: {ok:?} {page:?}");
+}
+
+#[test]
+fn preferences_steps_pages_with_prev_and_next_and_has_no_apply() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "general", vec2(1280.0, 800.0), |_| {});
+    assert!(h.query_by_label("Apply").is_none(), "the reference application's window has no Apply button");
+    h.get_by_label("Next").click();
+    h.run_steps(2);
+    let next = shown_page(h.state());
+    assert_ne!(next, "general", "Next leaves the first page");
+    h.get_by_label("Prev").click();
+    h.run_steps(2);
+    assert_eq!(shown_page(h.state()), "general");
+    h.get_by_label("Prev").click();
+    h.run_steps(2);
+    assert_ne!(shown_page(h.state()), next, "Prev on the first page wraps to the last, not the second");
+    assert_ne!(shown_page(h.state()), "general");
+}
+
+/// #18833: Memory Usage Percent keeps its label whole, on one line, after the Preferences window is made wider. The
+/// check box went into the control column of the label column without room for its label, which then broke one
+/// letter per line and was clipped to the row: only "M" showed.
+#[test]
+fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
+    use egui_kittest::kittest::Queryable;
+    let (_, files) = app_with_store();
+    let size = vec2(1280.0, 800.0);
+    let mut h = prefs_harness(&files, "performance", size, |_| {});
+    let frame =
+        h.query_all_by_label("Preferences").map(|node| node.rect()).max_by(|a, b| a.area().total_cmp(&b.area())).expect("the Preferences window is shown");
+    // Drag its bottom-right corner towards the window's.
+    let (from, to) = (frame.max - vec2(2.0, 2.0), size.to_pos2() - vec2(4.0, 4.0));
+    let primary = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(primary(from, true));
+    h.run_steps(1);
+    for step in 1..=10 {
+        h.event(egui::Event::PointerMoved(from + (to - from) * (step as f32 / 10.0)));
+        h.run_steps(1);
+    }
+    h.event(primary(to, false));
+    h.run_steps(4);
+    let texts = painted_texts(&h);
+    let rect = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
+    let line = rect("History states").height();
+    let label = rect("Memory Usage Percent");
+    assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
 }

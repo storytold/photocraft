@@ -6,6 +6,7 @@
 //! `ToolHost::cancel`, which ends it with `PenEnd::Interrupted`; the next `drain` commits the draft.
 
 use craft::behavior::EditEvent;
+use craft::behavior::geometry::{SnapKind, SnapKinds};
 use craft::draw::geometry::ShapeGeometry;
 use craft::draw::ui::pen::{AnchorTool, PenDraft, PenEvent, PenTool};
 use craft::draw::ui::{EditSubpath, KnotRef, PathTool, PenEnd, PenMode, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind};
@@ -33,13 +34,25 @@ pub(crate) struct VectorTools {
     pub(crate) freeform: FreeformPenTool,
     /// Path Selection.
     pub(crate) path_selection: PathSelectionTool,
+    /// The modifiers held at the last press, which can pick a Shape-tool drag's path operation (#13320).
+    pub(crate) press_mods: Mods,
 }
 
 impl Default for VectorTools {
     fn default() -> Self {
-        Self { pen: PenTool::new(), shapes: ShapeDragTool::new(), freeform: FreeformPenTool::default(), path_selection: Default::default() }
+        Self {
+            pen: PenTool::new(),
+            shapes: ShapeDragTool::new(),
+            freeform: FreeformPenTool::default(),
+            path_selection: Default::default(),
+            press_mods: Mods::default(),
+        }
     }
 }
+
+/// The View › Snap To kinds a Shape-tool drag snaps to: guides, the grid and the canvas centre, not other layers' edges
+/// and centres (#16864) or the canvas edges (#19816), as in the reference application.
+const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds);
 
 /// Which of the family's tools a pass runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,11 +72,12 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
     if super::shapes::is_shape_tool(tool) {
         let (sides, ratio) = match tool {
             Tool::Triangle => (3, 1.0),
-            Tool::Star => (5, 0.5),
+            Tool::Star => (o.star_points.clamp(3, 20), 0.5),
             _ => (o.polygon_sides, 1.0),
         };
         let mut options = ShapeDragOptions::new(super::kind_of(tool))
-            .corner_radius(f64::from(o.corner_radius))
+            // The Triangle tool keeps its own radius (#13355).
+            .corner_radius(f64::from(if tool == Tool::Triangle { o.triangle_corner_radius } else { o.corner_radius }))
             .sides(sides)
             .star_ratio(ratio)
             .line_weight(f64::from(o.line_weight))
@@ -72,7 +86,7 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
         if tool == Tool::Rectangle {
             options = options.constraints(super::shapes::constraints_of(o));
         }
-        state.shapes.options(options).preview(true);
+        state.shapes.options(options).snapping(SHAPE_SNAP).preview(true);
         return Which::Shapes;
     }
     match tool {
@@ -96,7 +110,7 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
             // ⌘ makes the pointer Direct Selection: the draft is drawn and keeps its keys, but takes no presses.
             // A refused draft of another document waits for its explicit retry: no press adds to it (`cancel_stale`).
             let stale = pen.is_some_and(|p| p.commit_failed && p.owner.as_ref().is_some_and(|o| !o.valid(app)));
-            let sensing = !craft::ui::runtime::pointer::frame(app.ctx()).mods.cmd && !stale;
+            let sensing = !craft::ui::runtime::pointer::mods(app.ctx()).cmd && !stale;
             let idle = pen.is_none_or(|p| p.draft.knots.is_empty());
             let carry = if curvature && idle { pen::carry_on(app) } else { None };
             state
@@ -146,18 +160,23 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     apply_pen(app, events);
     // A live shape layer takes the draft's anchors once a press is over (a release, or a key that changed the draft):
     // a drag's updates make no History steps of their own (#12909).
-    let pointer = craft::ui::runtime::pointer::frame(app.ctx());
+    let presses = craft::ui::runtime::pointer::press_state(app.ctx());
     let changed = app.ui.pen.as_ref().map(|p| &p.draft) != before.as_ref();
-    if pointer.buttons.is_empty() && (changed || pointer.release.is_some()) {
+    if presses.buttons.is_empty() && (changed || presses.release.is_some()) {
         pen::sync_live_layer_from_draft(app);
         pen::sync_live_path_from_draft(app);
     }
     end_for_other_tool(app);
+    if presses.press.is_some() {
+        // The modifiers the press carried: a key let go before this pass ran still counts for the drag.
+        let frame = craft::ui::runtime::pointer::frame(app.ctx());
+        state.press_mods = frame.press_mods.unwrap_or(frame.mods);
+    }
     for event in state.shapes.take_events() {
         match event {
             ShapeDragEvent::Draw(EditEvent::Commit { after, .. }) => {
-                let mods = craft::ui::runtime::pointer::frame(app.ctx()).mods;
-                super::shapes::finish_drag(app, state.shapes.kind(), &after, mods);
+                let mods = craft::ui::runtime::pointer::mods(app.ctx());
+                super::shapes::finish_drag_pressed(app, state.shapes.kind(), &after, mods, state.press_mods);
             }
             ShapeDragEvent::Click { at, kind, .. } => {
                 super::shapes::click(app, kind, [at.x, at.y]);
@@ -198,9 +217,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                     state.path_selection.owned_by(owner);
                 }
             }
-            PathSelectionEvent::Release { start, end, owner } => {
+            PathSelectionEvent::Release { start, end, snap, owner } => {
                 if owner.is_none_or(|o| o.valid(app)) {
-                    super::path_selection_finish(app, start, end);
+                    super::path_ops::path_selection_finish_snapped(app, start, end, snap);
                 }
             }
         }
@@ -250,9 +269,21 @@ pub(crate) fn remove_last(app: &mut PhotocraftApp) -> bool {
 /// Pen draft keeps following its anchors. `false` with no draft or while a press is down. Called between passes: a call
 /// inside a run would reach the stand-in tools the run left in the app.
 pub(crate) fn replace_draft(app: &mut PhotocraftApp, draft: &EditSubpath) -> bool {
+    replace_draft_handback(app, draft, true)
+}
+
+/// `replace_draft` for the anchor a ⌘/Ctrl-drag moved: the draft goes back as the gesture left it, so moving one
+/// anchor of a Curvature Pen draft does not solve the rest of the curve again (#12757).
+pub(crate) fn replace_draft_as_moved(app: &mut PhotocraftApp, draft: &EditSubpath) -> bool {
+    replace_draft_handback(app, draft, false)
+}
+
+/// The draft hand-back of both routes: `solve` re-solves a Curvature Pen draft's handles, as an edit that changes
+/// which anchors there are (or a path the Pen carried on) needs.
+fn replace_draft_handback(app: &mut PhotocraftApp, draft: &EditSubpath, solve: bool) -> bool {
     let Some(pen) = app.ui.pen.as_mut() else { return false };
     let mut next = draft.clone();
-    if pen.curvature {
+    if pen.curvature && solve {
         next.reflow_kept(pen.kept);
     }
     pen.draft = next.clone();
@@ -483,3 +514,7 @@ fn resume(app: &mut PhotocraftApp, key: u64, knot: KnotRef) {
     // On the Work Path that press is the step "Pick-up Path", and the path goes on being drawn live (#12890).
     pen::pick_up_live_path(app);
 }
+
+#[cfg(test)]
+#[path = "star_alt_eyedropper_tests.rs"]
+mod star_alt_eyedropper_tests;

@@ -28,9 +28,9 @@ pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
     if dir > 0 { idx.saturating_add(1) >= len } else { idx <= floor }
 }
 
-pub(super) fn arrange(s: &mut Session, p: &Value, delta: i32) -> Result<Value> {
+pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let edited = s.edit("Arrange", |doc, _| {
+    let edited = s.edit(label, |doc, _| {
         // The Background stays at the bottom: it doesn't move and nothing goes below it.
         let bg = crate::background_cmds::background_id(doc);
         if bg == Some(id) {
@@ -99,18 +99,18 @@ fn set_mask_with(s: &mut Session, p: &Value, label: &str, mask: Option<LayerMask
 
 /// Drag a layer mask's thumbnail onto another layer or group in the Layers panel: the mask moves
 /// there (⌥: a copy goes there and the original stays), as in Photoshop (#10485). A layer that
-/// already has a mask keeps it unless `replace` (Photoshop asks first). One history step.
+/// already has a mask keeps it unless `replace` (Photoshop asks first). One history step, named
+/// `Add Layer Mask` for a move and a copy alike, as Photoshop names the drop (#16786).
 pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let bad = |m: &str| EngineError::BadParams { cmd: "layer.layerMask.moveTo".into(), msg: m.into() };
     let from = layer_param(s, p)?;
-    let to = mask_destination(s, p)?;
+    let to = mask_destination(s, p, "layer.layerMask.moveTo")?;
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
     if from == to {
         return Err(bad("the mask is already on that layer"));
     }
-    let label = if copy { "Copy Layer Mask" } else { "Move Layer Mask" };
-    s.edit(label, |doc, _| {
+    s.edit("Add Layer Mask", |doc, _| {
         let mask = doc.layer(from).ok_or(EngineError::NoLayer(from))?.mask.clone().ok_or_else(|| bad("the layer has no layer mask"))?;
         if doc.layer(to).ok_or(EngineError::NoLayer(to))?.mask.is_some() && !replace {
             return Err(bad("the layer already has a layer mask (pass `replace`)"));
@@ -130,11 +130,9 @@ pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"layer": from.0, "to": to.0, "copy": copy}))
 }
 
-/// `layer.layerMask.moveTo`'s `to`: an id, or a name (as a recorded step keeps it) with
-/// `toOccurrence` choosing among the layers that share it, in document order (required when
-/// several do).
-fn mask_destination(s: &Session, p: &Value) -> Result<LayerId> {
-    let bad = |m: String| EngineError::BadParams { cmd: "layer.layerMask.moveTo".into(), msg: m };
+/// The destination of a mask transfer, as an id or a recorded name and occurrence.
+pub(super) fn mask_destination(s: &Session, p: &Value, cmd: &str) -> Result<LayerId> {
+    let bad = |m: String| EngineError::BadParams { cmd: cmd.into(), msg: m };
     match p.get("to") {
         Some(Value::String(name)) => {
             let occurrence = p

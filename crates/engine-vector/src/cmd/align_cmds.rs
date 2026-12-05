@@ -8,7 +8,8 @@
 //! ([`photocraft_algo::direct`], `registration`: auto falls back to it, or ask for it). Projections: Auto, Perspective
 //! (homography), Cylindrical and Spherical (rigid motion on the cylinder / sphere, focal length
 //! from the homographies or EXIF), Collage (similarity) and Reposition (translation). The
-//! reference stays put in the planar projections.
+//! reference stays put in the planar projections. Vignette Removal estimates one radial falloff
+//! from the layers' overlaps, as Photomerge does, and divides it out of every aligned layer.
 //!
 //! Auto-Blend gives each selected layer a mask so the composite shows, per pixel, the sharpest
 //! layer (Stack Images, for focus stacking) or one layer per region with seams routed where the
@@ -21,7 +22,7 @@
 //! from focus ([`photocraft_algo::dff`]): black = the bottom layer, white = the top, so that once
 //! on a layer mask it drives Lens Blur's depth map.
 
-use photocraft_algo::panorama::Layout;
+use photocraft_algo::panorama::{Layout, Placement};
 use photocraft_algo::pyramid;
 use photocraft_algo::transform::Interp;
 use photocraft_algo::warp::warp_mesh_gray;
@@ -31,7 +32,9 @@ use photocraft_raster::{Surface, to_rgba};
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::photo_cmds::{BlendOptions, NO_DETAIL, plane_matrix, register, register_direct, seam_blend, seam_order, warp_placed};
+use crate::photo_cmds::{
+    BlendOptions, NO_DETAIL, estimate_vignette, plane_matrix, register, register_direct, remove_vignette, seam_blend, seam_order, warp_placed,
+};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -84,6 +87,12 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     let projection = p.get("projection").and_then(Value::as_str).unwrap_or("auto");
     let layout = Layout::parse(projection)
         .ok_or_else(|| bad(cmd, format!("unknown projection `{projection}` (auto|perspective|cylindrical|spherical|collage|reposition)")))?;
+    let vignette = match p.get("vignetteRemoval") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad(cmd, "`vignetteRemoval` must be true or false"))?,
+    };
+    // The dialog greys and clears Vignette Removal under Collage and Reposition; a script's request is ignored there too.
+    let vignette = vignette && !matches!(layout, Layout::Collage | Layout::Reposition);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
     let reference = match p.get("reference").and_then(Value::as_u64) {
@@ -130,7 +139,7 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(l) = moves.iter().find(|&&i| pinned(&doc, ids[i])).and_then(|&i| doc.layer(ids[i])) {
         return Err(EngineError::Other(format!("Auto-Align can't move the locked layer \"{}\"", l.name)));
     }
-    let warped: Vec<(LayerId, Surface, Option<Surface>)> = moves
+    let mut warped: Vec<(LayerId, Surface, Option<Surface>)> = moves
         .iter()
         .map(|&i| {
             let pl = al.placements[i].as_ref().ok_or_else(|| EngineError::Other("Auto-Align lost a layer's placement".into()))?;
@@ -150,6 +159,47 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
             Ok((ids[i], px, mask))
         })
         .collect::<Result<_>>()?;
+    // Vignette Removal (#14197): one falloff for all the aligned layers, from their overlaps, divided out of each. The
+    // reference of a planar layout stays put but is brightened too, unless a lock keeps its pixels.
+    let size = (area.width() as usize, area.height() as usize);
+    let still = (!moves.contains(&ref_idx)).then_some(ref_idx).and_then(|i| Some((i, al.placements[i].as_ref()?)));
+    let mut falloff = None;
+    let mut reference_px = None;
+    let mut warnings: Vec<String> = Vec::new();
+    if vignette {
+        // The reference keeps its own pixels, but its placement carries the lens distortion `k1` that Geometric
+        // Distortion may fit: the estimate reads it warped by that placement, as it reads the layers that moved, and its
+        // correction measures radii in its own pixels, with no distortion.
+        let still_warped = match still {
+            Some((i, pl)) if pl.k1 != 0.0 => {
+                let b = surfs[i].content_bounds();
+                Some(if b.is_empty() { surfs[i].clone() } else { warp_placed(surfs[i], b, (0.0, 0.0), pl, (0.0, 0.0), interp)? })
+            }
+            _ => None,
+        };
+        let mut layers: Vec<(&Surface, &Placement)> = warped.iter().zip(&moves).filter_map(|((_, px, _), &i)| Some((px, al.placements[i].as_ref()?))).collect();
+        layers.extend(still.map(|(i, pl)| (still_warped.as_ref().unwrap_or(surfs[i]), pl)));
+        let v = estimate_vignette(&layers, size)?;
+        if negligible(v) {
+            warnings.push(NO_VIGNETTE.to_owned());
+        } else {
+            for ((_, px, _), &i) in warped.iter_mut().zip(&moves) {
+                if let Some(pl) = al.placements[i].as_ref() {
+                    *px = remove_vignette(px, pl, size, v);
+                }
+            }
+            if let Some((i, pl)) = still {
+                let locks = doc.effective_locks(ids[i]);
+                if locks.all || locks.pixels {
+                    warnings
+                        .push(format!("Vignette Removal left the locked reference layer \"{}\" as it was", doc.layer(ids[i]).map_or("", |l| l.name.as_str())));
+                } else {
+                    reference_px = Some((ids[i], remove_vignette(surfs[i], &Placement { k1: 0.0, ..pl.clone() }, size, v)));
+                }
+            }
+        }
+        falloff = Some(v);
+    }
     s.edit("Auto-Align Layers", |doc, _| {
         for (id, px, mask) in &warped {
             // Photoshop turns the Background into a normal layer before moving it.
@@ -161,6 +211,12 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
             if let (Some(m), Some(ms)) = (&mut l.mask, mask) {
                 m.surface = ms.clone();
             }
+        }
+        // The reference doesn't move, so a Background stays the Background.
+        if let Some((id, px)) = &reference_px
+            && let Some(surf) = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.surface_mut()
+        {
+            *surf = px.clone();
         }
         Ok(())
     })?;
@@ -179,8 +235,17 @@ fn auto_align(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .collect();
     Ok(
-        json!({"reference": reference.0, "layout": al.layout.name(), "registration": used, "focal": al.focal, "rms": al.rms, "aligned": aligned, "failed": failed}),
+        json!({"reference": reference.0, "layout": al.layout.name(), "registration": used, "focal": al.focal, "rms": al.rms, "aligned": aligned, "failed": failed, "vignette": falloff, "warnings": warnings}),
     )
+}
+
+/// Auto-Align's warning when Vignette Removal was asked for but the layers' overlaps show no falloff to remove.
+const NO_VIGNETTE: &str = "Vignette Removal found no vignetting to remove: the layers' overlaps don't show any (layers that nearly coincide, as in a focus or exposure bracket, can't show it)";
+
+/// Whether the falloff `log V = a·r² + b·r⁴` changes no pixel by as much as 1% out to the corners (r² = 1): what the
+/// overlaps of layers that nearly coincide leave, where the estimate stays at its prior.
+fn negligible([a, b]: [f64; 2]) -> bool {
+    (0..=10).map(|i| f64::from(i) / 10.0).all(|r2| (a * r2 + b * r2 * r2).abs() < 0.01)
 }
 
 /// The most memory Auto-Blend's working buffers may take past the canvas: a bound independent
@@ -349,8 +414,17 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // Stack Images leaves the bottom layer showing everywhere, under the sharp parts of the
+    // layers above (#14212). Measured with two layers, Seamless Tones off and no masks before;
+    // the cases not measured keep complementary masks. The reveal must leave the composite as it
+    // was, so it is kept only where the layer above hides every bottom pixel it uncovers.
+    let reveal_bottom = method == "stack"
+        && !seamless
+        && ids.len() == 2
+        && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.mask.is_none()))
+        && revealing_the_bottom_keeps_the_composite(&doc, &ids, area, &alpha, &weights);
     let (new_layer, depth_layer) = s.edit(label, |doc, active| {
-        for (id, wt) in ids.iter().zip(&weights) {
+        for (i, (id, wt)) in ids.iter().zip(&weights).enumerate() {
             if doc.is_background(*id) {
                 if keep_background {
                     continue;
@@ -358,9 +432,14 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
                 crate::extra_cmds::background_to_layer_for_mask(doc, *id);
             }
             let l = doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?;
-            let mut mask = LayerMask::hide_all();
-            mask.surface.write_region(area, wt);
-            mask.surface.prune();
+            let mask = if reveal_bottom && i == 0 {
+                LayerMask::reveal_all()
+            } else {
+                let mut mask = LayerMask::hide_all();
+                mask.surface.write_region(area, wt);
+                mask.surface.prune();
+                mask
+            };
             l.mask = Some(mask);
         }
         let mut below = top;
@@ -392,6 +471,45 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"method": method, "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "blended": new_layer.map(|l| l.0), "depth": depth_layer.map(|l| l.0)}))
 }
 
+/// Whether a reveal-all mask on the bottom of two stacked layers draws the same composite as its
+/// focus-weight mask (#14212). The reveal uncovers bottom pixels wherever that weight is below 1;
+/// each one must sit under an opaque, fully weighted pixel of the top layer, drawn normally at
+/// full opacity and not clipped, since a clipped top takes its coverage from the bottom's mask.
+/// Both must sit in the same group: a group holding only the top (its opacity, fill, blend or
+/// mask) would thin the top's coverage over the bottom, and so would Blend If on the top. The
+/// bottom must have no effects, which would trace the wider mask, no Advanced Blending that acts
+/// (a knockout or blend that ignores its transparency covers all the mask reveals), and no pixels
+/// outside `area`, which its old mask hid: neither content nor an opaque default pixel, which
+/// `content_bounds` leaves out.
+fn revealing_the_bottom_keeps_the_composite(doc: &Document, ids: &[LayerId], area: Rect, alpha: &[Vec<f32>], weights: &[Vec<f32>]) -> bool {
+    let (Some(bottom), Some(top)) = (doc.layer(ids[0]), doc.layer(ids[1])) else { return false };
+    let index = doc.layers.index();
+    if index.parent(ids[0]) != index.parent(ids[1]) {
+        return false;
+    }
+    let bottom_inside = bottom.surface().is_some_and(|s| {
+        let b = s.content_bounds();
+        to_rgba(&s.format(), &s.default_pixel())[3] <= 0.0 && (b.is_empty() || b.intersect(&area) == b)
+    });
+    let no_effects = |l: &Layer| !l.effects.enabled || l.effects.items.iter().all(|e| !e.enabled());
+    let top_plain = top.visible
+        && top.blend == photocraft_color::BlendMode::Normal
+        && top.opacity >= 1.0
+        && top.fill_opacity >= 1.0
+        && !top.clipped
+        && top.vector_mask.is_none()
+        && top.excluded_channels == 0
+        && !photocraft_compose::blend_if_active(top, doc.mode)
+        && no_effects(top);
+    if !bottom_inside || !no_effects(bottom) || photocraft_compose::advanced_active(bottom, &[]) || !top_plain {
+        return false;
+    }
+    // Masks are 8-bit: a weight that rounds to 255 shows the pixel in full. Pixel alpha keeps the
+    // document's depth, so the top must be exactly opaque.
+    let full = |v: f32| v >= 1.0 - 0.5 / 255.0;
+    (0..alpha[0].len()).all(|i| alpha[0][i] <= 0.0 || full(weights[0][i]) || (alpha[1][i] >= 1.0 && full(weights[1][i])))
+}
+
 macro_rules! spec {
     ($id:literal, $label:literal, $params:literal, $enabled:expr, $run:expr) => {
         CommandSpec { id: $id, label: $label, menu: &["Edit"], shortcut: None, params: $params, enabled: $enabled, run: $run, journal: true }
@@ -403,7 +521,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "edit.autoAlignLayers",
             "Auto-Align Layers…",
-            r##"{"projection":"auto|perspective|cylindrical|spherical|collage|reposition","reference":layer id?=the locked selected layer, else the bottom selected layer,"geometricCorrection":bool=false,"interpolation":"bicubic|bilinear|nearest","registration":"auto|features|intensity"}"##,
+            r##"{"projection":"auto|perspective|cylindrical|spherical|collage|reposition","reference":layer id?=the locked selected layer, else the bottom selected layer,"geometricCorrection":bool=false,"vignetteRemoval":bool=false (ignored with collage and reposition),"interpolation":"bicubic|bilinear|nearest","registration":"auto|features|intensity"}"##,
             two_layers,
             auto_align
         ),
@@ -422,3 +540,9 @@ mod tests;
 
 #[cfg(test)]
 mod auto_blend_background_tests;
+
+#[cfg(test)]
+mod auto_blend_stack_bottom_mask_tests;
+
+#[cfg(test)]
+mod auto_align_vignette_tests;

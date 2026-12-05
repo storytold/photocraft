@@ -417,6 +417,43 @@ fn the_first_snapshot_row_follows_the_option() {
     }
 }
 
+/// #12845: the source column marks the open snapshot row by default, still when the states have
+/// filled up and fallen off, and nothing once that row is deleted.
+#[test]
+fn the_source_icon_starts_on_the_open_snapshot_row() {
+    let mut app = app();
+    assert!(matches!(history::source_key(app.session.active().unwrap()), Some(HistoryKey::Snapshot(0))), "the open snapshot row");
+    app.session.active_mut().unwrap().history.max_states = 2;
+    for _ in 0..4 {
+        app.run("edit.fill", json!({"color": "#00ff00"})).unwrap();
+    }
+    let st = app.session.active().unwrap();
+    assert!(st.history.entries().first().is_some_and(|label| label != "New"), "older states fell off: {:?}", st.history.entries());
+    assert!(matches!(history::source_key(st), Some(HistoryKey::Snapshot(0))), "still the open snapshot row");
+    assert!(rows(st).iter().any(|r| matches!(r.key, HistoryKey::Snapshot(0))), "the row is listed");
+    // Deleting that row leaves the panel with no source icon at all.
+    app.run("history.deleteSnapshot", json!({"snapshot": 0})).unwrap();
+    assert_eq!(history::source_key(app.session.active().unwrap()), None, "no source until one is set");
+    app.run("history.setSource", json!({"state": 0})).unwrap();
+    assert!(matches!(history::source_key(app.session.active().unwrap()), Some(HistoryKey::State(_))), "a state row again");
+}
+
+/// #12845: the source column answers a click. Clicking a snapshot row's source box sends
+/// `history.setSource {snapshot}` and the panel marks that row; a state row wins again when it is
+/// clicked.
+#[test]
+fn a_click_on_a_snapshot_source_box_makes_it_the_source() {
+    let mut app = app();
+    let state_row = state_key(&app, 1);
+    apply(&mut app, HistoryEvent::SetSource(state_row));
+    assert!(matches!(history::source_key(app.session.active().unwrap()), Some(HistoryKey::State(_))), "a state row first");
+    apply(&mut app, HistoryEvent::SetSource(HistoryKey::Snapshot(0)));
+    assert!(matches!(history::source_key(app.session.active().unwrap()), Some(HistoryKey::Snapshot(0))), "the open snapshot row");
+    let current_row = current_key(&app);
+    apply(&mut app, HistoryEvent::SetSource(current_row));
+    assert!(matches!(history::source_key(app.session.active().unwrap()), Some(HistoryKey::State(_))), "the current state row");
+}
+
 /// Snapshot thumbnails belong to the snapshot's document (#6087): a document reopened with the same id (a
 /// `.pcraft` keeps it) gets fresh ones rather than the closed document's, even before the views are synced.
 #[test]
@@ -446,4 +483,57 @@ fn snapshot_thumbnails_follow_their_document() {
     app.session.close(0);
     app.session.add_document(doc, None);
     assert_ne!(revision(&app), reopened);
+}
+
+/// The two Content-Aware Move step names are application text: the rows show them translated, the engine's
+/// names (and so the icons) stay English, and a snapshot the user named the same way stays literal (§16).
+#[test]
+fn content_aware_move_step_names_are_translated_in_the_rows_only() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 128, "height": 64})).unwrap();
+    app.run("select.lasso", json!({"points": [[16, 22], [36, 22], [16, 42]], "historyName": "Content-Aware Move Tool"})).unwrap();
+    app.run("paint.contentAwareMove", json!({"offset": [60, 0], "mode": "move"})).unwrap();
+    app.run("history.newSnapshot", json!({"name": "Content-Aware Move Tool"})).unwrap();
+    let engine_steps = app.session.active().unwrap().history.entries();
+    assert!(
+        engine_steps.iter().any(|s| s == "Content-Aware Move Tool") && engine_steps.iter().any(|s| s == "Content-Aware Move Selection"),
+        "{engine_steps:?}"
+    );
+
+    let catalog = "\tContent-Aware Move Tool\tOutil Déplacement basé sur le contenu\n\tContent-Aware Move Selection\tSélection déplacée selon le contenu\n";
+    let labels = |lang: crate::i18n::Lang| {
+        let listed = crate::i18n::with_language(lang, || rows(app.session.active().unwrap()));
+        listed.iter().map(|r| (matches!(r.key, HistoryKey::Snapshot(_)), r.label.as_str().to_string(), r.icon.clone())).collect::<Vec<_>>()
+    };
+    let english = labels(crate::i18n::Lang::EN);
+    let french = labels(crate::i18n::fixture_lang("fr", catalog));
+    assert_eq!(english.len(), french.len());
+    let state_text = |rows: &[(bool, String, Option<craft::behavior::IconId>)]| rows.iter().filter(|r| !r.0).map(|r| r.1.clone()).collect::<Vec<_>>();
+    assert!(
+        state_text(&english).contains(&"Content-Aware Move Tool".to_string()) && state_text(&english).contains(&"Content-Aware Move Selection".to_string())
+    );
+    assert!(state_text(&french).contains(&"Outil Déplacement basé sur le contenu".to_string()), "{french:?}");
+    assert!(state_text(&french).contains(&"Sélection déplacée selon le contenu".to_string()), "{french:?}");
+    assert!(!state_text(&french).iter().any(|t| t.starts_with("Content-Aware")), "no English left in the state rows: {french:?}");
+    let icons = |rows: &[(bool, String, Option<craft::behavior::IconId>)]| rows.iter().map(|r| r.2.clone()).collect::<Vec<_>>();
+    assert_eq!(icons(&english), icons(&french), "icons follow the engine name, not the shown text");
+    let snapshot_names = |rows: &[(bool, String, Option<craft::behavior::IconId>)]| rows.iter().filter(|r| r.0).map(|r| r.1.clone()).collect::<Vec<_>>();
+    assert!(snapshot_names(&french).contains(&"Content-Aware Move Tool".to_string()), "a user-named snapshot stays literal: {french:?}");
+}
+
+/// The cached rows are rebuilt when the language changes, so a switch does not leave the old language's text up.
+#[test]
+fn cached_history_rows_follow_the_language() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 128, "height": 64})).unwrap();
+    app.run("select.lasso", json!({"points": [[16, 22], [36, 22], [16, 42]], "historyName": "Content-Aware Move Tool"})).unwrap();
+    let french = crate::i18n::fixture_lang("fr", "\tContent-Aware Move Tool\tOutil Déplacement basé sur le contenu\n");
+    let cached = |app: &PhotocraftApp, lang: crate::i18n::Lang| {
+        let st = app.session.active().unwrap();
+        let shown = crate::i18n::with_language(lang, || app.doc_queries.history_rows(&app.session, st, || rows(st)));
+        shown.iter().map(|r| r.label.as_str().to_string()).collect::<Vec<_>>()
+    };
+    assert!(cached(&app, crate::i18n::Lang::EN).contains(&"Content-Aware Move Tool".to_string()));
+    assert!(cached(&app, french).contains(&"Outil Déplacement basé sur le contenu".to_string()), "the English rows were reused");
+    assert!(cached(&app, crate::i18n::Lang::EN).contains(&"Content-Aware Move Tool".to_string()));
 }

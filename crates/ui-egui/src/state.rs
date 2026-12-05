@@ -31,7 +31,7 @@ pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{ObjectFinderMode, SampleAllLayers, ToolOptions};
 use tool_options::{default_brush_tool, yes};
-pub use transform::{CamTransform, ContentAwareOptions, Extras, FreeTransform, MadeLayer, SessionWarp};
+pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panels {
@@ -51,6 +51,55 @@ pub struct Panels {
 }
 
 pub use craft::ui::canvas_controls::TaskBarPlace;
+
+/// What the contextual task bar was last shown for (#16758). A bar shown for another context puts an unpinned
+/// place back to automatic placement; a pinned one keeps it. Not saved: it lives for the session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TaskBarContext {
+    /// No bar shown yet.
+    #[default]
+    None,
+    /// Free Transform's bar for one transform session.
+    Transform { doc: u64, session: u64 },
+    /// The Crop tool's bar for one crop frame: `frame` counts the frames applied or discarded so far.
+    Crop { doc: u64, frame: u64 },
+    /// The Frame tool's bar for one frame layer.
+    Frame { doc: u64, layer: u64 },
+    /// A shape layer's bar for that layer.
+    Shape { doc: u64, layer: u64 },
+    /// The Type tool's bar for one text layer being edited.
+    Text { doc: u64, layer: u64 },
+    /// The image layer Quick Actions bar for one pixel layer or smart object.
+    Image { doc: u64, layer: u64 },
+    /// The Adjustment Brush's bar for one document (#17621).
+    AdjustmentBrush { doc: u64 },
+}
+
+/// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TaskBarTrack {
+    /// The context the bar was last shown for.
+    pub context: TaskBarContext,
+    /// The crop frames applied or discarded so far: the next frame is a new context.
+    pub crop_frame: u64,
+    /// A crop was pending when the crop bar last showed.
+    pub crop_pending: bool,
+}
+
+impl UiState {
+    /// The contextual task bar is about to show for `context` (#16758): on a context change an unpinned bar goes back
+    /// to automatic placement (its dragged offset and place are cleared); a pinned bar keeps its place.
+    pub fn enter_task_bar_context(&mut self, context: TaskBarContext) {
+        if self.task_bar_track.context == context {
+            return;
+        }
+        self.task_bar_track.context = context;
+        if !self.panels.task_bar.pinned {
+            self.panels.task_bar.at = None;
+            self.panels.task_bar.offset = None;
+        }
+    }
+}
 
 impl Default for Panels {
     fn default() -> Self {
@@ -158,6 +207,22 @@ pub struct DocWindow {
     /// A tab dragged off the tab strip opens its window where it was dropped (#3733).
     #[serde(default)]
     pub position: Option<[f32; 2]>,
+}
+
+/// The Snap master is shared by every window of an open document. The last
+/// actual toggle supplies the initial value when no document is active.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DocumentSnap {
+    pub(crate) active: Option<DocId>,
+    pub(crate) generation: u64,
+    pub(crate) values: HashMap<DocId, bool>,
+    pub(crate) last_toggle: bool,
+}
+
+impl Default for DocumentSnap {
+    fn default() -> Self {
+        Self { active: None, generation: 0, values: HashMap::new(), last_toggle: Extras::default().snap }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -337,10 +402,13 @@ pub struct UiState {
     /// Frame tool (see `frame_tool`).
     #[serde(default)]
     pub frame_tool: crate::frame_tool::FrameToolUi,
-    /// The contextual task bar as drawn in the last frame: its screen rect `[x0, y0, x1, y1]` in
-    /// points, `None` while no bar shows (`ui.inspect` › `taskBar`).
+    /// The contextual crop task bar as the last canvas run drew it: its screen rect `[x0, y0, x1, y1]`
+    /// in points, `None` while no bar shows (`ui.inspect` › `taskBar`).
     #[serde(skip)]
     pub task_bar_shown: Option<[f32; 4]>,
+    /// What the contextual task bar was last shown for (#16758).
+    #[serde(skip)]
+    pub task_bar_track: TaskBarTrack,
     /// Artboard tool (see `artboard_tool`).
     pub artboard_tool: crate::artboard_tool::ArtboardToolUi,
     /// Modifier Keys panel, custom pixel aspect ratios, workspace dialogs (see `workspace_ui`).
@@ -349,6 +417,8 @@ pub struct UiState {
     /// View extras: rulers (⌘R), grid (⌘'), guides (⌘;), snapping (⇧⌘;), locked guides (⌥⌘;).
     #[serde(default)]
     pub extras: Extras,
+    #[serde(skip)]
+    pub(crate) document_snap: DocumentSnap,
     /// View / Window / Type preferences: screen mode, Extras, Show and Snap To, flip, arrangement.
     #[serde(default)]
     pub view: crate::view_cmds::ViewOptions,
@@ -422,7 +492,7 @@ pub struct UiState {
     #[serde(default)]
     pub selection_mode: u8,
     #[serde(default)]
-    pub tool_options: ToolOptions,
+    pub tool_options: Tracked<ToolOptions>,
     /// The shape Fill / Stroke swatches' recently used gradients, newest first (the Gradient
     /// tab's Recent row).
     #[serde(default)]
@@ -497,6 +567,7 @@ impl Default for UiState {
             clone_offset: None,
             pattern_stamp_phase: None,
             extras: Extras::default(),
+            document_snap: Default::default(),
             view: Default::default(),
             actions: Default::default(),
             layer_comp_selected: None,
@@ -509,6 +580,7 @@ impl Default for UiState {
             web_table: Default::default(),
             frame_tool: Default::default(),
             task_bar_shown: None,
+            task_bar_track: TaskBarTrack::default(),
             artboard_tool: Default::default(),
             shell: Default::default(),
             layer_filter: LayerFilter::default(),
@@ -546,7 +618,7 @@ impl Default for UiState {
             brush_curves_open: BTreeSet::new(),
             brushes_panel: brushes_list(),
             selection_mode: 0,
-            tool_options: ToolOptions::default(),
+            tool_options: Tracked::new(ToolOptions::default()),
             recent_gradients: Vec::new(),
             next_id: 1,
             status: String::new(),
@@ -599,7 +671,7 @@ mod tests {
         let mut s = SampleAllLayers::default();
         assert!(s.slot(Tool::Brush).is_none());
         for t in [Tool::MagicWand, Tool::PaintBucket, Tool::Blur, Tool::Sharpen, Tool::Smudge, Tool::Remove] {
-            *s.slot(t).unwrap() = true;
+            *s.slot_mut(t).unwrap() = true;
             assert!(s.get(t), "{t:?}");
         }
         assert!(!s.get(Tool::QuickSelection));
