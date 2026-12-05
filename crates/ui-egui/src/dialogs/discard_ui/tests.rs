@@ -601,7 +601,7 @@ fn saving_from_the_prompt_closes_after_an_unconfirmed_write() {
     assert!(h.state().session.documents().is_empty(), "closed after one write");
 }
 
-/// Synthetic input pressing the prompt's Save key (Y) reaches the hosted question and is judged
+/// Synthetic input pressing the prompt's Save key (Enter) reaches the hosted question and is judged
 /// as `file.save`: a policy that refuses it writes nothing, keeps the prompt and the document,
 /// and reports the refusal in the status bar.
 #[test]
@@ -620,10 +620,10 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
     app.services.automation_command =
         Some(Box::new(|id: &str, _: &Value| if id == "file.save" { Err(format!("automation command `{id}` is disabled")) } else { Ok(()) }));
     let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
-    // Y as synthetic input: the window host injects it, and the passes carrying it act for the
+    // Enter as synthetic input: the window host injects it, and the passes carrying it act for the
     // automation client.
     let ctx = h.ctx.clone();
-    let (req, _rx) = crate::control::ControlRequest::new("ui.key", serde_json::json!({"key": "Y"}));
+    let (req, _rx) = crate::control::ControlRequest::new("ui.key", serde_json::json!({"key": "Enter"}));
     assert!(matches!(crate::control::handle(h.state_mut(), &ctx, &req), crate::control::Reply::AfterInput));
     h.run_steps(4);
     assert!(written.borrow().is_empty(), "nothing is written: {:?}", written.borrow());
