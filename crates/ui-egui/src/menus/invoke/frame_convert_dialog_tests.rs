@@ -20,6 +20,11 @@ fn dialog(text: bool) -> (H, DialogId, LayerId) {
 
 /// `selected`: a selection smaller than the layer is active, which narrows its transform box.
 fn dialog_with(text: bool, selected: bool) -> (H, DialogId, LayerId) {
+    dialog_for(text, selected, [200, 60, 80, 60])
+}
+
+/// `rect`: the shape's rectangle, when the dialog is for a shape.
+fn dialog_for(text: bool, selected: bool, rect: [i32; 4]) -> (H, DialogId, LayerId) {
     let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
@@ -29,7 +34,7 @@ fn dialog_with(text: bool, selected: bool) -> (H, DialogId, LayerId) {
             app.run("type.create", json!({"x": 100, "y": 100, "text": "Text", "size": 28})).unwrap();
             app.run("layer.setProps", json!({"name": "Text"})).unwrap();
         } else {
-            app.run("shape.create", json!({"kind": "rect", "rect": [200, 60, 80, 60], "fill": "#e07020"})).unwrap();
+            app.run("shape.create", json!({"kind": "rect", "rect": rect, "fill": "#e07020"})).unwrap();
             app.run("layer.setProps", json!({"name": "Rect"})).unwrap();
         }
         if selected {
@@ -93,6 +98,25 @@ fn ok_with_the_defaults_converts_as_no_size_does() {
         h.state_mut().run(COMMAND, json!({"layer": layer.0})).unwrap();
         let no_size = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
         assert_eq!(from_dialog, no_size, "text {text}, selection {selected}");
+    }
+}
+
+/// #19453: an outline outside the range the fields take (their 4..32000 clamp) shows the clamped
+/// size, and OK with it unchanged still converts as no size does: the frame is neither resized nor moved.
+#[test]
+fn ok_with_defaults_converts_as_no_size_does_for_outlines_outside_the_field_range() {
+    for rect in [[200, 60, 2, 2], [0, 0, 40_000, 40_000]] {
+        let (mut h, id, layer) = dialog_for(false, false, rect);
+        let shown = fields(h.state(), id).number("width").unwrap();
+        assert_ne!(shown, f64::from(rect[2]), "the field clamps the outline's size {rect:?}");
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.is_empty());
+        let from_dialog = frame(h.state(), layer).frame.as_ref().expect("converted").transform.m;
+        h.state_mut().session.undo();
+        h.state_mut().run(COMMAND, json!({"layer": layer.0})).unwrap();
+        let no_size = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+        assert_eq!(from_dialog, no_size, "rect {rect:?}");
     }
 }
 

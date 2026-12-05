@@ -182,19 +182,21 @@ fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, Stri
     let (w, h) = (width as f64, height as f64);
     let ppi = f64::from(st.doc.resolution_dpi);
     let ppi = if ppi.is_finite() && ppi > 0.0 { ppi } else { 72.0 };
+    // The size the fields take: what OK is compared with, so it must be what they show (#19453).
+    let (field_w, field_h) = (w.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end()), h.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end()));
     let mut fields = DialogFields::new();
     fields.set("layer", FieldValue::Json(json!(layer.id.0)));
     // The layer's own name (#17323); an empty name falls back to it on OK.
     fields.set("name", FieldValue::Text(layer.name.clone()));
     // The layer's own size, within the range the fields take.
-    fields.set("width", FieldValue::Number(w.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end())));
-    fields.set("height", FieldValue::Number(h.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end())));
+    fields.set("width", FieldValue::Number(field_w));
+    fields.set("height", FieldValue::Number(field_h));
     let rows = frame_convert_rows(&Env::of_root(app.ctx()).units(), (w, h), ppi);
     let (key, title) = (id.to_owned(), Label::from(tl!("Add Frame to Layer")));
     let dialog = crate::dialogs::params::open_param_unsaved(app, id, fields, Value::Null, move |fields| {
         ParamDialog::command(key.clone(), title.clone(), rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Stacked).alert_title(tl!("PhotoCraft"))
     });
-    app.framework.captured.insert(id.to_owned(), json!({ FRAME_OPENED_SIZE: [width, height] }));
+    app.framework.captured.insert(id.to_owned(), json!({ FRAME_OPENED_SIZE: [field_w, field_h] }));
     Ok(dialog_reply(dialog))
 }
 
