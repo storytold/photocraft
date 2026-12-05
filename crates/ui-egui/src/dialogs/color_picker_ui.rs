@@ -13,6 +13,7 @@ use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult, PickedColor};
 use craft::theme::{ModelValues, Srgba};
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
+use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
 use photocraft_doc::{DocId, LayerId};
 use photocraft_engine::color_cmds::ColorExt;
@@ -183,6 +184,10 @@ fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<Dia
     id
 }
 
+/// Where the foreground and background pickers open: one place for both, the one the last of them was closed at, as in
+/// the reference application (#19689). Pickers for other colours keep their own placement.
+const TOOL_COLOR_PLACEMENT: SaveKey = SaveKey::new("photocraft.colorPicker.toolColors");
+
 /// Opens the picker for the foreground or background colour.
 pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
     let background = target == "background";
@@ -190,6 +195,7 @@ pub fn open(app: &mut PhotocraftApp, target: &str) -> DialogId {
     let rgb = [c[0], c[1], c[2]];
     let color = Srgba::from_rgb_array(rgb);
     let mut dialog = if background { ColorPickerDialog::background(color) } else { ColorPickerDialog::foreground(color) };
+    dialog = dialog.remember_placement(TOOL_COLOR_PLACEMENT);
     // A colour that was picked as CMYK shows the inks it was picked as, not what its sRGB stand-in converts to (#4196).
     if let Some(inks) = app.session.tools.picked_role_cmyk(usize::from(background)) {
         dialog = dialog.kept(inks_model(inks));
@@ -337,10 +343,23 @@ pub(crate) fn find(app: &PhotocraftApp, matches: impl Fn(&PickTarget) -> bool) -
         .last()
 }
 
-/// Once per pass: serves each open picker's Add to Swatches and canvas eyedropper request,
-/// previews the picked colours in their parents, and commits the pickers that finished. A second pass in
-/// one frame finds nothing new: every request is taken from the dialog once.
+/// Opens the "Closest value inserted" alert over every open picker that holds a value typed past its field's range
+/// (#16741, #16739): this module's pickers and the ones other dialogs open on their own (Layer Style, text styles).
+fn show_range_alerts(app: &mut PhotocraftApp) {
+    let dialogs = &app.framework.dialogs;
+    let ids: Vec<DialogId> = dialogs.stack().ids().filter(|id| dialogs.get_by_id::<ColorPickerDialog>(*id).is_some()).collect();
+    for id in ids {
+        if let Some(alert) = app.framework.dialogs.get_mut_by_id::<ColorPickerDialog>(id).and_then(ColorPickerDialog::take_range_alert) {
+            let _ = crate::dialogs::alerts::show(app, alert);
+        }
+    }
+}
+
+/// Once per pass: opens the range alerts of all open pickers, serves each of this module's pickers' Add to Swatches
+/// and canvas eyedropper request, previews the picked colours in their parents, and commits the pickers that
+/// finished. A second pass in one frame finds nothing new: every request is taken from the dialog once.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    show_range_alerts(app);
     if app.color_targets.is_empty() {
         return;
     }
@@ -492,6 +511,9 @@ mod tests;
 
 #[cfg(test)]
 mod screen_button_tests;
+
+#[cfg(test)]
+mod range_alert_tests;
 
 #[cfg(test)]
 #[path = "color_picker_swatch_name_tests.rs"]

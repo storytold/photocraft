@@ -97,7 +97,10 @@ pub(crate) fn pump(app: &mut PhotocraftApp, ctx: &egui::Context) {
         let answer = match answers.try_recv() {
             Ok(answer) => answer,
             Err(TryRecvError::Empty) => {
-                app.system_picks.pending.push((id, answers));
+                // A picker closed meanwhile waits for nothing: no repaints until its system dialog answers.
+                if app.framework.dialogs.get_by_id::<ColorPickerDialog>(id).is_some_and(ColorPickerDialog::is_external) {
+                    app.system_picks.pending.push((id, answers));
+                }
                 continue;
             }
             Err(TryRecvError::Disconnected) => Ok(None),
