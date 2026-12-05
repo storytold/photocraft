@@ -913,6 +913,8 @@ document.presets.delete
 document.presets.rename
 document.recent.list
 document.recent.add
+document.recent.remove
+document.recent.clear
 file.export.presets.list
 file.export.presets.get
 file.export.presets.save
