@@ -38,7 +38,7 @@ fn harness(b_width: u32, b_height: u32) -> Harness<'static, Box<PhotocraftApp>> 
     h.run_steps(4);
     let v = &mut h.state_mut().ui.views[0];
     v.zoom = 1.0;
-    v.center = [500.0, 400.0];
+    v.center = [650.0, 450.0];
     v.clear_pending();
     h.run_steps(4);
     crate::canvas::testing::shown(h.state_mut());
@@ -88,14 +88,14 @@ fn command_hover(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f64, y: f64) -
 
 /// The screen row of the level rule that runs from document x `x0` to `x1` (within a pixel and a half at each end).
 fn level(h: &Harness<'static, Box<PhotocraftApp>>, out: &Painted, x0: f64, x1: f64) -> Option<f32> {
-    let (s0, s1) = (screen(h, x0, 0.0).x, screen(h, x1, 0.0).x);
+    let (s0, s1) = (screen(h, x0, 460.0).x, screen(h, x1, 460.0).x);
     let spans = |a: f32, b: f32| (a.min(b) - s0).abs() <= 1.5 && (a.max(b) - s1).abs() <= 1.5;
     out.rules.iter().find(|[a, b]| a.y == b.y && spans(a.x, b.x)).map(|[a, _]| a.y)
 }
 
 /// The screen column of the upright rule that runs from document y `y0` to `y1` (within a pixel and a half at each end).
 fn upright(h: &Harness<'static, Box<PhotocraftApp>>, out: &Painted, y0: f64, y1: f64) -> Option<f32> {
-    let (s0, s1) = (screen(h, 0.0, y0).y, screen(h, 0.0, y1).y);
+    let (s0, s1) = (screen(h, 675.0, y0).y, screen(h, 675.0, y1).y);
     let spans = |a: f32, b: f32| (a.min(b) - s0).abs() <= 1.5 && (a.max(b) - s1).abs() <= 1.5;
     out.rules.iter().find(|[a, b]| a.x == b.x && spans(a.y, b.y)).map(|[a, _]| a.x)
 }
@@ -109,7 +109,8 @@ fn on_pixel_of(at: Option<f32>, on: f32) -> bool {
 #[test]
 fn command_over_an_overlapping_layer_measures_through_the_selected_layers_centre() {
     let mut h = harness(150, 120);
-    let (centre_x, centre_y) = (screen(&h, 675.0, 0.0).x, screen(&h, 0.0, 460.0).y);
+    let centre = screen(&h, 675.0, 460.0);
+    let (centre_x, centre_y) = (centre.x, centre.y);
     // Over D (700, 480 to 900, 680), clear of B and E.
     let out = command_hover(&mut h, 850.0, 650.0);
     for (x0, x1) in [(600.0, 700.0), (750.0, 900.0)] {
@@ -127,7 +128,8 @@ fn command_over_an_overlapping_layer_measures_through_the_selected_layers_centre
 #[test]
 fn an_enclosing_layer_and_a_layer_apart_keep_their_lines() {
     let mut h = harness(150, 120);
-    let (centre_x, centre_y) = (screen(&h, 675.0, 0.0).x, screen(&h, 0.0, 460.0).y);
+    let centre = screen(&h, 675.0, 460.0);
+    let (centre_x, centre_y) = (centre.x, centre.y);
     // Over E (550, 350 to 850, 610), which encloses B: like edges through B's centre, no extensions.
     let out = command_hover(&mut h, 560.0, 360.0);
     assert!(on_pixel_of(level(&h, &out, 550.0, 600.0), centre_y) && on_pixel_of(level(&h, &out, 750.0, 850.0), centre_y), "{:?}", out.rules);
@@ -136,10 +138,10 @@ fn an_enclosing_layer_and_a_layer_apart_keep_their_lines() {
         assert!(out.texts.iter().any(|t| t == label), "{label}: {:?}", out.texts);
     }
     assert_eq!(out.dots, 0);
-    // Over A (100, 100 to 300, 260), apart from B on both axes: the gaps, through B's centre, with dotted extensions.
-    let out = command_hover(&mut h, 200.0, 180.0);
-    assert!(on_pixel_of(level(&h, &out, 300.0, 600.0), centre_y), "{:?}", out.rules);
-    assert!(on_pixel_of(upright(&h, &out, 260.0, 400.0), centre_x), "{:?}", out.rules);
+    // Over C (400, 100 to 500, 200), apart from B on both axes: the gaps, through B's centre, with dotted extensions.
+    let out = command_hover(&mut h, 450.0, 190.0);
+    assert!(on_pixel_of(level(&h, &out, 500.0, 600.0), centre_y), "{:?}", out.rules);
+    assert!(on_pixel_of(upright(&h, &out, 200.0, 400.0), centre_x), "{:?}", out.rules);
     assert!(out.dots > 0, "a layer apart keeps its dotted extensions");
 }
 
