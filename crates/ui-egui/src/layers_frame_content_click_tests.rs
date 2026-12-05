@@ -69,15 +69,19 @@ fn a_control_frame_content_click_adds_both_layers_without_touching_pixels_or_his
     let pixels = state.doc.selection.clone();
     let before = state.history.past_len();
     assert!(pixels.is_some());
-    for _ in 0..2 {
+    let delay = harness.ctx.options(|options| options.input_options.max_double_click_delay);
+    let frames = (delay * 60.0).ceil() as usize + 1;
+    for click_number in 1..=2 {
         click_cell(&mut harness, LayerPart::FrameContent, Modifiers::COMMAND);
         let state = harness.state().session.active().unwrap();
-        assert_eq!(state.selected_layers().len(), 3);
+        assert_eq!(state.selected_layers().len(), 3, "single click {click_number}");
         for id in [frame, child.unwrap(), top] {
             assert!(state.selected_layers().contains(&id), "layer {id:?} stays selected");
         }
         assert_eq!(state.doc.selection, pixels);
         assert_eq!(state.history.past_len(), before);
+        // The panel treats a double-click as thumbnail activation, a different gesture.
+        harness.run_steps(frames);
     }
 }
 
