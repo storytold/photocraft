@@ -1432,12 +1432,16 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         picked = Some(name.to_string());
     }
     let reset = flag(p, "reset", false);
+    let allow_zero_opacity = flag(p, "allowZeroOpacity", false);
+    // Only a call that brings an opacity (its own, or a picked preset's) is floored: a stored 0 %
+    // from the HUD drag survives an unrelated edit such as a size or Flow change (#17618).
+    let brings_opacity = p.get("preset").is_some() || p.get("opacity").is_some() || p.get("brush").and_then(|i| i.get("opacity")).is_some();
     if reset {
         b = BrushSettings::default();
     }
     let mut patch = p.clone();
     if let Some(o) = patch.as_object_mut() {
-        for k in ["preset", "reset", "coalesce"] {
+        for k in ["preset", "reset", "coalesce", "allowZeroOpacity"] {
             o.remove(k);
         }
         if let Some(inner) = o.remove("brush") {
@@ -1451,7 +1455,10 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
     b = merge_brush(&b, &patch, cmd)?;
     validate_brush(&b, cmd)?;
     // The painting tools' Opacity takes 1-100 %, as in Photoshop: a 0 % brush paints nothing (#11812).
-    b.opacity = b.opacity.max(0.01);
+    // The on-canvas HUD opacity drag is allowed to reach 0 % (#17618).
+    if brings_opacity && !allow_zero_opacity {
+        b.opacity = b.opacity.max(0.01);
+    }
     // Loading a stored tip can fail. Finish preparing the brush before changing its identity or
     // foreground colour, so a failed pick leaves the entire current brush state intact.
     s.load_brush_tips(&mut b).map_err(|e| bad(cmd, e))?;
@@ -1639,7 +1646,12 @@ pub fn coalesce_journal(s: &mut Session, id: &str, params: &Value) -> bool {
     let patch = brush_patch(start, &s.tools.brush);
     match s.journal.last_mut() {
         Some((last, lp)) if last == id && lp.get("coalesce").and_then(Value::as_str) == Some(key) => {
-            *lp = json!({ "brush": patch, "coalesce": key });
+            let mut folded = json!({ "brush": patch, "coalesce": key });
+            // A drag that ended at 0 % opacity (#17618) must replay to 0 %, not to the 1 % floor.
+            if folded["brush"].get("opacity").is_some() && s.tools.brush.opacity < 0.01 {
+                folded["allowZeroOpacity"] = json!(true);
+            }
+            *lp = folded;
             true
         }
         _ => false,
