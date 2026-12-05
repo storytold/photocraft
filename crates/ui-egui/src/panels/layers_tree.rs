@@ -16,7 +16,7 @@ use craft::layers::ui::tree::{
 };
 use craft::theme::LabelColor as UiLabel;
 use craft::ui::contract::{Entry, MemoProps, PlainData, ReorderMove, Tracked};
-use craft::ui::list::ThumbSize;
+use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::MenuRow;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
@@ -595,6 +595,23 @@ impl LayerTree for PhotoLayers {
     fn hovered(&self) -> Option<LayerId> {
         self.hovered
     }
+
+    fn thumb_aspect(&self, key: &LayerThumb<LayerId>) -> Option<ThumbAspect> {
+        let doc = self.doc();
+        let shown = match key.kind {
+            LayerThumbKind::Pixels | LayerThumbKind::FrameContent => {
+                let area = crate::app::layer_thumb_area(doc, key.layer);
+                let source = match key.kind {
+                    LayerThumbKind::FrameContent => self.layer(&key.layer).and_then(Layer::children).and_then(|c| c.first()),
+                    _ => self.layer(&key.layer),
+                };
+                source.map_or(area, |l| crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds))
+            }
+            // The masks show the whole canvas.
+            _ => doc.bounds(),
+        };
+        Some(crate::app::thumb_aspect_of(shown))
+    }
 }
 
 /// Whether a plain group is among the selected layers: a multi-selection's row menu is then a group menu (#17357).
@@ -990,12 +1007,15 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
         // A tile that fails to read shows zeros, and its pixels again once it reads, without moving its surface's
         // generation: the scratch read-error generation moves with both (#16252).
         let scratch = crate::scratch_reads::generation();
-        Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, scratch))
+        let area = crate::app::layer_thumb_area(self.doc, key.layer);
+        Revision::of(&(shown, clip, self.doc.size.width, self.doc.size.height, (area.x0, area.y0, area.x1, area.y1), scratch))
     }
 
     fn render(&self, key: &LayerThumb<LayerId>, request: &ThumbRequest) -> ThumbRender {
         let Some(l) = self.source(key) else { return ThumbRender::Blank };
         let canvas = self.doc.bounds();
+        // A layer's own picture shows its artboard's board inside one; the masks show the canvas.
+        let area = crate::app::layer_thumb_area(self.doc, key.layer);
         let size = |r: photocraft_geom::Rect| craft::behavior::PixelSize::new(r.width().max(1), r.height().max(1));
         let gray = |surface: &photocraft_raster::Surface| {
             let mut v = [0.0f32; 1];
@@ -1022,15 +1042,15 @@ impl ThumbSource<LayerThumb<LayerId>> for PhotoThumbs<'_> {
                 LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Text(_) if key.kind == LayerThumbKind::Pixels => ThumbRender::Blank,
                 LayerContent::Fill(Fill::Solid(color)) => {
                     let rgba = crate::solid_fill_ui::thumbnail_color(self.app, self.doc.id, l.id, *color).to_rgba8();
-                    ThumbRender::Ready(thumb_image(size(canvas), request.side, |_, _| rgba))
+                    ThumbRender::Ready(thumb_image(size(area), request.side, |_, _| rgba))
                 }
                 LayerContent::Fill(f @ Fill::Gradient { .. }) => {
                     crate::gradient_ui::thumbnail_image(f, request.side).map_or(ThumbRender::Blank, ThumbRender::Ready)
                 }
-                LayerContent::Fill(_) => ThumbRender::Ready(thumb_image(size(canvas), request.side, |_, _| [128, 128, 128, 255])),
+                LayerContent::Fill(_) => ThumbRender::Ready(thumb_image(size(area), request.side, |_, _| [128, 128, 128, 255])),
                 _ => {
                     let Some(surface) = l.surface() else { return ThumbRender::Blank };
-                    let frame = crate::app::layer_thumb_frame(l, canvas, key.contents == ThumbContents::LayerBounds);
+                    let frame = crate::app::layer_thumb_frame(l, area, key.contents == ThumbContents::LayerBounds);
                     let n = surface.channels();
                     let mut px = [0.0f32; 8];
                     ThumbRender::Ready(thumb_image(size(frame), request.side, |x, y| {

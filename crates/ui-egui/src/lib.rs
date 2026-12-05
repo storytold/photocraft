@@ -1019,9 +1019,15 @@ mod move_shift_diagonal_tests;
 #[cfg(test)]
 mod layer_reveal_automation_tests;
 #[cfg(test)]
+mod layers_artboard_child_thumbnail_tests;
+#[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
 mod layers_rows_tests;
+#[cfg(test)]
+mod layers_thumbnail_layer_bounds_box_tests;
+#[cfg(test)]
+mod layers_thumbnail_sizes_tests;
 #[cfg(test)]
 mod layers_thumbnail_tests;
 
