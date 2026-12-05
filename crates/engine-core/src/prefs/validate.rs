@@ -179,6 +179,7 @@ pub fn is_color(path: &str) -> bool {
             | "sliceColor"
             | "canvasCustomColor"
             | "brushPreviewColor"
+            | "brushLeashColor"
             | "gamutWarningColor"
             | "customLight"
             | "customDark"
@@ -263,6 +264,13 @@ pub(super) fn check_value(path: &str, v: &Value) -> std::result::Result<(), Stri
     }
     if matches!(path, "performance.renderingMode" | "performance.memoryUsagePercent") && v.is_null() {
         return Ok(()); // Legacy policy, resolved from useGpu and gpuBackend.
+    }
+    if path == "rawDefaults.colorSpace" {
+        return v
+            .as_str()
+            .and_then(RawColorSpace::parse)
+            .map(|_| ())
+            .ok_or_else(|| format!("`{path}` must be a built-in space ({}) or installed:<profile path>", RawColorSpace::NAMES.join("|")));
     }
     if let Some(c) = choices(path) {
         let s = v.as_str().ok_or_else(|| format!("`{path}` must be one of {}", c.join("|")))?;
