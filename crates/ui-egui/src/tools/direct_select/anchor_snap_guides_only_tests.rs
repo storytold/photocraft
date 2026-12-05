@@ -47,11 +47,12 @@ fn with_work_path(x: f64) -> Box<PhotocraftApp> {
     app
 }
 
-/// A Direct Selection drag from `from` to `to`; the snap lines the tool host reported while it moved.
+/// A Direct Selection drag from `from` to `to`; the snap lines the tool host reported while it moved. The pointer
+/// passes 30 px below `to` first, so a drag of a few pixels gets past the drag threshold.
 fn drag(app: &mut PhotocraftApp, from: [f64; 2], to: [f64; 2]) -> Vec<SnapLine> {
     let m = Modifiers::NONE;
     tool_event(app, ToolEvent::Down { x: from[0], y: from[1], pressure: 1.0 }, m);
-    let mut lines = tool_event_response(app, ToolEvent::Move { x: (from[0] + to[0]) / 2.0, y: (from[1] + to[1]) / 2.0, pressure: 1.0 }, m).snapped;
+    let mut lines = tool_event_response(app, ToolEvent::Move { x: to[0], y: to[1] + 30.0, pressure: 1.0 }, m).snapped;
     lines.extend(tool_event_response(app, ToolEvent::Move { x: to[0], y: to[1], pressure: 1.0 }, m).snapped);
     tool_event(app, ToolEvent::Up { x: to[0], y: to[1] }, m);
     lines
