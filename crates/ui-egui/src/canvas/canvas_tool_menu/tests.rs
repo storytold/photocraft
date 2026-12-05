@@ -482,7 +482,7 @@ fn every_canvas_menu_row_runs_a_known_command() {
     let app = app();
     let items = crate::menus::menu_rows(&app);
     type Table<'a> = (&'a str, &'a [Option<(&'a str, &'a str)>]);
-    let tables: [Table<'_>; 16] = [
+    let tables: [Table<'_>; 19] = [
         ("SELECTION_MENU", SELECTION_MENU),
         ("NO_SELECTION_MENU", NO_SELECTION_MENU),
         ("MEASURED_SELECTION_MENU", MEASURED_SELECTION_MENU),
@@ -494,6 +494,9 @@ fn every_canvas_menu_row_runs_a_known_command() {
         ("VIEW_MENU", VIEW_MENU),
         ("HAND_MENU", HAND_MENU),
         ("TYPE_EDIT_MENU", TYPE_EDIT_MENU),
+        ("TYPE_EDIT_MENU_PARAGRAPH", TYPE_EDIT_MENU_PARAGRAPH),
+        ("TYPE_EDIT_MENU_OTHER", TYPE_EDIT_MENU_OTHER),
+        ("TYPE_MASK_EDIT_MENU", TYPE_MASK_EDIT_MENU),
         ("TYPE_LAYER_MENU", TYPE_LAYER_MENU),
         ("TYPE_LAYER_MENU_PARAGRAPH", TYPE_LAYER_MENU_PARAGRAPH),
         ("TYPE_LAYER_MENU_OTHER", TYPE_LAYER_MENU_OTHER),
