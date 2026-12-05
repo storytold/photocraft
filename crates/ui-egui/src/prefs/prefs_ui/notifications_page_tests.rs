@@ -443,6 +443,39 @@ fn the_framework_reader_stays_off_after_a_reset_of_the_old_sections() {
     assert!(!shown, "the merged value is off, so the framework shows no tooltip");
 }
 
+/// Resetting the page's own key restores Tooltips ON everywhere: the two older flags the shell reads
+/// follow the reset value, as they follow a write.
+#[test]
+fn resetting_the_tooltips_key_turns_the_readers_back_on() {
+    let (mut app, _) = app_with_json(&json!({
+        "notifications": {"showTooltips": false},
+        "interface": {"showTooltips": false},
+        "tools": {"showTooltips": false},
+    }));
+    app.run("prefs.reset", json!({"path": "notifications.showTooltips"})).expect("reset the key");
+    let prefs = app.session.prefs();
+    assert_eq!(prefs.get("notifications.showTooltips"), Some(json!(true)), "the reset key reads its default");
+    assert!(prefs.tooltips_on(), "the merged value follows the reset key");
+    assert!(prefs.interface.show_tooltips && prefs.tools.show_tooltips, "the shell's two readers follow the reset key");
+}
+
+/// The same for a reset of the whole Notifications section: the page paints on and the readers follow.
+#[test]
+fn resetting_the_notifications_section_turns_the_readers_back_on() {
+    let (mut app, _) = app_with_json(&json!({
+        "notifications": {"showTooltips": false},
+        "interface": {"showTooltips": false},
+        "tools": {"showTooltips": false},
+    }));
+    app.run("prefs.reset", json!({"path": "notifications"})).expect("reset the section");
+    let prefs = app.session.prefs();
+    assert_eq!(prefs.get("notifications.showTooltips"), Some(json!(true)), "the reset section reads its default");
+    assert!(prefs.tooltips_on(), "the merged value follows the reset section");
+    assert!(prefs.interface.show_tooltips && prefs.tools.show_tooltips, "the shell's two readers follow the reset section");
+    open_preferences(&mut app, "notifications");
+    assert_eq!(draft(&app, "notifications.showTooltips"), Some(json!(true)), "the page paints on");
+}
+
 // --- the window's search ------------------------------------------------------------------------
 
 /// Searching the preferences for "tooltips" lists the row on the Notifications page, and the window
