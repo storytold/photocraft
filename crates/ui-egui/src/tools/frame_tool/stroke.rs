@@ -138,15 +138,21 @@ pub(super) fn bar_cells(app: &mut PhotocraftApp, ui: &mut Ui, stroke: Option<&Sh
     if let Some(alert) = out.out_of_range {
         crate::option_cells::range_alert(app, ui, &alert);
     }
-    if let (Some(s), Some((w, change))) = (stroke, land(&format!("{key}:width"), &out.events)) {
-        edit = Some(BarEdit { stroke: Some(ShapeStroke { width: w, ..s.clone() }), change });
+    if let (Some(s), Some((w, change))) = (landed(&edit, stroke), land(&format!("{key}:width"), &out.events)) {
+        edit = Some(BarEdit { stroke: Some(ShapeStroke { width: w, ..s }), change });
     }
 
     let aligns =
         [Entry::new(StrokeAlign::Inside, tl!("Inside")), Entry::new(StrokeAlign::Center, tl!("Center")), Entry::new(StrokeAlign::Outside, tl!("Outside"))];
     let align = Select::new(tl!("Set align type for stroke"), Bind::given(style.align), &aligns).enabled(stroke.is_some()).show(ui).events;
-    if let (Some(s), Some((a, change))) = (stroke, land(&format!("{key}:align"), &align)) {
-        edit = Some(BarEdit { stroke: Some(ShapeStroke { align: a, ..s.clone() }), change });
+    if let (Some(s), Some((a, change))) = (landed(&edit, stroke), land(&format!("{key}:align"), &align)) {
+        edit = Some(BarEdit { stroke: Some(ShapeStroke { align: a, ..s }), change });
     }
     edit
+}
+
+/// The stroke an earlier cell of the same pass landed on, else the frame's: a later cell builds on it, so a width and
+/// an alignment landing in one pass both keep, and a swatch's No Color (`None`) stays removed.
+fn landed(edit: &Option<BarEdit>, stroke: Option<&ShapeStroke>) -> Option<ShapeStroke> {
+    edit.as_ref().map_or_else(|| stroke.cloned(), |e| e.stroke.clone())
 }

@@ -40,7 +40,7 @@ fn a_width_outside_the_range_clamps_to_the_nearest_end_and_says_so() {
 
     let over = set(&mut s, id, json!({"width": 1000}), None);
     let top = width(&s, id).unwrap();
-    assert!(top < 1000.0 && top > 12.5, "clamped below the asked width: {top}");
+    assert_eq!(f64::from(top), *super::FRAME_STROKE_WIDTH.end(), "clamped down to the high end");
     assert!(over["warning"].as_str().is_some_and(|w| w.contains(&top.to_string())), "the warning names the width used: {over}");
 
     let under = set(&mut s, id, json!({"width": -3}), None);
@@ -74,5 +74,24 @@ fn a_cancelled_swatch_preview_leaves_the_stroke_and_no_step() {
     assert_ne!(stroke(&s), was, "the preview shows on the frame");
     set(&mut s, id, json!({"color": [1.0, 0.0, 0.0, 1.0]}), Some("bar:paint:2"));
     assert_eq!(stroke(&s), was);
+    assert_eq!(entries(&s), steps, "no history step");
+}
+
+#[test]
+fn a_cancelled_preview_keeps_a_stroke_wider_than_the_range() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
+    let wide = json!({"color": [1.0, 0.0, 0.0, 1.0], "width": 500});
+    let r = s.execute("layer.new.frame", json!({"x": 100, "y": 100, "width": 200, "height": 200, "stroke": wide})).unwrap();
+    let id = r["layer"].as_u64().unwrap();
+    let was = width(&s, id);
+    assert!(was.is_some_and(|w| f64::from(w) > *super::FRAME_STROKE_WIDTH.end()), "{was:?}");
+    let steps = entries(&s);
+    // The task bar sends the whole stroke: a swatch preview keeps the width, and Escape lands back on the original.
+    let preview = set(&mut s, id, json!({"color": [0.0, 0.0, 1.0, 1.0], "width": 500}), Some("bar:paint:3"));
+    assert_eq!(width(&s, id), was, "a colour preview leaves the width");
+    assert!(preview.get("warning").is_none(), "{preview}");
+    set(&mut s, id, wide, Some("bar:paint:3"));
+    assert_eq!(width(&s, id), was);
     assert_eq!(entries(&s), steps, "no history step");
 }
