@@ -65,9 +65,7 @@ pub(super) fn usable_section_events(
     events
         .into_iter()
         .filter(|event| match event {
-            BrushSectionEvent::Enable { key, .. } | BrushSectionEvent::Switch { key, .. } | BrushSectionEvent::Lock { key, .. } => {
-                section_usable(tool, *key)
-            }
+            BrushSectionEvent::Enable { key, .. } | BrushSectionEvent::Switch { key, .. } | BrushSectionEvent::Lock { key, .. } => section_usable(tool, *key),
             BrushSectionEvent::Select(key) => section_usable(tool, *key),
             BrushSectionEvent::OpenLink => true,
             _ => true,

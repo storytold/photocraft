@@ -127,7 +127,11 @@ fn minimum_fields_are_disabled_only_when_their_control_is_off() {
             set_controls(&mut h.state_mut().brush, control);
             h.run_steps(2);
             for value in values {
-                assert_eq!(spin(&h, value).accesskit_node().is_disabled(), control == Control::Off, "section {section}, {tool:?}, minimum {value}, {control:?}");
+                assert_eq!(
+                    spin(&h, value).accesskit_node().is_disabled(),
+                    control == Control::Off,
+                    "section {section}, {tool:?}, minimum {value}, {control:?}"
+                );
             }
             assert!(
                 h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().numeric_value() == Some(0.0) && !n.accesskit_node().is_disabled()),
