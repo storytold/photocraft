@@ -2471,3 +2471,7 @@ mod quick_selection_menu_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_copy_hex_32bit_tests.rs"]
+mod eyedropper_copy_hex_32bit_tests;

@@ -528,6 +528,8 @@ pub(crate) fn prompts_take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// The families that take their own results (one `take(app, ctx)` each), in order.
 pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
+    // First: a system colour dialog's answer confirms or cancels its picker, which the takers below then take.
+    system_color_picker::pump,
     alerts::take,
     crate::file_open::take_open_alerts,
     discard_ui::take,
@@ -938,6 +940,7 @@ pub mod snapshot_dialog;
 pub(crate) mod solid_fill_ui;
 pub mod stack_dialog;
 pub mod stroke_ui;
+pub(crate) mod system_color_picker;
 pub mod targa_options_ui;
 #[cfg(test)]
 mod tests;

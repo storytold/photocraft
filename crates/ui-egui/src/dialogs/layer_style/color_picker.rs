@@ -51,7 +51,7 @@ pub(super) fn open_request(app: &mut PhotocraftApp, parent: DialogId, request: C
     // An instance keeps the picker's result apart from the other pickers' (`take_by_id` only). No screen eyedropper
     // button, as in the reference application (#17017).
     let picker = ColorPickerDialog::from_request(request).eyedropper(false).instance(parent);
-    let id = app.framework.dialogs.open_child(picker, parent);
+    let id = crate::dialogs::system_color_picker::open(app, picker, Some(parent));
     app.layer_style_child = Some((parent, Child::Picker { id, key, opening }));
     Ok(id)
 }
