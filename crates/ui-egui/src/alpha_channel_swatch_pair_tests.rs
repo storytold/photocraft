@@ -60,6 +60,29 @@ fn changing_from_alpha_to_spot_or_quick_mask_keeps_the_existing_pairs() {
 }
 
 #[test]
+fn default_colors_in_quick_mask_are_independent_of_the_target() {
+    let mut app = PhotocraftApp::new(Session::new(), Default::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 1"})).unwrap();
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    assert_eq!(pair(&app.session), ToolState::MASK_COLORS, "fresh Quick Mask uses white on black");
+
+    for channel in ["composite", "Alpha 1", "mask"] {
+        app.run("channel.target", json!({"channel": channel})).unwrap();
+        assert!(app.session.tools.quick_mask_on);
+        assert_eq!(app.session.tools.mask_targeted, channel == "mask");
+        let outside = app.session.tools.outer_pair().0;
+        app.run("tools.setColors", json!({"foreground": PIXELS[0], "background": PIXELS[1]})).unwrap();
+        app.run("tools.defaultColors", json!({})).unwrap();
+        assert_eq!(pair(&app.session), ToolState::PIXEL_COLORS, "Quick Mask reset with {channel} targeted");
+        assert_eq!(app.session.tools.outer_pair().0, outside, "reset leaves the saved outside pair alone");
+    }
+}
+
+#[test]
 fn deleting_the_targeted_alpha_channel_restores_the_pixel_pair_in_the_engine() {
     let mut session = Session::new();
     session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
