@@ -13,7 +13,7 @@ fn each_row_names_its_command_and_the_clicked_tabs_document() {
     let items = tab_context_items(DocId(7), 1, 3, true);
     let menu = crate::menus::menu_rows(&PhotocraftApp::new(photocraft_engine::Session::new(), Services::default()));
     let want = [
-        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({})),
+        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"document": 7})),
         ("Close", "file.close", json!({"document": 1})),
         ("Close All", "file.closeAll", json!({})),
         ("Close Others", "file.closeOthers", json!({"document": 1})),

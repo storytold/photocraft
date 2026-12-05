@@ -114,6 +114,12 @@ pub(super) fn arrange(app: &mut PhotocraftApp, k: &str, p: &Value) -> Result<Val
     if matches!(command, ArrangeCommands::FloatInWindow) && (given("document") || given("position")) {
         return float_in_window(app, p);
     }
+    if matches!(command, ArrangeCommands::ConsolidateAllToTabs)
+        && given("document")
+        && let Some(window) = consolidate_into_window(app, p)?
+    {
+        return Ok(json!({"arrange": k, "window": window}));
+    }
     let space = space(app);
     let arranged = run_arrange(&mut app.ui.document_windows, command, &space);
     crate::canvas::document_area::apply_arranged(app, arranged);
@@ -137,16 +143,60 @@ fn keep_own_view(app: &mut PhotocraftApp) {
     app.ui.window_views.insert(group.id, view);
 }
 
+/// The open document `v` names by its id.
+fn open_document(app: &PhotocraftApp, v: &Value) -> Result<DocId, String> {
+    serde_json::from_value::<DocId>(v.clone())
+        .ok()
+        .filter(|id| app.session.documents().iter().any(|st| st.doc.id == *id))
+        .ok_or_else(|| "document must be the id of an open document".to_string())
+}
+
+/// Consolidate All to Here from a floating window's tab menu: every open document joins the floating window that holds
+/// `document`, the docked tabs and the other windows going (#20773). `None`, and the framework's Consolidate All to
+/// Tabs runs, when the document has a docked tab or floats only in a New Window for Document: "here" is then the main
+/// window's tabs. Returns the window's id.
+fn consolidate_into_window(app: &mut PhotocraftApp, p: &Value) -> Result<Option<u64>, String> {
+    let doc = open_document(app, p.get("document").unwrap_or(&Value::Null))?;
+    let windows = &app.ui.document_windows;
+    if windows.docked.iter().any(|group| group.documents.contains(&doc)) {
+        return Ok(None);
+    }
+    let Some(at) = windows.floating.iter().position(|(group, _)| group.documents.contains(&doc) && !app.ui.window_views.contains_key(&group.id)) else {
+        return Ok(None);
+    };
+    // Every document once, in reading order (the docked tabs, then the windows), as the framework's consolidate takes
+    // them.
+    let mut documents: Vec<DocId> = Vec::new();
+    for id in windows.docked.iter().map(|group| &group.documents).chain(windows.floating.iter().map(|(group, _)| &group.documents)).flatten() {
+        if !documents.contains(id) {
+            documents.push(*id);
+        }
+    }
+    let active = app.session.active().map(|st| st.doc.id).filter(|id| documents.contains(id));
+    let windows = &mut app.ui.document_windows;
+    let (mut group, rect) = windows.floating.remove(at);
+    let closing: Vec<u64> = windows.floating.drain(..).map(|(other, _)| other.id).collect();
+    for id in closing {
+        // A New Window for Document's own view goes with its window.
+        app.ui.window_views.remove(&id);
+    }
+    let windows = &mut app.ui.document_windows;
+    windows.docked.clear();
+    windows.arrangement = None;
+    group.shown = active.or(Some(doc));
+    group.documents = documents;
+    let window = group.id;
+    windows.floating.push((group, rect));
+    Ok(Some(window))
+}
+
 /// Float in Window for a given document (default the active one) and screen position (`[x, y]` in points, default the
 /// next cascade slot): dragging a tab off the tab strip uses both. A document alone in a floating window keeps it.
 fn float_in_window(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let doc = match p.get("document") {
         None | Some(Value::Null) => app.session.active().ok_or("no document")?.doc.id,
 
-        Some(v) => serde_json::from_value::<DocId>(v.clone())
-            .ok()
-            .filter(|id| app.session.documents().iter().any(|st| st.doc.id == *id))
-            .ok_or("document must be the id of an open document")?,
+        Some(v) => open_document(app, v)?,
     };
     let position = match p.get("position") {
         None | Some(Value::Null) => None,

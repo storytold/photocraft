@@ -187,3 +187,34 @@ fn a_queued_tab_menu_close_closes_its_own_document_after_an_earlier_close() {
     assert!(id(&app, "D").is_some(), "and not D, which now stands where C stood");
     assert!(id(&app, "B").is_some(), "nor B");
 }
+
+/// Consolidate All to Here on a floating window's tab gathers every document into that window: with A docked and B
+/// and C floating together, it does not close the window and dock all three, as Consolidate All to Tabs does.
+#[test]
+fn consolidate_all_to_here_on_a_floating_tab_gathers_into_its_window() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for name in ["A", "B", "C"] {
+        app.run("file.new", json!({"width": 8, "height": 8, "name": name})).unwrap();
+    }
+    let ctx = app.ctx().clone();
+    let id = |app: &PhotocraftApp, name: &str| app.session.documents().iter().find(|st| st.doc.name == name).map(|st| st.doc.id).expect("open");
+    let (a, b, c) = (id(&app, "A"), id(&app, "B"), id(&app, "C"));
+    crate::menus::invoke(&mut app, &ctx, "window.arrange.floatInWindow", json!({"document": b.0})).expect("B floats");
+    // C joins B's window as a tab, as a tab dragged onto its row does.
+    let windows = &mut app.ui.document_windows;
+    for group in &mut windows.docked {
+        group.documents.retain(|d| *d != c);
+    }
+    let (group, _) = windows.floating.iter_mut().find(|(group, _)| group.documents.contains(&b)).expect("B's window");
+    group.documents.push(c);
+    let window = group.id;
+    let row = crate::canvas::tabs::tab_context_items(b, 1, 3, false)
+        .iter()
+        .position(|(label, ..)| *label == "Consolidate All to Here")
+        .expect("the menu has Consolidate All to Here");
+    super::super::tabs::run_tab_menu_row(&mut app, &ctx, b, row);
+    let windows = &app.ui.document_windows;
+    assert!(windows.docked.iter().all(|group| !group.documents.contains(&a)), "A left the main window's tabs");
+    let (group, _) = windows.floating.iter().find(|(group, _)| group.id == window).expect("B's window stays open");
+    assert!([a, b, c].iter().all(|d| group.documents.contains(d)), "every document is a tab of B's window");
+}

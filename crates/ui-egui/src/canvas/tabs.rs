@@ -241,11 +241,12 @@ pub(crate) type TabMenuItem = (&'static str, &'static str, serde_json::Value, bo
 
 /// All tab actions go through the same guarded commands as the menu bar, including the
 /// unsaved-changes prompt. The clicked tab's document `doc` (at `index` in the session's list now) is explicit even when
-/// another document is active: the file commands name it by its index, Move to New Window by its id.
+/// another document is active: the file commands name it by its index, Move to New Window and Consolidate All to Here
+/// by its id (Consolidate All to Here gathers the documents into the clicked tab's window, #20773).
 /// Order and separators follow the reference application (#11403); see [`TAB_MENU_SEPARATORS_AFTER`].
 pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, has_path: bool) -> [TabMenuItem; 8] {
     [
-        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({}), count > 1),
+        ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"document": doc.0}), count > 1),
         ("Close", "file.close", json!({"document": index}), true),
         ("Close All", "file.closeAll", json!({}), true),
         ("Close Others", "file.closeOthers", json!({"document": index}), count > 1),
