@@ -31,6 +31,14 @@ pub fn composite_layers(solo: &Document, format: photocraft_color::PixelFormat, 
 /// [`composite_layers`] without cropping to the canvas: pixels of the layers that lie outside it are kept
 /// (merging layers must not lose them, #5067).
 pub fn composite_layers_uncropped(solo: &Document, format: photocraft_color::PixelFormat) -> Surface {
+    let area = layer_composite_bounds_uncropped(solo);
+    if area.is_empty() {
+        return Surface::new(format);
+    }
+    photocraft_compose::composite_to_surface(solo, area, format, None)
+}
+
+pub(crate) fn layer_composite_bounds_uncropped(solo: &Document) -> Rect {
     let canvas = solo.bounds();
     // The canvas grown to every visible layer's content and effects, so no layer is clipped by `composite_bounds`.
     let reach = solo
@@ -44,18 +52,13 @@ pub fn composite_layers_uncropped(solo: &Document, format: photocraft_color::Pix
         })
         .filter(|bounds| !bounds.is_empty())
         .fold(canvas, |a, b| a.union(&b));
-    let area = solo
-        .layers
+    solo.layers
         .iter()
         .filter(|layer| layer.visible)
         .map(|layer| photocraft_compose::composite_bounds(layer, reach).unwrap_or(canvas))
         .filter(|bounds| !bounds.is_empty())
         .reduce(|a, b| a.union(&b))
-        .unwrap_or(Rect::EMPTY);
-    if area.is_empty() {
-        return Surface::new(format);
-    }
-    photocraft_compose::composite_to_surface(solo, area, format, None)
+        .unwrap_or(Rect::EMPTY)
 }
 
 /// Most bytes of tiles an adjustment may materialize beyond the ones a surface stores: two distant

@@ -450,20 +450,29 @@ fn photomerge_succeeds_with_a_large_enough_memory_budget() {
 #[test]
 fn photomerge_memory_budget_precedence_and_defaults() {
     // The param wins over the environment and the machine.
-    assert_eq!(budget_from(Some(123), Some("64"), Some(64 << 30)), 123);
+    assert_eq!(budget_from(Some(123), Some("64"), Some(64 << 30), || Some(0)), 123);
     // Then the environment variable (MiB).
-    assert_eq!(budget_from(None, Some(" 64 "), Some(64 << 30)), 64 << 20);
+    assert_eq!(budget_from(None, Some(" 64 "), Some(64 << 30), || Some(0)), 64 << 20);
     // An unparsable variable falls through to the machine.
-    assert_eq!(budget_from(None, Some("lots"), Some(8 << 30)), 4 << 30);
+    assert_eq!(budget_from(None, Some("lots"), Some(8 << 30), || None), 4 << 30);
     // Half of RAM with no upper ceiling.
-    assert_eq!(budget_from(None, None, Some(64 << 30)), 32 << 30);
+    assert_eq!(budget_from(None, None, Some(64 << 30), || None), 32 << 30);
     // At least 1 GiB, and 4 GiB of RAM assumed when unknown.
-    assert_eq!(budget_from(None, None, Some(1 << 30)), 1 << 30);
-    assert_eq!(budget_from(None, None, None), 2 << 30);
+    assert_eq!(budget_from(None, None, Some(1 << 30), || None), 1 << 30);
+    assert_eq!(budget_from(None, None, None, || None), 2 << 30);
     // Huge values saturate instead of panicking or truncating.
-    assert_eq!(budget_from(Some(u64::MAX), None, None), usize::try_from(u64::MAX).unwrap_or(usize::MAX));
-    let _ = budget_from(None, Some("18446744073709551615"), None);
-    let _ = budget_from(None, None, Some(u64::MAX));
+    assert_eq!(budget_from(Some(u64::MAX), None, None, || None), usize::try_from(u64::MAX).unwrap_or(usize::MAX));
+    let _ = budget_from(None, Some("18446744073709551615"), None, || None);
+    let _ = budget_from(None, None, Some(u64::MAX), || None);
+}
+
+#[test]
+fn photomerge_default_budget_respects_available_container_memory() {
+    let host_ram = Some(125 << 30);
+    assert_eq!(budget_from(None, None, host_ram, || Some(6 << 30)), 5632 << 20);
+    assert_eq!(budget_from(None, Some("invalid"), host_ram, || Some(768 << 20)), 256 << 20);
+    assert_eq!(budget_from(None, None, host_ram, || Some(0)), 0);
+    assert_eq!(budget_from(None, None, Some(8 << 30), || Some(7 << 30)), 4 << 30);
 }
 
 #[test]
@@ -532,6 +541,35 @@ fn photomerge_rejects_over_budget_sources_before_flattening() {
     // Refused during loading, before alignment, warping or a new document.
     assert_eq!(s.documents().len(), 2);
     assert_eq!(s.active().unwrap().doc.name, "img1");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn photomerge_rejects_an_over_budget_jpeg_sweep_before_decoding() {
+    use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (width, height) = (640, 480);
+    let rgb = [128, 91, 63].repeat(width as usize * height as usize);
+    let image = Image::from_u8(width, height, ChannelLayout::Rgb, rgb).unwrap();
+    let jpeg = photocraft_codecs::encode(&image, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    let paths = ["left.jpg", "right.jpg"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &jpeg).unwrap();
+        path.to_string_lossy().into_owned()
+    });
+    let minimum = 2 * surface_bytes(width as usize, height as usize, 4);
+    let budget = minimum - 1;
+    assert_eq!(jpeg_source_tile_bytes(&paths, budget), Some(minimum));
+    let mut session = crate::session();
+    let error = session.execute("file.automate.photomerge", json!({"paths": &paths, "memoryBudget": budget})).unwrap_err().to_string();
+    assert!(error.contains("2 JPEG sources") && error.contains("before decoding"), "{error}");
+    assert!(session.documents().is_empty());
+
+    let (sources, _, _) = load_sources(&session, &json!({"paths": &paths}), "file.automate.photomerge", Some(16 << 20)).unwrap();
+    assert_eq!(sources.len(), 2, "a sufficiently funded JPEG sweep still loads");
+    std::fs::write(&paths[1], b"not a JPEG").unwrap();
+    assert_eq!(jpeg_source_tile_bytes(&paths, budget), None, "inconclusive headers defer to the ordinary importer");
 }
 
 #[test]
