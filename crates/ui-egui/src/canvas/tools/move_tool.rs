@@ -349,14 +349,16 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
 }
 
 /// The lines a locked drag keeps on the canvas while its alert is open (#19855): those the box at the offset it reached
-/// lines up with exactly, under the drag's Snap, Smart Guides and suspend-key rules.
-fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, mods: Mods) -> Vec<SnapLine> {
+/// lines up with exactly, under the drag's Snap, Smart Guides and suspend-key rules. With Snap on the drag's start box
+/// `start` is a target, as in the canvas snap the drag used; with Snap off the targets are [`exact_lines`]'.
+fn held_lines(app: &PhotocraftApp, moved: kurbo::Rect, start: [f64; 4], mods: Mods) -> Vec<SnapLine> {
     let Some(idx) = app.session.active_index() else { return Vec::new() };
     let options = snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
     if !(options.on || options.smart_guides) || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
         return Vec::new();
     }
-    snap_ui::move_snap_targets(app, idx, options, false).snap_rect_of(moved, EXACT, SnapKinds::ALL).1
+    let start = options.on.then_some(start);
+    snap_ui::move_snap_targets_from(app, idx, options, false, start).snap_rect_of(moved, EXACT, SnapKinds::ALL).1
 }
 
 /// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
@@ -469,7 +471,7 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
         if run.kind == Kind::LockedDrag {
-            run.lines = held_lines(app, moved, pointer.mods);
+            run.lines = held_lines(app, moved, b, pointer.mods);
         }
     }
     if readout {

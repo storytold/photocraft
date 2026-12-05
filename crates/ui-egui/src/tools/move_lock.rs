@@ -112,14 +112,19 @@ pub fn blocked(app: &PhotocraftApp, standing_in: bool) -> bool {
 /// selection, one selected layer with Lock position or Lock all of its own (`Some(true)`: the drag shows the snapped box's
 /// smart guides and offset readout while nothing moves), or the Background of a document with other layers
 /// (`Some(false)`: no guides). `None` keeps the message at the first move: a ⌘ stand-in, a selection, several layers,
-/// a lock only through a group or a linked layer, and the Background on its own were not measured.
+/// a lock only through a group or a linked layer, a layer with a mask or effects, and the Background on its own were
+/// not measured.
 pub fn released_drag(app: &PhotocraftApp, standing_in: bool) -> Option<bool> {
     let st = app.session.active()?;
     let [id] = st.selected_layers() else { return None };
     if standing_in || st.doc.selection.is_some() {
         return None;
     }
-    let locks = st.doc.layer(*id)?.locks;
+    let layer = st.doc.layer(*id)?;
+    if layer.mask.is_some() || layer.vector_mask.is_some() || !layer.effects.items.is_empty() {
+        return None;
+    }
+    let locks = layer.locks;
     if st.doc.is_background(*id) {
         return (st.doc.walk().len() > 1).then_some(false);
     }

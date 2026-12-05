@@ -1,7 +1,8 @@
 //! #19855: a Move-tool drag of a layer with Lock position or Lock all leaves the layer where it is but shows the
 //! smart guides and the offset readout of its box as if it moved (snapped), and says "locked" only on release, with
 //! the guides kept until the alert closes. The Background of a document with other layers draws no guides and also
-//! says it on release; a click says nothing, and the linked-layers alert keeps its text.
+//! says it on release; a click says nothing, and the linked-layers alert keeps its text. A layer with a mask or effects
+//! was not measured and keeps the message at the first move.
 
 use craft::behavior::Axis;
 use craft::behavior::geometry::SnapLine;
@@ -118,6 +119,30 @@ fn the_alert_opens_on_release_and_the_guides_stay_until_it_closes() {
     close_alerts(&mut app);
     let after = idle_lines(&mut app);
     assert!(!vertical_at(&after, 100.0), "closing the alert takes the guide away: {after:?}");
+}
+
+#[test]
+fn the_kept_guides_include_the_drag_start_box() {
+    let (mut app, b) = test_document();
+    lock(&mut app, b, false);
+    let m = Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 675.0, y: 460.0, pressure: 1.0 }, m);
+    tool_event(&mut app, ToolEvent::Move { x: 675.0, y: 470.0, pressure: 1.0 }, m);
+    let response = tool_event_response(&mut app, ToolEvent::Move { x: 675.0, y: 480.0, pressure: 1.0 }, m);
+    assert!(vertical_at(&response.snapped, 600.0), "a straight-down drag lines up with its start box: {:?}", response.snapped);
+    tool_event(&mut app, ToolEvent::Up { x: 675.0, y: 480.0 }, m);
+    let held = idle_lines(&mut app);
+    assert!(vertical_at(&held, 600.0), "the start box's guide stays with the alert: {held:?}");
+}
+
+#[test]
+fn a_locked_layer_with_a_mask_keeps_the_alert_at_the_first_move() {
+    let (mut app, b) = test_document();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    lock(&mut app, b, false);
+    let (response, open) = drag(&mut app, [675.0, 460.0], -496.0);
+    assert_eq!(open, [crate::move_lock::MESSAGE], "not measured with a mask: the message at the first move");
+    assert!(response.snapped.is_empty(), "no guides on the refused drag: {:?}", response.snapped);
 }
 
 #[test]

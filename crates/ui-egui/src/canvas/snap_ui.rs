@@ -225,16 +225,35 @@ pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: Sn
     targets_with_options(app, idx, &exclude, options)
 }
 
+/// [`move_snap_targets`] with the drag's start box `start` given by the caller: inside the tool pass the Move tool is
+/// out of `app` and [`start_box`] cannot read it (#19855).
+pub(crate) fn move_snap_targets_from(
+    app: &PhotocraftApp,
+    idx: usize,
+    mut options: SnapOptions,
+    moving_pixels: bool,
+    start: Option<[f64; 4]>,
+) -> Arc<SnapTargets> {
+    options.selection = !selection_moves(app, moving_pixels);
+    let exclude = moving_set_for(app, Some(moving_pixels));
+    targets_from(app, idx, &exclude, options, start)
+}
+
 /// Build or reuse the snap targets for a document revision, options, grid and excluded layers. The
 /// same `Arc` comes back while those stay, plus a live drag's start box.
 fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions) -> Arc<SnapTargets> {
+    let start = if app.session.active_index() == Some(idx) { start_box(app) } else { None };
+    targets_from(app, idx, exclude, options, start)
+}
+
+/// [`targets_with_options`] with the start box `start`.
+fn targets_from(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions, start: Option<[f64; 4]>) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let grid = grid(app, st);
     let fonts = options.layers.then(|| {
         let generation = photocraft_text::fonts::shared_generation();
         (generation, generation != 0 && photocraft_text::try_shared().is_some())
     });
-    let start = if app.session.active_index() == Some(idx) { start_box(app) } else { None };
     let key =
         Key { doc: st.doc.id, revision: st.revision, options, exclude: exclude.to_vec(), grid: Some([grid.1.x.to_bits(), grid.1.y.to_bits()]), fonts, start };
     let mut cache = app.snap_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
