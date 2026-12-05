@@ -74,11 +74,12 @@ by itself yet; those rows are items of #20806.
 - **One label column per section:** put the section's rows in a `FieldGroup`, which makes every beside label as
   wide as the widest. `LinkedFields` captions don't join that column yet (#20808).
 - **Controls fill the row.** A single control runs from the control column to the right inset; two controls
-  (W | X) split it into two equal columns. `Row::fill_width` only sizes the row: the room is shared equally
-  among the children that fill themselves (a `Field` or `Select` under the inspector scheme, `LinkedFields`, a
-  `Stack::fill_width()` column), while any other child keeps its measured width. So put each column's controls
-  in a filling child; a plain `Button` does not fill. In a panel no control picks its own width; fixed-size
-  controls (a swatch, an icon toggle) keep theirs.
+  (W | X) split it into two equal columns. `Row::fill_width` only sizes the row: its room is shared equally
+  among the children that fill (`Component::fills`), and every other child keeps its measured width. A child
+  fills when it is given `.sizing(Sizing::FillWidth)` (or `Sizing::Fill`), or is a container built to fill such
+  as `Stack::fill_width()`. `LinkedFields`, `Button` and the other controls do not fill by
+  default: give each one that must take its share, or the whole width of its column, `.sizing(Sizing::FillWidth)`.
+  In a panel no control picks its own width; fixed-size controls (a swatch, an icon toggle) keep theirs.
 - **Toggles are icons:** 24 x 24 icon toggles with a tooltip and a translated accessible name, in groups. A
   text button is for an action that opens something ("New Guide..."), and only when there is no icon for it.
   Icon names are the semantic names of craft-libs `crates/ui-contract/icons/icons.toml` (`orientation_portrait`,
