@@ -252,6 +252,10 @@ pub struct UiState {
     /// Read by automation while a session edits that box; never written to settings.
     #[serde(skip)]
     pub type_box_overflow: bool,
+    /// Enter with the Selection Brush and no stroke (#20341): the options bar's Opacity field takes
+    /// the keyboard, its value selected, the next time the bar shows. Never saved.
+    #[serde(skip)]
+    pub focus_selection_brush_opacity: bool,
     /// Font for subsequent typing at this caret, separate from existing character runs.
     #[serde(default)]
     pub type_insertion_style: Option<TypeInsertionStyle>,
@@ -542,6 +546,7 @@ impl Default for UiState {
             recent_fonts: Vec::new(),
             text_edit: None,
             type_box_overflow: false,
+            focus_selection_brush_opacity: false,
             type_insertion_style: None,
             text_edit_return_tool: None,
             type_transform: None,
@@ -699,7 +704,7 @@ mod tests {
         assert!(!Tool::RedEye.is_brushlike());
         assert_eq!(Tool::from_name("patternStamp"), Some(Tool::PatternStamp));
         assert_eq!(Tool::from_name("Pattern Stamp Tool"), Some(Tool::PatternStamp));
-        assert_eq!(Tool::ALL.len(), 70);
+        assert_eq!(Tool::ALL.len(), 71);
     }
 
     fn vector_tool_names_parse() {
