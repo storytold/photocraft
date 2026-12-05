@@ -1783,9 +1783,16 @@ fn a_file_dialog_nobody_answers_is_replaced_by_the_next_ask() {
     assert!(menus::invoke(&mut app, &ctx, "file.save", json!({})).is_err(), "a fresh dialog is still refused a twin");
     assert_eq!(files.open(), 1);
 
+    let abandoned = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = abandoned.clone();
+    assert!(app.after_file_dialog(move |_, r| {
+        seen.set(r == Err(CANCELLED.to_string()));
+        r
+    }));
     let pending = app.file_dialog.as_mut().expect("the dialog is pending");
     pending.since = pending.since.checked_sub(STALE_AFTER * 2).expect("an earlier instant");
     menus::invoke(&mut app, &ctx, "file.save", json!({})).expect("the stale dialog is replaced");
+    assert!(abandoned.get(), "the replaced request ended as a cancel, so its observers could clean up");
     assert_eq!(files.requests().len(), 2, "the new request reached the file service");
     assert_eq!(files.open(), 1, "the old pick was forgotten, so only the new one is open");
 

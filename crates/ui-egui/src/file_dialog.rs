@@ -106,6 +106,14 @@ pub(crate) struct Pending {
 #[cfg(not(target_arch = "wasm32"))]
 const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The refusal while a dialog is open. Only a native dialog can be replaced by asking again.
+fn already_open() -> &'static str {
+    #[cfg(not(target_arch = "wasm32"))]
+    return tl!("A file dialog is already open. If you can't see it, ask again in a few seconds and PhotoCraft will replace it.");
+    #[cfg(target_arch = "wasm32")]
+    return tl!("A file dialog is already open.");
+}
+
 /// The error of a cancelled dialog: not reported, since backing out is the user's choice.
 pub(crate) const CANCELLED: &str = "cancelled";
 pub(crate) const UNEXPECTED: &str = "the file dialog gave an unexpected answer";
@@ -140,7 +148,7 @@ impl PhotocraftApp {
     /// with its reason, neither reaching `then`.
     pub(crate) fn ask_file(&mut self, request: PickRequest, then: impl FnOnce(&mut Self, Picked) -> Result<Value, String> + 'static) -> Result<Value, String> {
         if self.file_dialog.is_some() && !self.drop_stale_file_dialog() {
-            return Err(tl!("A file dialog is already open. If you can't see it, ask again in a few seconds and PhotoCraft will replace it.").to_string());
+            return Err(already_open().to_string());
         }
         let kind = match request.kind {
             PickKind::Open | PickKind::OpenMany => "open",
@@ -170,12 +178,17 @@ impl PhotocraftApp {
 
     /// Drops the file dialog in progress when it has waited [`STALE_AFTER`] for an answer, telling
     /// the file service to forget it so it closes whatever it showed. `true` when it dropped one.
-    /// The action that asked ends without running, as for Cancel.
+    /// The action that asked ends as for Cancel: its cleanup (an `after_file_dialog` observer that
+    /// resumes a paused playback, say) runs, its own work does not.
+    ///
+    /// The file service shows one native dialog at a time and can close only a portal Save, so a
+    /// stale Open or Folder dialog that is still on screen keeps the replacement waiting until it
+    /// is answered.
     #[cfg(not(target_arch = "wasm32"))]
     fn drop_stale_file_dialog(&mut self) -> bool {
         let Some(pending) = self.file_dialog.as_ref().filter(|p| p.since.elapsed() >= STALE_AFTER) else { return false };
         self.framework.files().forget(pending.id);
-        self.file_dialog = None;
+        let _ = self.finish_file_dialog(Picked::Cancelled);
         true
     }
 
