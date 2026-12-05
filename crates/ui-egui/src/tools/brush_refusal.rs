@@ -112,9 +112,9 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     if hidden && matches!(tool, Tool::ArtHistoryBrush | Tool::ColorReplacement) && !pixels_target(&crate::canvas::paint_target(app)) {
         return None;
     }
-    // In a layered 16-bit document the Art History Brush's 16-bit alert outranks the hidden, Lock All and group alerts
-    // on a layer's pixels, as `paint.artHistoryBrush` does (#18505). Lock Image Pixels alone keeps the locked alert.
-    if tool == Tool::ArtHistoryBrush && pixels_target(&crate::canvas::paint_target(app)) && art_history_16_bit_layered(app, hidden) {
+    // In the cases measured for #18505 the Art History Brush's 16-bit alert outranks the hidden, Lock All and group
+    // alerts on a layer's pixels, as `paint.artHistoryBrush` does; other cases keep their alerts.
+    if tool == Tool::ArtHistoryBrush && pixels_target(&crate::canvas::paint_target(app)) && art_history_16_bit_first(app) {
         return Some(tl!(photocraft_engine::hidden_target::ART_HISTORY_BITS16).to_owned());
     }
     // A group is the Healing Brush's no-source alert (#12109), hidden or not: it keeps today's
@@ -142,14 +142,10 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
 }
 
-/// Whether an Art History Brush press in a 16-bit document with more than one layer meets a hidden target, Lock All or
-/// a group (#18505).
-fn art_history_16_bit_layered(app: &PhotocraftApp, hidden: bool) -> bool {
+/// Whether an Art History Brush press meets a case where the 16-bit alert replaces the layer's own (#18505).
+fn art_history_16_bit_first(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
-    if st.doc.depth != photocraft_doc::SampleType::U16 || st.doc.layer_count() < 2 {
-        return false;
-    }
-    hidden || st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| l.is_group() || st.doc.effective_locks(l.id).all)
+    st.active_layer.is_some_and(|id| photocraft_engine::hidden_target::art_history_bits16_first(&st.doc, id))
 }
 
 /// Whether `target`, a `canvas::paint_target` value, is a layer's pixels as the engine reads it

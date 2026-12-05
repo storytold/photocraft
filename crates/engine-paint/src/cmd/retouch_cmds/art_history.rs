@@ -2,6 +2,7 @@
 
 use photocraft_algo::art_history::{self, Dab, MAX_COVERAGE, MAX_DABS, RNG_SEED, StampError, StampParams, Style};
 use photocraft_color::BlendMode;
+use photocraft_engine_core::hidden_target::art_history_bits16_first;
 use photocraft_geom::Rect;
 use photocraft_paint::MAX_BRUSH_SIZE;
 use photocraft_paint::retouch::{Region, alpha_index};
@@ -170,37 +171,28 @@ pub const GROUP: &str = "Could not use the art history brush because the pixels 
 pub const LACKS_LAYER: &str = "Could not use the art history brush because the history state lacks a corresponding layer.";
 pub const CANVAS_SIZE: &str = "Could not use the art history brush because the current canvas size does not match that of the history state.";
 pub const NO_SOURCE: &str = "Could not use the art history brush because no history state has been designated as the source for painting.";
-/// Layered 16-bit documents take this text for Lock All, a hidden target or a group (#18505).
-pub const BITS16: &str =
-    "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
-
-/// A 16-bit document with more than one layer: Lock All, hidden and group refusals yield [`BITS16`]
-/// instead of their own alerts (#18505).
-fn sixteen_bit_layered(doc: &photocraft_doc::Document) -> bool {
-    doc.depth == photocraft_color::SampleType::U16 && doc.layer_count() > 1
-}
+/// The 16-bit text, shared with the hidden-target refusal. In the measured cases
+/// ([`art_history_bits16_first`]) it replaces the Lock All and group alerts (#18505).
+pub use photocraft_engine_core::hidden_target::ART_HISTORY_BITS16 as BITS16;
 
 /// The command's precondition: a pixel layer, as the other retouching tools, with the alert text
-/// when a group is active (the 16-bit text in a layered 16-bit document, #18505).
+/// when a group is active (the 16-bit text in the measured 16-bit case, #18505).
 pub(super) fn enabled(s: &Session) -> std::result::Result<(), String> {
-    super::has_pixel_layer(s).map_err(|why| {
-        if crate::active_layer_of(s).is_ok_and(|l| l.is_group()) {
-            if s.active().is_some_and(|st| sixteen_bit_layered(&st.doc)) { BITS16.into() } else { GROUP.into() }
-        } else {
-            why
-        }
+    super::has_pixel_layer(s).map_err(|why| match crate::active_layer_of(s) {
+        Ok(l) if l.is_group() => if s.active().is_some_and(|st| art_history_bits16_first(&st.doc, l.id)) { BITS16 } else { GROUP }.into(),
+        _ => why,
     })
 }
 
 /// The targeted layer's pixels can't be painted: a group's (also one with a mask, which the
 /// precondition lets through for its mask), or Lock All or Lock Image Pixels, refused with the
-/// alert texts. In a layered 16-bit document, Lock All and a group take the 16-bit text (#18505);
-/// Lock Image Pixels alone keeps today's locked text (not measured). A mask or channel target
-/// keeps the shared checks (not measured).
+/// alert texts. In the measured 16-bit cases (`art_history_bits16_first`), Lock All and a group take
+/// the 16-bit text (#18505); everything else, such as Lock Image Pixels, keeps today's texts (not
+/// measured). A mask or channel target keeps the shared checks (not measured).
 fn refuse_layer(s: &Session, id: Option<photocraft_doc::LayerId>, p: &Value) -> Result<()> {
     let (Some(id), Some(st)) = (id, s.active()) else { return Ok(()) };
     let Some(layer) = st.doc.layer(id).filter(|_| pixel_target(p)) else { return Ok(()) };
-    let bits16 = sixteen_bit_layered(&st.doc);
+    let bits16 = art_history_bits16_first(&st.doc, id);
     if layer.is_group() {
         return Err(EngineError::Other(if bits16 { BITS16 } else { GROUP }.into()));
     }
@@ -259,9 +251,7 @@ fn refuse_format(doc: &photocraft_doc::Document, source: &photocraft_doc::Docume
         match doc.depth {
             SampleType::U8 => return Ok(()),
             SampleType::F32 => "it does not work with 32 bit per channel images (convert image to 8 or 16 bit per channel to edit).",
-            SampleType::U16 if source.depth == doc.depth && doc.layer_count() == 1 => {
-                "it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit)."
-            }
+            SampleType::U16 if source.depth == doc.depth && doc.layer_count() == 1 => return Err(EngineError::Other(BITS16.into())),
             SampleType::U16 => "the pixel data for this layer is not directly editable.",
         }
     };

@@ -3,7 +3,7 @@
 //! instead of changing pixels nobody can see. A layer inside a hidden group is hidden too. An
 //! alpha channel or Quick Mask target has no layer, so it is never refused.
 
-use photocraft_doc::{Document, LayerId};
+use photocraft_doc::{Document, LayerContent, LayerId};
 use serde_json::Value;
 
 use crate::Session;
@@ -13,7 +13,8 @@ pub const HIDDEN: &str = "Could not complete your request because the target lay
 
 /// The Art History Brush's own alert text (#12638).
 pub const ART_HISTORY_HIDDEN: &str = "Could not use the art history brush because the target layer is hidden.";
-/// Layered 16-bit documents take this instead of [`ART_HISTORY_HIDDEN`] (#18505).
+/// The Art History Brush's 16-bit alert. In the cases [`art_history_bits16_first`] names it replaces the
+/// hidden, Lock All and group alerts (#18505).
 pub const ART_HISTORY_BITS16: &str =
     "Could not use the art history brush because it does not work with 16 bit per channel images (convert image to 8 bit per channel to edit).";
 
@@ -53,6 +54,26 @@ const GATED: &[&str] = &[
     "layer.translate",
 ];
 
+/// Whether the Art History Brush answers a layer's pixels with its 16-bit alert (`ART_HISTORY_BITS16`) in place
+/// of the layer's own alert (#18505). Only the cases measured in the reference application: an RGB, 16-bit document
+/// with more than one layer, and a top-level target that is a pixel layer, hidden with no pixel lock, or shown with
+/// Lock All, or an empty shown group. Other modes, Smart Object, type and shape layers, nested layers and other
+/// lock combinations keep their own alerts (not measured).
+pub fn art_history_bits16_first(doc: &Document, id: LayerId) -> bool {
+    use photocraft_color::{ColorMode, SampleType};
+    let (Some(layer), Some(path)) = (doc.layer(id), doc.path_of(id)) else { return false };
+    if doc.depth != SampleType::U16 || doc.mode != ColorMode::Rgb || doc.layer_count() < 2 || path.len() != 1 {
+        return false;
+    }
+    let locks = doc.effective_locks(id);
+    match &layer.content {
+        LayerContent::Group(g) => g.children.is_empty() && layer.visible,
+        LayerContent::Raster(_) if !layer.visible => !(locks.all || locks.pixels || locks.transparency),
+        LayerContent::Raster(_) => locks.all,
+        _ => false,
+    }
+}
+
 /// Is the layer shown: it and every group around it visible.
 fn shown(doc: &Document, id: LayerId) -> bool {
     doc.path_of(id).is_some_and(|path| (1..=path.len()).all(|n| path.get(..n).and_then(|p| doc.layer_at(p)).is_some_and(|l| l.visible)))
@@ -86,7 +107,7 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
     // document the 16-bit alert outranks the hidden alert (#18505).
     let pixels = crate::channel_cmds::target_of(&params) == crate::channel_cmds::Target::Pixels;
     let why = if id == "paint.artHistoryBrush" && pixels {
-        if st.doc.depth == photocraft_color::SampleType::U16 && st.doc.layer_count() > 1 { ART_HISTORY_BITS16 } else { ART_HISTORY_HIDDEN }
+        if art_history_bits16_first(&st.doc, layer) { ART_HISTORY_BITS16 } else { ART_HISTORY_HIDDEN }
     } else {
         HIDDEN
     };
