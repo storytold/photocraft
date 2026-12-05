@@ -93,7 +93,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: Kind, id: u32) -> Result<Dialo
     let picker = ColorPickerDialog::new(format!("textStyle.{}.{id}", kind.name()), tl!("Color Picker (Text Color)"), color)
         .eyedropper(false)
         .instance((kind.name(), id));
-    let dialog = app.framework.dialogs.open(picker);
+    let dialog = crate::dialogs::system_color_picker::open(app, picker, None);
     app.ui.type_panels.color_target = Some(Target { document, revision, kind, id, color, dialog });
     Ok(dialog)
 }

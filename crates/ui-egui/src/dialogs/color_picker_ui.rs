@@ -177,10 +177,8 @@ fn launch(app: &mut PhotocraftApp, dialog: ColorPickerDialog, parent: Option<Dia
     if let Some(idx) = app.session.active_index() {
         dialog = dialog.canvas(crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
     }
-    let id = match parent {
-        Some(parent) => app.framework.dialogs.open_child(dialog, parent),
-        None => app.framework.dialogs.open(dialog),
-    };
+    // The system colour dialog stands in for the picker when Preferences chose it (#19868).
+    let id = crate::dialogs::system_color_picker::open(app, dialog, parent);
     live_preview::begin(app, id, &target);
     app.color_targets.insert(id, target);
     id
