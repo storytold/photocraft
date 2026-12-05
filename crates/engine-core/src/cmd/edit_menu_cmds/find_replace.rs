@@ -74,7 +74,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
         (bool_or(p, "caseSensitive", false), bool_or(p, "wholeWord", false), bool_or(p, "forward", true), bool_or(p, "allLayers", true));
     let action = str_or(p, "action", "changeAll").to_string();
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let active_layer = st.active_layer;
+    let (doc_id, active_layer) = (st.doc.id, st.active_layer);
     let mut layers = type_layers(&st.doc);
     if !all_layers {
         let active = layer_param(s, p).ok();
@@ -115,13 +115,12 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "find" | "change" | "changeFind" => {
             let doc = st.doc.clone();
-            let same_query = s
-                .edit_state
-                .find_cursor
-                .as_ref()
-                .is_some_and(|c| c.find == find && c.case_sensitive == case && c.whole_word == whole && c.forward == forward && c.all_layers == all_layers);
+            let same_query = s.edit_state.find_cursor.as_ref().is_some_and(|c| {
+                c.doc == doc_id && c.find == find && c.case_sensitive == case && c.whole_word == whole && c.forward == forward && c.all_layers == all_layers
+            });
             if !same_query {
-                // A new query starts a new round: forget both the cursor and the round origin.
+                // A new query, or a match remembered in another document, starts a new round:
+                // forget both the cursor and the round origin.
                 s.edit_state.find_cursor = None;
                 s.edit_state.find_start = None;
             }
@@ -144,8 +143,17 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 // Collapse the cursor on the side the search moves away from, so the next search
                 // skips the replaced text even when the replacement still matches.
                 let c = if forward { end } else { a };
-                s.edit_state.find_cursor =
-                    Some(FindCursor { layer: id, start: c, end: c, find: find.clone(), case_sensitive: case, whole_word: whole, forward, all_layers });
+                s.edit_state.find_cursor = Some(FindCursor {
+                    doc: doc_id,
+                    layer: id,
+                    start: c,
+                    end: c,
+                    find: find.clone(),
+                    case_sensitive: case,
+                    whole_word: whole,
+                    forward,
+                    all_layers,
+                });
                 changed = Some((id, a, end));
                 if action == "change" {
                     return Ok(json!({"changed": {"layer": id.0, "start": a, "end": end}}));
@@ -188,7 +196,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                     };
                     if let Some((a, b)) = hit {
                         s.edit_state.find_cursor =
-                            Some(FindCursor { layer: id, start: a, end: b, find, case_sensitive: case, whole_word: whole, forward, all_layers });
+                            Some(FindCursor { doc: doc_id, layer: id, start: a, end: b, find, case_sensitive: case, whole_word: whole, forward, all_layers });
                         s.edit_state.find_start = Some(origin);
                         let _ = s.select_layer(id);
                         return Ok(
