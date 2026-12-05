@@ -393,6 +393,14 @@ impl<K: Eq + std::hash::Hash, V: Clone> LangCache<K, V> {
     }
 }
 
+/// Names the language and catalog the UI is drawn in now, for a cache whose values hold translated text: equal keys
+/// mean equal text. Catalog identity keeps test and preview catalogs apart even under one language code, as
+/// [`LangCache::get_or_build`] does.
+pub(crate) fn current_key() -> (&'static str, usize) {
+    let lang = current();
+    (lang.code(), std::ptr::from_ref(lang.i18n()) as usize)
+}
+
 /// Temporarily draw in another language, restoring the previous one even on unwinding.
 /// Preferences previews use this without changing the saved setting or other dialogs.
 pub fn with_language<R>(lang: Lang, draw: impl FnOnce() -> R) -> R {
@@ -434,6 +442,22 @@ pub fn sync_context(ctx: &egui::Context, language: &str) {
 /// Does `lang` have a catalog entry for this plain string? (English never does: it is the source.)
 pub fn has(lang: Lang, s: &str) -> bool {
     lang.i18n().get(lang.lang, "", s).is_some()
+}
+
+/// Builds what the first frame reads from the catalogs ahead of it: the index, the rows of
+/// `language` (the `interface.language` preference) and the names the language menu lists. The
+/// desktop app runs it on a background thread while its window opens ([`crate::warm`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn warm(language: &str) {
+    let lang = Lang::from_pref(language);
+    let _ = tr(lang, "File");
+    let framework = framework_i18n();
+    for l in framework.languages() {
+        let _ = framework.name(l);
+    }
+    if let Some(l) = framework.from_code(lang.code()) {
+        let _ = framework.t(l, "File");
+    }
 }
 
 /// Translate an English UI string into the current language ([`tr`] with [`current`]).
