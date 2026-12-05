@@ -6,6 +6,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -19,6 +20,12 @@ ORIGINAL = {
     "aarch64": "sha256:b6e98ea0be894bbd2c9a35acbed1a6aa2cbc87294f9f9cc1010efad4bdbda93c",
 }
 ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
+EXPECTED = {
+    "x86_64": "sha256:30ec0f133b19708a5ea45831c970180dd7342e69d4db86fe36e227d7480b6329",
+    "aarch64": "sha256:b1f5aebb19e1c92603d20691b16abca4b3d4f85f104f4866cf8bdc586fe3bc6f",
+}
+ARTIFACT_ID = {"x86_64": 15938786849, "aarch64": 15937864387}
+STAGED = Path("frozen-oci")
 BLOB = re.compile(r"blobs/sha256/[0-9a-f]{64}")
 PREVIOUS_KEY_DIGEST = "sha256:8e6925a173d6a7134118da099948de4d9eeec7c1c0770998aec33c9d3f484740"
 
@@ -128,18 +135,43 @@ def promote(images, auth, publish):
             require(remote_digest(tag, auth) == want, f"{arch}: read-back digest mismatch")
 
 
-def main():
+def require_context():
     require(os.environ.get("GITHUB_REPOSITORY") == REPO
             and os.environ.get("GITHUB_REF") == "refs/heads/release"
-            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch",
-            "Promotion is restricted to the protected release branch")
+            and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("GITHUB_ACTOR") == "FredApps"
+            and os.environ.get("GITHUB_TRIGGERING_ACTOR") == "FredApps"
+            and os.environ.get("GITHUB_WORKFLOW_REF")
+            == f"{REPO}/.github/workflows/release.yml@refs/heads/release",
+            "Promotion is restricted to the approved protected release caller")
     ident = os.environ.get("DRAFT_ID", "")
-    require(bool(re.fullmatch(r"[1-9][0-9]{0,18}", ident)), "Numeric signed draft ID required")
+    require(ident == "470496413", "Expected the reviewed signed draft ID")
+    return ident
+
+
+def stage():
+    require_context()
     original = api(f"actions/runs/{RUN}")
     require(original["head_sha"] == SOURCE and original["head_branch"] == "release"
             and original["path"] == ".github/workflows/release.yml"
             and original["event"] == "push" and original["conclusion"] == "success",
             "Expected the successful frozen release build")
+    STAGED.mkdir(exist_ok=False)
+    for arch in ARCH:
+        label = f"staged-flatpak-oci-{arch}"
+        row = api(f"actions/artifacts/{ARTIFACT_ID[arch]}")
+        producer = row["workflow_run"]
+        require(row["name"] == label and not row["expired"]
+                and str(producer["id"]) == RUN and producer["head_sha"] == SOURCE,
+                f"{arch}: expected the exact frozen producer artifact")
+        incoming = STAGED / label
+        command("gh", "run", "download", RUN, "-R", REPO, "-n", label, "-D", str(incoming))
+        base = f"photocraft-{VERSION}-linux-{arch}"
+        require((incoming / f"{base}.oci-layout.tar").is_file(), f"{arch}: staged layout missing")
+
+
+def main():
+    ident = require_context()
     draft = api(f"releases/{ident}")
     require(draft["tag_name"] == f"v{VERSION}" and draft["draft"] and not draft["prerelease"]
             and draft["target_commitish"] == SOURCE, "Expected the exact signed stable draft")
@@ -160,8 +192,7 @@ def main():
         for arch in ARCH:
             base = f"photocraft-{VERSION}-linux-{arch}"
             label = f"staged-flatpak-oci-{arch}"
-            incoming = work / label
-            command("gh", "run", "download", RUN, "-R", REPO, "-n", label, "-D", str(incoming))
+            incoming = STAGED / label
             unpack_layout(incoming / f"{base}.oci-layout.tar", work / arch, f"{base}-oci")
             sig = work / f"{arch}.sig"
             sig.write_bytes(asset(draft, f"{base}.oci.sig"))
@@ -171,6 +202,7 @@ def main():
                         for line in verified.stderr.splitlines()), "No valid signature from stable key")
             signed = verified.stdout
             images[arch] = verify_image(work / arch, signed, arch)
+            require(images[arch][1] == EXPECTED[arch], f"{arch}: manifest differs from approved digest")
             print(f"{arch}: verified {images[arch][1]}")
         auth = work / "registry-auth.json"
         if publish:
@@ -183,4 +215,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--stage-only"]:
+        stage()
+    elif not sys.argv[1:]:
+        main()
+    else:
+        raise SystemExit("Usage: promote-024-oci.py [--stage-only]")

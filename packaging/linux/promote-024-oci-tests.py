@@ -22,6 +22,31 @@ def signature(data, ref=promotion.REGISTRY):
 
 
 class PromotionTests(unittest.TestCase):
+    def test_promotion_rejects_other_draft_ids_and_nonrelease_callers(self):
+        env = {
+            "GITHUB_REPOSITORY": promotion.REPO,
+            "GITHUB_REF": "refs/heads/release",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_ACTOR": "FredApps",
+            "GITHUB_TRIGGERING_ACTOR": "FredApps",
+            "GITHUB_WORKFLOW_REF": promotion.REPO + "/.github/workflows/release.yml@refs/heads/release",
+            "DRAFT_ID": "470496413",
+        }
+        with patch.dict(promotion.os.environ, env, clear=True):
+            self.assertEqual(promotion.require_context(), "470496413")
+            for key in env:
+                with self.subTest(key=key), patch.dict(promotion.os.environ, {key: "unexpected"}):
+                    with self.assertRaises(ValueError):
+                        promotion.require_context()
+
+    def test_staging_rejects_wrong_producer_before_artifact_downloads(self):
+        with patch.object(promotion, "require_context"), \
+             patch.object(promotion, "api", return_value={"head_sha": "wrong"}), \
+             patch.object(promotion, "command") as command:
+            with self.assertRaisesRegex(ValueError, "successful frozen release build"):
+                promotion.stage()
+            command.assert_not_called()
+
     def test_signed_digest_and_platform_must_match_exact_bytes(self):
         raw = b'{"schemaVersion":2}'
         config = b'{"architecture":"amd64","os":"linux"}'
