@@ -124,11 +124,15 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let decimal = reader.decimal_separator();
                 // Three decimals, as the field writes without a codec.
                 let codec = NumberCodec::new(reader, 3).parse_with(move |text| opacity_typed(text, decimal));
-                // The popup consumes Escape before this field sees `key_pressed`, so restore when a keys popup
-                // closes without a pointer click while we still hold the open-time value (#18643).
-                let escape_key = egui::Id::unique("classic_gradient_opacity_escape");
-                let keys_open = craft::ui::runtime::overlay::any_open(ui.ctx(), craft::ui::runtime::overlay::OpenFilter::Keys);
+                // The overlay layer takes Escape out of the input, so a close with no pointer press and no Enter is the
+                // Escape. The value to restore is the one shown while no keys popup was open: the value at the moment it opened (#18643).
+                let escape_key = ui.make_persistent_id("classic_gradient_opacity_escape");
+                let keys_filter = craft::ui::runtime::overlay::OpenFilter::Keys;
+                let enter = ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
                 let mut held = ui.data(|d| d.get_temp::<OpacityBeforePopup>(escape_key)).unwrap_or_default();
+                if !craft::ui::runtime::overlay::any_open(ui.ctx(), keys_filter) && !held.ours {
+                    held.at_open = fill_opacity;
+                }
                 let shown = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
                     .range(1.0..=100.0)
                     .unit("%")
@@ -136,21 +140,25 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                     .popup_slider(1.0..=100.0)
                     .codec(codec)
                     .show(ui);
-                if let (Some(start), true) = (held.before, held.keys_open && !keys_open) {
-                    let pointer = ui.ctx().input(|i| i.pointer.any_click() || i.pointer.any_pressed());
-                    if !pointer {
-                        app.ui.tool_options.fill_opacity = start;
-                    }
-                    held = OpacityBeforePopup::default();
-                } else if let Some(next) = shown.value().copied().flatten() {
-                    if held.before.is_none() {
-                        held.before = Some(fill_opacity);
-                    }
-                    held.keys_open = keys_open;
+                let open_after = craft::ui::runtime::overlay::any_open(ui.ctx(), keys_filter);
+                if let Some(next) = shown.value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
-                } else {
-                    held.keys_open = keys_open;
                 }
+                if open_after && !held.was_open {
+                    held.ours = true;
+                }
+                // Enter accepts the slider value. The popup may close a pass after the key that asked for it.
+                held.accepted |= held.ours && enter;
+                if held.ours && !open_after {
+                    // The popup closes by Escape without a press anywhere; a click away or Enter keeps the slider value.
+                    let pointer = ui.ctx().input(|i| i.pointer.any_click() || i.pointer.any_pressed() || i.pointer.any_released());
+                    if !pointer && !held.accepted {
+                        app.ui.tool_options.fill_opacity = held.at_open;
+                    }
+                    held.ours = false;
+                    held.accepted = false;
+                }
+                held.was_open = open_after;
                 ui.data_mut(|d| d.insert_temp(escape_key, held));
             });
         }
@@ -174,11 +182,17 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     options_changed(app, &before);
 }
 
-/// Opacity from before the classic gradient popup slider edit, for Escape restore (#18643).
+/// The classic gradient Opacity popup slider's Escape restore state (#18643).
 #[derive(Clone, Copy, Debug, Default)]
 struct OpacityBeforePopup {
-    before: Option<f32>,
-    keys_open: bool,
+    /// Opacity as of the last pass with no keys popup open: the value when the popup opened.
+    at_open: f32,
+    /// The open keys popup is this field's slider.
+    ours: bool,
+    /// Enter was pressed while the popup was open.
+    accepted: bool,
+    /// A keys popup was open at the end of the last pass.
+    was_open: bool,
 }
 
 #[cfg(test)]

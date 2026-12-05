@@ -91,3 +91,41 @@ fn escape_restores_opacity_from_before_the_popup() {
     assert_eq!(h.state().ui.tool_options.fill_opacity, 100.0, "Escape restores fill_opacity from before opening");
     assert_eq!(opacity(&h), 100.0, "Escape restores the field from before opening");
 }
+
+#[test]
+fn escape_restores_the_value_at_open_not_the_value_before_typing() {
+    let mut h = bar();
+    let field = h.get_by_role_and_label(Role::SpinButton, "Opacity");
+    field.click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::SpinButton, "Opacity").type_text("50");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    let typed = opacity(&h);
+    assert!(typed < 100.0, "typing changed the opacity: {typed}");
+
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 1, "arrow opens the slider");
+    drag_track_to(&mut h, 0.8);
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert_eq!(h.query_all_by_role(Role::Slider).count(), 0);
+    assert_eq!(opacity(&h), typed, "Escape returns to the value when the popup opened");
+}
+
+#[test]
+fn enter_keeps_the_slider_value() {
+    let mut h = bar();
+    h.get_by_role_and_label(Role::Button, "Slider").click();
+    h.run();
+    drag_track_to(&mut h, 0.4);
+    let dragged = opacity(&h);
+    assert!(dragged < 100.0, "drag moved the value: {dragged}");
+
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(opacity(&h), dragged, "Enter keeps the dragged value");
+}
