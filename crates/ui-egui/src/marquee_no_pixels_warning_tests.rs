@@ -46,8 +46,16 @@ fn alerts(app: &PhotocraftApp) -> usize {
 /// Cross the drag threshold before returning to the tiny final bounds: this is a genuine
 /// pointer gesture, not a click, a direct commit call, or an automation selection.
 fn drag_from(app: &mut PhotocraftApp, origin: f64, width: f64, height: f64, mods: Modifiers) {
+    let tool = app.ui.tool;
     tool_event(app, ToolEvent::Down { x: origin, y: origin, pressure: 1.0 }, mods);
     tool_event(app, ToolEvent::Move { x: origin + 15.0, y: origin + 15.0, pressure: 1.0 }, mods);
+    assert_eq!(app.ui.tool, tool, "the fixture keeps its selected tool through the press and move");
+    assert!(
+        crate::canvas::testing::in_gesture(app),
+        "the threshold-crossing move captures a real canvas drag: tool={tool:?}, origin={origin}, status={:?}, last command={:?}",
+        app.ui.status,
+        app.session.journal.last().map(|(command, params)| (command, params))
+    );
     tool_event(app, ToolEvent::Move { x: origin + width, y: origin + height, pressure: 1.0 }, mods);
     assert_eq!(alerts(app), 0, "the warning waits for release");
     tool_event(app, ToolEvent::Up { x: origin + width, y: origin + height }, mods);
