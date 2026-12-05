@@ -168,6 +168,18 @@ fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerP
     }
 }
 
+fn add_frame_content_selection(frame: Option<&Layer>, selection: &[LayerId], actions: &mut Vec<Action>) {
+    if let Some(frame) = frame.filter(|layer| layer.frame.is_some())
+        && let Some(child) = frame.children().and_then(|children| children.first())
+    {
+        let mut selected = selection.to_vec();
+        selected.extend([frame.id, child.id].into_iter().filter(|candidate| !selection.contains(candidate)));
+        if selected.len() != selection.len() {
+            selection_actions(SelectionChange::Set(selected), selection, actions);
+        }
+    }
+}
+
 fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<LayerId>, actions: &mut Vec<Action>) {
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
@@ -227,15 +239,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             actions.push(("layer.setEffectsExpanded".into(), json!({"layer": layer.0, "expanded": open, "all": all})));
         }
         LayersEvent::ThumbClick { layer: id, part: LayerPart::FrameContent, mods, .. } if (mods.cmd || mods.ctrl) && !mods.shift && !mods.alt => {
-            if let Some(frame) = layer(&id).filter(|layer| layer.frame.is_some())
-                && let Some(child) = frame.children().and_then(|children| children.first())
-            {
-                let mut selected = selection.to_vec();
-                selected.extend([id, child.id].into_iter().filter(|candidate| !selection.contains(candidate)));
-                if selected.len() != selection.len() {
-                    selection_actions(SelectionChange::Set(selected), selection, actions);
-                }
-            }
+            add_frame_content_selection(layer(&id), selection, actions);
         }
         LayersEvent::Rename { layer, text, .. } => {
             actions.push(("layer.renameLayer".into(), json!({"layer": layer.0, "name": text})));
