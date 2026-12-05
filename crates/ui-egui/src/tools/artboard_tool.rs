@@ -1,6 +1,8 @@
 //! Artboard tool (Move group, V / ⇧V cycles with the Move tool): drag on an empty spot to draw a
 //! new artboard, click a board to select it, drag it to move it with its contents, and drag the
 //! selected board's edge and corner handles to resize it (⇧ on a corner keeps its proportions).
+//! A board moves by its name label or its content; a press on an empty part of a board selects the
+//! Move tool, which takes that drag (#19827).
 //! The "+" buttons beside the selected board's sides add a board of the same size there (⌥: a copy
 //! with its contents). The options bar sets the selected board's size and switches on Add New
 //! Artboard's placing mode (a click puts a board of the bar's size at the click).
@@ -28,6 +30,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
+use crate::canvas::tools::move_tool::MoveTool;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 use crate::state::Tool;
 
@@ -135,11 +138,30 @@ pub(crate) fn items(app: &PhotocraftApp) -> Boards {
         let rect = DocRect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1));
         let mut item = ArtboardItem::new(name, rect);
         item.background = shown_of(b.2.background);
+        item.content = content_rects(&st.doc, id);
         if Some(id) == active {
             out.selected = vec![out.items.len()];
         }
         out.items.push(item);
         out.ids.push(id);
+    }
+    out
+}
+
+/// Where board `id` has content: the bounds of each visible layer in it, a group by its layers, in document pixels.
+/// A press there moves the board; a press on the rest of the board goes to the Move tool.
+fn content_rects(doc: &photocraft_doc::Document, id: LayerId) -> Vec<DocRect> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&Layer> = doc.layer(id).and_then(Layer::children).unwrap_or_default().iter().collect();
+    while let Some(layer) = stack.pop() {
+        if !layer.visible {
+            continue;
+        }
+        if let Some(children) = layer.children() {
+            stack.extend(children);
+        } else if let Some([x0, y0, x1, y1]) = photocraft_engine::snap::layer_rect(doc, layer.id) {
+            out.push(DocRect::new(x0, y0, x1, y1));
+        }
     }
     out
 }
@@ -164,9 +186,18 @@ pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut ArtboardTool, _h
     Box::new(state)
 }
 
-/// Takes the tool's events after the host ran.
-pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, _response: &ToolHostResponse) {
-    let events = state.take_events();
+/// Takes the tool's events after the host ran. A press on an empty part of a board selects the Move tool and hands it
+/// the press: the host keeps the press open, so the Move tool takes its drag from the next pass (#19827).
+pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut ArtboardTool, mover: &mut MoveTool, _response: &ToolHostResponse) {
+    let mut events = state.take_events();
+    events.retain(|event| match event {
+        ArtboardEvent::HandOff { at, mods, .. } => {
+            crate::tool_memory::select(app, Tool::Move);
+            mover.take_over([at.x, at.y], *mods);
+            false
+        }
+        _ => true,
+    });
     apply(app, events);
 }
 
@@ -318,6 +349,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 }
 
 #[cfg(test)]
+#[path = "artboard_press_inside_tests.rs"]
+mod artboard_press_inside_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::canvas::{ToolEvent, tool_event};
@@ -349,7 +384,7 @@ mod tests {
     }
 
     /// Drawing on empty canvas makes a board; its right-edge handle resizes it in one undo step;
-    /// dragging it from inside moves it in one.
+    /// dragging it from inside, on its content, moves it in one.
     #[test]
     fn artboard_tool_draws_resizes_and_moves_boards() {
         let mut app = app();
@@ -365,7 +400,8 @@ mod tests {
         assert_eq!(steps(&app), s0 + 2);
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(boards(&app), vec![photocraft_geom::Rect::new(20, 30, 120, 110)]);
-        // From inside: the board moves.
+        // From inside, on its content (the white background the board took in): the board moves. A press on an empty
+        // part of a board goes to the Move tool (`artboard_press_inside_tests`, #19827).
         drag(&mut app, [60.0, 60.0], [70.0, 50.0]);
         assert_eq!(boards(&app), vec![photocraft_geom::Rect::new(30, 20, 130, 100)]);
         // A click on empty canvas draws nothing.

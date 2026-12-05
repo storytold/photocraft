@@ -108,6 +108,13 @@ impl MoveTool {
         self.run.is_some()
     }
 
+    /// Takes over a press another tool handed over at `at` with `mods` held (the Artboard tool's press on an empty part
+    /// of a board, #19827): its drag starts the Move tool's press there, and a release with no drag does nothing.
+    pub(crate) fn take_over(&mut self, at: [f64; 2], mods: Mods) {
+        self.run = None;
+        self.pending_drag = Some((at, mods));
+    }
+
     /// A Move press is still being handled, including a Rotate View press waiting to become a drag.
     pub(crate) fn has_active_press(&self) -> bool {
         self.dragging() || self.pending_drag.is_some()
