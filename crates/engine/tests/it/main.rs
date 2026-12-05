@@ -42,6 +42,7 @@ mod background_from_layer_clip_base;
 mod background_from_layer_grayscale;
 mod background_from_layer_history_name;
 mod background_from_layer_multi_select;
+mod background_from_layer_reveal_selection_mask;
 mod background_job_target;
 mod background_layer_consistency;
 mod brush_smoothing;

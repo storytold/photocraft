@@ -120,7 +120,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             MEMORY_MB => self.memory_mb_row(ui, draft),
             RENDERING_MODE => rendering_mode_row(ui, draft),
             RAW_XMP_SIDECARS => raw_xmp_sidecars_row(ui, draft),
-            GPU_ADAPTER => self.gpu_rows(ui, draft),
+            GPU_BACKEND => self.gpu_rows(ui, draft),
             SCRATCH_DISKS => scratch_disks_row(ui, draft),
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
@@ -233,6 +233,28 @@ fn raw_xmp_sidecars_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 /// The choices a preference path lists, with their shown labels.
 fn choices_of(path: &str) -> Vec<(String, String)> {
     prefs::choices(path).unwrap_or(&[]).iter().map(|o| (o.to_string(), choice_label(o))).collect()
+}
+
+/// Whether this system has the graphics backend `id`: the table startup keeps (`gpu_startup::sanitize` turns the others
+/// into Automatic).
+fn backend_available(id: &str) -> bool {
+    if cfg!(windows) {
+        id != "metal"
+    } else if cfg!(target_os = "macos") {
+        !matches!(id, "vulkan" | "dx12" | "gl")
+    } else {
+        !matches!(id, "dx12" | "metal")
+    }
+}
+
+/// The backends this system can use. A saved one it can't use stays listed, so opening the window doesn't change the
+/// choice.
+fn backend_choices(current: &str) -> Vec<(String, String)> {
+    let mut choices: Vec<(String, String)> = choices_of(GPU_BACKEND).into_iter().filter(|(id, _)| backend_available(id) || id == current).collect();
+    if !choices.iter().any(|(id, _)| id == current) {
+        choices.push((current.to_string(), choice_label(current)));
+    }
+    choices
 }
 
 /// A modal validation message left by a custom numeric row for the dialog host.
@@ -463,7 +485,7 @@ impl PrefsCustom {
         help(ui, tl!("Applies at next launch."));
         Section::new(tl!("Advanced")).initially_open(false).show(ui, |ui, _| {
             let backend: String = draft.get(GPU_BACKEND).unwrap_or_else(|| "auto".into());
-            if let Some(next) = choose(ui, tl!("GPU Backend"), "graphics-backend", backend, &choices_of(GPU_BACKEND)) {
+            if let Some(next) = choose(ui, tl!("GPU Backend"), "graphics-backend", backend.clone(), &backend_choices(&backend)) {
                 draft.set(GPU_BACKEND, &next);
             }
             if prefs::is_hidden(GPU_ADAPTER) {

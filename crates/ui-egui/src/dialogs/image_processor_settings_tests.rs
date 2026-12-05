@@ -251,9 +251,7 @@ fn malformed_and_cancelled_picks_leave_the_form_unchanged() {
     assert_eq!(fields(&h, id), &original);
     let alert = h.state().framework.dialogs.stack().top().unwrap();
     assert_ne!(alert, id, "an error is shown over the form");
-    // The shared reader's strict mode now refuses the bare ampersand before our own check does; either says why.
-    let status = &h.state().ui.status;
-    assert!(status.contains("unescaped ampersand") || status.contains("Could not read Image Processor settings"), "{status}");
+    assert!(h.state().ui.status.contains("unescaped ampersand"));
 }
 
 #[test]
