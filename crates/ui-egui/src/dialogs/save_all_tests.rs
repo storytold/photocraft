@@ -109,21 +109,23 @@ fn on_the_web_only_a_written_download_counts_as_saved() {
     assert_eq!(lines, [cancelled], "only the cancelled document is reported; the downloaded one counts as saved");
 }
 
-/// A later save over an earlier document's file takes that file from it (#6597): the report
-/// doesn't count the earlier document as saved any more.
+/// A later save over another document's file takes that file from it (#6597): the report names
+/// that document as unsaved, whether it had been saved earlier in the run or had nothing to save.
 #[test]
 fn a_document_whose_file_a_later_save_took_is_reported_unsaved() {
-    let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
-    let mut h = app_with(files.clone(), &[(Some("/pics/a.psd"), true), (None, true)], &written);
-    let first = h.state().session.documents()[0].doc.id;
-    save_all(&mut h);
-    assert!(h.state().file_dialog_open(), "the untitled document asks after the first one was written");
-    files.answer(Picked::Paths(vec!["/pics/a.psd".into()]));
-    h.run_steps(6);
-    assert_eq!(*written.borrow(), ["/pics/a.psd", "/pics/a.psd"]);
-    assert!(h.state().save_all.is_none());
-    assert!(h.state().ui.status_error, "{}", h.state().ui.status);
-    let name = h.state().session.documents().iter().find(|d| d.doc.id == first).map(|d| d.doc.name.clone()).expect("still open");
-    let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
-    assert!(reported, "the first document, now without its file, is named: {:?}", h.state().ui.notices);
+    for first_dirty in [true, false] {
+        let (files, written) = (Arc::new(ScriptedFiles::held()), Rc::default());
+        let mut h = app_with(files.clone(), &[(Some("/pics/a.psd"), first_dirty), (None, true)], &written);
+        let first = h.state().session.documents()[0].doc.id;
+        save_all(&mut h);
+        assert!(h.state().file_dialog_open(), "the untitled document asks");
+        files.answer(Picked::Paths(vec!["/pics/a.psd".into()]));
+        h.run_steps(6);
+        assert_eq!(written.borrow().len(), if first_dirty { 2 } else { 1 }, "first saved: {first_dirty}");
+        assert!(h.state().save_all.is_none());
+        assert!(h.state().ui.status_error, "first saved: {first_dirty}: {}", h.state().ui.status);
+        let name = h.state().session.documents().iter().find(|d| d.doc.id == first).map(|d| d.doc.name.clone()).expect("still open");
+        let reported = h.state().ui.notices.iter().any(|n| n.tone == Tone::Bad && n.lines == [name.clone()]);
+        assert!(reported, "first saved: {first_dirty}: the first document, now without its file, is named: {:?}", h.state().ui.notices);
+    }
 }

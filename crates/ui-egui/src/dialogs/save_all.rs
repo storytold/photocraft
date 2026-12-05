@@ -29,8 +29,9 @@ pub struct Run {
     /// The documents saved so far, and whether the platform could not confirm the write (a web
     /// download, which leaves the document marked unsaved).
     saved: Vec<(DocId, bool)>,
-    /// One line per document left unsaved: its name, and why when its save failed.
-    unsaved: Vec<String>,
+    /// The documents left unsaved, each with its line in the report: its name, and why when its
+    /// save failed.
+    unsaved: Vec<(DocId, String)>,
 }
 
 fn index_of(app: &PhotocraftApp, id: DocId) -> Option<usize> {
@@ -104,7 +105,7 @@ fn judge(app: &mut PhotocraftApp, doc: DocId) {
     if clean || (unconfirmed && wrote) {
         run.saved.push((doc, !clean));
     } else {
-        run.unsaved.push(name);
+        run.unsaved.push((doc, name));
     }
 }
 
@@ -121,24 +122,27 @@ fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
     match result {
         Ok(_) => run.current = Some(doc),
         // Backing out of the Save dialog skips the document.
-        Err(e) if e == crate::file_dialog::CANCELLED => run.unsaved.push(name),
-        Err(e) => run.unsaved.push(crate::i18n::fmt(tl!("{name}: {error}"), &[("name", &name), ("error", &e)])),
+        Err(e) if e == crate::file_dialog::CANCELLED => run.unsaved.push((doc, name)),
+        Err(e) => run.unsaved.push((doc, crate::i18n::fmt(tl!("{name}: {error}"), &[("name", &name), ("error", &e)]))),
     }
 }
 
 /// Ends the run: shows the tab that was active before it, and says what was saved and what not.
-/// A document saved earlier in the run can have lost its file since (a later one was saved over
-/// it, #6597), so each is looked at again.
+/// The report is of the documents as they are now: any that has unsaved changes again is named,
+/// whether a later save took its file (#6597, also from a document that had nothing to save) or
+/// it was edited meanwhile. A download the platform couldn't confirm still counts as saved.
 fn finish(app: &mut PhotocraftApp) {
     let Some(mut run) = app.save_all.take() else { return };
     if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
         app.session.set_active(i);
     }
-    let mut saved = 0;
-    for (doc, unconfirmed) in std::mem::take(&mut run.saved) {
-        match index_of(app, doc).map(|i| &app.session.documents()[i]) {
-            Some(st) if !unconfirmed && st.is_dirty() => run.unsaved.push(st.doc.name.clone()),
-            _ => saved += 1,
+    let dirty = |app: &PhotocraftApp, doc: DocId| index_of(app, doc).is_some_and(|i| app.session.documents()[i].is_dirty());
+    let saved = run.saved.iter().filter(|&&(doc, unconfirmed)| unconfirmed || !dirty(app, doc)).count();
+    for st in app.session.documents() {
+        let id = st.doc.id;
+        let downloaded = run.saved.contains(&(id, true));
+        if st.is_dirty() && !downloaded && !run.unsaved.iter().any(|(doc, _)| *doc == id) {
+            run.unsaved.push((id, st.doc.name.clone()));
         }
     }
     let saved = saved.to_string();
@@ -150,7 +154,8 @@ fn finish(app: &mut PhotocraftApp) {
     let unsaved = run.unsaved.len().to_string();
     app.ui.status = crate::i18n::fmt(tl!("Documents saved: {saved}. Not saved: {unsaved}"), &[("saved", &saved), ("unsaved", &unsaved)]);
     app.ui.status_error = true;
-    crate::notices::post(app, tl!("Some documents were not saved"), run.unsaved, Tone::Bad, None);
+    let lines = run.unsaved.into_iter().map(|(_, line)| line).collect();
+    crate::notices::post(app, tl!("Some documents were not saved"), lines, Tone::Bad, None);
 }
 
 #[cfg(test)]
