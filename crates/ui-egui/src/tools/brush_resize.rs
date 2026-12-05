@@ -154,8 +154,9 @@ impl PaintResize {
 
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
-    /// The Background Eraser gets a third row, Opacity, which reads the tool's Tolerance (#18053); so does Color
-    /// Replacement, showing its Tolerance (#17760).
+    /// The Background Eraser shows its Tolerance on the third row labeled Opacity (#18053).
+    /// The Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their opacity.
+    /// Color Replacement shows its tolerance (#17760).
     pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
         if !self.resize.active() {
             return;
@@ -165,10 +166,19 @@ impl PaintResize {
         let mut rows = self.resize.readout_rows(&cx.units(), &words);
         // The reference's third row is there beside a Hardness row; with "Vary Round Brush Hardness on HUD" off the
         // level row is already Opacity, and a second one would repeat it.
-        // The tool has no opacity: the row shows its Tolerance, at every value, 0 and 100 % included (#18053).
-        if app.ui.tool == Tool::BackgroundEraser && varies_hardness(app) {
-            let opacity = cx.units().percent(f64::from(app.ui.tool_options.bg_tolerance));
-            rows.push((words.opacity.clone(), opacity));
+        if varies_hardness(app) {
+            let brush = &app.session.tools.brush;
+            let stored_opacity = (f64::from(brush.opacity) * 100.0).round();
+            let opacity = match app.ui.tool {
+                // This tool has no opacity: the reference shows its Tolerance, including 0 and 100 % (#18053).
+                Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
+                Tool::ArtHistoryBrush => Some(stored_opacity),
+                Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
+                _ => None,
+            };
+            if let Some(opacity) = opacity {
+                rows.push((words.opacity.clone(), cx.units().percent(opacity)));
+            }
         }
         if levels_tolerance(app) && varies_hardness(app) {
             let tolerance = cx.units().text(UnitKind::Percent, f64::from(app.ui.tool_options.cr_tolerance), 0..=0);
@@ -218,6 +228,25 @@ impl PaintResize {
         if cancel && self.opacity_changed {
             after.opacity = self.start_opacity;
         }
+        // #17618: the HUD opacity drag can reach 0 % while `tools.setBrush` keeps its 1 % floor for
+        // typed input, digit keys and default command callers (#11812). A cancel that restores a start
+        // value of 0 % takes the same path, so Escape does not raise it to 1 %.
+        if !vary && !tolerance && after.opacity < 0.01 {
+            if before != after {
+                let p = serde_json::json!({
+                    "brush": {"size": after.size, "opacity": after.opacity},
+                    "coalesce": format!("brush-resize:{}", self.key),
+                    "allowZeroOpacity": true,
+                });
+                if let Err(e) = app.run("tools.setBrush", p) {
+                    app.ui.status = e;
+                }
+            }
+            if !cancel {
+                self.opacity_changed |= app.session.tools.brush.opacity.to_bits() != before.opacity.to_bits();
+            }
+            return;
+        }
         crate::panels::brush_panel::commit_keyed(app, &before, &after, Some(format!("brush-resize:{}", self.key)));
         if !cancel {
             self.opacity_changed |= app.session.tools.brush.opacity.to_bits() != before.opacity.to_bits();
@@ -237,6 +266,10 @@ mod tests;
 mod background_eraser_opacity_row_tests;
 
 #[cfg(test)]
+#[path = "brush_resize_art_history_opacity_row_tests.rs"]
+mod art_history_opacity_row_tests;
+
+#[cfg(test)]
 #[path = "brush_resize_color_replacement_tolerance_tests.rs"]
 mod color_replacement_tolerance_tests;
 
@@ -247,3 +280,11 @@ mod brush_resize_hardness_rate_tests;
 #[cfg(test)]
 #[path = "brush_resize_opacity_rate_tests.rs"]
 mod brush_resize_opacity_rate_tests;
+
+#[cfg(test)]
+#[path = "mixer_hud_opacity_row_tests.rs"]
+mod mixer_hud_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_opacity_zero_tests.rs"]
+mod brush_resize_opacity_zero_tests;

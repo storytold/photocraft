@@ -10,17 +10,19 @@ use std::sync::Arc;
 
 use craft::host::Host;
 use craft::i18n::Lang;
+use craft::theme::variant::Tone;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 #[cfg(test)]
 use craft::ui::patterns::preferences::PrefValue;
 use craft::ui::patterns::preferences::{
-    Closed, PageInfo, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, StandardPage,
+    Closed, PageInfo, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, SettingsDocument, SettingsDraft,
+    StandardPage,
 };
-use craft::ui::runtime::env::{Words, WordsOverride, with_env};
+use craft::ui::runtime::env::{Label, Words, WordsOverride, with_env};
 use craft::ui::runtime::memory::SaveKey;
 use craft::ui::runtime::requests::ColorRequest;
-use photocraft_engine::prefs::SECTIONS;
+use photocraft_engine::prefs::{GuidesGridAndSlices, SECTIONS};
 use serde_json::{Value, json};
 
 use super::custom_rows::{PrefsCustom, RangeNotice};
@@ -58,10 +60,9 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             super::shortcuts::open(app, 1);
             Some(Ok(super::shortcuts::control_reply()))
         }
-        "edit.toolbar" => {
-            crate::panels::toolbar::open_drawer(app);
-            Some(Ok(json!({})))
-        }
+        photocraft_engine::prefs::save_formats::COMMAND => dialog(Ok(crate::dialogs::save_formats_customize::open(app))),
+        // Its own dialog, Customize Toolbar (#14616), as in the reference application; the rail's "…" button opens it too.
+        "edit.toolbar" => Some(Ok(json!({"dialog": super::customize_toolbar::open(app).value().to_string()}))),
         "edit.colorSettings" => {
             // What Monitor Profile resolves to, so a fallback to sRGB is visible (#569): read the displays again now. The
             // dialog draws the line from the note's cell, which `read_now` fills before the dialog's first frame.
@@ -180,6 +181,7 @@ impl StackDialog for PrefsDialog {
     /// pass in the same frame, which gets no input, files nothing again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<PrefsAnswer>> {
         let doc = self.doc.take()?;
+        let overlay_before = draft_overlay_key(doc.draft());
         let mut with_custom = doc.custom(self.custom.clone());
         // Relabeling the document covers its rows, but the framework draws its footer/title from Env.
         // Scope those words to the draft as well, without changing the main window's language.
@@ -196,6 +198,9 @@ impl StackDialog for PrefsDialog {
                     .show(ui, &mut with_custom)
             },
         );
+        if out.closed.is_some() || draft_overlay_key(with_custom.draft()) != overlay_before {
+            ui.ctx().request_repaint();
+        }
         self.doc = Some(with_custom.custom(()));
         if let Some(request) = out.pick_color.or_else(|| self.custom.take_pending_color()) {
             self.pick = Some(request);
@@ -210,8 +215,13 @@ impl StackDialog for PrefsDialog {
         })
     }
 
-    fn confirm(&mut self, _ctx: &egui::Context) -> Option<PrefsAnswer> {
+    fn cancelled(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint();
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) -> Option<PrefsAnswer> {
         self.apply().ok()?;
+        ctx.request_repaint();
         Some(PrefsAnswer(std::mem::take(&mut self.edits), self.range_alert.take()))
     }
 
@@ -243,6 +253,29 @@ impl StackDialog for PrefsDialog {
 /// Whether the Preferences window is open.
 pub fn window_open(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.is_open::<PrefsDialog>()
+}
+
+/// The open draft the canvas reads for grid and slice display. Guides stay tied to the saved settings.
+pub(crate) fn overlay_preview(app: &PhotocraftApp) -> Option<GuidesGridAndSlices> {
+    app.framework.dialogs.get::<PrefsDialog>()?.doc.as_ref()?.draft().get("guidesGridAndSlices")
+}
+
+/// The grid and slice values a memoized canvas shows while Preferences is open.
+pub(crate) fn overlay_preview_key(app: &PhotocraftApp) -> Option<u128> {
+    app.framework.dialogs.get::<PrefsDialog>().and_then(|dialog| draft_overlay_key(dialog.doc.as_ref()?.draft()))
+}
+
+fn draft_overlay_key(draft: &SettingsDraft) -> Option<u128> {
+    let g: GuidesGridAndSlices = draft.get("guidesGridAndSlices")?;
+    Some(craft::ui::contract::MemoKey::of(&(
+        g.grid_color,
+        g.grid_style.name(),
+        g.gridline_every.to_bits(),
+        g.grid_unit.name(),
+        g.subdivisions,
+        g.slice_color,
+        g.show_slice_numbers,
+    )))
 }
 
 /// Opens Edit › Preferences on `section` (`general` for an unknown one). With the window open only its page changes.
@@ -322,6 +355,9 @@ pub(crate) fn feed(app: &mut PhotocraftApp) {
     let rev = app.session.prefs.rev();
     let saved = (rev != shown_rev).then(|| (rev, PrefPages::of(app.session.prefs())));
     let host = Arc::clone(app.framework.host());
+    if saved.is_some() {
+        app.ctx().request_repaint();
+    }
     if let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>() {
         dialog.feed(custom, saved, &host);
     }
@@ -346,7 +382,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
     }
     if let Some(notice) = range_alert {
-        let _ = crate::dialogs::alerts::show(app, Alert::new(notice.title, notice.message));
+        let alert =
+            if notice.error_icon { Alert::new(notice.title, Label::Empty).tone(Tone::Bad, notice.message) } else { Alert::new(notice.title, notice.message) };
+        let _ = crate::dialogs::alerts::show(app, alert);
     }
     // The reset button requests its own confirmation, even when Preferences closes in this pass.
     if ctx.data_mut(|data| data.remove_temp::<bool>(super::custom_rows::reset_warning_dialogs_id())).unwrap_or(false) {
@@ -356,6 +394,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         && let Some(doc) = app.framework.dialogs.get_mut::<PrefsDialog>().and_then(|d| d.doc.as_mut())
     {
         doc.set_color(&key, color);
+        ctx.request_repaint();
     }
     if let Err(error) = write_all(app, batches)
         && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
@@ -433,3 +472,7 @@ mod find_replace_empty_tests {
         assert!(app.dialog_open());
     }
 }
+
+#[cfg(test)]
+#[path = "grid_live_preview_tests.rs"]
+mod grid_live_preview_tests;
