@@ -468,6 +468,9 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(value)) if matches!(value.as_str(), "none" | "folder" | "saveAndClose") => value.as_str(),
         Some(_) => return Err(bad(cmd, "the droplet's \"destination\" must be \"none\", \"folder\" or \"saveAndClose\"")),
     };
+    if destination == "saveAndClose" && p.get("output").is_some_and(|value| !value.is_null()) {
+        return Err(bad(cmd, "Save and Close writes to the input files. Omit the output folder (--out in the CLI)."));
+    }
     // A droplet saved before Include All Subfolders existed has no key and lists a folder's own images.
     let include_subfolders = match opts.get("includeSubfolders") {
         None | Some(Value::Null) => false,
@@ -513,8 +516,8 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut bp = json!({"steps": steps, "input": inputs, "format": opts.get("format").cloned().unwrap_or(json!("same"))});
     let output = if destination == "saveAndClose" {
-        // Batch's Save and Close (#13659) writes each source over itself in its own format and
-        // takes no output folder: neither the stored `output` nor a call-site one is passed on.
+        // Batch's Save and Close (#13659) uses each source's own format and path. A stored output
+        // folder has no effect, and an explicit output folder was refused before finding inputs.
         bp["destination"] = json!("saveAndClose");
         Value::Null
     } else {
