@@ -412,7 +412,9 @@ fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f
         return;
     }
     if let Some((_, rect)) = app.ui.document_windows.floating.iter_mut().find(|(group, _)| group.id == window) {
-        rect.max.y += grow;
+        // Never below the window's smallest height, which the OS holds it at: a row taken off a window at that height
+        // leaves the window as it is, and the next row is added to the height it really has.
+        rect.max.y = (rect.max.y + grow).max(rect.min.y + MIN_SIZE.y);
         ctx.data_mut(|d| d.insert_temp(key, row));
         // The pass that drew the window is over: another places it at its new size without waiting for input.
         ctx.request_repaint();
