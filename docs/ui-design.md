@@ -39,6 +39,51 @@ The toolbar's foreground and background colour chips follow the `Tokens::round_c
   - Toolbar tool groups carry a corner triangle.
 - **Verify every visual change** with `ui.screenshot`, at several window sizes and in every theme.
 
+## Panel and dialog layout
+
+Every panel and dialog follows these rules (#20806), so rows line up and the space between them is the same
+everywhere. Values are the compact size set; every one is a theme token, never a number written in a panel.
+`crates/ui-egui/src/app/sizes.json` holds PhotoCraft's overrides of the craft-libs values
+(`crates/theme/sizes/*.json` there).
+
+| Rule | Value (compact) | Token |
+|---|---|---|
+| Base unit: every gap and pad is a multiple of it | 4 | |
+| Panel inset, left and right | 12 | `space.pad.regular` (8 today; raised by #20811) |
+| Control height | 24 | `size.control.md` |
+| Space between rows (row pitch 32) | 8 | `space.gap.item` |
+| Label column to its controls | 8 | `space.gap.item` |
+| Two controls sharing a row | 12 | `space.gap.section` |
+| Icon toggles in a group | 4 | `space.gap.inline` |
+| Icon toggle | 24 x 24 | `size.button` |
+| After a section header | 8 | `space.gap.item` |
+| After a section's last row | 12 | `space.gap.section` |
+| Dialog body pad | 16 | `space.pad.dialog` |
+
+- **Panels use the inspector scheme, dialogs the form scheme.** A dock panel's body runs under
+  `LabelScheme::Inspector` (the `Inspector` pattern sets it): labels without a colon, controls that fill the row.
+  Dialogs keep `LabelScheme::Form`: labels end with a colon.
+- **Every control has a visible label** in the label column: a short word (`LabelKind::Short`: W, H, X, Y,
+  Mode, Fill) or an icon (`LabelKind::Glyph`). The accessible name stays the full words ("Width"). A row
+  leaves its label out (`LabelKind::Hidden`, keeping the column) only when it continues the row above, as the
+  bit-depth dropdown under Mode does.
+- **One label column per section**, right-aligned, as wide as its widest label.
+- **Controls fill the row.** A single control runs from the control column to the right inset; two controls
+  (W | X) split it into two equal columns. In a panel no control picks its own width; fixed-size controls
+  (a swatch, an icon toggle) keep theirs.
+- **Toggles are icons:** 24 x 24 icon toggles with a tooltip and a translated accessible name, in groups. A
+  text button is for an action that opens something ("New Guide..."), and only when there is no icon for it.
+- **Sections:** `Section` with its chevron and title, a rule above every section but the first.
+- **Facts are text:** a read-only value is one muted "Label: value" line at the inset
+  ("Resolution: 72 pixels/inch"), not a disabled field.
+- **Disabled controls keep their place**, greyed at the same size, so the layout does not jump when they
+  turn on.
+- **Dialogs:** labels in one right-aligned column (`LabelColumn` with a `Field` per row), the dialog pad
+  around the body, the footer from `FooterBar` (OK and Cancel the same width, bottom right), or a button
+  column on the right where the reference application has one; Preview sits under the buttons.
+- **A PR that changes a panel or dialog** shows before and after screenshots in its description and reads the
+  accessibility tree of the changed part.
+
 ## Adding icons
 
 ```sh
