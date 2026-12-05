@@ -95,3 +95,25 @@ fn without_center_the_drop_keeps_the_image_where_it_was_and_the_frame_active() {
     assert_eq!(st.history.entries().last().map(String::as_str), Some("Replace Frame Content"));
     assert_eq!(bounds(&s, blue), before);
 }
+
+#[test]
+fn a_linked_vector_mask_moves_with_the_centred_image() {
+    let (mut s, blue) = session();
+    s.execute("layer.select", json!({"layer": blue.0})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let blue = s.active().unwrap().active_layer.unwrap();
+    s.edit("vector mask", |doc, _| {
+        doc.layer_mut(blue).unwrap().vector_mask = Some(photocraft_doc::VectorMask::new(photocraft_vector::shapes::rect(300.0, 200.0, 120.0, 60.0)));
+        Ok(())
+    })
+    .unwrap();
+    let frame = new_frame(&mut s, 160, 60, 160, 60);
+    s.execute("layer.frame.setContent", json!({"layer": frame.0, "content": blue.0, "center": true})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let image = bounds(&s, blue);
+    let (x0, y0, x1, y1) = doc.layer(blue).unwrap().vector_mask.as_ref().unwrap().path.control_bounds().unwrap();
+    assert!(
+        f64::from(image.x0) <= x0 && x1 <= f64::from(image.x1) && f64::from(image.y0) <= y0 && y1 <= f64::from(image.y1),
+        "the mask ({x0},{y0})-({x1},{y1}) still covers the image {image:?}"
+    );
+}

@@ -435,6 +435,7 @@ fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
                 let left = (f64::from(frame.x0 + frame.x1) / 2.0 - f64::from(b.width()) / 2.0).floor() as i32;
                 let top = (f64::from(frame.y0 + frame.y1) / 2.0 - f64::from(b.height()) / 2.0).floor() as i32;
                 crate::commands::translate_layer(doc, &mut child, left - b.x0, top - b.y0);
+                crate::vector_cmds::translate_vectors(doc, &mut child, f64::from(left - b.x0), f64::from(top - b.y0));
             }
         }
         let child_id = child.id;
