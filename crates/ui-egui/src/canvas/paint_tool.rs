@@ -155,6 +155,7 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     app.live_stroke = None;
     app.session.clear_live_stroke();
     app.trail = None;
+    crate::selection_brush_preview::clear(app);
 }
 
 /// Is a held pen's repeat point due at `now_ms`, so the stroke's time keeps advancing? Only a
@@ -378,6 +379,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     stroke.history_params = crate::retouch_ui::history_params_at_press(app, tool, mods.alt);
 
     app.trail = None;
+    crate::selection_brush_preview::clear(app);
     app.stylus.begin_stroke();
     if from.is_some() {
         app.stylus.record_point();
@@ -463,7 +465,10 @@ impl CanvasTool for PaintTool<'_> {
             }
             // The canvas shows a live stroke itself; a stroke without one (a retouch tool that
             // paints on release, a live stroke that could not start) shows its footprint trail.
-            if !(strokes_live(stroke.tool) && app.live_stroke.is_some()) {
+            if stroke.tool == Tool::SelectionBrush {
+                // The selection it will commit, not a trail (#20340).
+                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt);
+            } else if !(strokes_live(stroke.tool) && app.live_stroke.is_some()) {
                 crate::stroke_trail::feed(app, stroke.tool, &stroke.points);
             }
         });
@@ -519,6 +524,7 @@ impl CanvasTool for PaintTool<'_> {
             }
             super::strokes::finish(app, stroke);
             app.trail = None;
+            crate::selection_brush_preview::clear(app);
         });
     }
 

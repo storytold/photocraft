@@ -74,17 +74,7 @@ impl StrokeCoverage {
     /// The stroke along `points` with a `size` px tip of `hardness` (0..1), clipped to `canvas`.
     /// `fill_closed`: fill the inside when the stroke [`closes`].
     pub fn new(points: &[[f64; 2]], size: f32, hardness: f32, fill_closed: bool, canvas: Rect) -> Self {
-        let brush = BrushSettings {
-            size,
-            hardness: hardness.clamp(0.0, 1.0),
-            spacing: 0.1,
-            spacing_enabled: true,
-            opacity: 1.0,
-            flow: 1.0,
-            smoothing: photocraft_paint::Smoothing { enabled: false, amount: 0.0, ..Default::default() },
-            ..BrushSettings::default()
-        };
-        let mut renderer = StrokeRenderer::new(&brush, None, 1.0).with_clip(canvas);
+        let mut renderer = tip(size, hardness, canvas);
         let closed = fill_closed && closes(points, size);
         let mut pts: Vec<StrokePoint> = points.iter().map(|p| StrokePoint::without_pressure(p[0], p[1])).collect();
         if closed && let Some(first) = points.first() {
@@ -144,6 +134,82 @@ impl StrokeCoverage {
     }
 }
 
+/// The renderer of the stroke's round tip: `size` px, `hardness` 0..1, dabs every 10 % of the size, no
+/// smoothing, clipped to `canvas`. The command and the live preview both paint with it.
+fn tip(size: f32, hardness: f32, canvas: Rect) -> StrokeRenderer {
+    let brush = BrushSettings {
+        size,
+        hardness: hardness.clamp(0.0, 1.0),
+        spacing: 0.1,
+        spacing_enabled: true,
+        opacity: 1.0,
+        flow: 1.0,
+        smoothing: photocraft_paint::Smoothing { enabled: false, amount: 0.0, ..Default::default() },
+        ..BrushSettings::default()
+    };
+    StrokeRenderer::new(&brush, None, 1.0).with_clip(canvas)
+}
+
+/// A stroke fed point by point while the drag goes on, for the live preview (#20340). Its coverage at
+/// every step is what [`StrokeCoverage`] gives for the points so far as an open stroke: the dabs, and
+/// what finishing the stroke now would add. The closed-stroke fill is not part of it: in the reference
+/// application the inside fills with the release.
+pub struct LiveStroke {
+    renderer: StrokeRenderer,
+    /// What finishing the stroke now would add (a lone first dab), and the area it covers.
+    tail: Option<StrokeRenderer>,
+    tail_rect: Rect,
+    canvas: Rect,
+}
+
+impl LiveStroke {
+    /// An empty stroke with a `size` px tip of `hardness` (0..1), clipped to `canvas`.
+    pub fn new(size: f32, hardness: f32, canvas: Rect) -> Self {
+        Self { renderer: tip(size, hardness, canvas), tail: None, tail_rect: Rect::EMPTY, canvas }
+    }
+
+    /// Adds the drag's next `points` (document pixels) and returns the canvas area whose coverage may
+    /// have changed: the new dabs, and the finishing tail before and after.
+    pub fn push(&mut self, points: &[[f64; 2]]) -> Rect {
+        let pts: Vec<StrokePoint> = points.iter().map(|p| StrokePoint::without_pressure(p[0], p[1])).collect();
+        self.renderer.push(&pts);
+        let mut changed = self.renderer.take_dirty_rect().union(&self.tail_rect);
+        self.tail = self.renderer.tail_preview();
+        self.tail_rect = self.tail.as_mut().map_or(Rect::EMPTY, StrokeRenderer::take_dirty_rect);
+        changed = changed.union(&self.tail_rect);
+        changed.intersect(&self.canvas)
+    }
+
+    /// The coverage (0..1) over `r`, one value per pixel in rows: the same values the command reads
+    /// for these points as an open stroke.
+    pub fn values(&self, r: Rect) -> Vec<f32> {
+        let n = r.width() as usize * r.height() as usize;
+        let mut v = if self.renderer.touches(r) { self.renderer.coverage_in(r) } else { vec![0.0; n] };
+        // The tail holds the finished copy of every tile it touches, so it is the larger value there.
+        if let Some(tail) = &self.tail
+            && tail.touches(r)
+        {
+            for (c, t) in v.iter_mut().zip(tail.coverage_in(r)) {
+                *c = c.max(t);
+            }
+        }
+        v
+    }
+}
+
+/// Writes `r` of the selection after a stroke of coverage `cov` (one value per pixel of `r`, rows) at
+/// `opacity` over `old` (GRAY8; `None` is no selection) into `out`. Returns whether `out` changed there.
+/// The command and the live preview both composite with it.
+pub fn composite_rect(old: Option<&Surface>, out: &mut Surface, r: Rect, cov: &[f32], opacity: f32, subtract: bool) -> bool {
+    let before = old.map_or_else(|| vec![0u8; cov.len()], |s| s.to_interleaved(r));
+    let after: Vec<u8> = before.iter().zip(cov).map(|(&o, &c)| composite(o, c, opacity, subtract)).collect();
+    if after == out.to_interleaved(r) {
+        return false;
+    }
+    out.write_interleaved(r, &after);
+    true
+}
+
 fn poly_bounds(poly: &[(f32, f32)]) -> Rect {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for &(x, y) in poly {
@@ -201,12 +267,7 @@ pub fn apply(old: Option<&Surface>, stroke: &StrokeCoverage, opacity: f32, subtr
                 if cov.iter().all(|&c| c <= 0.0) {
                     continue;
                 }
-                let before = old_gray.as_ref().map_or_else(|| vec![0u8; cov.len()], |s| s.to_interleaved(r));
-                let after: Vec<u8> = before.iter().zip(&cov).map(|(&o, &c)| composite(o, c, opacity, subtract)).collect();
-                if after != before {
-                    changed = true;
-                    out.write_interleaved(r, &after);
-                }
+                changed |= composite_rect(old_gray.as_ref(), &mut out, r, &cov, opacity, subtract);
             }
             y += CHUNK;
         }
