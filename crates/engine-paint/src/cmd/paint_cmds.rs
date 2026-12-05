@@ -1,6 +1,8 @@
 //! Paint helpers: Paint Bucket and Gradient tool.
 
-use photocraft_algo::paint::{FillMode, GradientShape, bucket_fill_inks, bucket_fill_region_inks, paint_gradient};
+use photocraft_algo::paint::{
+    FillMode, GradientShape, bucket_fill_inks, bucket_fill_region_inks, in_linear_light, paint_gradient, smooth_black_to_white_in_linear_light,
+};
 use photocraft_color::{ColorMode, SampleType};
 use serde_json::{Value, json};
 
@@ -34,6 +36,14 @@ fn color(v: Option<&Value>, d: [f32; 4]) -> [f32; 4] {
 fn point(p: &Value, k: &str) -> Option<(f32, f32)> {
     let a = p.get(k)?.as_array()?;
     Some((a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32))
+}
+
+/// Two opaque stops, black at 0 and white at 1: the pair whose 32-bit ramp was measured (#17541).
+fn black_to_white(stops: &[(f32, [f32; 4])]) -> bool {
+    let [(t0, c0), (t1, c1)] = stops else { return false };
+    let half_code = 0.5 / 255.0;
+    let grey = |c: [f32; 4], v: f32| c[3] > 1.0 - half_code && [c[0], c[1], c[2]].iter().all(|x| (x - v).abs() <= half_code);
+    t0.abs() <= half_code && (t1 - 1.0).abs() <= half_code && grey(*c0, 0.0) && grey(*c1, 1.0)
 }
 
 /// `opacity` (1..100 %) as a coverage in 0.01..=1, clamped like the Magic Eraser's: a value
@@ -175,6 +185,13 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
     // where straight stops give 0.0625.
     let method_param = p.get("method");
     let method = method_param.and_then(Value::as_str).and_then(photocraft_io::GradientMethod::from_name);
+    // A 32-bit RGB or Grayscale layer holds a black → white ramp in linear light (#17541), measured
+    // for two opaque stops at 0 and 1 with a method. The other documents and stops keep the ramp
+    // as baked for 8 bits.
+    let linear_light = black_to_white(&stops)
+        && method.is_some()
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().is_some_and(|st| matches!((st.doc.mode, st.doc.depth), (ColorMode::Rgb | ColorMode::Grayscale, SampleType::F32)));
     let stops = match method {
         Some(m) if stops.len() >= 2 => {
             let smoothness = (f(p, "smoothness", 100.0) / 100.0).clamp(0.0, 1.0);
@@ -196,6 +213,8 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Some(split) => smooth_split_stops(split),
                 None => {
+                    // In a 32-bit document Linear and Classic are one ramp: Classic's curve in linear light.
+                    let m = if linear_light && m == photocraft_io::GradientMethod::Linear { photocraft_io::GradientMethod::Classic } else { m };
                     let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                     let mids = vec![0.5; stops.len() - 1];
                     let baked = if m == photocraft_io::GradientMethod::Smooth {
@@ -213,6 +232,12 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
+        _ => stops,
+    };
+    let stops = match (linear_light, method) {
+        (true, Some(photocraft_io::GradientMethod::Smooth)) => smooth_black_to_white_in_linear_light(),
+        (true, Some(photocraft_io::GradientMethod::Perceptual)) => in_linear_light(&stops),
+        // Classic is its curve in linear light already; Linear was baked as Classic.
         _ => stops,
     };
     let reverse = b(p, "reverse", false);
@@ -386,3 +411,6 @@ mod bucket_behind_tests;
 #[cfg(test)]
 #[path = "gradient_opacity_step_tests.rs"]
 mod gradient_opacity_step_tests;
+
+#[cfg(test)]
+mod gradient_32bit_linear_tests;

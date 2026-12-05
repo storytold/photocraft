@@ -1,6 +1,7 @@
 //! Paint helpers: bucket fill and the gradient tool.
 
 use photocraft_color::blend::{self, BlendMode};
+use photocraft_color::convert::srgb_to_linear;
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into};
 use serde::{Deserialize, Serialize};
@@ -197,6 +198,25 @@ fn behind(d: [f32; 4], src: [f32; 4], k: f32) -> [f32; 4] {
     }
     let mix = |c: usize| (d[c] * da + src[c] * underneath) / alpha;
     [mix(0), mix(1), mix(2), alpha]
+}
+
+/// A ramp baked for an 8-bit document as a 32-bit one holds it: each colour in linear light, the
+/// alpha as it is (#17541). A 32-bit document stores linear light, so the ramp an 8-bit document
+/// shows encoded is the same stops with the sRGB transfer function taken out.
+pub fn in_linear_light(stops: &[(f32, [f32; 4])]) -> Vec<(f32, [f32; 4])> {
+    stops.iter().map(|(t, c)| (*t, [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]])).collect()
+}
+
+/// The reference application's Smooth black → white ramp in a 32-bit document: linear light at
+/// every tenth of the way, dither off (#17541). It is the 8-bit Smooth ramp in linear light, read
+/// where the 8-bit code steps near white are too coarse to tell: the baked 8-bit ramp converted
+/// gives 0.772 at 0.9 where the reference holds 0.781.
+pub const SMOOTH_BLACK_TO_WHITE_IN_LINEAR_LIGHT: [f32; 11] = [0.0, 0.0, 0.006, 0.023, 0.062, 0.125, 0.221, 0.363, 0.554, 0.781, 1.0];
+
+/// [`SMOOTH_BLACK_TO_WHITE_IN_LINEAR_LIGHT`] as opaque stops from 0 to 1, straight between the
+/// measured tenths.
+pub fn smooth_black_to_white_in_linear_light() -> Vec<(f32, [f32; 4])> {
+    SMOOTH_BLACK_TO_WHITE_IN_LINEAR_LIGHT.iter().enumerate().map(|(i, v)| (i as f32 / 10.0, [*v, *v, *v, 1.0])).collect()
 }
 
 /// Gradient tool over `area` (the selection bounds or canvas), composited by `mode` (a blend
@@ -454,6 +474,10 @@ mod gradient_hard_mix_rounded_source_tests;
 #[cfg(test)]
 #[path = "gradient_cmyk_ink_blend_tests.rs"]
 mod gradient_cmyk_ink_blend_tests;
+
+#[cfg(test)]
+#[path = "gradient_32bit_linear_tests.rs"]
+mod gradient_32bit_linear_tests;
 
 #[cfg(test)]
 mod tests {
