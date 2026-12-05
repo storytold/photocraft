@@ -63,6 +63,9 @@ pub(crate) struct ShapeTarget {
     /// The paint was solid when the picker opened: OK on its colour changes nothing. A paint that is not
     /// solid yet changes on OK even with the colour it opened on.
     pub(crate) solid: bool,
+    /// A colour stop of the paint's gradient, by its place from the start (the Gradient tab's order): OK sets that
+    /// stop's colour and keeps the rest of the gradient. `None`: OK makes the whole paint the colour.
+    pub(crate) stop: Option<usize>,
 }
 
 /// The paint `which` of shape layer `layer`: `Some(None)` when the shape has none (No Color),
@@ -94,8 +97,16 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let st = app.session.active()?;
     let layer = st.active_layer?;
     let color = solid_fill(&st.doc, layer)?;
-    let target =
-        ShapeTarget { which: Paint::Fill, layer: Some(layer), document: Some(st.doc.id), tool: false, thumbnail: true, alpha: color.alpha, solid: true };
+    let target = ShapeTarget {
+        which: Paint::Fill,
+        layer: Some(layer),
+        document: Some(st.doc.id),
+        tool: false,
+        thumbnail: true,
+        alpha: color.alpha,
+        solid: true,
+        stop: None,
+    };
     let start = Srgba::from_rgb_array(color.to_rgb());
     let kept = (color.mode == ColorMode::Cmyk).then(|| inks_model(color.c));
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", start, kept, PickTarget::Shape(target)))
@@ -120,7 +131,7 @@ pub(crate) fn open_paint(app: &mut PhotocraftApp, which: Paint, layer: Option<La
         }
         document = Some(st.doc.id);
     }
-    let target = ShapeTarget { which, layer, document, tool, thumbnail: false, alpha: clamp_alpha(start.alpha), solid: solid || layer.is_none() };
+    let target = ShapeTarget { which, layer, document, tool, thumbnail: false, alpha: clamp_alpha(start.alpha), solid: solid || layer.is_none(), stop: None };
     let label = match which {
         Paint::Fill => "Color Picker (Fill Color)",
         Paint::Stroke => "Color Picker (Stroke Color)",
@@ -133,6 +144,71 @@ pub(crate) fn open_paint(app: &mut PhotocraftApp, which: Paint, layer: Option<La
         None
     };
     Some(color_picker_ui::open_for(app, label, Srgba::from_rgb_array(start.to_rgb()), kept, PickTarget::Shape(target)))
+}
+
+/// Opens the picker from the Gradient tab of a Fill or Stroke chip on colour stop `index` of `gradient`, the gradient
+/// the tab shows for `which` paint of shape `layer` (the selected shape), and of the next shape's colours too when
+/// `tool`. A click on the canvas samples it, as in every Color Picker; OK sets that stop's colour as one `shape.edit`.
+pub(crate) fn open_stop(app: &mut PhotocraftApp, which: Paint, layer: Option<LayerId>, tool: bool, gradient: &Fill, index: usize) -> Option<DialogId> {
+    if layer.is_none() && !tool {
+        return None;
+    }
+    let color = crate::gradient_ui::stops::of_fill(gradient).color.get(index)?.color;
+    let document = match layer {
+        Some(_) => Some(app.session.active()?.doc.id),
+        None => None,
+    };
+    let target = ShapeTarget { which, layer, document, tool, thumbnail: false, alpha: clamp_alpha(color.a), solid: false, stop: Some(index) };
+    Some(color_picker_ui::open_for(app, "Color Picker (Stop Color)", Srgba::rgb(color.r, color.g, color.b), None, PickTarget::Shape(target)))
+}
+
+/// `gradient` with its colour stop `index` (from the start) in `color`, every other stop and field kept; `None` when it
+/// has no such stop.
+fn with_stop(gradient: &Fill, index: usize, color: Color) -> Option<Fill> {
+    let mut stops = crate::gradient_ui::stops::of_fill(gradient);
+    let stop = stops.color.get_mut(index)?;
+    let [r, g, b] = color.to_rgb();
+    stop.color = Srgba::new(r, g, b, color.alpha);
+    Some(crate::gradient_ui::stops::apply(gradient, &stops))
+}
+
+/// The gradient a stop picker edits: shape `layer`'s paint, else the next shape's.
+fn stop_base(app: &PhotocraftApp, which: Paint, layer: Option<LayerId>) -> Result<Fill, String> {
+    let paint = match layer {
+        Some(layer) => app.session.active().and_then(|st| paint_of(&st.doc, layer, which)).flatten(),
+        None => {
+            let o = &app.ui.tool_options;
+            match which {
+                Paint::Fill => o.shape_fill_gradient.clone(),
+                Paint::Stroke => o.shape_stroke_gradient.clone(),
+            }
+        }
+    };
+    paint.filter(|f| matches!(f, Fill::Gradient { .. })).ok_or_else(|| "the paint is no longer a gradient".into())
+}
+
+/// OK on a stop picker: the stop takes `color` in one `shape.edit` of the layer's paint, then in the next shape's
+/// gradient when the picker came from the options bar.
+fn confirm_stop(app: &mut PhotocraftApp, t: &ShapeTarget, layer: Option<LayerId>, index: usize, color: Color) -> Result<Value, String> {
+    let base = stop_base(app, t.which, layer)?;
+    let edited = with_stop(&base, index, color).ok_or("the gradient no longer has that colour stop")?;
+    let result = match layer {
+        Some(layer) if edited == base => json!({"layer": layer.0, "unchanged": true}),
+        Some(layer) => {
+            let paint = crate::shape_paint_ui::paint_param(&edited);
+            let mut p = json!({"layer": layer.0});
+            p[t.which.key()] = match t.which {
+                Paint::Fill => paint,
+                Paint::Stroke => json!({"color": paint}),
+            };
+            app.run(COMMAND, p)?
+        }
+        None => json!({"stop": index}),
+    };
+    if t.tool {
+        crate::shape_options::set_tool_paint(app, t.which == Paint::Stroke, crate::shape_paint_ui::PaintChange::Gradient(edited))?;
+    }
+    Ok(result)
 }
 
 /// Keep explicit inks in CMYK documents and retain the original paint's alpha.
@@ -182,6 +258,9 @@ pub(crate) fn confirm(app: &mut PhotocraftApp, t: &ShapeTarget, picker: &PickedC
         })
     {
         return Err("shape layer is locked".into());
+    }
+    if let Some(index) = t.stop {
+        return confirm_stop(app, t, layer, index, color);
     }
     let result = match layer {
         None => json!({"color": rgba}),
@@ -242,7 +321,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     };
     // OK on the opening colour changes a paint that isn't solid yet (No Color, a gradient), so
     // that one previews too.
-    if t.solid && opening.is_some_and(|o| rgb_hex(o.color) == rgb_hex(current.color) && inks_of(&o) == inks_of(&current)) {
+    if (t.solid || t.stop.is_some()) && opening.is_some_and(|o| rgb_hex(o.color) == rgb_hex(current.color) && inks_of(&o) == inks_of(&current)) {
         return None;
     }
     let layer = target(app, &t, Some(idx)).ok()??;
@@ -258,22 +337,26 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     {
         return Some((p.shown.clone(), p.key));
     }
+    let paint = match t.stop {
+        Some(index) => with_stop(&paint_of(&st.doc, layer, which)??, index, color)?,
+        None => Fill::Solid(color),
+    };
     let mut doc = (*st.doc).clone();
     if let LayerContent::Shape(sh) = &mut doc.layer_mut(layer)?.content {
         match which {
-            Paint::Fill => sh.fill = Some(Fill::Solid(color)),
+            Paint::Fill => sh.fill = Some(paint),
             // A stroke that is off (none, or 0 px) previews as OK makes it: on, at its enabled
             // width, with `shape.edit`'s default style when the shape has none.
             Paint::Stroke => {
                 let stroke = sh.stroke.get_or_insert_with(Default::default);
                 stroke.width = crate::vector_ui::enabled_stroke_width(stroke.width);
-                stroke.paint = Fill::Solid(color);
+                stroke.paint = paint;
             }
         }
         photocraft_engine::vector_cmds::refresh_shape(&st.doc, sh);
     }
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    (st.doc.id.0, st.revision, dialog, layer.0, which.key()).hash(&mut hash);
+    (st.doc.id.0, st.revision, dialog, layer.0, which.key(), t.stop).hash(&mut hash);
     (color.mode == ColorMode::Cmyk).hash(&mut hash);
     for component in color.c.into_iter().chain([color.alpha]) {
         component.to_bits().hash(&mut hash);

@@ -96,7 +96,7 @@ enum Identity<'a> {
     Request(DialogId, &'a str),
     Window(PickWindow, &'a str),
     Command(&'a str, Option<u64>),
-    Shape(bool, Option<u64>),
+    Shape(bool, Option<u64>, Option<usize>),
     SolidFill(u64, u64),
     NewSolidFill(u64),
 }
@@ -113,7 +113,7 @@ impl PickTarget {
             PickTarget::Request { parent, key } => Identity::Request(*parent, key),
             PickTarget::Window { window, key } => Identity::Window(*window, key),
             PickTarget::Command { command, document, .. } => Identity::Command(command, document.map(|d| d.0)),
-            PickTarget::Shape(t) => Identity::Shape(t.which == crate::shape_fill_ui::Paint::Stroke, t.layer.map(|l| l.0)),
+            PickTarget::Shape(t) => Identity::Shape(t.which == crate::shape_fill_ui::Paint::Stroke, t.layer.map(|l| l.0), t.stop),
             PickTarget::SolidFill { document, layer } => Identity::SolidFill(document.0, layer.0),
             PickTarget::NewSolidFill { document } => Identity::NewSolidFill(document.0),
         }

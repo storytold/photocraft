@@ -385,6 +385,8 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         .chips(|which, chip, chip_ui| decorate_chip(chip, which, &mut library, chip_ui))
         .show(ui);
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
+    let stop = library.stop_requested();
+    crate::shape_paint_ui::open_requested_stop(app, stop, target.as_ref().map(|s| s.layer), true);
     line_size_fields(app, ui, tool, target.as_ref());
     tool_extras(app, ui, tool);
 
@@ -554,6 +556,8 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         decorate_chip(chip, ShapePaint::Stroke, &mut library, ui)
     });
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
+    let stop = library.stop_requested();
+    crate::shape_paint_ui::open_requested_stop(app, stop, None, true);
     let mut recent: Option<[f32; 3]> = None;
     let mut remembered: Vec<Fill> = Vec::new();
     for (is_stroke, gradient, out) in [(false, fill_gradient, fill_out.inner), (true, stroke_gradient, stroke_out.inner)] {
