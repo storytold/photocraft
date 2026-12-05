@@ -116,7 +116,7 @@ pub struct OpenPreview {
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
-    pending: Option<preview::PendingPreview>,
+    preparation: preview::Preparation,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
     above: Option<Above>,
     /// A layer with a style: its pixels composited with the style as the box has them now,
@@ -157,7 +157,7 @@ pub fn preview_ready(app: &PhotocraftApp) -> bool {
 
 impl OpenPreview {
     pub(crate) fn ready(&self) -> bool {
-        self.pending.is_none()
+        matches!(self.preparation, preview::Preparation::Ready)
     }
 
     /// A preview of `doc` with `textures` as the moving pixels, with nothing else shown or running.
@@ -167,7 +167,7 @@ impl OpenPreview {
             doc,
             textures,
             opacity: 1.0,
-            pending: None,
+            preparation: preview::Preparation::Ready,
             above: None,
             styled: None,
             split: None,

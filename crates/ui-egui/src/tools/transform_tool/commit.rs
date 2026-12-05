@@ -403,7 +403,7 @@ fn selected_layers_changed(st: &photocraft_engine::DocState, t: &FreeTransform, 
 /// reads the preview, so it never caches a revision with the old preview.
 pub fn follow_edits(app: &mut PhotocraftApp) {
     let (Some(t), Some(pv)) = (&app.ui.transform, app.transform_preview.as_mut()) else { return };
-    if pv.pending.is_some() {
+    if !pv.ready() {
         return;
     }
     let Some(follow) = pv.follow.as_mut() else { return };

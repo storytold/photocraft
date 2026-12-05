@@ -719,7 +719,6 @@ pub fn enter_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let (layer, untouched) = (t.layer, t.untouched() && !t.selection && t.path.is_none());
     if warps_type(app) {
-        finish_preview(app, ctx, true);
         return enter_type_warp(app, ctx);
     }
     let existing = app.session.active().and_then(|d| d.doc.layer(LayerId(layer)).and_then(photocraft_engine::warp_cmds::smart_warp_doc_space));
@@ -843,6 +842,9 @@ fn enter_type_warp(app: &mut PhotocraftApp, ctx: &egui::Context) {
             app.ui.status = e;
             return;
         }
+    } else {
+        // An untouched box reuses its preview. An edited one applies and opens a new box.
+        finish_preview(app, ctx, true);
     }
     let (Some(t), Some(st)) = (app.ui.transform.as_ref(), app.session.active()) else { return };
     let (id, session) = (LayerId(t.layer), t.id);

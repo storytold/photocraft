@@ -28,9 +28,9 @@ impl Prepared {
         let textures = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}"), self.pixels);
         let mut preview = match app.transform_preview.take().filter(|p| p.session == session) {
             Some(mut preview) => {
-                preview.pending = None;
                 preview.doc = self.doc;
                 preview.textures = textures;
+                preview.preparation = Preparation::Ready;
                 preview
             }
             None => OpenPreview::new(session, self.doc, textures, app.ui.tool),
@@ -45,6 +45,12 @@ impl Prepared {
 }
 
 type PreviewResult = Result<Prepared, String>;
+
+pub(super) enum Preparation {
+    Pending(PendingPreview),
+    Ready,
+    Failed,
+}
 
 /// The session owns both its cancellation flag and its result. A result from a closed
 /// box therefore cannot be installed in the next one, even on the same document and layer.
@@ -129,7 +135,7 @@ pub(super) fn open_preview(
             PreviewPixels::new(egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]),
         );
         let mut preview = OpenPreview::new(session, doc, textures, app.ui.tool);
-        preview.pending = Some(pending);
+        preview.preparation = Preparation::Pending(pending);
         preview.follow = selected.map(|ids| Follow { revision, hidden: Vec::new(), selected: Some(ids) });
         app.transform_preview = Some(preview);
     }
@@ -145,14 +151,14 @@ pub(crate) fn poll_preview(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// needs the original texels before it can replace them with their unwarped version.
 pub(super) fn finish_preview(app: &mut PhotocraftApp, ctx: &egui::Context, wait: bool) {
     let Some(pv) = app.transform_preview.as_mut() else { return };
-    let Some(pending) = pv.pending.as_mut() else { return };
+    let Preparation::Pending(pending) = &mut pv.preparation else { return };
     let Some(result) = pending.take(ctx, wait) else { return };
     let (revision, session) = (pending.revision, pv.session);
     let selected = pv.follow.as_mut().and_then(|f| f.selected.take());
     match result {
         Ok(prepared) => prepared.install(app, session, revision, selected),
         Err(error) => {
-            pv.pending = None;
+            pv.preparation = Preparation::Failed;
             if pv.committing.is_none() {
                 cancel(app);
             }
