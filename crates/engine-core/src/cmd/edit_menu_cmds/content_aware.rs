@@ -8,6 +8,8 @@ use super::{
 /// Why a Content-Aware Fill into a locked layer (Output To Current Layer or Duplicate Layer) is
 /// refused: only a new layer can take the fill.
 pub const CAF_LOCKED_OUTPUT: &str = "the layer is locked, so Content-Aware Fill can only output to a new layer";
+/// The refusal of Output To New Layer when the layer's group is locked: the new layer would land inside it.
+pub const CAF_LOCKED_GROUP: &str = "the layer's group is locked, so Content-Aware Fill cannot add a layer to it";
 
 /// Delete and Fill Selection: a selection on an unlocked pixel layer, which it fills in place.
 pub(super) fn can_caf(s: &Session) -> std::result::Result<(), String> {
@@ -418,6 +420,15 @@ fn content_aware_fill_as(s: &mut Session, p: &Value, cmd: &'static str, label: &
     let locks = doc.effective_locks(id);
     if output != "new" && (locks.all || locks.pixels) {
         return Err(EngineError::Other(CAF_LOCKED_OUTPUT.into()));
+    }
+    // The new layer goes in the source's group, which a lock there keeps closed, as other insertions do.
+    let parent = doc.path_of(id).map(|mut path| {
+        path.pop();
+        path
+    });
+    let group = doc.locks_at(&parent.unwrap_or_default());
+    if output == "new" && (group.all || group.pixels) {
+        return Err(EngineError::Other(CAF_LOCKED_GROUP.into()));
     }
     let p = p.clone();
     // A background job when started with `Session::start` (#210): working out the fill area and

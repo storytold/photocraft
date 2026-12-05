@@ -497,18 +497,21 @@ fn without_wrapper(before: &str) -> &str {
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
-    use photocraft_engine::edit_menu_cmds::CAF_LOCKED_OUTPUT;
+    use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
-    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED, CAF_LOCKED_OUTPUT].into_iter().find_map(|reason| {
-        let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
-        let text = match reason {
-            GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
-            LAYER_LOCKED => tl!("the layer is locked"),
-            CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill can only output to a new layer"),
-            _ => tl!(reason),
-        };
-        Some(format!("{}{text}", without_wrapper(before)))
-    })
+    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED, CAF_LOCKED_OUTPUT, CAF_LOCKED_GROUP]
+        .into_iter()
+        .find_map(|reason| {
+            let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
+            let text = match reason {
+                GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
+                LAYER_LOCKED => tl!("the layer is locked"),
+                CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill can only output to a new layer"),
+                CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
+                _ => tl!(reason),
+            };
+            Some(format!("{}{text}", without_wrapper(before)))
+        })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

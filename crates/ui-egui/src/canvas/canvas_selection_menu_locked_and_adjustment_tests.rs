@@ -80,6 +80,24 @@ fn a_locked_pixel_layer_offers_content_aware_fill_which_fills_a_new_layer() {
 }
 
 #[test]
+fn a_layer_locked_by_its_group_gets_no_new_layer_inside_the_group() {
+    for lock in ["all", "pixels"] {
+        let (mut app, pixels) = document();
+        app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
+        app.run("layer.lockLayers", json!({lock: true})).unwrap();
+        app.run("layer.select", json!({"layer": pixels.0})).unwrap();
+        app.run("select.rect", json!({"x": 15, "y": 15, "width": 30, "height": 25})).unwrap();
+        let before = read(&app, pixels, false);
+        let layers = app.session.active().unwrap().doc.walk().len();
+        let refusal = app.run("edit.contentAwareFill", json!({"output": "new"})).unwrap_err();
+        assert!(refusal.contains("group is locked"), "{lock}: {refusal}");
+        assert!(app.ui.status_error && app.ui.status.contains("group is locked"), "{lock}: the status explains: {}", app.ui.status);
+        assert_eq!(app.session.active().unwrap().doc.walk().len(), layers, "{lock}: no layer is added to the locked group");
+        assert_eq!(read(&app, pixels, false), before, "{lock}: and the layer is unchanged");
+    }
+}
+
+#[test]
 fn a_levels_layer_offers_stroke_which_strokes_its_mask_as_fill_fills_it() {
     for tool in [Tool::RectMarquee, Tool::Lasso] {
         let (mut app, _) = document();
