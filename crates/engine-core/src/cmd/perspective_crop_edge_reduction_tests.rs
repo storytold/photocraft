@@ -10,8 +10,8 @@
 //! inside the canvas, the same quad at its own size or enlarged, a quad that genuinely lies past
 //! the canvas (backdrop colour on the Background, transparent on a layer), and the interior pixels.
 
-use photocraft_color::{ColorMode, SampleType};
-use photocraft_doc::{Color, Document, Layer, LayerContent, Size};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{AlphaChannel, Color, Document, Layer, LayerContent, LayerMask, Size};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde_json::json;
@@ -311,10 +311,7 @@ fn a_rotated_quad_outside_the_canvas_still_fills_with_the_backdrop() {
     }
 }
 
-/// Review 2 (guard test, passes before and after): a layer mask is warped WITHOUT the canvas, so a
-/// reducing whole-canvas quad leaves its outer value at 1.0 (the reveal-all default it blends into),
-/// where the pixel layer under the same crop repeats the canvas edge. Pinned so the divergence
-/// between the two paths stays visible.
+/// A reveal-all layer mask filled with 1.0 stays 1.0 across the reduced 64 x 64 result.
 #[test]
 fn a_layer_mask_keeps_todays_fade_at_the_canvas_edge() {
     let mut s = grey_layer_with_full_mask(crate::session());
@@ -324,4 +321,140 @@ fn a_layer_mask_keeps_todays_fade_at_the_canvas_edge() {
     assert_eq!(m.surface.sample_channel(32, 32, 0), 1.0, "the mask interior stays reveal");
     assert_eq!(m.surface.sample_channel(32, 0, 0), 1.0, "mask outer value at (32, 0)");
     assert_eq!(m.surface.sample_channel(0, 0, 0), 1.0, "mask corner value at (0, 0)");
+}
+
+/// The 8-bit value a one-channel mask or alpha surface reads back (0..=255).
+fn mask_byte8(surf: &Surface, x: i32, y: i32) -> u32 {
+    (surf.sample_channel(x, y, 0).clamp(0.0, 1.0) * 255.0).round() as u32
+}
+
+/// Every pixel of a one-channel `w` x `h` surface must read `want` (as an 8-bit byte).
+fn assert_all_mask_byte8(surf: &Surface, w: u32, h: u32, want: u32, label: &str) {
+    let mut wrong: Vec<(i32, i32, u32)> = Vec::new();
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let v = mask_byte8(surf, x, y);
+            if v != want {
+                wrong.push((x, y, v));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{label}: {} of {} x {} pixels are not {want}, first: {:?}", wrong.len(), w, h, &wrong[..wrong.len().min(8)]);
+}
+
+/// A 256 x 256 document of `depth` with a Paint layer holding `mask` filled over `fill_rect` with `value`.
+fn layer_with_mask(depth: SampleType, mut mask: LayerMask, fill_rect: Rect, value: f32) -> Session {
+    let mut doc = Document::with_background("mask", Size::new(SIDE, SIDE), ColorMode::Rgb, depth, Color::WHITE);
+    let fmt = doc.pixel_format();
+    let mut paint = Layer::new("Paint", LayerContent::Raster(Surface::new(fmt)));
+    paint.surface_mut().unwrap().fill_rect(Rect::from_xywh(0, 0, SIDE, SIDE), &[GREY, GREY, GREY, 1.0]);
+    let mask_fmt = PixelFormat::new(ColorMode::Grayscale, depth, false);
+    mask.surface = Surface::with_default(mask_fmt, &mask.surface.default_pixel());
+    mask.surface.fill_rect(fill_rect, &[value]);
+    paint.mask = Some(mask);
+    doc.layers.push(paint);
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    s
+}
+
+/// #20726: a hide-all layer mask painted fully white up to the canvas edges keeps full reveal
+/// (255 / 1.0) all the way to the outer rows, columns and corners on a reducing Bicubic crop
+/// (at 4x and 2x, and across 8, 16 and 32-bit depths).
+#[test]
+fn a_hide_all_mask_painted_white_keeps_full_reveal_to_its_edges() {
+    let full = Rect::from_xywh(0, 0, SIDE, SIDE);
+    for (depth, side) in [(SampleType::U8, 64), (SampleType::U8, 128), (SampleType::U16, 64), (SampleType::F32, 64)] {
+        let mut s = layer_with_mask(depth, LayerMask::hide_all(), full, 1.0);
+        let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, side, side);
+        assert_eq!((w, h), (side, side));
+        let m = layers[1].mask.as_ref().unwrap();
+        assert_all_mask_byte8(&m.surface, w, h, 255, &format!("hide-all mask {depth:?} {side}x{side}"));
+    }
+}
+
+/// #20726: a reveal-all layer mask painted fully black up to the canvas edges keeps full hide
+/// (0) to the outer rows, columns and corners instead of leaking white from its reveal default.
+#[test]
+fn a_reveal_all_mask_painted_black_keeps_full_hide_to_its_edges() {
+    let full = Rect::from_xywh(0, 0, SIDE, SIDE);
+    let mut s = layer_with_mask(SampleType::U8, LayerMask::reveal_all(), full, 0.0);
+    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 64, 64);
+    assert_eq!((w, h), (64, 64));
+    let m = layers[1].mask.as_ref().unwrap();
+    assert_all_mask_byte8(&m.surface, w, h, 0, "reveal-all mask painted black");
+}
+
+/// #20726: an alpha channel and a Quick Mask filled white up to the canvas edges keep 255 to
+/// their outer rows, columns and corners on a reducing Bicubic crop.
+#[test]
+fn an_alpha_channel_and_quick_mask_keep_white_to_their_edges() {
+    let full = Rect::from_xywh(0, 0, SIDE, SIDE);
+    let mut doc = Document::with_background("ch", Size::new(SIDE, SIDE), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let mut alpha = Surface::new(PixelFormat::GRAY8);
+    alpha.fill_rect(full, &[1.0]);
+    doc.channels.push(AlphaChannel::new("Alpha 1", alpha));
+    let mut qm = Surface::new(PixelFormat::GRAY8);
+    qm.fill_rect(full, &[1.0]);
+    doc.quick_mask = Some(AlphaChannel::new("Quick Mask", qm));
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    s.execute(CMD, json!({"corners": WHOLE_CANVAS, "width": 64, "height": 64})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_all_mask_byte8(&doc.channels[0].surface, 64, 64, 255, "alpha channel 64x64");
+    assert_all_mask_byte8(&doc.quick_mask.as_ref().unwrap().surface, 64, 64, 255, "quick mask 64x64");
+}
+
+/// #20726: a mask touching three canvas edges (left, top, bottom) keeps full reveal along those
+/// canvas edges while its interior boundary still stays black on the unpainted side.
+#[test]
+fn a_partial_mask_touching_canvas_edges_keeps_outer_edges() {
+    let left_half = Rect::from_xywh(0, 0, SIDE / 2, SIDE);
+    let mut s = layer_with_mask(SampleType::U8, LayerMask::hide_all(), left_half, 1.0);
+    let (layers, w, h) = crop(&mut s, &WHOLE_CANVAS, 64, 64);
+    assert_eq!((w, h), (64, 64));
+    let m = &layers[1].mask.as_ref().unwrap().surface;
+    for y in 0..h as i32 {
+        assert_eq!(mask_byte8(m, 0, y), 255, "left canvas edge at y = {y}");
+    }
+    for x in 0..28 {
+        assert_eq!(mask_byte8(m, x, 0), 255, "top canvas edge at x = {x}");
+        assert_eq!(mask_byte8(m, x, h as i32 - 1), 255, "bottom canvas edge at x = {x}");
+    }
+    for y in 0..h as i32 {
+        assert_eq!(mask_byte8(m, 40, y), 0, "unpainted right side stays hidden at y = {y}");
+    }
+}
+
+/// Neighbour: a mask whose content reaches past the canvas keeps today's faded off-canvas edge
+/// instead of repeating its own over-canvas border.
+#[test]
+fn a_mask_reaching_past_the_canvas_keeps_todays_fade_outside_it() {
+    let q = [[-64.0, -64.0], [320.0, -64.0], [320.0, 320.0], [-64.0, 320.0]];
+    let over = Rect::from_xywh(-64, -64, 384, 384);
+    let mut s = layer_with_mask(SampleType::U8, LayerMask::hide_all(), over, 1.0);
+    let (layers, w, h) = crop(&mut s, &q, 64, 64);
+    assert_eq!((w, h), (64, 64));
+    let m = &layers[1].mask.as_ref().unwrap().surface;
+    assert!(mask_byte8(m, 32, 0) < 255, "over-canvas mask top edge stays faded: {}", mask_byte8(m, 32, 0));
+    assert!(mask_byte8(m, 0, 0) < 255, "over-canvas mask corner stays faded: {}", mask_byte8(m, 0, 0));
+    assert_eq!(mask_byte8(m, 32, 32), 255, "over-canvas mask interior stays white");
+}
+
+/// Neighbour: a quad that genuinely lies past the canvas still fills the uncovered area of a mask
+/// and an alpha channel with their default value (0 for hide-all / alpha).
+#[test]
+fn a_quad_past_the_canvas_still_fills_uncovered_mask_and_channel_with_default() {
+    let q = [[-64.0, -64.0], [320.0, -64.0], [320.0, 320.0], [-64.0, 320.0]];
+    let full = Rect::from_xywh(0, 0, SIDE, SIDE);
+    let mut s = layer_with_mask(SampleType::U8, LayerMask::hide_all(), full, 1.0);
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    s.execute(CMD, json!({"corners": q, "width": 64, "height": 64})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let m = &doc.layers[1].mask.as_ref().unwrap().surface;
+    assert_eq!(mask_byte8(m, 0, 0), 0, "uncovered mask area takes hide-all default");
+    assert_eq!(mask_byte8(m, 16, 16), 255, "covered mask interior stays white");
+    let ch = &doc.channels[0].surface;
+    assert_eq!(mask_byte8(ch, 0, 0), 0, "uncovered alpha channel takes default 0");
+    assert_eq!(mask_byte8(ch, 16, 16), 255, "covered alpha channel stays white");
 }
