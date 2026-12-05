@@ -1574,9 +1574,6 @@ impl Surface {
             out.tiles = sources().map(|(c, t)| (TileCoord::new(c.tx.saturating_add(tx), c.ty.saturating_add(ty)), t.clone())).collect();
             return out;
         }
-        // Non-tile shifts copy exactly the supplied crop. A whole-tile shift above shares
-        // entire boundary tiles, even for a caller that supplied a smaller crop.
-        out.translation = shift::Translation::new(self, content, dx, dy).map(Arc::new);
         let mut builder = shift::ShiftBuilder::new(self, dx, dy, content);
         for (_, t) in sources() {
             builder.scan(t);

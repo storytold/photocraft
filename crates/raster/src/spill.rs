@@ -1401,7 +1401,7 @@ mod tests {
     fn failed_read_retains_backing_and_blocks_commit_until_repaired() {
         let crop = photocraft_geom::Rect::new(0, 0, 2, 2);
         let src = crate::Surface::new(photocraft_color::PixelFormat::RGBA8);
-        let moved = src.translated(1, 2, crop);
+        let moved = src.translated_with_source(1, 2, crop);
         assert!(moved.translation().is_some());
         let dir = std::env::temp_dir().join(format!("photocraft-read-failure-{}", std::process::id()));
         let file = Arc::new(ScratchFile::create(&dir).unwrap());
@@ -1414,7 +1414,7 @@ mod tests {
         assert!(tile.try_bytes().is_err());
         let failed_generation = read_error_generation();
         assert!(moved.translation().is_none());
-        let during_failure = src.translated(2, 1, crop);
+        let during_failure = src.translated_with_source(2, 1, crop);
         assert!(tile.cell.data.read().unwrap().is_none(), "placeholder must never become stored pixels");
         assert!(check_integrity().is_err());
         assert!(tile.scratch_health().is_err(), "the tile reports its own failure");

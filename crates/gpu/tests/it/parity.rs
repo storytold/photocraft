@@ -2334,7 +2334,7 @@ fn repeated_move_previews_share_only_the_unchanged_raster_shape() {
         let mut source = layer.surface().unwrap().clone();
         doc.layers.push(layer);
         let move_to = |doc: &mut Document, source: &photocraft_raster::Surface, dx, dy| {
-            *doc.layers[1].surface_mut().unwrap() = source.translated(dx, dy, crop);
+            *doc.layers[1].surface_mut().unwrap() = source.translated_with_source(dx, dy, crop);
         };
         move_to(&mut doc, &source, 3, -5);
         fx_check(&mut g, &doc, "first move preview");

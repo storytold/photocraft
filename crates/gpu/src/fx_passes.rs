@@ -27,7 +27,7 @@ impl Compositor {
         let (content_src, mask_src) = if is_group { (None, None) } else { fx::shape_sources(layer) };
         let frame = self.frame;
         let (rw, rh) = (region.width(), region.height());
-        let translation = fx::shape_translation(layer);
+        let translation = photocraft_compose::effects::raster_shape_source(layer).and_then(photocraft_raster::Surface::translation);
 
         // What changed: everything (new settings / size), the position only, some tiles, or
         // nothing.

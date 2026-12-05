@@ -20,7 +20,7 @@ pub struct Translation {
 }
 
 impl Translation {
-    pub(super) fn new(src: &Surface, crop: Rect, dx: i32, dy: i32) -> Option<Self> {
+    fn new(src: &Surface, crop: Rect, dx: i32, dy: i32) -> Option<Self> {
         let read_generation = super::spill::read_error_generation();
         if super::spill::any_failed() || crop.is_empty() || crop.translate(dx, dy).size() != crop.size() {
             return None;
@@ -40,6 +40,16 @@ impl Translation {
 }
 
 impl Surface {
+    /// Shift pixels and retain their origin for a renderer that can reuse translated coverage.
+    pub fn translated_with_source(&self, dx: i32, dy: i32, crop: Rect) -> Self {
+        // Whole-tile moves share entire boundary tiles, even when the crop is smaller.
+        // Capture scratch health before reading the source, so a failed read invalidates the proof.
+        let origin = if dx % TILE_SIZE == 0 && dy % TILE_SIZE == 0 { None } else { Translation::new(self, crop, dx, dy) };
+        let mut out = self.translated(dx, dy, crop);
+        out.translation = origin.map(Arc::new);
+        out
+    }
+
     /// The shift that produced these pixels, while they are unedited and scratch reads are healthy.
     pub fn translation(&self) -> Option<Translation> {
         let translation = **self.translation.as_ref()?;

@@ -65,6 +65,18 @@ pub fn has_effects(layer: &Layer) -> bool {
     layer.effects.enabled && layer.effects.items.iter().any(Effect::enabled)
 }
 
+/// The stored raster whose alpha alone supplies this layer's effect shape, if any.
+pub fn raster_shape_source(layer: &Layer) -> Option<&photocraft_raster::Surface> {
+    if layer.advanced.transparency_shapes
+        && layer.mask.is_none()
+        && layer.vector_mask.is_none()
+        && let photocraft_doc::LayerContent::Raster(surface) = &layer.content
+    {
+        return Some(surface);
+    }
+    None
+}
+
 /// Whether an enabled effect is laid out over the layer's frame ([`crate::effects_frame`]), so
 /// growing or shrinking the layer repaints it everywhere, not only where its pixels changed: a
 /// Gradient Overlay, a gradient stroke (its frame is the shape's extent), and patterns linked with
