@@ -59,6 +59,12 @@ fn aliased(app: &PhotocraftApp, tool: Tool) -> Option<(f32, bool)> {
     (tool == Tool::Pencil || crate::eraser_ui::pencil_mode(app, tool)).then_some((app.session.tools.brush.size, false))
 }
 
+/// Whether Caps Lock swaps the Precise crosshair of `tool` for the Normal Brush Tip ring: not for the aliased tips,
+/// which [`cursor`] builds with `caps_lock_precise(false)` under Precise.
+pub(crate) fn caps_lock_swaps_precise(app: &PhotocraftApp, tool: Tool) -> bool {
+    aliased(app, tool).is_none()
+}
+
 /// Builds the held tip for the active brush when its outline changed; a size change alone only updates the
 /// diameter. Runs once per pass before the tool host, so [`cursor`] only reads.
 pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
