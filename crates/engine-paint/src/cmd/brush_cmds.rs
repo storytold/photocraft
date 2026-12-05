@@ -700,7 +700,7 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
                 by1 = by1.max(sp.y);
             }
             let ix = |v: f64| v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-            let reach = photocraft_algo::selection::feather_reach(feather_px);
+            let reach = photocraft_algo::paint::feather_coverage_reach(feather_px);
             let pad = i32::try_from(reach).unwrap_or(i32::MAX).saturating_add(2);
             let bounds = Rect::new(
                 ix(bx0.floor()).saturating_sub(pad),
@@ -722,7 +722,7 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
             let xy: Vec<(f32, f32)> = pts.iter().map(|sp| (sp.x as f32, sp.y as f32)).collect();
             let mut cov = photocraft_algo::selection::polygon(&xy, bounds, true);
             if feather_px > 0.01 {
-                cov = photocraft_algo::selection::feather(&cov, w, h, feather_px);
+                cov = photocraft_algo::paint::feather_coverage(&cov, w, h, feather_px);
             }
             if let Some(sel) = sel.as_ref() {
                 let sv = crate::allocation::read_region(sel, bounds, FILL)?;

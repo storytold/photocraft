@@ -571,7 +571,7 @@ pub(super) fn path_fill(s: &mut Session, p: &Value) -> Result<Value> {
             cov.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
         }
         if feather > 0.0 {
-            cov = sel::feather(&cov, area.width() as usize, area.height() as usize, feather);
+            cov = photocraft_algo::paint::feather_coverage(&cov, area.width() as usize, area.height() as usize, feather);
         }
         // An active selection limits the fill, soft edges included, as every other fill does (#2387).
         if let Some(selection) = doc.selection.as_ref() {
