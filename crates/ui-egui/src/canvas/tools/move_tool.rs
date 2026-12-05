@@ -11,11 +11,12 @@ use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
 use crate::canvas::snap_ui;
 use crate::state::Tool;
-use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds, SnapLine, SnapTargets};
+use craft::behavior::geometry::{ConstrainStyle, Directions, EqualGap, MoveGesture, SnapKinds, SnapLine, SnapTargets};
 use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
 use craft::ui::canvas::{CanvasTool, Snap, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft::ui::canvas_controls::Measure;
 use craft::ui::primitives::{Draw, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::float_cmds::Floating;
@@ -59,6 +60,11 @@ struct Run {
     /// Auto-Select (or a ⌘-click) made another layer active at the press: the drag shows the solid arrowhead, not
     /// the hollow one of a drag of the layer that was already active.
     picked: bool,
+    /// The equal gaps of the latest drag sample ([`equal_gaps`]): the pass's last move shows them, and a pass without a
+    /// move (the pointer resting during the drag) shows them again, since the host keeps nothing between passes.
+    gaps: Vec<Measure>,
+    /// The pass time at which `each_pass` showed `gaps` again: a `drag` of the same pass with the same gaps adds none.
+    replayed_at: Option<f64>,
 }
 
 impl Run {
@@ -75,6 +81,8 @@ impl Run {
             prompted: false,
             floating_before: None,
             picked: false,
+            gaps: Vec::new(),
+            replayed_at: None,
         }
     }
 }
@@ -330,6 +338,27 @@ fn exact_lines(app: &PhotocraftApp, cx: &mut ToolContext<'_>, moved: kurbo::Rect
     cx.add_snapped(lines);
 }
 
+/// With View › Snap and Smart Guides on, the equal gaps `moved` (the box at the offset the drag commits) makes with the
+/// layers beside it in a row or a column, as the reference application marks them: an arrow across each gap with its
+/// length in the ruler unit beside it (#16854, #19830). The suspend key held marks none; Snap off is not measured and marks
+/// none either.
+fn equal_gaps(app: &PhotocraftApp, moved: kurbo::Rect, mods: Mods) -> Vec<Measure> {
+    let Some(idx) = app.session.active_index() else { return Vec::new() };
+    let options = crate::canvas::snap_ui::options(app, app.session.documents().get(idx).map(|st| st.doc.id));
+    if !options.on || !options.smart_guides || craft::ui::canvas::snap_suspended(mods, craft::keymap::Platform::current(), options.suspend, false) {
+        return Vec::new();
+    }
+    let Some(st) = app.session.documents().get(idx) else { return Vec::new() };
+    let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
+    let ur = &app.session.prefs().units_and_rulers;
+    let targets = crate::canvas::snap_ui::move_snap_targets(app, idx, options, false);
+    let label = |gap: &EqualGap| {
+        let extent = f64::from(if gap.along == Axis::Y { size.height } else { size.width });
+        format!("{} {}", ur.format(gap.len(), dpi, extent), ur.rulers.suffix())
+    };
+    targets.equal_gaps(moved).iter().map(|gap| Measure::gap(gap).labelled(label(gap))).collect()
+}
+
 /// Each axis takes its nearest alignment from the glyph edges, the old layer center, or the baseline origin.
 /// The same target set, view-scaled reach and suspend key as the ordinary Move drag apply.
 fn snap_moving_type(
@@ -439,6 +468,18 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
     if let Some(b) = run.box_rect.filter(|_| run.type_guides.is_none()) {
         let moved = kurbo::Rect::new(b[0], b[1], b[2], b[3]) + kurbo::Vec2::new(run.delta[0], run.delta[1]);
         exact_lines(app, cx, moved, pointer.mods, run.kind == Kind::Pixels);
+        // Measured for layers; a floating selection keeps today's lines alone.
+        if run.kind == Kind::Layers {
+            let gaps = equal_gaps(app, moved, pointer.mods);
+            // The host appends what each call of a pass adds, and a pass may bring several moves: only the pass's last
+            // move (the one at the pass's time) shows its gaps, so an earlier sample's gaps never stay on screen. A pass
+            // whose `each_pass` already showed these same gaps adds them once only.
+            let shown = run.replayed_at == Some(cx.time) && gaps == run.gaps;
+            run.gaps = gaps;
+            if pointer.time >= cx.time && !shown {
+                cx.add_measures(run.gaps.iter().cloned());
+            }
+        }
     }
     if readout {
         let x_arrow = if dx < 0 { "←" } else { "→" };
@@ -448,6 +489,22 @@ fn follow(run: &mut Run, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mu
 }
 
 impl CanvasTool for MoveRun<'_> {
+    /// A pass where neither the pointer nor a held key changed gets no `drag` call: the gaps of the last sample stay
+    /// shown while the drag rests. A changed modifier or key brings a `drag` that shows the gaps anew (the suspend key
+    /// hides them), so nothing is shown here before it.
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        let Some(run) = self.state.run.as_mut() else { return };
+        if run.gaps.is_empty() || cx.pointer_moved() {
+            return;
+        }
+        let stirred = self.scope.with_app(|app| craft::ui::runtime::pointer::with_pass_pointer(app.ctx(), |pass| pass.stirred));
+        if stirred {
+            return;
+        }
+        cx.add_measures(run.gaps.iter().cloned());
+        run.replayed_at = Some(cx.time);
+    }
+
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let at = space.view.to_doc(pointer.pos);
@@ -665,6 +722,12 @@ mod move_quick_mask_cursor_tests;
 #[cfg(test)]
 #[path = "../snap_distance_tests.rs"]
 mod snap_distance_tests;
+#[cfg(test)]
+#[path = "../snap_equal_spacing_tests.rs"]
+mod snap_equal_spacing_tests;
+#[cfg(test)]
+#[path = "../snap_equal_spacing_vertical_tests.rs"]
+mod snap_equal_spacing_vertical_tests;
 #[cfg(test)]
 #[path = "../snap_off_lines_tests.rs"]
 mod snap_off_lines_tests;
