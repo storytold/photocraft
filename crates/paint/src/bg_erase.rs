@@ -251,7 +251,10 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
                 {
                     let (x, y) = (r.x0 + (i % w) as i32, r.y0 + (i / w) as i32);
                     let c = work.px(x, y);
-                    // Inflate the match distance by a Tolerance fraction past an edge.
+                    // Inflate the match distance by a Tolerance fraction past an edge. The 0.3 is fitted,
+                    // not derived: it makes the issue's eight-block document (#18062, click (90,450), tip 40)
+                    // keep 172/109/91 at Tolerance 20/50/100 against the measured 163/105/92, within about
+                    // 10 levels, with Contiguous unchanged at 92/29/12 (measured 90/29/12).
                     *wv = match_w(dist(&c[..nc], &sampled) + tol * 0.3);
                 }
             }
@@ -400,6 +403,10 @@ fn near_side_of_edges(weight: &[f32], orig: &Region, fill: EdgeFill, sx: usize, 
     let EdgeFill { r, nc, a, w, h } = fill;
     let mut near = vec![false; w * h];
     let si = sy * w + sx;
+    // The three thresholds below (4, 20 and 6 levels) are fitted, not measured: the issue gives only
+    // outcomes, not the detector. They were chosen so that the 4 px blurred edge stays
+    // within ±10 of `bg_erase_find_edges_tests.rs` while the block edge, the 2 px line and the 5 %
+    // noise of #18062 land on the Find Edges side.
     let min_jump = 4.0 / 255.0;
     if weight.get(si).is_some_and(|v| *v > 0.0) {
         let mut stack = vec![si];
