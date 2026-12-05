@@ -306,7 +306,7 @@ pub(crate) fn show_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: fn(&
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
 /// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
 /// command; the canvas menu and where the Brush Preset picker is open; whether a dialog is open (it holds back the tools and the task bars); the Layers panel's hovered layer, which the Move tool outlines; the previews a dialog or a panel drag shows
-/// on the canvas (an adjustment's live values, a filter's or Levels' preview, Color Range's mask); the opening files
+/// on the canvas (an adjustment's live values or its held previous state, a filter's or Levels' preview, Color Range's mask); the opening files
 /// and their progress; the Batch input shown in place of the documents; the display the window is on; and the blocks a background redraw has landed
 /// (`background_redraw::poll`). A run that waits for work of its own (a preview worker, a tile stream) asks for its
 /// next pass through the framework, which runs the view then.
@@ -340,6 +340,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
     let previews = (
         adjustment_preview(app),
+        crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),
         crate::levels_clipping::canvas_key(app),
         crate::color_range_ui::canvas_key(app),
