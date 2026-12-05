@@ -11,7 +11,7 @@ use super::{FamilyTool, ToolScope};
 use crate::PhotocraftApp;
 use crate::canvas::snap_ui;
 use crate::state::Tool;
-use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds, SnapLine, SnapTargets};
+use craft::behavior::geometry::{ConstrainStyle, Directions, MoveGesture, SnapKinds, SnapLine, SnapTargets, across_axis};
 use craft::behavior::kurbo::{self, Point};
 use craft::behavior::{Axis, CancelReason, Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::{Chord, Key, Mods};
@@ -377,13 +377,18 @@ fn snap_moving_type(
     let origin = Point::new(x, y) + delta;
     let (snapped, origin_lines) = targets.snap_point(origin, reach);
     let origin_delta = snapped - origin;
+    // An equal-gap pull of the glyphs (#19831) draws no snap line: the edges' offset counts on an axis where it lands
+    // them on equal gaps.
+    let gaps = targets.equal_gaps(kurbo::Rect::new(x0, y0, x1, y1) + delta + edges.0);
+    let on_gap = |along: Axis, d: f64| d != 0.0 && gaps.iter().any(|g| g.along == across_axis(along));
     let candidates = [Some(edges), center, Some((origin_delta, origin_lines))];
     let mut correction = |along, distance: fn(kurbo::Vec2) -> f64| {
         let mut best: Option<(f64, &[SnapLine])> = None;
-        for (delta, lines) in candidates.iter().flatten() {
+        for (i, (delta, lines)) in candidates.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))) {
             let d = distance(*delta);
+            let hit = lines.iter().any(|line| line.along == along) || (i == 0 && on_gap(along, d));
             // Keep edges before centers at ties, like the ordinary Move rectangle.
-            if lines.iter().any(|line| line.along == along) && best.is_none_or(|(old, _)| d.abs() < old.abs() - 1e-9) {
+            if hit && best.is_none_or(|(old, _)| d.abs() < old.abs() - 1e-9) {
                 best = Some((d, lines));
             }
         }
