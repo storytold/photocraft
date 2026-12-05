@@ -680,6 +680,7 @@ fn settings_at_the_value_the_event_plays_still_export() {
 fn every_mapped_command_exports_and_imports_back() {
     crate::install().unwrap();
     let cases: Vec<(&str, Value)> = vec![
+        ("image.perspectiveCrop", json!({"corners":[[4,4],[16,4],[16,20],[4,20]],"center":[10,12]})),
         (
             "edit.perspectiveWarp",
             json!({"planes":[{"src":[[4,4],[16,4],[16,20],[4,20]],"dst":[[5,5],[17,4],[18,20],[4,19]]}],
@@ -1151,6 +1152,9 @@ fn every_mapped_command_exports_and_imports_back() {
                 }
                 if *id == "edit.perspectiveWarp" {
                     back.as_object_mut().unwrap().remove("__atnPerspectiveWarp");
+                }
+                if *id == "image.perspectiveCrop" {
+                    back = super::crop_playback_params(&back, 72.0).unwrap();
                 }
                 normalise(&mut back);
                 if *id == "actions.play" || *id == "actions.conditional" {
