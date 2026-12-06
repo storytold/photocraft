@@ -133,3 +133,83 @@ fn the_blank_name_fallback_is_scoped_to_convert_to_frame() {
     let new_frame = crate::filter_dialog::command_params("layer.new.frame", &values);
     assert_eq!(new_frame["name"], "");
 }
+
+#[test]
+fn frame_from_layers_menu_and_named_row_requests_open_before_a_single_confirmed_edit() {
+    use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
+
+    const FROM_LAYERS: &str = "layer.new.frameFromLayers";
+    let ctx = egui::Context::default();
+    let chrome = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout: craft::window::Layout::default() });
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    PhotocraftApp::setup_window(&ctx, Default::default(), Decision { frame: chrome, overridden: None, desktop }, None);
+    let mut app = PhotocraftApp::with_context(ctx, photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width":600,"height":400})).unwrap();
+    app.run("shape.create", json!({"kind":"rect","rect":[200,60,80,60],"fill":"#e07020"})).unwrap();
+    app.run("layer.setProps", json!({"name":"Rect"})).unwrap();
+    // Single shape layers take Convert to Frame; this menu exercise needs eligible pixel layers.
+    app.run("layer.rasterize.shape", json!({})).unwrap();
+    app.run("shape.create", json!({"kind":"rect","rect":[300,200,120,60],"fill":"#2040e0"})).unwrap();
+    app.run("layer.rasterize.shape", json!({})).unwrap();
+    let selected = app.session.active().unwrap().active_layer.unwrap();
+    let before = history(&app);
+    let menu_label = crate::menus::menu_rows(&app).into_iter().find(|row| row.command.id == FROM_LAYERS).unwrap().label;
+    let mut h = crate::shortcut_dispatch::tests::app_harness(app);
+
+    h.get_by_role_and_label(Role::MenuItem, "Layer").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::MenuItem, "New").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::MenuItem, &menu_label).click();
+    h.run_steps(4);
+    let id = top(h.state());
+    assert_eq!(fields(h.state(), id).text("name"), Some("Frame 1"));
+    assert_eq!(fields(h.state(), id).number("width"), Some(120.0));
+    assert_eq!(fields(h.state(), id).number("height"), Some(60.0));
+    assert_eq!(history(h.state()), before);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.active().unwrap().selected_layers(), &[selected]);
+    assert_eq!(history(h.state()), before);
+
+    for apply in [false, true] {
+        let ctx = h.ctx.clone();
+        // The actual row dispatcher also receives explicit named-layer requests. They must
+        // open the dialog even while a different layer is selected, without selecting it first.
+        crate::panels::layers_events::run_actions(h.state_mut(), &ctx, vec![(FROM_LAYERS.into(), json!({"layer":{"name":"Rect"}}))]);
+        h.run_steps(4);
+        let id = top(h.state());
+        assert_eq!(fields(h.state(), id).text("name"), Some("Frame 1"));
+        assert_eq!(fields(h.state(), id).number("width"), Some(80.0));
+        assert_eq!(fields(h.state(), id).number("height"), Some(60.0));
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Add Frame to Layer");
+        dialog.get_by_role_and_label(Role::SpinButton, "Width");
+        dialog.get_by_role_and_label(Role::SpinButton, "Height");
+        assert!(dialog.query_all_by_role(Role::Slider).next().is_none());
+        assert!(dialog.query_by_label("Preview").is_none());
+        assert_eq!(h.state().session.active().unwrap().selected_layers(), &[selected]);
+        assert_eq!(history(h.state()), before);
+        if !apply {
+            h.get_by_role_and_label(Role::TextInput, "Name").click();
+            h.key_press(Key::Escape);
+            h.run_steps(4);
+            assert!(h.state().framework.dialogs.is_empty());
+            assert_eq!(h.state().session.active().unwrap().selected_layers(), &[selected]);
+            assert_eq!(history(h.state()), before);
+            continue;
+        }
+        set(h.state_mut(), id, "name", json!("Hero")).unwrap();
+        set(h.state_mut(), id, "width", json!(160)).unwrap();
+        set(h.state_mut(), id, "height", json!(40)).unwrap();
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.is_empty());
+        let st = h.state().session.active().unwrap();
+        let frame = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        assert_eq!(frame.name, "Hero");
+        assert_eq!(frame.frame.as_ref().unwrap().transform.m, [160.0, 0.0, 0.0, 40.0, 160.0, 70.0]);
+        assert_eq!(frame.children().unwrap().first().unwrap().name, "Rect");
+        assert!(st.doc.layer(selected).is_some(), "the other selected layer was not framed");
+        assert_eq!(history(h.state()), before + 1);
+    }
+}

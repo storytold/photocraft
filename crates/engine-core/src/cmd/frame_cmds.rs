@@ -230,12 +230,24 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
     result["frame"] = json!([x, y, w, h]);
     Ok(result)
 }
-fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
+/// The existing Frame from Layers defaults, without grouping, changing the selection or editing.
+pub fn from_layers_defaults(s: &Session, p: &Value) -> Result<(String, photocraft_geom::Rect)> {
+    let (_, bounds) = from_layers_source(s, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    Ok((st.doc.next_layer_name("Frame"), bounds))
+}
+
+// The optional single source is the longstanding Background/empty special case, whose image
+// conversion must not be replaced by ordinary grouping (including its clipping/frame guards).
+fn from_layers_source(s: &Session, p: &Value) -> Result<(Option<(LayerId, bool)>, photocraft_geom::Rect)> {
     // A `layer` of its own (a recorded step names its layer) is what the grouping below takes
     // in, so the frame fits that layer, not whatever is selected.
     let explicit = crate::commands::explicit_layer(s, p)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let ids = explicit.map_or_else(|| st.selected_layers().to_vec(), |id| vec![id]);
+    for id in &ids {
+        st.doc.layer(*id).ok_or(EngineError::NoLayer(*id))?;
+    }
     // A single Background or empty pixel layer can be framed even though ordinary grouping or
     // Smart Object conversion refuses it. Leave mixed selections, clipping chains and the
     // existing frame's image slot to the ordinary grouping path.
@@ -250,28 +262,10 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             && surface.content_bounds().is_empty() && surface.default_pixel().last() == Some(&0.0))
             && !(layer.effects.enabled && !layer.effects.items.is_empty());
         if background || empty {
-            let id = *id;
             let (width, height) = if background { (st.doc.size.width, st.doc.size.height) } else { (1920, 1080) };
-            let f = geometry(&json!({"x": 0, "y": 0, "width": width, "height": height}))?;
-            let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
-            let name = opts.name.clone().unwrap_or_else(|| st.doc.next_layer_name("Frame"));
-            let gid = s.edit("Add Frame to Layers", |doc, active| {
-                let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-                let mut image = if background { crate::smart_cmds::layer_to_smart(doc, layer)? } else { crate::smart_cmds::empty_layer_to_smart(doc, layer)? };
-                image.visible = true;
-                let mut frame = Layer::group(name, vec![image]);
-                opts.apply(&mut frame, false);
-                frame.blend = BlendMode::Normal;
-                frame.frame = Some(Box::new(f));
-                refresh(&mut frame);
-                let gid = frame.id;
-                *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = frame;
-                crate::layer_multi_cmds::check_group_depth(doc, "Add Frame to Layers")?;
-                *active = Some(gid);
-                Ok(gid)
-            })?;
-            crate::layer_multi_cmds::reselect(s, vec![gid], Some(gid));
-            return Ok(json!({"layer": gid.0, "frame": [0, 0, width, height]}));
+            let width = i32::try_from(width).map_err(|_| bad("frame width exceeds the coordinate range"))?;
+            let height = i32::try_from(height).map_err(|_| bad("frame height exceeds the coordinate range"))?;
+            return Ok((Some((*id, background)), photocraft_geom::Rect::new(0, 0, width, height)));
         }
     }
     let bounds = ids
@@ -281,10 +275,59 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         .reduce(|a, b| a.union(&b))
         .filter(|b| !b.is_empty())
         .unwrap_or(st.doc.bounds());
-    let f = geometry(&json!({"x":bounds.x0,"y":bounds.y0,"width":bounds.width(),"height":bounds.height()}))?;
+    Ok((None, bounds))
+}
+
+fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
+    let (single, bounds) = from_layers_source(s, p)?;
+    let mut f = geometry(&json!({"x":bounds.x0,"y":bounds.y0,"width":bounds.width(),"height":bounds.height()}))?;
+    // Validate before either conversion path edits. Only the clipping frame changes size: the
+    // embedded image retains its own transform and pixels at the original document coordinates.
+    if p.get("width").is_some() || p.get("height").is_some() {
+        let dimension = |key: &str, old: f64| -> Result<f64> {
+            p.get(key).map_or(Ok(old), |v| {
+                v.as_f64().filter(|v| v.is_finite() && (1.0..=300_000.0).contains(v)).ok_or_else(|| bad(format!("{key} must be 1..=300000")))
+            })
+        };
+        let [old_w, b, c, old_h, x, y] = f.transform.m;
+        let (w, h) = (dimension("width", old_w)?, dimension("height", old_h)?);
+        f.transform.m = [w, b, c, h, x + (old_w - w) / 2.0, y + (old_h - h) / 2.0];
+        if !f.valid() {
+            return Err(bad("invalid frame size or position"));
+        }
+    }
+    let frame_bounds = f.bounds();
+    if let Some((id, background)) = single {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
+        let name = opts.name.clone().unwrap_or_else(|| st.doc.next_layer_name("Frame"));
+        let gid = s.edit("Add Frame to Layers", |doc, active| {
+            let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+            let mut image = if background { crate::smart_cmds::layer_to_smart(doc, layer)? } else { crate::smart_cmds::empty_layer_to_smart(doc, layer)? };
+            image.visible = true;
+            let mut frame = Layer::group(name, vec![image]);
+            opts.apply(&mut frame, false);
+            frame.blend = BlendMode::Normal;
+            frame.frame = Some(Box::new(f));
+            refresh(&mut frame);
+            let gid = frame.id;
+            *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = frame;
+            crate::layer_multi_cmds::check_group_depth(doc, "Add Frame to Layers")?;
+            *active = Some(gid);
+            Ok(gid)
+        })?;
+        crate::layer_multi_cmds::reselect(s, vec![gid], Some(gid));
+        return Ok(json!({"layer": gid.0, "frame": [frame_bounds.x0, frame_bounds.y0, frame_bounds.width(), frame_bounds.height()]}));
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
     // The frame is the next "Frame N", as an empty frame is, unless the caller names it (#17329).
     // A blank name is no name, as it is to the grouping; one that is not text is left for it to refuse.
     let mut grouping = p.clone();
+    // Size belongs to the outer frame, not to Group from Layers' command schema.
+    if let Some(params) = grouping.as_object_mut() {
+        params.remove("width");
+        params.remove("height");
+    }
     if p.get("name").is_none_or(|n| n.is_null() || n.as_str().is_some_and(|n| n.trim().is_empty())) {
         grouping["name"] = json!(st.doc.next_layer_name("Frame"));
     }
@@ -319,7 +362,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(st) = s.active_mut() {
                 st.history.purge_last();
             }
-            Ok(json!({"layer":id.0,"frame":[bounds.x0,bounds.y0,bounds.width(),bounds.height()]}))
+            Ok(json!({"layer":id.0,"frame":[frame_bounds.x0,frame_bounds.y0,frame_bounds.width(),frame_bounds.height()]}))
         }
         Err(e) => {
             // The group couldn't be framed: take the grouping back, leaving nothing to redo and
@@ -584,7 +627,13 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         CommandSpec {
             menu: &["Layer", "New"],
-            ..spec("layer.new.frameFromLayers", "Frame from Layers", r#"{"layer":id?,"name":str?}"#, frame_from_layers_enabled, frame_from_layers)
+            ..spec(
+                "layer.new.frameFromLayers",
+                "Frame from Layers",
+                r#"{"layer":id?,"name":str?,"width":px?,"height":px?}"#,
+                frame_from_layers_enabled,
+                frame_from_layers,
+            )
         },
         spec(
             "layer.frame.set",
@@ -623,6 +672,8 @@ mod from_layers_background_tests;
 mod from_layers_hidden_tests;
 #[cfg(test)]
 mod from_layers_names_tests;
+#[cfg(test)]
+mod from_layers_size_tests;
 #[cfg(test)]
 mod mode_tests;
 #[cfg(test)]
