@@ -27,14 +27,38 @@ fn session() -> Session {
     s
 }
 
-fn out_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("photocraft-comp-types-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A directory made for one export and removed when dropped, also when an assertion panics.
+struct OutDir(std::path::PathBuf);
+
+impl std::ops::Deref for OutDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
 }
 
-fn export(format: &str) -> (std::path::PathBuf, Vec<String>) {
+impl AsRef<std::path::Path> for OutDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for OutDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A fresh directory per call, so tests running at the same time never share files.
+fn out_dir(tag: &str) -> OutDir {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("photocraft-comp-types-{tag}-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    OutDir(dir)
+}
+
+fn export(format: &str) -> (OutDir, Vec<String>) {
     let dir = out_dir(format);
     let r = session().execute("file.export.layerCompsToFiles", json!({"dir": dir.to_string_lossy(), "format": format})).unwrap();
     let files = r["files"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
@@ -63,9 +87,8 @@ fn every_type_writes_one_file_per_comp_of_its_kind() {
         assert_eq!(files.len(), 2, "{format}");
         for f in &files {
             let bytes = std::fs::read(f).unwrap();
-            assert!(f.ends_with(&format!(".{ext}")) && bytes.starts_with(magic) || (format == "tiff" && bytes.starts_with(b"MM")), "{format}: {f}");
+            assert!(f.ends_with(&format!(".{ext}")) && (bytes.starts_with(magic) || (format == "tiff" && bytes.starts_with(b"MM"))), "{format}: {f}");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -75,7 +98,6 @@ fn targa_writes_a_tga_file_per_comp() {
         let (dir, files) = export(format);
         assert_eq!(files.len(), 2, "{format}");
         assert!(files.iter().all(|f| f.ends_with(".tga") && photocraft_io::import("x.tga", &std::fs::read(f).unwrap()).is_ok()), "{format}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -105,6 +127,5 @@ fn an_unknown_type_is_an_error_and_writes_nothing() {
         let r = session().execute("file.export.layerCompsToFiles", json!({"dir": dir.to_string_lossy(), "format": format}));
         assert!(r.is_err(), "{format:?} is refused");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{format:?} writes nothing");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
