@@ -4,7 +4,7 @@ use super::{
     Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
     from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, to_rgba,
 };
-use photocraft_algo::retouch::{local_blur3x3, luma, single_channel_midtones, sponge_rgb, tone_curve};
+use photocraft_algo::retouch::{PROTECT_DETAIL_STROKE, local_blur3x3, local_sharpen_stroke, luma, single_channel_midtones, sponge_rgb, tone_curve};
 use photocraft_color::{ColorMode, SampleType};
 
 // ---------------------------------------------------------------------------------------------
@@ -86,6 +86,79 @@ impl ProtectDetailShares {
         self.covered = Some((rect, cov));
         (share, fresh)
     }
+}
+
+/// The pixels of a Protect Detail stroke as they were before the dab that read them (#13040),
+/// kept in tiles and only where a dab has read.
+///
+/// A drag's dabs after the first read the difference to the blur from here and not from the
+/// working copy, so they add the same step instead of sharpening what the dabs before them
+/// already sharpened. That feedback is what raised the far side of a halo above its original
+/// level. A dab writes only inside the area it reads, so any pixel not read yet is still as the
+/// stroke found it, and each dab adds just the pixels of its own rectangle that are new.
+#[derive(Default)]
+struct StrokeSource {
+    tiles: std::collections::HashMap<(i32, i32), SourceTile>,
+}
+
+struct SourceTile {
+    data: Vec<f32>,
+    seen: Vec<bool>,
+    full: bool,
+}
+
+impl StrokeSource {
+    /// Remember the pixels of `work` inside `r` that no earlier dab has read.
+    fn absorb(&mut self, work: &Region, r: Rect) {
+        let n = work.ch;
+        for c in WorkTiles::coords(r) {
+            let tr = WorkTiles::tile_rect(c);
+            let part = r.intersect(&tr);
+            let tile = self.tiles.entry(c).or_insert_with(|| SourceTile {
+                data: vec![0.0; (WORK_TILE * WORK_TILE) as usize * n],
+                seen: vec![false; (WORK_TILE * WORK_TILE) as usize],
+                full: false,
+            });
+            if tile.full {
+                continue;
+            }
+            for y in part.y0..part.y1 {
+                for x in part.x0..part.x1 {
+                    let t = ((y - tr.y0) * WORK_TILE + (x - tr.x0)) as usize;
+                    if !tile.seen[t] {
+                        tile.seen[t] = true;
+                        tile.data[t * n..(t + 1) * n].copy_from_slice(work.px(x, y));
+                    }
+                }
+            }
+            tile.full = part == tr;
+        }
+    }
+
+    /// The pre-stroke pixels of `r`, which must have been absorbed.
+    fn read(&self, r: Rect, n: usize) -> Region {
+        let mut out = Region::new(r, n);
+        for c in WorkTiles::coords(r) {
+            let tr = WorkTiles::tile_rect(c);
+            let part = r.intersect(&tr);
+            let Some(tile) = self.tiles.get(&c) else { continue };
+            let w = part.width() as usize * n;
+            for y in part.y0..part.y1 {
+                let src = ((y - tr.y0) * WORK_TILE + (part.x0 - tr.x0)) as usize * n;
+                let dst = out.index(part.x0, y) * n;
+                out.data[dst..dst + w].copy_from_slice(&tile.data[src..src + w]);
+            }
+        }
+        out
+    }
+}
+
+/// Pixels a Protect Detail dab reads around its tip: the wide Gaussian of the drag rule
+/// ([`PROTECT_DETAIL_STROKE`]) reaches furthest, and a click reads less.
+const WIDE_HALO: i32 = (PROTECT_DETAIL_STROKE.wide_sigma * 3.0) as i32 + 1;
+
+fn grow(r: Rect, by: i32) -> Rect {
+    Rect::new(r.x0 - by, r.y0 - by, r.x1 + by, r.y1 + by)
 }
 
 /// Apply an RGB colour transform `f(rgb, strength)` to each covered pixel of a dab (through straight
@@ -345,7 +418,7 @@ impl DabTool {
     fn neighborhood(&self) -> DabNeighborhood {
         match self {
             // Protect Detail sharpens against its own, wider Gaussian (#12938).
-            Self::Focus { sharpen: true, protect: true, .. } => DabNeighborhood::Halo((photocraft_algo::retouch::PROTECT_DETAIL_SIGMA * 3.0).ceil() as i32 + 1),
+            Self::Focus { sharpen: true, protect: true, .. } => DabNeighborhood::Halo(WIDE_HALO),
             // Blur's 3x3 step reads one pixel around the dab (#12640).
             Self::Focus { sharpen: false, .. } => DabNeighborhood::Halo(1),
             Self::Focus { sigma, .. } => DabNeighborhood::Halo((sigma * 3.0).ceil() as i32 + 1),
@@ -394,6 +467,9 @@ impl DabTool {
                 // layers keep their alpha as before.
                 let keep_alpha = if sharpen && fmt.sample != SampleType::U8 { a } else { None };
                 let mut shares = ProtectDetailShares::default();
+                let mut source = StrokeSource::default();
+                // Dabs of this stroke that sharpened: the first is a click's dab, unchanged.
+                let mut dabs = 0usize;
                 Box::new(move |work, fp| {
                     let r = fp.rect.intersect(&work.rect);
                     let (share, fresh) = if sharpen && protect { shares.next(fp) } else { (1.0, Vec::new()) };
@@ -402,8 +478,22 @@ impl DabTool {
                     }
                     let fresh_at = |x: i32, y: i32| fresh[(y - fp.rect.y0) as usize * fp.rect.width() as usize + (x - fp.rect.x0) as usize];
                     let (w, h, n) = (work.width(), work.height(), work.ch);
-                    let win = ((r.x0 - work.rect.x0) as usize, (r.y0 - work.rect.y0) as usize, (r.x1 - work.rect.x0) as usize, (r.y1 - work.rect.y0) as usize);
-                    let out = local_sharpen(&work.data, w, h, n, a, win, 1.0, protect);
+                    // Protect Detail: the first dab is today's (a click keeps its output); the dabs
+                    // after it add the stroke rule's step from the pixels the stroke found (#13040).
+                    let later = sharpen && protect && dabs > 0;
+                    let (base, win_rect) = if sharpen && protect {
+                        let read = grow(r, WIDE_HALO).intersect(&work.rect);
+                        source.absorb(work, read);
+                        dabs += 1;
+                        if later { (Some(source.read(read, n)), read) } else { (None, work.rect) }
+                    } else {
+                        (None, work.rect)
+                    };
+                    let win = ((r.x0 - win_rect.x0) as usize, (r.y0 - win_rect.y0) as usize, (r.x1 - win_rect.x0) as usize, (r.y1 - win_rect.y0) as usize);
+                    let out = match &base {
+                        Some(b) => local_sharpen_stroke(&b.data, b.width(), b.height(), n, a, win, 1.0, &PROTECT_DETAIL_STROKE),
+                        None => local_sharpen(&work.data, w, h, n, a, win, 1.0, protect),
+                    };
                     let rw = r.width() as usize;
                     // Row-parallel, like the blur itself (#5426).
                     let (wx0, wy0) = (work.rect.x0, work.rect.y0);
@@ -426,7 +516,11 @@ impl DabTool {
                             let px = &mut line[i..i + n];
                             for c in 0..n {
                                 if Some(c) != keep_alpha {
-                                    px[c] += (out[o + c] - px[c]) * k;
+                                    // Later Protect Detail dabs add the step from the pre-stroke value.
+                                    match &base {
+                                        Some(b) => px[c] += (out[o + c] - b.px(x, y)[c]) * k,
+                                        None => px[c] += (out[o + c] - px[c]) * k,
+                                    }
                                 }
                             }
                         }
@@ -1001,3 +1095,7 @@ mod burn_32bit_linear_tests;
 #[cfg(test)]
 #[path = "blur_dab_kernel_tests.rs"]
 mod blur_dab_kernel_tests;
+
+#[cfg(test)]
+#[path = "sharpen_protect_detail_drag_tests.rs"]
+mod sharpen_protect_detail_drag_tests;
