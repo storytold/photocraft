@@ -12,7 +12,7 @@ use crate::canvas::testing;
 fn transforming() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 600, "height": 400, "background": "white"})).unwrap();
-    app.run("layer.new", json!({})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
     app.run("select.rect", json!({"x": 100, "y": 100, "width": 200, "height": 120})).unwrap();
     app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
     app.run("select.deselect", json!({})).unwrap();
@@ -61,4 +61,28 @@ fn ctrl_held_while_moving_onto_a_corner_shows_distort() {
     testing::move_to(&mut app, [100.0, 100.0], Modifiers::COMMAND);
     let c = cursor(&app);
     assert!(distort(&c), "{c:?}");
+}
+
+/// The window's own route: a Ctrl/Cmd press reaches egui as a bare `ModifiersChanged`, with no
+/// pointer event and no key event, as the platform layer sends it.
+#[test]
+fn a_bare_modifier_change_from_the_window_shows_distort() {
+    let app = transforming();
+    let ctx = app.ctx().clone();
+    let mut h = egui_kittest::Harness::builder().with_context(ctx).with_size(egui::vec2(1000.0, 800.0)).build_ui_state(
+        |ui, app: &mut Box<PhotocraftApp>| {
+            egui::CentralPanel::default().show(ui, |ui| testing::document_area(app, ui));
+        },
+        app,
+    );
+    h.run_steps(4);
+    let pos = testing::to_screen(h.state_mut(), [100.0, 100.0]);
+    h.hover_at(pos);
+    h.run_steps(3);
+    let plain = cursor(h.state());
+    assert!(!distort(&plain), "plain: {plain:?}");
+    h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+    h.run_steps(3);
+    let held = cursor(h.state());
+    assert!(distort(&held), "after a bare Ctrl/Cmd: {held:?}");
 }
