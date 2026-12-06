@@ -200,3 +200,15 @@ fn a_refused_replace_starts_no_edit() {
     assert_eq!(history(&app), before);
     assert_eq!(family(&app, first), MISSING);
 }
+
+#[test]
+fn manage_after_switching_documents_does_not_list_the_other_documents_fonts() {
+    let (mut app, _, _) = app();
+    click(&mut app, ON_FIRST);
+    // Another document becomes active while the alert is up: Manage was asked about the first one.
+    app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
+    app.sync_views();
+    answer(&mut app, "alternate");
+    assert!(alerts::alerts(&app).is_empty(), "no list of the active document's fonts for the clicked document's question");
+    assert!(app.ui.text_edit.is_none());
+}
