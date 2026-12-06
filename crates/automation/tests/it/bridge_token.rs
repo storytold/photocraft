@@ -28,14 +28,15 @@ enum Impostor {
 /// closes or goes quiet), answering as `kind`.
 async fn impostor(listener: TcpListener, kind: Impostor) -> Vec<String> {
     let mut lines = Vec::new();
-    let Ok(Ok((socket, _))) = tokio::time::timeout(Duration::from_millis(500), listener.accept()).await else {
+    let Ok(Ok((socket, _))) = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await else {
         return lines;
     };
     let (read, mut write) = socket.into_split();
     let mut reader = BufReader::new(read);
     loop {
         let mut line = String::new();
-        match tokio::time::timeout(Duration::from_millis(250), reader.read_line(&mut line)).await {
+        let wait = if lines.is_empty() { Duration::from_secs(2) } else { Duration::from_millis(250) };
+        match tokio::time::timeout(wait, reader.read_line(&mut line)).await {
             Ok(Ok(n)) if n > 0 => {}
             _ => return lines,
         }
