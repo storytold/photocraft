@@ -118,8 +118,8 @@ fn paint_change(paint: &craft::color_ui::ui::Paint, gradient: &Fill) -> Option<P
 }
 
 /// Applies a paint change to the tool defaults; false when the engine refused it.
-fn apply_tool_paint(app: &mut PhotocraftApp, stroke: bool, change: &PaintChange) -> bool {
-    match set_tool_paint(app, stroke, change.clone()) {
+fn apply_tool_paint(app: &mut PhotocraftApp, stroke: bool, change: &PaintChange, inks: Option<[f32; 4]>) -> bool {
+    match set_tool_paint_with_inks(app, stroke, change.clone(), inks) {
         Ok(()) => true,
         Err(e) => {
             app.ui.status = e;
@@ -130,13 +130,13 @@ fn apply_tool_paint(app: &mut PhotocraftApp, stroke: bool, change: &PaintChange)
 }
 
 /// The `shape.edit` parameters for a paint change of the fill or the stroke (`width` the stroke width in force).
-fn paint_edit(stroke: bool, change: &PaintChange, width: f32) -> Value {
+fn paint_edit(stroke: bool, change: &PaintChange, width: f32, inks: Option<[f32; 4]>) -> Value {
     match (stroke, change) {
         (false, PaintChange::None) => json!({"fill": null}),
-        (false, PaintChange::Color(c)) => json!({"fill": c}),
+        (false, PaintChange::Color(c)) => json!({"fill": crate::shape_paint_ui::solid_param(*c, inks)}),
         (false, PaintChange::Gradient(g)) => json!({"fill": paint_param(g)}),
         (true, PaintChange::None) => json!({"stroke": null}),
-        (true, PaintChange::Color(c)) => json!({"stroke": {"color": c, "width": enabled_stroke_width(width)}}),
+        (true, PaintChange::Color(c)) => json!({"stroke": {"color": crate::shape_paint_ui::solid_param(*c, inks), "width": enabled_stroke_width(width)}}),
         (true, PaintChange::Gradient(g)) => json!({"stroke": {"color": paint_param(g), "width": enabled_stroke_width(width)}}),
     }
 }
@@ -387,6 +387,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let groups = ShapeGradients::groups_of(&app.session.presets().gradients, fg, bg);
     let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg, bg };
     let current = [fill.clone(), stroke.as_ref().map(|s| s.paint.clone())];
+    let cmyk_document = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk);
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
     let out = ShapeBar::new(kind, &settings, &appearance, ppi)
@@ -397,6 +398,7 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         .chips(|which, chip, chip_ui| decorate_chip(chip, which, &mut library, chip_ui))
         .show(ui);
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
+    let inks = library.inks(cmyk_document);
     let line_size_alert = line_size_fields(app, ui, tool, target.as_ref());
     tool_extras(app, ui, tool);
 
@@ -415,15 +417,15 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
         match change {
             ShapeChange::Fill(p) => {
                 if let Some(pc) = paint_change(p, &fill_gradient) {
-                    applied = apply_tool_paint(app, false, &pc);
-                    edit = Some(paint_edit(false, &pc, width));
+                    applied = apply_tool_paint(app, false, &pc, inks[0].filter(|_| committed));
+                    edit = Some(paint_edit(false, &pc, width, inks[0].filter(|_| committed)));
                     picked = Some((false, pc));
                 }
             }
             ShapeChange::Stroke { paint: p, .. } => {
                 if let Some(pc) = paint_change(p, &stroke_gradient) {
-                    applied = apply_tool_paint(app, true, &pc);
-                    edit = Some(paint_edit(true, &pc, width));
+                    applied = apply_tool_paint(app, true, &pc, inks[1].filter(|_| committed));
+                    edit = Some(paint_edit(true, &pc, width, inks[1].filter(|_| committed)));
                     picked = Some((true, pc));
                 }
             }
@@ -546,6 +548,7 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let groups = ShapeGradients::groups_of(&app.session.presets().gradients, fg, bg);
     let gradients = ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg, bg };
     let current = [fill.clone(), stroke.as_ref().map(|s| s.paint.clone())];
+    let cmyk_document = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk);
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
     let words = Env::of(ui).words::<ShapeWords>();
@@ -568,6 +571,7 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (fill_gradient, stroke_gradient) = (library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke));
     let mut recent: Option<[f32; 3]> = None;
     let mut remembered: Vec<Fill> = Vec::new();
+    let inks = library.inks(cmyk_document);
     for (is_stroke, gradient, out) in [(false, fill_gradient, fill_out.inner), (true, stroke_gradient, stroke_out.inner)] {
         let Some(out) = out else { continue };
         let which = if is_stroke { ShapePaint::Stroke } else { ShapePaint::Fill };
@@ -579,7 +583,8 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 continue;
             }
             let Some(change) = paint_change(paint, &gradient) else { continue };
-            let applied = apply_tool_paint(app, is_stroke, &change);
+            let original = inks[usize::from(is_stroke)].filter(|_| !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }));
+            let applied = apply_tool_paint(app, is_stroke, &change, original);
             if applied && !matches!(event, EditEvent::Update { .. } | EditEvent::Cancel { .. }) {
                 match &change {
                     PaintChange::Color(c) => recent = Some([c[0], c[1], c[2]]),
@@ -607,6 +612,7 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// Tool-bar paint changes affect the next shape; Properties edits the selected shape instead.
+#[cfg(test)]
 pub(crate) fn set_tool_paint(app: &mut PhotocraftApp, stroke: bool, change: PaintChange) -> Result<(), String> {
     set_tool_paint_with_inks(app, stroke, change, None)
 }

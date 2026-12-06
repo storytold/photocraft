@@ -118,10 +118,10 @@ fn pick_kind(h: &mut Harness<'_, Box<PhotocraftApp>>, label: &str, kind: &str) {
     h.run_steps(2);
 }
 
-/// Clicks the popover's swatch `name`: a list item labelled "<name>, <hex>" in the Swatches list. The list is the Solid
+/// Clicks the popover's swatch `name`: a list item labelled "<name>, <color value>" in the Swatches list. The list is the Solid
 /// paint's, and a group's rows show once its header is open (the group named by the swatch's first word).
 fn click_swatch(h: &mut Harness<'_, Box<PhotocraftApp>>, name: &str) {
-    let prefix = format!("{name}, #");
+    let prefix = format!("{name}, ");
     let found = |h: &Harness<'_, Box<PhotocraftApp>>| {
         h.query_all_by_role(egui::accesskit::Role::ListItem).any(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.starts_with(&prefix)))
     };
@@ -828,4 +828,35 @@ fn properties_fill_eyedropper_applies_the_sampled_colour() {
     h.run_steps(6);
     let [r, g, b, _] = shape(h.state()).fill.as_ref().and_then(color_of).expect("a solid fill");
     assert!((r - 1.0).abs() < 0.01 && (g - 136.0 / 255.0).abs() < 0.01 && b < 0.01, "the sampled orange is the fill, got {r} {g} {b}");
+}
+
+#[test]
+fn cmyk_library_swatches_keep_shape_fill_and_stroke_inks() {
+    let fill = [0.81, 0.13, 0.04, 0.02];
+    let stroke = [0.06, 0.83, 0.19, 0.03];
+    for properties in [false, true] {
+        let mut app = app("cmyk", 8);
+        app.run("swatches.newGroup", json!({"name": "Inks"})).unwrap();
+        app.run("swatches.moveGroup", json!({"group": "Inks", "to": 0})).unwrap();
+        for (name, values) in [("Inks Fill", fill), ("Inks Stroke", stroke)] {
+            app.run("swatches.add", json!({"group": "Inks", "name": name, "color": {"model": "cmyk", "values": values.map(|v| v * 100.0)}})).unwrap();
+        }
+        app.run("shape.create", json!({"rect": [20, 20, 80, 60], "fill": [0.2, 0.4, 0.6, 0.5], "stroke": {"width": 5, "color": "#ee3355"}})).unwrap();
+        let mut h = harness(app, properties);
+        chip(&h, if properties { "Fill" } else { "Fill color" }).click();
+        h.run_steps(4);
+        click_swatch(&mut h, "Inks Fill");
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        chip(&h, "Stroke").click();
+        h.run_steps(4);
+        click_swatch(&mut h, "Inks Stroke");
+        let sh = shape(h.state());
+        for (paint, expected, alpha) in [(sh.fill.as_ref().unwrap(), fill, 0.5), (&sh.stroke.as_ref().unwrap().paint, stroke, 1.0)] {
+            let Fill::Solid(color) = paint else { panic!("expected a solid swatch") };
+            assert_eq!(color.mode, photocraft_doc::ColorMode::Cmyk);
+            assert!(color.c.iter().zip(expected).all(|(actual, expected)| (actual - expected).abs() < 1e-6));
+            assert_eq!(color.alpha, alpha);
+        }
+    }
 }
