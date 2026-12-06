@@ -54,6 +54,8 @@ fn adjustment_layers_distinguish_content_masks_and_hidden_masks() {
     app.run("channel.target.composite", json!({})).unwrap();
     assert!(!app.ui.mask_target);
     assert_refused(&mut app, CONTENT);
+    app.run("channel.target", json!({"channel": "Red"})).unwrap();
+    assert_refused(&mut app, CONTENT);
 
     select_mask(&mut app);
     assert_refused(&mut app, COMPOSITE);
@@ -68,9 +70,17 @@ fn groups_distinguish_the_composite_and_mask() {
     app.run("layer.new.group", json!({})).unwrap();
     assert_refused(&mut app, GROUP);
 
+    app.run("channel.target", json!({"channel": "Red"})).unwrap();
+    assert_refused(&mut app, GROUP);
+    app.run("channel.target.composite", json!({})).unwrap();
+
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
     select_mask(&mut app);
     assert_refused(&mut app, COMPOSITE);
+
+    hide_layer(&mut app);
+    app.run("channel.target", json!({"channel": "Red"})).unwrap();
+    assert_refused(&mut app, HIDDEN);
 }
 
 #[test]
