@@ -141,6 +141,30 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn path_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).map(str::to_string);
+    // `"name": "layer"` with a `layer`: that layer's vector mask (#13291). A shape layer's own
+    // path is never deleted here. Without a `layer`, "layer" is a saved path's name as ever.
+    if name.as_deref() == Some("layer")
+        && let Some(layer) = p.get("layer")
+    {
+        if !layer.is_u64() {
+            return Err(bad("path.delete", "`layer` must be a layer id"));
+        }
+        let id = layer_id(s, p)?;
+        // Symmetry's `layer` source resolves the active shape path first, otherwise its vector
+        // mask. Only deleting the active non-shape mask removes that current source.
+        let symmetry = s
+            .active()
+            .filter(|st| st.active_layer == Some(id))
+            .and_then(|st| st.doc.layer(id))
+            .filter(|layer| !matches!(&layer.content, LayerContent::Shape(_)))
+            .and_then(|_| crate::symmetry_cmds::symmetry_before_path_delete(s, "layer"));
+        s.edit("Delete Path", |doc, _| {
+            let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            l.vector_mask.take().map(|_| ()).ok_or_else(|| EngineError::Other("layer has no vector mask".into()))
+        })?;
+        crate::symmetry_cmds::path_deleted(s, symmetry);
+        return Ok(Value::Null);
+    }
     // Deleting the path that painting symmetry mirrors across leaves symmetry off (#17384). The
     // work path answers to "work", "" and "Work Path", while symmetry stores it as "work".
     let deleted = name.as_deref().unwrap_or("work");
