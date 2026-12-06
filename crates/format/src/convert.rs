@@ -249,6 +249,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
     Ok(DocM {
         id: d.id.0,
         name: d.name.clone(),
+        committed_recovery: None,
         size: d.size,
         resolution_dpi: d.resolution_dpi,
         mode: d.mode,

@@ -7010,6 +7010,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "ttf-parser",
+ "winapi-util",
  "zune-core",
  "zune-jpegxl",
 ]
@@ -7153,6 +7154,7 @@ name = "photocraft-ui-egui"
 version = "0.24.1"
 dependencies = [
  "base64 0.23.1",
+ "blake3",
  "chrono",
  "core-graphics",
  "craft",
