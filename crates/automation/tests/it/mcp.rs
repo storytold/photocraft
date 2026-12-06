@@ -105,7 +105,12 @@ async fn lists_expected_tools() {
     }
     let info = client.peer_info().expect("server info");
     assert_eq!(info.server_info.as_ref().unwrap().name, "photocraft");
-    assert!(info.instructions.as_ref().is_some_and(|i| i.contains("command_list")));
+    let instructions = info.instructions.as_deref().expect("initialization instructions");
+    assert!(instructions.contains("command_list"));
+    assert!(!instructions.contains("one history step per command"));
+    assert!(instructions.contains("Inspect the actual history with doc_inspect before undoing edits or recovering from a failed batch"));
+    assert!(instructions.contains("edit.undo once per undoable history entry added, not once per command"));
+    assert!(instructions.contains("Undo does not roll back files written to disk"));
     client.cancel().await.unwrap();
 }
 
@@ -243,6 +248,20 @@ async fn tool_schemas_pass_strict_validators() {
     }
     let step = &schema("command_batch")["properties"]["steps"]["items"];
     assert!(step["properties"]["id"]["description"].as_str().is_some_and(|d| d.contains("layer.new.layer")), "{step}");
+    let export = schema("doc_export");
+    let save = schema("doc_save");
+    assert_eq!(export["required"], json!(["path"]));
+    assert!(!save["required"].as_array().into_iter().flatten().any(|field| field == "path"));
+    assert_eq!(export["properties"]["path"]["type"], "string");
+    assert!(export["properties"]["path"]["description"].as_str().is_some_and(|d| d.contains("automation write root")));
+    assert_eq!(export["additionalProperties"], false);
+    assert_eq!(save["additionalProperties"], false);
+    let options = |schema: &Value| {
+        let mut properties = schema["properties"].as_object().unwrap().clone();
+        properties.remove("path");
+        properties
+    };
+    assert_eq!(options(&export), options(&save));
     client.cancel().await.unwrap();
 }
 
