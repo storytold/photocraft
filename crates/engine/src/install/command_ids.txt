@@ -540,6 +540,7 @@ type.resolveMissingFonts
 type.pasteLoremIpsum
 type.saveDefaultTypeStyles
 type.loadDefaultTypeStyles
+type.resetCharacter
 type.openType.stylisticSets.set1
 type.openType.stylisticSets.set2
 type.openType.stylisticSets.set3
@@ -950,7 +951,6 @@ file.printOneCopy
 file.package
 file.export.pathsToIllustrator
 edit.installedProfiles
-edit.importProfile
 layer.selectInRect
 move.showPreviousLayerBoundary
 move.showNextLayerBoundary
