@@ -1,5 +1,5 @@
 use super::*;
-use crate::selection::{Region, combine_region, mask_from_surface, surface_from_masks};
+use crate::selection::{Region, combine, combine_region, mask_from_surface, surface_from_masks};
 use photocraft_color::{ColorMode, SampleType};
 
 const MODES: [SelectionMode; 4] = [SelectionMode::Replace, SelectionMode::Add, SelectionMode::Subtract, SelectionMode::Intersect];
@@ -206,5 +206,47 @@ fn gray8_combining_release_comparison() {
                 println!("{case} {mode:?} band={band}: old={:.2}ms new={:.2}ms speedup={:.2}x exact=true", medians[0], medians[1], medians[0] / medians[1]);
             }
         }
+    }
+}
+
+/// A band no machine has the memory for is an error in every mode and for every kind of earlier
+/// selection, not an abort and not a half-built selection (#13052).
+#[test]
+fn a_band_that_cannot_be_had_is_an_error_not_an_abort() {
+    use crate::selection::try_combine_band;
+    let band = Rect::new(-1_500_000_000, -1_500_000_000, 1_500_000_000, 1_500_000_000);
+    let mut grey = Surface::new(PixelFormat::GRAY8);
+    grey.fill_rect(Rect::new(10, 10, 60, 40), &[1.0]);
+    let mut unusual = Surface::new(PixelFormat::GRAY8.with_sample(SampleType::F32));
+    unusual.fill_rect(Rect::new(10, 10, 60, 40), &[1.0]);
+    for old in [None, Some(&grey), Some(&unusual)] {
+        for mode in MODES {
+            let got = try_combine_band(old, &[], band, mode);
+            if old.is_none() && matches!(mode, SelectionMode::Subtract | SelectionMode::Intersect) {
+                // Nothing to subtract from or intersect with: nothing is built.
+                assert_eq!(got, Ok(None), "{mode:?}");
+                continue;
+            }
+            assert!(
+                matches!(got, Err(AllocationError::NotEnoughMemory { .. } | AllocationError::SizeOverflow)),
+                "{mode:?} with {}: {:?}",
+                old.map_or("no selection", |s| if s.format() == PixelFormat::GRAY8 { "an 8-bit grey one" } else { "an unusual one" }),
+                got.map(|s| s.map(|s| s.tile_count()))
+            );
+        }
+    }
+    assert_eq!(grey.content_bounds(), Rect::new(10, 10, 60, 40), "the earlier selection is untouched");
+}
+
+/// The fallible entry point gives what the aborting one gives when the memory is there.
+#[test]
+fn the_fallible_band_matches_the_aborting_one() {
+    use crate::selection::try_combine_band;
+    let band = Rect::new(-300, -20, 400, 90);
+    let mask: Vec<f32> = (0..band.width() * band.height()).map(|i| (i % 7) as f32 / 6.0).collect();
+    let mut grey = Surface::new(PixelFormat::GRAY8);
+    grey.fill_rect(Rect::new(-500, 10, 100, 60), &[0.6]);
+    for mode in MODES {
+        assert_eq!(try_combine_band(Some(&grey), &mask, band, mode), Ok(combine_band(Some(&grey), &mask, band, mode)), "{mode:?}");
     }
 }
