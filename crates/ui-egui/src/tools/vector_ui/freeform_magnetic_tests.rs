@@ -820,6 +820,32 @@ fn switching_tools_drops_an_open_trace_even_after_the_magnetic_box_goes_off_unde
     assert!(app.session.active().unwrap().doc.work_path.is_none(), "and it left no path behind");
 }
 
+/// The menu gate reads the trace, not the checkbox: under an open trace the box can go off, and the
+/// trace still runs between its clicks, so it still keeps the path menu away. The same gate on the
+/// other side: the box coming on under a freehand trace must not hide the menu of a trace that never
+/// fastened by itself.
+#[test]
+fn the_right_click_menu_gate_follows_the_trace_and_not_the_magnetic_box() {
+    let make: fn() -> Box<PhotocraftApp> = app;
+    let mut app = make();
+    app.ui.tool_options.freeform_magnetic_on = true;
+    traced_along(&mut app, &[[140.0, 92.0], [200.0, 92.0], [260.0, 92.0]], 1.0);
+    crate::canvas::testing::control(&mut app, "ui.set", json!({"freeformMagnetic": false}));
+    assert!(app.canvas_tools.vector.freeform.draft.is_open(), "the trace is still open between its clicks");
+    crate::canvas::testing::secondary_click(&mut app, [260.0, 92.0], Modifiers::NONE);
+    let opened = app.ui.canvas_tool_menu.as_ref().map(|m| m.tool);
+    assert!(opened.is_none(), "a trace that runs between its clicks keeps the menu closed, box or no box: {opened:?}");
+    assert!(app.canvas_tools.vector.freeform.draft.is_open(), "and the trace goes on");
+    let mut held = make();
+    let first = [140.0, 92.0];
+    tool_event(&mut held, ToolEvent::Down { x: first[0], y: first[1], pressure: 1.0 }, Modifiers::NONE);
+    drag(&mut held, &[[170.0, 92.0], [200.0, 92.0]], 1.0, Modifiers::NONE);
+    crate::canvas::testing::control(&mut held, "ui.set", json!({"freeformMagnetic": true}));
+    crate::canvas::testing::secondary_click(&mut held, [200.0, 92.0], Modifiers::NONE);
+    let opened = held.ui.canvas_tool_menu.as_ref().map(|m| m.tool);
+    assert_eq!(opened, Some(Tool::FreeformPen), "the box turning on under a freehand trace does not hide its path menu: {opened:?}");
+}
+
 /// A retract under a standing pointer, ended by Enter: the trace's live end must go back with the
 /// fastening it sits on, or Enter puts the point the user deleted in again as the end anchor while
 /// the pointer has not moved.

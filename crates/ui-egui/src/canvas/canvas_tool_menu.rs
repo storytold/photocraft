@@ -1066,10 +1066,11 @@ pub fn applies(tool: Tool) -> bool {
 /// document doesn't count, and neither does an ⌥-drag's freehand segment (not measured). The Freeform
 /// Pen's Magnetic trace follows the same rule while the trace is open (#12693) — its fastening points
 /// lay themselves down between clicks, so a held press says nothing about it; the trace itself does.
-/// The same tool with Magnetic off keeps opening the path menu of #12837.
+/// The same tool with Magnetic off keeps opening the path menu of #12837. The trace, not the checkbox,
+/// is what the gate reads: the box can go off or on under an open trace, while the trace keeps the
+/// click-a-vertex rules it began with (the tool's own `magnetic_trace_open`).
 pub fn magnetic_drawing(app: &PhotocraftApp) -> bool {
-    app.canvas_tools.selection.outline_open()
-        || (app.ui.tool == Tool::FreeformPen && app.ui.tool_options.freeform_magnetic_on && app.canvas_tools.vector.freeform.draft.is_open())
+    app.canvas_tools.selection.outline_open() || (app.ui.tool == Tool::FreeformPen && app.canvas_tools.vector.freeform.magnetic_trace_open())
 }
 
 /// Tools whose canvas right-click opens the path menu ([`PEN_MENU`]): the Pen, and the Path
