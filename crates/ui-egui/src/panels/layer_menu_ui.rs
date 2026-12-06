@@ -57,6 +57,12 @@ pub(crate) fn hidden_while_off(id: &str) -> bool {
     id == "layer.pasteShapeAttributes"
 }
 
+/// Entries a single layer's name menu keeps, greyed, while their command is off, where every other entry that cannot run
+/// is left out (#18482): the reference lists Mask All Objects on the Background row as well (#18483).
+pub(crate) fn listed_while_off(id: &str) -> bool {
+    id == "layer.maskAllObjects"
+}
+
 /// The untranslated label of a layer row that names one layer or several: Duplicate, Delete and
 /// Rasterize act on every selected layer, so with several selected (`multi`) they read in the
 /// plural, as in Photoshop. `None` for other commands. Shared by this menu and the canvas tools'
@@ -234,10 +240,31 @@ pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bo
     background && !multi && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel)
 }
 
+/// Frame, artboard and video rows were not measured for the common entries (#18483); they keep today's menu.
+fn keeps_today_common_menu(l: &Layer) -> bool {
+    l.artboard().is_some() || l.frame.is_some() || l.video.is_some()
+}
+
+/// Mask All Objects closes the smart object block of pixel, smart object, adjustment and Background rows, set off from
+/// Rasterize Layer (#18483).
+fn mask_all_objects(v: &mut Vec<Entry>, offered: bool) {
+    if offered {
+        v.push(Some((tl!("Mask All Objects"), "layer.maskAllObjects")));
+        v.push(None);
+    }
+}
+
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
 pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
+    // #18483: single rows (except frames, artboards and video) gain New Layer/Group, Collapse All
+    // Groups, New Artboard, Lock/Hide and (on some kinds) Mask All Objects.
+    let common = !multi && !keeps_today_common_menu(l);
     let mut v: Vec<Entry> = vec![Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions"))];
     v.push(None);
+    if common {
+        v.push(Some((tl!("New Layer…"), "layer.new.layer")));
+        v.push(Some((tl!("New Group…"), "layer.new.group")));
+    }
     for id in ["layer.duplicate", "layer.delete"] {
         if let Some(label) = layer_count_label(id, multi) {
             v.push(Some((tl!(label), id)));
@@ -246,16 +273,22 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     // Groups the clicked layer, or the whole selection when several layers are selected, after
     // Photoshop's New Group dialog.
     v.push(Some((tl!("Group from Layers…"), "layer.new.groupFromLayers")));
+    if common {
+        v.push(Some((tl!("Collapse All Groups"), COLLAPSE_ALL)));
+    }
     v.push(None);
     v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
     v.push(Some((tl!("Export As…"), "layer.exportAs")));
     v.push(None);
     // A group's row leads the artboard block with New Artboard and Artboard from Group (#14566); the
-    // right-click selected the row, so both act on the clicked group. Artboards, frames and a
+    // right-click selected the row, so both act on the clicked group. Other measured single rows
+    // get New Artboard… before Artboard from Layers… (#18483). Artboards, frames, video and a
     // multi-selection keep the block as it was.
-    if !multi && l.is_group() && l.artboard().is_none() && l.frame.is_none() {
+    if !multi && l.is_group() && l.artboard().is_none() && l.frame.is_none() && l.video.is_none() {
         v.push(Some((tl!("New Artboard"), "layer.new.artboard")));
         v.push(Some((tl!("Artboard from Group"), "layer.new.artboardFromGroup")));
+    } else if common && !l.is_group() {
+        v.push(Some((tl!("New Artboard…"), "layer.new.artboard")));
     }
     v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
     v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
@@ -277,15 +310,24 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
             LayerContent::Text(_) => {}
             LayerContent::Shape(_) => v.push(Some(("Rasterize Layer", "layer.rasterize.shape"))),
             LayerContent::Smart(_) => {
+                // After Convert to Smart Object: New Smart Object via Copy, then the edit/replace
+                // block, Export Contents…, Convert to Linked…, Convert to Layers (#18485).
+                v.push(Some((tl!("New Smart Object via Copy"), "layer.smartObjects.newSmartObjectViaCopy")));
                 v.push(Some((tl!("Edit Contents"), "layer.smartObjects.editContents")));
                 v.push(Some((tl!("Reset Transform"), "layer.smartObjects.resetTransform")));
                 v.push(Some((tl!("Replace Contents…"), "layer.smartObjects.replaceContents")));
                 v.push(Some((tl!("Relink to File…"), "layer.smartObjects.relinkToFile")));
+                v.push(Some((tl!("Export Contents…"), "layer.smartObjects.exportContents")));
+                v.push(Some((tl!("Convert to Linked…"), "layer.smartObjects.convertToLinked")));
                 v.push(Some((tl!("Convert to Layers"), "layer.smartObjects.convertToLayers")));
+                mask_all_objects(&mut v, common);
                 v.push(Some(("Rasterize Layer", "layer.rasterize.smartObject")));
             }
             LayerContent::Fill(_) => v.push(Some(("Rasterize Layer", "layer.rasterize.fillContent"))),
-            _ => v.push(Some(("Rasterize Layer", "layer.rasterize.layer"))),
+            content => {
+                mask_all_objects(&mut v, common && matches!(content, LayerContent::Raster(_) | LayerContent::Adjustment(_)));
+                v.push(Some(("Rasterize Layer", "layer.rasterize.layer")));
+            }
         }
     }
     // Photoshop offers it under Rasterize Layer for a layer with a style (it bakes the effects).
@@ -350,6 +392,13 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     }
     v.push(Some((tl!("Merge Visible"), "layer.mergeVisible")));
     v.push(Some((tl!("Flatten Image"), "layer.flattenImage")));
+    // Lock Layers…, Rename Layer… and Hide (Show) Layers form one block (#18483); other rows get Rename from the panel.
+    if common {
+        v.push(None);
+        v.push(Some((tl!("Lock Layers…"), "layer.lockLayers")));
+        v.push(Some((tl!("Rename Layer…"), RENAME)));
+        v.push(Some((if l.visible { tl!("Hide Layers") } else { tl!("Show Layers") }, if l.visible { "layer.hideLayers" } else { "layer.showLayers" })));
+    }
     v
 }
 
@@ -419,3 +468,11 @@ mod layers_multi_row_menu_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_copy_shape_attributes_tests.rs"]
 mod layers_row_menu_copy_shape_attributes_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_common_entries_tests.rs"]
+mod layers_row_menu_common_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_smart_object_entries_tests.rs"]
+mod layers_row_menu_smart_object_entries_tests;

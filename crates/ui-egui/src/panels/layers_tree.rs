@@ -16,7 +16,7 @@ use craft::layers::ui::tree::{
 };
 use craft::theme::LabelColor as UiLabel;
 use craft::ui::contract::{Entry, MemoProps, PlainData, ReorderMove, Tracked};
-use craft::ui::list::{ThumbAspect, ThumbSize};
+use craft::ui::list::{LabelUnderline, ThumbAspect, ThumbSize};
 use craft::ui::menu::MenuRow;
 use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource, thumb_image};
@@ -371,6 +371,15 @@ impl LayerTree for PhotoLayers {
         info.background = doc.is_background(l.id);
         info.renamable = !info.background;
         info.clipped = l.clipped;
+        // A clipping base, an unclipped layer with the layer directly above it clipped, has its name underlined (#20352).
+        let siblings: &[Layer] = match index.parent(*id) {
+            Some(p) => self.layer(&p).and_then(Layer::children).unwrap_or_default(),
+            None => &doc.layers,
+        };
+        let above = siblings.iter().position(|s| s.id == *id).and_then(|i| siblings.get(i + 1));
+        if !l.clipped && above.is_some_and(|a| a.clipped) {
+            info.underline = LabelUnderline::Solid;
+        }
         info.linked = l.link_group.is_some();
         info.blend_key = l.blend.key().to_string();
         info.blend_label = (!matches!(l.blend, BlendMode::Normal | BlendMode::PassThrough)).then(|| tl!(l.blend.label()).to_string());
@@ -596,7 +605,12 @@ impl LayerTree for PhotoLayers {
 
     fn label_colors_in_menu(&self, target: &MenuTarget<LayerId>) -> bool {
         match menu_kind(self, target) {
-            MenuKind::Layer(id) => !crate::layer_menu_ui::short_background_menu(self.doc().mode, self.doc().is_background(id), target.on_selection),
+            MenuKind::Layer(id) => {
+                let background = self.doc().is_background(id);
+                // A Background's name menu has no colour rows (#18482); its thumbnail and selection menus keep them.
+                !crate::layer_menu_ui::short_background_menu(self.doc().mode, background, target.on_selection)
+                    && (target.part.is_some() || target.on_selection || !background)
+            }
             MenuKind::Thumbnail(_) => true,
             _ => false,
         }
@@ -762,7 +776,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
     let has_selection = tree.doc().selection.is_some();
     let short_background = matches!(menu_kind(tree, target), MenuKind::Layer(id)
         if crate::layer_menu_ui::short_background_menu(tree.doc().mode, tree.doc().is_background(id), target.on_selection));
-    let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool| -> Vec<Entry<String>> {
+    let commands = |entries: Vec<crate::layer_menu_ui::Entry>, on_set: bool, name_layer: Option<&Layer>| -> Vec<Entry<String>> {
         let mut out: Vec<Entry<String>> = Vec::new();
         for e in entries {
             match e {
@@ -790,6 +804,17 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     let enabled = !(on_set && crate::layer_menu_ui::single_layer_only(id)) && crate::menus::is_enabled(app, id);
                     if !enabled && crate::layer_menu_ui::hidden_while_off(id) {
                         continue;
+                    }
+                    if let Some(layer) = name_layer {
+                        // A fully locked or hidden layer can rule out an action that is still live in the Layer menu.
+                        let locked =
+                            layer.locks.all && matches!(id, "layer.delete" | "layer.layerStyle.blendingOptions" | "layer.smartObjects.convertToSmartObject");
+                        // Frame from Layers runs Group from Layers before creating the frame.
+                        let cannot_frame = id == "layer.new.frameFromLayers" && !app.session.is_enabled("layer.new.groupFromLayers");
+                        let off = !enabled && !crate::layer_menu_ui::listed_while_off(id);
+                        if off || locked || cannot_frame || (!layer.visible && id == "layer.mergeVisible") {
+                            continue;
+                        }
                     }
                     let label = if short_background && matches!(id, "layer.quickExportAsPng" | "layer.exportAs") {
                         crate::shortcuts::command_label(app, label, id)
@@ -863,6 +888,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                     Some((tl!("Apply Layer Mask"), "layer.layerMask.apply")),
                 ],
                 false,
+                None,
             );
             // #17360: a group cannot apply a layer mask, so Apply is greyed on its mask thumbnail.
             // The engine's own rule reads the active layer, which is not necessarily the row that
@@ -901,7 +927,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let Some(l) = tree.layer(&id) else { return Vec::new() };
             // The ten effects are check items, ticked when the layer has that effect.
             let has = |kind: &str| l.effects.items.iter().any(|e| photocraft_engine::layer_style::kind_of(e) == kind);
-            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled), false)
+            commands(crate::layer_menu_ui::effects_entries(l.effects.enabled), false, None)
                 .into_iter()
                 .map(|entry| {
                     let kind =
@@ -919,41 +945,53 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
             let with_group = selection_has_group(tree);
             let mode = tree.doc().mode;
+            // A single layer's name menu leaves out what cannot run on it (#18482); the group menus trim themselves and
+            // the measured short Background menus (#18165) keep their rows.
+            let name_layer =
+                target.part.is_none() && !target.on_selection && !short_background && !crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group);
             let mut out = commands(
                 crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, mode, with_group),
                 target.on_selection,
+                name_layer.then_some(l),
             );
+            // Every entry shows its command's key, as the Layer menu does (#18478).
             if crate::layer_menu_ui::group_row_menu(l, target.on_selection, with_group) {
-                // The group menus carry Rename in their own place and show the reference's shortcuts.
+                // The group menus carry Rename in their own place.
                 return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             }
-            if !short_background {
+            // Rows with the Lock/Rename/Hide block carry Rename in it (#18483).
+            if !short_background && !out.iter().any(|entry| entry.value().is_some_and(|v| v == RENAME)) {
                 out.push(Entry::separator());
                 out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
+            let clipping_mask =
+                out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")));
+            let mut rows: Vec<_> = out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             if !target.on_selection
                 && let LayerContent::Text(text) = &l.content
-                && let Some(clipping_mask) =
-                    out.iter().position(|entry| matches!(entry.value().map(String::as_str), Some("layer.createClippingMask" | "layer.releaseClippingMask")))
+                && let Some(clipping_mask) = clipping_mask
             {
-                let mut rows: Vec<_> = out.into_iter().map(MenuRow::from).collect();
                 rows.splice(clipping_mask + 1..clipping_mask + 1, text_formatting_rows(app, text));
-                return rows;
             }
-            out
+            return rows;
         }
         MenuKind::None => Vec::new(),
     };
     entries.into_iter().map(MenuRow::from).collect()
 }
 
-/// A group menu's entry with the effective shortcut of its command beside it. Merge Group shows Merge Layers' key,
-/// which merges a selected group.
+/// A layer or group menu's entry with the effective shortcut of its command beside it (#18478). An entry whose command
+/// has no key of its own shows the key that runs it, as the Layer menu does: Merge Down, Merge Group and Merge Clipping
+/// Mask show Merge Layers' key, Release Clipping Mask shows Create Clipping Mask's while that key releases.
 fn shortcut_row(app: &PhotocraftApp, entry: Entry<String>) -> MenuRow<String> {
-    let key = entry
-        .value()
-        .map(|id| if id == "layer.mergeGroup" { "layer.mergeLayers" } else { id.as_str() })
-        .and_then(|id| if id.starts_with("layersPanel:") { None } else { crate::shortcuts::shortcut_label(app, id) });
+    let key = entry.value().filter(|id| !id.starts_with("layersPanel:")).and_then(|id| {
+        let runs_it = match id.as_str() {
+            "layer.mergeDown" | "layer.mergeGroup" => Some("layer.mergeLayers"),
+            "layer.releaseClippingMask" if crate::shortcut_dispatch::clip_key_releases(app) => Some("layer.createClippingMask"),
+            _ => None,
+        };
+        crate::shortcuts::shortcut_label(app, id).or_else(|| runs_it.and_then(|other| crate::shortcuts::shortcut_label(app, other)))
+    });
     match key {
         Some(key) => MenuRow::Shortcut(entry, key.into()),
         None => entry.into(),
@@ -1276,3 +1314,15 @@ mod layers_video_badge_tests;
 #[cfg(test)]
 #[path = "../layers_no_thumbnails_glyph_tests.rs"]
 mod layers_no_thumbnails_glyph_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_shortcut_hints_tests.rs"]
+mod layers_row_menu_shortcut_hints_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_leave_out_tests.rs"]
+mod layers_row_menu_leave_out_tests;
+
+#[cfg(test)]
+#[path = "../layers_clipping_base_underline_tests.rs"]
+mod layers_clipping_base_underline_tests;

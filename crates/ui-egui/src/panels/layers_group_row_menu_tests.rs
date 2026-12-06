@@ -98,11 +98,15 @@ fn setup() -> Doc {
     painted(&mut app, "Deep");
     app.run("layer.groupLayers", json!({"name": "Nested"})).unwrap();
     let nested = active(&app);
+    // Group Layers opens a one-layer group; the fixture starts from closed groups.
+    app.run("layer.setExpanded", json!({"layer": nested.0, "expanded": false})).unwrap();
     app.run("layer.groupLayers", json!({"name": "Holder"})).unwrap();
     let holder = active(&app);
+    app.run("layer.setExpanded", json!({"layer": holder.0, "expanded": false})).unwrap();
     painted(&mut app, "Inner");
     app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
     let group = active(&app);
+    app.run("layer.setExpanded", json!({"layer": group.0, "expanded": false})).unwrap();
     let pixel = painted(&mut app, "Pix");
     app.run("type.create", json!({"x": 6, "y": 60, "text": "Hi", "size": 10})).unwrap();
     let typed = active(&app);
@@ -251,7 +255,8 @@ fn other_rows_keep_the_layer_menu() {
     for (case, id) in rows {
         let menu = menu_of(&mut app, id);
         let got = values(&menu);
-        assert!(!got.iter().any(|v| v == LAYER_CLEANUP || v == COLLAPSE_ALL), "{case}: {got:?}");
+        // Layer Cleanup marks the group menus; Collapse All Groups is in the layer menu too (#18483).
+        assert!(!got.iter().any(|v| v == LAYER_CLEANUP), "{case}: {got:?}");
         assert_eq!(menu.first().map(|e| e.label().as_str().to_string()).as_deref(), Some("Blending Options…"), "{case} leads with Blending Options…");
         assert!(menu.iter().any(|e| e.label().as_str() == "Rename Layer…"), "{case} keeps Rename Layer…");
         let st = app.session.active().unwrap();
