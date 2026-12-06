@@ -1,6 +1,7 @@
 //! The Info panel follows the Gradient tool and its temporary Move mode (#17534).
 
 use craft::ui::runtime::frame::take_output;
+use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -41,35 +42,35 @@ fn count_announcements(h: &mut Harness<'_, Box<PhotocraftApp>>, expected: &str) 
 fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = info_harness();
-    assert!(h.query_by_label(GRADIENT).is_some());
+    assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_some());
 
     for mods in [Modifiers::SHIFT, Modifiers::ALT] {
         h.event(Event::ModifiersChanged(mods));
         h.run_steps(4);
-        assert!(h.query_by_label(GRADIENT).is_none());
-        assert!(h.query_by_label(MOVE).is_none());
+        assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_none());
+        assert!(h.query_by_role_and_label(Role::Label, MOVE).is_none());
     }
 
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::default() };
     let announcement = format!("{MOVE} {MOVE_MODIFIERS}");
     h.event(Event::ModifiersChanged(command));
     let announced = count_announcements(&mut h, &announcement);
-    assert!(h.query_by_label(GRADIENT).is_none());
-    let move_line = h.get_by_label(MOVE).rect();
-    let options_line = h.get_by_label(MOVE_MODIFIERS).rect();
+    assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_none());
+    let move_line = h.get_by_role_and_label(Role::Label, MOVE).rect();
+    let options_line = h.get_by_role_and_label(Role::Label, MOVE_MODIFIERS).rect();
     assert!(move_line.top() < options_line.top());
     assert_eq!(announced, 1);
     assert_eq!(count_announcements(&mut h, &announcement), 0, "holding the modifier does not repeat the hint");
 
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(4);
-    assert!(h.query_by_label(GRADIENT).is_some());
-    assert!(h.query_by_label(MOVE).is_none());
+    assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_some());
+    assert!(h.query_by_role_and_label(Role::Label, MOVE).is_none());
 
     h.state_mut().ui.tool = Tool::Brush;
     h.run_steps(4);
-    assert!(h.query_by_label(GRADIENT).is_none());
-    assert!(h.query_by_label(MOVE).is_none());
+    assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_none());
+    assert!(h.query_by_role_and_label(Role::Label, MOVE).is_none());
 }
 
 #[test]
@@ -84,18 +85,18 @@ fn info_gradient_hint_survives_modes_a_live_drag_and_indexed_color() {
     h.input_mut().events.push(Event::PointerMoved(end));
     h.run_steps(2);
     assert!(h.state().canvas_tools.gradient.from.is_some(), "a live Gradient gesture reached the canvas");
-    assert!(h.query_by_label(GRADIENT).is_some());
+    assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_some());
     h.input_mut().events.push(button(end, false));
     h.run_steps(4);
-    assert!(h.query_by_label(GRADIENT).is_some(), "the live handles leave the hint visible");
+    assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_some(), "the live handles leave the hint visible");
 
     h.state_mut().ui.tool_options.gradient_classic = true;
     h.run_steps(4);
-    assert!(h.query_by_label(GRADIENT).is_some());
+    assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_some());
 
     h.state_mut().run("file.new", json!({"width": 240, "height": 160, "background": "white"})).unwrap();
     h.state_mut().run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
     h.input_mut().events.push(Event::PointerMoved(egui::pos2(5.0, 5.0)));
     h.run_steps(4);
-    assert!(h.query_by_label(GRADIENT).is_some());
+    assert!(h.query_by_role_and_label(Role::Label, GRADIENT).is_some());
 }

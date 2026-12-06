@@ -1,5 +1,6 @@
 //! The Info panel's hint line for the Magnetic Lasso (#19899).
 
+use egui::accesskit::Role;
 use egui::{Event, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -34,7 +35,7 @@ fn info_harness() -> Harness<'static, Box<PhotocraftApp>> {
 fn hint_with(h: &mut Harness<'_, Box<PhotocraftApp>>, mods: Modifiers) -> [bool; 3] {
     h.event(Event::ModifiersChanged(mods));
     h.run_steps(4);
-    [PLAIN, SHIFT, MOVE].map(|hint| h.query_by_label(hint).is_some())
+    [PLAIN, SHIFT, MOVE].map(|hint| h.query_by_role_and_label(Role::Label, hint).is_some())
 }
 
 #[test]
