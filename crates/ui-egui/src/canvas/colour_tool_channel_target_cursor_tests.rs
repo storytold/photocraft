@@ -178,3 +178,26 @@ fn outside_rgb_the_new_targets_keep_their_old_cursor() {
         }
     }
 }
+
+/// #20162: the #19627 targets were measured in 8-bit RGB only. In 16- and 32-bit RGB documents the
+/// Magic Eraser keeps its icon on all of them, the Background Eraser keeps the tip on the targets
+/// it did not block before (an adjustment layer's mask, an alpha channel alone, Quick Mask), and
+/// Color Replacement keeps the tip on a fill layer's mask.
+#[test]
+fn the_new_targets_keep_todays_cursor_in_16_and_32_bit_documents() {
+    for depth in ["bits16", "bits32"] {
+        for (what, mut h) in targets_in(Tool::MagicEraser, Some(depth)) {
+            assert_ne!(cursor(&mut h), BLOCKED, "{depth} Magic Eraser: {what}");
+        }
+        for (what, mut h) in targets_in(Tool::BackgroundEraser, Some(depth)) {
+            if matches!(what, "an adjustment layer's mask" | "an alpha channel alone" | "Quick Mask") {
+                assert_ne!(cursor(&mut h), BLOCKED, "{depth} Background Eraser: {what}");
+            }
+        }
+        for (what, mut h) in targets_in(Tool::ColorReplacement, Some(depth)) {
+            if what == "a fill layer's mask" {
+                assert_ne!(cursor(&mut h), BLOCKED, "{depth} Color Replacement: {what}");
+            }
+        }
+    }
+}
