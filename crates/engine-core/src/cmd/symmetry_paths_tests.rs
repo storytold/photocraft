@@ -53,7 +53,10 @@ fn axes(s: &Session, name: &str) -> Vec<[[f64; 2]; 2]> {
         .collect()
 }
 
-fn near(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
+/// A line's two ends.
+type Line = [[f64; 2]; 2];
+
+fn near(a: Line, b: Line) -> bool {
     a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-6)
 }
 
@@ -73,7 +76,7 @@ fn choosing_a_type_again_adds_the_next_numbered_path_and_makes_it_the_active_one
 #[test]
 fn symmetry_paths_are_centred_and_span_three_quarters_of_the_canvas() {
     let mut s = session();
-    let expected: [(&str, &str, &[[[f64; 2]; 2]]); 4] = [
+    let expected: [(&str, &str, &[Line]); 4] = [
         ("vertical", "Vertical Symmetry 1", &[[[400.0, 75.0], [400.0, 525.0]]]),
         ("horizontal", "Horizontal Symmetry 1", &[[[100.0, 300.0], [700.0, 300.0]]]),
         ("dual", "Dual Axis Symmetry 1", &[[[400.0, 75.0], [400.0, 525.0]], [[100.0, 300.0], [700.0, 300.0]]]),
