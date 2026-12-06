@@ -100,7 +100,24 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(rgb) = neutral {
             let bounds = doc.bounds();
             let surface = layer.surface_mut().ok_or_else(|| bad("a new pixel layer has no pixels"))?;
-            let px = photocraft_raster::from_rgba(&surface.format(), [rgb[0], rgb[1], rgb[2], 1.0]);
+            let fmt = surface.format();
+            // #17368: an 8-bit CMYK document fills with the very neutral the dialog names for the
+            // mode (white, black, 50 % gray) read on each channel's brightness (1 − ink), which is
+            // what the CMYK composite blends channel by channel; converting the RGB neutral
+            // through the profile would paint a coloured layer that moves the composite.
+            // Quantised to the document's stored level, each ink's channel histogram shows that
+            // label's own value.
+            let px = if fmt.mode == photocraft_color::ColorMode::Cmyk && fmt.sample == photocraft_color::SampleType::U8 {
+                // neutral_color hands out a grey: rgb[0] == rgb[1] == rgb[2].
+                let neutral = (rgb[0] * 255.0).round() / 255.0;
+                let mut px = vec![1.0 - neutral; 4];
+                if fmt.alpha {
+                    px.push(1.0);
+                }
+                px
+            } else {
+                photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0])
+            };
             surface.fill_rect(bounds, &px);
         }
         let id = crate::layer_place::insert_new(doc, *active, layer, place);
