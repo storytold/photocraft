@@ -213,7 +213,8 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     let rgb = [b.color[0], b.color[1], b.color[2]];
     b.color_cmyk =
         if p.get("color").is_none_or(Value::is_null) { s.tools.picked_role_cmyk(0).map(|k| (rgb, k)) } else { s.tools.matching_cmyk(rgb).map(|k| (rgb, k)) };
-    b.background = s.tools.background;
+    // A caller that must not follow the session's colours meanwhile (a stroke in the 360° View) passes both.
+    b.background = color(p.get("background"), s.tools.background);
     b.erase = flag(p, "erase", false);
     b.seed = match p.get("seed").and_then(Value::as_u64) {
         Some(v) => v,

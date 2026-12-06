@@ -572,6 +572,11 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
         let mut params = json!({
             "erase": app.ui.tool == Tool::Eraser,
             "zoom": 1.0,
+            // Taken at the press, so a size or colour change under the drag can't make the commit differ from the
+            // preview.
+            "size": app.session.tools.brush.size,
+            "color": app.session.tools.foreground,
+            "background": app.session.tools.background,
             "target": crate::canvas::paint_target(app),
             "projection": {"yaw": look.yaw, "pitch": look.pitch, "fov": look.fov, "width": vp.w, "height": vp.h},
             // The preview and the commit share one jitter seed, from where the stroke starts.

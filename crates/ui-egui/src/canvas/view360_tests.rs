@@ -82,6 +82,30 @@ fn a_brush_stroke_paints_where_the_view_looks() {
     assert!(damage.width() < 200 && damage.height() < 100, "{damage:?} is a stroke, not the image");
 }
 
+/// The colour and size at the press are the stroke's: changing them under the drag changes neither the commit nor
+/// what it was previewed as.
+#[test]
+fn a_stroke_keeps_the_brush_it_started_with() {
+    let mut app = app(800, 400, Tool::Brush);
+    app.session.tools.brush.size = 12.0;
+    app.session.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    let c = RECT.center();
+    pass(&mut app, vec![Event::PointerMoved(c)]);
+    pass(&mut app, vec![button(c, true)]);
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(10.0, 0.0))]);
+    app.session.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+    app.session.tools.brush.size = 80.0;
+    pass(&mut app, vec![Event::PointerMoved(c + vec2(20.0, 0.0))]);
+    pass(&mut app, vec![button(c + vec2(20.0, 0.0), false)]);
+    pass(&mut app, vec![]);
+    let damage = app.session.documents()[0].last_damage.expect("the stroke changed pixels");
+    assert!(damage.height() < 60, "{damage:?} is the 12 pixel brush, not the 80 pixel one");
+    // The view looks at the image centre.
+    let st = &app.session.documents()[0];
+    let p = st.doc.layer(st.active_layer().unwrap()).unwrap().surface().unwrap().rgba(400, 200);
+    assert!(p[0] > 0.5 && p[2] < 0.2, "the colour at the press, not the later one: {p:?}");
+}
+
 /// Escape during a stroke drops it: nothing is painted.
 #[test]
 fn escape_drops_a_stroke_being_drawn() {

@@ -78,6 +78,17 @@ fn sample_buf(buf: &[f32], r: Rect, n: usize, x: f64, y: f64, out: &mut [f32]) {
     }
 }
 
+/// The background colour a stroke uses, and its inks: the params' `background` when given, else the session's.
+fn background(s: &Session, p: &Value) -> ([f32; 4], Option<[f32; 4]>) {
+    match p.get("background").filter(|v| !v.is_null()) {
+        Some(v) => {
+            let c = super::color(Some(v), s.tools.background);
+            (c, s.tools.matching_cmyk([c[0], c[1], c[2]]))
+        }
+        None => (s.tools.background, s.tools.picked_role_cmyk(1)),
+    }
+}
+
 /// Resample the equirect target into view space over `r`.
 pub(crate) fn to_view(target: &Surface, proj: &ViewProjection, r: Rect, iw: i32, ih: i32) -> Surface {
     use rayon::prelude::*;
@@ -235,7 +246,7 @@ impl ProjectedPreview {
     pub fn brush(s: &Session, p: &Value) -> Result<Self> {
         let proj = projection(p)?;
         let brush = with_blend_mode(resolve_brush(s, p, "paint.projectedStroke")?, p);
-        let (bg, bg_inks) = (s.tools.background, s.tools.picked_role_cmyk(1));
+        let (bg, bg_inks) = background(s, p);
         let (id, mut brush, _) = stroke_target(s, p, brush)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let mut doc = (*st.doc).clone();
@@ -316,7 +327,7 @@ pub fn paint_projected_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let brush = with_blend_mode(resolve_brush(s, p, "paint.projectedStroke")?, p);
     let label = if brush.erase { "Eraser" } else { "Brush Tool" };
-    let (bg, bg_inks) = (s.tools.background, s.tools.picked_role_cmyk(1));
+    let (bg, bg_inks) = background(s, p);
     let (id, brush, _) = stroke_target(s, p, brush)?;
     let dmg = s.edit(label, |doc, _| {
         let (iw, ih) = (doc.size.width as i32, doc.size.height as i32);
@@ -332,7 +343,8 @@ pub fn paint_projected_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         let size = f64::from(brush.size.max(1.0));
         let scatter = if brush.scattering.enabled { size * f64::from(brush.scattering.scatter.jitter.max(0.0)) } else { 0.0 };
         // A dual dab moves by its scatter times its radius, then reaches out by the radius again.
-        let dual = if brush.dual_brush.enabled { f64::from(brush.dual_brush.size.max(0.0)) * 0.5 * (1.0 + f64::from(brush.dual_brush.scatter.max(0.0))) } else { 0.0 };
+        let dual =
+            if brush.dual_brush.enabled { f64::from(brush.dual_brush.size.max(0.0)) * 0.5 * (1.0 + f64::from(brush.dual_brush.scatter.max(0.0))) } else { 0.0 };
         let reach = (size * 0.75 + 4.0 + scatter + dual).ceil();
         let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for q in &pts {
@@ -381,6 +393,24 @@ mod tests {
         assert_eq!(rgba(&s, 180, 180)[3], 0.0, "the opposite side is untouched");
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(rgba(&s, 540, 180)[3], 0.0, "undone");
+    }
+
+    /// The 360° View pins the size and colours at the press, so a change under the drag can't change the stroke.
+    #[test]
+    fn a_stroke_uses_the_colours_it_is_given_over_the_sessions() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 720, "height": 360, "background": "transparent"})).unwrap();
+        s.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+        s.tools.background = [1.0, 1.0, 0.0, 1.0];
+        let p = json!({
+            "points": [[200, 150], [200, 150]], "size": 20, "hardness": 1.0, "color": "#ff0000", "background": "#00ff00",
+            "projection": {"yaw": 90.0, "pitch": 0.0, "fov": 90.0, "width": 400, "height": 300}
+        });
+        let b = super::super::resolve_brush(&s, &p, "paint.projectedStroke").unwrap();
+        assert_eq!(b.background, [0.0, 1.0, 0.0, 1.0], "the given background, not the session's");
+        s.execute("paint.projectedStroke", p).unwrap();
+        let c = rgba(&s, 540, 180);
+        assert!(c[0] > 0.9 && c[2] < 0.1, "the given colour, not the session's: {c:?}");
     }
 
     #[test]
