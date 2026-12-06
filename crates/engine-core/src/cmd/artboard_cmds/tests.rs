@@ -962,6 +962,37 @@ fn a_layer_moved_onto_another_artboard_joins_it() {
     }
 }
 
+/// A hidden overlapping artboard must not receive the moved text (#20937).
+#[test]
+fn move_keeps_text_out_of_a_hidden_overlapping_artboard() {
+    for destination_visible in [false, true] {
+        let mut s = session(8);
+        let rect = [20, 20, 380, 250];
+        let source = LayerId(s.execute("layer.new.artboard", json!({"rect": rect, "name": "Source"})).unwrap()["layer"].as_u64().unwrap());
+        let text = LayerId(s.execute("type.create", json!({"text": "TEST", "x": 171, "y": 143, "size": 28})).unwrap()["layer"].as_u64().unwrap());
+        let destination = LayerId(s.execute("layer.new.artboard", json!({"rect": rect, "name": "Destination"})).unwrap()["layer"].as_u64().unwrap());
+        if !destination_visible {
+            s.execute("layer.hideLayers", json!({"layer": destination.0})).unwrap();
+        }
+        assert_eq!(doc(&s).artboard_of(text), Some(source));
+
+        let text_bounds = |session: &Session| crate::layer_multi_cmds::layer_bounds(doc(session).layer(text).unwrap()).unwrap();
+        let before = text_bounds(&s);
+        let past = s.active().unwrap().history.past_len();
+        let result = s.execute("layer.translate", json!({"layer": text.0, "dx": 6, "dy": 16, "nest": true})).unwrap();
+        let expected_parent = if destination_visible { destination } else { source };
+        let expected_reply = if destination_visible { json!({"nested": [text.0]}) } else { Value::Null };
+        assert_eq!(doc(&s).artboard_of(text), Some(expected_parent));
+        assert_eq!(result, expected_reply);
+        assert_eq!(text_bounds(&s), before.translate(6, 16));
+        assert_eq!(s.active().unwrap().history.past_len(), past + 1);
+
+        s.undo();
+        assert_eq!(doc(&s).artboard_of(text), Some(source));
+        assert_eq!(text_bounds(&s), before);
+    }
+}
+
 /// Only the Move tool nests (it passes `nest`): a nudge or a script's `layer.translate` moves the
 /// layer and leaves it where it is in the stack, as before.
 #[test]
