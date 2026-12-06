@@ -275,9 +275,10 @@ pub fn apply_mixer_dab_region(
     let mut amount = if res.is_some() { state.amount.clamp(0.0, 1.0) } else { 0.0 };
     // The supply is a length of stroke (#11943), the path the pointer walked (#13158), not the
     // straight distance between dab centres: the dab deposits what is left at its own distance
-    // from the stroke start, the first dab at none.
-    let fresh = state.last_dab.is_some_and(|index| fp.index > index);
-    let before = if fresh { state.travelled } else { 0.0 };
+    // from the stroke start. The first delivered dab starts from none, but its own path counts:
+    // dabs before it may have gone undelivered.
+    let fresh = state.last_dab.is_none_or(|index| fp.index > index);
+    let before = if fresh && state.last_dab.is_some() { state.travelled } else { 0.0 };
     let after = if fresh && fp.dab.path.is_finite() { fp.dab.path.max(before) } else { before };
     // Far enough past the supply both shares underflow to zero; the load is then simply used up.
     let left = supply_left(load, before);

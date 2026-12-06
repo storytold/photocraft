@@ -150,3 +150,31 @@ fn the_path_does_not_depend_on_how_the_input_is_cut_into_points() {
     let cut = last_step_path(&[(0.6, 0.1), (389.99, 0.1), (390.01, 0.1)]);
     assert!((whole - cut).abs() < 0.05, "{whole} against {cut}");
 }
+
+/// The reservoir amount left after the first dab a stroke delivers, whose path is `path`.
+fn amount_after_first_dab(path: f32) -> f32 {
+    use crate::retouch::Region;
+    use crate::{BrushContext, mixer::apply_mixer_dab};
+    use photocraft_geom::Rect;
+    let brush = BrushSettings { size: 35.0, hardness: 0.0, pressure_size: false, ..Default::default() };
+    let mut dab = crate::dabs(&Stroke { brush: brush.clone(), points: vec![StrokePoint::new(100.0, Y, 1.0)] })[0];
+    dab.path = path;
+    let fp = BrushContext::new(&brush).footprint(&dab, 0);
+    let surface = Surface::new(PixelFormat::RGBA8);
+    let mut work = Region::read(&surface, Rect::new(0, 0, 200, 200));
+    let mut st = MixerState::default();
+    st.load([0.0, 0.0, 0.0, 1.0]);
+    let m = MixerSettings { wet: 0.0, load: 0.01, mix: 0.0, flow: 1.0, ..Default::default() };
+    apply_mixer_dab(&mut work, &fp, PixelFormat::RGBA8, None, &m, &mut st, false);
+    st.amount
+}
+
+#[test]
+fn the_first_delivered_dab_is_charged_for_the_path_walked_before_it() {
+    // Dabs before it can go undelivered (a zero Size Fade), so the first one that is can already
+    // lie far along the stroke: 600 px in, it is past a 390 px supply and deposits less.
+    let at_start = amount_after_first_dab(0.0);
+    let far_along = amount_after_first_dab(600.0);
+    assert_eq!(at_start, 1.0, "a first dab at zero distance keeps the full supply");
+    assert!(far_along < at_start, "{far_along} against {at_start}");
+}
