@@ -2401,3 +2401,40 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
+
+#[test]
+fn transform_options_actions_follow_the_fields_and_keep_working_at_narrow_widths() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    for (width, accept) in [(2400.0, false), (1000.0, true)] {
+        let app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+        let active = app.session.active().unwrap().active_layer.unwrap();
+        let before = frame_of(&app, active).unwrap();
+        let mut h = harness(app, egui::vec2(width, 750.0));
+        h.run_steps(4);
+        let ctx = h.ctx.clone();
+        crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+        move_box(h.state_mut(), 8.0, 0.0);
+        h.run_steps(4);
+
+        let cancel = h.get_by_role_and_label(Role::Button, "Cancel transform");
+        let commit = h.get_by_role_and_label(Role::Button, "Commit transform");
+        assert!(cancel.rect().right() <= commit.rect().left());
+        assert!(commit.rect().right() < width && cancel.rect().left() > 0.0);
+        if accept {
+            commit.click();
+        } else {
+            let last_field = h.get_by_role_and_label(Role::CheckBox, "Show Reference Point").rect();
+            let gap = cancel.rect().left() - last_field.right();
+            assert!(gap >= 0.0 && gap < 2.0 * cancel.rect().width(), "gap after the transform fields: {gap}");
+            cancel.click();
+        }
+        h.run_steps(4);
+
+        assert!(h.state().ui.transform.is_none(), "the toolbar action ends the transform");
+        let expected = if accept { before.translate(8, 0) } else { before };
+        assert_eq!(frame_of(h.state(), active), Some(expected));
+    }
+}
