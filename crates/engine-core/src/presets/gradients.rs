@@ -595,9 +595,83 @@ fn click_target(s: &Session) -> Click {
     }
 }
 
+/// Whether the active document's format is one the click was specified for (#17722): not 32-bit,
+/// Lab or Indexed. Those keep the behaviour from before (see [`select_unmeasured`]).
+fn click_measured(s: &Session) -> bool {
+    use photocraft_doc::{ColorMode, SampleType};
+    s.active().is_none_or(|d| d.doc.depth != SampleType::F32 && !matches!(d.doc.mode, ColorMode::Lab | ColorMode::Indexed))
+}
+
+fn active_gradient_fill(s: &Session) -> Option<photocraft_doc::LayerId> {
+    let d = s.active()?;
+    let id = d.active_layer?;
+    matches!(d.doc.layer(id)?.content, LayerContent::Fill(Fill::Gradient { .. })).then_some(id)
+}
+
+fn active_shape(s: &Session) -> Option<photocraft_doc::LayerId> {
+    let d = s.active()?;
+    let id = d.active_layer?;
+    matches!(d.doc.layer(id)?.content, LayerContent::Shape(_)).then_some(id)
+}
+
+/// A click in a document format the issue did not measure: as before, a selected shape takes the
+/// gradient, a selected Gradient Fill layer is changed, and any other layer leaves only the tool.
+fn select_unmeasured(s: &mut Session, g: GradientPreset, apply: bool) -> Result<Value> {
+    let shape = active_shape(s).filter(|_| apply);
+    // A locked shape refuses before anything changes, the Gradient tool's gradient included.
+    if let (Some(id), Some(d)) = (shape, s.active()) {
+        let locks = d.doc.effective_locks(id);
+        if locks.all || locks.pixels {
+            return Err(bad(CMD_SELECT, "the selected shape layer is locked"));
+        }
+    }
+    s.presets_mut().gradient = g.clone();
+    presets_changed(s);
+    let mut out = json!({"current": g.to_json()});
+    // A gradient fill keeps its angle, style, scale and reverse (#5568).
+    if let Some(id) = shape {
+        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
+        crate::vector_cmds::with_shape(s, id, "Edit Shape", |sh, _| {
+            let (angle, scale, style, reverse) = match &sh.fill {
+                Some(Fill::Gradient { angle, scale, style, reverse, .. }) => (*angle, *scale, *style, *reverse),
+                _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false),
+            };
+            let mut fill = Fill::gradient(stops_new, angle, scale, style, reverse);
+            if let Fill::Gradient { opacity_stops, .. } = &mut fill {
+                *opacity_stops = opacity_new;
+            }
+            sh.fill = Some(fill);
+            Ok(())
+        })?;
+        out["layer"] = json!(id.0);
+        return Ok(out);
+    }
+    if apply && let Some(id) = active_gradient_fill(s) {
+        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
+        s.edit("Change Gradient Fill", |doc, _| {
+            let mode = doc.mode;
+            if let Some(l) = doc.layer_mut(id)
+                && let LayerContent::Fill(Fill::Gradient { stops, opacity_stops, midpoints, interpolation, .. }) = &mut l.content
+            {
+                *stops = stops_new.into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
+                *opacity_stops = opacity_new;
+                midpoints.clear();
+                // A preset replaces the gradient, Photoshop's interpolation with it (#13557).
+                *interpolation = None;
+            }
+            Ok(())
+        })?;
+        out["layer"] = json!(id.0);
+    }
+    Ok(out)
+}
+
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let g = preset_param(s, p, CMD_SELECT)?;
     let apply = p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true);
+    if !click_measured(s) {
+        return select_unmeasured(s, g, apply);
+    }
     let click = if apply { click_target(s) } else { Click::ToolOnly };
     s.presets_mut().gradient = g.clone();
     presets_changed(s);

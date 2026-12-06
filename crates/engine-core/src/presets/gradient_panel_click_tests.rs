@@ -146,3 +146,29 @@ fn a_click_with_apply_to_layer_off_only_sets_the_tool_gradient() {
     s.execute("gradient.presets.select", json!({"preset": "Green_01", "applyToLayer": false})).unwrap();
     assert_eq!((past(&s), layer_count(&s)), (steps, layers));
 }
+
+fn session_32() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48, "depth": 32})).unwrap();
+    s
+}
+
+/// 32-bit documents were not measured: a click keeps the earlier behaviour, so a pixel layer
+/// leaves only the Gradient tool's gradient changed.
+#[test]
+fn a_click_with_a_pixel_layer_active_in_a_32_bit_document_only_sets_the_tool_gradient() {
+    let mut s = session_32();
+    new_layer(&mut s);
+    assert_tool_only(&mut s);
+}
+
+/// ... and a selected Gradient Fill layer or shape is changed the way it was before.
+#[test]
+fn a_click_in_a_32_bit_document_keeps_the_earlier_effect_on_a_shape() {
+    let mut s = session_32();
+    s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap();
+    let steps = past(&s);
+    click(&mut s, "Green_01");
+    assert_eq!(past(&s), steps + 1, "the shape takes the gradient");
+    assert_eq!(last_step(&s).as_deref(), Some("Edit Shape"));
+}
