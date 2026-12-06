@@ -612,6 +612,24 @@ fn the_fixed_mode_path_commands_combine_as_their_mode() {
 }
 
 #[test]
+fn fixed_mode_path_commands_reject_a_misspelled_path_without_editing_selection() {
+    let mut s = session(80, 80, 8);
+    let square = |x: f64| path_json(&vector::shapes::rect(x, 20.0, 30.0, 30.0));
+    s.execute("path.set", json!({"path": square(30.0)})).unwrap();
+    s.execute("path.set", json!({"name": "Sq", "path": square(40.0)})).unwrap();
+    s.execute("select.rect", json!({"x": 10, "y": 20, "width": 30, "height": 30})).unwrap();
+
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    for id in ["path.addToSelection", "path.subtractFromSelection", "path.intersectWithSelection"] {
+        let err = s.execute(id, json!({"nmae": "Sq"})).unwrap_err();
+        assert!(matches!(err, EngineError::BadParams { cmd, msg } if cmd == id && msg.contains("unknown parameter") && msg.contains("nmae")));
+        assert_eq!(*doc(&s), before, "{id}: the document changed");
+        assert_eq!(s.active().unwrap().history.past_len(), history, "{id}: history changed");
+    }
+}
+
+#[test]
 fn selection_to_work_path_roundtrip_iou() {
     let mut s = session(240, 180, 8);
     // An anti-aliased donut plus a rectangle, from a path, as the selection.
