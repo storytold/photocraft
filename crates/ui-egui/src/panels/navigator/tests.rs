@@ -1,12 +1,14 @@
 //! The Navigator panel on the whole app: its zoom row shows the canvas's eased camera, and its buttons
 //! follow General › Animated Zoom.
 
-use egui::vec2;
+use egui::accesskit::Role;
+use egui::{pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::canvas::document_display::{CanvasHost, shown_camera};
 
 /// The app with a 200 × 100 document at 100 % and the Navigator shown, in 60 fps steps.
 fn whole_app(animated_zoom: bool) -> Harness<'static, Box<PhotocraftApp>> {
@@ -40,6 +42,43 @@ fn percents(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<f32> {
         .filter_map(|node| node.accesskit_node().value())
         .filter_map(|value| value.trim().trim_end_matches('%').trim().parse::<f32>().ok())
         .collect()
+}
+
+/// One held press must continue after the canvas redraws and feeds the zoom back to the Navigator.
+#[test]
+fn navigator_zoom_slider_follows_a_held_drag_with_animated_zoom_on_or_off() {
+    for animated_zoom in [true, false] {
+        let mut h = whole_app(animated_zoom);
+        let track = h.get_by_role_and_label(Role::Slider, "Zoom").rect();
+        let on_track = |fraction: f32| pos2(track.left() + fraction * track.width(), track.center().y);
+        let start = on_track(0.18);
+        h.hover_at(start);
+        h.run_steps(1);
+        h.drag_at(start);
+        h.run_steps(1);
+
+        let mut last = None;
+        for fraction in [0.39, 0.55, 0.71] {
+            h.hover_at(on_track(fraction));
+            h.run_steps(2);
+
+            let app = h.state();
+            let view = &app.ui.views[0];
+            let (shown, _) = shown_camera(app.ctx(), CanvasHost::primary(app, 0), view, app.canvas_ppp());
+            assert!(
+                (shown - view.zoom).abs() <= view.zoom * 1e-5,
+                "displayed zoom {shown} must follow the slider target {} during the drag (Animated Zoom: {animated_zoom})",
+                view.zoom,
+            );
+            if let Some(last) = last {
+                assert!(view.zoom > last, "one held drag must keep changing zoom: {last} -> {} (Animated Zoom: {animated_zoom})", view.zoom);
+            }
+            last = Some(view.zoom);
+        }
+        h.drop_at(on_track(0.71));
+        h.run_steps(3);
+        assert_eq!(Some(h.state().ui.views[0].zoom), last, "release keeps the last zoom");
+    }
 }
 
 /// The Navigator's zoom row follows the view the canvas shows: during the canvas's zoom ease that is the

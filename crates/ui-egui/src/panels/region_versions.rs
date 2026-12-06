@@ -376,7 +376,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
 }
 
 /// A view as its canvas shows it next: the camera, the document size it last showed, how many view commands wait for
-/// its next pass (only that pass drains them) and a zoom ease asked.
+/// its next pass (only that pass drains them) and its requested zoom motion.
 fn view_key(view: &crate::state::View) -> impl Hash + '_ {
     let bits = |[x, y]: [f32; 2]| [x.to_bits(), y.to_bits()];
     (
@@ -384,7 +384,7 @@ fn view_key(view: &crate::state::View) -> impl Hash + '_ {
         bits(view.center),
         view.doc_size,
         view.pending.len(),
-        view.zoom_animating,
+        (view.zoom_animating, view.zoom_jumping),
         view.zoom_anchor.map(|(doc, screen)| (doc.map(f64::to_bits), bits(screen))),
         view.zoom_from.map(|(zoom, center)| (zoom.to_bits(), bits(center))),
     )

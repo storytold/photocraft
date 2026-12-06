@@ -265,8 +265,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let from = view.zoom_from.map_or(given, |(zoom, center)| View { zoom, center, ..view.clone() }.canvas_view(rect, ppp, pass.flip, pass.aspect));
     let ease = (view.zoom_animating && !measuring)
         .then(|| (from, view.zoom_anchor.map(|(doc, screen)| (Point::new(doc[0], doc[1]), Pos2::new(screen[0], screen[1])))));
+    let jumped = view.zoom_jumping && !measuring;
     if !measuring {
         view.zoom_animating = false;
+        view.zoom_jumping = false;
         view.zoom_anchor = None;
         view.zoom_from = None;
     }
@@ -326,6 +328,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .tool_regions(regions);
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
+    } else if jumped {
+        canvas = canvas.jumped();
     }
     let mut guides = None;
     let mut turned = None;
@@ -405,7 +409,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // The picture is prepared after the controls, so a gradient's live proposal shows in the pass that made it.
         let picture = gpu_ok
             .then(|| {
-                let (xf, target) = (&drawn, &given);
+                let (xf, target) = (if jumped { &space.view } else { &drawn }, &given);
                 // PLAN: `live` is the field canvas-widgets-w32 adds to `GpuRequest` (cw.P19); its name follows w32's decision.
                 gpu_picture(app, &GpuRequest { ctx, idx, doc, output, view: xf, target, zoom: view.zoom, render_zoom: view.zoom, live: live.as_ref() })
             })

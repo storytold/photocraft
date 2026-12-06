@@ -29,16 +29,20 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let paint = AppPaint::new(|painter: &ContentPainterCx<'_>, rect: Rect| picture(app, &ctx, idx, painter, rect));
         NavigatorPanel::new(tl!("Navigator"), Bind::bound(&mut view), document).navigation(navigation).preview(NavigatorPreview::Paint(paint)).show(ui)
     };
-    // The panel edits the bound view in place and reports an edit of this pass; a pass with no input
-    // writes nothing back.
-    if !out.view.is_empty() {
+    // Only a landed edit changes the view. A gesture's opening frame alone leaves it in place.
+    if let Some(edit) = out.view.iter().rfind(|edit| edit.landed().is_some()) {
         let ppp = app.canvas_ppp();
         let target = app.ui.views.get_mut(idx);
         if let Some(target) = target {
-            // The ease starts from the zoom the view has now, so it is requested before the zoom changes.
             let zoom = (view.zoom * f64::from(ppp)) as f32;
             if (zoom - target.zoom).abs() > target.zoom.abs() * 1e-5 {
-                target.request_zoom_animation(animated_zoom);
+                // The held slider reads the displayed zoom each pass. Feeding an eased intermediate
+                // value back instead of its last proposal would cancel the gesture.
+                if edit.id().is_some() {
+                    target.request_zoom_jump();
+                } else {
+                    target.request_zoom_animation(animated_zoom);
+                }
             }
             target.set_from(&view, ppp);
             target.clear_pending();
