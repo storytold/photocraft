@@ -235,6 +235,41 @@ fn clear_one_effect_by_index() {
 }
 
 #[test]
+fn color_overlay_rejects_unknown_keys_before_edit_and_keeps_targeted_add() {
+    let mut s = session();
+    let target = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.layerStyle.colorOverlay", json!({"color": "#ff0000"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let state = s.active().unwrap();
+    let (doc, history, active) = (state.doc.clone(), state.history.past_len(), state.active_layer.unwrap());
+
+    let err = s.execute("layer.layerStyle.colorOverlay", json!({"layer": target.0, "opactiy": 25, "add": true})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `opactiy`"), "{err}");
+    let state = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&state.doc, &doc));
+    assert_eq!(state.history.past_len(), history);
+
+    let params = json!({
+        "layer": target.0,
+        "color": [0.0, 1.0, 0.0],
+        "opacity": 25,
+        "blend": "Multiply",
+        "enabled": false,
+        "add": true,
+    });
+    let r = s.execute("layer.layerStyle.colorOverlay", params).unwrap();
+    assert_eq!(r["layer"], json!(target.0));
+    let after = &s.active().unwrap().doc;
+    let [first, Effect::ColorOverlay { common, color }] = after.layer(target).unwrap().effects.items.as_slice() else {
+        panic!("expected the original and added Color Overlay");
+    };
+    assert_eq!(first, &doc.layer(target).unwrap().effects.items[0]);
+    assert_eq!((common.enabled, common.opacity, common.blend), (false, 0.25, BlendMode::Multiply));
+    assert_eq!(color.to_rgb(), [0.0, 1.0, 0.0]);
+    assert!(after.layer(active).unwrap().effects.items.is_empty());
+}
+
+#[test]
 fn color_overlay_renders() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
