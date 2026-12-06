@@ -214,7 +214,7 @@ fn unit_reach(style: GradientStyle, angle: f32, frame: Rect) -> f32 {
     let (w, h) = frame_dims(frame);
     let (chord, len) = gradient_units(angle, w, h);
     match style {
-        GradientStyle::Linear => chord,
+        GradientStyle::Linear | GradientStyle::ShapeBurst => chord,
         GradientStyle::Reflected => chord / 2.0,
         GradientStyle::Radial | GradientStyle::Angle | GradientStyle::Diamond => len / 2.0,
     }

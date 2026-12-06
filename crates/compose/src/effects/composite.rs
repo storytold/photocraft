@@ -1,6 +1,6 @@
 use super::bevel::{BevelPaint, TextureCtx, bevel_geom, bevel_maps, satin_map};
 use super::distance::{INSIDE_EPS, Metric, dist_outside_by, local_coverage, stroke_inside_distance, stroke_outside_exact};
-use super::paint::{dissolves_in, glow_map, paint_color, paint_fx, paint_glow, paint_pattern, rgb, shadow_map};
+use super::paint::{dissolves_in, glow_map, paint_burst, paint_color, paint_fx, paint_glow, paint_pattern, rgb, shadow_map, shape_burst_t};
 use super::{
     Bevel, BevelStyle, BlendMode, Buffer, Effect, FxMaps, FxPaint, GlobalLight, Layer, MAX_REACH, Map, PREPARED_PATTERN_BYTES, Pattern, Placement,
     PreparedPatterns, Rect, StrokePosition, psblend,
@@ -614,14 +614,19 @@ impl<'a> EffectPass<'a> {
             for ((coverage, &a), &distance) in m.v.iter_mut().zip(&shape.v).zip(&fields.din) {
                 *coverage = inside_stroke_coverage(a, distance, limit);
             }
+            let burst = burst_gradient(st).map(|g| (g, burst_inside(st, &fields.din)));
+            let paint_stroke = |dst: &mut Buffer, blend: BlendMode| match &burst {
+                Some((g, t)) => paint_burst(dst, &m, g, t, blend, opacity),
+                None => paint_fx(dst, &m, &st.paint, self.stroke_frame(st), self.anchor, self.big, blend, opacity, self.patterns),
+            };
             if st.common.blend == BlendMode::Normal {
                 let mut stroke_px = alloc.filled(self.big, [0.0; 4])?;
-                paint_fx(&mut stroke_px, &m, &st.paint, self.stroke_frame(st), self.anchor, self.big, BlendMode::Normal, opacity, self.patterns);
+                paint_stroke(&mut stroke_px, BlendMode::Normal);
                 for ((pixel, &paint), &coverage) in lay.px.iter_mut().zip(&stroke_px.px).zip(&m.v) {
                     replace_under_stroke(pixel, paint, coverage);
                 }
             } else {
-                paint_fx(lay, &m, &st.paint, self.stroke_frame(st), self.anchor, self.big, st.common.blend, st.common.opacity, self.patterns);
+                paint_stroke(lay, st.common.blend);
             }
         }
         Ok(())
@@ -671,6 +676,7 @@ impl<'a> EffectPass<'a> {
                 continue;
             }
             let share = self.outside_share(st, shape, lay, fields, &mut cover, alloc)?;
+            let burst = burst_gradient(st).map(|g| (g, burst_outside(st, outside_field(fields, out_w, self.vector_outline()))));
             // The stroke blended over the backdrop at full coverage.
             let mut blended = alloc.clone(&base)?;
             let mut ones = alloc.scalar_filled(self.big, 0.0)?;
@@ -682,7 +688,10 @@ impl<'a> EffectPass<'a> {
             let ones = Map { w, h, v: ones };
             // The share already carries the Dissolve choice, so the paint itself composites as Normal.
             let paint_blend = if st.common.blend == BlendMode::Dissolve { BlendMode::Normal } else { st.common.blend };
-            paint_fx(&mut blended, &ones, &st.paint, self.stroke_frame(st), self.anchor, self.big, paint_blend, 1.0, self.patterns);
+            match &burst {
+                Some((g, t)) => paint_burst(&mut blended, &ones, g, t, paint_blend, 1.0),
+                None => paint_fx(&mut blended, &ones, &st.paint, self.stroke_frame(st), self.anchor, self.big, paint_blend, 1.0, self.patterns),
+            }
             for ((a, b), s) in acc.px.iter_mut().zip(&blended.px).zip(&share) {
                 if *s > 0.0 {
                     for c in 0..3 {
@@ -705,6 +714,11 @@ impl<'a> EffectPass<'a> {
         Ok(())
     }
 
+    /// `true` for shape layers without a filled outline, whose vector outline is stroked.
+    fn vector_outline(&self) -> bool {
+        matches!(self.layer.content, photocraft_doc::LayerContent::Shape(_)) && !self.maps.outline
+    }
+
     /// The share of each pixel an outside stroke `st` (outside width `out_w`) takes: its coverage
     /// × opacity not yet taken by the strokes above, which `cover` accumulates.
     fn outside_share<A: BufferAlloc>(
@@ -720,19 +734,11 @@ impl<'a> EffectPass<'a> {
         let (w, big) = (self.w, self.big);
         // Shape layers without a filled outline stroke their vector outline, estimated from local
         // coverage; every other layer strokes its shape. The width then picks the field.
-        let vector_shape = matches!(self.layer.content, photocraft_doc::LayerContent::Shape(_));
-        let vector_outline = vector_shape && !self.maps.outline;
+        let vector_outline = self.vector_outline();
         // Shape layers: Photoshop strokes the vector outline (estimated from local coverage
         // for unfilled shapes); the stroke never shows through the shape's pixels. Along a
         // filled shape's outline it covers the part of each edge pixel outside the path.
-        let exact = stroke_outside_exact(out_w);
-        let d: &[f32] = match (vector_outline, exact) {
-            (true, true) => fields.vdout_exact.as_deref(),
-            (true, false) => fields.vdout.as_deref(),
-            (false, true) => fields.dout_exact.as_deref(),
-            (false, false) => fields.dout.as_deref(),
-        }
-        .unwrap_or_default();
+        let d = outside_field(fields, out_w, vector_outline);
         let mut share = alloc.scalar_filled(self.big, 0.0)?;
         for (i, sh) in share.iter_mut().enumerate() {
             let band = (out_w + 0.5 - d[i]).clamp(0.0, 1.0);
@@ -783,6 +789,43 @@ pub fn outline_share(cov: f32, l: f32) -> f32 {
     }
     let rest = 1.0 - l.clamp(0.0, 1.0);
     if rest <= 1e-6 { 1.0 } else { (outside / rest).min(1.0) }
+}
+
+/// The distance field an outside stroke of width `out_w` reads (`vector_outline`: the stroked
+/// vector outline's; the width picks the exact field or the chamfer one).
+fn outside_field(fields: &StrokeFields, out_w: f32, vector_outline: bool) -> &[f32] {
+    match (vector_outline, stroke_outside_exact(out_w)) {
+        (true, true) => fields.vdout_exact.as_deref(),
+        (true, false) => fields.vdout.as_deref(),
+        (false, true) => fields.dout_exact.as_deref(),
+        (false, false) => fields.dout.as_deref(),
+    }
+    .unwrap_or_default()
+}
+
+/// The gradient of a Shape Burst stroke, whose positions follow the stroke's outline.
+fn burst_gradient(st: &photocraft_doc::StrokeFx) -> Option<&photocraft_doc::Gradient> {
+    match &st.paint {
+        FxPaint::Gradient(g) if g.style == photocraft_doc::GradientStyle::ShapeBurst => Some(g),
+        _ => None,
+    }
+}
+
+/// Shape Burst positions of a stroke's inside part, from the depth `din` of each pixel: the
+/// distance from the layer's edge (the stroke's outer border), or for a Center stroke from its
+/// inner border.
+fn burst_inside(st: &photocraft_doc::StrokeFx, din: &[f32]) -> Vec<f32> {
+    let (in_w, _) = stroke_widths(st);
+    let center = st.position == StrokePosition::Center;
+    din.iter().map(|&d| shape_burst_t(if center { in_w - d } else { d }, st.size, center)).collect()
+}
+
+/// Shape Burst positions of a stroke's outside part, from the distance `dout` of each pixel to
+/// the layer: measured from the stroke's outer border.
+fn burst_outside(st: &photocraft_doc::StrokeFx, dout: &[f32]) -> Vec<f32> {
+    let (_, out_w) = stroke_widths(st);
+    let center = st.position == StrokePosition::Center;
+    dout.iter().map(|&d| shape_burst_t(out_w - d, st.size, center)).collect()
 }
 
 /// (inside width, outside width) of a stroke.

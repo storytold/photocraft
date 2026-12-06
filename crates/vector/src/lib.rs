@@ -423,7 +423,7 @@ fn gradient_t(style: GradientStyle, angle: f32, scale: f32, reverse: bool, offse
     let (chord, len) = (chord * f64::from(scale.max(1e-3)), len * f64::from(scale.max(1e-3)));
     let corner = 0.5 * (c - s);
     let mut t = match style {
-        GradientStyle::Linear => (along - corner) / chord + 0.5,
+        GradientStyle::Linear | GradientStyle::ShapeBurst => (along - corner) / chord + 0.5,
         GradientStyle::Reflected => ((along - corner) / (chord / 2.0)).abs(),
         GradientStyle::Radial => dx.hypot(dy) / (len / 2.0),
         GradientStyle::Diamond => (along.abs() + across.abs()) / (len / 2.0),

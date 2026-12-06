@@ -233,6 +233,7 @@ fn values_of(e: &Effect, light: f32) -> Value {
                     photocraft_doc::effects::GradientStyle::Angle => "angle",
                     photocraft_doc::effects::GradientStyle::Reflected => "reflected",
                     photocraft_doc::effects::GradientStyle::Diamond => "diamond",
+                    photocraft_doc::effects::GradientStyle::ShapeBurst => "shapeburst",
                     photocraft_doc::effects::GradientStyle::Linear => "linear",
                 }),
             );
