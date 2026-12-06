@@ -217,7 +217,14 @@ fn gradient(s: &mut Session, p: &Value) -> Result<Value> {
                     None => {
                         let colors = stops.iter().map(|(t, c)| (*t, photocraft_color::Color::rgba(c[0], c[1], c[2], c[3]))).collect();
                         let mids = vec![0.5; stops.len() - 1];
-                        photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                        // Smooth keeps the merged-stop bake; the other methods use straight opacity between
+                        // the merged stops until measured.
+                        let baked = if m == photocraft_io::GradientMethod::Smooth {
+                            photocraft_io::bake_gradient(colors, &mids, smoothness, m)
+                        } else {
+                            photocraft_io::gradient_bake::bake_with_linear_alpha(colors, &mids, smoothness, m)
+                        };
+                        baked
                             .into_iter()
                             .map(|(t, c)| {
                                 let rgb = c.to_rgb();
