@@ -667,3 +667,7 @@ mod polygon_corner_radius_field_tests;
 #[cfg(test)]
 #[path = "triangle_radius_own_tests.rs"]
 mod triangle_radius_own_tests;
+
+#[cfg(test)]
+#[path = "triangle_corner_radius_field_tests.rs"]
+mod triangle_corner_radius_field_tests;
