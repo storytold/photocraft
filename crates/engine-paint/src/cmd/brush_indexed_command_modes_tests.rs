@@ -75,3 +75,49 @@ fn indexed_clear_still_clears() {
     let after = rgba(&s, 20, 10);
     assert!(after[3] < 0.1, "Clear clears to transparent: {after:?}");
 }
+
+fn bitmap_white() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 20, "mode": "bitmap", "depth": 1, "background": "white"})).unwrap();
+    s
+}
+
+#[test]
+fn bitmap_darken_paints_only_black() {
+    let mut s = bitmap_black();
+    stroke_hard(&mut s, "#ffffff", "darken");
+    let c = rgba(&s, 20, 10);
+    assert!(c[0] < 0.1, "white Darken leaves black unchanged, got {c:?}");
+
+    let mut s = bitmap_white();
+    stroke_hard(&mut s, "#000000", "darken");
+    let c = rgba(&s, 20, 10);
+    assert!(c[0] < 0.1, "black Darken paints black over white, got {c:?}");
+}
+
+#[test]
+fn bitmap_lighten_paints_only_white() {
+    let mut s = bitmap_white();
+    stroke_hard(&mut s, "#000000", "lighten");
+    let c = rgba(&s, 20, 10);
+    assert!(c[0] > 0.9, "black Lighten leaves white unchanged, got {c:?}");
+
+    let mut s = bitmap_black();
+    stroke_hard(&mut s, "#ffffff", "lighten");
+    let c = rgba(&s, 20, 10);
+    assert!(c[0] > 0.9, "white Lighten paints white over black, got {c:?}");
+}
+
+#[test]
+fn dissolve_is_not_remapped_in_bitmap_or_indexed() {
+    // Dissolve at full opacity paints every dab pixel like Normal: it must not be taken for Threshold.
+    let mut s = bitmap_black();
+    stroke_hard(&mut s, "#ffffff", "dissolve");
+    let c = rgba(&s, 20, 10);
+    assert!(c[0] > 0.9, "Bitmap Dissolve paints white over black, got {c:?}");
+
+    let mut s = indexed_blue_with_red();
+    stroke_hard(&mut s, "#ff0000", "dissolve");
+    let c = rgba(&s, 20, 10);
+    assert!(c[0] > 0.9 && c[2] < 0.1, "Indexed Dissolve paints red over blue, got {c:?}");
+}
