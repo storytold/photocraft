@@ -1171,6 +1171,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tiny_thumbnail_is_translated_in_every_complete_language() {
+        for language in Lang::all().filter(|language| language.complete_menus()) {
+            assert_ne!(tr(language, "Tiny Thumbnail"), "Tiny Thumbnail", "{} is missing Tiny Thumbnail", language.code());
+        }
+    }
+
     /// Section names are dynamic labels, so the literal scanner cannot cover them.
     #[test]
     fn brush_section_names_are_translated() {

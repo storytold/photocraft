@@ -16,13 +16,14 @@ pub(crate) enum PickerDisplayMode {
     TextOnly,
     #[default]
     SmallThumbnail,
+    TinyThumbnail,
     LargeThumbnail,
     SmallList,
     LargeList,
 }
 
 impl PickerDisplayMode {
-    pub(crate) const ALL: [Self; 5] = [Self::TextOnly, Self::SmallThumbnail, Self::LargeThumbnail, Self::SmallList, Self::LargeList];
+    pub(crate) const ALL: [Self; 6] = [Self::TextOnly, Self::TinyThumbnail, Self::SmallThumbnail, Self::LargeThumbnail, Self::SmallList, Self::LargeList];
 
     pub(crate) fn uses_list_layout(self) -> bool {
         matches!(self, Self::TextOnly | Self::SmallList | Self::LargeList)
@@ -36,6 +37,7 @@ impl PickerDisplayMode {
         match self {
             Self::TextOnly | Self::SmallList => 20.0,
             Self::SmallThumbnail => 32.0,
+            Self::TinyThumbnail => 24.0,
             Self::LargeList => 34.0,
             Self::LargeThumbnail => 64.0,
         }
@@ -1424,9 +1426,11 @@ mod tests {
     fn shared_picker_display_modes_use_the_exact_outer_dimensions_and_widths() {
         use super::PickerDisplayMode as Mode;
 
-        assert_eq!(Mode::ALL.len(), 5);
+        assert_eq!(Mode::ALL.len(), 6);
         assert_eq!(Mode::TextOnly.item_height(), 20.0);
         assert_eq!(Mode::SmallThumbnail.item_height(), 32.0);
+        assert_eq!(Mode::TinyThumbnail.item_height(), 24.0);
+        assert!(Mode::TinyThumbnail.item_height() < Mode::SmallThumbnail.item_height());
         assert_eq!(Mode::LargeThumbnail.item_height(), 64.0);
         assert_eq!(Mode::SmallList.item_height(), 20.0);
         assert_eq!(Mode::LargeList.item_height(), 34.0);
@@ -1471,6 +1475,19 @@ mod tests {
     }
 
     #[test]
+    fn tiny_thumbnail_mode_uses_the_stable_serde_name_and_round_trips_in_picker_state() {
+        use super::PickerDisplayMode as Mode;
+
+        assert_eq!(serde_json::to_string(&Mode::TinyThumbnail).unwrap(), "\"tiny-thumbnail\"");
+        let mut state = super::PresetUi::default();
+        state.display_modes.insert("swatches".into(), Mode::TinyThumbnail);
+        let encoded = serde_json::to_string(&state).expect("picker preferences serialize");
+        assert!(encoded.contains("tiny-thumbnail"));
+        let restored: super::PresetUi = serde_json::from_str(&encoded).expect("picker preferences deserialize");
+        assert_eq!(restored.display_mode("swatches"), Mode::TinyThumbnail);
+    }
+
+    #[test]
     fn wrap_list_is_available_for_every_list_mode_but_inactive_for_thumbnails() {
         use super::PickerDisplayMode as Mode;
 
@@ -1478,6 +1495,7 @@ mod tests {
         assert!(Mode::LargeList.is_list());
         assert!(Mode::TextOnly.is_list());
         assert!(!Mode::SmallThumbnail.is_list());
+        assert!(!Mode::TinyThumbnail.is_list());
         assert!(!Mode::LargeThumbnail.is_list());
         let mut state = super::PresetUi::default();
         state.wrap_list.insert("panel".into(), true);

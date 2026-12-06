@@ -3850,6 +3850,7 @@ curves	Smooth	スムーズ
 	ICO is limited to 256 × 256 pixels	ICO は 256 × 256 ピクセルまでです
 	Large Thumbnail	大きいサムネイル
 	Small Thumbnail	小さいサムネイル
+	Tiny Thumbnail	極小サムネイル
 	Show Search Bar	検索バーを表示
 	Show recents	最近使った項目を表示
 # Embedded Profile Mismatch: profile names beside the choices, Remember this choice

@@ -143,7 +143,14 @@ fn all_display_modes_allocate_the_exact_requested_card_height() {
 
     let groups = vec![group("A", vec![item("one", "One card", &[])])];
     for (mode, expected_height) in
-        [(Mode::TextOnly, 20.0), (Mode::SmallThumbnail, 32.0), (Mode::LargeThumbnail, 64.0), (Mode::SmallList, 20.0), (Mode::LargeList, 34.0)]
+        [
+            (Mode::TextOnly, 20.0),
+            (Mode::TinyThumbnail, 24.0),
+            (Mode::SmallThumbnail, 32.0),
+            (Mode::LargeThumbnail, 64.0),
+            (Mode::SmallList, 20.0),
+            (Mode::LargeList, 34.0),
+        ]
     {
         let mut state = PresetUi::default();
         state.display_modes.insert(PANEL.to_owned(), mode);

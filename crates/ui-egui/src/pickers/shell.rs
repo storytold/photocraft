@@ -196,7 +196,7 @@ mod display_menu_tests {
     };
 
     #[test]
-    fn panel_menu_trigger_exposes_all_five_display_modes_and_wrap_list() {
+    fn panel_menu_trigger_exposes_all_six_display_modes_and_wrap_list() {
         assert!(crate::icons::exists("align-justify") && crate::icons::exists("ellipsis"), "the shared trigger uses each theme's panel-menu glyph");
         let mut harness = Harness::builder().with_size(vec2(420.0, 260.0)).build_ui_state(
             |ui, state: &mut PresetUi| {
@@ -218,7 +218,7 @@ mod display_menu_tests {
         harness.get_by_label("Panel menu").click();
         harness.run_steps(2);
 
-        let modes = ["Text Only", "Small Thumbnail", "Large Thumbnail", "Small List", "Large List"];
+        let modes = ["Text Only", "Tiny Thumbnail", "Small Thumbnail", "Large Thumbnail", "Small List", "Large List"];
         let mut previous_bottom = None;
         for label in modes {
             let rect = harness.get_by_label(label).rect();
@@ -316,6 +316,7 @@ mod display_menu_tests {
             let label = match mode {
                 Mode::TextOnly => "Text Only",
                 Mode::SmallThumbnail => "Small Thumbnail",
+                Mode::TinyThumbnail => "Tiny Thumbnail",
                 Mode::LargeThumbnail => "Large Thumbnail",
                 Mode::SmallList => "Small List",
                 Mode::LargeList => "Large List",

@@ -59,6 +59,7 @@ fn display_mode_items(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str) {
     for mode in PickerDisplayMode::ALL {
         let label = match mode {
             PickerDisplayMode::TextOnly => tl!("Text Only"),
+            PickerDisplayMode::TinyThumbnail => tl!("Tiny Thumbnail"),
             PickerDisplayMode::SmallThumbnail => tl!("Small Thumbnail"),
             PickerDisplayMode::LargeThumbnail => tl!("Large Thumbnail"),
             PickerDisplayMode::SmallList => tl!("Small List"),

@@ -155,6 +155,7 @@ mod tests {
             "Rename Gradient…",
             "Delete Gradient…",
             "Text Only",
+            "Tiny Thumbnail",
             "Small Thumbnail",
             "Large Thumbnail",
             "Small List",

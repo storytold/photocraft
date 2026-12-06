@@ -642,6 +642,7 @@ fn customized_panel_menus_and_rail_remain_reachable_after_float_and_restore() {
     menu.run_steps(2);
     assert!(menu.query_all_by_label("New Swatch Preset…").count() > 0);
     assert!(menu.query_all_by_label("Text Only").count() > 0, "shared shell display controls precede the adapter extension");
+    assert!(menu.query_all_by_label("Tiny Thumbnail").count() > 0, "Swatches exposes the shared Tiny Thumbnail mode");
     assert!(menu.query_all_by_label("Show Search Bar").count() > 0, "the shared shell owns search visibility");
 }
 
@@ -793,6 +794,7 @@ fn shared_picker_right_dock_menu_follows_the_contract_and_keeps_ordinary_menus_i
         "Rename Gradient…",
         "Delete Gradient…",
         "Text Only",
+        "Tiny Thumbnail",
         "Small Thumbnail",
         "Large Thumbnail",
         "Small List",
