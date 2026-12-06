@@ -514,9 +514,16 @@ fn pencil_bitmap_color(s: &Session, mode: photocraft_color::BlendMode, c: [f32; 
             let mut out = [0.0f32; 16];
             (t.eval(&[c[0], c[1], c[2]], &mut out).is_ok() && out[0].is_finite()).then(|| out[0].clamp(0.0, 1.0))
         })
-        .unwrap_or_else(|| photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]));
+        .unwrap_or_else(|| bitmap_gray_fallback(c, dot_gain_20));
     let bw = if gray <= cutoff { 0.0 } else { 1.0 };
     [bw, bw, bw, c[3]]
+}
+
+/// The grey of `c` when the colour transform fails, in the space `pencil_bitmap_color` compares it in: linear
+/// reflectance for the Dot Gain 20 % cutoff, the encoded grey otherwise.
+fn bitmap_gray_fallback(c: [f32; 4], linear: bool) -> f32 {
+    let gray = photocraft_color::convert::rgb_to_gray([c[0], c[1], c[2]]);
+    if linear { photocraft_color::convert::srgb_to_linear(gray) } else { gray }
 }
 
 /// The Brush's colour on a mask or channel target:
@@ -2110,3 +2117,7 @@ mod preset_tool_options_tests {
         assert_eq!(s.active().unwrap().history.past_len(), history);
     }
 }
+
+#[cfg(test)]
+#[path = "../pencil_bitmap_fallback_tests.rs"]
+mod pencil_bitmap_fallback_tests;
