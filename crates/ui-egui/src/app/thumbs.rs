@@ -82,7 +82,8 @@ impl PhotocraftApp {
 
     /// The box Properties › Transform shows for `layer` (X, Y, W, H): its pixels' bounds, but a
     /// soft shape's path and stroke, whose Density and Feather render past them (#5846), as its
-    /// transform frame does.
+    /// transform frame does. A pixel layer uses the bounds of pixels with alpha above 0, so a full
+    /// Eraser stroke (which only clears alpha and leaves colour bytes) shrinks X/Y/W/H (#19303).
     pub fn layer_frame_bounds(&mut self, layer: &photocraft_doc::Layer, surface: &photocraft_raster::Surface) -> photocraft_geom::Rect {
         match &layer.content {
             photocraft_doc::LayerContent::Shape(sh) if sh.has_soft_mask() => {
@@ -95,6 +96,21 @@ impl PhotocraftApp {
                 }
                 let canvas = self.session.active().map_or_else(|| surface.content_bounds(), |st| st.doc.bounds());
                 let b = photocraft_compose::soft_shape_frame(sh, surface.format(), canvas).unwrap_or(photocraft_geom::Rect::EMPTY);
+                if self.bounds_cache.len() > 256 {
+                    self.bounds_cache.clear();
+                }
+                self.bounds_cache.insert(key, (rev, b));
+                b
+            }
+            photocraft_doc::LayerContent::Raster(_) => {
+                // Distinct from [`Self::cached_bounds`] (byte-wise) and the soft-shape key above.
+                let (key, rev) = (layer.id.0 | 1 << 62, bounds_revision(surface));
+                if let Some((r, b)) = self.bounds_cache.get(&key)
+                    && *r == rev
+                {
+                    return *b;
+                }
+                let b = photocraft_compose::bounds::painted_bounds(surface);
                 if self.bounds_cache.len() > 256 {
                     self.bounds_cache.clear();
                 }
