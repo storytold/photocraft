@@ -87,3 +87,14 @@ fn mixer_sampled_preview_is_an_outline_without_fill() {
     assert!(coverage(20.0) > 0.0, "the rim is drawn");
     assert!(coverage(30.0) < coverage(20.0), "outside the rim is emptier than the rim");
 }
+
+#[test]
+fn a_tip_swapped_mid_drag_does_not_copy_the_opacity_level_into_hardness() {
+    let mut a = app(Tool::MixerBrush);
+    let hard = a.session.tools.brush.hardness;
+    readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
+    *a.session.tools.brush.tip = TipShape::Round;
+    readout(&mut a, ToolEvent::Move { x: 125.0, y: 50.0, pressure: 1.0 });
+    assert_eq!(a.session.tools.brush.hardness, hard, "a drag that began on a sampled tip never writes hardness");
+    readout(&mut a, ToolEvent::Up { x: 125.0, y: 50.0 });
+}

@@ -46,6 +46,8 @@ pub(crate) struct PaintResize {
     /// The exact starting opacity, restored on cancel only if the drag changed it.
     start_opacity: f32,
     opacity_changed: bool,
+    /// The drag began on a Mixer sampled tip: it keeps changing the diameter only, even if a preset pick swaps the tip mid-drag.
+    sampled_at_press: bool,
 }
 
 /// Tools that have a brush the gesture can resize: every painting tool, and Quick Selection.
@@ -163,6 +165,7 @@ impl PaintResize {
         self.start_tolerance = levels_tolerance(app).then_some(tolerance);
         self.start_opacity = brush.opacity;
         self.opacity_changed = false;
+        self.sampled_at_press = mixer_sampled(app);
         self.hud(app, cx);
         true
     }
@@ -253,7 +256,8 @@ impl PaintResize {
         if !step.changed && !cancel {
             return;
         }
-        let vary = varies_hardness(app);
+        let sampled = self.sampled_at_press;
+        let vary = varies_hardness(app) && !sampled;
         let tolerance = !vary && self.start_tolerance.is_some();
         let size = step.dimensions.diameter.round() as f32;
         // Whole percent, like the readout and the options bar.
@@ -262,7 +266,7 @@ impl PaintResize {
         let mut after = before.clone();
         after.size = size;
         // Mixer sampled tip: diameter only; vertical drag changes neither hardness nor opacity (#17737).
-        if mixer_sampled(app) {
+        if sampled {
             // size only
         } else if vary {
             after.hardness = level;
