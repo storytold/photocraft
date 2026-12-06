@@ -949,6 +949,10 @@ mod single_line_marquee_intersect_empty_tests;
 mod selection_duplicate_history_tests;
 
 #[cfg(test)]
+#[path = "selection_precise_intersect_badge_tests.rs"]
+mod selection_precise_intersect_badge_tests;
+
+#[cfg(test)]
 mod tests {
     use egui::Modifiers;
 
