@@ -75,6 +75,8 @@ pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
 
 /// Reuse the central format decision made by this render operation.
 fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<Document> {
+    #[cfg(test)]
+    DECODES.with(|d| d.set(d.get() + 1));
     if svg {
         // This API has no warning channel. Stack/source caches and contents edits must not
         // turn a partial SVG import into silently complete smart-object contents.
@@ -83,6 +85,12 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
             .map_err(|e| other(format!("can't read SVG smart object contents: {e}")));
     }
     crate::file_cmds::import(file_name, bytes).map_err(|e| other(format!("can't read smart object contents \"{file_name}\": {e}")))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Files decoded by [`decode_source`] on this thread.
+    static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn base_name(path: &str) -> String {

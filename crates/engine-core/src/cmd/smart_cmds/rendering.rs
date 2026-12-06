@@ -1,6 +1,6 @@
 use super::filters::smart;
 use super::source::{
-    SourceImage, cache_get, cache_key, cache_put, convert_svg_source, source_bytes, source_surface_from_buffer, svg_source_image_in, vector_scale,
+    CacheKey, SourceImage, cache_get, cache_put, convert_svg_source, source_bytes, source_surface_from_buffer, svg_source_image_in, vector_scale,
 };
 use super::{
     Affine, Arc, BlendMode, Document, EngineError, Homography, JobCtx, Layer, LayerContent, LayerId, PixelFormat, Rect, Result, SmartFilter, SmartObject,
@@ -16,8 +16,21 @@ pub fn stack_image(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photoc
 }
 
 fn stack_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, mode: photocraft_doc::StackMode, svg: Option<bool>) -> Result<SourceImage> {
+    stack_image_keyed(file_name, bytes, *blake3::hash(bytes).as_bytes(), fmt, mode, svg)
+}
+
+/// [`stack_image_classified`] with the bytes' blake3 `digest` already known (see
+/// [`contents_digest`]), so instances sharing one buffer don't hash it again.
+fn stack_image_keyed(
+    file_name: &str,
+    bytes: &[u8],
+    digest: [u8; 32],
+    fmt: PixelFormat,
+    mode: photocraft_doc::StackMode,
+    svg: Option<bool>,
+) -> Result<SourceImage> {
     use photocraft_algo::stack::Stat;
-    let mut key = cache_key(bytes, fmt);
+    let mut key: CacheKey = (digest, fmt, None);
     // Keep the filename in the key because fallback import uses it to choose a format.
     // Use a separate domain from entries that predate plain SVG completeness checks.
     key.0 = *blake3::hash(&[&key.0[..], b"stack-source-v3:", blake3::hash(file_name.as_bytes()).as_bytes(), mode.id().as_bytes()].concat()).as_bytes();
@@ -231,12 +244,14 @@ fn apply_smart_filter(f: &SmartFilter, sm: &SmartObject, cur: &Surface, canvas: 
 /// The source placed in document pixels, before any smart filter (uncached test oracle).
 #[cfg(test)]
 pub(super) fn place(name: &str, bytes: &[u8], doc: &Document, sm: &SmartObject) -> Result<Surface> {
-    place_with_svg(name, bytes, doc, sm, photocraft_io::svg::is_svg(bytes), &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
+    let digest = *blake3::hash(bytes).as_bytes();
+    place_with_svg(name, bytes, digest, doc, sm, photocraft_io::svg::is_svg(bytes), &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))
 }
 
 fn place_with_svg(
     name: &str,
     bytes: &[u8],
+    digest: [u8; 32],
     doc: &Document,
     sm: &SmartObject,
     is_svg: bool,
@@ -266,8 +281,8 @@ fn place_with_svg(
     let img = match sm.stack_mode {
         Some(mode) if is_svg => convert_svg_source(stack_image_classified(name, bytes, PixelFormat::RGBA32F, mode, Some(is_svg))?, doc)?,
         None if is_svg => svg(bytes, 1.0)?,
-        Some(mode) => stack_image_classified(name, bytes, fmt, mode, Some(is_svg))?,
-        None => super::source::source_image_classified(name, bytes, fmt, is_svg)?,
+        Some(mode) => stack_image_keyed(name, bytes, digest, fmt, mode, Some(is_svg))?,
+        None => super::source::source_image_classified_keyed(name, bytes, digest, fmt, is_svg)?,
     };
     // The placed stage is unclipped: a large enough placement (an image scaled to fill a huge
     // frame) would otherwise fill memory before any allocation could fail.
@@ -357,6 +372,31 @@ impl NativeDigests {
 }
 
 static NATIVE_DIGESTS: Mutex<NativeDigests> = Mutex::new(NativeDigests::new(NativeDigests::CAPACITY));
+
+/// Digests of smart-object contents, remembered per buffer like [`NATIVE_DIGESTS`].
+static CONTENTS_DIGESTS: Mutex<NativeDigests> = Mutex::new(NativeDigests::new(NativeDigests::CAPACITY));
+
+#[cfg(test)]
+thread_local! {
+    /// Buffers hashed by [`contents_digest`] on this thread.
+    pub(super) static CONTENTS_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The blake3 digest of a smart object's contents, hashed only the first time this buffer is
+/// seen. Every instance of a smart object holds the same `Arc` of its file, so re-rendering N
+/// instances hashes the file once, not twice per instance (its stage key and its source cache
+/// key; an 80 MB print file through 15 instances was ~3 s of hashing).
+pub(super) fn contents_digest(bytes: &Arc<Vec<u8>>) -> [u8; 32] {
+    let lock = || CONTENTS_DIGESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(digest) = lock().get(bytes) {
+        return digest;
+    }
+    #[cfg(test)]
+    CONTENTS_HASHES.with(|count| count.set(count.get() + 1));
+    let digest = *blake3::hash(bytes).as_bytes();
+    lock().insert(bytes, digest);
+    digest
+}
 
 /// The BLAKE3 digest of a native source, hashed only the first time this allocation is seen.
 /// The lock is not held while hashing, so other renders never wait on a 16 MiB hash.
@@ -536,7 +576,7 @@ pub fn render_with_warnings_using(sm: &SmartObject, sources: &mut WarningRenderS
         return Err(other("the smart object has unsupported visible filters"));
     }
     let mut warnings = Vec::new();
-    let placed = place_with_svg(&name, &bytes, doc, sm, true, &mut |_, scale| {
+    let placed = place_with_svg(&name, &bytes, contents_digest(&bytes), doc, sm, true, &mut |_, scale| {
         let (image, omitted) = sources.image(&bytes, scale, name_key)?;
         warnings.extend(omitted);
         Ok(image)
@@ -562,9 +602,11 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
     // Plain SVG uses the original strict vector path. Gzip sources use ordinary
     // file import and native-size pixels, as existing saved objects expect.
     let is_svg = photocraft_io::svg::is_svg(&bytes);
+    // Hashed once per buffer: every instance a Replace Contents re-renders holds the same one.
+    let digest = contents_digest(&bytes);
     let mut h = blake3::Hasher::new();
     h.update(b"smart-placement-v3:");
-    h.update(&stack_cache::placed_key(&bytes, fmt, sm, canvas));
+    h.update(&stack_cache::placed_key(&digest, fmt, sm, canvas));
     h.update(blake3::hash(name.as_bytes()).as_bytes());
     if is_svg {
         h.update(&crate::color_cmds::document_profile(doc).to_bytes());
@@ -574,7 +616,7 @@ fn render_in_with_source(doc: &Document, sm: &SmartObject, ctx: &JobCtx, snapsho
         if let Some(stage) = stack_cache::get(&placed_key) {
             return Ok(stage);
         }
-        let surface = place_with_svg(&name, &bytes, doc, sm, is_svg, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))?;
+        let surface = place_with_svg(&name, &bytes, digest, doc, sm, is_svg, &mut |bytes, scale| svg_source_image_in(bytes, doc, scale))?;
         let stage = Stage { extent: canvas.union(&surface.content_bounds()), surface };
         stack_cache::put(placed_key, &stage);
         Ok(stage)
