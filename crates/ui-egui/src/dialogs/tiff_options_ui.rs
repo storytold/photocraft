@@ -204,10 +204,10 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
         match result {
             Ok(result) => {
                 crate::notices::io_result_warnings(app, &result, "Package");
-                if let Some(token) = action_token {
-                    if let Err(error) = crate::actions::resume(app, token) {
-                        crate::notices::error(app, error);
-                    }
+                if let Some(token) = action_token
+                    && let Err(error) = crate::actions::resume(app, token)
+                {
+                    crate::notices::error(app, error);
                 }
             }
             Err(error) => {
