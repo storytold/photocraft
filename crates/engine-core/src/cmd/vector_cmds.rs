@@ -417,3 +417,6 @@ mod ellipse_tool_history_name_tests;
 
 #[cfg(test)]
 mod combine_shapes_history_names_tests;
+
+#[cfg(test)]
+mod path_transform_components_tests;

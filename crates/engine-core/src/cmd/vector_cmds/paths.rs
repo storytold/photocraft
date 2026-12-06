@@ -275,6 +275,42 @@ fn anchor_list(cmd: &str, p: &Value) -> Result<Option<Vec<[usize; 2]>>> {
     Ok(Some(out))
 }
 
+/// The components `path.transform` moves whole (Free Transform Path with Path Selection, #13288), named as
+/// `path.deleteComponents` names them: the first subpath index of each component. `None` transforms the whole
+/// path; an empty or malformed list is an error.
+fn component_heads(cmd: &str, p: &Value) -> Result<Option<Vec<usize>>> {
+    let Some(v) = p.get("subpaths") else { return Ok(None) };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Some(list) = v.as_array().filter(|list| !list.is_empty()) else {
+        return Err(bad(cmd, "`subpaths` must list component starts"));
+    };
+    let mut out: Vec<usize> = Vec::with_capacity(list.len());
+    for h in list {
+        let head = h.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "each component start must be a subpath index"))?;
+        if !out.contains(&head) {
+            out.push(head);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Every anchor of the components of `path` that start at `heads`, as `[subpath, knot]` pairs: those components
+/// are what the transform moves. A head that starts no component of `path` is an error.
+fn component_anchors(cmd: &str, path: &Path, heads: &[usize]) -> Result<Vec<[usize; 2]>> {
+    let components = path.components();
+    let mut out = Vec::new();
+    for head in heads {
+        let range = components.iter().find(|c| c.start == *head).ok_or_else(|| bad(cmd, format!("no component starts at subpath {head}")))?;
+        for s in range.clone() {
+            let knots = path.subpaths.get(s).map_or(0, |sp| sp.knots.len());
+            out.extend((0..knots).map(|k| [s, k]));
+        }
+    }
+    Ok(out)
+}
+
 /// The bounds the transform acts on, as `[x0, y0, x1, y1]`: the anchors and their own handles a point
 /// transform names — the same measure [`Path::control_bounds`] is for the whole path — or the whole
 /// path's control bounds. An index that is not a knot of `path` is an error.
@@ -336,6 +372,17 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // The anchors of a point-level transform (Free Transform Points, #13209), checked against the
     // path before anything changes: a stale anchor list must refuse, not move another point.
     let anchors = anchor_list(CMD, p)?;
+    // Whole components instead (`subpaths`, #13288): the same point-level transform over every anchor of them, as
+    // one Transform Path step.
+    let heads = component_heads(CMD, p)?;
+    if heads.is_some() && anchors.is_some() {
+        return Err(bad(CMD, "pass `subpaths` or `anchors`, not both"));
+    }
+    let by_component = heads.is_some();
+    let anchors = match heads {
+        Some(heads) => Some(component_anchors(CMD, &transform_target(s, &name, layer_id, vector_mask)?, &heads)?),
+        None => anchors,
+    };
     if let Some(anchors) = &anchors {
         acted_on_bounds(CMD, &transform_target(s, &name, layer_id, vector_mask)?, Some(anchors))?;
     }
@@ -412,7 +459,7 @@ pub(super) fn path_transform(s: &mut Session, p: &Value) -> Result<Value> {
         PathMap::Projective(h) => json!({ "name": name, "homography": h.0 }),
         PathMap::Warp(_) => json!({ "name": name, "warp": true }),
     };
-    let label = if anchors.is_some() { "Transform Points" } else { "Transform Path" };
+    let label = if anchors.is_some() && !by_component { "Transform Points" } else { "Transform Path" };
     if !vector_mask
         && let Some(id) = layer_id
         && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)))
