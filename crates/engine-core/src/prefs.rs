@@ -602,7 +602,7 @@ pub use customize::MENU_COLORS;
 pub(crate) use files::write_files_atomically;
 pub use saved::{LEGACY_PREFS_FILE, SavedPrefs, SavedPrefsExt, parse_legacy_prefs, parse_legacy_slots, parse_prefs_json, reset_value};
 #[cfg(not(target_arch = "wasm32"))]
-pub use saved::{read_saved, store_options};
+pub use saved::{read_saved, settle_loaded, store_options};
 pub use shortcuts::{
     ALTERNATE_SHORTCUTS, BindKind, LEGACY_CHANNEL_SHORTCUTS, LEGACY_UNDO_SHORTCUTS, MAX_ALTERNATES, MIXER_BRUSH_COMMANDS, PLAY_SHORTCUT_PREFIX, ShortcutSet,
     TEMPORARY_TOOLS, alternate_keys, bindable_items, conflicts, default_alternates, is_action_key, normalize_shortcut, replaced_by_legacy_channel_keys,
@@ -1227,6 +1227,13 @@ impl Default for EnhancedControls {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RawDefaults {
+    /// The workflow preset last chosen or saved, by name; empty is Custom. The window shows it only while the
+    /// workflow settings still equal that preset's (#17777).
+    #[serde(default)]
+    pub workflow_preset: String,
+    /// The saved workflow presets, in the order they were made.
+    #[serde(default)]
+    pub workflow_presets: Vec<RawWorkflowPreset>,
     pub color_space: RawColorSpace,
     pub bit_depth: RawDepth,
     /// The pixels per inch a developed raw opens at: a whole number within [`Self::RESOLUTION`].
@@ -1400,6 +1407,38 @@ impl Default for RawDefaults {
             demosaic: RawDemosaic::Ahd,
             write_xmp_sidecars: true,
             ignore_xmp_sidecars: false,
+            workflow_preset: String::new(),
+            workflow_presets: Vec::new(),
+        }
+    }
+}
+
+/// A named RAW Defaults workflow preset: the space, depth, resolution, sharpening and Smart Object settings a raw
+/// opens with (#17777). A saved preset missing one of them takes that setting's default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RawWorkflowPreset {
+    pub name: String,
+    pub color_space: RawColorSpace,
+    pub bit_depth: RawDepth,
+    #[serde(deserialize_with = "raw_resolution")]
+    pub resolution: u32,
+    pub sharpen_for: RawSharpen,
+    pub sharpen_amount: RawSharpenAmount,
+    pub open_as_smart_object: bool,
+}
+
+impl Default for RawWorkflowPreset {
+    fn default() -> Self {
+        let d = RawDefaults::default();
+        Self {
+            name: String::new(),
+            color_space: d.color_space,
+            bit_depth: d.bit_depth,
+            resolution: d.resolution,
+            sharpen_for: d.sharpen_for,
+            sharpen_amount: d.sharpen_amount,
+            open_as_smart_object: d.open_as_smart_object,
         }
     }
 }
@@ -1952,6 +1991,10 @@ impl Preferences {
                 || self.guides_grid_and_slices.grid_unit != next.guides_grid_and_slices.grid_unit)
         {
             validate::check_gridline_range(&next.guides_grid_and_slices)?;
+        }
+        // Checked on the decoded result, so setting the list, `rawDefaults` or the whole store is covered alike.
+        if next.raw_defaults.workflow_presets != self.raw_defaults.workflow_presets {
+            validate::check_workflow_presets(&next.raw_defaults.workflow_presets)?;
         }
         *self = next;
         Ok(())
