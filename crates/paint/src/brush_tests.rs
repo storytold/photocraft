@@ -512,6 +512,9 @@ fn pen_tilt_on_size_grows_the_dab_as_the_pen_leans() {
     let (upright, leaning, flat) = (radius(0.0), radius(45.0), radius(90.0));
     assert!(upright < leaning && leaning < flat, "{upright} < {leaning} < {flat}");
     assert!((flat - 10.0).abs() < 1e-3, "a flat pen paints the full size, got radius {flat}");
+    // A mouse has no pen data and no tilt: its dabs stay at the full size, not the minimum.
+    let mouse = dabs_of(&b, &[StrokePoint::without_pressure(0.0, 0.0)])[0].radius;
+    assert!(mouse > upright && (mouse - flat).abs() < 1e-3, "mouse {mouse}, upright pen {upright}, flat pen {flat}");
 }
 
 #[test]
