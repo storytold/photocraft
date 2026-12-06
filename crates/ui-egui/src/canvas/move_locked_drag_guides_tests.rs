@@ -28,6 +28,10 @@ fn test_document() -> (Box<PhotocraftApp>, LayerId) {
         app.run("edit.fill", json!({"color": color})).unwrap();
     }
     app.run("select.deselect", json!({})).unwrap();
+    // The canvas fits the new document on screen and centres it in its first passes; 100 % comes after, in a window
+    // that shows every point the tests press at.
+    testing::window(&mut app, egui::vec2(1600.0, 1200.0));
+    testing::shown(&mut app);
     set_zoom(&mut app, 1.0);
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_auto_select = false;
@@ -37,10 +41,12 @@ fn test_document() -> (Box<PhotocraftApp>, LayerId) {
     (app, b)
 }
 
-/// The active view's zoom, `1.0` being 100%.
+/// The active view's zoom, `1.0` being 100%, which the canvas keeps.
 fn set_zoom(app: &mut PhotocraftApp, zoom: f32) {
     let i = app.session.active_index().unwrap();
-    app.ui.views[i].zoom = zoom;
+    let view = &mut app.ui.views[i];
+    view.zoom = zoom;
+    view.clear_pending();
 }
 
 fn lock(app: &mut PhotocraftApp, id: LayerId, all: bool) {
