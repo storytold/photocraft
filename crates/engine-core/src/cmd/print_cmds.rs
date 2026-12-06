@@ -1845,7 +1845,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Printers",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {printers:[{name, default}], default:name|null} (the system spooler's printers; a name is Print's "printer")"##,
+            params: r##"{"printServer":str? (host[:port] or a socket path, with the system spooler as the default)} → {server:str|null, printers:[{name, default}], default:name|null, note:str?} (a name is Print's "printer". An empty list with a note means no listing was available because the print server could not be reached or located, or the platform does not support the request.)"##,
             enabled: crate::commands::always,
             journal: false,
             run: system_printers,
