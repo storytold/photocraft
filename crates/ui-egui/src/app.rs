@@ -381,6 +381,9 @@ impl eframe::App for Box<PhotocraftApp> {
 mod clipboard_tests;
 
 #[cfg(test)]
+mod control_stroke_tests;
+
+#[cfg(test)]
 mod apply_data_set_alert_tests;
 
 #[cfg(test)]
