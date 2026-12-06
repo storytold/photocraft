@@ -409,7 +409,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // The picture is prepared after the controls, so a gradient's live proposal shows in the pass that made it.
         let picture = gpu_ok
             .then(|| {
-                let (xf, target) = (&drawn, &given);
+                let (xf, target) = (if jumped { &space.view } else { &drawn }, &given);
                 // PLAN: `live` is the field canvas-widgets-w32 adds to `GpuRequest` (cw.P19); its name follows w32's decision.
                 gpu_picture(app, &GpuRequest { ctx, idx, doc, output, view: xf, target, zoom: view.zoom, render_zoom: view.zoom, live: live.as_ref() })
             })
