@@ -1250,3 +1250,20 @@ fn a_saved_control_port_turns_the_agent_connection_on() {
     assert!(!load(r#"{"integrations":{"controlPort":7878,"connectAgents":false}}"#).connect_agents, "an explicit choice wins");
     assert!(!load("{}").connect_agents, "off by default");
 }
+
+/// #17777: the Preset row tells workflow presets apart by name, so `prefs.set` refuses a list that repeats one, by any
+/// path, and keeps what was stored; distinct names are stored.
+#[test]
+fn workflow_presets_sharing_a_name_are_refused() {
+    let same = json!([{"name": "Same", "resolution": 72}, {"name": "Same", "resolution": 240}]);
+    let distinct = json!([{"name": "Web", "resolution": 72}, {"name": "Print", "resolution": 240}]);
+    for (path, value) in [("rawDefaults.workflowPresets", same.clone()), ("rawDefaults", json!({"workflowPresets": same}))] {
+        let mut prefs = Preferences::default();
+        let err = prefs.set(path, value).expect_err(path);
+        assert!(err.contains("Same"), "{path}: the error names the repeated preset: {err}");
+        assert!(prefs.raw_defaults.workflow_presets.is_empty(), "{path}: nothing is stored");
+    }
+    let mut prefs = Preferences::default();
+    prefs.set("rawDefaults.workflowPresets", distinct).unwrap();
+    assert_eq!(prefs.raw_defaults.workflow_presets.len(), 2);
+}

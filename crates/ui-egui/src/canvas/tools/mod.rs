@@ -198,6 +198,8 @@ pub(crate) enum Family {
     Slice,
     /// Patch, Content-Aware Move, Red Eye and Object Selection.
     Retouch,
+    /// The Edit Toolbar pseudo-tool (#17833): it does nothing on the canvas.
+    Inert,
 }
 
 /// The family `tool` belongs to. Clone Stamp and Healing are painting tools whose Alt press is the retouch source pick;
@@ -241,18 +243,24 @@ pub(crate) fn family(tool: Tool) -> Family {
         | Tool::Star
         | Tool::Line
         | Tool::CustomShape => Family::Vector,
+        Tool::EditToolbar => Family::Inert,
         _ => Family::Paint,
     }
 }
 
 /// Whether holding ⌘ (Ctrl off the Mac) over `tool` makes the Move tool take the press: every tool but the ones ⌘ means
-/// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools). Rotate View hands off
-/// only drags, so it keeps the ordinary press behavior around guides and other controls. The
+/// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools) and the Edit Toolbar
+/// pseudo-tool, which does nothing on the canvas. Rotate View hands off
+/// only drags, so it keeps the ordinary press behavior around guides and other controls. Perspective Crop hands off
+/// only while nothing is pending (`perspective_crop_ui::hands_command_to_move`), so `run` reads its state. The
 /// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
-/// `run` installs the Command stand-in by it. Snapping also considers the Rotate View handoff.
+/// `run` installs the Command stand-in by it. Snapping also considers the Rotate View and Perspective Crop handoffs.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
     !tool.is_type()
-        && !matches!(family(tool), Family::Move | Family::Hand | Family::Zoom | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice)
+        && !matches!(
+            family(tool),
+            Family::Move | Family::Hand | Family::Zoom | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert
+        )
         && family(tool) != Family::Vector
 }
 
@@ -369,6 +377,8 @@ struct Preflight<'a, 'x> {
     alt_stand_in: bool,
     /// Rotate View's primary drag can go to Move when the unmodified Command chord is held.
     rotate_view_stand_in: bool,
+    /// Perspective Crop with nothing pending gives a primary ⌘ press to Move; with ⌥ as well it still draws its box.
+    perspective_stand_in: bool,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
@@ -456,6 +466,9 @@ impl CanvasTool for Preflight<'_, '_> {
             return true;
         }
         if self.rotate_view_stand_in && button == PointerButton::Primary && mods == Mods::CMD {
+            return false;
+        }
+        if self.perspective_stand_in && button == PointerButton::Primary && mods.cmd && !mods.alt {
             return false;
         }
         self.inner.takes(button, mods)
@@ -573,7 +586,10 @@ fn with_rig<R>(
         _ => None,
     };
     let rotate_view = fam == Family::RotateView;
-    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || takes_command_stand_in(tool));
+    // No stand-in at all while anything is pending: the tool answers a press off its quad `Ignored`, and the host hands
+    // an ignored press to the stand-in of a held key.
+    let perspective_idle = fam == Family::PerspectiveCrop && crate::perspective_crop_ui::hands_command_to_move(&tools.perspective);
+    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || takes_command_stand_in(tool));
     let alt_wanted = stand_ins && !transform_open && super::cursor_policy::alt_eyedropper(tool);
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
@@ -647,7 +663,7 @@ fn with_rig<R>(
                 },
                 Family::Selection => dynamic(boxed.insert(selection::tool(&scope, selection, host))),
                 Family::Move => match mover.take() {
-                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, false, None))),
+                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, host, false, None))),
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::Paint => dynamic(boxed.insert(super::paint_tool::tool(&scope, paint, host))),
@@ -667,13 +683,14 @@ fn with_rig<R>(
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::PerspectiveCrop => dynamic(boxed.insert(crate::perspective_crop_ui::tool(&scope, perspective, host))),
+                Family::Inert => dynamic(boxed.insert(Box::new(NoTool))),
             }
         };
         if command_wanted
             && !dialog_picked
             && let Some(state) = mover.take()
         {
-            command_t = Some(move_tool::tool(&scope, state, rotate_view, move_snap.as_ref()));
+            command_t = Some(move_tool::tool(&scope, state, host, rotate_view, move_snap.as_ref()));
         }
         if alt_wanted
             && !dialog_picked
@@ -688,8 +705,17 @@ fn with_rig<R>(
         }
         let alt_stand_in = alt_t.is_some();
         let rotate_view_stand_in = rotate_view && command_t.is_some();
-        let mut pre =
-            Preflight { scope: &scope, inner: selected, tool, dialog: dialog_picked || scale_ruler, outline_open, alt_stand_in, rotate_view_stand_in };
+        let perspective_stand_in = perspective_idle && command_t.is_some();
+        let mut pre = Preflight {
+            scope: &scope,
+            inner: selected,
+            tool,
+            dialog: dialog_picked || scale_ruler,
+            outline_open,
+            alt_stand_in,
+            rotate_view_stand_in,
+            perspective_stand_in,
+        };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
             tool_host = tool_host.stand_in(StandInKey::Command, dynamic(mover));
