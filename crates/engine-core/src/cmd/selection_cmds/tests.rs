@@ -817,8 +817,7 @@ fn feather_window_is_bounded_and_clipped_before_growing() {
 
 /// The stored coverage and history must match the previous full-canvas paths, including soft
 /// old selections outside the working window and shapes clipped at every canvas edge.
-#[test]
-fn windowed_tool_feather_matches_full_canvas() {
+fn check_windowed_tool_feather(tool: &str) {
     let area = Rect::new(0, 0, 192, 160);
     let shapes = [
         Rect::new(72, 61, 97, 89),
@@ -829,67 +828,81 @@ fn windowed_tool_feather_matches_full_canvas() {
         Rect::new(-5, -5, 200, 170),
     ];
     for (case, r) in shapes.into_iter().enumerate() {
-        for tool in ["rect", "ellipse", "lasso"] {
-            for aa in [false, true] {
-                for radius in [0.05, 0.2, 0.5, 2.5, 7.0] {
-                    let pts = [
-                        (r.x0 as f32 + 0.125, r.y0 as f32 + 0.375),
-                        (r.x1 as f32, r.y0 as f32),
-                        (r.x1 as f32 - 0.25, r.y1 as f32 + 0.125),
-                        (r.x0 as f32, r.y1 as f32),
-                    ];
-                    let input = if tool == "lasso" {
-                        sel::polygon(&pts, area, aa)
+        for aa in [false, true] {
+            for radius in [0.05, 0.2, 0.5, 2.5, 7.0] {
+                let pts = [
+                    (r.x0 as f32 + 0.125, r.y0 as f32 + 0.375),
+                    (r.x1 as f32, r.y0 as f32),
+                    (r.x1 as f32 - 0.25, r.y1 as f32 + 0.125),
+                    (r.x0 as f32, r.y1 as f32),
+                ];
+                let input = if tool == "lasso" {
+                    sel::polygon(&pts, area, aa)
+                } else {
+                    let mut shape = Surface::new(photocraft_color::PixelFormat::GRAY8);
+                    if tool == "ellipse" {
+                        shape = sel::ellipse_surface(r, area, aa);
                     } else {
-                        let mut shape = Surface::new(photocraft_color::PixelFormat::GRAY8);
-                        if tool == "ellipse" {
-                            shape = sel::ellipse_surface(r, area, aa);
+                        shape.fill_rect(r.intersect(&area), &[1.0]);
+                    }
+                    sel::mask_from_surface(Some(&shape), area)
+                };
+                let mask = sel::feather(&input, area.width() as usize, area.height() as usize, radius);
+                for m in ["replace", "add", "subtract", "intersect"] {
+                    for has_old in [false, true] {
+                        let mut s = crate::session();
+                        s.execute("file.new", json!({"width": area.width(), "height": area.height()})).unwrap();
+                        if has_old {
+                            s.edit("soft selection", |doc, _| {
+                                let mut old = Surface::new(photocraft_color::PixelFormat::GRAY8);
+                                old.fill_rect(Rect::new(3, 4, 180, 150), &[0.6]);
+                                old.fill_rect(Rect::new(70, 60, 90, 80), &[1.0]);
+                                doc.selection = Some(old);
+                                Ok(())
+                            })
+                            .unwrap();
+                        }
+                        let before = s.active().unwrap().doc.selection.clone();
+                        let want = sel::combine(before.as_ref(), &mask, area, SelectionMode::parse(m));
+                        let steps = s.active().unwrap().history.past_len();
+                        let result = if tool == "lasso" {
+                            s.execute("select.lasso", json!({"points": pts, "antiAlias": aa, "feather": radius, "mode": m})).unwrap()
                         } else {
-                            shape.fill_rect(r.intersect(&area), &[1.0]);
+                            s.execute("select.rect", json!({"x": r.x0, "y": r.y0, "width": r.width(), "height": r.height(), "ellipse": tool == "ellipse", "antiAlias": aa, "feather": radius, "mode": m})).unwrap()
+                        };
+                        let got = s.active().unwrap().doc.selection.clone();
+                        let read = |v: &Option<Surface>| sel::mask_from_surface(v.as_ref(), area);
+                        let expected_coverage = read(&want);
+                        assert_eq!(read(&got), expected_coverage, "case {case}, {tool}, aa={aa}, radius={radius}, mode={m}, old={has_old}");
+                        assert_eq!(got.is_some(), want.is_some());
+                        if tool == "lasso" {
+                            assert_eq!(result["selected"], want.is_some());
                         }
-                        sel::mask_from_surface(Some(&shape), area)
-                    };
-                    let mask = sel::feather(&input, area.width() as usize, area.height() as usize, radius);
-                    for m in ["replace", "add", "subtract", "intersect"] {
-                        for has_old in [false, true] {
-                            let mut s = crate::session();
-                            s.execute("file.new", json!({"width": area.width(), "height": area.height()})).unwrap();
-                            if has_old {
-                                s.edit("soft selection", |doc, _| {
-                                    let mut old = Surface::new(photocraft_color::PixelFormat::GRAY8);
-                                    old.fill_rect(Rect::new(3, 4, 180, 150), &[0.6]);
-                                    old.fill_rect(Rect::new(70, 60, 90, 80), &[1.0]);
-                                    doc.selection = Some(old);
-                                    Ok(())
-                                })
-                                .unwrap();
-                            }
-                            let before = s.active().unwrap().doc.selection.clone();
-                            let want = sel::combine(before.as_ref(), &mask, area, SelectionMode::parse(m));
-                            let steps = s.active().unwrap().history.past_len();
-                            let result = if tool == "lasso" {
-                                s.execute("select.lasso", json!({"points": pts, "antiAlias": aa, "feather": radius, "mode": m})).unwrap()
-                            } else {
-                                s.execute("select.rect", json!({"x": r.x0, "y": r.y0, "width": r.width(), "height": r.height(), "ellipse": tool == "ellipse", "antiAlias": aa, "feather": radius, "mode": m})).unwrap()
-                            };
-                            let got = s.active().unwrap().doc.selection.clone();
-                            let read = |v: &Option<Surface>| sel::mask_from_surface(v.as_ref(), area);
-                            assert_eq!(read(&got), read(&want), "case {case}, {tool}, aa={aa}, radius={radius}, mode={m}, old={has_old}");
-                            assert_eq!(got.is_some(), want.is_some());
-                            if tool == "lasso" {
-                                assert_eq!(result["selected"], want.is_some());
-                            }
-                            assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
-                            s.execute("edit.undo", json!({})).unwrap();
-                            assert_eq!(read(&s.active().unwrap().doc.selection), read(&before));
-                            s.execute("edit.redo", json!({})).unwrap();
-                            assert_eq!(read(&s.active().unwrap().doc.selection), read(&want));
-                        }
+                        assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+                        s.execute("edit.undo", json!({})).unwrap();
+                        assert_eq!(read(&s.active().unwrap().doc.selection), read(&before));
+                        s.execute("edit.redo", json!({})).unwrap();
+                        assert_eq!(read(&s.active().unwrap().doc.selection), expected_coverage);
                     }
                 }
             }
         }
     }
+}
+
+#[test]
+fn windowed_rectangular_marquee_feather_matches_full_canvas() {
+    check_windowed_tool_feather("rect");
+}
+
+#[test]
+fn windowed_elliptical_marquee_feather_matches_full_canvas() {
+    check_windowed_tool_feather("ellipse");
+}
+
+#[test]
+fn windowed_lasso_feather_matches_full_canvas() {
+    check_windowed_tool_feather("lasso");
 }
 
 #[test]
