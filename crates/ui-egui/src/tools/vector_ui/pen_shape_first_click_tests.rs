@@ -104,6 +104,14 @@ fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
     assert_eq!(stroke["color"], color(magenta));
     assert_eq!(app.session.tools.picked_role_cmyk(0), Some(yellow));
     assert_eq!(app.session.tools.picked_role_cmyk(1), Some(black));
+
+    // A temporary RGB change hides the stored association until its RGB returns.
+    app.session.tools.foreground = [0.8, 0.6, 0.4, 1.0];
+    assert_eq!(app.session.tools.picked_role_cmyk(0), None);
+    as_owner(&mut app, &owner, |_| {});
+    assert_eq!(app.session.tools.picked_role_cmyk(0), None);
+    app.session.tools.foreground = rgb;
+    assert_eq!(app.session.tools.picked_role_cmyk(0), Some(yellow));
 }
 
 #[test]

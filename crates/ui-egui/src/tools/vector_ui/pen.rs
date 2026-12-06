@@ -975,7 +975,7 @@ fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut Ph
         _ => None,
     };
     app.session.set_active_layer(owner.layer);
-    let inks: [_; 2] = std::array::from_fn(|role| app.session.tools.picked_role_cmyk(role));
+    let inks = app.session.tools.cmyk_roles[0];
     let foreground = std::mem::replace(&mut app.session.tools.foreground, owner.foreground);
     let background = std::mem::replace(&mut app.session.tools.background, owner.background);
     set_role_inks(app, owner.inks);
@@ -993,7 +993,7 @@ fn as_owner<R>(app: &mut PhotocraftApp, owner: &PenOwner, f: impl FnOnce(&mut Ph
     }
     app.session.tools.foreground = foreground;
     app.session.tools.background = background;
-    set_role_inks(app, inks);
+    app.session.tools.cmyk_roles[0] = inks;
     *app.ui.tool_options = options;
     app.ui.vector_mask_target = vector_mask;
     result
