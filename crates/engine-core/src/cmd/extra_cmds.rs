@@ -530,13 +530,18 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         crate::pixel_fill::check_layer_mode_available("layer.new.layerFromBackground", &d.doc, mode)?;
     }
     // The reference names the state "Make Layer" however the command runs (#16760).
-    let id = s.edit("Make Layer", |doc, active| {
+    let selection_before = d.selection().to_vec();
+    let (old_id, id) = s.edit("Make Layer", |doc, active| {
         let bg = doc.background().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         // An empty Name gets the default name, as in the dialog.
-        let (id, name) = (bg.id, opts.name.clone().unwrap_or_else(|| lowest_free_layer_name(doc, bg.id)));
+        let (old_id, name) = (bg.id, opts.name.clone().unwrap_or_else(|| lowest_free_layer_name(doc, bg.id)));
         // The name is read before the layer is unlocked, from the other layers' names.
         let l = doc.background_mut().ok_or(EngineError::Other("the document has no Background layer".into()))?;
         unlock_background(l);
+        // The explicit conversion makes a different layer for the History Brush (#12621): a new id.
+        // The implicit conversions (`background_to_layer`) keep the id.
+        let id = LayerId::fresh();
+        l.id = id;
         l.name = name;
         if let Some(mode) = opts.mode {
             l.blend = mode;
@@ -552,11 +557,19 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         if show {
             l.visible = true;
         }
-        if select || active.is_none() {
+        if select || active.is_none() || *active == Some(old_id) {
             *active = Some(id);
         }
-        Ok(id)
+        retarget_layer_refs(doc, old_id, id);
+        Ok((old_id, id))
     })?;
+    // The selection and the history state's target move to the new id in the same step.
+    let ids = if select { vec![id] } else { selection_before.iter().map(|&l| if l == old_id { id } else { l }).collect() };
+    let active = (select || s.active().is_some_and(|st| st.active_layer == Some(id))).then_some(id);
+    crate::layer_multi_cmds::reselect(s, ids, active);
+    if let Some(st) = s.active_mut() {
+        st.former_background = Some(old_id);
+    }
     Ok(json!({"layer": id.0}))
 }
 
@@ -659,6 +672,15 @@ fn lowest_free_layer_name(doc: &Document, renamed: LayerId) -> String {
     let taken: std::collections::HashSet<&str> = doc.layers.iter().filter(|l| l.id != renamed).map(|l| l.name.as_str()).collect();
     // At most `taken.len() + 1` names from 0 are needed, so the search always succeeds.
     (0..=taken.len()).map(|n| format!("Layer {n}")).find(|n| !taken.contains(n.as_str())).unwrap_or_else(|| "Layer".to_string())
+}
+
+/// Points the layer comps, variables and slices that named layer `from` at `to`.
+fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
+    for comp in doc.layer_comps.iter_mut().chain(doc.last_document_state.as_mut()) {
+        comp.states.iter_mut().filter(|state| state.layer == from).for_each(|state| state.layer = to);
+    }
+    doc.variables.defs.iter_mut().filter(|def| def.layer == from).for_each(|def| def.layer = to);
+    doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)).for_each(|slice| slice.layer = Some(to));
 }
 
 pub(crate) fn unlock_background(l: &mut Layer) {
