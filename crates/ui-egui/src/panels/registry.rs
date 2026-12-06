@@ -131,6 +131,9 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     panel("adjustments", || tl!("Adjustments").to_string(), "contrast", LEAST, |app, ui| scrolled(app, ui, super::properties::adjustments::panel)),
     PanelEntry {
         heights: Some(CHARACTER_HEIGHTS),
+        rows: crate::type_tool::character_menu_ui::panel_rows,
+        states: crate::type_tool::character_menu_ui::source_states,
+        run: crate::type_tool::character_menu_ui::run_fired,
         ..panel(
             "character",
             || tl!("Character").to_string(),
