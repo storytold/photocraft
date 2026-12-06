@@ -22,9 +22,12 @@ const MOVE_SAMPLER: &str = "Drag to move the color sampler; Alt deletes it.";
 #[cfg(target_os = "macos")]
 const MOVE_SAMPLER: &str = "Drag to move the color sampler; Option deletes it.";
 const DELETE: &str = "Click to delete the color sampler.";
-const ALL: [&str; 5] = [IDLE, BACKGROUND, PLACE, MOVE_SAMPLER, DELETE];
+const CARRY: &str = "Drag to move the color sampler.";
+const ALL: [&str; 6] = [IDLE, BACKGROUND, PLACE, MOVE_SAMPLER, DELETE, CARRY];
+const MOVE: &str = "Drag to move the layer or selection.";
 
 const SHIFT_ALT: Modifiers = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
+const COMMAND: Modifiers = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::NONE };
 
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -144,4 +147,27 @@ fn info_eyedropper_shift_click_on_a_sampler_still_adds_one() {
     button(&mut h, on, true, Modifiers::SHIFT);
     button(&mut h, on, false, Modifiers::SHIFT);
     assert_eq!(samplers(&mut h).len(), 2, "a Shift click without a drag keeps adding a sampler");
+}
+
+/// Ctrl over a colour sampler carries the sampler, not the layer (#11749): the hint says so over it and through the
+/// drag, and off a sampler stays the temporary Move tool's.
+#[test]
+fn info_eyedropper_ctrl_on_a_sampler_hints_the_sampler_move() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut h = harness();
+    let on = sampler_at_centre(&mut h);
+    let off = on + vec2(-60.0, -40.0);
+
+    hover(&mut h, off, COMMAND);
+    assert_eq!(shown(&h), Vec::<&str>::new());
+    assert!(h.query_by_role_and_label(Role::Label, MOVE).is_some(), "off a sampler Ctrl is the Move tool's");
+
+    hover(&mut h, on, COMMAND);
+    assert_eq!(shown(&h), [CARRY]);
+    assert!(h.query_by_role_and_label(Role::Label, MOVE).is_none());
+
+    button(&mut h, on, true, COMMAND);
+    hover(&mut h, on + vec2(-50.0, -30.0), COMMAND);
+    assert_eq!(shown(&h), [CARRY], "the hint stays while the sampler is carried away from its spot");
+    button(&mut h, on + vec2(-50.0, -30.0), false, COMMAND);
 }

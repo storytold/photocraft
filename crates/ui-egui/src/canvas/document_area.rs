@@ -264,12 +264,17 @@ fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
     // output reports the press, the app activates (as `SplitViews` reports `activated`).
     let host = CanvasHost::main(idx);
     let scoped = idx != active && ((view.zoom >= 1.0 && sampling::plain_eyedropper(app, ui.ctx())) || tools::inactive_eyedropper_owns(app, host));
-    let (_, output) = if scoped {
+    let (shown, output) = if scoped {
         let doc = app.session.documents()[idx].doc.id;
         sampling::in_inactive_document(app, doc, f64::from(view.zoom), |app| canvas_view(app, ui, host, rect, view, primary))
     } else {
         canvas_view(app, ui, host, rect, view, primary)
     };
+    // `canvas_view` stores only the primary canvas's view: an inactive document's sampling drag keeps its scroll, as
+    // the arranged panes keep theirs.
+    if scoped {
+        app.ui.views[idx] = shown;
+    }
     if idx != active && matches!(output.press.phase, PressPhase::Down { .. }) && !(scoped && sampling::inactive_image_press(app, idx, &output)) {
         app.session.set_active(idx);
     }

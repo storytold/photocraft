@@ -76,6 +76,9 @@ pub(crate) struct EyedropperState {
     sampler_added: bool,
     /// The running press is a Ctrl press on a colour sampler, which the Color Sampler tool's pass carries (#11749).
     carrying: bool,
+    /// Where the carrying press was on screen, until the pointer leaves it: a release with this still set is a click,
+    /// which leaves the sampler where it is, also on a pixel next to it within reach.
+    carry_from: Option<egui::Pos2>,
     /// A Shift press on a colour sampler: the sampler, where the press was and where the pointer is
     /// now (document points). A release away from the press moves the sampler there.
     sampler_drag: Option<SamplerDrag>,
@@ -109,6 +112,11 @@ impl EyedropperState {
     pub(crate) fn dragging_sampler(&self) -> bool {
         self.sampler_drag.is_some()
     }
+
+    /// Whether a Ctrl press is carrying a colour sampler (for the Info panel's hint, #11749).
+    pub(crate) fn carrying_sampler(&self) -> bool {
+        self.carrying
+    }
 }
 
 /// The Eyedropper over PhotoCraft's sampling, options and colours. A pick applies only in the
@@ -129,6 +137,8 @@ pub(crate) struct PcEyedropper<'a> {
     canvas: egui::Id,
     /// Whether the sample being taken may read the pasteboard off the image ([`Self::arm_pasteboard`]).
     on_pasteboard: Rc<Cell<bool>>,
+    /// The window's colour under the pointer, which the sample being taken returns ([`Self::sample_window`]).
+    window_color: Rc<Cell<Option<Srgba>>>,
     /// The Color Sampler tool over the document's points, which a Ctrl press on one carries (#11749). The Eyedropper
     /// tool's only; `None` with no document.
     samplers: Option<ColorSamplerPass<'a>>,
@@ -166,7 +176,14 @@ impl<'a> PcEyedropper<'a> {
         let sampled_native = native.clone();
         let on_pasteboard = Rc::new(Cell::new(false));
         let pasteboard = Rc::clone(&on_pasteboard);
+        let window_color = Rc::new(Cell::new(None));
+        let window = Rc::clone(&window_color);
         let sample = move |at: [f64; 2], size: SampleSize, source: SampleSource| {
+            // Off the image outside the image area, the window as drawn (#11755), so the ring shows it too.
+            if let Some(c) = window.take() {
+                sampled_native.set(None);
+                return Some(c);
+            }
             scope
                 .with_app(|app| {
                     // Off the image, the Eyedropper takes the pasteboard as drawn, whatever the Sample mode (#11755).
@@ -195,6 +212,7 @@ impl<'a> PcEyedropper<'a> {
             precise_target: precise && !stand_in,
             canvas,
             on_pasteboard,
+            window_color,
             samplers: None,
         }
     }
@@ -225,9 +243,15 @@ impl<'a> PcEyedropper<'a> {
     /// The colour the window shows at `pointer` while it is off the image and outside the image area (#11755): the
     /// last grabbed frame's pixel there. Each call asks for a newer frame, which arrives in a later pass, so the first
     /// call of a gesture finds none, and the sample follows the window as it changes.
+    /// A pick from a targeted layer mask is not measured there, nor is a drag off an inactive document's image
+    /// (#17719): both keep picking nothing, as the sample function does inside the image area.
     fn sample_window(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> Option<Srgba> {
         let at = cx.space()?.view.to_doc(pointer.pos);
-        if !self.scope.with_app(|app| sampling::off_image(app, [at.x, at.y])) {
+        let measured = self.scope.with_app(|app| {
+            let source = app.ui.tool_options.eyedropper.source;
+            sampling::off_image(app, [at.x, at.y]) && !sampling::has_inactive_source(app) && !sampling::samples_mask(app, source)
+        });
+        if !measured {
             return None;
         }
         let windows = WindowHost::of(self.scope.ctx());
@@ -405,6 +429,7 @@ impl CanvasTool for PcEyedropper<'_> {
         self.state.ring = None;
         self.state.end_frame();
         self.state.carrying = false;
+        self.state.carry_from = None;
         // Ctrl on a colour sampler carries it; off one the Move stand-in takes the press (#11749).
         if self.sampler_press(pointer.mods) {
             let Some(samplers) = self.samplers.as_mut().filter(|s| s.hit(cx, pointer.pos).is_some()) else {
@@ -412,6 +437,7 @@ impl CanvasTool for PcEyedropper<'_> {
             };
             let action = samplers.press(pointer, cx);
             self.state.carrying = action == ToolAction::Claimed;
+            self.state.carry_from = self.state.carrying.then_some(pointer.pos);
             return action;
         }
         if self.shift_edits_samplers() && pointer.mods.shift {
@@ -432,6 +458,9 @@ impl CanvasTool for PcEyedropper<'_> {
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if self.state.carrying {
+            if self.state.carry_from != Some(pointer.pos) {
+                self.state.carry_from = None;
+            }
             if let Some(samplers) = self.samplers.as_mut() {
                 samplers.drag(pointer, cx);
             }
@@ -452,20 +481,26 @@ impl CanvasTool for PcEyedropper<'_> {
         }
         let window = self.arm_pasteboard(pointer, cx);
         self.native.set(None);
+        let shown = if window { self.sample_window(pointer, cx) } else { None };
+        self.window_color.set(shown);
         self.inner.drag(pointer, cx);
+        self.window_color.set(None);
         self.keep_ring();
         self.apply();
-        if window && let Some(c) = self.sample_window(pointer, cx) {
-            self.set_color(c, false, None);
-        }
     }
 
     /// A release past the edge of the image area scrolls a last step and samples there; off the image outside the
     /// image area the window's colour at the release point wins (#11755).
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if std::mem::take(&mut self.state.carrying) {
+            // A click moves nothing: the Color Sampler tool's pass would move the point to a pixel next to it.
+            let clicked = self.state.carry_from.take().is_some();
             if let Some(samplers) = self.samplers.as_mut() {
-                samplers.release(pointer, cx);
+                if clicked {
+                    samplers.cancel(CancelReason::Unchanged, cx);
+                } else {
+                    samplers.release(pointer, cx);
+                }
             }
             return;
         }
@@ -490,6 +525,7 @@ impl CanvasTool for PcEyedropper<'_> {
             samplers.cancel(reason, cx);
         }
         self.state.end_frame();
+        self.state.carry_from = None;
         self.state.sampler_added = false;
         self.state.sampler_drag = None;
         self.inner.cancel(reason, cx);

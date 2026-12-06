@@ -37,6 +37,12 @@ pub(crate) fn info_hint(mods: craft::keymap::Mods, on_sampler: bool, dragging_sa
     }
 }
 
+/// The Info panel's hint while Ctrl is over a colour sampler or carries one (#11749): the press moves the sampler, not
+/// the layer.
+pub(crate) fn sampler_carry_hint() -> &'static str {
+    tl!("Drag to move the color sampler.")
+}
+
 #[cfg(test)]
 mod tests {
     use craft::color_ui::ui::SampleSize;

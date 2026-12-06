@@ -14,7 +14,10 @@ use crate::state::Tool;
 
 const GRADIENT: &str = "Drag to fill with a gradient.";
 const MOVE: &str = "Drag to move the layer or selection.";
+#[cfg(not(target_os = "macos"))]
 const MOVE_MODIFIERS: &str = "Shift and Alt change the move options.";
+#[cfg(target_os = "macos")]
+const MOVE_MODIFIERS: &str = "Shift and Option change the move options.";
 
 fn info_harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

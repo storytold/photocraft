@@ -312,10 +312,18 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
         Tool::Gradient => crate::gradient_ui::tool::info_hint(mods),
-        Tool::Eyedropper if mods.cmd && crate::canvas::tools::takes_command_stand_in(Tool::Eyedropper) => temporary_move_hint(mods),
         Tool::Eyedropper => {
             let on_sampler = app.hover_doc.and_then(|at| crate::analysis::sampler_at(app, at)).is_some();
-            [Some(crate::eyedropper_ui::info_hint(mods, on_sampler, app.canvas_tools.eyedropper.dragging_sampler())), None]
+            let state = &app.canvas_tools.eyedropper;
+            // A plain Ctrl press on a colour sampler carries it (#11749); any other Ctrl press is the Move stand-in's.
+            let carries = state.carrying_sampler() || (mods == craft::keymap::Mods::CMD && on_sampler);
+            if carries {
+                [Some(crate::eyedropper_ui::sampler_carry_hint()), None]
+            } else if mods.cmd && crate::canvas::tools::takes_command_stand_in(Tool::Eyedropper) {
+                temporary_move_hint(mods)
+            } else {
+                [Some(crate::eyedropper_ui::info_hint(mods, on_sampler, state.dragging_sampler())), None]
+            }
         }
         Tool::Brush if !mods.shift && crate::canvas::cursor_policy::alt_samples(Tool::Brush, mods) && !mods.cmd => [Some(temporary_eyedropper_hint()), None],
         _ => [None, None],

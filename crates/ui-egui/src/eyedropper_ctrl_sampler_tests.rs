@@ -88,6 +88,18 @@ fn ctrl_click_on_a_sampler_does_nothing() {
     assert_eq!(app.session.tools.foreground, foreground);
 }
 
+/// A click on a pixel next to the sampler, still within reach, carries it nowhere: only a drag moves it.
+#[test]
+fn ctrl_click_next_to_a_sampler_leaves_it_in_place() {
+    let mut app = document();
+    let before = samplers(&app);
+    let beside = [SAMPLER[0] + 2.0, SAMPLER[1]];
+    tool_event(&mut app, ToolEvent::Move { x: beside[0], y: beside[1], pressure: 1.0 }, Modifiers::COMMAND);
+    tool_event(&mut app, ToolEvent::Down { x: beside[0], y: beside[1], pressure: 1.0 }, Modifiers::COMMAND);
+    tool_event(&mut app, ToolEvent::Up { x: beside[0], y: beside[1] }, Modifiers::COMMAND);
+    assert_eq!(samplers(&app), before);
+}
+
 #[test]
 fn ctrl_over_a_sampler_shows_the_sampler_target_and_off_one_the_move_cursor() {
     let mut app = document();
