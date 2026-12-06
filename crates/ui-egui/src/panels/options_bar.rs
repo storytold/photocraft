@@ -12,7 +12,8 @@ use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, PopupKi
 use craft::ui::display::Divider;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
-use craft::ui::menu::Menu;
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_paint::BrushSettings;
@@ -280,12 +281,14 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     navigate::members(app, ui);
 }
 
-/// Every input of the bar's lead: the Home button's state and the active tool.
+/// Every input of the bar's lead: the Home button's state, the active tool and its toolbar slot's tools.
 #[derive(MemoProps)]
 struct LeadProps<'a> {
     home_on: bool,
     home_enabled: bool,
     tool: Tool,
+    /// The visible tools of the toolbar slot that holds `tool`: the tool switcher's flyout group (#6245).
+    group: Vec<Tool>,
     /// The tool picker is greyed while warping, as in the reference.
     warping: bool,
     out: Outbox<'a, LeadEvent>,
@@ -299,6 +302,18 @@ enum LeadEvent {
     Reset(Reset),
 }
 
+/// The visible tools of the toolbar slot that holds `tool`: the group its flyout lists, and so the tools the
+/// options bar's tool switcher offers (#6245). Empty when the tool holds no slot of its own — hidden off the
+/// toolbar, or a pseudo-tool like Edit Toolbar.
+fn tool_group(app: &PhotocraftApp, tool: Tool) -> Vec<Tool> {
+    let slots = app.toolbar_slots.get(&app.session.prefs);
+    slots
+        .iter()
+        .find(|slot| slot.tools.iter().any(|held| held.id == tool))
+        .map(|slot| slot.tools.iter().map(|held| held.id).collect())
+        .unwrap_or_default()
+}
+
 /// The Home button and the tool's icon with its Reset Tool and Reset All Tools menu.
 fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let documents = app.session.documents().len();
@@ -310,6 +325,7 @@ fn lead(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // Escape can reveal an empty workspace even while auto-show remains on.
         home_enabled: documents > 0 || !on,
         tool: app.ui.tool,
+        group: tool_group(app, app.ui.tool),
         warping: app.ui.transform.as_ref().is_some_and(|t| t.session.warp().is_some()),
         out: Outbox::new(&mut sent),
     };
@@ -339,6 +355,24 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
         let rows = [Entry::new(Reset::Tool, tl!("Reset Tool").to_owned()), Entry::new(Reset::All, tl!("Reset All Tools").to_owned())];
         if let Some(reset) = Menu::context(tl!("Tool").to_owned(), &tool.response).pick(ui, &rows).picked {
             props.out.send(LeadEvent::Reset(reset));
+        }
+        // Photoshop 2026: the tool icon is the tool switcher — a click opens the group's flyout, the same tools as
+        // the toolbar slot (#6245). Each row is the tool's own command: it carries the icon, the label, the shortcut
+        // and the current tool's check, and picking one runs it, which selects the tool. A lone tool's group is the
+        // tool alone, so its click opens nothing.
+        if props.group.len() > 1 {
+            let group = props.group.clone();
+            // The runtime keys a menu's open state by its anchor's id, and the reset menu above hangs from the same
+            // icon: the flyout anchors under a salt of the icon's id, so one click opens one menu, not both.
+            let mut anchor = tool.response.clone();
+            anchor.id = tool.response.id.with("tool_switcher");
+            let _shown = Menu::new(tl!(props.tool.label()).to_owned())
+                .opened_by(&anchor, Trigger::Click)
+                .show(ui, |ui, _| {
+                    for held in group.iter() {
+                        let _row = MenuItem::command(CommandRef::from(super::tool_commands::command_of(*held))).show(ui);
+                    }
+                });
         }
     });
 }
