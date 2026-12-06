@@ -1312,9 +1312,13 @@ enum TipSource<'a> {
 
 fn tip_source(d: &crate::DocState) -> TipSource<'_> {
     use crate::channel_cmds::ChannelTarget;
+    // An active Quick Mask is the source whichever channel the panel still targets.
+    if let Some(quick_mask) = d.doc.quick_mask.as_ref() {
+        return TipSource::Plane(quick_mask);
+    }
     match d.channel_view.target {
         ChannelTarget::Alpha(i) => d.doc.channels.get(i).map_or(TipSource::Composite, TipSource::Plane),
-        ChannelTarget::Composite => d.doc.quick_mask.as_ref().map_or(TipSource::Composite, TipSource::Plane),
+        ChannelTarget::Composite => TipSource::Composite,
         ChannelTarget::Color(_) if d.doc.mode == photocraft_color::ColorMode::Rgb => d
             .channel_view
             .color_selection(crate::channel_cmds::color_count(&d.doc))
@@ -1375,7 +1379,7 @@ fn define_from_selection_with_renderer(
     }
     let mut v = crate::allocation::filled(len, 0.0, "defining a brush from the selection")?;
     let plane = match source_tip {
-        TipSource::Plane(ch) => Some((crate::allocation::read_region(&ch.surface, area, "defining a brush from the selection")?, ch.surface.channels())),
+        TipSource::Plane(ch) => Some((ch.surface.try_read_region(area)?, ch.surface.channels())),
         _ => None,
     };
     let sc = sel.map_or(1, |sel| sel.channels());
