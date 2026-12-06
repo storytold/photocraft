@@ -205,17 +205,12 @@ fn panel_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>
 /// The Type tool's contextual task bar, drawn by the real canvas pass under the app's own context.
 fn task_bar_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     let _ = photocraft_text::shared();
-    let mut h = Harness::builder()
-        .allow_missing_glyphs()
-        .with_context(app.ctx().clone())
-        .with_size(vec2(1200.0, 800.0))
-        .with_max_steps(64)
-        .build_app(
-            |ui, app: &mut PhotocraftApp| {
-                egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
-            },
-            app,
-        );
+    let mut h = Harness::builder().allow_missing_glyphs().with_context(app.ctx().clone()).with_size(vec2(1200.0, 800.0)).with_max_steps(64).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
+        },
+        app,
+    );
     h.run_steps(4);
     h
 }
@@ -223,15 +218,8 @@ fn task_bar_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftA
 /// An open text-edit session on layer `id` with the caret at `caret` and the selection end at `anchor`, as the
 /// editor holds it; the contextual task bar shows while such a session is live.
 fn session(app: &mut PhotocraftApp, id: LayerId, caret: usize, anchor: usize) {
-    app.ui.text_edit = Some(crate::state::TextEdit {
-        layer: id.0,
-        document: None,
-        caret,
-        anchor,
-        session: "mixed-task-bar".into(),
-        created: false,
-        mask: false,
-    });
+    app.ui.text_edit =
+        Some(crate::state::TextEdit { layer: id.0, document: None, caret, anchor, session: "mixed-task-bar".into(), created: false, mask: false });
     app.ui.panels.context_task_bar = true;
     app.sync_views();
 }
