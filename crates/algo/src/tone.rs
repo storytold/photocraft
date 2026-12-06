@@ -14,8 +14,6 @@ use crate::fxutil::gauss_blur_n;
 use crate::other2::{hsl_to_rgb, rgb_to_hsl};
 use crate::photo_util::{par_map, par_rows};
 
-craft_wingman::bind!(photocraft_hue_math);
-
 fn luma(c: [f32; 3]) -> f32 {
     0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
 }
@@ -363,8 +361,6 @@ fn local_adaptation(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, anch
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    craft_wingman::bind!(photocraft_hue_math_tests);
 
     /// #6278: the Result swatch is the sampled colour after the shift, and a picked Result sets
     /// the sliders that give it.

@@ -72,24 +72,6 @@ fn whole_app(menu_bar: bool) -> Harness<'static, Box<PhotocraftApp>> {
     integrated_app(WINDOW, 1.0, move |app| app.ui.panels.menu_bar = menu_bar)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn wingman_opens_from_home_and_returns_focus_to_the_title_tile() {
-    let mut h = integrated_app(WINDOW, 1.0, |app| {
-        app.session.edit_prefs(|p| {
-            p.general.auto_show_home_screen = true;
-            p.interface.show_wingman_pane = true;
-        });
-    });
-    h.get_by_label("Wingman").click();
-    h.run_steps(4);
-    assert!(h.state().wingman_open);
-    h.get_by_label("Close Wingman").click();
-    h.run_steps(4);
-    assert!(!h.state().wingman_open);
-    assert!(h.get_by_label("Wingman").is_focused());
-}
-
 /// An app that embeds the UI can hide the menu bar; it is on by default. The dock's panels stay either way, and no
 /// separate rail of panel icons exists: the dock's own column of icons holds them.
 #[test]

@@ -133,8 +133,6 @@ impl PhotocraftApp {
         crate::file_open::log_drag_over(ctx, ctx.input(|i| i.raw.hovered_files.len()));
         self.place_next_dropped(ctx);
         #[cfg(not(target_arch = "wasm32"))]
-        crate::wingman::close_if_unavailable(self, false);
-        #[cfg(not(target_arch = "wasm32"))]
         let capture_unissued = self.poll_captures(ctx);
         #[cfg(target_arch = "wasm32")]
         let capture_unissued = false;
@@ -244,17 +242,13 @@ impl PhotocraftApp {
             .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
             .status(status_bar && !home, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
-                let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
-                #[cfg(not(target_arch = "wasm32"))]
-                let mut workspace = crate::wingman::pane(app, ui, panels_hidden);
-                #[cfg(not(target_arch = "wasm32"))]
-                let ui = workspace.as_mut().unwrap_or(ui);
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
                 if home {
                     canvas::document_area(app, ui);
                 } else {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
+                    let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
                     crate::panel_docking::show(app, ui, panels_hidden);
                 }
                 notices::show(app, ui);

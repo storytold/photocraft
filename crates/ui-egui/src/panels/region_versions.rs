@@ -107,10 +107,6 @@ pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
 pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
     let (gate, _) = crate::menus::menu_gate(app);
     let keys = (gate.modal, gate.recording_shortcut);
-    #[cfg(not(target_arch = "wasm32"))]
-    let wingman = (crate::wingman::available(app), app.wingman_open);
-    #[cfg(target_arch = "wasm32")]
-    let wingman = ();
     let rows = craft::ui::menu::bar::is_open(app.ctx()).then(|| (app.commands_run, app.session.active().map(|st| st.revision)));
     chrome(
         app,
@@ -121,7 +117,6 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
             keys,
             crate::menus::zoom_out_at_minimum(app),
             rows,
-            wingman,
         ),
     )
 }

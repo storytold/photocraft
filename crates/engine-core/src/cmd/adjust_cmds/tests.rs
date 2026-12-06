@@ -46,8 +46,6 @@ fn doc(s: &Session) -> &Document {
     &s.active().unwrap().doc
 }
 
-craft_wingman::bind!(photocraft_hue_tests);
-
 #[test]
 fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
     let cases: [(&str, Value); 4] = [
@@ -493,7 +491,6 @@ fn smart_filters_of(s: &Session) -> Vec<photocraft_doc::SmartFilter> {
         other => panic!("not a smart object: {}", other.kind_name()),
     }
 }
-
 
 /// FILE-215-4: Image › Adjustments on a smart object record a smart filter (Photoshop) instead
 /// of baking into a copy of the pixels: it renders exactly what the destructive command would

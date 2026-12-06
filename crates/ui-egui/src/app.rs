@@ -48,16 +48,6 @@ impl PhotocraftApp {
         let framework = framework::Framework::new(services.files.clone());
         let pen_feed = stylus::StylusFeed::of(&ctx);
         let mut app = Self {
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman_snippet: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman_open: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman_selection_preview: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            wingman_launcher: None,
             session,
             ui: UiState::default(),
             services,

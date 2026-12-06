@@ -17,8 +17,6 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-craft_wingman::bind!(photocraft_sample);
-
 /// The Sample Size choices: 1 = Point Sample, otherwise the side of the averaged square.
 pub const SAMPLE_SIZES: [u32; 7] = [1, 3, 5, 11, 31, 51, 101];
 
@@ -120,51 +118,28 @@ fn quantize(v: f32, depth: SampleType) -> f32 {
 /// CMYK conversions use the CMYK space active on this thread
 /// (`photocraft_color::convert::with_cmyk_space`).
 pub fn average(px: &[[f32; 4]], mode: ColorMode, depth: SampleType) -> [f32; 4] {
-    let mut mean = Mean::new(mode, depth);
+    let fmt = PixelFormat::new(mode, depth, false);
+    let n = fmt.channels().min(8);
+    let mut sum = [0.0f64; 8];
+    let mut alpha = 0.0f64;
+    let mut native = [0.0f32; 8];
     for p in px {
-        mean.add(*p, 1.0);
-    }
-    mean.rgba()
-}
-
-struct Mean {
-    fmt: PixelFormat,
-    depth: SampleType,
-    channels: usize,
-    sum: [f64; 8],
-    alpha: f64,
-    weight: f64,
-}
-
-impl Mean {
-    fn new(mode: ColorMode, depth: SampleType) -> Self {
-        let fmt = PixelFormat::new(mode, depth, false);
-        Self { fmt, depth, channels: fmt.channels().min(8), sum: [0.0; 8], alpha: 0.0, weight: 0.0 }
-    }
-
-    fn add(&mut self, p: [f32; 4], weight: f64) {
-        self.weight += weight;
         let a = if p[3].is_finite() { p[3].clamp(0.0, 1.0) } else { 0.0 };
-        if a <= 0.0 || weight == 0.0 || p[..3].iter().any(|v| !v.is_finite()) {
-            return;
+        if a <= 0.0 || p[..3].iter().any(|v| !v.is_finite()) {
+            continue;
         }
-        let a = f64::from(a) * weight;
-        let mut native = [0.0; 8];
-        let k = photocraft_raster::from_rgba_into(&self.fmt, p, &mut native).min(self.channels);
-        for (s, v) in self.sum.iter_mut().zip(&native[..k]) {
-            *s += f64::from(*v) * a;
+        let k = photocraft_raster::from_rgba_into(&fmt, *p, &mut native).min(n);
+        for (s, v) in sum.iter_mut().zip(&native[..k]) {
+            *s += f64::from(*v) * f64::from(a);
         }
-        self.alpha += a;
+        alpha += f64::from(a);
     }
-
-    fn rgba(&self) -> [f32; 4] {
-        if self.alpha <= 0.0 {
-            return [0.0; 4];
-        }
-        let native = self.sum.map(|s| quantize((s / self.alpha) as f32, self.depth));
-        let [r, g, b, _] = photocraft_raster::to_rgba(&self.fmt, &native[..self.channels]);
-        [r, g, b, quantize((self.alpha / self.weight) as f32, self.depth)]
+    if px.is_empty() || alpha <= 0.0 {
+        return [0.0; 4];
     }
+    let mean: Vec<f32> = sum[..n].iter().map(|s| quantize((s / alpha) as f32, depth)).collect();
+    let [r, g, b, _] = photocraft_raster::to_rgba(&fmt, &mean);
+    [r, g, b, quantize((alpha / px.len() as f64) as f32, depth)]
 }
 
 /// The document that renders what `which` samples: the whole document, or a copy with the layers
@@ -334,27 +309,24 @@ fn coord(cmd: &str, p: &Value, key: &str) -> Result<f64> {
 }
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
-        CommandSpec {
-            id: "document.sampleColor",
-            label: "Sample Color",
-            menu: &[],
-            shortcut: None,
-            params: r##"{"x":f64,"y":f64,"size":"point"|1|3|5|11|31|51|101=1,"sampleLayer":"current"|"currentAndBelow"|"all"|"allNoAdjustments"|"currentAndBelowNoAdjustments"="all","zoom":f64? (the view zoom, 1 = 100 %: at 100 % and below an N by N Average covers (N+1)×(N+1) screen pixels, as in Photoshop; missing: the centred square)} → [r,g,b,a] (the Eyedropper's Sample Size and Sample: the composite pixel, or the average of the size×size square centred on it (without `zoom`; with it, the zoom-dependent box above), clipped to the canvas; transparent off the canvas)"##,
-            enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
-            run: |s: &mut Session, p: &Value| {
-                const CMD: &str = "document.sampleColor";
-                let (x, y) = (coord(CMD, p, "x")?, coord(CMD, p, "y")?);
-                let size = size_param(CMD, p)?;
-                let zoom = zoom_param(CMD, p)?;
-                let which = layers_param(CMD, p)?;
-                let d = s.active().ok_or(EngineError::NoDocument)?;
-                Ok(json!(sample_color_at(&d.doc, d.active_layer, x, y, size, zoom, which)))
-            },
-            journal: false,
+    vec![CommandSpec {
+        id: "document.sampleColor",
+        label: "Sample Color",
+        menu: &[],
+        shortcut: None,
+        params: r##"{"x":f64,"y":f64,"size":"point"|1|3|5|11|31|51|101=1,"sampleLayer":"current"|"currentAndBelow"|"all"|"allNoAdjustments"|"currentAndBelowNoAdjustments"="all","zoom":f64? (the view zoom, 1 = 100 %: at 100 % and below an N by N Average covers (N+1)×(N+1) screen pixels, as in Photoshop; missing: the centred square)} → [r,g,b,a] (the Eyedropper's Sample Size and Sample: the composite pixel, or the average of the size×size square centred on it (without `zoom`; with it, the zoom-dependent box above), clipped to the canvas; transparent off the canvas)"##,
+        enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
+        run: |s: &mut Session, p: &Value| {
+            const CMD: &str = "document.sampleColor";
+            let (x, y) = (coord(CMD, p, "x")?, coord(CMD, p, "y")?);
+            let size = size_param(CMD, p)?;
+            let zoom = zoom_param(CMD, p)?;
+            let which = layers_param(CMD, p)?;
+            let d = s.active().ok_or(EngineError::NoDocument)?;
+            Ok(json!(sample_color_at(&d.doc, d.active_layer, x, y, size, zoom, which)))
         },
-        regions::spec(),
-    ]
+        journal: false,
+    }]
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ avif = ["craft/file-formats-avif"]
 workspace = true
 
 [dependencies]
+craft-wingman.workspace = true
 photocraft-doc = { workspace = true }
 photocraft-color = { workspace = true }
 photocraft-raster = { workspace = true }

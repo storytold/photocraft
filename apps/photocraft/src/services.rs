@@ -621,7 +621,6 @@ pub fn native(
         automation_save: automation.save,
         automation_command: automation.command,
         automation_authorize: automation.authorize,
-        wingman_authorize: Some(photocraft_automation::workspace::authorize_desktop_engine_step),
         inbox: None,
         open_url: Some(Box::new(|url: &str| open::that(url).map_err(|e| e.to_string()))),
         beep: Some(platform_beep),

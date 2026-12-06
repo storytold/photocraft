@@ -14,6 +14,7 @@ workspace = true
 suite = ["craft/suite"]
 
 [dependencies]
+craft-wingman.workspace = true
 chrono = { workspace = true }
 craft-print = { workspace = true }
 craft-xml = { workspace = true }

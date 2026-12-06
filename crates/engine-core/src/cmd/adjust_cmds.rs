@@ -18,7 +18,6 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-craft_wingman::bind!(photocraft_hue);
 mod replace_color_range;
 
 /// Built-in Color Lookup looks `(id, label)`.
@@ -542,8 +541,6 @@ pub(crate) fn brightness_contrast_empty_refusal(s: &Session, p: &Value) -> Resul
     Ok(())
 }
 
-craft_wingman::bind!(photocraft_hue_commands);
-
 /// Why Channel Mixer with `p` (its target filled in) must stop before it edits anything (#14406):
 /// [`channel_mixer_enabled_with`]'s refusals, or an empty pixel layer. `Ok` for every target
 /// Channel Mixer works on.
@@ -606,7 +603,7 @@ fn has_visible_pixels(s: &Surface, canvas: Rect) -> Result<bool> {
 /// active one by default), when the command edits its pixels and that layer is a smart object.
 /// `None` for a mask or channel target, or a layer that is not a smart object.
 pub(crate) fn smart_pixel_target(s: &Session, p: &Value) -> Result<Option<photocraft_doc::LayerId>> {
-    if !targets_layer_pixels(s, p)? {
+    if crate::commands::is_mask_target(p) || crate::channel_cmds::is_channel_target(p) || crate::color_channels::target(s, p)?.is_some() {
         return Ok(None);
     }
     let Ok(id) = crate::commands::layer_param(s, p) else { return Ok(None) };
@@ -675,13 +672,7 @@ pub(crate) fn hdr_toning_mode_refusal(mode: photocraft_color::ColorMode) -> Opti
 
 /// Image › Adjustments run as a smart filter (`image.adjustments.<kind>` recorded on a smart
 /// object): the adjustment applied to a copy of `surf`. `None` for kinds or params it can't run.
-pub(crate) fn adjust_as_filter(
-    kind: &str,
-    p: &Value,
-    surf: &Surface,
-    histogram_mask: Option<&photocraft_doc::LayerMask>,
-    canvas: Rect,
-) -> Result<Option<Surface>> {
+pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_mask: Option<&photocraft_doc::LayerMask>) -> Result<Option<Surface>> {
     // A Color Lookup filter re-reads its LUT `file`, a path stored in the document: followed only
     // as `doc_path` allows, else the filter can't run (like a missing file).
     let resolved;
@@ -696,13 +687,7 @@ pub(crate) fn adjust_as_filter(
         None => p,
     };
     let mut out = surf.clone();
-    if kind == "remapHueRange" {
-        let Ok((from, to)) = hue_arcs(p) else { return Ok(None) };
-        if surf.format().mode != photocraft_doc::ColorMode::Rgb {
-            return Ok(None);
-        }
-        hue_range::apply(&mut out, None, canvas, from, to)?;
-    } else if kind == "replaceColor" {
+    if kind == "replaceColor" {
         let Ok((c, fuzz, h, sat, l)) = replace_color_params("image.adjustments.replaceColor", p, [0.0, 0.0, 0.0, 1.0]) else { return Ok(None) };
         process_surface(&mut out, None, &mut |px, _| {
             tone::replace_color(px, [c[0], c[1], c[2]], fuzz, h, sat, l);
@@ -769,7 +754,6 @@ fn replace_color_params(cmd: &str, p: &Value, default_color: [f32; 4]) -> Result
     let (h, sat, l) = (num(p, "hue", 0.0).clamp(-180.0, 180.0), num(p, "saturation", 0.0).clamp(-100.0, 100.0), num(p, "lightness", 0.0).clamp(-100.0, 100.0));
     Ok((c, fuzz, h, sat, l))
 }
-
 
 fn replace_color(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.adjustments.replaceColor";
@@ -994,14 +978,6 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"localized":bool=false,"color":color,"fuzziness":0..200=40,"range":0..100=100,"hue":-180..180=0,"saturation":-100..100=0,"lightness":-100..100=0,"points":[[x,y],…]?,"subtractPoints":[[x,y],…]?,"order":["+"|"-",…]?,"labMinimum":[L,a,b]?,"labMaximum":[L,a,b]?} (Lab bounds: a finite ordered D50 box, mutually exclusive with color/points/subtractPoints/order/localized/range; composite pixel-layer target only. Otherwise color ("#rrggbb") defaults to the foreground; localized points use range % of the longer side; several "points" (Add to Sample) or any "subtractPoints" (Subtract from Sample) match as select.colorRange does for the same samples, "order" the click order.)"##,
             has_adjustable,
             replace_color
-        ),
-        spec!(
-            "image.adjustments.remapHueRange",
-            "Remap Hue Range",
-            ["Image", "Adjustments"],
-            r#"{"from":[start,end],"to":[start,end],"scope":"selection|layer"} Clockwise RGB hue arcs in degrees. Reds wrap through zero. Preserves HSL lightness, saturation and alpha; layer scope requires no active pixel selection."#,
-            has_adjustable,
-            remap_hue
         ),
         spec!(
             "image.adjustments.matchColor",

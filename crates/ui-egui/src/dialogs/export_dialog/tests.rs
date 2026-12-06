@@ -5,23 +5,11 @@ fn ico_export_is_available_and_rejects_oversize_output() {
     let mut f = Map::new();
     f.insert("format".into(), json!("ico"));
     f.insert("scale".into(), json!(100));
-    assert!(dialog_formats().iter().any(|format| format.id == "ico"));
+    assert!(FORMATS.iter().any(|(ext, _)| *ext == "ico"));
     assert!(default_export_document(&app.session.active().unwrap().doc, &f, None).err().is_some_and(|e| e.contains("256")));
     f.insert("scale".into(), json!(50));
     let resized = default_export_document(&app.session.active().unwrap().doc, &f, None).unwrap();
     assert_eq!((resized.size.width, resized.size.height), (150, 100));
-}
-
-#[test]
-fn avif_is_offered_only_when_export_can_write_an_avif_file() {
-    let app = export_app(8, 8);
-    let result = photocraft_io::export(&app.session.active().unwrap().doc, "test.avif", &Default::default());
-    let offered = dialog_formats().iter().any(|format| format.id == "avif");
-    assert_eq!(valid_setting("format", &json!("avif")), offered);
-    assert_eq!(result.is_ok(), offered);
-    if let Ok(encoded) = result {
-        assert_eq!(photocraft_codecs::detect(&encoded.bytes), Some(photocraft_codecs::Format::Avif));
-    }
 }
 
 use super::*;

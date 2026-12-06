@@ -12,9 +12,7 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-craft_wingman::bind!(photocraft_marquee);
 mod modify_window;
-pub(crate) use marquee_boxes::on_canvas;
 
 #[cfg(test)]
 mod color_range_performance;
@@ -972,14 +970,6 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"points":[[x,y],…],"mode":"replace|add|subtract|intersect"="replace","antiAlias":bool=true,"feather":px=0,"polygonal":bool=false,"historyName"?:text (1..64 characters with a visible one, no control, line-break or hidden format characters, invisible padding at the ends (spaces, joiners, fillers, blank Braille and other default-ignorable blanks, and selectors cut off by them) trimmed; the History step name when a tool other than the Lasso draws it, e.g. "Patch Tool"; default "Lasso")}"##,
             has_doc,
             lasso
-        ),
-        spec!(
-            "select.boxes",
-            "Select Pixel Boxes",
-            [],
-            r##"{"boxes":[{"x":i32,"y":i32,"width":positive u32,"height":positive u32},…],"mode":"replace|add|subtract|intersect"="replace"} (1–128 document-pixel rectangles. Combine their clipped union with the current pixel selection as one History step.)"##,
-            has_doc,
-            marquee_boxes::select
         ),
     ]
 }

@@ -719,8 +719,6 @@ fn intermediate_ui_scale_choices_can_be_applied_from_preferences() {
         assert_eq!(stored(&store)["interface"]["uiScale"], value);
         assert!(window_open(&app), "Apply keeps the window open");
     }
-    let restored = app_on(&store);
-    assert_eq!(restored.session.prefs().interface.ui_scale, app.session.prefs().interface.ui_scale, "a new app restores the chosen percentage");
 }
 
 #[test]

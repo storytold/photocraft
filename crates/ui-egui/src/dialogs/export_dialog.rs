@@ -23,9 +23,11 @@ use photocraft_doc::{ColorMode, Document, LayerId};
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
-use photocraft_engine::export_preset_cmds::{DEFAULT_RESAMPLE, export_formats, export_resample};
+use photocraft_engine::export_preset_cmds::{DEFAULT_RESAMPLE, export_resample};
 
 use crate::{ExportSettings, PhotocraftApp};
+
+const FORMATS: [(&str, &str); 7] = [("png", "PNG"), ("jpg", "JPG"), ("webp", "WebP"), ("tif", "TIFF"), ("tga", "TGA"), ("ico", "ICO"), ("jxl", "JPEG XL")];
 
 /// The command id Export As records its automation step under (#7207) and replays from.
 pub(crate) const COMMAND: &str = "file.export.exportAs";
@@ -64,7 +66,7 @@ fn valid_setting(key: &str, v: &Value) -> bool {
     let num = |lo: f64, hi: f64| v.as_f64().is_some_and(|x| x.is_finite() && (lo..=hi).contains(&x));
     let one_of = |options: &[&str]| v.as_str().is_some_and(|s| options.contains(&s));
     match key {
-        "format" => v.as_str().is_some_and(|s| export_formats().any(|id| id == s)),
+        "format" => v.as_str().is_some_and(|s| FORMATS.iter().any(|(k, _)| *k == s)),
         "quality" => num(1.0, 100.0),
         "scale" => num(1.0, 1000.0),
         "width" | "height" => num(1.0, MAX_PX),
@@ -222,13 +224,10 @@ struct PreviewWork {
     answered: Option<ExportPreview>,
 }
 
-/// The framework's standard formats and the additional encoders this build can use.
+/// The export formats the dialog offers: the framework's list and JPEG XL, which has no quality.
 fn dialog_formats() -> Vec<ExportFormat> {
     let mut formats = ExportFormat::standard();
     formats.push(ExportFormat::new("jxl", "JPEG XL").transparency(true));
-    if export_formats().any(|id| id == "avif") {
-        formats.push(ExportFormat::new("avif", "AVIF").transparency(true));
-    }
     formats
 }
 
@@ -249,9 +248,6 @@ const RESAMPLE_CHOICES: [Resample; 7] = [
 fn preset_library(app: &PhotocraftApp) -> PresetLibrary<ExportOptions> {
     let mut library = PresetLibrary::new();
     for preset in &app.session.presets().export_presets {
-        if !export_formats().any(|id| id == preset.settings.format) {
-            continue;
-        }
         if let Ok(Value::Object(settings)) = serde_json::to_value(&preset.settings) {
             // A name the library refuses (a duplicate ignoring case) is one the engine would not have kept.
             let _ = library.add(&GroupPath::root(), &preset.name, options_of(&settings));

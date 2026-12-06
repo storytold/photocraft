@@ -435,7 +435,6 @@ select.modify.feather
 select.grow
 select.similar
 select.lasso
-select.boxes
 select.magneticLasso
 select.sky
 select.isolateLayers
@@ -684,7 +683,6 @@ edit.fillForegroundPreserve
 edit.fillBackgroundPreserve
 edit.fillHistory
 document.sampleColor
-document.sampleRegions
 image.detectFaces
 view.colorSamplers.add
 view.colorSamplers.move
@@ -742,7 +740,6 @@ channel.target.slot8
 channel.target.slot9
 image.adjustments.shadowsHighlights
 image.adjustments.replaceColor
-image.adjustments.remapHueRange
 image.adjustments.matchColor
 image.adjustments.hdrToning
 image.adjustments.blackWhite.auto

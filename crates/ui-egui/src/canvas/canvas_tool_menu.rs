@@ -1431,24 +1431,9 @@ pub fn available(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) -> b
     if !opened_here(app, menu) {
         return false;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if command == WINGMAN_SELECTION {
-        return offers_wingman(app, menu);
-    }
     (is_point(menu, command) && point_current(app, menu))
         || ((rows(menu).iter().flatten().any(|(_, id)| *id == command) || is_spelling(menu, command) || is_crop(app, menu, command))
             && entry_enabled(app, menu, command))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-const WINGMAN_SELECTION: &str = "wingman.openSelection";
-
-#[cfg(not(target_arch = "wasm32"))]
-fn offers_wingman(app: &PhotocraftApp, menu: &CanvasToolMenu) -> bool {
-    menu.has_selection
-        && crate::wingman::available(app)
-        && rows(menu).iter().flatten().any(|(_, id)| *id == "select.deselect")
-        && crate::wingman::has_visible_selection(app)
 }
 
 /// Is `command` checked in the open menu: the crop bar's choice, a locked guide, the pasteboard
@@ -2038,12 +2023,6 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
     if !available(app, &menu, command) {
         return;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if command == WINGMAN_SELECTION {
-        app.wingman_selection_preview = true;
-        app.wingman_open = true;
-        return;
-    }
     let result = if is_point(&menu, command) {
         menu.point.as_ref().map_or(Ok(()), |(id, params, _)| app.run(id, params.clone()).map(|_| ()))
     } else {
@@ -2311,11 +2290,6 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
             .to_string()
         };
         out.push(Entry::new(command.to_string(), text).enabled(entry_enabled(app, menu, command)).checked(mode_checked(app, menu, command)));
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if here && offers_wingman(app, menu) {
-        out.push(Entry::separator());
-        out.push(Entry::new(WINGMAN_SELECTION.into(), tl!("Open selection in Wingman")));
     }
     out
 }

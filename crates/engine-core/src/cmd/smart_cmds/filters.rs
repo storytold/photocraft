@@ -75,9 +75,6 @@ pub(crate) fn add_smart_filter_in(
     ctx.check()?;
     let canvas = doc.bounds();
     let renderable = source_bytes(&doc.metadata, &smart(doc, id)?.source).is_some();
-    if !renderable && selection.is_some() && sf.command == "image.adjustments.remapHueRange" {
-        return Err(other("a selected hue remap needs the smart object's source to preserve its filter mask; relink it or use a raster layer"));
-    }
     let sm = smart_mut(doc, id)?;
     if renderable {
         if let Some(sel) = selection

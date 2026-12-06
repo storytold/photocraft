@@ -91,10 +91,6 @@ pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &p
     if unstored_bytes(area, stored as u64, format) > MAX_UNSTORED_BYTES { Err(TOO_SPARSE.into()) } else { Ok(()) }
 }
 
-pub(crate) fn check_adjustment_new_tiles(count: u64, format: &photocraft_color::PixelFormat) -> Result<(), String> {
-    if photocraft_raster::stored_tiles_bytes(count, format) > MAX_UNSTORED_BYTES { Err(TOO_SPARSE.into()) } else { Ok(()) }
-}
-
 /// Apply an adjustment destructively to a surface, weighted by an optional selection.
 /// Applies `adj` to a surface (any colour model and depth, via straight RGBA) through the
 /// selection; `mode` is the document's, for the tone transfer (e.g. Exposure in Grayscale).

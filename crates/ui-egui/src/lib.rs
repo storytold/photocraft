@@ -9,6 +9,7 @@
 #![recursion_limit = "256"]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+craft_wingman::host! {
 /// PhotoCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
@@ -93,10 +94,6 @@ pub use state::{Tool, UiState};
 mod paint_test_support;
 
 mod app;
-#[cfg(not(target_arch = "wasm32"))]
-craft_wingman::bind!(photocraft);
-#[cfg(not(target_arch = "wasm32"))]
-pub use craft_wingman::set_config_dir as set_wingman_config_dir;
 mod input;
 mod prefs;
 mod services;
@@ -324,16 +321,6 @@ pub use tools::vector_ui;
 type InfoSampleKey = (DocId, i32, i32, u64, u32, u32);
 
 pub struct PhotocraftApp {
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman: craft_wingman::Wingman,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_snippet: wingman::Snippet,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_open: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_selection_preview: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    wingman_launcher: Option<egui::Id>,
     pub session: Session,
     pub ui: UiState,
     pub services: Services,
@@ -1280,3 +1267,4 @@ mod brush_transfer_control_entries_tests;
 mod background_eraser_shift_line_spacing_tests;
 #[cfg(test)]
 mod shape_stroke_width_alert_title_tests;
+} // wingman:host

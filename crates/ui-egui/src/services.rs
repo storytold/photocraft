@@ -574,8 +574,6 @@ pub struct Services {
     /// each step of `actions.play`. Installed on the session only while a control request or
     /// an automation-driven [`PhotocraftApp::run`] runs, so a local play of a recorded `file.*` step still works.
     pub automation_authorize: Option<AutomationAuthorizeFn>,
-    /// File-access policy for Wingman, independent of whether remote control is enabled.
-    pub wingman_authorize: Option<AutomationAuthorizeFn>,
     /// The control server agents reach the open window through while the person lets them in
     /// (Preferences › Integrations, or `--control` for the whole run). `None` on the web and in
     /// tests that don't set it.
