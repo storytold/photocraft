@@ -192,7 +192,7 @@ fn pointer_cmyk(
 }
 
 enum GradientReadout {
-    Classic { end: [f64; 2], measure: InfoMeasure },
+    Classic { from: [f64; 2], to: [f64; 2] },
     Live { start: (i32, i32) },
 }
 
@@ -221,15 +221,17 @@ fn gradient_readout(app: &PhotocraftApp, unit: Unit) -> Option<GradientReadout> 
         return Some(GradientReadout::Live { start });
     }
 
-    let to = drag.to.map(f64::from);
+    Some(GradientReadout::Classic { from, to: drag.to.map(f64::from) })
+}
+
+fn classic_gradient_measure(app: &PhotocraftApp, from: [f64; 2], to: [f64; 2]) -> InfoMeasure {
     let [dx, dy] = [to[0] - from[0], to[1] - from[1]];
     // Document Y points down. A horizontal drag to the left is shown as positive 180 degrees.
     let angle = (0.0 - dy).atan2(dx).to_degrees();
     let env = Env::of_root(app.ctx());
     let format = env.format();
     let number = |value, digits| format.number_ungrouped(value, digits);
-    let measure = InfoMeasure::move_drag([number(dx, 0), number(dy, 0)], format!("{}°", number(angle, 1)), number(dx.hypot(dy), 2));
-    Some(GradientReadout::Classic { end: to.map(f64::floor), measure })
+    InfoMeasure::move_drag([number(dx, 0), number(dy, 0)], format!("{}°", number(angle, 1)), number(dx.hypot(dy), 2))
 }
 
 /// What the Info panel shows now: the colour under the pointer (RGB and CMYK, or one K row in Quick Mask), its
@@ -286,12 +288,12 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         (None, Some(g)) if g.along == craft::behavior::Axis::Y => Some([at(0, g.position), Label::Empty]),
         (None, Some(g)) => Some([Label::Empty, at(1, g.position)]),
         (None, None) => match &gradient {
-            Some(GradientReadout::Classic { end, .. }) => Some([at(0, end[0]), at(1, end[1])]),
+            Some(GradientReadout::Classic { to, .. }) => Some([at(0, to[0].floor()), at(1, to[1].floor())]),
             _ => pointer.map(|p| [at(0, f64::from(p.0)), at(1, f64::from(p.1))]),
         },
     };
     let measure = match gradient {
-        Some(GradientReadout::Classic { measure, .. }) => Some(measure),
+        Some(GradientReadout::Classic { from, to }) => Some(classic_gradient_measure(app, from, to)),
         _ => ruler.map(|r| r.measure),
     };
     let extent_labels = wh.map(|s| wh_readout(&units, dpi, extent, s).map(Label::from));
