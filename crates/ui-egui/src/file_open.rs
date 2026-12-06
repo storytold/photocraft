@@ -474,8 +474,14 @@ impl PhotocraftApp {
     pub(crate) fn open_dropped(&mut self, ctx: &egui::Context, files: Vec<OsFile>, to: DropTo) {
         // Files dragged in from another app's window bring PhotoCraft to the front and give it the keyboard, as
         // Photoshop does, instead of leaving it behind the source (#5687). A drop on a floating panel's window
-        // brings the main window.
+        // brings the main window. This is ahead of every route the drop can take, PDF Presentation's
+        // included: a consumed drop is still a drop on this window.
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        // While PDF Presentation is open its Source Files list is what dropped files are for:
+        // they join the list instead of opening or placing.
+        if crate::dialogs::pdf_presentation_ui::feed_dropped(self, ctx, &files) {
+            return;
+        }
         // The log tells a drop that never reached the app (the operating system, or an elevated
         // process, refused it) from one the app routed (#10492). File names stay out of it.
         log::info!("{} file(s) dropped on the window: {to:?}", files.len());

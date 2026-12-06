@@ -261,6 +261,7 @@ fn wraps(id: &str) -> bool {
             | "file.automate.fitImage"
             | "file.automate.conditionalModeChange"
             | "file.automate.batch"
+            | "file.automate.pdfPresentation"
             | "file.scripts.imageProcessor"
             | "file.scripts.loadFilesIntoStack"
             | "file.automate.photomerge"

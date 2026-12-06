@@ -88,6 +88,7 @@ pub use cmd::analysis_cmds;
 pub use cmd::artboard_cmds;
 pub use cmd::atn_cmds;
 pub use cmd::automate_cmds;
+pub use cmd::pdf_presentation_cmds;
 pub use cmd::background_cmds;
 pub use cmd::brush_preset_cmds;
 pub use cmd::channel_cmds;
