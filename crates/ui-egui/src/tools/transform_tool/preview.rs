@@ -290,6 +290,11 @@ impl Above {
         hide_ids(&self.ids, layers);
     }
 
+    /// How many composites were made, which changes whenever the texels do.
+    pub(super) fn composites(&self) -> u64 {
+        self.revision
+    }
+
     /// The map that places the composite's unit square on the canvas area it covers; `None` when
     /// nothing covers the layer.
     pub(super) fn frame(&self) -> Option<Homography> {

@@ -52,6 +52,8 @@ pub(super) fn navigator(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn picture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &ContentPainterCx<'_>, rect: Rect) {
     if let Some(params) = crate::canvas::navigator_gpu_view(app, idx, rect, ctx) {
         crate::gpu_canvas::GpuCanvas::paint(&painter.painter, rect, params);
+        // A box that opened this frame is not in the GPU picture yet: its moving pixels go over it too.
+        live_transform(app, ctx, idx, painter, rect);
         return;
     }
     painter.checker(rect);
@@ -60,6 +62,18 @@ fn picture(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &C
     }
     if let Some(texture) = crate::canvas::navigator_texture(app, ctx, idx) {
         painter.picture(texture, rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), 0.0);
+    }
+    live_transform(app, ctx, idx, painter, rect);
+}
+
+/// An open Free Transform's moving pixels over the image of the document under its box (#17186), as the canvas shows them.
+fn live_transform(app: &PhotocraftApp, ctx: &egui::Context, idx: usize, painter: &ContentPainterCx<'_>, rect: Rect) {
+    if app.session.active_index() != Some(idx) {
+        return;
+    }
+    let painter = painter.painter.with_clip_rect(rect);
+    for shape in crate::transform_tool::navigator_shapes(app, ctx, rect) {
+        painter.add(shape);
     }
 }
 

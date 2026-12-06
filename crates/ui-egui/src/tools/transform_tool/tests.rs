@@ -2401,3 +2401,36 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
 #[cfg(test)]
 #[path = "warp_type_defaults_tests.rs"]
 mod warp_type_defaults_tests;
+
+/// #17186: while Free Transform is open the Navigator draws the moving pixels where the box puts them, over its image of
+/// the document without them; once the box ends it draws nothing extra.
+#[test]
+fn the_navigator_follows_the_open_box_and_lets_go_when_it_ends() {
+    let mut h = harness(app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24)), egui::vec2(1400.0, 900.0));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    let view = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(128.0, 128.0));
+    let bounds = |app: &PhotocraftApp| {
+        let mut out = egui::Rect::NOTHING;
+        for shape in navigator_shapes(app, &ctx, view) {
+            let egui::Shape::Mesh(mesh) = shape else { continue };
+            for v in &mesh.vertices {
+                out.extend_with(v.pos);
+            }
+        }
+        out
+    };
+    assert!(!bounds(h.state()).is_positive(), "nothing extra without a box");
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(2);
+    let before = bounds(h.state());
+    assert!(before.is_positive(), "the moving pixels are drawn while the box is open");
+    move_box(h.state_mut(), 32.0, 0.0);
+    h.run_steps(2);
+    let after = bounds(h.state());
+    assert!(after.min.x > before.min.x + 1.0, "the Navigator shows the pixels where the box put them: {before:?} -> {after:?}");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().ui.transform.is_none());
+    assert!(!bounds(h.state()).is_positive(), "the box ended: nothing extra");
+}

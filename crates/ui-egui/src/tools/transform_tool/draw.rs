@@ -8,7 +8,7 @@ use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{ApplyBy, Interpolation, TransformEdit, TransformOverlay, TransformPhase, TransformRequest};
 use craft::imaging::ui::selection::PointMap;
-use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, TransformPreview};
+use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, PreviewTextures, TransformPreview};
 use craft::imaging::ui::warp::{CylinderValues, CylinderWarp, WarpEdit, WarpGrid, WarpMesh};
 use craft::ui::canvas::RasterDisplay;
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -214,6 +214,76 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         RasterDisplay::new("", above).mapped(frame, 1).show_at(ui, rect);
     }
     mark.take_after(ui.ctx())
+}
+
+/// The open Free Transform's moving pixels, then the layers over them, as shapes in the Navigator's picture `rect`
+/// (the document's whole area), for the panel to paint over its image of the document under the box (#17186).
+/// That image has the moving layer left out, as the canvas's does; the canvas draws the layer through the box,
+/// and this does the same at the Navigator's scale from the same textures, so a drag costs a mesh and no
+/// recomposite. Empty without a box over a layer's pixels (a mask, a channel, a selection, a path or a frame is
+/// not part of the picture).
+pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::Shape> {
+    let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return Vec::new() };
+    let active = app.session.active().is_some_and(|st| st.doc.id == pv.doc.id);
+    let [width, height] = [pv.doc.size.width, pv.doc.size.height];
+    if !active
+        || width == 0
+        || height == 0
+        || !rect.is_positive()
+        || t.selection
+        || t.target.is_some()
+        || t.path.is_some()
+        || crate::frame_tool::frame_transform(t)
+    {
+        return Vec::new();
+    }
+    let scale = rect.width() / width as f32;
+    let at = |p: Point| rect.min + egui::vec2(p.x as f32, p.y as f32) * scale;
+    let mut shapes = Vec::new();
+    let mut push = |texture: egui::TextureId, points: &[Point], uv: &[[f32; 2]], indices: Vec<u32>, tint: egui::Color32| {
+        let mut mesh = egui::Mesh::with_texture(texture);
+        mesh.vertices = points.iter().zip(uv).map(|(p, uv)| egui::epaint::Vertex { pos: at(*p), uv: egui::pos2(uv[0], uv[1]), color: tint }).collect();
+        mesh.indices = indices;
+        shapes.push(egui::Shape::mesh(mesh));
+    };
+    let display = preview_display(app, ctx);
+    let (map, textures) = match t.session.warp() {
+        Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
+        None => {
+            let live = pv.content_aware.as_ref().and_then(|live| live.shown(t)).map(|(textures, _)| textures);
+            (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
+        }
+    };
+    let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+    let choice = PreviewTextures::choose(scale, map.source_scale(textures.size()), nearest);
+    if let Some((texture, uv)) = textures.pick(ctx, choice, display.as_ref()) {
+        let mesh = map.build(f64::from(scale), uv);
+        let tint = egui::Color32::from_white_alpha((pv.opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
+        push(texture, &mesh.points, &mesh.uv, mesh.indices, tint);
+    }
+    if let Some(above) = &pv.above
+        && let Some((image, area)) = &above.shown
+    {
+        // One texture for the layers over the box, kept until they change or the monitor profile does. The covering
+        // pixels are document values like the moving ones, so they take the same monitor conversion.
+        let key = egui::Id::unique(("navigator-above", pv.doc.id.0));
+        let revision = (pv.session, above.composites(), display.as_ref().map_or(0, |d| d.key));
+        let kept: Option<((u64, u64, u64), egui::TextureHandle)> = ctx.data(|d| d.get_temp(key));
+        let handle = match kept {
+            Some((r, handle)) if r == revision => handle,
+            _ => {
+                let shown = display.as_ref().map_or_else(|| image.clone(), |d| (d.convert)(image));
+                let handle = ctx.load_texture("navigator-above", shown, egui::TextureOptions::LINEAR);
+                ctx.data_mut(|d| d.insert_temp(key, (revision, handle.clone())));
+                handle
+            }
+        };
+        let corners = [(area.x0, area.y0, 0.0, 0.0), (area.x1, area.y0, 1.0, 0.0), (area.x1, area.y1, 1.0, 1.0), (area.x0, area.y1, 0.0, 1.0)];
+        let points: Vec<Point> = corners.iter().map(|c| Point::new(f64::from(c.0), f64::from(c.1))).collect();
+        let uv: Vec<[f32; 2]> = corners.iter().map(|c| [c.2, c.3]).collect();
+        push(handle.id(), &points, &uv, vec![0, 1, 2, 0, 2, 3], egui::Color32::WHITE);
+    }
+    shapes
 }
 
 /// What the box draws for the styled layer at `zoom`, as the framework's styled preview builds it: the composite and its
