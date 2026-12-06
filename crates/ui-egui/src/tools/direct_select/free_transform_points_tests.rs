@@ -3,8 +3,9 @@
 //! the anchors (300,300) and (100,500) of the closed square selected, the box spans 100,300 to
 //! 300,500; W 50 % (linked) and Enter moves them to (250,350) and (150,450) about the centre of the
 //! selection, the two unselected anchors of the square stay, and History holds one step "Transform
-//! Points". With nothing selected, a segment on its own or a selection that spans no area, the whole
-//! path transforms as it does today. Anchors across subpaths, on a shape layer or a vector mask:
+//! Points". With nothing selected or a segment on its own, the whole path transforms as it does
+//! today. A selection that spans no area frames its whole component and moves only those anchors
+//! (#19684). Anchors across subpaths, on a shape layer or a vector mask:
 //! `free_transform_points_paths_tests` (#16902).
 
 use craft::behavior::geometry::quad::BoxState;
@@ -232,23 +233,25 @@ fn path_selection_transforms_the_whole_path() {
     assert_eq!(anchors(&path1(&app), 0), vec![[250.0, 300.0], [350.0, 300.0], [350.0, 500.0], [250.0, 500.0]]);
 }
 
-/// Anchors on two subpaths that lie on one line span no area: that selection keeps today's
-/// whole-path transform, as collinear anchors of one subpath do. Anchors across subpaths that span
-/// an area transform on their own (#16902, `free_transform_points_paths_tests`).
+/// Anchors on two subpaths that lie on one line span no area: as collinear anchors of one subpath
+/// do (#19684), the box frames their components, here the square and the line, and only the two
+/// anchors move. Anchors across subpaths that span an area frame just themselves (#16902,
+/// `free_transform_points_paths_tests`).
 #[test]
-fn collinear_anchors_on_two_subpaths_keep_the_whole_path() {
+fn collinear_anchors_on_two_subpaths_frame_their_components_and_move_alone() {
     let mut app = saved_path_app();
     click(&mut app, [300.0, 300.0], Modifiers::NONE);
     click(&mut app, [400.0, 300.0], Modifiers::SHIFT);
     assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1], [1, 0]], "one anchor in each subpath");
     open_box(&mut app);
-    assert_eq!(box_rect(&app), [100.0, 300.0, 700.0, 500.0], "the box still frames the whole path");
-    assert_eq!(box_params(&app), json!({"name": "Path 1"}), "no anchors are named");
+    assert_eq!(box_rect(&app), [100.0, 300.0, 700.0, 500.0], "the box frames both components");
+    assert_eq!(box_params(&app), json!({"name": "Path 1", "anchors": [[0, 1], [1, 0]]}), "the anchors are named");
+    // Half as wide: x maps 100..700 onto 250..550.
     set_box(&mut app, [[250.0, 300.0], [550.0, 300.0], [550.0, 500.0], [250.0, 500.0]]);
     commit_box(&mut app);
-    assert_eq!(last_step(&app).as_deref(), Some("Transform Path"));
-    assert_eq!(anchors(&path1(&app), 0), vec![[250.0, 300.0], [350.0, 300.0], [350.0, 500.0], [250.0, 500.0]]);
-    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [550.0, 300.0]]);
+    assert_eq!(last_step(&app).as_deref(), Some("Transform Points"));
+    assert_eq!(anchors(&path1(&app), 0), vec![[100.0, 300.0], [350.0, 300.0], [300.0, 500.0], [100.0, 500.0]], "only (300,300) moved");
+    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]], "(400,300) maps onto itself; the line's end stayed");
 }
 
 /// Neighbour the ticket leaves unmeasured: a segment selected on its own keeps today's whole-path
@@ -268,8 +271,7 @@ fn a_segment_selection_keeps_the_whole_path() {
 }
 
 /// Neighbour: the box keeps the anchor selection while it is open and leaves it, as a path transform
-/// does today, when it commits. Same for the whole-path transform of a frame-less selection across
-/// subpaths, so the point decision changes nothing there.
+/// does today, when it commits. Same for a frame-less selection across subpaths (#19684).
 #[test]
 fn the_transform_leaves_the_anchor_selection_as_a_path_transform_does() {
     let mut app = saved_path_app();
@@ -286,7 +288,7 @@ fn the_transform_leaves_the_anchor_selection_as_a_path_transform_does() {
     open_box(&mut app);
     set_box(&mut app, [[250.0, 300.0], [550.0, 300.0], [550.0, 500.0], [250.0, 500.0]]);
     commit_box(&mut app);
-    assert_eq!(app.ui.direct_selection.anchors, Vec::<[usize; 2]>::new(), "and the same with the whole-path transform");
+    assert_eq!(app.ui.direct_selection.anchors, Vec::<[usize; 2]>::new(), "and the same with a frame-less selection");
 }
 
 /// The command on its own: `path.transform` with `anchors` pivots numeric scaling on the centre of
@@ -389,12 +391,13 @@ fn path_selection_with_ctrl_held_keeps_the_whole_path() {
     assert_eq!(box_params(&app), json!({"name": "Path 1"}), "today: no anchors are named");
 }
 
-/// One straight corner of a shape layer's path spans no area: it keeps today's whole-path box,
-/// params and step name. Anchors of a shape that span an area transform on their own (#16902,
-/// `free_transform_points_paths_tests`).
+/// One straight corner of a shape layer's path spans no area: the box frames the shape's component
+/// and only the corner moves (#16902, #19684), in one "Transform Points" step. The live-shape
+/// question is skipped here ("Don't show again"); `free_transform_points_paths_tests` answers it.
 #[test]
-fn one_anchor_on_a_shape_layer_keeps_the_whole_path() {
+fn one_anchor_on_a_shape_layer_frames_the_shape_and_moves_alone() {
     let mut app = shape_app();
+    crate::dialogs::alerts::remember_skip(&mut app, crate::dialogs::live_shape_prompt::PREF);
     let layer = app.session.active().unwrap().active_layer.unwrap();
     click(&mut app, [750.0, 50.0], Modifiers::NONE);
     assert_eq!(app.ui.direct_selection.target, Some(crate::direct_select::PathRef::Layer(layer.0)), "the shape path is targeted");
@@ -402,11 +405,11 @@ fn one_anchor_on_a_shape_layer_keeps_the_whole_path() {
     assert_eq!(selected.len(), 1, "the corner anchor is selected");
     let before = steps(&app);
     open_box(&mut app);
-    assert_eq!(box_rect(&app), [550.0, 50.0, 750.0, 200.0], "the box frames the whole shape path");
-    assert_eq!(box_params(&app), json!({"name": "layer", "layer": layer.0}), "no anchors are named");
+    assert_eq!(box_rect(&app), [550.0, 50.0, 750.0, 200.0], "the box frames the shape's component");
+    assert_eq!(box_params(&app), json!({"name": "layer", "layer": layer.0, "anchors": selected}), "the corner is named");
     move_box(&mut app, 20.0, 20.0);
     commit_box(&mut app);
-    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Path")), "{}", app.ui.status);
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
     let shape = app.session.active().unwrap().doc.layer(layer).and_then(|l| match &l.content {
         photocraft_doc::LayerContent::Shape(sh) => Some(sh.path.clone()),
         _ => None,
@@ -414,5 +417,5 @@ fn one_anchor_on_a_shape_layer_keeps_the_whole_path() {
     let p = shape.expect("the layer is still a shape");
     let mut moved: Vec<[f64; 2]> = p.subpaths[0].knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect();
     moved.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap().then(a[1].partial_cmp(&b[1]).unwrap()));
-    assert_eq!(moved, vec![[570.0, 70.0], [570.0, 220.0], [770.0, 70.0], [770.0, 220.0]], "the whole rect moved");
+    assert_eq!(moved, vec![[550.0, 50.0], [550.0, 200.0], [750.0, 200.0], [770.0, 70.0]], "only the corner moved");
 }
