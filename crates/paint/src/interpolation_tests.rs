@@ -193,3 +193,43 @@ fn degenerate_and_uneven_samples_have_bounded_finite_output() {
     }
     curve.finish(&mut Vec::new());
 }
+
+#[test]
+fn airbrush_backlog_is_guarded_before_curve_subdivision() {
+    // Distance spacing contributes no intervening dabs: count only timed build-up, with
+    // matching timestamps on a straight path as the existing stall/recovery reference.
+    let b = BrushSettings {
+        size: 1000.0,
+        spacing: 1.0,
+        build_up: true,
+        build_up_rate: 1000.0,
+        smoothing: Smoothing { enabled: false, amount: 0.0, ..Default::default() },
+        ..brush()
+    };
+    let generate = |points: Vec<StrokePoint>| dabs(&Stroke { brush: b.clone(), points });
+    let points = |gap: f64, turn: bool| {
+        vec![
+            StrokePoint::new(0.0, 0.0, 1.0),
+            StrokePoint { time: gap, ..StrokePoint::new(100.0, 0.0, 1.0) },
+            StrokePoint { time: gap + 16.0, ..StrokePoint::new(200.0, if turn { 100.0 } else { 0.0 }, 1.0) },
+        ]
+    };
+    let stalled = generate(points(3000.0, true));
+    let reference = generate(points(3000.0, false));
+    assert_eq!(stalled.len(), reference.len(), "curving a stalled segment must not replay its airbrush backlog");
+    let ordinary = generate(points(256.0, true));
+    assert_eq!(ordinary.len(), generate(points(256.0, false)).len(), "ordinary gaps retain timed build-up on curves");
+    assert!(ordinary.len() > stalled.len(), "a normal gap accumulates; a stalled gap recovers without catching up");
+    for gap in [256.0, 3000.0] {
+        let held = vec![
+            StrokePoint::new(0.0, 0.0, 1.0),
+            StrokePoint { time: gap, ..StrokePoint::new(0.0, 0.0, 1.0) },
+            StrokePoint { time: gap + 16.0, ..StrokePoint::new(100.0, 100.0, 1.0) },
+        ];
+        let mut polyline = DabGenerator::new_polyline(&b, 1.0);
+        let (mut expected, mut dual) = (Vec::new(), Vec::new());
+        polyline.push(&held, &mut expected, &mut dual);
+        polyline.finish(&mut expected, &mut dual);
+        assert_eq!(generate(held), expected, "stationary intervals keep their existing accumulation and recovery");
+    }
+}

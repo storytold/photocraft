@@ -16,9 +16,16 @@ pub(crate) struct StrokeInterpolator {
     before: Option<StrokePoint>,
     start: Option<StrokePoint>,
     end: Option<StrokePoint>,
+    max_interval: Option<f64>,
 }
 
 impl StrokeInterpolator {
+    /// Leave a stalled interval intact so downstream time-based guards see its original gap,
+    /// rather than a series of shorter gaps that each evade the limit.
+    pub fn with_max_interval(max_interval: Option<f64>) -> Self {
+        Self { max_interval, ..Self::default() }
+    }
+
     pub fn push(&mut self, p: StrokePoint, out: &mut Vec<StrokePoint>) {
         let Some(start) = self.start else {
             self.start = Some(p);
@@ -33,7 +40,7 @@ impl StrokeInterpolator {
             self.start = Some(p);
             out.push(p);
         } else if let Some(end) = self.end.replace(p) {
-            segment(self.before, start, end, Some(p), out);
+            segment(self.before, start, end, Some(p), self.max_interval, out);
             self.before = Some(start);
             self.start = Some(end);
         }
@@ -41,7 +48,7 @@ impl StrokeInterpolator {
 
     pub fn finish(&mut self, out: &mut Vec<StrokePoint>) {
         if let (Some(start), Some(end)) = (self.start, self.end.take()) {
-            segment(self.before, start, end, None, out);
+            segment(self.before, start, end, None, self.max_interval, out);
         }
         self.before = None;
         self.start = None;
@@ -72,7 +79,11 @@ fn reflect(t: [f64; 2], axis: [f64; 2]) -> [f64; 2] {
     [2.0 * dot * axis[0] - t[0], 2.0 * dot * axis[1] - t[1]]
 }
 
-fn segment(before: Option<StrokePoint>, a: StrokePoint, b: StrokePoint, after: Option<StrokePoint>, out: &mut Vec<StrokePoint>) {
+fn segment(before: Option<StrokePoint>, a: StrokePoint, b: StrokePoint, after: Option<StrokePoint>, max_interval: Option<f64>, out: &mut Vec<StrokePoint>) {
+    if max_interval.is_some_and(|limit| b.time - a.time > limit) {
+        out.push(b);
+        return;
+    }
     let Some((axis, len)) = direction(a, b) else {
         out.push(b);
         return;

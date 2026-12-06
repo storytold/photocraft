@@ -1050,7 +1050,7 @@ impl DabGenerator {
         }
         Self {
             smoother: Smoother::new(&brush.smoothing, zoom),
-            interpolator: (!brush.aliased).then(StrokeInterpolator::default),
+            interpolator: (!brush.aliased).then(|| StrokeInterpolator::with_max_interval(interval.map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64))),
             walker,
             dual_walker: dual_on.then(|| PathWalker::new(None)),
             builder: DabBuilder::new(&brush),
@@ -1202,7 +1202,7 @@ mod streaming_tests {
         // Compare buffered and streamed walking over the same reconstructed geometry. The
         // sparse-arc regressions separately check that this geometry is actually curved.
         if !brush.aliased {
-            let mut curve = StrokeInterpolator::default();
+            let mut curve = StrokeInterpolator::with_max_interval(walker.interval.map(|iv| iv * MAX_AIRBRUSH_DABS_PER_SEGMENT as f64));
             let mut path = Vec::new();
             for p in sm {
                 curve.push(p, &mut path);
