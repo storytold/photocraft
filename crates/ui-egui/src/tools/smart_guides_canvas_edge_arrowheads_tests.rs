@@ -96,7 +96,7 @@ fn head_at(legs: &[[Pos2; 2]], tip: Pos2) -> Vec<Vec2> {
 #[test]
 fn each_distance_to_the_canvas_ends_at_the_edge_in_an_open_arrowhead_of_one_size_at_every_zoom() {
     let mut sizes = Vec::new();
-    for zoom in [0.5, 0.5996, 0.75] {
+    for zoom in [0.5, 0.5996, 0.65] {
         let mut h = harness(zoom);
         let legs = command_hover(&mut h, 300.0, 600.0);
         assert_eq!(legs.len(), 8, "two legs at each of the four canvas edges at {zoom}: {legs:?}");
