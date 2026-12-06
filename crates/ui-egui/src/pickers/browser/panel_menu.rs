@@ -22,7 +22,7 @@ fn browser_actions_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut 
     let menu = SelectionMenuModel::new(&asset, &selection_summary);
 
     let new_preset_enabled = !matches!(panel, "patterns" | "cloneSource");
-    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), new_preset_enabled).clicked() {
+    if !matches!(panel, "shapes" | "styles") && crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), new_preset_enabled).clicked() {
         if panel == "gradients" {
             crate::pickers::browser::popup_dialogs::request_new_gradient_preset(ui.ctx());
         } else if panel == "swatches" {
@@ -319,7 +319,7 @@ mod tests {
                 assert!(harness.query_by_label("New Shape Preset…").is_none(), "Shapes does not offer preset creation in its panel menu");
                 assert!(harness.query_by_label("Export Shapes…").is_none(), "Shapes does not offer export-all in its panel menu");
             } else {
-                assert!(harness.query_by_label("New Style Preset…").is_some());
+                assert!(harness.query_by_label("New Style Preset…").is_none(), "Styles does not offer preset creation in its panel menu");
                 assert!(harness.query_by_label("Export Styles…").is_some());
             }
         }

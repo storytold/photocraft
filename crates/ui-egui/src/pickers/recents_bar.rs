@@ -15,11 +15,10 @@ pub(crate) struct Options {
 }
 
 impl Options {
-    pub(crate) fn for_panel(_panel: &str) -> Self {
-        // Recent picks are history, not a second ordering surface. Keep their drag gesture
-        // available for applying assets outside the strip, but never show an insertion marker
-        // or persist a reordered history from an in-strip drag.
-        Self { allow_arranging: false }
+    pub(crate) fn for_panel(panel: &str) -> Self {
+        // Styles keeps its recent strip locked to the pointer while arranging, with an insertion
+        // marker and persisted order. Other pickers use recents as history only.
+        Self { allow_arranging: panel == "styles" }
     }
 }
 
@@ -256,10 +255,11 @@ mod tests {
     }
 
     #[test]
-    fn every_picker_uses_non_arrangeable_recent_history() {
-        for panel in ["styles", "gradients", "swatches", "patterns", "shapes", "brushes", "brush-picker"] {
+    fn only_styles_uses_arrangeable_recent_history() {
+        for panel in ["gradients", "swatches", "patterns", "shapes", "brushes", "brush-picker"] {
             assert_eq!(super::Options::for_panel(panel), super::Options { allow_arranging: false }, "{panel}");
         }
+        assert_eq!(super::Options::for_panel("styles"), super::Options { allow_arranging: true });
     }
 
     #[test]

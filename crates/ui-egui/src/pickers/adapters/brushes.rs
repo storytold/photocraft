@@ -249,14 +249,13 @@ fn paint_brush_presentation(ui: &egui::Ui, rect: egui::Rect, preset: &BrushPrese
     }
     if view.show_tip && !view.show_stroke {
         let size = format!("{:.0}", preset.brush.size);
-        let label = format!("{} {size} px", tl!("Size"));
         let size_rect = egui::Rect::from_min_size(egui::pos2(rect.left(), tip_rect.bottom() + 3.0), egui::vec2(rect.width(), 14.0));
         ui.painter().with_clip_rect(size_rect.intersect(ui.clip_rect())).text(
             size_rect.center(),
             egui::Align2::CENTER_CENTER,
-            label,
+            size,
             egui::FontId::proportional(10.5),
-            tokens.text_dim,
+            Color32::WHITE,
         );
     }
 }

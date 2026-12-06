@@ -227,7 +227,6 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let canvas = canvas_drop_rect(app);
     let mut st = std::mem::take(&mut app.ui.presets_ui);
     let ctx = ui.ctx().clone();
-    let t = Tokens::get(&ctx);
     let events = {
         let mut commit_item_move = |source_group: &str, key: &str, destination_group: &str, index: usize| {
             run(app, "shape.presets.edit", json!({"action": "move", "preset": key, "group": source_group, "to": destination_group, "index": index}))
@@ -257,8 +256,8 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             paint_group: None,
             paint_item: &mut |ui, rect, group_index, item_index, _paint_state: ItemPaintState| {
                 let texture = shape_texture(&ctx, &src[group_index].items[item_index]);
-                ui.painter().rect_filled(rect, t.radius_sm, t.field);
-                ui.painter().image(texture.id(), rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), t.text);
+                ui.painter().rect_filled(rect, Tokens::get(ui.ctx()).radius_sm, egui::Color32::BLACK);
+                ui.painter().image(texture.id(), rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Tokens::get(ui.ctx()).text);
             },
             paint_list_item: None,
         };
@@ -266,7 +265,7 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             ui,
             &mut st,
             &mut adapter,
-            ShellOptions { footer: Some(FooterOptions::standard(tl!("Create new shape from the current path"))), ..Default::default() },
+            ShellOptions::default(),
         )
     };
     app.ui.presets_ui = st;
@@ -675,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn shape_card_background_uses_the_active_theme_field_token() {
+    fn shape_card_background_is_full_black_in_every_theme() {
         use egui_kittest::{Harness, kittest::Queryable};
 
         let (mut app, _) = app();
@@ -696,13 +695,14 @@ mod tests {
         for theme in [crate::theme::ThemeKind::ProMedium, crate::theme::ThemeKind::ProLight] {
             PhotocraftApp::setup_context(&harness.ctx, theme);
             harness.run_steps(4);
+            assert!(harness.query_by_label("Create new shape from the current path").is_none(), "Shapes panel must not show a creation action in its bottom bar");
             let card_rect = harness.get_by_label(&shape_name).rect();
-            let expected_background = Tokens::get(&harness.ctx).field;
+            let expected_background = egui::Color32::BLACK;
             let background_is_painted = harness.output().shapes.iter().any(|clipped| match &clipped.shape {
                 egui::Shape::Rect(rect) => rect.fill == expected_background && rect.rect.contains(card_rect.center()),
                 _ => false,
             });
-            assert!(background_is_painted, "Shapes preview background must use the {theme:?} field token");
+            assert!(background_is_painted, "Shapes preview background must be full black in the {theme:?} theme");
         }
     }
 
