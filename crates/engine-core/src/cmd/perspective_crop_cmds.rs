@@ -219,9 +219,22 @@ fn nearest_affine(q: &[[f64; 2]; 4], w: f64, h: f64) -> Affine {
     Affine { m: [m00, m10, m01, m11, w / 2.0 - (m00 * c[0] + m01 * c[1]), h / 2.0 - (m10 * c[0] + m11 * c[1])] }
 }
 
+/// Warps `s` through `h` into `clip`. When `bounds` lies inside (or flush with) the document's old
+/// `canvas`, a Bicubic pre-reduction repeats the canvas edge instead of mixing in transparency
+/// there (#18072, #20726); a surface whose content reaches past the canvas keeps today's behaviour.
+fn warp_for_crop(s: &Surface, bounds: Rect, h: &Homography, interp: Interp, clip: Rect, canvas: Rect) -> Result<Surface> {
+    if canvas.contains_rect(&bounds) {
+        Ok(warp_surface_clipped_for_crop_in_canvas(s, bounds, h, interp, clip, canvas)?)
+    } else {
+        Ok(warp_surface_clipped_for_crop(s, bounds, h, interp, clip)?)
+    }
+}
+
 /// A one-channel surface (mask, alpha channel, Quick Mask) through `h`, kept inside `clip`; what
-/// the map uncovers takes the surface's default (a mask's reveal or hide).
-fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<Surface> {
+/// the map uncovers takes the surface's default (a mask's reveal or hide). When the surface lies
+/// inside (or flush with) `canvas`, a Bicubic pre-reduction repeats the canvas edge instead of
+/// fading into the default there (#20726).
+fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect, canvas: Rect) -> Result<Surface> {
     const WHAT: &str = "a perspective crop of a mask or channel";
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
@@ -238,7 +251,7 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<
     }
     let mut tmp = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true));
     tmp.try_write_region(src, &lifted)?;
-    let warped = warp_surface_clipped_for_crop(&tmp, src, h, interp, clip)?;
+    let warped = warp_for_crop(&tmp, src, h, interp, clip, canvas)?;
     let b = warped.content_bounds().intersect(&clip);
     if !b.is_empty() {
         let px = crate::allocation::read_region(&warped, b, WHAT)?;
@@ -249,10 +262,10 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<
     Ok(out)
 }
 
-/// Maps every layer's pixels and masks through `h` into `clip`. A pixel layer that lies inside (or
-/// flush with) the document's old `canvas` is warped with it, so a reduction up to a canvas edge
-/// repeats that edge instead of losing colour and opacity there (#18072); a layer whose pixels reach
-/// past the canvas, masks and channels keep today's behaviour.
+/// Maps every layer's pixels and masks through `h` into `clip`. A pixel layer or mask that lies
+/// inside (or flush with) the document's old `canvas` is warped with it, so a reduction up to a
+/// canvas edge repeats that edge instead of losing colour, opacity or mask value there (#18072,
+/// #20726); a surface whose content reaches past the canvas keeps today's behaviour.
 /// `background_id` is the id of the document's Background, if it has one.
 fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect, canvas: Rect, bg: &[f32], background_id: Option<LayerId>) -> Result<()> {
     for l in layers {
@@ -262,11 +275,7 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect,
             LayerContent::Group(g) => warp_layers(&mut g.children, h, interp, clip, canvas, bg, None)?,
             LayerContent::Raster(surf) => {
                 let bounds = surf.content_bounds();
-                let warped = if canvas.contains_rect(&bounds) {
-                    warp_surface_clipped_for_crop_in_canvas(surf, bounds, h, interp, clip, canvas)?
-                } else {
-                    warp_surface_clipped_for_crop(surf, bounds, h, interp, clip)?
-                };
+                let warped = warp_for_crop(surf, bounds, h, interp, clip, canvas)?;
                 *surf = if background {
                     // The Background stays opaque: the mapped pixels over the background colour.
                     let mut base = Surface::new(surf.format());
@@ -282,7 +291,7 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect,
             _ => {}
         }
         if let Some(m) = l.mask.as_mut() {
-            m.surface = warp_gray(&m.surface, h, interp, clip)?;
+            m.surface = warp_gray(&m.surface, h, interp, clip, canvas)?;
         }
         l.fill_cache = None;
     }
@@ -299,7 +308,7 @@ fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32)
     let canvas = Rect::from_xywh(0, 0, doc.size.width, doc.size.height);
     warp_layers(&mut doc.layers, h, interp, clip, canvas, &bg, background_id)?;
     for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
-        ch.surface = warp_gray(&ch.surface, h, interp, clip)?;
+        ch.surface = warp_gray(&ch.surface, h, interp, clip, canvas)?;
     }
     doc.selection = None;
     crate::canvas_geom::transform_perspective_crop_geometry(doc, &nearest_affine(q, f64::from(w), f64::from(ht)), h);
