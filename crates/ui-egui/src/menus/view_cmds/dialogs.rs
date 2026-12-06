@@ -1142,8 +1142,8 @@ const DEFAULT_CHANNEL_SHOWN: &str = "__sourceChannelShown";
 /// The Channel list of the target read through source layer `layer` (`None`: Merged) and the channel the row opens on.
 /// RGB and Grayscale documents list the channels of that source: the composite, the colour channels, the layer's own
 /// Layer Mask (only when it has one) and Transparency (a layer, not Merged), then the alpha channels. The cases the
-/// issue marks *not measured* (other colour modes, Merged on a document without a Background) keep `shared`, the list
-/// of today.
+/// issue marks *not measured* (other colour modes, Merged on a document without a Background, a layer inside a group)
+/// keep `shared`, the list of today. A Grayscale source lists Gray alone.
 fn apply_image_layer_channels(
     doc: &photocraft_doc::Document,
     layer: Option<&photocraft_doc::Layer>,
@@ -1153,8 +1153,16 @@ fn apply_image_layer_channels(
     if !matches!(mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale) || (layer.is_none() && doc.background().is_none()) {
         return shared;
     }
+    // A layer inside a group was not measured: it keeps the shared list.
+    if layer.is_some_and(|l| !doc.layers.iter().any(|top| top.id == l.id)) {
+        return shared;
+    }
     let composite = photocraft_engine::channel_cmds::composite_name(mode);
     let colors = photocraft_engine::channel_cmds::color_names(mode);
+    // A Grayscale source lists Gray alone: no layer mask, transparency or alpha channels.
+    if colors.len() <= 1 {
+        return (vec![(composite.to_string(), Label::from(tl!("Gray")))], composite.to_string());
+    }
     let mut options: Vec<(String, Label)> = Vec::new();
     if colors.len() > 1 {
         options.push((composite.to_string(), Label::from(tl!("RGB"))));

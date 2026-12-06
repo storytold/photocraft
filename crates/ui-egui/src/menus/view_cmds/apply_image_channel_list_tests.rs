@@ -121,3 +121,32 @@ fn the_chosen_layers_row_decides_the_channel() {
     assert_eq!(fields.bool(&target_channel_shown_key("Masked")), Some(false));
     assert!(fields.get("source").is_none(), "Merged with a plain channel sends the flat keys");
 }
+
+/// A Grayscale document lists Gray alone for every source, whatever alpha channels or masks it holds.
+#[test]
+fn a_grayscale_source_with_alpha_and_a_mask_still_lists_only_gray() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 12, "mode": "grayscale"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Masked"})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 1", "fill": "white"})).unwrap();
+    app.sync_views();
+    let rows = rows(&app);
+    for layer in ["merged", "Masked"] {
+        assert_eq!(labels(channel_row(&rows, layer)), ["Gray"], "{layer}");
+    }
+}
+
+/// A layer inside a group was not measured: it keeps the shared list (which has Selection and no Layer Mask), not
+/// the top-level layer's own.
+#[test]
+fn a_layer_inside_a_group_keeps_the_shared_list() {
+    let mut app = target();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    app.sync_views();
+    let rows = rows(&app);
+    assert!(app.session.active().unwrap().doc.layers.iter().all(|l| l.name != "Masked"), "Masked is inside the group");
+    let nested = channel_row(&rows, "Masked");
+    let ids = ids(nested);
+    assert!(!ids.contains(&"mask".to_owned()) && ids.contains(&"selection".to_owned()), "{ids:?}");
+}
