@@ -53,9 +53,10 @@ pub(super) fn json(s: &ShapeStroke) -> Value {
     v
 }
 
-/// The stroke check box and, with a stroke, its colour (with alpha), width and alignment. `key` prefixes the
-/// coalesce key of each gesture. Returns the change made in this pass; a pass applies only its own input.
-pub(super) fn cells(ui: &mut Ui, value: &mut Option<ShapeStroke>, key: &str) -> Option<Change> {
+/// The stroke check box and, with a stroke, its colour (with alpha), width (the engine's 0 to 288 px, a typed value
+/// outside clamped with an alert, #20782) and alignment. `key` prefixes the coalesce key of each gesture. Returns the
+/// change made in this pass; a pass applies only its own input.
+pub(super) fn cells(app: &mut PhotocraftApp, ui: &mut Ui, value: &mut Option<ShapeStroke>, key: &str) -> Option<Change> {
     let mut change = None;
     let on = Checkbox::new(Bind::given(value.is_some())).label(tl!("Stroke")).show(ui).events;
     if let Some((on, c)) = land(key, &on) {
@@ -77,12 +78,16 @@ pub(super) fn cells(ui: &mut Ui, value: &mut Option<ShapeStroke>, key: &str) -> 
         change = Some(c);
     }
 
-    let width = Field::new(tl!("Stroke:"))
+    let (width, out_of_range) = Field::new(tl!("Stroke:"))
         .show(ui, |ui, _| {
-            NumberField::new(tl!("Stroke:"), Bind::given(Some(f64::from(s.width)))).range(0.0..=1000.0).unit_kind(UnitKind::Pixels).show(ui).edit.events
+            let out = NumberField::new(tl!("Stroke:"), Bind::given(Some(f64::from(s.width)))).range(super::STROKE_WIDTH).unit_kind(UnitKind::Pixels).show(ui);
+            (out.edit.events, out.out_of_range)
         })
         .inner
         .unwrap_or_default();
+    if let Some(alert) = out_of_range {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
     if let Some((Some(w), c)) = land(key, &width) {
         s.width = w as f32;
         change = Some(c);
