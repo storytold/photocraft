@@ -150,6 +150,22 @@ fn location_names_the_file_below_the_root_that_holds_it() {
     assert_eq!(AuthorizedWorkspace::default().location("shots/a.png"), None, "no read root, no location");
 }
 
+/// The bytes and the location come from one open: whichever root served the bytes is the one the
+/// location names (#13934).
+#[test]
+fn read_with_location_names_the_root_that_served_the_bytes() {
+    let (library, work, _) = roots("read-location");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    std::fs::create_dir_all(library.join("sub")).unwrap();
+    std::fs::write(work.join("sub/only.csv"), b"work").unwrap();
+    std::fs::write(library.join("sub/both.csv"), b"first").unwrap();
+    std::fs::write(work.join("sub/both.csv"), b"second").unwrap();
+    let workspace = AuthorizedWorkspace::with_read_roots([library.as_path(), work.as_path()], Some(&work)).unwrap();
+    assert_eq!(workspace.read_with_location("sub/only.csv").unwrap(), (b"work".to_vec(), work.join("sub").join("only.csv")));
+    assert_eq!(workspace.read_with_location("sub/both.csv").unwrap(), (b"first".to_vec(), library.join("sub").join("both.csv")));
+    assert!(workspace.read_with_location("sub/missing.csv").is_err());
+}
+
 #[test]
 fn open_pcraft_loads_a_directory_below_the_read_root() {
     let (inside, _, workspace) = roots("pcraft-dir");

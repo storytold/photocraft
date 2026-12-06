@@ -103,6 +103,19 @@ impl AuthorizedWorkspace {
         Ok((bytes, save_path))
     }
 
+    /// [`Self::read`], with where the file is on disk below the read root that served it. Both come
+    /// from one open, so a file that appears in an earlier root afterwards cannot change the
+    /// location the bytes are credited to.
+    pub fn read_with_location(&self, path: &str) -> Result<(Vec<u8>, PathBuf), AutomationError> {
+        let (mut file, root, relative) = self.open_read_scoped(path)?;
+        let metadata = file.metadata().map_err(|e| file_error("read", path, e))?;
+        if !metadata.is_file() {
+            return Err(AutomationError::BadRequest(format!("automation read path is not a regular file: `{path}`")));
+        }
+        let bytes = read_to_observed_length(&mut file, metadata.len())?;
+        Ok((bytes, root.configured_path.join(relative)))
+    }
+
     /// Where the file or `.pcraft` folder that `path` names is on disk: below the first read
     /// root that holds it (the root `read` and `open_pcraft` pick), as that root was configured
     /// at launch. Open Recent lists this, since the person reopens the file outside automation,
@@ -116,6 +129,11 @@ impl AuthorizedWorkspace {
     }
 
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
+        self.open_read_scoped(path).map(|(file, root, _)| (file, root))
+    }
+
+    /// [`Self::open_read`], with the root-relative path it opened.
+    fn open_read_scoped(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability, PathBuf), AutomationError> {
         if self.read.is_empty() {
             return Err(AutomationError::BadRequest(format!("{DENIED}: read authority is absent")));
         }
@@ -123,7 +141,7 @@ impl AuthorizedWorkspace {
         for root in &self.read {
             let Some(relative) = scoped_path(path, root)? else { continue };
             match root.dir.open(&relative) {
-                Ok(file) => return Ok((file, root)),
+                Ok(file) => return Ok((file, root, relative)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => not_found = Some(error),
                 Err(error) => return Err(file_error("read", path, error)),
             }

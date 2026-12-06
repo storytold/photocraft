@@ -82,3 +82,22 @@ fn a_folder_given_with_the_text_is_used() {
     import_data_sets_text_in(&mut s, "Photo,Title,Badge\nimg-b.png,t,true\n", Some(dir.path()), &json!({})).unwrap();
     assert_eq!(Path::new(stored(&mut s, "Photo").as_str().unwrap()), dir.path().join("img-b.png"));
 }
+
+/// A relative folder is made absolute, so the stored value does not depend on the working directory.
+#[test]
+fn a_relative_folder_is_stored_as_an_absolute_path() {
+    let mut s = session_with_variables();
+    import_data_sets_text_in(
+        &mut s,
+        "Photo,Title,Badge
+img-b.png,t,true
+",
+        Some(Path::new("assets")),
+        &json!({}),
+    )
+    .unwrap();
+    let value = stored(&mut s, "Photo");
+    let stored_path = Path::new(value.as_str().unwrap());
+    assert!(stored_path.is_absolute(), "{stored_path:?}");
+    assert!(stored_path.ends_with(Path::new("assets").join("img-b.png")), "{stored_path:?}");
+}

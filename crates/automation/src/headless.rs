@@ -368,12 +368,12 @@ impl Headless {
             }
             let (text, folder) = match &this.filesystem {
                 Filesystem::Workspace(workspace) => {
-                    let bytes = workspace.read(path)?;
+                    let (bytes, location) = workspace.read_with_location(path)?;
                     let text =
                         String::from_utf8(bytes).map_err(|e| AutomationError::BadRequest(format!("automation read `{path}` is not valid UTF-8: {e}")))?;
                     // The file's folder lies below the read root that served it, so the paths made
                     // from it name places the read root already covers (#13934).
-                    (text, workspace.location(path).and_then(|file| file.parent().map(Path::to_path_buf)))
+                    (text, location.parent().map(Path::to_path_buf))
                 }
                 _ => return Err(AutomationError::BadRequest("automation filesystem access is not granted: read authority is absent".into())),
             };

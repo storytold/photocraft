@@ -393,7 +393,8 @@ pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<V
 }
 
 /// [`import_data_sets_text`] for a file that lies in `folder`: a relative Pixel Replacement value
-/// is stored as a path in that folder, so it names the same image wherever the app runs; an
+/// is stored as a path in that folder (a relative `folder` is made absolute first), so it names
+/// the same image wherever the app runs; an
 /// absolute one is stored as written. Without a folder (text with no file behind it) a relative
 /// value stays as written (#13934).
 pub fn import_data_sets_text_in(s: &mut Session, text: &str, folder: Option<&std::path::Path>, p: &Value) -> Result<Value> {
@@ -576,10 +577,14 @@ impl std::fmt::Display for ImportProblem {
 }
 
 /// A Pixel Replacement value of a data file in `folder`: a relative path is joined onto the
-/// folder; an absolute one, an empty one or one with no folder to join is kept as written.
+/// folder (itself made absolute first, so the stored path never depends on the working
+/// directory); an absolute one, an empty one or one with no folder to join is kept as written.
 fn beside_file(value: &str, folder: Option<&std::path::Path>) -> String {
     match folder {
-        Some(folder) if !value.is_empty() && !std::path::Path::new(value).is_absolute() => folder.join(value).to_string_lossy().into_owned(),
+        Some(folder) if !value.is_empty() && !std::path::Path::new(value).is_absolute() => {
+            let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+            folder.join(value).to_string_lossy().into_owned()
+        }
         _ => value.to_owned(),
     }
 }
