@@ -1008,6 +1008,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     if command == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_error_params(&mut map);
+        crate::menus::view_cmds::dialogs::batch_set_params(&mut map);
     }
     if command == super::rotate_canvas_ui::COMMAND {
         super::rotate_canvas_ui::command_params(&mut map);

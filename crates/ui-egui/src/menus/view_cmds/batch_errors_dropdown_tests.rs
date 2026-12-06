@@ -479,3 +479,37 @@ fn record_again_represents_an_unloaded_set_alongside_loaded_sets_until_intention
         }
     }
 }
+
+/// #20048: Record Again selects the owner step, whose action is in a set. A recorded step with no
+/// set names an ungrouped action, so the unedited editor sends no set and that action runs.
+#[test]
+fn record_again_of_a_step_without_a_set_sends_none_when_the_owner_is_in_a_set() {
+    use craft::automation::ui::actions::ActionsPanelCommands;
+    use craft::ui::runtime::commands::CommandRef;
+    let (_temp, input, output) = source(false);
+    let stored = json!({"input":input,"output":output,"action":"Invert","format":"png","stopOnError":true});
+    let mut h = harness(None);
+    h.state_mut().background_jobs = false;
+    let mut owner = Action::new("Batch owner", vec![ActionStep::new(BATCH, stored.clone())]);
+    owner.set = Some("Loaded".into());
+    h.state_mut().session.actions_mut().list.push(owner).unwrap();
+    h.state_mut().ui.actions.panel.selected = Some(ActionSelection::Step(1, 0));
+    let ctx = h.ctx.clone();
+    assert!(crate::actions::menu::run_fired(h.state_mut(), &ctx, &CommandRef::from(ActionsPanelCommands::RecordAgain)));
+    h.run_steps(4);
+    let id = h.state().framework.dialogs.stack().top().expect("the actual Record Again editor");
+    assert!(params(&h, id).get("set").is_none(), "the owner's set must not be sent: {}", params(&h, id));
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+    let step = &h.state().session.actions().list.action(1).unwrap().steps[0].params;
+    assert!(step.get("set").is_none(), "the re-recorded step stays outside any set: {step}");
+    assert_eq!(step["action"], "Invert");
+    assert!(std::path::Path::new(&output).join("a.png").exists(), "the ungrouped Invert runs");
+
+    // A playback step dialog seeds the same editor; a recorded null set is no set either.
+    let mut nulled = stored.clone();
+    nulled["set"] = Value::Null;
+    let id = recorded_editor(&mut h, &nulled);
+    assert!(params(&h, id).get("set").is_none(), "{}", params(&h, id));
+}
