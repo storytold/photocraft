@@ -65,15 +65,24 @@ fn flag(p: &Value, key: &str, default: bool) -> bool {
 }
 
 /// Restores `comp`'s recorded state (only what its options select; `all` forces everything).
-/// Layers deleted since the capture are skipped. Position-locked layers still move, as in
-/// Photoshop, because the comp is not a user drag.
+/// Applying a comp that records visibility hides layers added since capture. Restoring the
+/// last document state only updates recorded layers. Layers deleted since capture are skipped.
+/// Position-locked layers still move because the comp is not a user drag.
 pub fn apply_comp(doc: &mut Document, comp: &LayerComp, all: bool) {
     let (vis, pos, app) = if all { (true, true, true) } else { (comp.apply_visibility, comp.apply_position, comp.apply_appearance) };
     // Walk order (parents before children): a moved artboard carries its children, which are
     // then placed absolutely, so the result does not depend on how far the parent moved.
     let order: Vec<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     for id in order {
-        let Some(st) = comp.state(id) else { continue };
+        let Some(st) = comp.state(id) else {
+            if vis
+                && !all
+                && let Some(layer) = doc.layer_mut(id)
+            {
+                layer.visible = false;
+            }
+            continue;
+        };
         if pos
             && let Some((x, y)) = st.position
             && let Some((cx, cy)) = doc.layer(id).and_then(layer_position)
@@ -161,10 +170,13 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
                 c.states = now.clone();
                 continue;
             }
-            // One property: refresh it on every live layer, keep the others as recorded.
+            // One property: refresh it on every live layer, keep the others as recorded. A layer the comp
+            // has no state for is recorded hidden only when the comp records visibility, as applying it hides
+            // such a layer; otherwise the comp leaves its visibility alone (the PSD writer emits `enab` from it).
+            let hidden_when_new = c.apply_visibility.then_some(false);
             let mut states: Vec<CompLayerState> = Vec::with_capacity(now.len());
             for n in &now {
-                let mut st = c.state(n.layer).cloned().unwrap_or(CompLayerState { layer: n.layer, visible: None, position: None, appearance: None });
+                let mut st = c.state(n.layer).cloned().unwrap_or(CompLayerState { layer: n.layer, visible: hidden_when_new, position: None, appearance: None });
                 match what {
                     "visibility" => st.visible = n.visible,
                     "position" => st.position = n.position,
@@ -184,23 +196,89 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
 fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
     let Some(comp) = doc.last_applied_comp.and_then(|id| doc.comp(id)) else { return false };
     let saved: std::collections::HashMap<_, _> = comp.states.iter().map(|st| (st.layer, st)).collect();
-    now.len() == saved.len()
+    let mut backup_layers = None;
+    // A layer the comp recorded and the document no longer has is an edit the backup does not know.
+    let still_live = now.iter().filter(|live| saved.contains_key(&live.layer)).count();
+    still_live == saved.len()
         && now.iter().all(|live| {
-            saved.get(&live.layer).is_some_and(|saved| {
-                (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
+            if let Some(saved) = saved.get(&live.layer) {
+                return (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
                     && (!comp.apply_position || saved.position.is_none() || saved.position == live.position)
-                    && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance)
-            })
+                    && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance);
+            }
+            // An earlier application can already have hidden this layer. Keep the backup that
+            // knows its original visibility while the properties the comp restores still match it.
+            // A layer missing from the backup, or moved or restyled since, is a new edit.
+            (!comp.apply_visibility || live.visible == Some(false))
+                && doc.last_document_state.as_ref().is_some_and(|backup| {
+                    let backups: &std::collections::HashMap<_, _> =
+                        backup_layers.get_or_insert_with(|| backup.states.iter().map(|st| (st.layer, st)).collect());
+                    backups.get(&live.layer).is_some_and(|kept| {
+                        (!comp.apply_position || carried_position(doc, &saved, backups, live.layer, kept.position) == live.position)
+                            && (!comp.apply_appearance || kept.appearance == live.appearance)
+                    })
+                })
         })
 }
 
+/// Where applying the comp leaves a layer it has no state for, from its backup position: `apply_comp` places the
+/// nearest ancestor with a recorded position there, and the layer moves with it (an artboard carries its children).
+fn carried_position(
+    doc: &Document,
+    saved: &std::collections::HashMap<LayerId, &CompLayerState>,
+    backup: &std::collections::HashMap<LayerId, &CompLayerState>,
+    layer: LayerId,
+    kept: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    let (x, y) = kept?;
+    let index = doc.layers.index();
+    let mut up = index.parent(layer);
+    while let Some(parent) = up {
+        let to = saved.get(&parent).and_then(|st| st.position);
+        let from = backup.get(&parent).and_then(|st| st.position);
+        if let (Some((tx, ty)), Some((fx, fy))) = (to, from) {
+            return Some((x.checked_add(tx.checked_sub(fx)?)?, y.checked_add(ty.checked_sub(fy)?)?));
+        }
+        up = index.parent(parent);
+    }
+    Some((x, y))
+}
+
+/// The history label of a comp application.
+const APPLY_LABEL: &str = "Apply Layer Comp";
+
+/// Whether every step since the last Apply Layer Comp left the layers' visibility, position and appearance alone
+/// (a selection or a view step, say), so the document still holds what that application produced.
+fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
+    let labels = d.history.entries();
+    let Some(current) = labels.len().checked_sub(1) else { return false };
+    if labels[current] == APPLY_LABEL {
+        return true;
+    }
+    let now = capture_states(&d.doc);
+    for at in (0..current).rev() {
+        let Some(earlier) = d.history.state(at) else { return false };
+        if capture_states(&earlier) != now {
+            return false;
+        }
+        if labels[at] == APPLY_LABEL {
+            return true;
+        }
+    }
+    false
+}
+
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
+    // The layers are as the last application left them: nothing was edited since, so the backup still holds
+    // the layout before the comps. The layout alone cannot always tell: a layer the last comp has no state for
+    // stays where an earlier comp put it, which the backup does not predict.
+    let just_applied = s.active().is_some_and(layers_as_last_applied);
     s.edit(label, |doc, _| {
         let comp = doc.comp(id).cloned().ok_or_else(|| EngineError::Other(format!("no layer comp with id {id}")))?;
         // Ordinary edits can leave last_applied_comp pointing at an outdated layout (#919).
         // Preserve the edited layout, but keep the original backup while cycling unedited comps.
         let states = capture_states(doc);
-        if !matches_last_comp(doc, &states) {
+        if !(just_applied && doc.last_document_state.is_some()) && !matches_last_comp(doc, &states) {
             doc.last_document_state = Some(LayerComp {
                 id: 0,
                 name: "Last Document State".into(),
@@ -251,10 +329,10 @@ fn apply_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     if let Some(selector @ Value::Object(_)) = p.get("comp") {
         let Some(id) = recorded_comp(&d.doc, selector)? else { return Ok(json!({"comp": null, "unchanged": true})) };
-        return apply(s, id, "Apply Layer Comp");
+        return apply(s, id, APPLY_LABEL);
     }
     let id = comp_param(&d.doc, p, "layerComp.apply")?;
-    apply(s, id, "Apply Layer Comp")
+    apply(s, id, APPLY_LABEL)
 }
 
 /// How an action records Apply Layer Comp: by the comp's name, as Photoshop does. Comp ids are
@@ -287,7 +365,7 @@ fn step(s: &mut Session, delta: i64) -> Result<Value> {
         None => n - 1,
     };
     let id = d.doc.layer_comps[next as usize].id;
-    apply(s, id, "Apply Layer Comp")
+    apply(s, id, APPLY_LABEL)
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
@@ -506,7 +584,7 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     // A run that fails while writing returns before this point and leaves the document and its history as they were.
     let ids: Vec<u32> = matching.iter().map(|(_, c)| c.id).collect();
     for id in ids {
-        apply(s, id, "Apply Layer Comp")?;
+        apply(s, id, APPLY_LABEL)?;
     }
     Ok(json!({"files": files}))
 }
