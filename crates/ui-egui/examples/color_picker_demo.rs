@@ -23,11 +23,18 @@ fn ramp() -> ScreenImage {
 
 fn main() {
     // Default to a private, unpredictable directory: `save` follows symlinks in a shared one.
-    let output = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| {
-        let dir = tempfile::Builder::new().prefix("photocraft-color-picker-").tempdir().expect("output directory").keep();
-        eprintln!("writing to {}", dir.display());
-        dir
-    });
+    let output = std::env::args()
+        .nth(1)
+        .map(|arg| {
+            // An empty argument would join to bare file names and overwrite them in the working directory.
+            assert!(!arg.is_empty(), "the output directory argument must not be empty");
+            PathBuf::from(arg)
+        })
+        .unwrap_or_else(|| {
+            let dir = tempfile::Builder::new().prefix("photocraft-color-picker-").tempdir().expect("output directory").keep();
+            eprintln!("writing to {}", dir.display());
+            dir
+        });
     std::fs::create_dir_all(&output).expect("output directory");
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width":800,"height":500,"background":"white"})).unwrap();
