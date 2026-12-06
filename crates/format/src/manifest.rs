@@ -152,6 +152,9 @@ pub struct NamedPathM {
     pub path: Path,
     #[serde(default)]
     pub psd_raw: Option<Hash>,
+    /// A painting symmetry path's type and whether it is the active symmetry; absent for a plain path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symmetry: Option<photocraft_doc::PathSymmetry>,
 }
 
 /// [`photocraft_doc::ColorIndices`]: the layer (by id) and its pixels' indices. Saved only while

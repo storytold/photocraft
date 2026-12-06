@@ -151,6 +151,8 @@ impl DocState {
         // panel's top row can always bring it back (#2966). It is also the History Brush's default
         // source (#12845).
         let first = history_cmds::Snapshot { id: 0, name: doc.name.clone(), doc: doc.clone(), layers: target };
+        // A document whose active symmetry path came with it mirrors across it from the start (#17376).
+        let symmetry = symmetry_cmds::active_in(&doc);
         Self {
             inputs: DocStateInputs { doc, active_layer, selected_layers: active_layer.into_iter().collect() },
             selected_cache: SelectedOrder::default(),
@@ -170,7 +172,7 @@ impl DocState {
             state_symmetry: Vec::new(),
             edit_from: None,
             isolated_layers: Vec::new(),
-            symmetry: None,
+            symmetry,
             fx_collapsed: Vec::new(),
             show_only: None,
             floating: None,

@@ -12,7 +12,7 @@ enum Step {
     /// An edit that leaves the symmetry alone.
     Other,
     Crop,
-    /// Symmetry off from the menu: no history step.
+    /// Symmetry off from the menu: a Symmetry Path step (#17376).
     Off,
     /// A new artboard left of the canvas, which shifts the document 20 to the right.
     Artboard,
@@ -41,6 +41,8 @@ enum Step {
 use Step::*;
 
 const OFF: (&str, &str) = ("paint.symmetryDisable", "{}");
+/// A symmetry set as a tool setting, with no history step and no symmetry path.
+const HORIZONTAL_SETTING: (&str, &str) = ("paint.setSymmetry", r#"{"mode": "horizontal"}"#);
 const CROP: (&str, &str) = ("image.crop", r#"{"x": 20, "y": 0, "width": 60, "height": 80}"#);
 const WORK: (&str, &str) = ("path.set", r#"{"name": "work", "path": {"subpaths": [{"knots": [[1, 1], [9, 9]]}]}}"#);
 const DELETE_WORK: (&str, &str) = ("path.delete", r#"{"name": "work"}"#);
@@ -104,7 +106,15 @@ fn every_history_move_brings_back_the_symmetry_of_the_state_it_reaches() {
         ),
         (
             "an action that leaves the document as it was keeps the redo states' symmetry",
-            &[Vertical, Move(20.0, None), Undo, Play(&[WORK, OFF, DELETE_WORK]), Expect(None), Redo, Expect(Some(("vertical", 70.0)))],
+            &[
+                Vertical,
+                Move(20.0, None),
+                Undo,
+                Play(&[WORK, HORIZONTAL_SETTING, DELETE_WORK]),
+                Expect(Some(("horizontal", 50.0))),
+                Redo,
+                Expect(Some(("vertical", 70.0))),
+            ],
         ),
         // Non-linear history puts a new state after the kept redo states, so Undo from it lands on
         // one of those, and Redo has to bring back the symmetry the new state was made with.

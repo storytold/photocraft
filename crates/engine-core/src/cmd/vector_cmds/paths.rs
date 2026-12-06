@@ -130,7 +130,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(q) => {
                     q.path = merge(Some(&q.path), path)?;
                 }
-                None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None }),
+                None => doc.paths.push(NamedPath { name: n, path: merge(None, path)?, psd_raw: None, symmetry: None }),
             }
         }
         Ok(())
@@ -464,7 +464,7 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
         if is_work(name.as_deref()) {
             // Photoshop: saving the work path turns it into a named path.
             let path = doc.work_path.take().ok_or_else(|| EngineError::Other("no work path".into()))?;
-            doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None });
+            doc.paths.push(NamedPath { name: to.clone(), path, psd_raw: None, symmetry: None });
             return Ok(());
         }
         let n = name.clone().unwrap_or_default();

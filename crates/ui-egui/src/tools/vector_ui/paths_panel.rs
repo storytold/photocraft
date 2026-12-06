@@ -1,6 +1,8 @@
 use craft::behavior::geometry::SelectionOperation;
 use craft::behavior::kurbo;
 use craft::draw::ui::paths::{PathKind, PathRow as FwRow, PathsCommands, PathsEvent, PathsFooterButton, PathsPanel};
+use craft::ui::contract::Entry;
+use craft::ui::menu::MenuRow;
 
 use super::shapes::hex;
 use super::{Document, LayerContent, Path, PhotocraftApp, Value, json};
@@ -133,6 +135,32 @@ fn key_of_name(doc: &Document, name: &str, active: Option<photocraft_doc::LayerI
     }
 }
 
+/// The engine command the row menu's Make Symmetry Path runs on its row's path (#17383).
+pub(crate) const MAKE_SYMMETRY_PATH: &str = "paint.symmetryFromPath";
+/// The engine command the row menu's Disable Symmetry Path runs.
+pub(crate) const DISABLE_SYMMETRY_PATH: &str = "paint.symmetryDisable";
+
+/// Whether the row `key` is the document's active painting symmetry: a saved path marked as the
+/// active symmetry path, or the work or layer path the symmetry was made from.
+fn is_active_symmetry(st: &photocraft_engine::DocState, key: &PathRef) -> bool {
+    match key {
+        PathRef::Saved(i) => st.doc.paths.get(*i).and_then(|p| p.symmetry.as_ref()).is_some_and(|sym| sym.active),
+        _ => name_of(&st.doc, key).is_some_and(|name| st.symmetry.as_ref().and_then(|sym| sym.path_source()) == Some(name.as_str())),
+    }
+}
+
+/// The app's entries at the end of a row's menu, after a separator: Make Symmetry Path (greyed on the
+/// row that is already the active symmetry) and Disable Symmetry Path (greyed while no symmetry is on).
+pub(crate) fn symmetry_entries(app: &PhotocraftApp, key: &PathRef) -> Vec<MenuRow<String>> {
+    let Some(st) = app.session.active() else { return Vec::new() };
+    let named = name_of(&st.doc, key).is_some();
+    vec![
+        Entry::separator().into(),
+        Entry::new(MAKE_SYMMETRY_PATH.to_owned(), tl!("Make Symmetry Path").to_string()).enabled(named && !is_active_symmetry(st, key)).into(),
+        Entry::new(DISABLE_SYMMETRY_PATH.to_owned(), tl!("Disable Symmetry Path").to_string()).enabled(st.symmetry.is_some()).into(),
+    ]
+}
+
 /// Runs an engine command; an error goes to the status line.
 fn run(app: &mut PhotocraftApp, command: &str, params: Value) -> Option<Value> {
     match app.run(command, params) {
@@ -236,6 +264,16 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 run(app, cmd, params);
             }
         }
+        PathsEvent::Menu { key, command, .. } => {
+            let params = match command.as_str() {
+                MAKE_SYMMETRY_PATH => name_of(&doc, &key).map(|name| json!({"name": name})),
+                DISABLE_SYMMETRY_PATH => Some(json!({})),
+                _ => None,
+            };
+            if let Some(params) = params {
+                run(app, &command, params);
+            }
+        }
         PathsEvent::Footer { button, rows, mods, .. } => {
             let selected =
                 rows.first().cloned().or_else(|| app.ui.selected_path.as_deref().and_then(|n| key_of_name(&doc, n, active))).unwrap_or(PathRef::Work);
@@ -313,14 +351,18 @@ pub fn paths_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let kind = kind_of(&entry);
             let engine_name = name_of(&doc, &key);
             let name = if entry.kind == PathRow::Work { tl!("Work Path").to_string() } else { entry.name.clone() };
+            let symmetry = is_active_symmetry(st, &key);
             let mut row = FwRow::new(key, kind, name, outline(&entry.path));
             row.selected = selected.is_some() && selected == engine_name;
+            row.symmetry = symmetry;
             row
         })
         .collect();
     let size = kurbo::Size::new(doc.size.width.max(1) as f64, doc.size.height.max(1) as f64);
 
-    let events = PathsPanel::new(&rows, size).can_fill(can_fill).work_name(free_path_name(&doc)).show(ui).events;
+    let menu_app: &PhotocraftApp = app;
+    let events =
+        PathsPanel::new(&rows, size).can_fill(can_fill).work_name(free_path_name(&doc)).row_menu(|key| symmetry_entries(menu_app, key)).show(ui).events;
     for event in events {
         apply(app, event);
     }
