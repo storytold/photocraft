@@ -335,11 +335,14 @@ fn test_item_end(toks: &[Token], mut start: usize) -> Option<usize> {
 /// Find a body or item boundary outside the type header, including its const generics.
 fn test_body_edge(toks: &[Token], mut i: usize) -> Option<usize> {
     let mut angles = 0usize;
+    let mut where_clause = false;
     while let Some(token) = toks.get(i) {
         match token.kind {
             Kind::Punct('<') => angles += 1,
             Kind::Punct('>') if i > 0 && !toks[i - 1].is_punct('-') => angles = angles.saturating_sub(1),
-            Kind::Punct('{' | ';' | ',') if angles == 0 => return Some(i),
+            Kind::Punct('{' | ';') if angles == 0 => return Some(i),
+            Kind::Punct(',') if angles == 0 && !where_clause => return Some(i),
+            _ if angles == 0 && token.is_ident("where") => where_clause = true,
             Kind::Punct('}') => return (angles == 0).then_some(i),
             Kind::Punct('{' | '(' | '[') => i = matching(toks, i),
             _ => {}

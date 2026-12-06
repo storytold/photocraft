@@ -195,6 +195,14 @@ enum Mode {
     Fixture,
     Production = { let _ = "cscript"; 1 },
 }
+
+#[cfg(test)]
+fn generic_helper<T>()
+where
+    T: Default,
+{
+    launch("wscript");
+}
 "#;
         let errors = scan("crates/tool/src/lib.rs", source, &mut [0]);
         assert_eq!(errors.len(), 2, "{errors:?}");
