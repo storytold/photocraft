@@ -236,6 +236,10 @@ mod tests {
         let (mut s, a, b) = session();
         s.execute("layer.select", json!({"layer": a.0})).unwrap();
         s.execute("layer.select", json!({"layer": b.0, "mode": "add"})).unwrap();
+        let before = (doc(&s).clone(), s.active().unwrap().revision, steps(&s));
+        let err = s.execute("layer.groupLayers", json!({"layer": a.0, "opactiy": 50})).unwrap_err().to_string();
+        assert!(err.contains("unknown parameter `opactiy`"), "{err}");
+        assert_eq!((doc(&s).clone(), s.active().unwrap().revision, steps(&s)), before);
         for cmd in ["layer.new.group", "layer.new.groupFromLayers", "layer.groupLayers"] {
             let mut bad = vec![
                 json!({"name": 7}),
