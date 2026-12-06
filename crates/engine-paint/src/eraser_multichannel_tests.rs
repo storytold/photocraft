@@ -118,3 +118,45 @@ fn symmetry_is_refused_not_ignored() {
     s.execute("paint.symmetryDisable", json!({})).unwrap();
     s.execute("paint.stroke", erase(json!({}))).unwrap();
 }
+
+/// The document an imported Multichannel PSD gives: inks and no layer rows to name.
+fn layerless() -> Session {
+    let mut s = session(8);
+    s.edit("no layers", |doc, _| {
+        doc.layers = Vec::new().into();
+        Ok(())
+    })
+    .unwrap();
+    s.active_mut().unwrap().set_active_layer(None);
+    s
+}
+
+#[test]
+fn a_document_without_layers_erases_its_inks() {
+    let mut s = layerless();
+    let before = tones(&s, 20, 20);
+    s.tools.background = rgb([0, 0, 0]);
+    s.execute("paint.stroke", erase(json!({}))).unwrap();
+    assert_eq!(tones(&s, 20, 20), vec![0, 0, 0]);
+    assert_ne!(before, vec![0, 0, 0]);
+    assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Eraser"));
+}
+
+#[test]
+fn color_dynamics_does_not_tint_the_erased_inks() {
+    let mut s = session(8);
+    s.tools.background = rgb([0, 0, 0]);
+    s.execute("paint.stroke", erase(json!({"brush": {"colorDynamics": {"enabled": true, "purity": 1.0}}}))).unwrap();
+    assert_eq!(tones(&s, 20, 20), vec![0, 0, 0], "a black background erases every ink to its full density");
+}
+
+#[test]
+fn a_filled_brush_region_is_refused_like_any_brush_stroke() {
+    let mut s = session(8);
+    let (before, steps) = (tones(&s, 20, 20), s.active().unwrap().history.past_len());
+    let fill = json!({"points": [[5, 5], [35, 5], [20, 35]], "fill": true, "erase": false, "opacity": 1.0, "hardness": 1.0});
+    let err = s.execute("paint.stroke", fill).unwrap_err();
+    assert!(err.to_string().contains("Multichannel"), "{err}");
+    assert_eq!(tones(&s, 20, 20), before);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
