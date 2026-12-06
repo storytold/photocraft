@@ -1273,7 +1273,12 @@ fn png8(one: &Document, cmd: &str) -> Result<Vec<u8>> {
 
 /// Writes `one` to `path` as an indexed PNG (PNG-8), as Layer Comps to Files' PNG-8 type does.
 pub fn write_png8(one: &Document, path: &str, cmd: &str) -> Result<()> {
-    write_file(path, &png8(one, cmd)?)
+    // The flatten here happens outside the checked export pipeline: a tile that fails to read gives
+    // placeholder pixels, so refuse before a damaged file is written.
+    let guard = ScratchGuard::new(one)?;
+    let bytes = png8(one, cmd)?;
+    guard.check()?;
+    write_file(path, &bytes)
 }
 
 /// Writes `one` to `path` as a truecolour PNG (PNG-24): a Grayscale or other non-RGB document becomes RGB first, as
