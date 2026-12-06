@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)] // wingman:macro-exports
-craft_wingman::host! {
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 
 mod action_history;
 mod actions_record;
@@ -370,4 +370,4 @@ mod tests;
 mod dense_budget_tests;
 
 pub mod command_hints;
-} // wingman:host
+}} // wingman:host

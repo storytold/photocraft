@@ -1,6 +1,6 @@
 //! Every engine crate's commands, session slots and pipeline hooks, installed together for the app.
 
-craft_wingman::host! {
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 use std::sync::OnceLock;
 
 use photocraft_engine_core::registry::{self, Install, Table};
@@ -38,4 +38,4 @@ pub fn install() -> Result<()> {
 #[cfg(test)]
 #[path = "install/order_tests.rs"]
 mod order_tests;
-} // wingman:host
+}} // wingman:host

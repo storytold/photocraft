@@ -10,7 +10,7 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
-craft-wingman = { git = "https://github.com/CommanderTurtle/craft-libs", rev = "b05483da1d68e22bc0462163dfb6b9598fefe11d", version = "=0.1.0", default-features = false }
+craft-ai-agents = { git = "https://github.com/storytold/craft-ai-integrations", rev = "d94a3593adcff504eaaad9e5aee4c84fd2f07a72", default-features = false }
 # The craft framework through its facade (`craft::ui::…`). The egui `[patch]` below must match
 # `craft::egui_fork::REV` (checked by `cargo xtask ci`).
 craft = { git = "https://github.com/storytold/craft-libs", rev = "a7fb3c3cd8e88628bf9edaf9ec07fb38c66b210e", default-features = false }

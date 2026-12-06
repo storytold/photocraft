@@ -18,7 +18,7 @@ corpus = ["photocraft-engine-vector/corpus"]
 
 # The engine's code and dependencies live in the engine crates; this crate re-exports them.
 [dependencies]
-craft-wingman.workspace = true
+craft-ai-agents.workspace = true
 photocraft-engine-core = { workspace = true }
 photocraft-engine-paint = { workspace = true }
 photocraft-engine-vector = { workspace = true }

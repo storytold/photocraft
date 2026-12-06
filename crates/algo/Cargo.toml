@@ -10,7 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-craft-wingman.workspace = true
+craft-ai-agents.workspace = true
 craft-xml = { workspace = true }
 craft-develop = { workspace = true }
 craft-develop-model = { workspace = true }
