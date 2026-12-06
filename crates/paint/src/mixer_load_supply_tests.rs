@@ -178,3 +178,14 @@ fn the_first_delivered_dab_is_charged_for_the_path_walked_before_it() {
     assert_eq!(at_start, 1.0, "a first dab at zero distance keeps the full supply");
     assert!(far_along < at_start, "{far_along} against {at_start}");
 }
+
+#[test]
+fn the_path_of_the_last_cell_does_not_depend_on_a_split_inside_it() {
+    // The last cell's centre lies past the segment's end; splitting the line inside that cell must
+    // not shorten the path recorded for it.
+    for end in [390.49, 390.99] {
+        let whole = last_step_path(&[(0.1, 0.1), (end, 0.1)]);
+        let cut = last_step_path(&[(0.1, 0.1), (390.01, 0.1), (end, 0.1)]);
+        assert!((whole - cut).abs() < 0.05, "end {end}: {whole} against {cut}");
+    }
+}

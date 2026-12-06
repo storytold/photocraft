@@ -420,7 +420,9 @@ impl PathWalker {
             (q.x, q.y) = if steep { (cn, c) } else { (c, cn) };
             // Progress along the segment itself: the step's centre is snapped to the grid, which can
             // put it off the segment and make the path depend on how the pointer's input is cut up.
-            let along = t.clamp(0.0, 1.0) * len;
+            // The last cell's centre can lie past the segment's end; its progress goes on to it, so
+            // a split inside that cell leaves the recorded path unchanged.
+            let along = t.max(0.0) * len;
             self.bridge(&q, along, out);
             self.emit_along(q, along, out);
             self.cell = Some(q);
