@@ -5,7 +5,8 @@
 //! and the end with every shape tool unless View › Snap is off. The grid and the canvas centre were not measured and
 //! keep snapping.
 
-use photocraft_doc::LayerContent;
+use photocraft_doc::{LayerContent, LayerId};
+use photocraft_geom::Rect;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -18,13 +19,23 @@ const TOOLS: [Tool; 7] = [Tool::Rectangle, Tool::EllipseShape, Tool::Triangle, T
 fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
+    let neighbors = [("A", [100, 100, 200, 160]), ("C", [400, 100, 100, 100]), ("B", [600, 400, 150, 120])].map(|(name, [x, y, w, h])| {
+        let layer = app.run("layer.new.layer", json!({"name": name})).unwrap();
+        (LayerId(layer["layer"].as_u64().unwrap()), Rect::from_xywh(x, y, w, h))
+    });
+    // Snap targets depend on the opaque bounds. Write the fixture pixels without running a Fill command for each neighbor.
+    let gray = 128.0 / 255.0;
+    app.session
+        .edit("Set up snap targets", |doc, _| {
+            for (layer, bounds) in neighbors {
+                let surface = doc.layer_mut(layer).unwrap().surface_mut().unwrap();
+                surface.fill_rect(bounds, &[gray, gray, gray, 1.0]);
+                assert_eq!(surface.content_bounds(), bounds);
+            }
+            Ok(())
+        })
+        .unwrap();
     app.sync_views();
-    for (name, [x, y, w, h]) in [("A", [100, 100, 200, 160]), ("C", [400, 100, 100, 100]), ("B", [600, 400, 150, 120])] {
-        app.run("layer.new.layer", json!({"name": name})).unwrap();
-        app.run("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
-        app.run("edit.fill", json!({"color": "#808080"})).unwrap();
-    }
-    app.run("select.deselect", json!({})).unwrap();
     app.ui.extras.snap = true;
     app.ui.extras.guides = true;
     app.ui.view.snap_to.guides = true;
