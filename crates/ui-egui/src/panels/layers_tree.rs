@@ -367,6 +367,10 @@ impl LayerTree for PhotoLayers {
         locks.artboard = l.locks.artboard;
         locks.all = l.locks.all;
         info.locks = locks;
+        // Keep the header's lock buttons on the layer's own flags. The row separately shows
+        // the locks supplied by any enclosing group, including above an unlocked subgroup.
+        info.inherited_lock = index.parent(*id).is_some_and(|parent| doc.effective_locks(parent).any());
+        info.description = info.inherited_lock.then(|| tl!("Locked by group").to_string());
         info.background = doc.is_background(l.id);
         info.renamable = !info.background;
         info.clipped = l.clipped;
@@ -1068,3 +1072,7 @@ mod layers_row_menu_type_entries_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_adjustment_entries_tests.rs"]
 mod layers_row_menu_adjustment_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_inherited_lock_icon_tests.rs"]
+mod layers_inherited_lock_icon_tests;
