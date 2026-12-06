@@ -351,6 +351,12 @@ impl PencilAutoEraseChain {
 }
 
 impl LiveStroke {
+    /// Drag points handed to the stroke so far (tests).
+    #[cfg(test)]
+    pub(crate) fn fed(&self) -> usize {
+        self.fed
+    }
+
     /// Steps painted so far, plus the document before the stroke (tests).
     #[cfg(test)]
     pub(crate) fn damage_len(&self) -> usize {
@@ -526,7 +532,10 @@ pub(super) fn begin_live_stroke(app: &PhotocraftApp, d: &PaintStroke) -> Option<
 fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u64>) -> Option<LiveStroke> {
     static STROKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let st = app.session.active()?;
+    // Drag points the engine stroke already holds; `feed_live_stroke` hands it the rest.
+    let mut fed = d.points.len();
     let stroke = if d.tool == Tool::MixerBrush {
+        fed = 1;
         let points = app.stylus.stroke_points(&d.points);
         let mut p = stroke_params(app, d, points.get(..1)?);
         if let Some(seed) = seed {
@@ -574,7 +583,12 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
         unsmoothed_line(&mut p, d.line);
         EngineStroke::Retouch(Box::new(photocraft_engine::retouch_cmds::LiveRetouch::begin(&app.session, cmd, &p).ok()?))
     } else {
-        let mut p = stroke_params(app, d, &app.stylus.stroke_points(&d.points));
+        // Only the first point is rendered here, on the calling thread: the rest go to the paint thread
+        // through `feed_live_stroke`, as a stroke fed point by point, so a long held drag never
+        // blocks the UI while its preview restarts.
+        let points = app.stylus.stroke_points(&d.points);
+        fed = points.len().min(1);
+        let mut p = stroke_params(app, d, points.get(..1).unwrap_or_default());
         if let Some(seed) = seed {
             p["seed"] = json!(seed);
         }
@@ -590,7 +604,7 @@ fn begin_live_stroke_seeded(app: &PhotocraftApp, d: &PaintStroke, seed: Option<u
         revision: st.revision,
         key: (1 << 44) | (n << 20),
         damage,
-        fed: if d.tool == Tool::MixerBrush { 1 } else { d.points.len() },
+        fed,
         preview_failed: false,
     })
 }
