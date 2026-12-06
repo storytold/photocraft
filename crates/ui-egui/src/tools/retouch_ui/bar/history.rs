@@ -1,19 +1,25 @@
 //! The options-bar members of the History Brush, Art History Brush, Pattern Stamp and Red Eye
 //! tools. Mode, Opacity and Flow come before them, from the bar's stamp arm.
 
-use craft::behavior::IconId;
+use craft::behavior::{IconId, NumberCodec};
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, bind_tracked};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::text::RangeAlert;
+use craft::ui::runtime::env::Env;
+use craft::ui::text::{NumberField, RangeAlert, TextWords};
+use photocraft_doc::{ColorMode, SampleType};
 use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::tools::option_cells::{hint, number};
+
+#[cfg(test)]
+#[path = "../../art_history_angle_invalid_entry_tests.rs"]
+mod art_history_angle_invalid_entry_tests;
 
 /// What the History Brush paints from.
 #[derive(Clone, Debug, PartialEq)]
@@ -117,16 +123,18 @@ pub(super) fn art_history(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<
 fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
-    let mut angle = brush.angle;
-    let angle_out = number(tl!("Angle"), Bind::bound(&mut angle), -180.0..=180.0)
-        .whole()
-        .unit("°")
-        .icon(IconSpec::svg(IconId::new("rotate_cw")))
-        .tooltip(tl!("Set the brush angle"))
-        .show(ui);
-    // One scrub is one gesture, so one history step.
-    let mut key = angle_out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
-    brush.angle = angle;
+    let measured = app.session.active().is_some_and(|state| state.doc.mode == ColorMode::Rgb && state.doc.depth == SampleType::U8);
+    let (mut key, alert) = if measured {
+        art_history_angle(ui, app, &mut brush.angle)
+    } else {
+        let out = number(tl!("Angle"), Bind::bound(&mut brush.angle), -180.0..=180.0)
+            .whole()
+            .unit("°")
+            .icon(IconSpec::svg(IconId::new("rotate_cw")))
+            .tooltip(tl!("Set the brush angle"))
+            .show(ui);
+        (out.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)), out.out_of_range)
+    };
     let pressure = ToggleButton::new(tl!("Always use pressure for size"), Bind::given(brush.pressure_size))
         .icon(IconId::new("target"))
         .icon_only()
@@ -137,7 +145,62 @@ fn art_history_angle_pressure(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Opt
         key = pressure.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e)).or(key);
     }
     crate::brush_panel::commit_keyed(app, &before, &brush, key);
-    angle_out.out_of_range
+    alert
+}
+
+/// In RGB/8, valid numbers apply as whole degrees while typing. The shared field signals an
+/// out-of-range or fractional commit, and a blank commit carries no number.
+fn art_history_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, angle: &mut f32) -> (Option<String>, Option<RangeAlert>) {
+    let range = -180.0..=180.0;
+    let mut value = Some(f64::from(*angle));
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let shown = Field::new(tl!("Angle"))
+        .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
+        .sizing(Sizing::Content)
+        .show(ui, |ui, _| {
+            NumberField::new(tl!("Angle"), Bind::bound(&mut value))
+                .range(range.clone())
+                .step(1.0)
+                .codec(NumberCodec::new(Env::of(ui).units().reader(None), 0))
+                .whole_only(true)
+                .truncate_typed()
+                .unit("°")
+                .scrub_by_label()
+                .tooltip(tl!("Set the brush angle"))
+                .show(ui)
+        })
+        .inner;
+    let Some(shown) = shown else { return (None, None) };
+    if let Some(value) = value {
+        *angle = value as f32;
+    }
+    let edit = shown.edit;
+    // Coalesce live updates and Escape with the original edit gesture.
+    let key = edit.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
+    let id = edit.response.id.with("invalid_angle_entry");
+    let was_unparsed = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+    let entered = edit.unparsed && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if entered && !escape {
+        ui.memory_mut(|memory| memory.surrender_focus(edit.response.id));
+    }
+    ui.data_mut(|data| data.insert_temp(id, edit.unparsed && !escape && !entered && !edit.text_lost_focus));
+    if escape {
+        return (key, None);
+    }
+    let fractional = shown.out_of_range.as_ref().is_some_and(|alert| range.contains(&alert.typed));
+    if entered || (was_unparsed && edit.text_lost_focus && edit.events.committed().is_none()) || fractional {
+        super::tone::show_invalid_angle_alert(ui, app);
+        return (key, None);
+    }
+    if shown.out_of_range.is_none() && edit.events.committed().is_some_and(Option::is_none) {
+        // A blank commit has no typed number to report. Use the field's usual range warning.
+        let env = Env::of(ui);
+        let words = env.words::<TextWords>();
+        let end = |n| words.range_end.fill(&[("n", env.units().number(n, 0..=0).as_str()), ("unit", "°")]);
+        let message = words.range_integer.fill(&[("low", end(*range.start()).as_str()), ("high", end(*range.end()).as_str())]);
+        crate::dialogs::alerts::alert(app, message);
+    }
+    (key, shown.out_of_range)
 }
 
 /// The reference's alert for an Art History Brush Area typed past 0..500 px (#12630).
