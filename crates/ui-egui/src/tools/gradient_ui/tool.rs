@@ -18,6 +18,17 @@ use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 
+/// The Info panel instructions for Gradient and its temporary Move tool.
+pub(crate) fn info_hint(mods: Mods) -> [Option<&'static str>; 2] {
+    if mods.cmd {
+        [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Alt change the move options."))]
+    } else if mods.is_none() {
+        [Some(tl!("Drag to fill with a gradient.")), None]
+    } else {
+        [None, None]
+    }
+}
+
 /// How far, in screen pixels, the pointer must move from the press before the drag starts, as in the reference
 /// application (#17520): a press, a smaller move and a release change nothing. At 100 % zoom that is 4 document
 /// pixels on any display.
