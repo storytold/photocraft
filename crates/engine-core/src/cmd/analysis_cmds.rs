@@ -22,7 +22,7 @@
 use std::sync::Arc;
 
 use photocraft_color::{Color, SampleType};
-use photocraft_doc::{CountGroup, Document, Layer, MeasurementScale, Ruler};
+use photocraft_doc::{CountGroup, Document, Layer, LayerId, MeasurementScale, Ruler};
 use photocraft_geom::Rect;
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
@@ -1258,9 +1258,30 @@ fn nice_length(d: &Document) -> f64 {
 /// The shortest image a scale bar fits: four times its 2 px minimum height (#932).
 const MIN_SCALE_MARKER_HEIGHT: f64 = 8.0;
 
+/// The name of the layer group Place Scale Marker builds.
+pub const SCALE_MARKER_GROUP: &str = "Measurement Scale Marker";
+
+/// The scale marker groups of `d`, at any depth, outermost first: the groups named [`SCALE_MARKER_GROUP`].
+pub fn scale_marker_groups(d: &Document) -> Vec<LayerId> {
+    d.walk().into_iter().filter(|(_, _, l)| l.is_group() && l.name == SCALE_MARKER_GROUP).map(|(_, _, l)| l.id).collect()
+}
+
+/// Whether `d` holds a scale marker, so placing another asks whether to remove it (#16519).
+pub fn has_scale_marker(d: &Document) -> bool {
+    !scale_marker_groups(d).is_empty()
+}
+
 fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.analysis.placeScaleMarker";
     let d = doc(s)?;
+    // What happens to the markers already placed: kept (the default, so older requests still append) or removed in
+    // the same History step as the new one is placed (#16519).
+    let remove_existing = match p.get("existing") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(v)) if v == "keep" => false,
+        Some(Value::String(v)) if v == "remove" => true,
+        Some(o) => return Err(bad(CMD, format!("existing `{o}` (keep|remove)"))),
+    };
     let sc = d.measurement.scale.clone();
     let length = p.get("length").and_then(Value::as_f64).unwrap_or_else(|| nice_length(&d));
     if !(length > 0.0 && length.is_finite()) {
@@ -1305,15 +1326,25 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     let label = format!("{} {}", trim_num(length), sc.units);
     compound(s, "Place Scale Marker", |s| {
         let fmt = doc(s)?.pixel_format();
-        let bar_id = s.edit("Place Scale Marker", |doc, active| {
+        let (bar_id, removed) = s.edit("Place Scale Marker", |doc, active| {
+            // Outermost first: a marker nested in another goes with it, and is reported too.
+            let removed: Vec<u64> = if remove_existing {
+                let markers = scale_marker_groups(doc);
+                for &id in &markers {
+                    doc.remove(id);
+                }
+                markers.into_iter().filter(|&id| doc.layer(id).is_none()).map(|id| id.0).collect()
+            } else {
+                Vec::new()
+            };
             let mut l = Layer::raster("Scale Bar", fmt);
             if let Some(surf) = l.surface_mut() {
                 surf.fill_rect(bar, &photocraft_raster::from_rgba(&fmt, [rgb[0], rgb[1], rgb[2], 1.0]));
             }
             let id = l.id;
-            doc.layers.push(Layer::group("Measurement Scale Marker", vec![l]));
+            doc.layers.push(Layer::group(SCALE_MARKER_GROUP, vec![l]));
             *active = Some(id);
-            Ok(id)
+            Ok((id, removed))
         })?;
         let mut text_layer = Value::Null;
         if show_text {
@@ -1325,7 +1356,9 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
             text_layer = s.execute("type.create", tp)?["layer"].clone();
         }
         let group = doc(s)?.layers.last().map(|l| l.id.0);
-        Ok(json!({"group": group, "bar": bar_id.0, "text": text_layer, "barRect": [bar.x0, bar.y0, bar.x1, bar.y1], "pixels": px, "label": label}))
+        Ok(
+            json!({"group": group, "bar": bar_id.0, "text": text_layer, "barRect": [bar.x0, bar.y0, bar.x1, bar.y1], "pixels": px, "label": label, "removed": removed}),
+        )
     })
 }
 
@@ -1404,7 +1437,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.analysis.placeScaleMarker",
             "Place Scale Marker…",
             ["Image", "Analysis"],
-            r##"{"length":logical units=nice ≈ width/5,"font":str?,"fontSize":pt=12,"displayText":bool=true,"textPosition":"top|bottom"="bottom","color":"black|white"="black"}"##,
+            r##"{"length":logical units=nice ≈ width/5,"font":str?,"fontSize":pt=12,"displayText":bool=true,"textPosition":"top|bottom"="bottom","color":"black|white"="black","existing":"keep|remove"="keep"} (existing: what happens to the scale markers already in the document, kept or removed in the same step; → removed: their group ids)"##,
             has_doc,
             place_scale_marker,
             true
@@ -1487,5 +1520,7 @@ mod data_points_one_list_tests;
 mod record_no_data_points_tests;
 #[cfg(test)]
 mod scale_history_names_tests;
+#[cfg(test)]
+mod scale_marker_existing_tests;
 #[cfg(test)]
 mod tests;
