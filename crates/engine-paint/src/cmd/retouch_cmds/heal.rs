@@ -142,6 +142,12 @@ pub const HISTORY_BRUSH_MISSING_CHANNEL: &str = "The selected history state has 
 /// or bit depth (Image › Mode › Indexed Color flattens into a new layer), wasn't measured and is
 /// refused as before.
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
+    history_source_indexed(s, id, p, cmd, None).map(|(surface, _)| surface)
+}
+
+/// [`history_source`], and whether an Indexed source was repainted with an index past the end of
+/// the current colour table (#17840).
+fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str, within: Option<Rect>) -> Result<(Surface, bool)> {
     use crate::channel_cmds::{Target, target_of};
 
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -160,7 +166,23 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
     }
     let missing = || EngineError::Other("the target did not exist (as pixels, a mask or a channel) in that history state".into());
     match crate::channel_cmds::read_target_surface(source_doc.as_ref(), id, p) {
-        Ok(surf) => Ok(surf.clone()),
+        Ok(surf) => Ok((surf.clone(), false)),
+        // Image › Mode › Indexed Color again replaces the layers with a new Background: the
+        // Background is the same layer for the source, and its pixels keep their palette indices
+        // in the current table (#17840). A Color Table edit keeps the layer, so it isn't here.
+        Err(_)
+            if cmd == "paint.historyBrush"
+                && !erase
+                && target == Target::Pixels
+                && (source_doc.mode, st.doc.mode) == (photocraft_color::ColorMode::Indexed, photocraft_color::ColorMode::Indexed)
+                && id.is_some_and(|id| st.doc.is_background(id))
+                && source_doc.background().is_some()
+                && st.doc.color_table.is_some()
+                && source_doc.color_table.is_some() =>
+        {
+            let (layer, to) = source_doc.background().zip(st.doc.color_table.as_ref()).ok_or_else(missing)?;
+            crate::history_source::indexed_with_current_table(&source_doc, layer, to, within).ok_or_else(missing)
+        }
         Err(_)
             if cmd == "paint.historyBrush"
                 && erase
@@ -193,10 +215,10 @@ pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &
                 if fmt.alpha {
                     pixel.push(c.alpha);
                 }
-                return Ok(Surface::with_default(fmt, &pixel));
+                return Ok((Surface::with_default(fmt, &pixel), false));
             }
             let only = only.surface().ok_or_else(missing)?;
-            Ok(if only.format() == fmt { only.clone() } else { only.convert(fmt) })
+            Ok((if only.format() == fmt { only.clone() } else { only.convert(fmt) }, false))
         }
         Err(_) if cmd == "paint.historyBrush" && !erase => {
             let message = match target {
@@ -259,7 +281,11 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // instead of committing the previewed pixels.
     let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
     let from_live = live.is_some();
-    let src_surface = history_source(s, id, p, CMD)?;
+    // A stroke reads only its own region of the source, so an Indexed source is repainted there only.
+    let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
+        .then(|| photocraft_paint::retouch::history_brush_coverage_within(&stroke, MAX_STROKE_PIXELS).map(|(bounds, _)| bounds.inflate(2)))
+        .flatten();
+    let (src_surface, past_end) = history_source_indexed(s, id, p, CMD, within)?;
     let label = if erase { "History Eraser" } else { "History Brush" };
     let dmg = run_stroke(s, label, id, p, |pre, surf, sel, lock| {
         if let Some(l) = live {
@@ -301,7 +327,12 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
             match pre.mode {
                 photocraft_color::ColorMode::Indexed => {
                     if let Some(table) = &pre.color_table {
-                        crate::brush_cmds::keep_in_color_table(table, &before, surf, dmg);
+                        // An index past the end of the table was repainted black: keep it.
+                        let mut table = table.clone();
+                        if past_end {
+                            table.colors.push([0, 0, 0]);
+                        }
+                        crate::brush_cmds::keep_in_color_table(&table, &before, surf, dmg);
                     }
                 }
                 photocraft_color::ColorMode::Bitmap => {
@@ -501,6 +532,10 @@ mod history_brush_single_layer_source_tests;
 #[cfg(test)]
 #[path = "history_brush_indexed_threshold_tests.rs"]
 mod history_brush_indexed_threshold_tests;
+
+#[cfg(test)]
+#[path = "history_brush_indexed_indices_tests.rs"]
+mod history_brush_indexed_indices_tests;
 
 #[cfg(test)]
 #[path = "history_brush_mask_channel_refusal_tests.rs"]
