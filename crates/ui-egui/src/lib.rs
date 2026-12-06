@@ -1137,6 +1137,9 @@ mod gradient_behind_mode_bar_tests;
 mod options_bar_percent_arrow_repeat_tests;
 
 #[cfg(test)]
+mod options_bar_typed_plus_sign_tests;
+
+#[cfg(test)]
 mod field_wheel_app_tests;
 
 #[cfg(test)]

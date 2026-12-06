@@ -371,7 +371,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
 fn paint_view(props: &mut PaintProps<'_>, ui: &mut egui::Ui) {
     let before = props.values.clone();
     let modes = if matches!(props.tool, PaintTool::Brush | PaintTool::Pencil) { mode_entries(&props.disabled_modes, props.threshold) } else { Vec::new() };
-    let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes);
+    let mut bar = PaintBar::new(props.tool, &mut props.values).modes(&modes).opacity_leading_plus_absolute(true);
     if let Some(eraser) = props.eraser.as_mut() {
         bar = bar.eraser_mode(eraser);
     }

@@ -184,6 +184,7 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     }
     let opacity = number(tl!("Opacity"), bind_tracked!(app.ui.tool_options => fill_opacity), 1.0..=100.0)
+        .leading_plus_absolute()
         .whole()
         .unit("%")
         .popup_slider()

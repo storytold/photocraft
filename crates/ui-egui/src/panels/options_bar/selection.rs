@@ -145,6 +145,7 @@ fn feather(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .show(ui, |ui, _| {
             NumberField::new(caption.clone(), Bind::given(Some(value)))
                 .range(0.0..=1000.0)
+                .leading_plus_absolute(true)
                 .step(0.1)
                 .commit_decimals(1)
                 .unit_kind(UnitKind::Pixels)
