@@ -278,6 +278,14 @@ pub(crate) fn recorded_apply(s: &Session, mut p: Value) -> Value {
     p
 }
 
+/// The panel's current selection belongs to this run. The action keeps `selectedOnly` and any
+/// explicit `comps` supplied by a script.
+pub(crate) fn recorded_export(p: &Value) -> Option<Value> {
+    let mut fields = p.as_object()?.clone();
+    fields.remove("_panelComp")?;
+    Some(Value::Object(fields))
+}
+
 fn step(s: &mut Session, delta: i64) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let n = d.doc.layer_comps.len() as i64;
@@ -491,7 +499,10 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = d.doc.clone();
     let chosen: Vec<u32> = match p.get("comps") {
         Some(Value::Array(a)) => a.iter().map(|v| crate::commands::u32_id(cmd, "comps", v)).collect::<Result<Vec<_>>>()?,
-        _ if flag(p, "selectedOnly", false) => vec![comp_param(&doc, &json!({}), cmd)?],
+        _ if flag(p, "selectedOnly", false) => vec![match p.get("_panelComp") {
+            Some(id) => crate::commands::u32_id(cmd, "_panelComp", id)?,
+            None => comp_param(&doc, &json!({}), cmd)?,
+        }],
         _ => doc.layer_comps.iter().map(|c| c.id).collect(),
     };
     let matching: Vec<(usize, &LayerComp)> = doc.layer_comps.iter().enumerate().filter(|(_, c)| chosen.contains(&c.id)).collect();
@@ -663,7 +674,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (without comps, only the last applied comp; the dialog sends the comp selected in the Layer Comps panel as comps),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (the current Layer Comps panel selection for the dialog or an action played in the app; scripts use the last applied comp, or the first comp if none was applied),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),

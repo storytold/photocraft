@@ -41,6 +41,7 @@ pub fn register(install: &mut Install) {
     install.incomplete.push(INCOMPLETE);
     let hooks = &mut install.hooks;
     hooks.recorded_steps.push(("layerComp.apply", |s, _, p, _| Some(crate::comps_cmds::recorded_apply(s, p.clone()))));
+    hooks.recorded_steps.push(("file.export.layerCompsToFiles", |_, _, p, _| crate::comps_cmds::recorded_export(p)));
 }
 
 /// Install core's commands and this crate's for the process. Later calls return the first call's result.

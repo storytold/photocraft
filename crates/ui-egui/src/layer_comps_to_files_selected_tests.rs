@@ -51,6 +51,52 @@ fn the_selected_comp_is_exported_not_the_applied_one() {
 }
 
 #[test]
+fn a_recorded_export_resolves_the_selection_when_played() {
+    let (mut app, ctx, ids) = app();
+    let dir = tempfile::tempdir().unwrap();
+    crate::comps_ui::select(&mut app, Some(ids[2]));
+    app.run("actions.record", json!({"name": "Export selection"})).unwrap();
+    let dialog = open(&mut app, &ctx, dir.path(), true);
+    crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
+    app.run("actions.stop", json!({})).unwrap();
+    let recorded_files = written(dir.path());
+    assert_eq!(recorded_files.len(), 1);
+    assert!(recorded_files[0].contains("Comp C"), "{recorded_files:?}");
+    std::fs::remove_file(dir.path().join(&recorded_files[0])).unwrap();
+
+    crate::comps_ui::select(&mut app, Some(ids[0]));
+    let result = app.run("actions.play", json!({"action": "Export selection"})).unwrap();
+    assert!(result.get("failed").is_none(), "{result}");
+    let replayed_files = written(dir.path());
+    assert_eq!(replayed_files.len(), 1);
+    assert!(replayed_files[0].contains("Comp A"), "{replayed_files:?}");
+    std::fs::remove_file(dir.path().join(&replayed_files[0])).unwrap();
+
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let applied = app.run("layerComp.new", json!({"name": "Applied"})).unwrap();
+    let selected = app.run("layerComp.new", json!({"name": "Picked"})).unwrap();
+    app.run("layerComp.apply", json!({"comp": applied["comp"]})).unwrap();
+    crate::comps_ui::select(&mut app, Some(selected["comp"].as_u64().unwrap() as u32));
+    let result = app.run("actions.play", json!({"action": "Export selection"})).unwrap();
+    assert!(result.get("failed").is_none(), "{result}");
+    let new_document_files = written(dir.path());
+    assert_eq!(new_document_files.len(), 1);
+    assert!(new_document_files[0].contains("Picked"), "{new_document_files:?}");
+    std::fs::remove_file(dir.path().join(&new_document_files[0])).unwrap();
+
+    crate::comps_ui::select(&mut app, None);
+    app.session
+        .edit("forget", |doc, _| {
+            doc.last_applied_comp = None;
+            Ok(())
+        })
+        .unwrap();
+    let result = app.run("actions.play", json!({"action": "Export selection"})).unwrap();
+    assert!(result.get("failed").is_some(), "{result}");
+    assert!(written(dir.path()).is_empty());
+}
+
+#[test]
 fn without_selected_only_every_comp_is_exported() {
     let (mut app, ctx, ids) = app();
     crate::comps_ui::select(&mut app, Some(ids[2]));

@@ -875,10 +875,8 @@ fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels
     fields
 }
 
-/// Layer Comps to Files with Selected Layer Comps Only on exports the comp the Layer Comps panel shows as selected (#13945):
-/// the dialog adds it as `"comps": [id]`, which the command takes before the last applied comp. With no comp to target
-/// (none selected and none applied) the run is refused, so it never falls back to every comp. Other commands and an
-/// unticked box pass through.
+/// Resolve the Layer Comps panel selection for this run. The engine omits this document-local
+/// id from recorded actions so playback resolves the selection again.
 pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut Value) -> Result<(), String> {
     if command != "file.export.layerCompsToFiles" || params.get("selectedOnly").and_then(Value::as_bool) != Some(true) || params.get("comps").is_some() {
         return Ok(());
@@ -886,7 +884,7 @@ pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut
     let Some(id) = crate::panels::comps_ui::target(app) else {
         return Err(tl!("No layer comp is selected or applied, so nothing was exported.").to_string());
     };
-    params["comps"] = json!([id]);
+    params["_panelComp"] = json!(id);
     Ok(())
 }
 

@@ -553,6 +553,10 @@ impl ActionRunner for ShellRunner<'_> {
             }
             // An explicit vector paste needs the original OS source, not just an old pixel copy.
             "edit.paste" if p.get("as").is_some() => app.run(id, p.clone()),
+            "file.export.layerCompsToFiles" => {
+                let mut params = p;
+                crate::view_cmds::dialogs::add_selected_comp(app, id, &mut params).and_then(|()| app.session.execute(id, params).map_err(|e| e.to_string()))
+            }
             _ => app.session.execute(id, p.clone()).map_err(|e| e.to_string()),
         };
         // A called action that paused for a dialog continues here after it once confirmed.
