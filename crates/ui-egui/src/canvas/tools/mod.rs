@@ -238,9 +238,10 @@ pub(crate) fn family(tool: Tool) -> Family {
 /// Whether holding ⌘ (Ctrl off the Mac) over `tool` makes the Move tool take the press: every tool but the ones ⌘ means
 /// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools) and the Edit Toolbar
 /// pseudo-tool, which does nothing on the canvas. Rotate View hands off
-/// only drags, so it keeps the ordinary press behavior around guides and other controls. The
+/// only drags, so it keeps the ordinary press behavior around guides and other controls. Perspective Crop hands off
+/// only while nothing is pending (`perspective_crop_ui::hands_command_to_move`), so `run` reads its state. The
 /// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
-/// `run` installs the Command stand-in by it. Snapping also considers the Rotate View handoff.
+/// `run` installs the Command stand-in by it. Snapping also considers the Rotate View and Perspective Crop handoffs.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
     !tool.is_type()
         && !matches!(
@@ -363,6 +364,8 @@ struct Preflight<'a, 'x> {
     alt_stand_in: bool,
     /// Rotate View's primary drag can go to Move when the unmodified Command chord is held.
     rotate_view_stand_in: bool,
+    /// Perspective Crop with nothing pending gives a primary ⌘ press to Move; with ⌥ as well it still draws its box.
+    perspective_stand_in: bool,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
@@ -450,6 +453,9 @@ impl CanvasTool for Preflight<'_, '_> {
             return true;
         }
         if self.rotate_view_stand_in && button == PointerButton::Primary && mods == Mods::CMD {
+            return false;
+        }
+        if self.perspective_stand_in && button == PointerButton::Primary && mods.cmd && !mods.alt {
             return false;
         }
         self.inner.takes(button, mods)
@@ -567,7 +573,10 @@ fn with_rig<R>(
         _ => None,
     };
     let rotate_view = fam == Family::RotateView;
-    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || takes_command_stand_in(tool));
+    // No stand-in at all while anything is pending: the tool answers a press off its quad `Ignored`, and the host hands
+    // an ignored press to the stand-in of a held key.
+    let perspective_idle = fam == Family::PerspectiveCrop && crate::perspective_crop_ui::hands_command_to_move(&tools.perspective);
+    let command_wanted = stand_ins && !scale_ruler && !transform_open && (rotate_view || perspective_idle || takes_command_stand_in(tool));
     let alt_wanted = stand_ins && !transform_open && super::cursor_policy::alt_eyedropper(tool);
     let source_wanted = stand_ins && matches!(tool, Tool::CloneStamp | Tool::Healing);
 
@@ -683,8 +692,17 @@ fn with_rig<R>(
         }
         let alt_stand_in = alt_t.is_some();
         let rotate_view_stand_in = rotate_view && command_t.is_some();
-        let mut pre =
-            Preflight { scope: &scope, inner: selected, tool, dialog: dialog_picked || scale_ruler, outline_open, alt_stand_in, rotate_view_stand_in };
+        let perspective_stand_in = perspective_idle && command_t.is_some();
+        let mut pre = Preflight {
+            scope: &scope,
+            inner: selected,
+            tool,
+            dialog: dialog_picked || scale_ruler,
+            outline_open,
+            alt_stand_in,
+            rotate_view_stand_in,
+            perspective_stand_in,
+        };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
             tool_host = tool_host.stand_in(StandInKey::Command, dynamic(mover));
@@ -820,7 +838,7 @@ pub(crate) fn after_run(app: &mut PhotocraftApp, tools: &mut CanvasTools, respon
     crate::type_tool::drain(app, &mut tools.type_tool, response);
     crate::gradient_ui::tool::drain(app, &mut tools.gradient, response);
     crate::analysis::canvas::drain(app, &mut tools.analysis, response);
-    crate::artboard_tool::drain(app, &mut tools.artboard, response);
+    crate::artboard_tool::drain(app, &mut tools.artboard, &mut tools.mover, response);
     crate::frame_tool::drain(app, &mut tools.frame, response);
     crate::slice_ui::drain(app, &mut tools.slice, response);
     retouch::drain(app, &mut tools.retouch, response);
