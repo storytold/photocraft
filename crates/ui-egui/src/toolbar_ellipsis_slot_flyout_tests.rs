@@ -1,7 +1,7 @@
 //! #17831: without Extra Tools the toolbar's "•••" cell is a flyout slot like the others. A press held past the slots'
 //! flyout hold, or a right click, opens a flyout of the one "Edit Toolbar…" row, checked, to the right of the rail; the
 //! row opens the Edit Toolbar drawer. The release that ends the hold, a release away from the flyout and Escape run
-//! nothing, and the current tool stays. A plain click on the empty slot opens the drawer directly.
+//! nothing, and the current tool stays. A plain click still opens the drawer (`toolbar_extras_slot_tools_tests`).
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, PointerButton, Pos2, vec2};
@@ -86,16 +86,17 @@ fn rows(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, Option<Toggled
 }
 
 #[test]
-fn a_click_on_the_empty_ellipsis_opens_the_drawer_directly() {
+fn edit_toolbar_from_the_edit_menu_leaves_the_tool_and_the_empty_slot_alone() {
     let mut h = harness(COLUMN);
-    let (at, _) = cell(&h);
-    assert!(!h.state().ui.toolbar_drawer);
+    let ctx = h.state().ctx().clone();
 
-    click(&mut h, at, PointerButton::Primary);
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, "edit.toolbar", serde_json::json!({})).expect("Edit > Toolbar runs");
+    h.run_steps(4);
 
-    assert!(h.state().ui.toolbar_drawer, "a click opens Edit Toolbar");
-    assert!(rows(&h).is_empty(), "the hold or context flyout does not open");
-    assert_eq!(h.state().ui.tool, Tool::Move);
+    assert!(reply["dialog"].is_string(), "Edit > Toolbar opens the Edit Toolbar dialog");
+    assert_eq!(h.state().ui.tool, Tool::Move, "the current tool stays");
+    assert!(rows(&h).is_empty(), "the menu opens no slot flyout");
+    cell(&h);
 }
 
 #[test]
