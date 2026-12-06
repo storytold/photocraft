@@ -141,6 +141,9 @@ fn a_dropped_preset_lands_where_the_row_before_the_drop_says() {
     // Alpha: S0 at its top level, then Ink/I1 and Ink/I2.
     let ink = || vec![kit("S0", "Alpha"), nested("I1", "Alpha", &["Ink"]), nested("I2", "Alpha", &["Ink"]), kit("B2", "Beta")];
     let ink_rows = || vec![f("Alpha", &[]), p("S0"), f("Alpha", &["Ink"]), p("I1"), p("I2"), f("Beta", &[]), p("B2")];
+    // One "My Brushes" header over U0, saved without a group, and M1, saved in "My Brushes".
+    let mixed = || vec![kit("U0", ""), kit("M1", "My Brushes"), kit("B2", "Beta")];
+    let mixed_rows = || vec![f("", &[]), p("U0"), p("M1"), f("Beta", &[]), p("B2")];
     // (case, its view first, presets, rows, moved, the row the drop is before (None: the end), the list's parent,
     //  closed groups, the folder it lands in and the preset after it in panel order (None: no move))
     type Case = (
@@ -189,6 +192,26 @@ fn a_dropped_preset_lands_where_the_row_before_the_drop_says() {
             Some(f("Alpha", &[])),
             vec![f("Alpha", &["Ink"])],
             Some((f("Alpha", &[]), None)),
+        ),
+        (
+            "grid: before a preset of the other stored group under one header",
+            mixed(),
+            mixed_rows(),
+            "B2",
+            Some(p("M1")),
+            None,
+            vec![],
+            Some((f("My Brushes", &[]), Some("M1"))),
+        ),
+        (
+            "list: before a preset of the other stored group under one header",
+            mixed(),
+            mixed_rows(),
+            "B2",
+            Some(p("M1")),
+            Some(f("", &[])),
+            vec![],
+            Some((f("My Brushes", &[]), Some("M1"))),
         ),
     ];
     let mut wrong = Vec::new();

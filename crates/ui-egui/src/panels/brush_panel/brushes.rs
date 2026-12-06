@@ -406,7 +406,6 @@ pub(super) fn drop_place(
         (None, BrushKey::Preset(_), Some(BrushKey::Preset(after))) => parent_of(presets, after)?,
         (None, BrushKey::Preset(before), _) => parent_of(presets, before)?,
     };
-    let BrushKey::Folder { group, .. } = &dest else { return None };
     let header = remaining[..to].iter().rposition(|k| **k == dest)?;
     // Right after the destination's own header the preset goes first, even past the hidden rows of a closed one.
     let from = if header == shown_before { header + 1 } else { to };
@@ -414,11 +413,13 @@ pub(super) fn drop_place(
         BrushKey::Preset(n) => Some(n),
         BrushKey::Folder { .. } => None,
     });
-    let index = match anchor {
-        Some(anchor) => Some(presets.iter().filter(|p| p.name != name && p.group == *group).position(|p| p.name == *anchor)?),
-        None => None,
-    };
-    Some((dest, index))
+    let Some(anchor) = anchor else { return Some((dest, None)) };
+    // One header can show two stored groups (presets saved without a group and in "My Brushes"), and the engine counts
+    // the index in one of them: the anchor's, which the moved preset joins.
+    let group = &presets.iter().find(|p| p.name == *anchor)?.group;
+    let index = presets.iter().filter(|p| p.name != name && p.group == *group).position(|p| p.name == *anchor)?;
+    let BrushKey::Folder { folder, .. } = dest else { return None };
+    Some((BrushKey::Folder { group: group.clone(), folder }, Some(index)))
 }
 
 /// The command of a reorder. `to` counts the rows left once the moved ones (a moved folder with
