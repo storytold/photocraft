@@ -23,8 +23,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "actions.photoshopStep",
     "actions.play",
     "actions.record",
-    "brush.presets.move",
-    "brush.presets.moveGroup",
     "document.activate",
     "edit.transform.flipVertical",
     "edit.transform.splitWarpCrosswise",
