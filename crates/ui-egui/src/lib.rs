@@ -1221,6 +1221,8 @@ mod export_quality_tests;
 #[cfg(test)]
 mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
+mod layer_comps_to_files_index_dialog_tests;
+#[cfg(test)]
 mod layer_comps_to_files_selected_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
