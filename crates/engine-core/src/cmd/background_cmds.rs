@@ -122,6 +122,10 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
     // document converts it to its grey rather than taking the composite's luma (#17308).
     let [red, green, blue, _] = crate::color_cmds::swatch_in_doc(s, swatch);
     let background = [red, green, blue];
+    // The new Background takes over the identity of the one Layer from Background turned into a layer, if
+    // that id is free (#17804); a document that never had a Background keeps the layer's own id.
+    let former = s.active().and_then(|st| st.former_background).filter(|f| s.active().is_some_and(|st| st.doc.layer(*f).is_none()));
+    let new_id = former.unwrap_or(id);
     // The reference names the state "Convert to Background" however the command runs (#17305).
     s.edit("Convert to Background", |doc, active| {
         if background_id(doc).is_some() {
@@ -163,7 +167,7 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let pixels = photocraft_compose::flatten_to_surface(doc, fmt, matte);
         doc.layers = rest;
         let mut out = Layer::raster("Background", fmt);
-        out.id = id;
+        out.id = new_id;
         out.visible = visible;
         out.locks.transparency = true;
         out.locks.position = true;
@@ -174,12 +178,17 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
             let layer = doc.remove(clipped).ok_or(EngineError::NoLayer(clipped))?;
             doc.layers.insert(1, layer);
         }
-        *active = Some(id);
+        *active = Some(new_id);
         Ok(())
     })?;
+    if former.is_some()
+        && let Some(st) = s.active_mut()
+    {
+        st.former_background = None;
+    }
     // The Background is the one targeted layer now.
-    s.select_layer(id)?;
-    Ok(json!({"layer": id.0}))
+    s.select_layer(new_id)?;
+    Ok(json!({"layer": new_id.0}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -278,7 +287,8 @@ mod tests {
         assert!(s.execute("layer.arrange.reverse", json!({})).is_err());
         assert_eq!(order(&s), [bg, a, b]);
         // As a normal layer it moves freely again.
-        s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+        // The converted layer has a new id (#12621).
+        let bg = LayerId(s.execute("layer.new.layerFromBackground", json!({})).unwrap()["layer"].as_u64().unwrap());
         s.execute("layer.arrange.bringToFront", json!({"layer": bg.0})).unwrap();
         assert_eq!(order(&s), [a, b, bg]);
     }
