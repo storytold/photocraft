@@ -395,8 +395,18 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         let clone_stamp = tool == Tool::CloneStamp;
         let (opacity, opacity_alert) = whole_percent_field(ui, tl!("Opacity"), brush.opacity, tl!("Set opacity for stroke"), clone_stamp);
         edit_brush(app, &opacity, |b, v| b.opacity = v);
+        // The Clone Stamp's Pressure for Opacity and Airbrush follow Opacity and Flow, as in the
+        // reference (#16471); the stroke paints with both (`paint.cloneStamp`).
+        if clone_stamp {
+            let tip = tl!("Always use Pressure for Opacity. When off, Brush Preset controls pressure");
+            brush_toggle(app, ui, tl!("Always use pressure for opacity"), tip, "target", brush.pressure_opacity, |b, on| b.pressure_opacity = on);
+        }
         let (flow, flow_alert) = whole_percent_field(ui, tl!("Flow"), brush.flow, tl!("Set flow rate for stroke"), clone_stamp);
         edit_brush(app, &flow, |b, v| b.flow = v);
+        if clone_stamp {
+            let airbrush = tl!("Enable airbrush-style build-up effects");
+            brush_toggle(app, ui, airbrush, airbrush, "sparkles", brush.build_up, |b, on| b.build_up = on);
+        }
         if clone_stamp && let Some(alert) = opacity_alert.or(flow_alert) {
             crate::option_cells::range_alert(app, ui, &alert);
         }
@@ -428,6 +438,27 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     if tool == Tool::HistoryBrush {
         let flow = percent_field(ui, tl!("Flow"), brush.flow, 1.0..=100.0);
         edit_brush(app, &flow, |b, v| b.flow = v);
+    }
+}
+
+/// An icon toggle over one flag of the tool's own brush (`on` is its value now): a click sets it through `set` as one
+/// history step. The Clone Stamp's pressure and Airbrush toggles (#16471).
+pub(crate) fn brush_toggle(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    label: &str,
+    tip: &str,
+    icon: &'static str,
+    on: bool,
+    set: impl Fn(&mut BrushSettings, bool),
+) {
+    let shown = ToggleButton::new(label.to_owned(), Bind::given(on)).icon(IconId::new(icon)).icon_only().tooltip(tip.to_owned()).show(ui);
+    if let Some(on) = shown.value().copied() {
+        let before = (*app.session.tools.brush).clone();
+        let mut after = before.clone();
+        set(&mut after, on);
+        let key = shown.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
+        crate::brush_panel::commit_keyed(app, &before, &after, key);
     }
 }
 
