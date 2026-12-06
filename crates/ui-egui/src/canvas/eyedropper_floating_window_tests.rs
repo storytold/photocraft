@@ -405,3 +405,35 @@ fn a_key_after_an_eyedropper_sample_promotes_a_fallback_layer_window() {
     assert_eq!(app.session.documents()[0].history.past_len(), history);
     assert_ne!(app.session.documents()[1].doc.layers.len(), before_b.layers.len(), "the key edits B");
 }
+
+#[test]
+fn a_sample_in_the_window_a_key_just_promoted_leaves_no_mark_for_a_later_active_change() {
+    let mut desktop = Desktop::fallback();
+    let at = desktop.at(true, [150.0, 150.0]);
+    for event in [
+        Event::PointerMoved(at),
+        Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ] {
+        desktop.h.input_mut().events.push(event);
+        desktop.steps(1);
+    }
+    desktop.steps(2);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "sampling B in the fallback layer leaves A active");
+    // A key and a second sample land in one pass: the key promotes B, and the sample is then in the active window.
+    desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    desktop.h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    desktop.steps(1);
+    desktop.h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    desktop.steps(3);
+    assert_eq!(desktop.h.state().session.active_index(), Some(1), "the key promoted B");
+    // The user moves to A by the keyboard (or a close): the next key must edit A, not promote the sampled B again.
+    desktop.h.state_mut().session.set_active(0);
+    desktop.steps(2);
+    for pressed in [true, false] {
+        desktop.h.input_mut().events.push(Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+        desktop.steps(1);
+    }
+    desktop.steps(3);
+    assert_eq!(desktop.h.state().session.active_index(), Some(0), "a key after a keyboard-only change to A must not promote B");
+}
