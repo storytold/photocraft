@@ -398,7 +398,7 @@ impl LiveRetouch {
     /// feeding it the held point. Only the History Brush's Airbrush (`build_up`) does; the other
     /// retouching strokes lay one dab however long the press is held.
     pub fn wants_time(&self) -> bool {
-        self.cmd == "paint.historyBrush" && self.renderer.wants_time()
+        self.cmd == "paint.historyBrush" && self.renderer.build_up_wants_time()
     }
 
     /// Everything the stroke has touched so far.
@@ -440,7 +440,16 @@ impl LiveRetouch {
         let bounds = self.bounds();
         let (surf, _) = crate::channel_cmds::target_surface(std::sync::Arc::make_mut(&mut self.doc), self.id, &self.params)?;
         let surface = surf.clone();
-        Ok(crate::brush_cmds::LiveCommit { mixer: None, cmd: self.cmd, base: self.base, params: self.params, seed: None, points: self.points, surface, bounds })
+        Ok(crate::brush_cmds::LiveCommit {
+            mixer: None,
+            cmd: self.cmd,
+            base: self.base,
+            params: self.params,
+            seed: None,
+            points: self.points.iter().map(|q| StrokePoint { time: 0.0, ..*q }).collect(),
+            surface,
+            bounds,
+        })
     }
 
     /// Render more points; returns the rectangle that changed. Each changed area is redrawn from

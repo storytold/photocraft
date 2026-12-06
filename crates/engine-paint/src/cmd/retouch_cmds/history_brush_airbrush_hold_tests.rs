@@ -48,3 +48,33 @@ fn without_the_airbrush_a_held_press_asks_for_no_time() {
     let live = LiveRetouch::begin(&s, "paint.historyBrush", &press(false)).unwrap();
     assert!(!live.wants_time());
 }
+
+/// Smoothing still catching up with a stopped pointer is not a reason to keep laying dabs: with
+/// the Airbrush off, only the build-up interval asks the canvas for held time.
+#[test]
+fn smoothing_catch_up_alone_does_not_ask_for_held_time() {
+    let s = document();
+    let mut p = press(false);
+    p["points"] = json!([[10, 50], [80, 50]]);
+    p["brush"]["smoothing"] = json!({"amount": 0.9, "catchUp": true});
+    let live = LiveRetouch::begin(&s, "paint.historyBrush", &p).unwrap();
+    assert!(!live.wants_time(), "a stroke without build-up lays no dabs while held");
+}
+
+/// A stroke held with the Airbrush on commits the live pixels on release: the points the canvas fed
+/// carry times, the command's own points do not, and the two still match.
+#[test]
+fn a_held_airbrush_stroke_commits_its_live_pixels() {
+    let s = document();
+    let p = press(true);
+    let mut live = LiveRetouch::begin(&s, "paint.historyBrush", &p).unwrap();
+    let mut held = photocraft_paint::StrokePoint::new(50.0, 50.0, 1.0);
+    held.time = 400.0;
+    live.push(&[held]).unwrap();
+    let commit = live.into_commit(&s).unwrap();
+    // The release sends every fed point, with no times.
+    let mut release = p.clone();
+    release["points"] = json!([[50, 50], [50, 50]]);
+    let (stroke, _) = parse_brush(&s, &release, "paint.historyBrush").unwrap();
+    assert!(commit.matches(&s, "paint.historyBrush", &release, &stroke.points), "the held stroke's points match the command's");
+}

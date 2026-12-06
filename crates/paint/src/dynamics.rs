@@ -1021,6 +1021,12 @@ impl DabGenerator {
         self.walker.interval.is_some() || self.smoother.lagging()
     }
 
+    /// Does airbrush build-up change the stroke while the pointer is held still? Unlike
+    /// [`DabGenerator::wants_time`] this is false while only smoothing catches up.
+    pub fn build_up_wants_time(&self) -> bool {
+        self.walker.interval.is_some()
+    }
+
     /// See [`Smoother::string`].
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
         self.smoother.string()

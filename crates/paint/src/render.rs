@@ -1301,6 +1301,11 @@ impl StrokeRenderer {
         self.generator.wants_time()
     }
 
+    /// See [`DabGenerator::build_up_wants_time`].
+    pub fn build_up_wants_time(&self) -> bool {
+        self.generator.build_up_wants_time()
+    }
+
     /// The string between the brush and the pointer while smoothing lags (see
     /// [`Smoother::string`](crate::dynamics::Smoother::string)).
     pub fn smoothing_string(&self) -> Option<([f64; 2], [f64; 2])> {
