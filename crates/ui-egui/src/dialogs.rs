@@ -63,9 +63,10 @@ pub(crate) mod params {
     use serde_json::Value;
 
     use super::{
-        PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, contact_sheet_ui, count_group_name_ui,
-        duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui, image_processor_ui, layer_from_background_ui,
-        merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
+        PhotocraftApp, alerts, brush_preset_dialog, canvas_input, channel_options_ui, color_picker_ui, color_table_ui, conditional_mode_change_dialog,
+        contact_sheet_ui, count_group_name_ui, duplicate_layer_ui, equalize_ui, file_forms, fill_script_ui, fill_ui, filter_dialog, history_options_ui,
+        image_processor_ui, layer_from_background_ui, merge_channels_ui, new_group_ui, new_layer_ui, paragraph_text_size, raw_options_ui, smart_filter_dialog,
+        snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
 
@@ -186,6 +187,11 @@ pub(crate) mod params {
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(|key| key == crate::view_cmds::dialogs::DATA_SETS, crate::view_cmds::dialogs::data_sets_run)
         },
+        ParamFamily {
+            check: Some(conditional_mode_change_dialog::check),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(|key| key == conditional_mode_change_dialog::COMMAND, conditional_mode_change_dialog::run)
+        },
         ParamFamily { cancel: Some(filter_dialog::cancel), ..ParamFamily::new(crate::view_cmds::dialogs::is_form, filter_dialog::run) },
         crate::prefs_ui::PRESETS_FAMILY,
         crate::swatches_ui::SWATCH_NAME_FAMILY,
@@ -201,6 +207,11 @@ pub(crate) mod params {
             footer: Some(filter_dialog::profile_load),
             cancel: Some(filter_dialog::cancel),
             ..ParamFamily::new(filter_dialog::offers_profile_load, filter_dialog::run)
+        },
+        ParamFamily {
+            check: Some(conditional_mode_change_dialog::check_target),
+            cancel: Some(filter_dialog::cancel),
+            ..ParamFamily::new(conditional_mode_change_dialog::owns_target, conditional_mode_change_dialog::run_target)
         },
         ParamFamily { check: Some(filter_dialog::check), cancel: Some(filter_dialog::cancel), ..ParamFamily::new(filter_dialog::owns, filter_dialog::run) },
     ];
@@ -323,11 +334,18 @@ pub(crate) mod params {
             let Some(result) = dialog_mut(app, id).and_then(HostedParamDialog::take_ok) else { continue };
             let answer = if crate::actions::is_editor(app, id) {
                 // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
-                // values OK runs.
+                // values OK runs. Conditional Mode Change shows its alerts there too (#13681).
+                let alert = if result.key == conditional_mode_change_dialog::COMMAND { conditional_mode_change_dialog::check(app, &result) } else { Ok(()) };
                 let params = crate::filter_dialog::command_params(&result.key, &result.fields);
                 // Refuse blank Define Pattern and Brush Preset names before checking the step.
-                let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
-                named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
+                let named = alert.and_then(|()| params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields)));
+                named.and_then(|()| {
+                    match conditional_mode_change_dialog::editor_answer(app, &result.key, &result.fields) {
+                        Some(params) => crate::actions::check_editor(app, id, conditional_mode_change_dialog::COMMAND, &params),
+                        None => crate::actions::check_editor(app, id, &result.key, &params),
+                    }
+                    .map_err(Label::from)
+                })
             } else {
                 match family_for(&result.key).and_then(|family| family.check) {
                     Some(check) => check(app, &result),
