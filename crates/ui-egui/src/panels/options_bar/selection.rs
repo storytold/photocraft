@@ -522,6 +522,10 @@ mod marquee_held_shift_mode_tests;
 mod feather_tests;
 
 #[cfg(test)]
+#[path = "marquee_size_unit_label_tests.rs"]
+mod marquee_size_unit_label_tests;
+
+#[cfg(test)]
 #[path = "../../selection_brush_options_tests.rs"]
 mod selection_brush_options_tests;
 
