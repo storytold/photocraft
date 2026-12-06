@@ -401,6 +401,17 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
+        crate::state::Tool::RotateView if hover_pixel(app).is_some() => {
+            let mods = pointer::mods(ui.ctx());
+            let hint = if mods.alt || mods.ctrl || mods.cmd {
+                None
+            } else if cfg!(target_os = "macos") {
+                Some(tl!("Drag to turn the view in the direction you move.  Hold Option or Command for more options."))
+            } else {
+                Some(tl!("Drag to turn the view in the direction you move.  Hold Alt or Ctrl for more options."))
+            };
+            [hint, None]
+        }
         crate::state::Tool::MagneticLasso => {
             let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
@@ -429,6 +440,10 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../info_rotate_view_hint_tests.rs"]
+mod info_rotate_view_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_tool_hint_tests.rs"]
