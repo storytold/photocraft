@@ -210,6 +210,36 @@ pub(super) fn paint_cursor_blocked(app: &PhotocraftApp) -> bool {
     if tool == Tool::ArtHistoryBrush {
         return app.session.active().is_some_and(|state| matches!(state.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap));
     }
+    if tool == Tool::HistoryBrush {
+        use photocraft_color::{ColorMode, SampleType};
+        use photocraft_engine::channel_cmds::{Target, read_target_surface, target_of};
+        use photocraft_engine::history_source::{checked_source, same_mode_and_depth};
+
+        let Some(state) = app.session.active() else { return false };
+        if (state.doc.mode, state.doc.depth) != (ColorMode::Rgb, SampleType::U8) {
+            return false;
+        }
+        let params = serde_json::json!({"target": super::paint_target(app)});
+        // #19628 measured the masks of these layer kinds and single-channel targets.
+        // A later pixel layer may still use the brush's single-layer source fallback.
+        let measured = match target_of(&params) {
+            Target::Mask => state.active_layer.and_then(|id| state.doc.layer(id)).is_some_and(|layer| {
+                layer.mask.is_some() && matches!(layer.content, LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_))
+            }),
+            Target::Alpha(i) => state.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()),
+            Target::QuickMask => true,
+            _ => false,
+        };
+        if !measured {
+            return false;
+        }
+        // The same source and borrowed surface lookup as the stroke, without reading
+        // any pixels. Overall source or format refusals keep their existing alerts.
+        return matches!(
+            checked_source(state, &params, "paint.historyBrush"),
+            Ok(Ok(source)) if same_mode_and_depth(state, &source) && read_target_surface(&source, state.active_layer, &params).is_err()
+        );
+    }
     // The Background Eraser refuses a layer mask (#18097), an adjustment layer's mask, an alpha
     // channel alone and Quick Mask (#19627), and the composite of a 32-bit document (#18097), and
     // shows the not-allowed cursor over all of them. The #19627 targets were measured in RGB
@@ -410,3 +440,7 @@ mod selection_badge_no_selection_tests;
 #[cfg(test)]
 #[path = "marquee_mode_badge_no_selection_tests.rs"]
 mod marquee_mode_badge_no_selection_tests;
+
+#[cfg(test)]
+#[path = "history_brush_source_cursor_tests.rs"]
+mod history_brush_source_cursor_tests;
