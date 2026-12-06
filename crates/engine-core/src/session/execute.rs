@@ -40,6 +40,14 @@ impl Session {
         if id == "layer.frame.setContent" {
             crate::frame_cmds::precheck_set_content(self, params)?;
         }
+        // The one place New Group and Group from Layers refuse a Mode the document greys (#18278): `execute` and
+        // `precheck` both come through here.
+        if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
+            let opts = crate::group_options::GroupOptions::parse(id, params)?;
+            if let (Some(blend), Some(st)) = (opts.blend(), self.active()) {
+                crate::pixel_fill::check_group_mode_available(id, &st.doc, blend)?;
+            }
+        }
         Ok(())
     }
 
@@ -63,10 +71,7 @@ impl Session {
             crate::group_options::below(id, params)?;
         }
         if id == "layer.new.group" || id == "layer.new.groupFromLayers" {
-            let opts = crate::group_options::GroupOptions::parse(id, params)?;
-            if let (Some(blend), Some(st)) = (opts.blend(), self.active()) {
-                crate::pixel_fill::check_group_mode_available(id, &st.doc, blend)?;
-            }
+            crate::group_options::GroupOptions::parse(id, params)?;
         }
         if id == "layer.new.layerFromBackground" {
             crate::extra_cmds::precheck_layer_from_background(self, params)?;

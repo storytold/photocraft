@@ -146,11 +146,6 @@ pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), Stri
 
 /// Group from Layers opens a group made from one target and refuses to group the Background (#14709).
 pub(super) fn group_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
-    let opts = crate::group_options::GroupOptions::parse("layer.new.groupFromLayers", p)?;
-    if let Some(blend) = opts.blend() {
-        let doc = &s.active().ok_or_else(|| crate::EngineError::Other("no document open".into()))?.doc;
-        crate::pixel_fill::check_group_mode_available("layer.new.groupFromLayers", doc, blend)?;
-    }
     let ids = match crate::commands::explicit_layer(s, p)? {
         Some(id) => vec![id],
         None => selected(s),

@@ -62,3 +62,35 @@ fn ok_from_layers_groups_the_selection_collapsed() {
     assert_eq!(g.children().unwrap().iter().map(|l| l.id).collect::<Vec<_>>(), vec![a, b]);
     assert!(matches!(&g.content, LayerContent::Group(g) if !g.expanded), "collapsed, as in Photoshop");
 }
+
+fn gray_or_lab_app(mode: &str, depth: u32) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 16, "height": 12, "mode": mode, "depth": depth})).unwrap();
+    app
+}
+
+/// The Mode row lists every mode and disables exactly the ones the document's mode and depth grey.
+#[test]
+fn the_mode_row_greys_what_the_document_cannot_use() {
+    for (mode, depth) in [("gray", 8), ("gray", 32), ("lab", 16), ("rgb", 8), ("rgb", 32), ("lab", 8)] {
+        let app = gray_or_lab_app(mode, depth);
+        let row = mode_param(&greyed_keys(&app));
+        let doc = &app.session.active().unwrap().doc;
+        let want = photocraft_engine::pixel_fill::group_greyed_modes(doc.mode, doc.depth);
+        for m in BlendMode::LAYER_MODES {
+            assert_eq!(row.option_enabled(m.key()), !want.contains(&m), "{mode} {depth}: {}", m.label());
+        }
+        assert!(row.option_enabled(BlendMode::PassThrough.key()), "{mode} {depth}: Pass Through stays choosable");
+    }
+    let gray8 = gray_or_lab_app("gray", 8);
+    assert!(!mode_param(&greyed_keys(&gray8)).option_enabled(BlendMode::Luminosity.key()), "Luminosity is greyed in Grayscale 8");
+}
+
+/// The open dialog refuses a greyed mode and takes an allowed one.
+#[test]
+fn the_open_dialog_refuses_a_greyed_mode() {
+    let mut app = gray_or_lab_app("gray", 8);
+    let id = open(&mut app, NEW_GROUP);
+    assert!(set(&mut app, id, "mode", json!(BlendMode::Luminosity.key().to_string())).is_err(), "a greyed mode was accepted");
+    set(&mut app, id, "mode", json!(BlendMode::Multiply.key().to_string())).unwrap();
+}
