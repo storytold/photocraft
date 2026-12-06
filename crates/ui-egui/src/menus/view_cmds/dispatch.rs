@@ -113,7 +113,10 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         }
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
-            command.arrangement().enabled(app.session.documents().len(), windows.docked.len(), windows.floating.len())
+            // Every docked tab and every floating window's tab is a document window, a second window of a
+            // document included: 4-up and 6-up count these (#19909).
+            let views = windows.docked.iter().chain(windows.floating.iter().map(|(group, _)| group)).map(|group| group.documents.len()).sum();
+            command.arrangement().enabled_with_windows(app.session.documents().len(), views, windows.docked.len(), windows.floating.len())
         }),
         // Embedded placement reads the picker's bytes on every platform. Linked placement keeps
         // the engine's native filesystem guard because its source must remain reachable.
