@@ -32,6 +32,7 @@ layer.flattenImage
 layer.newFillLayer.solidColor
 layer.newFillLayer.gradient
 layer.setAdjustment
+layer.replaceAdjustment
 layer.moveTo
 layer.translate
 image.imageRotation.flipCanvasHorizontal
@@ -264,6 +265,7 @@ path.stroke
 layer.vectorMask.add
 layer.vectorMask.fromPath
 layer.vectorMask.edit
+layer.vectorMask.moveTo
 layer.vectorMask.delete
 layer.rasterize.vectorMask
 layer.vectorMask.revealAll
@@ -538,6 +540,7 @@ type.resolveMissingFonts
 type.pasteLoremIpsum
 type.saveDefaultTypeStyles
 type.loadDefaultTypeStyles
+type.resetCharacter
 type.openType.stylisticSets.set1
 type.openType.stylisticSets.set2
 type.openType.stylisticSets.set3
@@ -658,6 +661,7 @@ edit.preferences.rawDefaults
 edit.preferences.integrations
 edit.keyboardShortcuts
 edit.menus
+edit.customizeSaveFormats
 edit.toolbar
 edit.fade
 edit.purge.undo
@@ -814,6 +818,7 @@ layer.new.artboardFromLayers
 layer.artboard.set
 view.clearSelectedArtboardGuides
 layer.artboard.addBeside
+view.show.artboardNames
 file.export.artboardsToFiles
 file.export.artboardsToPdf
 filter.liquify
@@ -930,6 +935,7 @@ view.clearSlices
 file.export.saveForWebLegacy
 file.export.exportPreferences
 file.export.quickExport
+file.export.share
 file.generate.imageAssets
 file.automate.contactSheetII
 file.automate.createDroplet
@@ -946,6 +952,8 @@ file.package
 file.export.pathsToIllustrator
 edit.installedProfiles
 layer.selectInRect
+move.showPreviousLayerBoundary
+move.showNextLayerBoundary
 layer.pickAt
 layer.selectAbove
 layer.selectBelow
@@ -1017,3 +1025,7 @@ actions.delete
 actions.toggle
 actions.rename
 actions.setColor
+curves.presets.list
+curves.presets.save
+curves.presets.load
+curves.presets.delete

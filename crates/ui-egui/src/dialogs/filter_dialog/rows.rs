@@ -72,12 +72,17 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         RADIAL_BLUR => radial_blur(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
-                params.push(crate::blur_pins::blur_row(kind, bounds, start));
+                let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
+                params.push(crate::blur_pins::blur_row(kind, bounds, canvas, crate::blur_pins::smart_layer_active(app), start));
             }
         }
         _ => {}
     }
-    installed_profiles(command, params);
+    // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
+    // the user sets.
+    if photocraft_engine::smart_cmds::is_blur_gallery(command) {
+        params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
 }
 
 /// The row `key` of `params`, mutably.
@@ -267,22 +272,6 @@ fn installed_filter(cmd: &str, key: &str) -> Option<fn(&InstalledProfile) -> boo
 pub(super) fn installed_choices(cmd: &str, key: &str, installed: &[InstalledProfile]) -> Vec<(String, String)> {
     let Some(fits) = installed_filter(cmd, key) else { return Vec::new() };
     installed.iter().filter(|i| i.is_destination() && fits(i)).map(|i| (i.path.clone(), i.description.clone())).collect()
-}
-
-/// Like Photoshop, the profile menus also list the profiles installed in the system (printer and paper
-/// profiles, press conditions), by description. Assign Profile's restriction to what the document's colour
-/// mode can take (#4951) is dialogs-w24's `assign_profile_defaults`.
-fn installed_profiles(command: &str, params: &mut [Param]) {
-    if !params.iter().any(|p| installed_filter(command, &p.key).is_some()) {
-        return;
-    }
-    let installed = photocraft_engine::installed_profiles::installed();
-    for p in params.iter_mut() {
-        let choices = installed_choices(command, &p.key, &installed);
-        if let ParamKind::Choice { options, .. } = &mut p.kind {
-            options.extend(choices.into_iter().map(|(path, description)| (path, Label::from(description))));
-        }
-    }
 }
 
 // --- Color Lookup ----------------------------------------------------------------------------------------------
