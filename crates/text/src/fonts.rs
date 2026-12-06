@@ -158,9 +158,16 @@ fn pick_substitute(name: &str, has_family: &mut dyn FnMut(&str) -> bool, fontcon
     {
         return Some((*sub).to_string());
     }
-    let default = fontconfig("sans-serif");
+    // Without the default's answer there is nothing to tell an alias from the default sans.
+    let default = fontconfig("sans-serif")?;
     let matched = fontconfig(name)?;
-    (Some(&matched) != default.as_ref() && has_family(&matched)).then_some(matched)
+    (matched != default && has_family(&matched)).then_some(matched)
+}
+
+/// The built-in substitute families of [`FAMILY_SUBSTITUTES`] for `name`: the installed faces that
+/// would draw it once one of them arrives (empty when the table doesn't list `name`).
+pub fn builtin_substitutes(name: &str) -> &'static [&'static str] {
+    FAMILY_SUBSTITUTES.iter().find(|(f, _)| f.eq_ignore_ascii_case(name.trim())).map_or(&[], |(_, subs)| subs)
 }
 
 /// Every fallback family candidate, CJK ordered for `order` (see [`crate::cjk::script_order`]),
@@ -1401,6 +1408,20 @@ mod tests {
         assert_eq!(picked("Georgia", &installed, &[("sans-serif", "Noto Sans"), ("Georgia", "Noto Serif")]).as_deref(), Some("Noto Serif"));
         // No Fontconfig at all (not Linux, or `fc-match` missing).
         assert_eq!(picked("Georgia", &installed, &[]), None);
+    }
+
+    /// A failed `sans-serif` lookup leaves no default to compare with, so a later answer for an
+    /// unknown name (which Fontconfig fills with its default sans) is not taken as an alias.
+    #[test]
+    fn no_default_sans_answer_means_no_fontconfig_substitute() {
+        let installed = ["Inter", "Noto Sans"];
+        assert_eq!(picked("Verdana", &installed, &[("Verdana", "Noto Sans")]), None);
+    }
+
+    #[test]
+    fn a_listed_name_reports_its_builtin_substitutes() {
+        assert!(super::builtin_substitutes(" georgia ").contains(&"Gelasio"));
+        assert!(super::builtin_substitutes("Verdana").is_empty());
     }
 }
 

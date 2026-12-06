@@ -136,10 +136,12 @@ fn redraws_for(t: &TextLayer, families: &[String]) -> bool {
     uses_family(t, families) || families.iter().any(|f| photocraft_text::served::falls_back_to(&t.text, f))
 }
 
-/// Does the layer use one of `families`, by name or through the PostScript name a PSD gave?
+/// Does the layer use one of `families`, by name, as the built-in substitute of a family it names
+/// (a Georgia layer when Gelasio arrives), or through the PostScript name a PSD gave?
 fn uses_family(t: &TextLayer, families: &[String]) -> bool {
     t.char_runs().iter().any(|r| {
         families.contains(&r.style.font_family)
+            || photocraft_text::fonts::builtin_substitutes(&r.style.font_family).iter().any(|s| families.iter().any(|f| f == s))
             || r.style.postscript_name.as_deref().is_some_and(|ps| families.contains(&photocraft_text::fonts::guess_from_postscript(ps).family))
     })
 }
@@ -153,6 +155,9 @@ mod tests {
         let t = TextLayer { text: "Hi".into(), font_family: "Open Sans".into(), ..Default::default() };
         assert!(uses_family(&t, &["Open Sans".into()]));
         assert!(!uses_family(&t, &["Lato".into()]));
+        let georgia = TextLayer { text: "Hi".into(), font_family: "Georgia".into(), ..Default::default() };
+        assert!(uses_family(&georgia, &["Gelasio".into()]), "Georgia is drawn by Gelasio once it is installed");
+        assert!(!uses_family(&georgia, &["Lato".into()]));
         let mut psd = TextLayer { text: "Hi".into(), font_family: "Inter".into(), ..Default::default() };
         psd.runs = vec![photocraft_doc::text::TextRun {
             len: 2,
