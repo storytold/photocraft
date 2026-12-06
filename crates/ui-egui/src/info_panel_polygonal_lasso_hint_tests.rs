@@ -2,7 +2,7 @@
 
 use egui::{Event, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
