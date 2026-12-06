@@ -279,7 +279,7 @@ impl PhotocraftApp {
         screen_picker::show(self, ui);
         smart_svg_ui::poll(self, &ctx);
         // Esc and the view keys read the window's intents last, once every UI above had its chance at Esc.
-        if !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
+        if !crate::dialogs::find_replace_ui::escape(self, &ctx) && !canvas::start_screen::escape_home(self, &ctx, home_escape_blocked) {
             crate::shortcuts::escape_keys(self, &ctx);
         }
         // A device lost while drawing this frame: switch to the CPU canvas before the next one.
