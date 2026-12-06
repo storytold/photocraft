@@ -558,7 +558,7 @@ fn brushes_panel_events_run_their_commands() {
         (
             "reorder a preset into a folder",
             reorder(preset("A1"), 9, Some(folder("Kit", &["Inks"]))),
-            ("brush.presets.move", json!({"name": "A1", "group": "Kit", "folder": ["Inks"], "index": 1})),
+            ("brush.presets.move", json!({"name": "A1", "group": "Kit", "folder": ["Inks"], "index": 2})),
         ),
         ("reorder a group before another", reorder(folder("Kit", &[]), 0, None), ("brush.presets.moveGroup", json!({"group": "Kit", "before": "Alpha"}))),
         (
