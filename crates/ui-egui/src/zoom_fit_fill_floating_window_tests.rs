@@ -117,6 +117,12 @@ fn pass(app: &mut PhotocraftApp, ctx: &Context, windows: &Windows) {
 
 /// An 800 x 1200 document in a small floating window on a 1920 x 1080 screen, Resize Windows to Fit `resizes`.
 fn floating(resizes: bool) -> (Box<PhotocraftApp>, Context, Windows) {
+    floating_at_scale(resizes, 1.0)
+}
+
+/// [`floating`] with the Interface UI Scale's zoom factor `zoom` on the context: egui points are then `zoom` times
+/// smaller than the desktop's own points the window and the screen are measured in.
+fn floating_at_scale(resizes: bool, zoom: f32) -> (Box<PhotocraftApp>, Context, Windows) {
     let ctx = Context::default();
     let system = FakeSystem::new();
     system.set_monitors(vec![Monitor::new(MonitorKey::new("screen", SCREEN), [0, 0], SCREEN, 1.0)]);
@@ -127,6 +133,8 @@ fn floating(resizes: bool) -> (Box<PhotocraftApp>, Context, Windows) {
     let mut session = photocraft_engine::Session::new();
     session.execute("prefs.set", json!({"path": "general.animatedZoom", "value": false})).unwrap();
     session.execute("prefs.set", json!({"path": "general.zoomResizesWindows", "value": resizes})).unwrap();
+    // The runtime sets the context's zoom factor from this before each frame.
+    session.execute("prefs.set", json!({"path": "interface.uiScale", "value": format!("{}", (zoom * 100.0).round() as u32)})).unwrap();
     session.execute("file.new", json!({"name": "tall", "width": 800, "height": 1200})).unwrap();
     let mut app = PhotocraftApp::with_context(ctx.clone(), session, Default::default());
     let windows = native_windows();
@@ -179,4 +187,54 @@ fn fit_and_fill_size_the_floating_window_to_the_result_with_the_preference_on_an
         assert!(screen_rect.contains_rect(filled), "resizes={resizes}: the filled window stays on the screen: {filled:?}");
         assert!(app.ui.views[0].zoom > fit_zoom, "resizes={resizes}: Fill Screen magnifies past Fit Screen");
     }
+}
+
+/// The view (zoom) and the window after `commands` are asked of a fresh floating window with the preference off, all
+/// before the next pass.
+fn after_queued(commands: &[&str]) -> (f32, Rect) {
+    let (mut app, ctx, windows) = floating(false);
+    for command in commands {
+        crate::menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
+    }
+    for _ in 0..8 {
+        pass(&mut app, &ctx, &windows);
+    }
+    (app.ui.views[0].zoom, window_rect(&app, &windows))
+}
+
+/// Fit Screen then Fill Screen queued together end as Fill Screen, whose window is the bigger one.
+#[test]
+fn the_last_of_two_queued_requests_decides() {
+    let (fit_zoom, fit) = after_queued(&["view.fitOnScreen"]);
+    let (both_zoom, both) = after_queued(&["view.fitOnScreen", "view.fillScreen"]);
+    let (fill_zoom, fill) = after_queued(&["view.fillScreen"]);
+    assert!(both_zoom > fit_zoom, "Fill Screen was not turned back into Fit Screen: {fit_zoom} vs {both_zoom}");
+    assert_eq!((both_zoom, both), (fill_zoom, fill), "the pair ends as Fill Screen alone does; Fit Screen alone was {fit:?}");
+}
+
+/// A request after a Fit Screen stays effective: Actual Pixels is not undone by sizing the window for the Fit.
+#[test]
+fn a_later_actual_pixels_is_not_undone_by_an_earlier_fit() {
+    let (fit_zoom, _) = after_queued(&["view.fitOnScreen"]);
+    let (actual_zoom, actual) = after_queued(&["view.actualPixels"]);
+    let (both_zoom, both) = after_queued(&["view.fitOnScreen", "view.actualPixels"]);
+    assert_ne!(both_zoom, fit_zoom, "the view is not the fitted one");
+    assert_eq!((both_zoom, both), (actual_zoom, actual), "the pair ends as Actual Pixels alone does");
+}
+
+/// With the Interface UI Scale's zoom factor on, the window's rects and the canvas are in egui points and the monitor's
+/// work area in the desktop's own: the window must still fit the screen, which is `zoom` times smaller in egui points,
+/// and Fit Screen gives the same desktop size at either scale.
+#[test]
+fn the_interface_scale_does_not_change_the_window_fit_screen_gives() {
+    let fitted = |zoom: f32| {
+        let (mut app, ctx, windows) = floating_at_scale(false, zoom);
+        run(&mut app, &ctx, &windows, "view.fitOnScreen");
+        window_rect(&app, &windows)
+    };
+    let (plain, scaled) = (fitted(1.0), fitted(2.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(SCREEN[0] as f32, SCREEN[1] as f32) / 2.0);
+    assert!(screen.contains_rect(scaled), "on the screen, which is half as big in egui points at a zoom of 2: {scaled:?}");
+    assert!((scaled.height() * 2.0 - plain.height()).abs() <= 0.05 * plain.height(), "the same height on the desktop: {plain:?} vs {scaled:?}");
+    assert!((scaled.width() * 2.0 - plain.width()).abs() <= 0.15 * plain.width(), "about the same width on the desktop: {plain:?} vs {scaled:?}");
 }

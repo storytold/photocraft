@@ -33,11 +33,16 @@ fn wants_wrap(preference: bool, before: &View, after: &View) -> bool {
     preference && after.zoom.to_bits() != before.zoom.to_bits() && !sizing(before) && !sizing(after)
 }
 
-/// The Fit Screen or Fill Screen the user asked of `view` (a menu row, the options bar, a key), if one waits. A view a
-/// new window places fitted (`ViewRequest::Place`) is not asked: that window is sized by Float in Window (#16892).
+/// The Fit Screen or Fill Screen the user asked of `view` (a menu row, the options bar, an action step), if one waits and
+/// nothing later undoes it. The canvas runs the queued requests in order, so the last one decides: Fit Screen then Fill
+/// Screen is Fill Screen, and either followed by Actual Pixels is neither. A view a new window places fitted
+/// (`ViewRequest::Place`) is not asked: that window is sized by Float in Window (#16892).
+///
+/// What the runtime fires at the canvas itself (a chord such as Ctrl+0, a menu-bar row) never enters this queue: the
+/// canvas takes it inside its own pass and the app is told nothing then, so those do not size the window (#18195).
 fn asked_fit_or_fill(view: &View) -> Option<craft::ui::canvas::ViewCommands> {
     use craft::ui::canvas::{ViewCommands, ViewRequest};
-    view.pending.iter().find_map(|request| match request {
+    view.pending.last().and_then(|request| match request {
         ViewRequest::Command(command @ (ViewCommands::FitOnScreen | ViewCommands::FillScreen)) => Some(*command),
         _ => None,
     })
@@ -52,8 +57,16 @@ fn free_canvas(ctx: &egui::Context, canvas: Rect) -> Option<Vec2> {
     let facts = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal)?;
     let frame = facts.outer?.size() - facts.inner.size();
     let monitor = host.monitor_of(viewport)?;
-    let biggest = craft::behavior::placement::capped(vec2(1.0e5, 1.0e5), &monitor, frame, MIN_SIZE);
+    let biggest = at_scale(ctx, |z| craft::behavior::placement::capped(vec2(1.0e5, 1.0e5), &monitor, frame * z, MIN_SIZE * z));
     Some(canvas.size() + biggest - facts.inner.size())
+}
+
+/// `size_in_native_points` (given the interface scale, the context's zoom factor) in egui points. The window's own rects
+/// and the canvas are in egui points, which the interface scale shrinks against the desktop's points, and the monitor's
+/// work area, and what [`craft::behavior::placement::capped`] makes of it, is in the desktop's own points.
+fn at_scale(ctx: &egui::Context, size_in_native_points: impl FnOnce(f32) -> Vec2) -> Vec2 {
+    let zoom = ctx.zoom_factor();
+    size_in_native_points(zoom) / zoom
 }
 
 /// The view a Fit Screen or Fill Screen (`command`) gives a floating window that may grow to `free`, the canvas size at
@@ -88,12 +101,17 @@ fn size_window_to(ctx: &egui::Context, canvas: Rect, wanted: Vec2) -> bool {
     let (Some(outer), Some(scale), Some(monitor)) = (facts.outer, facts.scale, host.monitor_of(viewport)) else { return false };
     let frame = outer.size() - facts.inner.size();
     let asked = facts.inner.size() - canvas.size() + wanted;
-    let size = craft::behavior::placement::capped(asked, &monitor, frame, MIN_SIZE) + frame;
+    let size = at_scale(ctx, |z| craft::behavior::placement::capped(asked * z, &monitor, frame * z, MIN_SIZE * z)) + frame;
+    // The work area in the window's own (egui) points: the pixels over the monitor's scale and the interface scale.
+    let per_point = scale * ctx.zoom_factor();
     let area = monitor.work_px.map_or_else(
-        || monitor.points_at(scale),
+        || {
+            let native = monitor.points_at(scale);
+            Rect::from_min_max(native.min / ctx.zoom_factor(), native.max / ctx.zoom_factor())
+        },
         |([x, y], [w, h])| {
             let px = Rect::from_min_size(egui::pos2(x as f32, y as f32), vec2(w as f32, h as f32));
-            Rect::from_min_max(px.min / scale, px.max / scale)
+            Rect::from_min_max(px.min / per_point, px.max / per_point)
         },
     );
     let min = egui::pos2((area.max.x - size.x).min(outer.min.x).max(area.min.x), (area.max.y - size.y).min(outer.min.y).max(area.min.y));
