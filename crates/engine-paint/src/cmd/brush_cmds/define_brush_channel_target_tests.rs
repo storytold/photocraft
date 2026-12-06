@@ -108,3 +108,13 @@ fn quick_mask_is_the_source_and_an_all_white_one_is_an_empty_area() {
     assert_eq!(size(&define(&mut s).unwrap()), (100, 150), "the unselected right half");
     assert_eq!(tip(&s).get(0, 0), 1.0);
 }
+
+#[test]
+fn an_active_quick_mask_stays_the_source_when_a_colour_channel_is_targeted() {
+    let mut s = source(Some(RED));
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    let before = (*s.tools.brush).clone();
+    assert!(define(&mut s).is_err(), "no selection: the all-white Quick Mask is an empty area, not the red channel of the image");
+    assert!(*s.tools.brush == before, "a refusal leaves the brush alone");
+}
