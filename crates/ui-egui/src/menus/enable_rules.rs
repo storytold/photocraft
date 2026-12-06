@@ -487,28 +487,31 @@ mod tests {
         }
     }
 
-    /// A document with a Background, plain layers, one with a mask, one with a vector mask, a type layer, a shape, a Smart
-    /// Object, an adjustment layer and one with a drop shadow; `select` picks a selection (the last
-    /// layer is active) and `copied` has a layer style on the clipboard.
-    fn world(select: &[&str], copied: bool) -> photocraft_engine::Session {
-        use photocraft_doc::LayerId;
+    /// The layered document shared by the selection and clipboard cases.
+    fn world_source() -> (Document, std::collections::HashMap<&'static str, LayerId>) {
         let mut s = session();
-        let id = |r: serde_json::Value| LayerId(r["layer"].as_u64().unwrap());
         let mut ids = std::collections::HashMap::new();
         ids.insert("BG", s.active().unwrap().doc.layers[0].id);
-        ids.insert("R1", id(s.execute("layer.new.layer", json!({"name": "R1"})).unwrap()));
-        ids.insert("R2", id(s.execute("layer.new.layer", json!({"name": "R2"})).unwrap()));
+        ids.insert("R1", layer_of(s.execute("layer.new.layer", json!({"name": "R1"})).unwrap()));
+        ids.insert("R2", layer_of(s.execute("layer.new.layer", json!({"name": "R2"})).unwrap()));
         s.execute("layer.layerMask.revealAll", json!({})).unwrap();
-        ids.insert("V", id(s.execute("layer.new.layer", json!({"name": "V"})).unwrap()));
+        ids.insert("V", layer_of(s.execute("layer.new.layer", json!({"name": "V"})).unwrap()));
         s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
-        ids.insert("T", id(s.execute("type.create", json!({"text": "T", "size": 12, "x": 2, "y": 12})).unwrap()));
-        ids.insert("S", id(s.execute("shape.create", json!({"kind": "rect", "rect": [4, 4, 6, 6]})).unwrap()));
+        ids.insert("T", layer_of(s.execute("type.create", json!({"text": "T", "size": 12, "x": 2, "y": 12})).unwrap()));
+        ids.insert("S", layer_of(s.execute("shape.create", json!({"kind": "rect", "rect": [4, 4, 6, 6]})).unwrap()));
         s.execute("layer.new.layer", json!({"name": "M"})).unwrap();
         s.execute("paint.stroke", json!({"points": [[10, 10]], "size": 4})).unwrap();
-        ids.insert("M", id(s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()));
-        ids.insert("A", id(s.execute("layer.newAdjustmentLayer.hueSaturation", json!({"hue": 10})).unwrap()));
-        ids.insert("FX", id(s.execute("layer.new.layer", json!({"name": "FX"})).unwrap()));
+        ids.insert("M", layer_of(s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap()));
+        ids.insert("A", layer_of(s.execute("layer.newAdjustmentLayer.hueSaturation", json!({"hue": 10})).unwrap()));
+        ids.insert("FX", layer_of(s.execute("layer.new.layer", json!({"name": "FX"})).unwrap()));
         s.execute("layer.layerStyle.dropShadow", json!({})).unwrap();
+        ((*s.active().unwrap().doc).clone(), ids)
+    }
+
+    /// Open a fresh copy, then set this case's clipboard and selection.
+    fn world(source: &Document, ids: &std::collections::HashMap<&str, LayerId>, select: &[&str], copied: bool) -> photocraft_engine::Session {
+        let mut s = photocraft_engine::Session::new();
+        s.add_document(source.clone(), None);
         if copied {
             s.execute("layer.layerStyle.copyLayerStyle", json!({"layer": ids["FX"].0})).unwrap();
         }
@@ -575,19 +578,20 @@ mod tests {
             &["V"],
             &["V", "FX", "T"],
         ];
+        let (source, ids) = world_source();
         let mut checked = 0;
         for sel in selections {
             for copied in [false, true] {
                 // `is_enabled` only reads the app, so one app per world answers for every command; each command then
                 // runs on a world of its own. A copied style is read by Paste Layer Style alone (the engine's
                 // `style_clipboard`), so the other commands run without it only (#15652).
-                let app = crate::PhotocraftApp::new(world(sel, copied), crate::Services::default());
+                let app = crate::PhotocraftApp::new(world(&source, &ids, sel, copied), crate::Services::default());
                 for (cmd, must_change) in commands {
                     if copied && cmd != "layer.layerStyle.pasteLayerStyle" {
                         continue;
                     }
                     let enabled = crate::menus::is_enabled(&app, cmd);
-                    let mut s = world(sel, copied);
+                    let mut s = world(&source, &ids, sel, copied);
                     let before = fingerprint(&s);
                     let r = s.execute(cmd, json!({}));
                     let changed = fingerprint(&s) != before;
