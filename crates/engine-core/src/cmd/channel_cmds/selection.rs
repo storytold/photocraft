@@ -235,18 +235,19 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
             doc.selection = None;
             Ok(())
         })?;
-        let mut changed = false;
+        let mut multichannel = false;
         if let Some(st) = s.active_mut() {
-            let multichannel = st.doc.mode == ColorMode::Multichannel;
+            multichannel = st.doc.mode == ColorMode::Multichannel;
             let v = &mut st.channel_view;
             let ink = multichannel && matches!(v.target, ChannelTarget::Alpha(_));
             v.before_quick_mask = ink.then_some(v.target);
-            changed = ink;
             v.target = ChannelTarget::Composite;
             v.quick_mask_hidden = false;
         }
-        if changed {
-            super::keep_view_for_undo_and_redo(s, before);
+        // Kept for every Multichannel entry, even from the composite: an ink targeted between
+        // undo and redo is saved by the redo, so painting goes to the Quick Mask.
+        if multichannel {
+            super::keep_view_for_undo_and_redo(s, before, super::RedoView::EnterQuickMask);
         }
     } else {
         // A channel that selects nothing, after entering with a selection, leaves "no pixels
@@ -267,13 +268,20 @@ pub(super) fn quick_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(e);
             }
         };
-        if let Some(ink) = ink
-            && let Some(st) = s.active_mut()
-            && st.channel_view.target == ChannelTarget::Composite
-        {
-            st.channel_view.target = ink;
-            super::fix_view(st);
-            super::keep_view_for_undo_and_redo(s, before);
+        let mut multichannel = false;
+        if let Some(st) = s.active_mut() {
+            multichannel = st.doc.mode == ColorMode::Multichannel;
+            if let Some(ink) = ink
+                && st.channel_view.target == ChannelTarget::Composite
+            {
+                st.channel_view.target = ink;
+                super::fix_view(st);
+            }
+        }
+        // Kept for every Multichannel exit, even with no saved ink: a redone entry can save an
+        // ink targeted between undo and redo, which the redone exit targets again.
+        if multichannel {
+            super::keep_view_for_undo_and_redo(s, before, super::RedoView::ExitQuickMask);
         }
         if no_pixels {
             return Ok(json!({ "quickMask": false, "noPixels": true }));
