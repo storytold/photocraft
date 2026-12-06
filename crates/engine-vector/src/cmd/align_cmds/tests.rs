@@ -201,14 +201,14 @@ fn auto_blend_panorama_masks_and_seamless_layer() {
         .unwrap();
         let right = s.active().unwrap().active_layer.unwrap();
         select(&mut s, &[left, right]);
-        let r = s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
+        s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
         let doc = &s.active().unwrap().doc;
         let ml = doc.layer(left).unwrap().mask.as_ref().unwrap();
         let mr = doc.layer(right).unwrap().mask.as_ref().unwrap();
         assert_eq!((ml.value(10, 30), mr.value(10, 30)), (1.0, 0.0), "depth {depth}");
         assert_eq!((ml.value(190, 30), mr.value(190, 30)), (0.0, 1.0));
-        let blended = LayerId(r["blended"].as_u64().unwrap());
-        let px = doc.layer(blended).unwrap().surface().unwrap().pixel(5, 30);
+        // Seamless Tones and Colors changes the layer's own pixels (#14210); no layer is added.
+        let px = doc.layer(left).unwrap().surface().unwrap().pixel(5, 30);
         assert!((px[2] - 0.8).abs() < 0.02, "{px:?}");
         s.undo();
         assert!(s.active().unwrap().doc.layer(left).unwrap().mask.is_none());
@@ -254,10 +254,9 @@ fn auto_blend_panorama_seamless_matches_exposure() {
         ids.push(s.active().unwrap().active_layer.unwrap());
     }
     select(&mut s, &ids);
-    let r = s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
     let doc = &s.active().unwrap().doc;
-    let blended = doc.layer(LayerId(r["blended"].as_u64().unwrap())).unwrap().surface().unwrap();
-    let (a, b) = (blended.pixel(10, 30), blended.pixel(190, 30));
+    let (a, b) = (doc.layer(ids[0]).unwrap().surface().unwrap().pixel(10, 30), doc.layer(ids[1]).unwrap().surface().unwrap().pixel(190, 30));
     // 0.5 vs 0.55 without gain compensation.
     assert!((a[2] - b[2]).abs() < 0.015, "{a:?} {b:?}");
 }
@@ -315,14 +314,13 @@ fn auto_blend_panorama_masks_past_the_canvas() {
     .unwrap();
     let right = s.active().unwrap().active_layer.unwrap();
     select(&mut s, &[left, right]);
-    let r = s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
     let doc = &s.active().unwrap().doc;
     let ml = doc.layer(left).unwrap().mask.as_ref().unwrap();
     let mr = doc.layer(right).unwrap().mask.as_ref().unwrap();
     assert_eq!((ml.value(10, 30), mr.value(10, 30)), (1.0, 0.0));
     assert_eq!((ml.value(300, 30), mr.value(300, 30)), (0.0, 1.0), "off the canvas");
-    let blended = doc.layer(LayerId(r["blended"].as_u64().unwrap())).unwrap().surface().unwrap();
-    assert_eq!(blended.pixel(300, 30)[3], 1.0, "the merged layer covers the off-canvas part");
+    assert_eq!(doc.layer(right).unwrap().surface().unwrap().pixel(300, 30)[3], 1.0, "the layer keeps its off-canvas part");
 }
 
 /// A sparse layer whose bounds are huge (a dot at each far corner) raises its own content
@@ -348,9 +346,9 @@ fn auto_blend_sparse_huge_bounds_keep_to_the_canvas() {
     .unwrap();
     let b = s.active().unwrap().active_layer.unwrap();
     select(&mut s, &[a, b]);
-    let r = s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
     let doc = &s.active().unwrap().doc;
-    let bb = doc.layer(LayerId(r["blended"].as_u64().unwrap())).unwrap().surface().unwrap().content_bounds();
+    let bb = doc.layer(b).unwrap().mask.as_ref().unwrap().surface.content_bounds();
     assert!(bb.x1 <= 200 && bb.y1 <= 200, "{bb:?}");
 }
 
@@ -519,11 +517,11 @@ fn auto_blend_stack_fuses_the_sharp_halves() {
         }
         select(&mut s, &ids);
         for halo in [0.0, 2.0] {
-            let r = s.execute("edit.autoBlendLayers", json!({"method": "stack", "haloControl": halo})).unwrap();
+            s.execute("edit.autoBlendLayers", json!({"method": "stack", "haloControl": halo})).unwrap();
             let doc = &s.active().unwrap().doc;
-            let blended = doc.layer(LayerId(r["blended"].as_u64().unwrap())).unwrap().surface().unwrap();
             for (x, y) in [(10, 20), (20, 40), (76, 20), (85, 40)] {
-                let px = blended.pixel(x, y);
+                // Each half shows the layer that is sharp there; its own pixels carry the blend.
+                let px = doc.layer(ids[usize::from(x >= 48)]).unwrap().surface().unwrap().pixel(x, y);
                 assert!((px[0] - checker(x, y)).abs() < 0.08, "depth {depth} halo {halo} ({x},{y}): {px:?}");
                 assert!((px[3] - 1.0).abs() < 1e-3, "{px:?}");
             }
@@ -580,11 +578,9 @@ fn auto_blend_stack_depth_map() {
                 let px = surf.pixel(x, 24);
                 assert!((px[0] - want).abs() < 0.2 && (px[3] - 1.0).abs() < 1e-3, "depth {depth} seamless {seamless} x {x}: {px:?}");
             }
-            assert_eq!(r["blended"].is_null(), !seamless);
-            if seamless {
-                // The merged layer sits above the depth layer and is the active one.
-                assert_eq!(s.active().unwrap().active_layer, Some(LayerId(r["blended"].as_u64().unwrap())));
-            }
+            // No merged layer is added, with or without Seamless Tones; the Depth layer is the active one.
+            assert!(r["blended"].is_null());
+            assert_eq!(s.active().unwrap().active_layer, Some(LayerId(r["depth"].as_u64().unwrap())));
             s.undo();
             assert!(s.active().unwrap().doc.layer(LayerId(r["depth"].as_u64().unwrap())).is_none());
         }

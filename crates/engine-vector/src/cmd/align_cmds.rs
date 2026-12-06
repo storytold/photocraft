@@ -13,11 +13,11 @@
 //!
 //! Auto-Blend gives each selected layer a mask so the composite shows, per pixel, the sharpest
 //! layer (Stack Images, for focus stacking) or one layer per region with seams routed where the
-//! layers agree (Panorama). With Seamless Tones and Colors it also adds a merged layer: the
-//! panorama blended with Laplacian pyramids so transitions are invisible, the stack fused on the
-//! Laplacian pyramid, each coefficient from the layer sharpest at that scale
-//! ([`pyramid::fuse_stack`]; `haloControl` keeps a bright object's defocused glow out of the
-//! coarse levels).
+//! layers agree (Panorama). With Seamless Tones and Colors the layers' own pixels take the
+//! tones of a merged picture (no layer is added): the panorama blended with Laplacian
+//! pyramids so transitions are invisible, the stack fused on the Laplacian pyramid, each
+//! coefficient from the layer sharpest at that scale ([`pyramid::fuse_stack`]; `haloControl`
+//! keeps a bright object's defocused glow out of the coarse levels).
 //! Stack Images can also add a hidden Depth layer, the layer each pixel is sharpest in by depth
 //! from focus ([`photocraft_algo::dff`]): black = the bottom layer, white = the top, so that once
 //! on a layer mask it drives Lens Blur's depth map.
@@ -262,6 +262,38 @@ fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
     layers.saturating_mul(channels.saturating_add(3)).saturating_add(channels.saturating_mul(2)).saturating_add(pyramids).saturating_mul(4)
 }
 
+/// Gives `layer` the tones of the merged picture `blended` (the same work area, `fmt` samples)
+/// (#14210): each colour channel is scaled by `g`, the ratio of the merged picture's channel to the
+/// layer's over the pixels where the layer is the one shown (mask weight over a half). That is
+/// the exposure and colour correction the merged picture already carries, kept on the layer
+/// itself; it is applied in full, as the merged layer showed it before. Pixels the layer does not
+/// cover keep their samples, and so does every alpha. Returns whether anything changed.
+fn pull_toward_blend(fmt: &photocraft_color::PixelFormat, layer: &mut [f32], alpha: &[f32], weight: &[f32], blended: &[f32]) -> bool {
+    let n = fmt.channels();
+    let (mut own, mut merged) = ([0.0f64; 3], [0.0f64; 3]);
+    for (i, (a, w)) in alpha.iter().zip(weight).enumerate() {
+        if *a > 0.5 && *w >= 0.5 {
+            let (l, b) = (to_rgba(fmt, &layer[i * n..(i + 1) * n]), to_rgba(fmt, &blended[i * n..(i + 1) * n]));
+            for c in 0..3 {
+                own[c] += f64::from(l[c]);
+                merged[c] += f64::from(b[c]);
+            }
+        }
+    }
+    let factor: [f32; 3] = std::array::from_fn(|c| if own[c] > 1e-6 { (merged[c] / own[c]).clamp(0.5, 2.0) as f32 } else { 1.0 });
+    if factor.iter().all(|f| (f - 1.0).abs() < 1e-4) {
+        return false;
+    }
+    for (i, a) in alpha.iter().enumerate() {
+        if *a > 0.0 {
+            let c = to_rgba(fmt, &layer[i * n..(i + 1) * n]);
+            let scaled = [(c[0] * factor[0]).clamp(0.0, 1.0), (c[1] * factor[1]).clamp(0.0, 1.0), (c[2] * factor[2]).clamp(0.0, 1.0), c[3]];
+            photocraft_raster::from_rgba_into(fmt, scaled, &mut layer[i * n..(i + 1) * n]);
+        }
+    }
+    true
+}
+
 /// Auto-Blend's buffers, for allocation errors.
 const BLEND_BUFFERS: &str = "Auto-Blend Layers";
 
@@ -380,6 +412,11 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         let blended = seamless.then(|| b.composite.read_region(area));
         (weights, blended)
     };
+    // Seamless Tones and Colors changes the layers' own pixels (#14210), toward the merged picture.
+    let toned: Vec<bool> = match &blended {
+        Some(merged) => imgs.iter_mut().zip(&alpha).zip(&weights).map(|((img, a), w)| pull_toward_blend(&fmt, img, a, w, merged)).collect(),
+        None => vec![false; ids.len()],
+    };
     // The depth map: the layer each pixel is sharpest in, from the focus volume guided by the
     // merged picture (or, without one, by the per-pixel pick), as a hidden gray layer, black =
     // the bottom layer, white = the top, ready for Lens Blur's depth map once on a mask.
@@ -433,8 +470,14 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         && ids.len() == 2
         && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| l.mask.is_none()))
         && revealing_the_bottom_keeps_the_composite(&doc, &ids, area, &alpha, &weights);
-    let (new_layer, depth_layer) = s.edit(label, |doc, active| {
+    let depth_layer = s.edit(label, |doc, active| {
         for (i, (id, wt)) in ids.iter().zip(&weights).enumerate() {
+            if toned[i]
+                && let Some(surf) = doc.layer_mut(*id).and_then(Layer::surface_mut)
+            {
+                surf.write_region(area, &imgs[i]);
+                surf.prune();
+            }
             if doc.is_background(*id) {
                 if keep_background {
                     continue;
@@ -452,7 +495,6 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
             };
             l.mask = Some(mask);
         }
-        let mut below = top;
         let depth_id = depth_px.as_ref().map(|px| {
             let mut l = Layer::raster(doc.next_layer_name("Depth"), fmt);
             l.visible = false;
@@ -460,29 +502,17 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
                 surf.write_region(area, px);
                 surf.prune();
             }
-            below = crate::layer_place::insert_new(doc, Some(below), l, crate::layer_place::Place::Above);
-            below
+            crate::layer_place::insert_new(doc, Some(top), l, crate::layer_place::Place::Above)
         });
-        let Some(px) = &blended else {
-            if depth_id.is_some() {
-                *active = depth_id;
-            }
-            return Ok((None, depth_id));
-        };
-        let mut l = Layer::raster(doc.next_layer_name("Blended"), fmt);
-        if let Some(surf) = l.surface_mut() {
-            surf.write_region(area, px);
-            surf.prune();
+        if depth_id.is_some() {
+            *active = depth_id;
         }
-        let nid = crate::layer_place::insert_new(doc, Some(below), l, crate::layer_place::Place::Above);
-        *active = Some(nid);
-        Ok((Some(nid), depth_id))
+        Ok(depth_id)
     })?;
     let merged = if fill_transparent { Some(fill_transparent_areas(s, &ids)?) } else { None };
     Ok(json!({
         "method": method,
         "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(),
-        "blended": new_layer.map(|l| l.0),
         "depth": depth_layer.map(|l| l.0),
         "merged": merged.map(|l| l.0),
     }))
@@ -605,3 +635,6 @@ mod auto_blend_stack_bottom_mask_tests;
 
 #[cfg(test)]
 mod auto_align_vignette_tests;
+
+#[cfg(test)]
+mod auto_blend_seamless_tones_tests;
