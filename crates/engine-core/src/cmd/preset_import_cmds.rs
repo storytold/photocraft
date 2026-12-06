@@ -277,6 +277,8 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("select").and_then(Value::as_bool).unwrap_or(true) {
         *s.tools.brush = brush;
         s.tools.current_preset = Some(name.clone());
+        s.tools.current_preset_occurrence = 0;
+        s.tools.pending_preset_entry = None;
         s.tools.brush_changed();
     }
     Ok(json!({ "name": name, "width": tw, "height": th }))

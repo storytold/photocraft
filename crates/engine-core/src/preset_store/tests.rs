@@ -101,6 +101,74 @@ fn tip_decoder_rejects_garbage() {
 }
 
 #[test]
+fn duplicate_names_keep_their_factory_entry_and_panel_order_after_restart() {
+    let dir = TempDir::new("duplicate-order");
+    let (mut s, _) = session(&dir);
+    let name = s.tools.presets[0].name.clone();
+    let library = Arc::make_mut(&mut *s.tools.presets);
+    library.push(sampled("Marker", "G1", tip8(2, 2, 1)));
+    library.push(sampled(&name, "G2", tip8(2, 2, 2)));
+    library.push(sampled(&name, "G1", tip8(2, 2, 3)));
+    library.push(sampled(&name, "G2", tip8(2, 2, 4)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let (reopened, warnings) = session(&dir);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(reopened.tools.presets.as_slice(), s.tools.presets.as_slice());
+}
+
+#[test]
+fn oversize_panel_order_preserves_the_previous_library() {
+    let mem = MemBackend::default();
+    let mut s = crate::session();
+    s.attach_preset_store(open(Box::new(mem.clone())));
+    Arc::make_mut(&mut *s.tools.presets).push(sampled("Original", "G", tip8(2, 2, 1)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let files_before = mem.list().unwrap();
+    let oversized = "D".repeat(MAX_INDEX_BYTES as usize / 2);
+    Arc::make_mut(&mut *s.tools.presets).extend(["G", "Other"].map(|group| sampled(&oversized, group, tip8(2, 2, 2))));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert!(!s.preset_store_mut().unwrap().take_warnings().is_empty());
+    assert_eq!(mem.list().unwrap(), files_before);
+    assert_eq!(open(Box::new(mem)).presets.len(), 1);
+}
+
+#[test]
+fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
+    let mem = MemBackend::default();
+    let (first, second, third) = ("one", "two", "three");
+    let mut saved = crate::session();
+    saved.attach_preset_store(open(Box::new(mem.clone())));
+    Arc::make_mut(&mut *saved.tools.presets).extend([first, second, third].map(|group| sampled("D", group, tip8(2, 2, 1))));
+    saved.brush_presets_changed();
+    saved.sync_preset_store();
+
+    let mut live = crate::session();
+    Arc::make_mut(&mut *live.tools.presets).push(sampled("D", "", tip8(2, 2, 2)));
+    Arc::make_mut(&mut *live.tools.presets).push(sampled("D", first, tip8(2, 2, 3)));
+    live.tools.current_preset = Some("D".into());
+    live.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(live.tools.remembered_preset_entry(), Some((Some(String::new()), 0)));
+    let groups: Vec<_> = live.tools.presets.iter().filter(|p| p.name == "D").map(|p| p.group.as_str()).collect();
+    assert_eq!(groups, [first, second, third, "", first]);
+
+    mem.remove(&group_file_name(first)).unwrap();
+    for group in [second, first] {
+        let mut restored = crate::session();
+        restored.tools.current_preset = Some("D".into());
+        restored.tools.pending_preset_entry = Some((Some(group.into()), 0));
+        restored.attach_preset_store(open(Box::new(mem.clone())));
+        if group == second {
+            assert_eq!(restored.tools.remembered_preset_entry(), Some((Some(second.into()), 0)));
+        } else {
+            assert!(restored.tools.current_preset.is_none());
+        }
+    }
+}
+
+#[test]
 fn group_with_sampled_8_and_16_bit_tips_round_trips() {
     let dir = TempDir::new("roundtrip");
     let (mut s, w) = session(&dir);
