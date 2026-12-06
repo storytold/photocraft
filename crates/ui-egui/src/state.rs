@@ -486,7 +486,7 @@ pub struct UiState {
     #[serde(skip)]
     pub brush_curves_open: BTreeSet<&'static str>,
     /// Brushes panel: list or grid, zoom, collapsed groups and the search filter. Starts as a list.
-    #[serde(default = "brushes_list")]
+    #[serde(default = "brushes_list", deserialize_with = "crate::brush_panel::brushes::deserialize_state")]
     pub(crate) brushes_panel: Tracked<PresetState<BrushKey>>,
     /// Marquee options-bar mode: 0 new, 1 add, 2 subtract, 3 intersect (modifier keys override).
     #[serde(default)]
@@ -526,10 +526,14 @@ fn default_docking() -> std::sync::Arc<craft::behavior::dock::Workspace<String>>
     std::sync::Arc::new(crate::panels::registry::default_workspace())
 }
 
-/// The Brushes panel's state at start and for a saved state without one: the list view.
+/// The Brushes panel's state at start and for a saved state without one: the list view, with the
+/// four built-in groups collapsed (#17654). Existing saved settings keep their own toggled set.
 fn brushes_list() -> Tracked<PresetState<BrushKey>> {
     let mut state = PresetState::new();
     state.view = PresetView::List;
+    for group in photocraft_paint::presets::GROUPS {
+        state.toggled.insert(BrushKey::Folder { group: group.to_string(), folder: Vec::new() });
+    }
     Tracked::new(state)
 }
 

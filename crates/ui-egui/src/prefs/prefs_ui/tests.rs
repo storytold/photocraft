@@ -114,6 +114,36 @@ fn app_with_legacy_json(saved: &Value, version: Option<u32>) -> (Box<PhotocraftA
     (app, files)
 }
 
+#[test]
+fn fresh_settings_start_the_default_brush_groups_collapsed() {
+    use crate::panels::brush_panel::brushes::BrushKey;
+
+    let (app, _) = app_with_store();
+    for group in ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"] {
+        assert!(app.ui.brushes_panel.toggled.contains(&BrushKey::Folder { group: group.into(), folder: Vec::new() }), "{group}");
+    }
+}
+
+#[test]
+fn saved_brush_group_states_follow_the_renamed_groups() {
+    use crate::panels::brush_panel::brushes::BrushKey;
+
+    let group = |group: &str| BrushKey::Folder { group: group.into(), folder: Vec::new() };
+    let nested = |group: &str| BrushKey::Folder { group: group.into(), folder: vec!["Sketching".into()] };
+    let (mut app, files) = app_with_json(&json!({
+        "dialogs": {
+            "ui.brushesPanelOptions": { "toggled": [group("General"), group("Wet Media"), nested("Dry Media"), group("Custom")] }
+        }
+    }));
+    let toggled = std::collections::HashSet::from([group("General Brushes"), group("Wet Media Brushes"), nested("Dry Media Brushes"), group("Custom")]);
+    assert_eq!(app.ui.brushes_panel.toggled, toggled, "absent old toggles are expanded, and nested folders keep their state");
+    super::save::save_preferences(&mut app).unwrap();
+    assert_eq!(app_on(&files).ui.brushes_panel.toggled, toggled);
+    let saved: Value = toml::from_str(&saved_text(&files).unwrap()).unwrap();
+    let written: std::collections::HashSet<BrushKey> = serde_json::from_value(saved["dialogs"]["ui.brushesPanelOptions"]["toggled"].clone()).unwrap();
+    assert_eq!(written, toggled, "only current group keys are written to the settings file");
+}
+
 /// Writes the settings file as TOML, which has no null: nulls are left out.
 fn seed(files: &MemoryFiles, saved: &Value, version: Option<u32>) {
     fn strip_nulls(value: &mut Value) {
