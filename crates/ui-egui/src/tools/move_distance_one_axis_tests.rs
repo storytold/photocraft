@@ -88,6 +88,16 @@ fn command_hover(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f64, y: f64) -
     for shape in &h.output().shapes {
         collect(&shape.shape, &mut out);
     }
+    // A label's fill is several square-cornered rects that leave its corners out (#19847): a label is the union of the
+    // fill rects that touch.
+    let mut labels: Vec<egui::Rect> = Vec::new();
+    for part in out.labels {
+        match labels.iter_mut().find(|label| label.expand(0.01).intersects(part)) {
+            Some(label) => *label = label.union(part),
+            None => labels.push(part),
+        }
+    }
+    out.labels = labels;
     out
 }
 
