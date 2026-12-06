@@ -123,6 +123,58 @@ pub fn sponge(c: [f32; 3], amount: f32, saturate: bool, vibrance: bool) -> [f32;
     compress_gamut([l + (c[0] - l) * k, l + (c[1] - l) * k, l + (c[2] - l) * k], l)
 }
 
+/// The flow the Sponge's single-channel response was measured at (#13034).
+pub const SPONGE_SINGLE_CHANNEL_FLOW: f32 = 0.5;
+
+/// The reference's Saturate response on one grey channel at [`SPONGE_SINGLE_CHANNEL_FLOW`]: the
+/// change, in 8-bit levels, of each measured grey (#13034). Greys move away from 128, most in
+/// the lower and upper quarters, and black and white stay put.
+const SPONGE_SATURATE_GREY: [(f32, f32); 12] = [
+    (0.0, 0.0),
+    (32.0, -6.0),
+    (66.0, -7.0),
+    (96.0, -5.0),
+    (105.0, -4.0),
+    (128.0, 0.0),
+    (159.0, 5.0),
+    (180.0, 6.0),
+    (193.0, 6.0),
+    (197.0, 6.0),
+    (224.0, 5.0),
+    (255.0, 0.0),
+];
+
+/// Sponge of one grey channel (an 8-bit Grayscale document or a layer mask) by a dab of `coverage`
+/// (Flow times the tip's falloff), measured at Flow 50 % with Vibrance on (#13034). A grey has no
+/// saturation, so the reference changes its contrast around mid-grey instead: Desaturate moves
+/// it toward 128 by `1 − 0.2·coverage` of its distance, Saturate moves it away by the measured
+/// amounts, scaled by `coverage` (`SPONGE_SATURATE_GREY`, between the measured greys in a straight line).
+/// The result stays inside 0..1 and tones keep their order.
+///
+/// ```
+/// use photocraft_algo::retouch::sponge_single_channel;
+/// // Mid-grey stays, darker greys rise and lighter ones fall when desaturating.
+/// assert_eq!(sponge_single_channel(128.0 / 255.0, 0.5, false), 128.0 / 255.0);
+/// assert!(sponge_single_channel(0.2, 0.5, false) > 0.2);
+/// assert!(sponge_single_channel(0.8, 0.5, false) < 0.8);
+/// ```
+#[inline]
+pub fn sponge_single_channel(v: f32, coverage: f32, saturate: bool) -> f32 {
+    const MID: f32 = 128.0 / 255.0;
+    let k = coverage.clamp(0.0, 1.0);
+    if !(0.0..=1.0).contains(&v) || k <= 0.0 {
+        return v;
+    }
+    if !saturate {
+        return MID + (v - MID) * (1.0 - 0.2 * k);
+    }
+    let x = v * 255.0;
+    let i = SPONGE_SATURATE_GREY.partition_point(|&(g, _)| g <= x).clamp(1, SPONGE_SATURATE_GREY.len() - 1);
+    let ((x0, d0), (x1, d1)) = (SPONGE_SATURATE_GREY[i - 1], SPONGE_SATURATE_GREY[i]);
+    let delta = d0 + (d1 - d0) * ((x - x0) / (x1 - x0));
+    (v + delta / 255.0 * (k / SPONGE_SINGLE_CHANNEL_FLOW)).clamp(0.0, 1.0)
+}
+
 /// Compound a reference dab's gain, with closed forms for common spacings.
 #[inline]
 fn sponge_gain(gain: f32, steps: f32) -> f32 {
