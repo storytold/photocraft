@@ -4,8 +4,6 @@
 //! that crosses a tile edge paints the same as an untiled pass. Scatter is seeded, so the same
 //! stroke is replayable.
 
-#![allow(clippy::needless_range_loop)]
-
 /// Mixes the history-state index into dab scatter so two documents with different snapshots diverge.
 pub const RNG_SEED: u32 = 0xA7B1_57E0;
 
