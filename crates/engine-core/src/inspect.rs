@@ -26,6 +26,15 @@ pub fn session(s: &Session) -> Value {
     })
 }
 
+/// Inspect the indexed or active document without switching tabs. With no index and no active
+/// document, return the empty document and its session summary.
+pub fn document_at(s: &Session, index: Option<usize>) -> Result<Value, String> {
+    let Some(index) = index.or_else(|| s.active_index()) else {
+        return Ok(json!({"document": null, "session": session(s)}));
+    };
+    s.documents().get(index).map(|d| document(d)).ok_or_else(|| format!("no document at index {index}"))
+}
+
 pub fn document(d: &DocState) -> Value {
     document_with(d, false)
 }
