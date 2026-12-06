@@ -448,6 +448,46 @@ fn delete_group(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "deleted": before - s.tools.presets.len(), "count": s.tools.presets.len() }))
 }
 
+/// Append a user-owned copy of every built-in brush preset, keeping names and groups unique.
+fn append_defaults(s: &mut Session, _: &Value) -> Result<Value> {
+    let reserved_names = s.tools.presets.iter().map(|preset| preset.name.clone()).collect::<Vec<_>>();
+    let mut occupied_names = reserved_names;
+    let mut seen_names = Vec::<String>::new();
+    for preset in &mut s.tools.presets {
+        if seen_names.iter().any(|name| name.eq_ignore_ascii_case(&preset.name)) {
+            let unique = crate::presets::collisions::unique_name_from_names(&occupied_names, &preset.name);
+            preset.name = unique.clone();
+            occupied_names.push(unique);
+        }
+        seen_names.push(preset.name.clone());
+    }
+
+    let mut existing_names = s.tools.presets.iter().map(|preset| preset.name.clone()).collect::<Vec<_>>();
+    let mut group_names = s.tools.presets.iter().filter(|preset| !preset.group.is_empty()).map(|preset| preset.group.clone()).collect::<Vec<_>>();
+    let mut group_map = std::collections::BTreeMap::<String, String>::new();
+    let mut appended_groups = Vec::<String>::new();
+    let mut defaults = photocraft_paint::presets::builtin();
+
+    for preset in &mut defaults {
+        let original_group = preset.group.clone();
+        let group = group_map.entry(original_group.clone()).or_insert_with(|| {
+            let unique = crate::presets::collisions::unique_group_name_from_names(&group_names, &original_group);
+            group_names.push(unique.clone());
+            appended_groups.push(unique.clone());
+            unique
+        });
+        preset.group = group.clone();
+        preset.name = crate::presets::collisions::unique_name_from_names(&existing_names, &preset.name);
+        existing_names.push(preset.name.clone());
+        preset.builtin = false;
+    }
+
+    let added = defaults.len();
+    s.tools.presets.extend(defaults);
+    s.brush_presets_changed();
+    Ok(json!({ "added": added, "groups": appended_groups, "count": s.tools.presets.len() }))
+}
+
 macro_rules! spec {
     ($id:literal, $label:literal, $params:literal, $run:expr) => {
         CommandSpec { id: $id, label: $label, menu: &[], shortcut: None, params: $params, enabled: always, run: $run, journal: true }
@@ -457,6 +497,7 @@ macro_rules! spec {
 /// Brush preset organisation specs.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        spec!("brush.presets.appendDefaults", "Append Default Brushes", r##"{} → {added, groups, count}"##, append_defaults),
         spec!("brush.presets.rename", "Rename Brush", r##"{"name":string,"newName":string} → {name}"##, rename),
         spec!(
             "brush.presets.move",
@@ -488,6 +529,29 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_default_brushes_adds_unique_user_presets_and_groups() {
+        let mut s = Session::new();
+        let defaults = photocraft_paint::presets::builtin();
+        let before = s.tools.presets.len();
+        let result = s.execute("brush.presets.appendDefaults", json!({})).unwrap();
+
+        assert_eq!(result["added"].as_u64(), Some(defaults.len() as u64));
+        assert_eq!(result["count"].as_u64(), Some((before + defaults.len()) as u64));
+        let groups = result["groups"].as_array().expect("appended groups");
+        assert_eq!(groups.len(), photocraft_paint::presets::GROUPS.len());
+        assert!(groups.iter().all(|group| group.as_str().is_some_and(|name| name.ends_with(" 1"))));
+        let appended = &s.tools.presets[before..];
+        assert_eq!(appended.len(), defaults.len());
+        assert!(appended.iter().all(|preset| !preset.builtin));
+        assert!(appended.iter().any(|preset| preset.name == "Hard Round_1"));
+        assert!(appended.iter().all(|preset| groups.iter().any(|group| group.as_str() == Some(&preset.group))));
+
+        let second = s.execute("brush.presets.appendDefaults", json!({})).unwrap();
+        assert_eq!(second["added"].as_u64(), Some(defaults.len() as u64));
+        assert!(second["groups"].as_array().is_some_and(|groups| groups.iter().all(|group| group.as_str().is_some_and(|name| name.ends_with(" 2")))));
+    }
 
     fn names(s: &Session, g: &str) -> Vec<String> {
         s.tools.presets.iter().filter(|x| x.group == g).map(|x| x.name.clone()).collect()

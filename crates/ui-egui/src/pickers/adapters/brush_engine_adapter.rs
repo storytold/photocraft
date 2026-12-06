@@ -412,6 +412,7 @@ pub enum Action {
     NewPreset { group: String, folder: Vec<String>, index: usize },
     NewAtSelection { panel: String, selection: Option<crate::pickers::state::BrowserSelectionSnapshot> },
     NewNamed { panel: String, name: String, selection: Option<crate::pickers::state::BrowserSelectionSnapshot> },
+    AppendDefault,
     Import,
     ExportSelected(Vec<String>),
     CreateGroup { group: String, targets: Vec<crate::pickers::browser::selection::SelectionTarget> },
@@ -538,7 +539,7 @@ pub fn browser_actions_to_actions_for_panel(
             BrowserAction::CreateGroup(group) => Some(Action::CreateGroupInPanel {
                 panel: panel.to_owned(), group, targets: selection.map(|selection| selection.targets.clone()).unwrap_or_default(),
             }),
-            BrowserAction::AppendDefault => None,
+            BrowserAction::AppendDefault => Some(Action::AppendDefault),
             BrowserAction::Import => Some(Action::Import),
             BrowserAction::ExportSelected(keys) => Some(Action::ExportSelected(keys)),
             BrowserAction::ExportAll(_) => Some(Action::ExportSelected(presets.iter().map(|preset| preset.name.clone()).collect())),
@@ -689,6 +690,11 @@ pub fn apply(app: &mut PhotocraftApp, actions: Vec<Action>) {
             Action::NewNamed { panel, name, selection } => {
                 let destination = new_preset_destination(&app.session.tools.presets, &mut app.ui.presets_ui, &panel, selection.as_ref());
                 crate::brush_preset_dialog::open_at_panel_named(app, &panel, None, Some(destination), Some(&name));
+            }
+            Action::AppendDefault => {
+                let mut state = std::mem::take(&mut app.ui.presets_ui);
+                crate::brush_panel::append_default_brush_library(app, &mut state, "brushes");
+                app.ui.presets_ui = state;
             }
             Action::Import => {
                 if let Err(error) = crate::preset_files_ui::import_brushes(app)

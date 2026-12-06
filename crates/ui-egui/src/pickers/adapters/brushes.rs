@@ -154,6 +154,12 @@ fn brush_picker_card_size(view: &crate::pickers::state::BrushPickerView) -> egui
     let preview_gap = 8.0 * scale;
     const NAME_HEIGHT: f32 = 20.0;
     const NAME_GAP: f32 = 4.0;
+    const SIZE_HEIGHT: f32 = 14.0;
+    const SIZE_GAP: f32 = 3.0;
+    if view.show_tip && !view.show_stroke {
+        let height = tip_side + SIZE_GAP + SIZE_HEIGHT + if view.show_name { NAME_GAP + NAME_HEIGHT } else { 0.0 };
+        return egui::vec2(tip_side.max(88.0), height);
+    }
     let preview_width = match (view.show_tip, view.show_stroke) {
         (true, true) => tip_side + preview_gap + stroke_length,
         (true, false) => tip_side,
@@ -210,7 +216,7 @@ fn paint_brush_presentation(ui: &egui::Ui, rect: egui::Rect, preset: &BrushPrese
     let stroke_length = 128.0 * scale;
     let stroke_height = 32.0 * scale;
     const NAME_HEIGHT: f32 = 20.0;
-    let tip_rect = egui::Rect::from_min_size(rect.min, egui::vec2(tip_side, tip_side));
+    let tip_rect = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + tip_side * 0.5), egui::vec2(tip_side, tip_side));
     if view.show_tip {
         paint_brush_thumbnail(ui, tip_rect, preset);
     }
@@ -224,11 +230,11 @@ fn paint_brush_presentation(ui: &egui::Ui, rect: egui::Rect, preset: &BrushPrese
         }
     }
     if view.show_name {
-        let name_rect = if !view.show_tip && !view.show_stroke {
+        let name_rect = if view.show_tip && !view.show_stroke {
+            let size_height = 14.0;
+            egui::Rect::from_min_size(egui::pos2(rect.left(), tip_rect.bottom() + 3.0 + size_height + 4.0), egui::vec2(rect.width(), 20.0))
+        } else if !view.show_tip && !view.show_stroke {
             rect
-        } else if view.show_tip && !view.show_stroke {
-            let left = tip_rect.right() + 8.0 * scale;
-            egui::Rect::from_min_size(egui::pos2(left, rect.center().y - NAME_HEIGHT * 0.5), egui::vec2((rect.right() - left).max(0.0), NAME_HEIGHT))
         } else {
             // When a stroke is visible, put the name on its own row beneath both previews.
             egui::Rect::from_min_size(egui::pos2(rect.left(), rect.top() + rect.height() - NAME_HEIGHT), egui::vec2(rect.width(), NAME_HEIGHT))
@@ -239,6 +245,18 @@ fn paint_brush_presentation(ui: &egui::Ui, rect: egui::Rect, preset: &BrushPrese
             &preset.name,
             egui::FontId::proportional(11.5),
             tokens.text,
+        );
+    }
+    if view.show_tip && !view.show_stroke {
+        let size = format!("{:.0}", preset.brush.size);
+        let label = format!("{} {size} px", tl!("Size"));
+        let size_rect = egui::Rect::from_min_size(egui::pos2(rect.left(), tip_rect.bottom() + 3.0), egui::vec2(rect.width(), 14.0));
+        ui.painter().with_clip_rect(size_rect.intersect(ui.clip_rect())).text(
+            size_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(10.5),
+            tokens.text_dim,
         );
     }
 }

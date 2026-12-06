@@ -2,6 +2,39 @@ use super::super::brush_engine_adapter::{project_brush_browser, preview_identity
 use super::super::brush_engine_adapter::brush_item_move_action;
 use photocraft_engine::paint::BrushPreset;
 
+#[test]
+fn default_brush_cards_show_tip_and_size_without_a_stroke_preview() {
+    let view = crate::pickers::state::BrushPickerView::default();
+    assert!(view.show_tip);
+    assert!(!view.show_stroke);
+    assert!(view.show_name);
+
+    let size = super::brush_picker_card_size(&view);
+    assert!(size.y > 40.0 + 14.0, "card reserves rows below the tip for size and name: {size:?}");
+}
+
+#[test]
+fn append_default_browser_action_reaches_the_brush_adapter() {
+    let actions = super::browser_actions_to_actions_for_panel(
+        &[],
+        "brushes",
+        vec![crate::pickers::browser::asset_browser::BrowserAction::AppendDefault],
+        None,
+    );
+    assert_eq!(actions, [super::Action::AppendDefault]);
+}
+
+#[test]
+fn append_default_action_runs_the_engine_command_from_the_picker() {
+    let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let before = app.session.tools.presets.len();
+    super::apply(&mut app, vec![super::Action::AppendDefault]);
+
+    assert_eq!(app.session.tools.presets.len(), before + photocraft_engine::paint::presets::builtin().len());
+    assert!(app.session.tools.presets.iter().any(|preset| preset.group == "General 1"));
+    assert!(!app.ui.status_error);
+}
+
 fn preset(name: &str, group: &str, folder: &[&str]) -> BrushPreset {
     let mut preset = photocraft_engine::Session::new().tools.presets[0].clone();
     preset.name = name.into();

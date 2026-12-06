@@ -37,7 +37,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut b = before.clone();
     ui.horizontal(|ui| {
         ui.label(RichText::new(tl!("Size")).color(t.text_dim));
-        let slider_w = (ui.available_width() - 90.0).clamp(100.0, 260.0);
+        let slider_w = (ui.available_width() - 122.0).clamp(100.0, 260.0);
         let mut lv = b.size.max(1.0).ln();
         ui.add_sized(vec2(slider_w, 18.0), |ui: &mut egui::Ui| {
             let r = widgets::slider(ui, &mut lv, 0.0..=MAX_BRUSH_SIZE.ln(), None);
@@ -49,6 +49,12 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let mut s = b.size;
         if widgets::value_field(ui, &mut s, 1.0..=MAX_BRUSH_SIZE, "px", 74.0).changed() {
             b.size = s.round().clamp(1.0, MAX_BRUSH_SIZE);
+        }
+        if crate::icons::button(ui, "sliders-horizontal", 24.0, false, tl!("Brush Settings")).clicked()
+            && let Err(error) = crate::menus::invoke(app, ui.ctx(), "window.panel.brushSettings", serde_json::json!({}))
+        {
+            app.ui.status = error;
+            app.ui.status_error = true;
         }
     });
     commit_gesture(app, ui.ctx(), &before, &b);
@@ -69,17 +75,32 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         layout,
     );
     apply(app, acts);
-    ui.add_space(4.0);
-    widgets::hairline(ui);
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(crate::i18n::trn(crate::i18n::current(), app.session.tools.presets.len() as u64, "{n} preset", "{n} presets")).color(t.text_faint),
-        );
-    });
     // Forget previews of presets that no longer exist.
     let live_identities: std::collections::HashSet<String> = app.session.tools.presets.iter().map(preview_identity).collect();
     brush_preview::with_cache(ui.ctx(), |c| {
         c.retain(|slot| slot.split_once(':').is_none_or(|(_, identity)| live_identities.contains(identity)));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::PhotocraftApp;
+    use egui::vec2;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn brushes_tab_opens_brush_settings_and_hides_the_preset_count() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        let count_label = format!("{} presets", app.session.tools.presets.len());
+        let mut harness = Harness::builder().with_size(vec2(520.0, 620.0)).build_ui(|ui| super::show(&mut app, ui));
+        PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        harness.run_steps(3);
+
+        assert!(harness.query_by_label("Brush Settings").is_some());
+        assert!(harness.query_by_label(&count_label).is_none());
+        harness.get_by_label("Brush Settings").click();
+        harness.run_steps(2);
+        drop(harness);
+        assert!(app.ui.panels.brush_settings, "the button opens the Brush Settings panel");
+    }
 }

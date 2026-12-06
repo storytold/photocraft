@@ -281,7 +281,7 @@ pub struct BrushPickerView {
 
 impl Default for BrushPickerView {
     fn default() -> Self {
-        Self { show_name: true, show_stroke: true, show_tip: true, scale: 1.0 }
+        Self { show_name: true, show_stroke: false, show_tip: true, scale: 1.0 }
     }
 }
 
