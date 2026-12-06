@@ -189,3 +189,19 @@ fn the_other_selection_tools_keep_their_menus() {
         }
     }
 }
+
+/// #13058: Grow and Similar chosen from the wand menu run as every menu command does, so the command palette lists
+/// them among the recent commands, most recent first.
+#[test]
+fn grow_and_similar_from_the_wand_menu_are_recent_commands() {
+    use craft::ui::runtime::commands::CommandRef;
+    let mut app = app();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 48})).unwrap();
+    assert!(app.ui.palette.recents.is_empty(), "setup went through the engine, not a menu");
+    for command in ["select.grow", "select.similar"] {
+        open_wand(&mut app);
+        pick(&mut app, command);
+        assert_eq!(app.ui.palette.recents.first(), Some(&CommandRef::new(command)), "{command} is the most recent command");
+    }
+    assert!(app.ui.palette.recents.contains(&CommandRef::new("select.grow")), "the earlier one stays listed");
+}
