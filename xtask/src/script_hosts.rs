@@ -206,6 +206,10 @@ fn test_module_end(structure: &[char], at: usize) -> Option<usize> {
         return None;
     }
     k = skip_space(k + 3);
+    // A raw identifier, such as `mod r#tests`.
+    if starts(structure, k, "r#") {
+        k += 2;
+    }
     while word(structure.get(k).copied()) {
         k += 1;
     }
@@ -363,6 +367,12 @@ mod tests {
         assert!(scan(source).is_empty(), "{:?}", scan(source));
         // Comment markers inside a string are not comments.
         assert_eq!(scan(r#"fn f() { run("// x", "powershell"); }"#), [(1, "powershell")]);
+    }
+
+    #[test]
+    fn a_test_module_with_a_raw_identifier_name_passes() {
+        let source = "#[cfg(test)]\nmod r#tests {\n    fn helper() { Command::new(\"powershell\"); }\n}\nfn later() { Command::new(\"pwsh\"); }\n";
+        assert_eq!(scan(source), [(5, "pwsh")]);
     }
 
     #[test]
