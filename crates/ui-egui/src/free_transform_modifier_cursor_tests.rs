@@ -31,24 +31,24 @@ fn cursor(app: &PhotocraftApp) -> Option<Cursor> {
     craft::ui::runtime::cursor::current(app.ctx())
 }
 
-fn distort(c: Option<Cursor>) -> bool {
+fn distort(c: &Option<Cursor>) -> bool {
     matches!(c, Some(Cursor::Painted(PaintedCursor::Distort { .. })))
 }
 
-fn skew(c: Option<Cursor>) -> bool {
+fn skew(c: &Option<Cursor>) -> bool {
     matches!(c, Some(Cursor::Painted(PaintedCursor::Skew { .. })))
 }
 
 #[test]
 fn ctrl_over_a_corner_shows_distort_and_over_an_edge_shows_skew_with_a_still_pointer() {
-    for (at, check, name) in [([100.0, 100.0], distort as fn(Option<Cursor>) -> bool, "corner"), ([200.0, 100.0], skew, "edge")] {
+    for (at, check, name) in [([100.0, 100.0], distort as fn(&Option<Cursor>) -> bool, "corner"), ([200.0, 100.0], skew, "edge")] {
         let mut app = transforming();
         testing::move_to(&mut app, at, Modifiers::NONE);
         let plain = cursor(&app);
-        assert!(!check(plain), "{name}: no modifier, no distort/skew cursor: {plain:?}");
+        assert!(!check(&plain), "{name}: no modifier, no distort/skew cursor: {plain:?}");
         testing::modifiers(&mut app, Modifiers::COMMAND);
         let held = cursor(&app);
-        assert!(check(held), "{name}: Ctrl/Cmd down with a still pointer: {held:?}");
+        assert!(check(&held), "{name}: Ctrl/Cmd down with a still pointer: {held:?}");
         testing::modifiers(&mut app, Modifiers::NONE);
         assert_eq!(cursor(&app), plain, "{name}: Ctrl/Cmd up brings the plain cursor back");
     }
@@ -60,5 +60,5 @@ fn ctrl_held_while_moving_onto_a_corner_shows_distort() {
     testing::move_to(&mut app, [150.0, 150.0], Modifiers::COMMAND);
     testing::move_to(&mut app, [100.0, 100.0], Modifiers::COMMAND);
     let c = cursor(&app);
-    assert!(distort(c), "{c:?}");
+    assert!(distort(&c), "{c:?}");
 }

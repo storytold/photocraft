@@ -973,9 +973,9 @@ mod transform_drag_start_tests;
 #[cfg(test)]
 mod artboard_from_group_label_tests;
 #[cfg(test)]
-mod free_transform_points_one_anchor_tests;
-#[cfg(test)]
 mod free_transform_modifier_cursor_tests;
+#[cfg(test)]
+mod free_transform_points_one_anchor_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
