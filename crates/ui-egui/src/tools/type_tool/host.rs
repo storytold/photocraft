@@ -120,6 +120,15 @@ fn line_chars<'t>(text: &'t str, bytes: &Range<usize>) -> (&'t str, Range<usize>
 }
 
 impl TextEditorHost for LayerHost<'_> {
+    fn plain_page_keys_move_caret(&self) -> bool {
+        // Only point type was measured; paragraph text keeps the shared editor's paging.
+        self.app
+            .session
+            .active()
+            .and_then(|st| text_layer(&st.doc, self.layer))
+            .is_none_or(|text| !matches!(text.shape, photocraft_doc::text::TextShape::Point))
+    }
+
     fn text(&self) -> &str {
         self.app.session.active().and_then(|st| text_layer(&st.doc, self.layer)).map_or("", |t| t.text.as_str())
     }
@@ -323,3 +332,7 @@ pub(crate) fn type_text(app: &mut PhotocraftApp, s: &str) {
 #[cfg(test)]
 #[path = "leading_baseline_step_tests.rs"]
 mod leading_baseline_step_tests;
+
+#[cfg(test)]
+#[path = "page_keys_caret_tests.rs"]
+mod page_keys_caret_tests;
