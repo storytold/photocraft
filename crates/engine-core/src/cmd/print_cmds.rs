@@ -625,6 +625,18 @@ pub struct Marks {
 pub struct PageStyle {
     /// Functions › Border: the width in points of a black frame centred on the image edge. 0 = none.
     pub border: f64,
+    /// Functions › Background: the colour of the paper around the image. `None` = white.
+    pub background: Option<[u8; 3]>,
+}
+
+/// `#rrggbb` as its three bytes.
+fn parse_hex_color(s: &str) -> Option<[u8; 3]> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
 /// The widest Border `file.print` takes, in inches (the reference application's 0.150 in; its
@@ -796,7 +808,13 @@ pub fn print_pdf(page: &PrintPage) -> Vec<u8> {
         .as_bytes(),
     );
     // An explicit white page, so every viewer (and rasteriser) shows paper, not transparency.
-    let mut content = format!("q 1 g 0 0 {pw:.2} {ph:.2} re f Q\n");
+    let mut content = match page.style.background {
+        Some([r, g, b]) => {
+            let c = |v: u8| f64::from(v) / 255.0;
+            format!("q {:.4} {:.4} {:.4} rg 0 0 {pw:.2} {ph:.2} re f Q\n", c(r), c(g), c(b))
+        }
+        None => format!("q 1 g 0 0 {pw:.2} {ph:.2} re f Q\n"),
+    };
     if page.emulsion_down {
         content.push_str(&format!("q -1 0 0 1 {pw:.2} 0 cm\n"));
     }
@@ -995,6 +1013,14 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
                 * 72.0
         }
     };
+    // Background as `#rrggbb`; white (the default) is the unpainted-paper page.
+    let background = match p.get("backgroundColor") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let c = v.as_str().and_then(parse_hex_color).ok_or_else(|| bad(cmd, "backgroundColor is a colour as #rrggbb"))?;
+            (c != [255; 3]).then_some(c)
+        }
+    };
     let has_marks = marks.corner_crop || marks.center_crop || marks.registration;
     // Scale to Fit Media fits the driver's printable area when it is known (the whole sheet for
     // borderless paper); marks keep their inset inside it. Without one (CUPS, PDF), the paper
@@ -1056,7 +1082,7 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
     if ![pw, ph, x, y, w, h, scale].into_iter().all(|v| v.is_finite() && v.abs() <= 1.0e9) || w <= 0.0 || h <= 0.0 {
         return Err(bad(cmd, "print layout must have finite geometry within 1000000000 points and positive image dimensions"));
     }
-    Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down, style: PageStyle { border } })
+    Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down, style: PageStyle { border, background } })
 }
 
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
@@ -1333,6 +1359,8 @@ fn dll_loads(dll: &std::path::Path) -> bool {
 fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
     matches!(page.image.channels, 1 | 3)
         && (page.image.icc.is_none() || matches!(handling, "photocraftManages" | "photoshopManages" | "noColorManagement"))
+        // The GDI route has no filled shape, so a painted background takes the PDF route.
+        && page.style.background.is_none()
         && page.description.as_deref().is_none_or(str::is_empty)
         && page.label.as_deref().is_none_or(str::is_empty)
 }
@@ -1885,7 +1913,7 @@ pub fn specs() -> Vec<CommandSpec> {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: $sc, params: $params, enabled: $enabled, journal: true, run: $run }
         };
     }
-    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"border":in=0 (Functions › Border: a black frame this wide, 0 to 0.15, centred on the image edge),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
+    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"backgroundColor":"#rrggbb"="#ffffff" (Functions › Background: the colour of the paper around the image; a native Windows print with another colour goes through the PDF route),"border":in=0 (Functions › Border: a black frame this wide, 0 to 0.15, centred on the image edge),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
@@ -1983,3 +2011,7 @@ mod label_text_tests;
 #[cfg(test)]
 #[path = "print_cmds/border_tests.rs"]
 mod border_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/background_color_tests.rs"]
+mod background_color_tests;
