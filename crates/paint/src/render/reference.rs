@@ -69,7 +69,9 @@ impl BrushContext {
                 let (mut val, rn) = match mips {
                     // Block: the whole-pixel square, hard (the Eraser's Block mode).
                     _ if aliased && b.square => {
-                        if dx.abs() >= r || dy.abs() >= r {
+                        let [bx0, by0, bx1, by1] = block_square(d.center.x, d.center.y, 2.0 * d.radius);
+                        let (px, py) = (f64::from(x), f64::from(y));
+                        if px < bx0 || px >= bx1 || py < by0 || py >= by1 {
                             continue;
                         }
                         (1.0, 0.0)
