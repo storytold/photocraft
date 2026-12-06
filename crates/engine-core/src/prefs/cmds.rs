@@ -15,6 +15,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "contentAwareMove.noPixelsSelected",
     "contentAwareFill.customSampling",
     "quickMask.noPixelsSelected",
+    "ellipseMarquee.noPixelsSelected",
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",

@@ -113,7 +113,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     doc.selection = has_on_canvas_pixels.then_some(combined);
                     Ok(())
                 })?;
-                if ellipse && s.active().is_some_and(|st| st.doc.selection.as_ref().is_some_and(|mask| no_pixels_above_half(mask, st.doc.bounds()))) {
+                // Empty and nonempty weak selections are distinct automation outcomes.
+                if ellipse && s.active().is_some_and(|st| st.doc.selection.is_none()) {
+                    Ok(serde_json::json!({"noPixels": true}))
+                } else if ellipse && s.active().is_some_and(|st| st.doc.selection.as_ref().is_some_and(|mask| no_pixels_above_half(mask, st.doc.bounds()))) {
                     Ok(serde_json::json!({"noPixelsAbove50Percent": true}))
                 } else {
                     Ok(Value::Null)

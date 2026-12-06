@@ -751,9 +751,12 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
                 _ => {}
             }
             match app.run("select.rect", params) {
+                Ok(reply) if ellipse && reply.get("noPixels").and_then(Value::as_bool) == Some(true) => {
+                    // Empty drags keep their committed History state and independent suppression.
+                    let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "ellipseMarquee.noPixelsSelected");
+                }
                 Ok(reply) if ellipse && reply.get("noPixelsAbove50Percent").and_then(Value::as_bool) == Some(true) => {
-                    // The engine checks the final combined mask once; the warning keeps both
-                    // that selection and its already committed History state.
+                    // A nonempty weak mask keeps main's separate, unsuppressed warning.
                     crate::dialogs::alerts::alert(app, tl!("No pixels are more than 50% selected. The selection edges will not be visible."));
                 }
                 Err(error) => {
@@ -785,6 +788,10 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
         _ => {}
     }
 }
+
+#[cfg(test)]
+#[path = "../../marquee_no_pixels_warning_tests.rs"]
+mod marquee_no_pixels_warning_tests;
 
 #[cfg(test)]
 #[path = "../../marquee_half_selected_warning_tests.rs"]
