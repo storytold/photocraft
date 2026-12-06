@@ -66,8 +66,10 @@ fn indexed_clear_still_clears() {
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
     s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": true})).unwrap();
-    // Promote off the Background so Clear can write transparency.
-    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+    // Promoting the Background is refused in Indexed (and conversion flattens), so Clear gets a new
+    // layer above it, filled blue, and can write transparency there.
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
     let before = rgba(&s, 20, 10);
     assert!(before[2] > 0.9, "setup is blue: {before:?}");
     s.execute("paint.stroke", json!({"points": [[4, 10], [36, 10]], "size": 8, "mode": "clear", "brush": {"hardness": 1.0, "smoothing": {"amount": 0.0}}}))
