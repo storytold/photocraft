@@ -431,25 +431,29 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.prefs_rt.selected_tool = Some(app.ui.tool);
     app.prefs_rt.group_tools = Some(app.ui.group_tools.clone());
     let mut saved = app.session.prefs().tool_options.clone();
-    upgrade(&mut saved);
-    if let Some(saved) = saved.as_object_mut()
-        && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
-    {
-        forget_reference_point(saved);
-        for (k, v) in saved.iter() {
-            let Some(old) = cur.get(k).cloned() else { continue };
-            cur.insert(k.clone(), v.clone());
-            if !reads_back(&cur, k) {
-                log::warn!("Preferences: ignoring the remembered tool option `{k}`: {v}");
-                cur.insert(k.clone(), old);
+    if !saved.is_null() {
+        upgrade(&mut saved);
+        if let Some(saved) = saved.as_object_mut() {
+            forget_reference_point(saved);
+            if !saved.is_empty()
+                && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
+            {
+                for (k, v) in saved {
+                    let Some(old) = cur.get(k).cloned() else { continue };
+                    cur.insert(k.clone(), v.clone());
+                    if !reads_back(&cur, k) {
+                        log::warn!("Preferences: ignoring the remembered tool option `{k}`: {v}");
+                        cur.insert(k.clone(), old);
+                    }
+                }
+                if let Ok(mut o) = serde_json::from_value(Value::Object(cur)) {
+                    sanitize(&mut o);
+                    *app.ui.tool_options = o;
+                }
             }
+        } else {
+            log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
         }
-        if let Ok(mut o) = serde_json::from_value(Value::Object(cur)) {
-            sanitize(&mut o);
-            *app.ui.tool_options = o;
-        }
-    } else if !saved.is_null() {
-        log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
     }
     app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
     restore_colors(app);

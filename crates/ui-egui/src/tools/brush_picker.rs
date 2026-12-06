@@ -383,6 +383,10 @@ fn default_settings() -> BrushPickerSettings {
 /// framework clamps the scale and turns the parts on when none is.
 pub fn restore(app: &mut PhotocraftApp) {
     let mut saved = app.session.prefs().brush_picker.clone();
+    if saved.is_null() {
+        app.ui.brush_picker_state.restore(&default_settings());
+        return;
+    }
     crate::tool_memory::upgrade_picker_view(&mut saved);
     let mut merged = serde_json::to_value(default_settings()).unwrap_or(Value::Null);
     if let (Some(base), Some(over)) = (merged.as_object_mut(), saved.as_object()) {
