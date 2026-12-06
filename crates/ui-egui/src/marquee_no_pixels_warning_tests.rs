@@ -24,6 +24,8 @@ fn app(depth: u32) -> Box<PhotocraftApp> {
     app.ui.tool = Tool::EllipseMarquee;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
+    // The image task bar sits below this tiny document, over the off-document gesture.
+    app.ui.panels.context_task_bar = false;
     app.ui.views[0].zoom = 1.0;
     app.ui.views[0].center = [32.0, 32.0];
     app.ui.views[0].clear_pending();
@@ -70,6 +72,7 @@ fn drag(app: &mut PhotocraftApp, width: f64, height: f64, mods: Modifiers) {
 /// even before the independent one-pixel geometry correction.
 fn empty_drag(app: &mut PhotocraftApp, width: f64, height: f64, mods: Modifiers) {
     crate::canvas::testing::shown(app);
+    assert!(!crate::tools::place_action_bar::eligible(app), "the contextual bar cannot capture this gesture");
     let view = crate::canvas::testing::view(app).unwrap();
     for at in [Point::new(100.1, 100.1), Point::new(115.1, 115.1), Point::new(100.1 + width, 100.1 + height)] {
         assert!(view.rect.contains(view.to_screen(at)), "off-document input remains inside the actual canvas body");
