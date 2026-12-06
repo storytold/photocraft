@@ -10,7 +10,9 @@ build = "build.rs"
 default = ["gpu"]
 # Open HEIC/HEIF photos (the optional craft-heif crate). Not default so distributors choose
 # it; official builds (CI, packaging/, release) build with `--features heif`.
-heif = ["photocraft-codecs/heif"]
+heif = ["photocraft-io/heif"]
+# Same write-only capability as the desktop Export As dialog.
+avif = ["craft/file-formats-avif"]
 # Optional native GPU rendering backend, enabled by default in native CLI builds.
 gpu = ["photocraft-automation/gpu"]
 

@@ -29,6 +29,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+craft_wingman::host! {
 mod app_dirs;
 mod app_icon;
 #[cfg(target_os = "macos")]
@@ -1457,3 +1458,4 @@ mod refusal_dialog_tests {
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
     }
 }
+} // wingman:host

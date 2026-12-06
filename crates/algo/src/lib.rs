@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+craft_wingman::host! {
 pub mod art_history;
 mod artistic;
 mod artistic_fx;
@@ -1791,3 +1792,4 @@ mod selected_alpha_tests {
 mod paint_bucket_alpha_edge_tests;
 #[cfg(test)]
 mod paint_bucket_transparent_seed_tests;
+} // wingman:host
