@@ -106,11 +106,11 @@ pub(crate) fn strips<'a>(app: &PhotocraftApp, host: CanvasHost, zero: &'a mut Po
 /// canvas takes the pointer; another tile or window shows them as they are. Returns the guides' output, which
 /// `canvas_tool_menu::run` reads for the guide menu.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost, ruler: Option<GuideDrag>) -> Option<GuidesOutput> {
-    let doc = app.session.documents().get(host.idx).map(|state| state.doc.clone())?;
+    let doc = &app.session.documents().get(host.idx)?.doc;
     let primary = app.session.active_index() == Some(host.idx);
     let content = ui.max_rect();
     let prefs = app.session.prefs();
-    let g = prefs.guides_grid_and_slices.clone();
+    let g = &prefs.guides_grid_and_slices;
     let ppi = prefs.units_and_rulers.point_size.per_inch();
     let (w, h) = (f64::from(doc.size.width), f64::from(doc.size.height));
     let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
@@ -118,7 +118,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
 
     if app.ui.extras.grid {
         let preview = crate::prefs_ui::overlay_preview(app);
-        let grid = preview.as_ref().unwrap_or(&g);
+        let grid = preview.as_ref().unwrap_or(g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
         let [r, gr, b] = pref_rgb(&grid.grid_color, [140, 140, 140]);
         CanvasGrid::new("Grid")
@@ -133,14 +133,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
 
     // New Guide's edit preview, else Guide Layout's, else the document's guides. Guides show while a preview is open
     // even with View › Show › Guides off; a preview only draws.
-    let edit_preview = crate::new_guide_ui::edit_preview(app, &doc).cloned();
-    let layout_preview = crate::guide_layout_ui::preview(app, &doc);
+    let edit_preview = crate::new_guide_ui::edit_preview(app, doc);
+    let layout_preview = crate::guide_layout_ui::preview(app, doc);
     let previewing = edit_preview.is_some() || layout_preview.is_some();
     let preference = pref_rgb(&g.guide_color, [74, 255, 255]);
-    let (list, color) = match (&edit_preview, &layout_preview) {
-        (Some(list), _) => (list.clone(), preference),
-        (None, Some((list, c))) => (list.clone(), [c.r(), c.g(), c.b()]),
-        (None, None) => (doc.guides.clone(), preference),
+    let (list, color) = match (edit_preview, layout_preview.as_ref()) {
+        (Some(list), _) => (list, preference),
+        (None, Some((list, c))) => (list, [c.r(), c.g(), c.b()]),
+        (None, None) => (&doc.guides, preference),
     };
     // Canvas guides follow View › Show › Canvas Guides (and Extras). Guides masters that flag (#18533), and the
     // same gate decides whether guides take clicks and snap.
@@ -149,7 +149,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     if !visible && !previewing && ruler.is_none() {
         return None;
     }
-    let shown = guides_of(&list, color, guide_line(g.guide_style), app.ui.extras.lock_guides);
+    let shown = guides_of(list, color, guide_line(g.guide_style), app.ui.extras.lock_guides);
     // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
     let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
         let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
