@@ -556,12 +556,18 @@ mod tests {
         app.run("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
         app.ui.tool = Tool::ContentAwareMove;
         app.ui.tool_options.cam_transform_on_drop = true;
+        // The pointer helper renders frames. Hold their clock until the test advances the preview.
+        crate::canvas::testing::still_clock(&mut app);
         // The translated bounds reach (127, 0), but the ellipse leaves its bottom-left corner
         // empty. The bounds check passes; the worker's selected-pixel check rejects the drop.
         crate::cam_no_pixels_alert_tests::drag(&mut app, &[[106.0, 32.0], [137.0, -9.0]]);
         assert_eq!(wanted(&mut app).expect("the transform box is active")["offset"], json!([31, -41]));
-        assert!(step(&mut app, 0.0).is_none());
-        let now = SETTLE_MS + 1.0;
+        let released = app.ctx().input(|input| input.time);
+        assert!(step(&mut app, released * 1000.0).is_none());
+        let preview = app.cam_preview.as_ref().unwrap();
+        assert!(preview.live.settling(released, SETTLE_S), "the preview starts settling at the canvas time");
+        assert!(preview.running.is_none(), "the worker waits for the preview to settle");
+        let now = released * 1000.0 + SETTLE_MS + 1.0;
         assert!(step(&mut app, now).is_none());
         assert!(app.cam_preview.as_ref().unwrap().running.is_some(), "the landing check must run on a worker");
         assert_failed_preview_is_not_retried(&mut app, now);
