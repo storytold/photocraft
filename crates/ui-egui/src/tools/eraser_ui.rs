@@ -19,6 +19,8 @@ use super::option_cells;
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
+const HISTORY_CANVAS_MISMATCH: &str = "Erase to History is unavailable because the canvas and history source have different sizes.";
+
 fn report(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r {
         app.ui.status = e;
@@ -55,6 +57,7 @@ fn alert_text(message: &str) -> &str {
         MAGIC_ERASER_BITMAP_ERROR => {
             tl!("Could not use the magic eraser because it does not work with Bitmap images (convert image to Grayscale mode to edit).")
         }
+        HISTORY_CANVAS_MISMATCH => tl!("Erase to History is unavailable because the canvas and history source have different sizes."),
         other => tl!(other),
     }
 }
@@ -121,8 +124,23 @@ pub(crate) fn background_eraser_params(app: &PhotocraftApp, points: &[[f64; 3]])
 
 /// The tool a drag with `tool` runs as: the History Brush for an Eraser that erases to history. ⌥
 /// at the press reverses the option for that stroke, as in Photoshop.
-pub fn drag_tool(app: &PhotocraftApp, tool: Tool, alt: bool) -> Tool {
-    if tool == Tool::Eraser && app.ui.tool_options.erase_to_history != alt { Tool::HistoryBrush } else { tool }
+pub fn drag_tool(app: &mut PhotocraftApp, tool: Tool, alt: bool, shift: bool) -> Option<Tool> {
+    // Shift lines, selections and non-pixel targets were not measured; keep their original route.
+    if tool == Tool::Eraser && !shift && !history_available(app) {
+        if alt {
+            refuse(app, HISTORY_CANVAS_MISMATCH);
+            return None;
+        }
+        return Some(Tool::Eraser);
+    }
+    Some(if tool == Tool::Eraser && app.ui.tool_options.erase_to_history != alt { Tool::HistoryBrush } else { tool })
+}
+
+/// The measured Erase to History availability on layer pixels without a selection. This does
+/// not alter the saved flag, so Undo, a same-size rotation or a DPI-only change restores it.
+pub(crate) fn history_available(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return true };
+    st.doc.selection.is_some() || crate::canvas::paint_target(app).as_str() != Some("pixels") || !photocraft_engine::history_source::canvas_size_mismatch(st)
 }
 
 /// Whether `tool` is the Eraser in Pencil mode: it erases hard, aliased pixels through
