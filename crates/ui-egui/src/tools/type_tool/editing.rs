@@ -89,9 +89,8 @@ pub fn edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64) -> 
 }
 
 /// Alt+←/→: kern the pair before the caret by `by` (1/1000 em). No pair (caret at a text or line
-/// edge): nothing happens, like Photoshop. One history step per press: the press takes a fresh
-/// key of its own ([`session_step_key`]) rather than no key, so it stays its own state and still
-/// says which session opened it (#12050).
+/// edge): nothing happens, like Photoshop. The press joins the typing session's history state with
+/// the typing and the size and metric keys, as in the reference application (#17904).
 pub(super) fn kern_pair(app: &mut PhotocraftApp, id: LayerId, caret: usize, by: f32) {
     let Some(text) = current_text(app, id) else { return };
     let before = caret.checked_sub(1).and_then(|i| text.chars().nth(i));
@@ -102,7 +101,7 @@ pub(super) fn kern_pair(app: &mut PhotocraftApp, id: LayerId, caret: usize, by: 
     crate::type_transform::finish(app);
     let mut p = json!({"layer": id.0, "kernPair": {"at": caret, "by": by}});
     if let Some(session) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()) {
-        p["coalesce"] = json!(session_step_key(app, &session));
+        p["coalesce"] = json!(session);
     }
     let _ = app.run("type.edit", p);
 }
@@ -162,13 +161,15 @@ fn format_range(app: &PhotocraftApp, ed: &TextEdit) -> Option<(usize, usize)> {
     (a < b || n == 0).then_some((a, b))
 }
 
-/// One `type.setStyle` step on the edited layer's `range`, kept apart from the typing session's
-/// coalesced edit so Undo takes back one key press at a time (as with kerning).
-fn set_style(app: &mut PhotocraftApp, ed: &TextEdit, range: (usize, usize), mut p: serde_json::Value) {
+/// One `type.setStyle` step on the edited layer's `range`. The ⇧⌘ character toggles (`own_step`)
+/// are one history step per press: each takes a fresh key of its own ([`session_step_key`]). The ⌥
+/// metric steps share the typing session's state with the typing and the size keys, as in the
+/// reference application (#17904).
+fn set_style(app: &mut PhotocraftApp, ed: &TextEdit, range: (usize, usize), mut p: serde_json::Value, own_step: bool) {
     crate::type_transform::finish(app);
     p["layer"] = json!(ed.layer);
     p["range"] = json!([range.0, range.1]);
-    p["coalesce"] = json!(session_step_key(app, &ed.session));
+    p["coalesce"] = json!(if own_step { session_step_key(app, &ed.session) } else { ed.session.clone() });
     if let Err(e) = app.run("type.setStyle", p) {
         app.ui.status = e;
         app.ui.status_error = true;
@@ -185,7 +186,7 @@ pub(crate) fn toggle_char_style(app: &mut PhotocraftApp, which: CharToggle) {
     };
     let on = !styles.iter().all(|st| char_on(which, st));
     let Some((key, value)) = char_param(which, on) else { return };
-    set_style(app, &ed, range, json!({ key: value }));
+    set_style(app, &ed, range, json!({ key: value }), true);
 }
 
 /// ⌥↑/↓ leading, ⇧⌥↑/↓ baseline shift and ⌥←/→ tracking: steps every selected character from its
@@ -201,7 +202,7 @@ pub(crate) fn step_char_metric(app: &mut PhotocraftApp, key: &str, by: f32) {
         return;
     };
     // Leading steps in the points the Character panel shows for a scaled layer.
-    set_style(app, &ed, range, json!({ key: by, "metricsAsShown": key == "leadingBy" }));
+    set_style(app, &ed, range, json!({ key: by, "metricsAsShown": key == "leadingBy" }), false);
 }
 
 /// The plain ⇧⌥↑/↓ step the editor sends for a selection, in points.
@@ -251,7 +252,7 @@ pub(crate) fn toggle_hyphenate(app: &mut PhotocraftApp) {
         }
     }
     let on = !(any && all);
-    set_style(app, &ed, (a, b), json!({ "hyphenate": on }));
+    set_style(app, &ed, (a, b), json!({ "hyphenate": on }), true);
 }
 
 /// End the editing session. A new layer left empty is deleted; a new layer is named after its text.
@@ -266,17 +267,16 @@ pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
     commit_ending(app, true);
 }
 
-/// The commit a Layers panel row click makes before it selects `selected` (#5584): a click on
-/// another layer's row is a layer switch (#6483), so an unchanged session records nothing (#12050);
-/// a click on the edited layer's own row ends the edit like any other commit. A multi-row selection
-/// names all its rows, so it is a switch too unless the edited layer is one of them.
+/// A Layers panel row click commits the edit before selecting the row (#19595), whether or not
+/// it was the edited layer. A multi-row selection still behaves as a layer switch when it leaves
+/// the edited layer out.
 pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64]) {
-    let switches = app.ui.text_edit.as_ref().is_some_and(|ed| !selected.is_empty() && !selected.contains(&ed.layer));
+    let switches = selected.len() > 1 && app.ui.text_edit.as_ref().is_some_and(|ed| !selected.contains(&ed.layer));
     commit_ending(app, !switches);
 }
 
 /// [`commit_with`]'s body. `by_user`: the user ended the edit (a commit gesture), rather than a
-/// switch to another layer or document taking the work over, which records nothing for an
+/// layer or document change that takes the work over implicitly and records nothing for an
 /// unchanged session (#12050).
 fn commit_ending(app: &mut PhotocraftApp, by_user: bool) {
     app.ui.type_insertion_style = None;
@@ -317,6 +317,25 @@ pub(super) fn edit_home(app: &PhotocraftApp, ed: &TextEdit) -> Option<usize> {
     }
 }
 
+/// A horizontal point edit in a mode that uses the Type Mask look for ordinary Type.
+pub(crate) fn special_mode_mask_layer(app: &PhotocraftApp, document: usize) -> Option<LayerId> {
+    let ed = app.ui.text_edit.as_ref()?;
+    if ed.mask || !ed.created || app.session.active_index() != Some(document) || edit_home(app, ed) != Some(document) {
+        return None;
+    }
+    let doc = &app.session.documents().get(document)?.doc;
+    let id = LayerId(ed.layer);
+    let text = text_layer(doc, id)?;
+    use photocraft_doc::{
+        ColorMode,
+        text::{Orientation, TextShape},
+    };
+    (matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel)
+        && text.orientation == Orientation::Horizontal
+        && matches!(text.shape, TextShape::Point))
+    .then_some(id)
+}
+
 /// [`commit_with`] in the active document, which is the edit's own.
 fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     // Read before the tool and the layer move on below: #12050 measures the commits the user
@@ -350,10 +369,8 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         return;
     }
     // #12041: an Indexed Color or Bitmap document has no type layer to keep. The session's working
-    // layer is still edited and shown while typing, as the reference application shows it, and the
-    // commit makes what a Type Mask tool's commit makes: the glyphs become the selection and the
-    // layer goes, in the typing session's one history step - which keeps the "New Type Layer" name
-    // it was opened with, as Photoshop's state there is named.
+    // layer remains available to the editor while typing. The commit turns the glyphs into the
+    // selection and removes that layer in the typing session's one "New Type Layer" history step.
     // `photocraft_engine::type_cmds::commits_as_selection` holds the ticket's scope - the two modes
     // and the measured horizontal point text - and why the check belongs to the commit and not to
     // the `type.create` command. Three cases are not measured in these modes and keep today's
@@ -390,11 +407,11 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     }
 }
 
-/// A coalesce key for one deliberate step inside a typing session: the ⇧⌘ style keys, the ⌥
-/// metric steps and Alt+←/→ kerning are one history step per press, so each press takes a fresh
-/// key and no two presses share a state. The key still names the session, which is how
-/// [`session_recorded`] knows the session already opened a state and must not add an empty one
-/// when the edit ends (#12050).
+/// A coalesce key for one deliberate step inside a typing session: the ⇧⌘ character toggles are one
+/// history step per press (their place in the reference application's one-state rule is not
+/// measured, #17904), so each press takes a fresh key and no two presses share a state. The key
+/// still names the session, which is how [`session_recorded`] knows the session already opened a
+/// state and must not add an empty one when the edit ends (#12050).
 fn session_step_key(app: &mut PhotocraftApp, session: &str) -> String {
     format!("{session}-{}", app.ui.alloc_id())
 }
@@ -653,3 +670,7 @@ mod indexed_commit_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "edit_session_one_state_tests.rs"]
+mod edit_session_one_state_tests;

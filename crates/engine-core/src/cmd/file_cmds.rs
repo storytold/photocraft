@@ -42,13 +42,16 @@ pub use batch_run::{BatchInput, OutputClaims, encode_batch_error_log, list_image
 #[cfg(test)]
 pub(crate) use batch_run::{MAX_SUBFOLDER_DEPTH, list_files_tree};
 pub(crate) use batch_run::{batch_action, batch_inputs, batch_keeps_step, batch_save_point, process_files};
+pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
 pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, read_file_info, starting_xmp, write_file_info};
 #[cfg(test)]
 use info::{exposure_text, find_element};
-pub use open::{PLACE_EMBEDDED, open_bytes_as, open_bytes_as_with_options, open_bytes_with_pdf, pdf_options, place_bytes, raw_defaults};
+pub use open::{
+    PLACE_EMBEDDED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, open_bytes_with_pdf, pdf_options, place_bytes, raw_defaults, raw_layout_param,
+};
 pub(crate) use open::{PlaceInput, apply_place, import, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
@@ -66,6 +69,7 @@ pub use paths::{
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
 use processing::{conditional_mode_change, fit_image, flatten_all_effects, flatten_all_masks, image_processor, load_files_into_stack};
+pub use raw_open::apply_raw_color_space;
 pub use save::SaveOpts;
 pub(crate) use save::encode;
 use save::save_a_copy;
@@ -316,7 +320,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Open As…",
             &["File"],
             Some("Cmd+Alt+Shift+O"),
-            r##"{"path":str,"as":"psd|png|jpg|tiff|…"? (decode as this format),"approveHighMemory":bool=false (explicitly approve high memory usage),"page":int? (PDF: the page, from 1),"resolution":ppi? (PDF: 300 by default),"crop":"boundingBox|mediaBox|cropBox|bleedBox|trimBox|artBox"? (PDF),"mode":"rgb|gray|cmyk|lab"? (PDF),"depth":8|16? (PDF),"antiAlias":bool? (PDF),"name":str? (PDF: the document name's stem),"image":int? (PDF: open embedded image N instead of a page),"password":str? (PDF),"suppressWarnings":bool? (PDF)}"##,
+            r##"{"path":str,"as":"psd|png|jpg|tiff|raw|…"? (decode as this format),"approveHighMemory":bool=false (explicitly approve high memory usage),"page":int? (PDF: the page, from 1),"resolution":ppi? (PDF: 300 by default),"crop":"boundingBox|mediaBox|cropBox|bleedBox|trimBox|artBox"? (PDF),"mode":"rgb|gray|cmyk|lab"? (PDF),"depth":8|16|32? (PDF: 8|16; Photoshop Raw: 8|16|32, 8 by default),"antiAlias":bool? (PDF),"name":str? (PDF: the document name's stem),"image":int? (PDF: open embedded image N instead of a page),"password":str? (PDF),"suppressWarnings":bool? (PDF),"width":n?,"height":n?,"channels":n=1,"byteOrder":"mac|ibm"="mac","interleaved":bool=true,"header":n=0} (with "as":"raw", any of width…header reads the file as Photoshop Raw pixel bytes; width and height are then required)"##,
             native,
             open_as
         ),
@@ -366,7 +370,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present keys only)"##,
+            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?} (no keys: read; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only)"##,
             has_doc,
             file_info
         ),
@@ -470,6 +474,10 @@ mod place_selection_centre_tests;
 mod new_document_xmp_tests;
 
 #[cfg(test)]
+#[path = "file_cmds/file_info_history_page_tests.rs"]
+mod file_info_history_page_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/tests.rs"]
 mod tests;
 
@@ -512,6 +520,10 @@ mod batch_serial_skip_failed_tests;
 #[cfg(test)]
 #[path = "file_cmds/open_as_error_name_tests.rs"]
 mod open_as_error_name_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/open_as_raw_options_tests.rs"]
+mod open_as_raw_options_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/place_resolution_tests.rs"]
@@ -592,3 +604,11 @@ mod aces_exr_tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "file_cmds/layers_to_files_icc_tests.rs"]
 mod layers_to_files_icc_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "file_cmds/load_stack_order_tests.rs"]
+mod load_stack_order_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "file_cmds/load_stack_depth_tests.rs"]
+mod load_stack_depth_tests;

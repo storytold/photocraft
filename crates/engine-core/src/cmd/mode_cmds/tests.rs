@@ -1033,8 +1033,9 @@ fn duotone_to_colour_modes_keeps_the_ink_colours() {
                         o[..target.color_channels()].to_vec()
                     };
                     // The display's gradient map samples the inks at 33 stops; dark CMYK
-                    // separations magnify that a little.
-                    let tol = if target == ColorMode::Cmyk { 0.03 } else { 0.02 };
+                    // separations magnify that a little, more so with the trilinear Lab tables
+                    // of craft-libs#4055.
+                    let tol = if target == ColorMode::Cmyk { 0.035 } else { 0.02 };
                     for (g, w) in got.iter().zip(&want) {
                         assert!((g - w).abs() < tol, "{ctx} x={x}: got {got:?}, want {want:?}");
                     }

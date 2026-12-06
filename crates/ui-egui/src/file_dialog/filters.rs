@@ -13,7 +13,7 @@ pub(super) const OPEN_EXTS: &[&str] = &[
     "pcraft", "pdn", "ora", "xcf", "xcfgz", "gz", "kra", "krz", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "tx", "webp", "gif", "bmp", "dib",
     "tga", "ico", "qoi", "exr", "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "pcx", "dds", "xpm", "fits", "fit", "fts", "dpx", "cin", "dcm", "dicom",
     "dc3", "iff", "lbm", "ilbm", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf", "abr", "grd", "asl", "svg",
-    "svgz", "pdf", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub",
+    "svgz", "pdf", "aco", "act", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "raw",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -23,7 +23,8 @@ const SVG_EXTS: &[&str] = &["svg", "svgz"];
 /// [`OPEN_EXTS`]. An explicit SVG filter also keeps vector artwork discoverable when a native
 /// picker defaults to another filter.
 pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
-    ("Photoshop", &["psd", "psb", "psdt"]),
+    ("Photoshop", &["psd", "psdt"]),
+    ("Large Document Format", &["psb"]),
     ("PhotoCraft", &["pcraft"]),
     ("Affinity", &["af", "afdesign", "afphoto", "afpub"]),
     ("Amiga IFF", &["iff", "lbm", "ilbm"]),
@@ -43,6 +44,8 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Paint.NET", &["pdn"]),
     ("PCX", &["pcx"]),
     ("Photoshop PDF", &["pdf"]),
+    // Any file read as pixel bytes after Raw Options says how (#14051).
+    ("Photoshop Raw", &["raw"]),
     ("PNG", &["png"]),
     ("Portable Bitmap", &["pbm", "pgm", "ppm", "pnm", "pam", "pfm"]),
     ("QOI", &["qoi"]),
@@ -62,41 +65,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Keyboard Shortcuts", &["kys"]),
 ];
 
-/// File › Save As formats: (filter name, extensions). PSD, PSB and PhotoCraft's own format, which
-/// keep the most of a document, then the rest by name, so a long list stays easy to search. The
-/// filter matching the suggested name's extension comes first, so a .pcraft document saves as
-/// .pcraft by default and everything else keeps defaulting to PSD. The PSD type takes `.psb` too:
-/// Windows adds the selected type's extension to a name whose extension isn't one of the type's,
-/// so `art.psb` typed under the PSD type would come back as `art.psb.psd`.
-pub(super) const SAVE_FILTERS: &[(&str, &[&str])] = &[
-    ("PSD Document", &["psd", "psb"]),
-    ("PSB Large Document", &["psb"]),
-    ("PhotoCraft", &["pcraft"]),
-    ("Amiga IFF", &["iff"]),
-    ("BMP", &["bmp", "dib"]),
-    ("Cineon", &["cin"]),
-    // Game and 3D textures; DDS Options asks for the compression and mipmaps (#1327).
-    ("DDS", &["dds"]),
-    ("DPX", &["dpx"]),
-    ("FITS", &["fits", "fit"]),
-    ("GIF", &["gif"]),
-    // BMP and GIF are also in Photoshop's Save As list; ICO is PhotoCraft's own (#4357): up to
-    // 256×256, with alpha.
-    ("ICO", &["ico"]),
-    ("JPEG", &["jpg", "jpeg"]),
-    ("JPEG XL", &["jxl"]),
-    // The encoder picks P5, P6, P7 or PFM from the image, not from the name, so only the neutral
-    // .pnm is offered: a .pbm or .pgm name would hold pixmap data (CodeRabbit on #9775).
-    ("Netpbm", &["pnm"]),
-    ("OpenEXR", &["exr"]),
-    ("OpenRaster", &["ora"]),
-    ("PDF", &["pdf"]),
-    ("PNG", &["png"]),
-    ("Radiance HDR", &["hdr"]),
-    ("Targa", &["tga"]),
-    ("TIFF", &["tif", "tiff"]),
-    ("WebP", &["webp"]),
-];
+pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
 
 /// Save a Copy has measured type lists for these mode/depth combinations.
 #[derive(Clone, Copy)]
