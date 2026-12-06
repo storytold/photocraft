@@ -465,7 +465,7 @@ impl<'a> EffectPass<'a> {
                 // The glow is behind the shape, not painted across its interior when Fill is 0 %.
                 // Preserve the existing anti-aliased edge when the fill is fully opaque.
                 knock_out_exterior(&mut m, shape, self.layer.fill_opacity);
-                paint_glow(work, &m, g, self.sb, self.anchor, self.big, self.patterns);
+                paint_glow(work, &m, g, self.sb, self.anchor, self.big, self.patterns, None);
             }
         }
     }
@@ -524,7 +524,7 @@ impl<'a> EffectPass<'a> {
         }
         for (i, e) in self.rev() {
             if let Effect::InnerGlow(g) = e {
-                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), g, sb, anchor, big, patterns);
+                paint_glow(lay, &relative_to_shape(self.fx(i, 0), shape), g, sb, anchor, big, patterns, Some(&full));
             }
         }
         if self.interior_group() {
