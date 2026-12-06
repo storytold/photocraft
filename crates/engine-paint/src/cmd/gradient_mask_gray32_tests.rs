@@ -147,3 +147,15 @@ fn rgb32_and_integer_gray_masks_keep_today() {
         assert!((mid - 0.3847).abs() <= 0.02, "gray{depth} smooth mid {mid}");
     }
 }
+
+/// Legacy colours with their own alpha still honour an explicit `transparency` list: fully
+/// transparent stops leave the mask as it was.
+#[test]
+fn explicit_transparency_applies_to_legacy_colours_with_alpha() {
+    for method in ["smooth", "perceptual"] {
+        let mut s = mask_doc("gray", 32);
+        let p = paint(&mut s, json!({"method": method, "colors": [[0, 0, 0, 0.5], [0, 0, 0, 0.5]], "transparency": [[0, 0], [1, 0]]}));
+        let row = sample(&s, &p);
+        assert!(row.iter().all(|v| (v - 1.0).abs() <= TOL), "{method}: mask changed under fully transparent stops {row:?}");
+    }
+}

@@ -340,7 +340,9 @@ fn gray32_mask_eased_stops(s: &Session, p: &Value, fg: [f32; 4], y_table: &[f32;
                     let colors: Vec<[f32; 4]> =
                         p.get("colors").and_then(Value::as_array).map(|a| a.iter().map(|v| color(Some(v), fg)).collect()).unwrap_or_else(|| vec![fg]);
                     let n = colors.len();
-                    colors.into_iter().enumerate().map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, c)).collect()
+                    let cs = colors.into_iter().enumerate().map(|(i, c)| (if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, c)).collect();
+                    // Explicit `transparency` applies to the legacy list, as in the non-mask path.
+                    gradients::apply_opacity(cs, &gradients::transparency_param(p, "paint.gradient")?.unwrap_or_default())
                 }
             };
             let opacity: Vec<(f32, f32)> = stops.iter().map(|(t, c)| (*t, c[3])).collect();
