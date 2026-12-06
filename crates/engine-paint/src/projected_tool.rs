@@ -98,6 +98,9 @@ struct Resampler {
     mask_target: bool,
 }
 
+/// A resampled block: its rect, its pixels, the source half's, and the view pixels that held an `inf` or `NaN`.
+type Resampled = (Rect, Vec<f32>, Option<Vec<f32>>, Vec<(i32, i32)>);
+
 /// Real HDR latlongs carry `inf` (the sun) and `NaN` pixels: the healing solves and patch searches spread one of
 /// them over the whole fill (written back as black). The view copy holds finite values; write-back only adds
 /// finite deltas, so those pixels stay as they were.
@@ -123,7 +126,7 @@ impl Resampler {
         let width = self.blocks_width();
         // Fills `out` over the blocks; with `record`, returns the view pixels that held an `inf` or `NaN`.
         let fill = |src: &Surface, out: &mut Surface, src_from: Option<&Surface>, proj: &ViewProjection, src_proj: Option<&ViewProjection>, record: bool| {
-            let done: Vec<(Rect, Vec<f32>, Option<Vec<f32>>, Vec<(i32, i32)>)> = blocks
+            let done: Vec<Resampled> = blocks
                 .par_iter()
                 .map(|b| {
                     let raw = resample(src, proj, *b, iw, ih);
