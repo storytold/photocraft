@@ -314,7 +314,7 @@ fn reset_fill_restores_the_original_native_inks_for_the_same_rgb() {
     use std::{cell::RefCell, rc::Rc};
     let original = [0., 0., 0., 1.];
     let reset = defaults([0.; 3], None, Some(original), None);
-    let rows = rows(&app(), None, None);
+    let rows = rows(&app(), None, None, false);
     let fields = Rc::new(RefCell::new(reset.clone()));
     let shown = fields.clone();
     let mut fixture = Fixture::new(move |ui| {

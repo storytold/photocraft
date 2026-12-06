@@ -35,21 +35,28 @@ pub const CONTENTS: [(&str, &str); 9] = [
     ("white", "White"),
 ];
 
-/// The Contents Fill opens on and Alt+Reset restores.
-const DEFAULT_CONTENTS: &str = "foreground";
-/// The Contents that stands in for Content-Aware without a selection.
+/// The Contents Fill opens on and Alt+Reset restores: Content-Aware, as in the reference (#14642).
+const DEFAULT_CONTENTS: &str = "contentAware";
+/// The Contents that stands in for Content-Aware where it can't fill.
 const NO_SELECTION_CONTENTS: &str = "foreground";
 
-/// Whether the active document has a selection, which Content-Aware fills from around.
-fn has_selection(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.selection.is_some())
+/// Whether Content-Aware can fill `target`: it fills a selection from around it, and only on layer pixels (the engine
+/// refuses masks, alpha channels and Quick Mask).
+fn surroundings_available(app: &PhotocraftApp, target: &Value) -> bool {
+    let pixels = !matches!(target.as_str(), Some("mask" | "filterMask" | "vectorMask" | "quickMask")) && target.get("channel").is_none();
+    // An 8-bit Multichannel document whose pixels live only in the ink channels writes every ink
+    // channel; `edit.fill` refuses Content-Aware there, so Foreground is the supported default for
+    // open and reset (#17479). A real layer keeps the ordinary layer path.
+    let layerless_inks = pixels && target.as_str() == Some("pixels") && app.session.active().is_some_and(|st| st.doc.is_multichannel_inks_only());
+    pixels && !layerless_inks && app.session.active().is_some_and(|st| st.doc.selection.is_some())
 }
 
-/// The Contents the dialog opens on when nothing is remembered, which Alt+Reset also restores: without a selection
-/// Foreground Color, whatever the default is (#17461). A remembered Content-Aware is dropped there too, as the entry is
-/// greyed; neither is saved, so the next open with a selection shows the remembered or default Contents again.
-fn opening_contents(app: &PhotocraftApp) -> &'static str {
-    if has_selection(app) { DEFAULT_CONTENTS } else { NO_SELECTION_CONTENTS }
+/// The Contents the dialog opens on when nothing is remembered, which Alt+Reset also restores: where Content-Aware
+/// can't fill (no selection, #17461; a mask, alpha channel or Quick Mask) Foreground Color, whatever the default is. A
+/// remembered Content-Aware is dropped there too, as the entry is greyed; neither is saved, so the next open where it
+/// can fill shows the remembered or default Contents again.
+fn opening_contents(surroundings: bool) -> &'static str {
+    if surroundings { DEFAULT_CONTENTS } else { NO_SELECTION_CONTENTS }
 }
 
 /// `#rrggbb` of an sRGB colour: the form the engine's colour params take.
@@ -79,18 +86,18 @@ fn quick_mask_greyed_keys() -> impl Iterator<Item = String> {
     QUICK_MASK_GREYED_MODES.iter().map(|m| m.key().to_string()).chain(["behind".to_string(), "clear".to_string()])
 }
 
-/// The dialog's rows, with the Preserve Transparency the target forces.
-fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>) -> Vec<Param> {
+/// The dialog's rows, with the Preserve Transparency the target forces; `surroundings` is [`surroundings_available`].
+fn rows(app: &PhotocraftApp, first_pattern: Option<String>, preserve: Option<bool>, surroundings: bool) -> Vec<Param> {
     let quick_mask = quick_mask(app);
     let contents = CONTENTS.iter().map(|(k, l)| (k.to_string(), Label::from(tl!(l)))).collect();
-    let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(app).into())));
-    // Content-Aware fills a selection from around it: without one it is listed greyed, as in the reference (#17462).
+    let mut contents = Param::new("contents", tl!("Contents:"), ParamKind::choice(contents, Some(opening_contents(surroundings).into())));
+    // Content-Aware is listed greyed where it can't fill, as in the reference without a selection (#17462).
     // History is greyed whenever `edit.fill` would refuse its source, by the engine's own check (#17464). On the Quick
     // Mask channel the fill from surroundings and History are greyed too (#17488). Indexed Color and Bitmap documents
     // also grey the entries `edit.fill` refuses there (#17476).
     let st = app.session.active();
     let mut greyed = st.map_or(&[][..], |st| photocraft_engine::fill_cmds::greyed_contents(st.doc.mode)).to_vec();
-    if quick_mask || !has_selection(app) {
+    if !surroundings {
         greyed.push("contentAware");
     }
     if quick_mask || st.is_none_or(|st| !photocraft_engine::history_source::fill_source_usable(st)) {
@@ -152,6 +159,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let layer_bound = target.as_str() != Some("quickMask") && target.get("channel").is_none();
     // Preserve Transparency has no meaning on the Quick Mask channel: greyed off there (#17488).
     let preserve = if target.as_str() == Some("quickMask") { Some(false) } else { forced_preserve_transparency(app, &target) };
+    let surroundings = surroundings_available(app, &target);
     let mut held = json!({ "target": target });
     if let Some(st) = app.session.active() {
         held["document"] = json!(st.doc.id.0);
@@ -162,10 +170,10 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let [r, g, b, _] = app.session.tools.foreground;
     let first = app.session.patterns.items.first().map(|p| p.id.clone());
     let patterns = crate::panels::preset_browser::pattern_swatches(app);
-    let rows = rows(app, first.clone(), preserve);
+    let rows = rows(app, first.clone(), preserve, surroundings);
     let inks = crate::color_picker_ui::ink_value(craft::theme::Srgba::rgb(r, g, b), app.session.tools.picked_role_cmyk(0));
     let mut reset = defaults([r, g, b], first, app.session.tools.picked_role_cmyk(0), preserve);
-    reset.set("contents", opening_contents(app));
+    reset.set("contents", opening_contents(surroundings));
     let mut fields = opening_fields(app.ctx(), COMMAND);
     // The picker starts on the remembered fill colour, which the dialog keeps over this one; the foreground until then.
     fields.set("color", FieldValue::Color([r, g, b]));
@@ -340,6 +348,8 @@ mod opacity_alert_tests;
 mod opacity_fraction_tests;
 #[cfg(test)]
 mod preserve_transparency_state_tests;
+#[cfg(test)]
+mod reset_contents_tests;
 #[cfg(test)]
 mod scripted_color_tests;
 #[cfg(test)]
