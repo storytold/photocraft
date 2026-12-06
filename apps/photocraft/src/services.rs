@@ -226,7 +226,8 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
         autosave_results: Some(Box::new(move || with_store(&s4, |s| s.take_completed()).unwrap_or_default())),
         flush_autosaves: Some(Box::new(move || with_store(&s5, RecoveryStore::flush).unwrap_or_default())),
         discard_autosave: Some(Box::new(move |id: u64| {
-            let _ = with_store(&s2, |s| s.discard(id));
+            // Not `discard`: closing a document must not wait for its autosave writer (#20188).
+            let _ = with_store(&s2, |s| s.discard_deferred(id));
         })),
         recover: Some(Box::new(move || {
             let Some(dir) = recover_dir.as_ref() else { return Vec::new() };
