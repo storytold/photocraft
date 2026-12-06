@@ -4,9 +4,10 @@ use craft::behavior::DocKey;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, EditResponse, LeastWidth, Props as _, Show as _, clicked};
 use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::text::TextField;
 use photocraft_doc::{DocId, LayerContent, LayerId};
-use photocraft_engine::edit_menu_cmds::{BlockedTextLayer, FindCursor, FindReplaceWarning, find_replace_warning};
+use photocraft_engine::edit_menu_cmds::{BlockedTextLayer, FIND_REPLACE_MAX_CHARS, FindCursor, FindReplaceWarning, find_replace_warning};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -19,6 +20,8 @@ const SIZE: egui::Vec2 = egui::vec2(446.0, 230.0);
 /// The text fields' document keys, the targets of the focus requests the window makes.
 const FIND_FIELD: DocKey = DocKey::new("photocraft.find-replace.find");
 const REPLACE_FIELD: DocKey = DocKey::new("photocraft.find-replace.replace");
+/// Every field and checkbox is kept for the next opening, also after a restart (#18271).
+const REMEMBER_KEY: SaveKey = SaveKey::new("photocraft.find-replace.fields");
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -40,6 +43,17 @@ impl Default for Fields {
 }
 
 impl Fields {
+    /// The fields kept from the last opening, the two texts cut to the fields' length.
+    fn remembered(ctx: &egui::Context) -> Self {
+        let mut fields: Self = saved_value(ctx, &REMEMBER_KEY);
+        for text in [&mut fields.find, &mut fields.replace] {
+            if let Some((cut, _)) = text.char_indices().nth(FIND_REPLACE_MAX_CHARS) {
+                text.truncate(cut);
+            }
+        }
+        fields
+    }
+
     fn same_search(&self, other: &Self) -> bool {
         self.find == other.find
             && self.all_layers == other.all_layers
@@ -227,6 +241,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
         window.focus = Some(FocusField::Find);
     } else {
         let st = app.session.active().ok_or("no document open")?;
+        app.ui.find_replace.fields = Fields::remembered(app.ctx());
         app.ui.find_replace.sessions += 1;
         app.ui.find_replace.open = Some(Open {
             doc: st.doc.id,
@@ -309,10 +324,11 @@ fn update_fields(app: &mut PhotocraftApp, fields: Fields) {
         window.canvas_match = None;
         app.ui.find_replace.open = Some(window);
     }
-    if fields != app.ui.find_replace.fields
-        && let Some(window) = app.ui.find_replace.open.as_mut()
-    {
-        window.pending = None;
+    if fields != app.ui.find_replace.fields {
+        if let Some(window) = app.ui.find_replace.open.as_mut() {
+            window.pending = None;
+        }
+        set_saved_value(app.ctx(), &REMEMBER_KEY, fields.clone());
     }
     app.ui.find_replace.fields = fields;
 }
@@ -568,6 +584,9 @@ pub(crate) fn set_field(app: &mut PhotocraftApp, key: &str, value: Value) -> Res
     }
     let mut fields = window["fields"].clone();
     let previous = fields.get_mut(key).ok_or_else(|| format!("unknown field `{key}`"))?;
+    if matches!(key, "find" | "replace") && value.as_str().is_some_and(|text| text.chars().count() > FIND_REPLACE_MAX_CHARS) {
+        return Err(format!("`{key}` is longer than {FIND_REPLACE_MAX_CHARS} characters"));
+    }
     *previous = value;
     update_fields(app, serde_json::from_value(fields).map_err(|err| err.to_string())?);
     Ok(Value::Null)
@@ -590,14 +609,21 @@ pub(crate) fn command(app: &mut PhotocraftApp, action: &str) -> Result<Value, St
     apply(app, action, Skips::default(), true)
 }
 
-/// A labelled text field with the edit menu on right-click (#18268). `focus` moves the focus to it with its whole
+/// A labelled text field of at most 255 characters with the edit menu on right-click (#18268, #18269). `focus` moves the focus to it with its whole
 /// text selected, so typing replaces it, as does reaching it by Tab or Shift+Tab (#18267); `refocus` moves the focus
 /// back to it with its text as it is. Enter submits; Escape keeps the text and goes on to close the window.
 fn field(ui: &mut egui::Ui, label: &'static str, key: DocKey, buffer: &mut String, focus: bool, refocus: bool) -> EditResponse<String> {
     ui.label(label);
     let sizing = ui.is_sizing_pass();
     let focus = focus && !sizing;
-    let shown = TextField::new(label, Bind::bound(buffer)).doc_key(key).keeps_on_escape().submits().select_on_focus().select_all(focus).show(ui);
+    let shown = TextField::new(label, Bind::bound(buffer))
+        .doc_key(key)
+        .limit(FIND_REPLACE_MAX_CHARS)
+        .keeps_on_escape()
+        .submits()
+        .select_on_focus()
+        .select_all(focus)
+        .show(ui);
     if focus || (refocus && !sizing) {
         let _ = focus::request(ui.ctx(), FocusTarget::Doc(key));
     }
@@ -920,3 +946,11 @@ mod title_bar_x_tests;
 #[cfg(test)]
 #[path = "find_replace_multi_selection_tests.rs"]
 mod multi_selection_tests;
+
+#[cfg(test)]
+#[path = "find_replace_remember_tests.rs"]
+mod remember_tests;
+
+#[cfg(test)]
+#[path = "find_replace_field_length_tests.rs"]
+mod field_length_tests;

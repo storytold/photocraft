@@ -15,6 +15,9 @@ const HISTORY_NAME: &str = "Find Replace";
 /// In text-edit mode the replacements join the typing session's state (#14670).
 const TYPE_EDIT_NAME: &str = "Edit Type Layer";
 
+/// The most characters Find What and Change To hold, as in the reference application (#18269).
+pub const FIELD_MAX_CHARS: usize = 255;
+
 /// Text-edit mode (#14670): the window was opened while a type layer is edited. The search covers that layer alone
 /// and starts at the caret. `from..to` is the selection the caret ends, in bytes.
 struct TypeEdit {
@@ -325,7 +328,13 @@ pub fn find_replace_warning(
 pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.findAndReplaceText";
     let find = p.get("find").and_then(Value::as_str).filter(|f| !f.is_empty()).ok_or_else(|| bad(cmd, "missing `find`"))?.to_string();
+    if find.chars().count() > FIELD_MAX_CHARS {
+        return Err(bad(cmd, format!("`find` is longer than {FIELD_MAX_CHARS} characters")));
+    }
     let replace = str_or(p, "replace", "").to_string();
+    if replace.chars().count() > FIELD_MAX_CHARS {
+        return Err(bad(cmd, format!("`replace` is longer than {FIELD_MAX_CHARS} characters")));
+    }
     let edit = type_edit(s, p)?;
     let (case, whole, forward, all_layers) =
         (bool_or(p, "caseSensitive", false), bool_or(p, "wholeWord", false), bool_or(p, "forward", true), bool_or(p, "allLayers", true) && edit.is_none());

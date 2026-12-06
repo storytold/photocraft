@@ -383,6 +383,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     options.retain(|(id, _)| allowed.contains(id));
                 }
             }
+            // Find What / Change To stop at 255 characters (#18269).
+            if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
+                p = p.max_chars(255);
+            }
             // Never retain document ids, free-form paths or raw JSON in the remembered values.
             if matches!(p.kind, ParamKind::Text { .. }) {
                 p = p.not_remembered();
