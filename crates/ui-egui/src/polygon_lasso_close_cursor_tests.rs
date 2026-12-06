@@ -34,7 +34,7 @@ fn click_at(h: &mut Harness<'static, Box<PhotocraftApp>>, p: Pos2) {
 }
 
 /// The Polygonal Lasso at `zoom` with Caps Lock as given and, with `outline`, an open triangle begun at `START`.
-fn lasso(zoom: f64, caps_lock: bool, outline: bool) -> Harness<'static, Box<PhotocraftApp>> {
+fn lasso(zoom: f32, caps_lock: bool, outline: bool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = harness(Tool::PolygonLasso);
     h.state_mut().ui.views[0].zoom = zoom;
     h.state_mut().ui.views[0].clear_pending();
@@ -61,7 +61,7 @@ fn badge_at(h: &mut Harness<'static, Box<PhotocraftApp>>, offset: (f32, f32), m:
     }
 }
 
-fn the_close_cursor_shows_in_the_square(zoom: f64, caps_lock: bool) {
+fn the_close_cursor_shows_in_the_square(zoom: f32, caps_lock: bool) {
     let mut h = lasso(zoom, caps_lock, true);
     for offset in [(3.0, 0.0), (0.0, 3.0), (3.0, 3.0), (-3.0, -3.0)] {
         assert_eq!(badge_at(&mut h, offset, Modifiers::NONE), CLOSE, "zoom {zoom}, Caps Lock {caps_lock}, {offset:?} off the first vertex");
@@ -82,7 +82,8 @@ fn the_close_cursor_shows_within_three_pixels_of_the_first_vertex_at_every_zoom(
 fn under_caps_lock_the_close_cursor_stays_and_the_crosshair_elsewhere() {
     the_close_cursor_shows_in_the_square(1.0, true);
     let mut h = lasso(1.0, true, true);
-    hover_at(&mut h, screen(&h, 130.0, 140.0), Modifiers::NONE);
+    let away = screen(&h, 130.0, 140.0);
+    hover_at(&mut h, away, Modifiers::NONE);
     let crosshair = match cursor::current(&h.ctx) {
         Some(Cursor::System(icon)) => icon == CursorIcon::Crosshair,
         Some(Cursor::Painted(PaintedCursor::Badged { base, .. })) => base == CursorIcon::Crosshair,
