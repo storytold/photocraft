@@ -24,7 +24,10 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
         .with_size(egui::vec2(1440.0, 900.0))
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     h.run_steps(4);
-    h.get_by_label("Sampling Area Overlay").click();
+    // The section Group shares its label with the clickable heading.
+    let headings: Vec<_> = h.query_all_by_role(Role::Heading).filter(|node| node.accesskit_node().label() == Some("Sampling Area Overlay")).collect();
+    assert_eq!(headings.len(), 1, "one Sampling Area Overlay section heading");
+    headings[0].click();
     h.run_steps(4);
     h
 }
