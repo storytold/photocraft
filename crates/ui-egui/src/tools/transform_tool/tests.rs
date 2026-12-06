@@ -243,6 +243,32 @@ fn a_failed_transform_preview_keeps_the_live_canvas_during_apply() {
     assert_eq!(frame_of(&app, layer), Some(before.translate(8, 0)), "Apply still moves the layer");
 }
 
+#[test]
+fn a_refused_apply_closes_a_failed_preview() {
+    let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+    let ctx = app.ctx().clone();
+    let live = app.session.active().unwrap().doc.clone();
+    let history = app.session.active().unwrap().history.past_len();
+    begin(&mut app, &ctx).unwrap();
+    scale_box(&mut app, 100_000.0, 100_000.0);
+    defer_failing_preview(&mut app, &ctx);
+    app.background_jobs = true;
+
+    commit(&mut app);
+    let job = committing(&app).expect("Apply starts a worker");
+    preview::finish_preview(&mut app, &ctx, true);
+    assert_eq!(committing(&app), Some(job), "the preview failure does not cancel Apply");
+    land_jobs(&mut app);
+
+    assert!(app.ui.transform.is_none() && app.transform_preview.is_none(), "the refused Apply leaves no failed box to edit");
+    assert!(app.ui.status.contains("too large to transform"), "{}", app.ui.status);
+    let state = app.session.active().unwrap();
+    assert!(Arc::ptr_eq(&state.doc, &live));
+    assert_eq!(state.history.past_len(), history);
+    begin(&mut app, &ctx).unwrap();
+    assert!(preview_ready(&app), "a new transform can display the live layer");
+}
+
 fn frame_of(app: &PhotocraftApp, layer: LayerId) -> Option<photocraft_geom::Rect> {
     let st = app.session.active()?;
     Some(photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(layer)?))

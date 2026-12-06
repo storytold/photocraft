@@ -3,6 +3,7 @@ use craft::behavior::kurbo::Point;
 use craft::draw::ui::transform::{TransformEdit, TransformRequest};
 
 use super::begin::{fold_made, moves_group, moves_kind, moving_layers, rect_to_quad_affine, take_back_made};
+use super::preview::Preparation;
 use super::{
     Arc, DocId, FreeTransform, JobEvent, JobId, JobOutcome, LayerContent, LayerId, MadeLayer, OpenPreview, PhotocraftApp, SessionWarp, Several, json,
     preset_for_command, swap_mode_texels,
@@ -300,12 +301,13 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
     }
     let after = app.after_transform_commit.take();
     let (Some(t), Some(mut pv)) = (app.ui.transform.take(), app.transform_preview.take()) else { return };
-    // A refused commit (a result over the pixel budget, #3773) keeps the box open, as inline,
-    // unless picking another tool or layer started it: then the box ends, as Esc would.
+    // A refused commit (a result over the pixel budget, #3773) keeps a usable box open, as
+    // inline. If its preview also failed or the user switched away, end it as Esc would.
     if let JobOutcome::Failed(msg) = &e.outcome {
+        let failed_preview = matches!(pv.preparation, Preparation::Failed);
         pv.committing = None;
         keep_open(app, t, Some(pv), msg.clone());
-        if switched_away(app) {
+        if failed_preview || switched_away(app) {
             cancel(app);
         }
         return;
