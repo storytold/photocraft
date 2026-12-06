@@ -145,6 +145,36 @@ fn edit_clear_on_the_background_still_clears_without_fill() {
     assert!(history_len(&app) > before, "Clear made a History step");
 }
 
+#[test]
+fn custom_clear_shortcut_matches_menu_clear_on_a_background_selection() {
+    let background_pixels = |app: &PhotocraftApp| {
+        let doc = &app.session.active().unwrap().doc;
+        doc.background().unwrap().surface().unwrap().read_region(doc.bounds())
+    };
+    let mut expected = app_with_background_selection();
+    expected.run("tools.setColors", json!({ "background": "#00ff00" })).unwrap();
+    let ctx = expected.ctx().clone();
+    crate::menus::invoke(&mut expected, &ctx, "edit.clear", json!({})).unwrap();
+    assert!(!fill_is_open(&expected));
+
+    let mut app = app_with_background_selection();
+    app.run("tools.setColors", json!({ "background": "#00ff00" })).unwrap();
+    app.session.edit_prefs(|prefs| {
+        prefs.shortcuts.insert("edit.clear".into(), "Shift+F9".into());
+    });
+    let mut h = app_harness(app);
+    h.hover_at(h.state().last_canvas_rect.center());
+    h.run_steps(2);
+    let before = background_pixels(h.state());
+    let expected_pixels = background_pixels(&expected);
+    assert!(before != expected_pixels, "menu Clear changed the selected pixels");
+
+    tap(&mut h, Key::F9, Modifiers::SHIFT);
+    assert!(!fill_is_open(h.state()), "Clear must not open the Delete key's Fill dialog");
+    assert!(background_pixels(h.state()) == expected_pixels, "the shortcut clears the same pixels as the menu");
+    assert_eq!(h.state().session.active().unwrap().history.entries(), expected.session.active().unwrap().history.entries());
+}
+
 /// The path tools own Delete: it deletes the selected path or anchors, so a selection on the Background does not
 /// open Fill under them.
 #[test]

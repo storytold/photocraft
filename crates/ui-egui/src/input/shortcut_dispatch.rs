@@ -828,6 +828,7 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
 /// through [`dispatch_as`].
 fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
+    let delete = id == EditCommands::Delete.id();
     // A held primary stroke takes the brush size and hardness keys without modifying the stored tip.
     if f.source == FireSource::Key
         && matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
@@ -870,7 +871,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     if crate::eraser_ui::block_mode_ignores_key(app, id) {
         return;
     }
-    if id == EditCommands::Delete.id() {
+    if delete {
         // A finished work path shown by a Pen or Path Selection, or the path or segment Direct Selection targets:
         // ⌫/Delete edits the path, as in Photoshop (#5702, #12695, #13203), never Edit › Clear on the pixels under it.
         if let Some((command, params)) = crate::vector_ui::delete_key_edits_path(app) {
@@ -889,13 +890,12 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
         record(ctx, id, Outcome::Ran);
         return;
     }
-    // The Delete key is Edit › Clear, or deletes the layers when nothing is selected (`delete_key_command`).
-    let id = if id == EditCommands::Delete.id() { "edit.clear" } else { id };
-    let cleared = id == "edit.clear";
-    let id = clip_key_command(app, delete_key_command(app, id.to_string()));
+    // A shortcut assigned to Edit › Clear follows the menu. The Delete command has its own target handling.
+    let command = if delete { delete_key_command(app, "edit.clear".into()) } else { id.to_string() };
+    let id = clip_key_command(app, command);
     // A key that runs another command (Delete, the clip keys) runs it without the fired command's parameters.
     let command = if id == f.command.id { f.command.clone() } else { CommandRef::new(id) };
-    if cleared && command.id == crate::fill_ui::COMMAND {
+    if delete && command.id == crate::fill_ui::COMMAND {
         // Delete on the Background opens Fill with its own starting values (#18438).
         crate::fill_ui::opened_by_delete_key(ctx, || dispatch_as(app, ctx, &command, f.alt_variant));
         return;
