@@ -440,7 +440,7 @@ fn rabbit_whole_image_curves_alias_survives_reopening() {
     }
 }
 
-/// A document switch through the control channel leaves the modal open but hides stale controls.
+/// Switching the active session document directly leaves the modal open but hides stale controls.
 #[test]
 fn rabbit_stale_tone_filter_dialog_hides_controls_until_the_original_document_returns() {
     for kind in ["levels", "curves"] {

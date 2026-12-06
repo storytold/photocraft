@@ -2028,9 +2028,9 @@ fn lens_blur_alpha_channel_source_runs() {
     assert_eq!((&params["depthMap"], params.get("depthChannel")), (&json!("transparency"), None));
 }
 
-/// A Lens Blur depth channel is an index into the document the dialog opened on: when the control channel makes another
-/// document active under the open dialog, preview and OK refuse the channel instead of blurring by that document's
-/// channel at the same index; back on the first document, OK applies it there.
+/// A Lens Blur depth channel is an index into the document the dialog opened on. This test switches the active session
+/// document directly while the dialog stays open. Preview and OK refuse the channel on the other document, and OK
+/// applies it after switching back to the original document.
 #[test]
 fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
     let mut app = new_app();
