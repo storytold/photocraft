@@ -318,6 +318,37 @@ fn clicking_another_layer_row_applies_the_transform() {
     assert_eq!(frame_of(h.state(), layer), Some(before.translate(8, 0)), "the move was applied");
 }
 
+#[test]
+fn transform_menu_keeps_the_requested_mode_when_a_large_preview_finishes() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 4097, "height": 4096, "background": "transparent"})).unwrap();
+    app.sync_views();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session
+        .edit("paint opposite corners", |doc, active| {
+            let pixels = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for pixel in [photocraft_geom::Rect::new(0, 0, 1, 1), photocraft_geom::Rect::new(4096, 4095, 4097, 4096)] {
+                pixels.fill_rect(pixel, &[1.0, 0.0, 0.0, 1.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    // The bounds trigger the worker. Only two tiles hold pixels, and the preview is small.
+    let ctx = app.ctx().clone();
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(128), ..Default::default() }, |_| {});
+    out.textures_delta.clear();
+    app.background_jobs = true;
+    crate::menus::invoke(&mut app, &ctx, "edit.transform.skew", json!({})).unwrap();
+    assert!(app.transform_preparing.is_some(), "the preview must be prepared asynchronously");
+    assert!(app.ui.transform.is_none());
+
+    land_jobs(&mut app);
+    let transform = open(&app);
+    assert_eq!(transform.session.current_mode(), TransformMode::Skew);
+    assert_eq!(transform.layer, app.session.active().unwrap().active_layer.unwrap().0);
+}
+
 // ---- Commit and cancel ----
 
 #[test]
