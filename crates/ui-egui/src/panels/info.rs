@@ -67,14 +67,8 @@ fn pointer_cmyk_sample(app: &mut PhotocraftApp, (x, y): (i32, i32)) -> Option<[f
     value
 }
 
-/// The Info panel's W and H for a size of `wh` px (the selection's or the pending crop frame's):
-/// both go through the ruler unit's formatter at `dpi`, percent of the document's `extent`.
-pub(crate) fn wh_readout(ur: &UnitsAndRulers, dpi: f64, extent: [f64; 2], wh: [f64; 2]) -> [String; 2] {
-    [ur.format(wh[0], dpi, extent[0]), ur.format(wh[1], dpi, extent[1])]
-}
-
-/// A position in the Info panel uses fixed decimals and marks percentages.
-fn position_readout(units: &UnitsAndRulers, px: f64, dpi: f64, extent: f64) -> Label {
+/// Positions and sizes in the Info panel use fixed decimals and mark percentages.
+fn unit_readout(units: &UnitsAndRulers, px: f64, dpi: f64, extent: f64) -> Label {
     let unit = units.rulers;
     let decimals = if unit == Unit::Millimeters { 1 } else { unit.decimals() };
     let value = unit.from_px(px, dpi, extent, units.point_size.per_inch());
@@ -234,14 +228,14 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         })
     };
     // Measured from the rulers' zero point (#2955).
-    let at = |axis: usize, px: f64| position_readout(&units, px - origin[axis], dpi, extent[axis]);
+    let at = |axis: usize, px: f64| unit_readout(&units, px - origin[axis], dpi, extent[axis]);
     let position = match (&ruler, guide) {
         (Some(r), _) => Some([at(0, r.point[0]), at(1, r.point[1])]),
         (None, Some(g)) if g.along == craft::behavior::Axis::Y => Some([at(0, g.position), Label::Empty]),
         (None, Some(g)) => Some([Label::Empty, at(1, g.position)]),
         (None, None) => pointer.map(|p| [at(0, f64::from(p.0)), at(1, f64::from(p.1))]),
     };
-    let extent_labels = wh.map(|s| wh_readout(&units, dpi, extent, s).map(Label::from));
+    let extent_labels = wh.map(|[w, h]| [unit_readout(&units, w, dpi, extent[0]), unit_readout(&units, h, dpi, extent[1])]);
     InfoReadings::new()
         .color(color)
         .position(position)
@@ -282,7 +276,7 @@ pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Lab
             let number = usize::try_from(s["number"].as_i64().unwrap_or(0)).unwrap_or(0);
             // The point sits on its pixel's centre (#11725); the row names the pixel, as the pointer row does.
             let (x, y) = (at.0.floor(), at.1.floor());
-            let labels = [position_readout(units, x, dpi, f64::from(size.width)), position_readout(units, y, dpi, f64::from(size.height))];
+            let labels = [unit_readout(units, x, dpi, f64::from(size.width)), unit_readout(units, y, dpi, f64::from(size.height))];
             Some((SamplerReadout::from_values(number, [x as i64, y as i64], rgb, cmyk), labels))
         })
         .collect()
