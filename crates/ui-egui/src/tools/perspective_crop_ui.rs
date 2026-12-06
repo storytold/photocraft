@@ -152,6 +152,11 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
         crate::dialogs::alerts::report_error(app, tl!("The document this question was about is no longer the active document, so nothing was cropped."));
         return true;
     }
+    // Tabs may have closed while the prompt was up: the close goes by the document's current place, not the index it had.
+    let mut params = params;
+    if let (Some(slot), Some(active)) = (params.get_mut("document"), app.session.active_index()) {
+        *slot = json!(active);
+    }
     if answer.choice == PromptChoice::Proceed {
         apply(app);
         // A quad the commit refused is still there: the document stays open with it.

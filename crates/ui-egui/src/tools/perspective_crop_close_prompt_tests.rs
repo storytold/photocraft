@@ -196,3 +196,25 @@ fn an_answer_for_another_document_changes_nothing() {
     assert_eq!((steps(&h), size(&h), documents(&h)), (before, (90, 70), 2));
     assert!(h.state().ui.status_error, "the refusal is reported");
 }
+
+/// The close waits for the answer by the document, not by the tab index it had: a tab before it closing meanwhile
+/// must not make the answer close nothing, or the wrong document.
+#[test]
+fn the_answer_closes_the_asked_document_after_the_tabs_shifted() {
+    let mut h = harness(false);
+    h.state_mut().run("file.new", json!({"width": 90, "height": 70})).unwrap();
+    h.run_steps(2);
+    h.state_mut().canvas_tools.perspective.tool.set(Some(QUAD.map(|[x, y]| craft::behavior::kurbo::Point::new(x, y))));
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({"document": 1})).unwrap();
+    h.run_steps(2);
+    assert!(prompt(&h).is_some(), "the prompt opens for the active tab");
+    // The first tab closes while the prompt is up: the asked document is now tab 0.
+    h.state_mut().run("file.close", json!({"document": 0})).unwrap();
+    h.run_steps(2);
+    assert_eq!(documents(&h), 1);
+    answer_with(&mut h, "alternate");
+    assert!(documents(&h) == 0 || h.state().discard.is_some(), "the asked document is the one that closes");
+    assert!(!h.state().ui.status_error, "no refusal for a stale index");
+}
