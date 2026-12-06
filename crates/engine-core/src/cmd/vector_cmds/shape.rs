@@ -944,6 +944,15 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
 /// selected shape layers with `op` ([`merge_shape_layers`]), or with one layer (or an explicit
 /// `layer`/`subpath`) sets the operation of that layer's components (`shape.edit`'s `op`).
 pub(super) fn combine_shapes(s: &mut Session, p: &Value, op: &str, label: &str) -> Result<Value> {
+    // Without an explicit layer/subpath, refuse the states the menu greys (fewer than two selected
+    // layers, or any selected layer that is not a shape layer) instead of merging or editing (#18450).
+    if p.get("layer").is_none() && p.get("subpath").is_none() {
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        let sel = d.selected_layers();
+        if sel.len() < 2 || !sel.iter().all(|id| d.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)))) {
+            return Err(EngineError::Other("Combine Shapes needs two or more shape layers and nothing else selected".into()));
+        }
+    }
     if let Some(ids) = combine_targets(s, p, &["layer", "subpath"])? {
         let op = op_from(op).ok_or_else(|| EngineError::Other(format!("unknown op `{op}`")))?;
         return merge_shape_layers(s, &ids, Some(op), label, None);
