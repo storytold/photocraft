@@ -753,3 +753,67 @@ fn window_close_goes_through_when_nothing_is_unsaved_or_it_was_confirmed() {
     assert!(!press_window_close(&mut app));
     assert!(app.discard.is_none());
 }
+
+/// A dirty single RGB/8 Background whose bucket shows Normal but retains Clear or Behind.
+fn dirty_bucket_background(behind: bool, files: Option<Arc<dyn Files>>) -> Box<PhotocraftApp> {
+    let mut app = app_with_docs_over(0, files);
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    app.session
+        .edit("fixture", |doc, _| {
+            doc.layer_mut(layer).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.ui.tool = crate::state::Tool::PaintBucket;
+    app.ui.tool_options.bucket_clear = !behind;
+    app.ui.tool_options.bucket_behind = behind;
+    assert!(crate::panels::options_bar::fill::bucket_background_normal(&app));
+    app
+}
+
+#[test]
+fn prompted_bucket_background_close_keeps_the_mode_on_cancel_and_commits_it_on_discard() {
+    for behind in [false, true] {
+        let mut h = prompt_for(dirty_bucket_background(behind, None), "file.close", craft::host::target::Os::Windows);
+        answer(&mut h, "cancel", false);
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
+        assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
+        assert!(intercept(h.state_mut(), "file.close", &Value::Null));
+        h.run_steps(3);
+        answer(&mut h, "dontSave", false);
+        assert!(h.state().session.documents().is_empty());
+        assert!(!h.state().ui.tool_options.bucket_clear && !h.state().ui.tool_options.bucket_behind);
+        assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
+    }
+}
+
+#[test]
+fn prompted_bucket_background_close_waits_for_save_and_keeps_the_mode_when_save_is_cancelled() {
+    for behind in [false, true] {
+        let files = Arc::new(ScriptedFiles::held());
+        let mut app = dirty_bucket_background(behind, Some(files.clone()));
+        app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new()))));
+        app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+        let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
+        answer(&mut h, "save", false);
+        h.run_steps(3);
+        assert!(h.state().file_dialog_open());
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
+        assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
+        files.answer(Picked::Cancelled);
+        h.run_steps(3);
+        assert!(question_open(&h));
+        assert_eq!(h.state().ui.tool_options.bucket_clear, !behind);
+        assert_eq!(h.state().ui.tool_options.bucket_behind, behind);
+        answer(&mut h, "save", false);
+        h.run_steps(3);
+        files.answer(Picked::Paths(vec!["/pics/bucket.psd".into()]));
+        h.run_steps(3);
+        assert!(h.state().session.documents().is_empty());
+        assert!(!h.state().ui.tool_options.bucket_clear && !h.state().ui.tool_options.bucket_behind);
+        assert_eq!(h.state().ui.tool_options.bucket_blend_mode, photocraft_doc::BlendMode::Normal);
+    }
+}
