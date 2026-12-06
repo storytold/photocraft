@@ -11,15 +11,13 @@
 use photocraft_engine::color_cmds::ColorExt;
 use std::sync::Arc;
 
-use craft::behavior::NumberCodec;
 use craft::host::{PickRequest, Picked};
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
-use craft::ui::runtime::env::{Env, Label, UnitKind};
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
-use craft::ui::text::NumberField;
 use photocraft_doc::Document;
 use photocraft_engine::color_cmds::ColorSettings;
 use serde_json::{Map, Value, json};
@@ -362,7 +360,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = Param::new(p.key, p.label, ParamKind::int(Some(FROM_LAYERS_MIN), Some(FROM_LAYERS_MAX), 0));
             }
             if command == SCALE_EFFECTS && p.key == "scale" {
-                return scale_effects_row(p);
+                return p.decimals(0).step(1.0).popup_slider().unit_label("%").whole_only();
             }
             if let ParamKind::Range { max, .. } = p.kind {
                 if is_pixel_param_of(command, &p.key) {
@@ -499,30 +497,6 @@ pub(crate) fn custom_shape_image(path: Option<&photocraft_doc::vector::Path>) ->
         *pixel = egui::Color32::from_gray((value.clamp(0.0, 1.0) * 255.0).round() as u8);
     }
     image
-}
-
-/// Scale Layer Effects' row, as in Photoshop (#14996): a whole-percent field whose arrow opens a linear slider over
-/// the range, where the schema's range row would draw an always-shown logarithmic slider for 1..1000.
-fn scale_effects_row(p: Param) -> Param {
-    let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
-    let label = p.label;
-    Param::custom("scale", label.clone(), move |ui, fields, _| {
-        let value = fields.number("scale").unwrap_or(default);
-        let codec = NumberCodec::new(Env::of(ui).units().reader(None), 0);
-        let shown = NumberField::new(label.clone(), Bind::given(Some(value)))
-            .codec(codec)
-            .range(min..=max)
-            .step(1.0)
-            .commit_decimals(0)
-            .unit("%")
-            .popup_slider(min..=max)
-            .show(ui);
-        if let Some(v) = shown.edit.value().copied().flatten() {
-            fields.set("scale", v.round());
-        }
-        shown.edit.response
-    })
-    .opens_with(default)
 }
 
 /// The values `command`'s dialog opens with before the remembered ones: the open document's, the
@@ -723,7 +697,7 @@ fn builder(
             .previews(preview)
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
-            .alert_title(tl!("PhotoCraft"));
+            .alert_title(if key == SCALE_EFFECTS { tl!("Scale Layer Effects") } else { tl!("PhotoCraft") });
         if key == "edit.definePattern" {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
