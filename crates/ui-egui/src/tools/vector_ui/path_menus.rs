@@ -136,20 +136,27 @@ pub(super) fn path_alignment_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// The Path arrangement button of the Shape tools: its entries reorder the selected components
-/// through `path.arrange` (Photoshop's Bring Shape to Front … Send Shape to Back, front to back).
-/// Without a component selection — or with the selection at the path's boundary — an entry stays
-/// greyed, as the whole menu was before the engine had the command.
+/// through `path.arrange` (Bring to Front … Send to Back, front to back). Without a component
+/// selection — or with the selection at the path's boundary — an entry stays greyed, as the whole
+/// menu was before the engine had the command.
 pub(super) fn path_arrangement_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The selection and boundary state first (an immutable read); a pick below dispatches a command.
     let state = crate::path_components::selected(app).and_then(|(r, path, heads)| {
         let components = path.components();
-        let sel: Vec<usize> =
-            heads.iter().flat_map(|h| components.iter().find(|c| c.start == *h).map(|c| c.clone().collect::<Vec<_>>()).unwrap_or_default()).collect();
-        let n = path.subpaths.len();
-        let (min, max) = (*sel.first()?, *sel.last()?);
-        let free_after = (max + 1..n).any(|i| !sel.contains(&i));
-        let free_before = (0..min).any(|i| !sel.contains(&i));
-        Some((r, sel, [max + 1 < n, free_after, free_before, min > 0]))
+        // The selected components: a selected head stands for the whole component it heads.
+        let mut chosen: Vec<usize> = heads.iter().filter_map(|h| components.iter().position(|c| c.start == *h)).collect();
+        chosen.sort_unstable();
+        chosen.dedup();
+        let (first, last) = (*chosen.first()?, *chosen.last()?);
+        let sel: Vec<usize> = chosen.iter().flat_map(|&c| components[c].clone()).collect();
+        // The boundary state, as the engine decides it: an entry stays greyed when the group
+        // already sits at that end, so the menu never contradicts the command.
+        let others: Vec<usize> = (0..components.len()).filter(|c| !chosen.contains(c)).collect();
+        let front = others.last().is_some_and(|&c| c > first);
+        let forward = others.last().is_some_and(|&c| c > last);
+        let backward = others.first().is_some_and(|&c| c < first);
+        let back = others.first().is_some_and(|&c| c < last);
+        Some((r, sel, [front, forward, backward, back]))
     });
     let entries: Vec<Entry<usize>> = PATH_ARRANGE_ENTRIES
         .iter()
