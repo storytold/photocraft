@@ -212,7 +212,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 if app.session.active().is_some_and(|st| super::pick_shape_at(&st.doc, at, tol).is_some()) {
                     crate::path_components::untarget_saved_path_off(app, at, tol);
                 }
-                crate::path_components::press(app, at, shift);
+                let on_selected = crate::path_components::press(app, at, shift);
+                state.path_selection.pressed_on_selected(on_selected);
                 if let Some(owner) = VectorOwner::capture(app) {
                     state.path_selection.owned_by(owner);
                 }
