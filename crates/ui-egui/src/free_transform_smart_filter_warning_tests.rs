@@ -210,3 +210,46 @@ fn a_group_of_pixel_layers_and_unfiltered_smart_objects_gets_no_notice() {
     invoke(&mut app, "edit.freeTransform");
     assert!(notice(&app).is_none() && app.ui.transform.is_some());
 }
+
+/// A drag on a corner of the Move tool's transform controls (Show Transform Controls on) over a filtered smart object
+/// scales the box as the drag goes, and the notice comes once the button is let go, not in the middle of the press.
+#[test]
+fn a_move_controls_handle_drag_on_a_filtered_smart_object_completes_and_then_shows_the_notice() {
+    use crate::canvas::testing::control;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 700, "height": 400})).unwrap();
+    app.run("edit.fill", json!({"color": "#2950b3"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    app.sync_views();
+    crate::canvas::testing::window(&mut app, egui::vec2(1400.0, 900.0));
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let set = control(&mut app, "ui.set", json!({"tool": "Move", "moveShowTransform": true, "zoom": 1.0, "center": [500, 350]}));
+    assert_eq!(set["ok"], true, "{set}");
+    let steps = history(&app);
+    let pointer = |app: &mut PhotocraftApp, kind: &str, at: [f64; 2]| {
+        let reply = control(app, "ui.pointer", json!({"events": [{"kind": kind, "x": at[0], "y": at[1]}]}));
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+    };
+    let quad = |app: &PhotocraftApp| app.ui.transform.as_ref().expect("a Free Transform session is open").session.quad();
+    pointer(&mut app, "down", [800.0, 500.0]);
+    pointer(&mut app, "move", [750.0, 470.0]);
+    let started = quad(&app);
+    assert!(notice(&app).is_none(), "no modal opens while the press that opened the box is held");
+    pointer(&mut app, "move", [700.0, 440.0]);
+    pointer(&mut app, "up", [700.0, 440.0]);
+    let dragged = quad(&app);
+    assert_ne!(dragged, started, "the drag carried on in the session's box");
+    assert!(dragged[2].x < started[2].x && dragged[2].y < started[2].y, "the corner followed the pointer: {started:?} -> {dragged:?}");
+    assert!(!crate::canvas::testing::in_gesture(&app), "the release ended the gesture");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_ONE), "the notice comes when the button is let go");
+    confirm(&mut app, false);
+    assert!(notice(&app).is_none(), "OK closes the notice");
+    assert_eq!(quad(&app), dragged, "OK leaves the box where the drag left it");
+    assert_eq!(history(&app), steps, "neither the notice nor the preview adds a History step");
+}
