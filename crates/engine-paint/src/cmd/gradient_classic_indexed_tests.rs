@@ -1,0 +1,65 @@
+//! #17536: `paint.gradient` refuses Indexed Color documents with the gradient tool's Indexed Color
+//! alert text before validating its params, leaving pixels and History unchanged. Bitmap, Duotone,
+//! Multichannel, RGB, Grayscale, CMYK and Lab documents keep today's behaviour here.
+
+use photocraft_color::{Color, ColorMode, SampleType};
+use photocraft_doc::{ColorTable, Document, Size};
+use serde_json::json;
+
+use super::GRADIENT_INDEXED_ERROR;
+use crate::Session;
+
+fn active_surface(s: &Session) -> photocraft_raster::Surface {
+    let d = s.active().unwrap();
+    d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone()
+}
+
+#[test]
+fn paint_gradient_refuses_indexed_before_param_validation_and_leaves_document_unchanged() {
+    let mut s = crate::session();
+    let mut doc = Document::with_background("idx", Size::new(64, 32), ColorMode::Indexed, SampleType::U8, Color::WHITE);
+    doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+    s.add_document(doc, None);
+    let before = active_surface(&s);
+    let steps = s.active().unwrap().history.past_len();
+
+    // Missing `from`/`to` params: Indexed Color refusal comes before param validation and never panics.
+    let err = s.execute("paint.gradient", json!({})).unwrap_err().to_string();
+    assert_eq!(err, GRADIENT_INDEXED_ERROR, "empty params still return the Indexed Color alert");
+
+    // Valid gradient params: same Indexed Color refusal, pixels and History untouched.
+    let err = s.execute("paint.gradient", json!({"from": [0, 16], "to": [64, 16], "colors": ["#000000", "#ffffff"]})).unwrap_err().to_string();
+    assert_eq!(err, GRADIENT_INDEXED_ERROR);
+    assert_eq!(active_surface(&s), before, "no pixels written");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no History state added");
+}
+
+#[test]
+fn other_colour_modes_keep_todays_behaviour() {
+    for mode in [ColorMode::Rgb, ColorMode::Grayscale, ColorMode::Cmyk, ColorMode::Lab, ColorMode::Bitmap, ColorMode::Duotone, ColorMode::Multichannel] {
+        let mut s = crate::session();
+        s.add_document(Document::with_background("t", Size::new(32, 16), mode, SampleType::U8, Color::WHITE), None);
+        let steps = s.active().unwrap().history.past_len();
+        s.execute("paint.gradient", json!({"from": [0, 8], "to": [32, 8], "colors": ["#000000", "#ffffff"]})).unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "{mode:?}: painted one History state");
+    }
+    // Incomplete params in an RGB document still fail on the missing params.
+    let mut rgb = crate::session();
+    rgb.add_document(Document::with_background("rgb", Size::new(32, 16), ColorMode::Rgb, SampleType::U8, Color::WHITE), None);
+    let err = rgb.execute("paint.gradient", json!({})).unwrap_err().to_string();
+    assert_ne!(err, GRADIENT_INDEXED_ERROR, "RGB incomplete params fail on params, not colour mode");
+}
+
+#[test]
+fn a_mask_target_in_an_indexed_document_keeps_painting_the_gradient() {
+    let mut s = crate::session();
+    let mut doc = Document::with_background("idx", Size::new(64, 32), ColorMode::Indexed, SampleType::U8, Color::WHITE);
+    doc.color_table = Some(ColorTable { colors: vec![[0, 0, 0], [255, 255, 255]], transparent: None });
+    s.add_document(doc, None);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let params = json!({"from": [0, 16], "to": [64, 16], "colors": ["#000000", "#ffffff"], "dither": false, "target": "mask"});
+    s.execute("paint.gradient", params).unwrap_or_else(|e| panic!("a mask target is not refused: {e}"));
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the mask took the gradient as one History state");
+}
