@@ -62,29 +62,43 @@ pub(crate) const SMART_FILTERS_SEVERAL: &str =
 /// `ids` moves are applied again on commit, when one of them has any (#17909). A group counts the
 /// layers in it. The notice adds no History step. A box opened by a press that is still held (a drag on
 /// the Move tool's transform controls, the Frame tool) gets it when the button is let go
-/// ([`show_held_notice`]), so the modal does not open in the middle of the drag.
-fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Document, ids: &[LayerId]) {
+/// ([`show_held_notice`]), so the modal does not open in the middle of the drag. `session` is the id of
+/// the box being opened over `active` in `doc`.
+fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Document, ids: &[LayerId], session: u64, active: LayerId) {
     if !photocraft_engine::transform_cmds::smart_filtered_among(doc, ids) {
         return;
     }
     let one = matches!(ids, [id] if doc.layer(*id).is_some_and(|l| !l.is_group()));
     let message = if one { SMART_FILTERS_ONE } else { SMART_FILTERS_SEVERAL };
     if ctx.input(|i| i.pointer.any_down()) {
-        app.held_notice = Some(message);
+        app.held_notice = Some(HeldNotice { message, session, doc: doc.id, layer: active });
     } else {
         let _ = crate::dialogs::alerts::info_once(app, tl!(message), SMART_FILTERS_PREF);
     }
 }
 
+/// The smart-filter notice of a box that a held press opened, with the box it belongs to: the box's
+/// session id, its document and its active layer. It shows only on that box ([`show_held_notice`]).
+pub(crate) struct HeldNotice {
+    message: &'static str,
+    session: u64,
+    doc: DocId,
+    layer: LayerId,
+}
+
 /// Shows the smart-filter notice [`warn_smart_filters`] held back while the press that opened the box was down, once
-/// no button is down, if the box is still open or still preparing; a box the drag already closed drops it.
+/// no button is down, if that same box is still open or still preparing over the same document and layer. A box the
+/// drag already closed, or another box opened in its place before the release, drops it.
 pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.held_notice.is_none() || ctx.input(|i| i.pointer.any_down()) {
         return;
     }
-    let Some(message) = app.held_notice.take() else { return };
-    if app.ui.transform.is_some() || app.transform_preparing.is_some() {
-        let _ = crate::dialogs::alerts::info_once(app, tl!(message), SMART_FILTERS_PREF);
+    let Some(held) = app.held_notice.take() else { return };
+    let same_doc = app.session.active().is_some_and(|st| st.doc.id == held.doc);
+    let open = app.ui.transform.as_ref().is_some_and(|t| t.id == held.session && t.layer == held.layer.0);
+    let preparing = app.transform_preparing.as_ref().is_some_and(|p| p.session == held.session && p.layer == (held.doc, held.layer));
+    if same_doc && (open || preparing) {
+        let _ = crate::dialogs::alerts::info_once(app, tl!(held.message), SMART_FILTERS_PREF);
     }
 }
 
@@ -143,15 +157,15 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
     if b.is_empty() {
         return Err("Could not transform: the layer is empty".into());
     }
+    let session = app.ui.alloc_id();
     if !frame_only {
-        warn_smart_filters(app, ctx, &doc, &[id]);
+        warn_smart_filters(app, ctx, &doc, &[id], session, id);
     }
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
     // A smart object's box frames its own bounds, so it reopens on the object as placed. Its
     // pixels move whole, so no selection lifts any.
     let placed = if frame_only { None } else { placed_of(&doc, layer, b) };
-    let session = app.ui.alloc_id();
     // Preview document: the moving pixels removed (layer hidden, or the selection lifted out).
     let mut pd = (*doc).clone();
     let mut lifted = None;
@@ -278,7 +292,7 @@ pub fn begin(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String>
         .map_err(|e| e.to_string())?;
     match started {
         photocraft_engine::jobs::Started::Job(job) => {
-            app.transform_preparing = Some(super::Preparing { job, out, finish: Box::new(finish), layer: (doc_id, id), made: None });
+            app.transform_preparing = Some(super::Preparing { job, out, finish: Box::new(finish), session, layer: (doc_id, id), made: None });
             Ok(())
         }
         // Ran inline after all (a session without workers).
@@ -375,10 +389,10 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     if b.is_empty() {
         return Err("Could not transform: the layers are empty".into());
     }
-    warn_smart_filters(app, ctx, &doc, &ids);
+    let session = app.ui.alloc_id();
+    warn_smart_filters(app, ctx, &doc, &ids, session, active);
     crate::type_tool::commit(app);
     let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
-    let session = app.ui.alloc_id();
     // `under`: the canvas under the box, without the moving pixels. `moving`: those pixels alone.
     let mut under = (*doc).clone();
     let mut lifted = Vec::new();
