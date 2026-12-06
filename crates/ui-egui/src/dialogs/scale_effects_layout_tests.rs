@@ -1,14 +1,16 @@
 //! #14996: Scale Layer Effects is titled as in Photoshop and its one row is a whole-percent field whose arrow opens a
 //! linear slider, instead of the schema dialog's always-shown logarithmic slider for 1..1000.
 
+use craft::settings::Remembered;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
+use crate::app::framework::BuildApp as _;
 use crate::{PhotocraftApp, Services};
 
 const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
@@ -136,7 +138,14 @@ fn the_legacy_scale_is_ignored_and_gaussian_blur_still_remembers() {
         prefs.dialogs.insert(GAUSSIAN_BLUR.into(), json!({"radius": 7.0}));
     });
     app.framework.move_memories(&mut app.session);
-    let (mut h, id) = open_dialog(app, SCALE_EFFECTS);
+    let migrated = Remembered::<DialogFields>::new(format!("photocraft.{SCALE_EFFECTS}")).recall(app.framework.host()).unwrap();
+    assert_eq!(migrated.number("scale"), Some(240.0));
+
+    // Frame hooks bind the app's settings host before a dialog reads its saved fields.
+    let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).build_app(|ui, app| crate::dialogs::run(app, ui), app);
+    h.run_steps(2);
+    let id = super::filter_dialog::open(h.state_mut(), SCALE_EFFECTS).unwrap();
+    h.run_steps(3);
     assert_eq!(scale(&h), 100.0, "a migrated Scale value does not change the opening value");
     let ctx = h.ctx.clone();
     crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
