@@ -13,6 +13,27 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use craft_cms::{Builtin, ColorSpace, Intent, Profile, Transform};
 
+/// Convert a stored colour value in `from` through the supplied document-mode transform.
+/// Other colour models and refused transforms leave the value untouched. Alpha is preserved;
+/// metadata stays floating point, with channel clamps, rather than being rounded to pixel depth.
+/// This is shared by Mode conversion and rendering its projected colour metadata.
+pub fn convert_color_with_transform(color: &mut crate::Color, from: crate::ColorMode, to: crate::ColorMode, transform: &Transform) {
+    if color.mode != from {
+        return;
+    }
+    let Some(input) = color.c.get(..from.color_channels()) else { return };
+    let mut output = [0.0; 16];
+    if transform.eval(input, &mut output).is_err() {
+        return;
+    }
+    let mut channels = [0.0; 4];
+    for (destination, value) in channels.iter_mut().zip(output).take(to.color_channels()) {
+        *destination = value.clamp(0.0, 1.0);
+    }
+    color.mode = to;
+    color.c = channels;
+}
+
 /// A document's own CMYK profile, linked to sRGB both ways (relative colorimetric + BPC, like
 /// the built-in defaults). While a space is active on a thread ([`with_cmyk_space`]),
 /// [`cmyk_to_rgb`] and [`rgb_to_cmyk`] (and so `Surface::rgba`, the compositor's reads of CMYK
@@ -393,3 +414,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod metadata_color_tests;

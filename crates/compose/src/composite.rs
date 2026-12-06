@@ -552,7 +552,9 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         recycle_mask(mask);
         return Ok(());
     }
-    if !matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_))
+    // A projected source must go through the fallible profile-aware surface reader.
+    if alloc.render_mode().is_none()
+        && !matches!(layer.content, LayerContent::Group(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_))
         && let Some(s) = layer.surface()
         && layer.blend == BlendMode::Normal
         && opacity >= 1.0
@@ -575,7 +577,8 @@ fn composite_layer_plain_with<A: BufferAlloc>(
     }
     // The row-at-a-time fast path blends like `blend_into_fill`; Transparency Shapes Layer off
     // with one of the special eight needs `blend_layer_into`'s per-pixel mask split.
-    if clipped.is_empty()
+    if alloc.render_mode().is_none()
+        && clipped.is_empty()
         && (layer.advanced.transparency_shapes || !psblend::fill_is_special(layer.blend))
         && let Some(surf) = pixel_surface(layer)
     {

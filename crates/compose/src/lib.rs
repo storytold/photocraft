@@ -24,6 +24,7 @@ pub mod effects;
 pub mod fill_layout;
 pub mod filter_mask;
 pub mod gradient_fill;
+pub mod gray_bands;
 pub mod lut_rows;
 pub mod masks;
 pub mod multichannel;
@@ -192,6 +193,22 @@ impl Buffer {
 /// shared compositor core.
 pub(crate) trait BufferAlloc {
     type Error: Send;
+    /// A scoped source conversion renders in its destination mode, bypassing native fast paths.
+    fn render_mode(&self) -> Option<photocraft_color::ColorMode> {
+        None
+    }
+    /// Override only source surface reads; intermediate compositor buffers retain their values.
+    fn surface(&self, _surface: &Surface, _rect: Rect) -> Result<Option<Buffer>, Self::Error> {
+        Ok(None)
+    }
+    /// Project fill metadata before validating its cached pixels, matching Mode conversion.
+    fn fill(&self, _fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
+        None
+    }
+    /// Borrow metadata prepared once for a particular layer, without cloning it per tile.
+    fn gradient(&self, _layer: photocraft_doc::LayerId) -> Option<(&photocraft_doc::Fill, &gradient_fill::Ramp, bool)> {
+        None
+    }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;
     fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error>;
     fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error>;
