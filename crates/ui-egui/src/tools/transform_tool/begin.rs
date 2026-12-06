@@ -76,14 +76,14 @@ fn warn_smart_filters(app: &mut PhotocraftApp, ctx: &egui::Context, doc: &Docume
     }
 }
 
-/// Shows the smart-filter notice [`warn_smart_filters`] held back while the press that opened the box was down, once
-/// no button is down, if the box is still open or still preparing; a box the drag already closed drops it.
+/// Shows the deferred smart-filter notice after release if the box still awaits an explicit commit.
+/// The Frame tool commits its content drag on release, so there is no commit left to warn about.
 pub(crate) fn show_held_notice(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if app.held_notice.is_none() || ctx.input(|i| i.pointer.any_down()) {
         return;
     }
     let Some(message) = app.held_notice.take() else { return };
-    if app.ui.transform.is_some() || app.transform_preparing.is_some() {
+    if !app.ui.frame_tool.auto_transform && (app.ui.transform.is_some() || app.transform_preparing.is_some()) {
         let _ = crate::dialogs::alerts::info_once(app, tl!(message), SMART_FILTERS_PREF);
     }
 }
