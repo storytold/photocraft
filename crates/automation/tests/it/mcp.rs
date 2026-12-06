@@ -142,15 +142,22 @@ async fn headless_edit_render_save_roundtrip() {
     assert!(photocraft_codecs::decode(&std::fs::read(&png_path).unwrap()).is_ok());
     assert!(std::fs::metadata(&jpg_path).unwrap().len() > 100);
 
-    // Re-open the native file: identical layer tree.
+    // Re-open the native file: the open document is that file now, so this returns it (#19193). The layer tree is
+    // the one that was saved.
     let o = json_of(&call(&client, "doc_open", json!({"path": "agent.pcraft"})).await);
-    assert_eq!(o["index"], 1);
-    let doc2 = json_of(&call(&client, "doc_inspect", json!({"index": 1})).await);
+    assert_eq!((o["index"].as_u64(), o["alreadyOpen"].as_bool()), (Some(0), Some(true)));
+    let doc2 = json_of(&call(&client, "doc_inspect", json!({})).await);
+    assert_eq!(doc2["layers"].as_array().unwrap().len(), 2);
+
+    // Closing and opening it from disk still reads the native file, with the same layer tree.
+    json_of(&call(&client, "doc_close", json!({"index": 0})).await);
+    let o = json_of(&call(&client, "doc_open", json!({"path": "agent.pcraft"})).await);
+    assert_eq!(o["index"], 0);
+    assert_ne!(o["alreadyOpen"], true);
+    let doc2 = json_of(&call(&client, "doc_inspect", json!({"index": 0})).await);
     assert_eq!(doc2["layers"].as_array().unwrap().len(), 2);
     let sess = json_of(&call(&client, "session_list", json!({})).await);
-    assert_eq!(sess["documents"].as_array().unwrap().len(), 2);
-    json_of(&call(&client, "doc_close", json!({"index": 1})).await);
-    json_of(&call(&client, "doc_select", json!({"index": 0})).await);
+    assert_eq!(sess["documents"].as_array().unwrap().len(), 1);
     client.cancel().await.unwrap();
     cleanup(&dir);
 }
