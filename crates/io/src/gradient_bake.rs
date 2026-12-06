@@ -236,7 +236,7 @@ pub fn bake_interpolation_opacity(src: &photocraft_doc::effects::GradientInterpo
 pub fn interpolation_matches(src: &photocraft_doc::effects::GradientInterpolation, stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> bool {
     src.stops.len() >= 2
         && interpolation_method(src).is_some()
-        && bake_interpolation(src) == stops
+        && same_stops(&bake_interpolation(src), stops)
         && opacity_matches(bake_interpolation_opacity(src).as_deref(), opacity)
         && colour_alpha_round_trips(src)
 }
@@ -297,7 +297,7 @@ impl std::error::Error for PrepareError {}
 /// Reusable, fallibly reserved retained-gradient baking workspace. This does not clone a Fill or
 /// decide Mode conversion's color-model/order rules. The caller converts its own colors and then
 /// borrows the rebaked output. `matches` always describes the original preparation inputs.
-/// The byte budget covers gradient buffers. Color::to_rgb retains the legacy color-management
+/// The byte budget covers gradient buffers. Color conversions retain the legacy color-management
 /// behavior, including possible first-use initialization of fixed built-in CMYK transforms.
 #[derive(Debug)]
 pub struct PreparedInterpolation {
@@ -394,7 +394,8 @@ impl PreparedInterpolation {
         } else {
             self.points.clear();
             self.points.extend(self.colors.iter().map(|stop| color_point(*stop, lab, method)));
-            self.output.extend((0..=96).map(|k| color_sample(&self.colors, &self.points, &self.mids, smooth, method, lab, k)));
+            self.output
+                .extend((0..=96).map(|k| color_sample(color_alpha_at(&self.colors, k as f32 / 96.0, false), &self.points, &self.mids, smooth, method, lab, k)));
             self.output.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
         }
         Ok(&self.output)
@@ -462,7 +463,7 @@ pub fn try_prepare_interpolation(
         rendered_alpha: prepare_capacity(colors.max(97))?,
     };
     prepared.bake_converted(source)?;
-    if colors < 2 || interpolation_method(source).is_none() || prepared.output != rendered {
+    if colors < 2 || interpolation_method(source).is_none() || !same_stops(&prepared.output, rendered) {
         return Ok(prepared);
     }
     let method = interpolation_method(source).unwrap_or(Method::Classic);
@@ -486,9 +487,46 @@ pub fn try_prepare_interpolation(
     Ok(prepared)
 }
 
+/// Whether freshly baked (RGB) stops are `stops`, which a non-RGB document holds converted to its
+/// mode (`Color::in_mode` is deterministic, so the comparison stays exact).
+fn same_stops(baked: &[(f32, Color)], stops: &[(f32, Color)]) -> bool {
+    baked.len() == stops.len() && baked.iter().zip(stops).all(|(b, s)| b.0 == s.0 && b.1.in_mode(s.1.mode) == s.1)
+}
+
 /// Dense linear stops reproducing Photoshop's interpolation. Returns the input unchanged when it
 /// already interpolates linearly in sRGB.
 pub fn bake(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method: Method) -> Vec<(f32, Color)> {
+    bake_alpha(stops, midpoints, smoothness, method, false)
+}
+
+/// The Gradient tool's explicit linear-opacity opt-in. Colours keep [`bake`]'s interpolation,
+/// while alpha interpolates between the supplied stops instead of taking the nearest stop.
+/// Importers and kept gradient records continue to use [`bake`]; this does not fit an unmeasured
+/// method-specific opacity curve. The existing fixed colour samples also carry the alpha, with
+/// no additional stop allocation or input clone.
+pub fn bake_with_linear_alpha(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method: Method) -> Vec<(f32, Color)> {
+    // Legacy command colours can carry hostile alpha that the raster path handles later. Interpolate
+    // only real coverage here; otherwise keep that path instead of redefining its normalization.
+    let linear = stops.iter().all(|(t, c)| t.is_finite() && c.alpha.is_finite() && (0.0..=1.0).contains(&c.alpha));
+    bake_alpha(stops, midpoints, smoothness, method, linear)
+}
+
+fn linear_alpha_at(stops: &[(f32, Color)], t: f32) -> f32 {
+    let Some(first) = stops.first() else { return 1.0 };
+    if t <= first.0 {
+        return first.1.alpha;
+    }
+    for pair in stops.windows(2) {
+        let [(t0, a), (t1, b)] = pair else { continue };
+        if t <= *t1 {
+            let u = if t1 > t0 { (t - t0) / (t1 - t0) } else { 1.0 };
+            return a.alpha + (b.alpha - a.alpha) * u;
+        }
+    }
+    stops.last().map_or(1.0, |stop| stop.1.alpha)
+}
+
+fn bake_alpha(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method: Method, linear_alpha: bool) -> Vec<(f32, Color)> {
     // Classic interpolates in the stops' own model: Lab stops (Lab documents) blend in L*a*b*, which the
     // compositors' sRGB interpolation can't reproduce (psd-tools 4x4_16bit_lab).
     let lab = classic_lab(&stops, method);
@@ -498,10 +536,15 @@ pub fn bake(stops: Vec<(f32, Color)>, midpoints: &[f32], smoothness: f32, method
     let mut s = stops;
     s.sort_by(|a, b| a.0.total_cmp(&b.0));
     let pts: Vec<_> = s.iter().map(|stop| color_point(*stop, lab, method)).collect();
-    let mut out: Vec<_> = (0..=96).map(|k| color_sample(&s, &pts, midpoints, smoothness, method, lab, k)).collect();
+    let mut out: Vec<_> =
+        (0..=96).map(|k| color_sample(color_alpha_at(&s, k as f32 / 96.0, linear_alpha), &pts, midpoints, smoothness, method, lab, k)).collect();
     out.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
     out
 }
+
+#[cfg(test)]
+#[path = "gradient_bake_alpha_bands_tests.rs"]
+mod alpha_bands_tests;
 
 /// Exponent of Photoshop's opacity response for Perceptual and Linear gradients: the opacity
 /// stops enter the method's space as if they were sRGB grey levels (Linear: linear light;
@@ -545,11 +588,17 @@ fn color_point((t, c): (f32, Color), lab: bool, method: Method) -> (f32, [f32; 3
     (t, if lab { [c.c[0], c.c[1], c.c[2]] } else { into_space(method, c.to_rgb()) })
 }
 
-fn color_sample(stops: &[(f32, Color)], points: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, method: Method, lab: bool, k: usize) -> (f32, Color) {
+fn color_alpha_at(stops: &[(f32, Color)], t: f32, linear: bool) -> f32 {
+    if linear {
+        return linear_alpha_at(stops, t);
+    }
+    // Equal-distance and equal-position ties deliberately retain Iterator::min_by's order.
+    stops.iter().min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs())).map_or(1.0, |x| x.1.alpha)
+}
+
+fn color_sample(alpha: f32, points: &[(f32, [f32; 3])], mids: &[f32], smooth: f32, method: Method, lab: bool, k: usize) -> (f32, Color) {
     let t = k as f32 / 96.0;
     let value = eval(points, mids, smooth.clamp(0.0, 1.0), t, method);
-    // Equal-distance and equal-position ties deliberately retain Iterator::min_by's order.
-    let alpha = stops.iter().min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs())).map_or(1.0, |x| x.1.alpha);
     let color = if lab {
         Color { mode: ColorMode::Lab, c: [value[0].clamp(0.0, 1.0), value[1].clamp(0.0, 1.0), value[2].clamp(0.0, 1.0), 0.0], alpha }
     } else {
@@ -627,6 +676,10 @@ fn bake_smooth_opacity_with(
     baked.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
     baked
 }
+
+#[cfg(test)]
+#[path = "gradient_bake_native_match_tests.rs"]
+mod native_match_tests;
 
 #[cfg(test)]
 mod tests {

@@ -33,7 +33,15 @@ pub(super) fn add_remaining_source(s: &mut Session, kind: &str) {
         let color = Color::rgba(0.2, 0.3, 0.4, 1.0);
         let path = || Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)])]);
         match kind {
-            "fill" => doc.layers.push(Layer::new("Fill", LayerContent::Fill(Fill::Solid(color)))),
+            "fill" | "foreign-solid" => doc.layers.push(Layer::new("Fill", LayerContent::Fill(Fill::Solid(color)))),
+            "custom-artboard" => {
+                let mut board = Layer::group("Custom artboard", Vec::new());
+                let LayerContent::Group(group) = &mut board.content else { panic!("group") };
+                let mut artboard = photocraft_doc::Artboard::new(doc.bounds());
+                artboard.background = photocraft_doc::ArtboardBackground::Custom(Color::rgb(1.0, 0.0, 0.0));
+                group.artboard = Some(artboard);
+                doc.layers.push(board);
+            }
             "gradient" => doc.layers.push(Layer::new(
                 "Gradient",
                 LayerContent::Fill(Fill::gradient(vec![(0.0, color), (1.0, Color::rgb(0.5, 0.6, 0.7))], 0.0, 100.0, GradientStyle::Linear, false)),
@@ -103,7 +111,7 @@ fn remaining_native_sources_keep_the_exact_legacy_capture_instead_of_new_errors(
     for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
         for mode in ["cmyk", "lab"] {
             for depth in [8, 16, 32] {
-                for kind in ["pattern", "effect", "shape-stroked", "frame-stroked", "group-frame", "mixed-cache"] {
+                for kind in ["pattern", "effect", "shape-stroked", "frame-stroked", "group-frame", "mixed-cache", "foreign-solid", "custom-artboard"] {
                     for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
                         let mut s = source(mode, depth, None);
                         assert!(photocraft_compose::gray_bands::supports(&s.active().unwrap().doc));

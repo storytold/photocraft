@@ -85,10 +85,38 @@ fn gradient_preparation_charges_the_aggregate_and_preserves_unsupported_graph_fa
     let one = native_gradient_projection::prepare(&s, 8 * 1024 * 1024).unwrap().unwrap().preparation_bytes;
     add_gradient(&mut s, true);
     assert!(native_gradient_projection::prepare(&s, one).is_err(), "the second gradient cannot reuse the first one's budget");
-    for kind in ["pattern", "effect", "shape-stroked", "frame-stroked", "group-frame", "mixed-cache"] {
+    for kind in ["pattern", "effect", "shape-stroked", "frame-stroked", "group-frame", "mixed-cache", "foreign-solid", "custom-artboard"] {
         let mut s = source("cmyk", 16, None);
         add_gradient(&mut s, true);
         super::define_brush_native_gray_fallback_tests::add_remaining_source(&mut s, kind);
         assert!(native_gradient_projection::prepare(&s, 0).unwrap().is_none(), "{kind} selects the legacy route before allocating any gradient buffers");
+    }
+}
+
+#[test]
+fn kept_gradient_with_native_render_stops_matches_the_real_mode_command() {
+    for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
+        for mode in ["cmyk", "lab"] {
+            for depth in [8, 16, 32] {
+                let mut s = source(mode, depth, None);
+                s.edit("Kept gradient with native rendered stops", |doc, _| {
+                    let retained = GradientInterpolation::new("perceptual", 40.0, vec![(0.0, Color::rgb(0.01, 0.5, 0.9)), (1.0, Color::rgb(0.8, 0.1, 0.05))]);
+                    let stops =
+                        photocraft_io::gradient_bake::bake_interpolation(&retained).into_iter().map(|(t, color)| (t, color.in_mode(doc.mode))).collect();
+                    let mut fill = Fill::gradient(stops, 0.0, 100.0, GradientStyle::Linear, false);
+                    if let Fill::Gradient { interpolation, .. } = &mut fill {
+                        *interpolation = Some(Box::new(retained));
+                    }
+                    doc.layers.push(Layer::new("Kept native gradient", LayerContent::Fill(fill)));
+                    Ok(())
+                })
+                .unwrap();
+                let actual = capture(&mut s, command);
+                s.execute("image.mode.grayscale", json!({})).unwrap();
+                let expected = capture(&mut s, command);
+                assert_eq!(actual.len(), expected.len());
+                assert!(actual.iter().zip(&expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{command}, {mode}, {depth}");
+            }
+        }
     }
 }

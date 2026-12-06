@@ -68,11 +68,19 @@ fn supports_sources(doc: &Document, gradients: Option<&[PreparedGradient]>) -> b
                 l.frame.as_ref().is_none_or(|frame| frame.stroke.is_none())
                     && !crate::effects::has_effects(l)
                     && match &l.content {
-                        LayerContent::Group(g) => g.frame_stroke.is_none() && layers_supported(&g.children, mode, depth + 1, gradients),
+                        LayerContent::Group(g) => {
+                            // Custom backgrounds are sRGB metadata, including neutral colours; native Gray must not read them as Gray samples.
+                            g.artboard.as_ref().is_none_or(|artboard| !matches!(&artboard.background, photocraft_doc::ArtboardBackground::Custom(_)))
+                                && g.frame_stroke.is_none()
+                                && layers_supported(&g.children, mode, depth + 1, gradients)
+                        }
                         LayerContent::Adjustment(_) => true,
                         LayerContent::Raster(_) | LayerContent::Text(_) | LayerContent::Smart(_) => l.surface().is_none_or(|s| s.format().mode == mode),
                         LayerContent::Shape(shape) => shape.stroke.is_none() && l.surface().is_none_or(|s| s.format().mode == mode),
-                        LayerContent::Fill(Fill::Solid(_)) => l.fill_cache.as_ref().is_none_or(|cache| cache.surface.format().mode == mode),
+                        // A solid descriptor can carry another mode even in a native document; keep the intentional conversion mode-skip.
+                        LayerContent::Fill(Fill::Solid(color)) => {
+                            color.mode == mode && l.fill_cache.as_ref().is_none_or(|cache| cache.surface.format().mode == mode)
+                        }
                         LayerContent::Fill(Fill::Gradient { .. }) => {
                             gradients.is_none_or(|prepared| find_gradient(prepared, l.id).is_some())
                                 && l.fill_cache.as_ref().is_none_or(|cache| cache.surface.format().mode == mode)
@@ -199,3 +207,6 @@ mod render_tests;
 
 #[cfg(test)]
 mod gradient_tests;
+
+#[cfg(test)]
+mod eligibility_tests;
