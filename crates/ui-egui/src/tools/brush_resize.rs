@@ -48,6 +48,9 @@ pub(crate) struct PaintResize {
     opacity_changed: bool,
     /// The drag began on a Mixer sampled tip: it keeps changing the diameter only, even if a preset pick swaps the tip mid-drag.
     sampled_at_press: bool,
+    /// The drag began with "Vary Round Brush Hardness on HUD" in force on a round tip: its vertical movement keeps
+    /// setting the hardness, even if a preset pick swaps in a sampled tip mid-drag.
+    hardness_at_press: bool,
 }
 
 /// Tools that have a brush the gesture can resize: every painting tool, and Quick Selection.
@@ -166,6 +169,7 @@ impl PaintResize {
         self.start_opacity = brush.opacity;
         self.opacity_changed = false;
         self.sampled_at_press = mixer_sampled(app);
+        self.hardness_at_press = varies_hardness(app);
         self.hud(app, cx);
         true
     }
@@ -237,8 +241,8 @@ impl PaintResize {
         let (radius, hardness) = (brush.size / 2.0, brush.hardness);
         let (core, _) = photocraft_paint::tip_shape(radius, hardness);
         let reach = photocraft_paint::tip_reach(radius, hardness).max(core);
-        // Mixer sampled tip: outline only, no fill (#17737).
-        let falloff = if mixer_sampled(app) {
+        // Mixer sampled tip: outline only, no fill (#17737); the tip the drag began on, as `apply` keeps it.
+        let falloff = if self.sampled_at_press {
             let rim = f64::from(reach);
             TipFalloff::sampled(rim, rim, outline_coverage(rim))
         } else {
@@ -257,7 +261,7 @@ impl PaintResize {
             return;
         }
         let sampled = self.sampled_at_press;
-        let vary = varies_hardness(app) && !sampled;
+        let vary = self.hardness_at_press && !sampled;
         let tolerance = !vary && self.start_tolerance.is_some();
         let size = step.dimensions.diameter.round() as f32;
         // Whole percent, like the readout and the options bar.

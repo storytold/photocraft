@@ -98,3 +98,17 @@ fn a_tip_swapped_mid_drag_does_not_copy_the_opacity_level_into_hardness() {
     assert_eq!(a.session.tools.brush.hardness, hard, "a drag that began on a sampled tip never writes hardness");
     readout(&mut a, ToolEvent::Up { x: 125.0, y: 50.0 });
 }
+
+#[test]
+fn a_tip_swapped_to_sampled_mid_drag_keeps_setting_hardness_not_opacity() {
+    let mut a = app(Tool::MixerBrush);
+    *a.session.tools.brush.tip = TipShape::Round;
+    a.session.tools.brush.hardness = 0.5;
+    let opacity = a.session.tools.brush.opacity;
+    readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
+    *a.session.tools.brush.tip = chalk_tip();
+    readout(&mut a, ToolEvent::Move { x: 100.0, y: 70.0, pressure: 1.0 });
+    assert!(a.session.tools.brush.hardness > 0.5, "a drag that began on a round tip still takes the hardness");
+    assert_eq!(a.session.tools.brush.opacity, opacity, "the hardness level is not copied into the opacity");
+    readout(&mut a, ToolEvent::Up { x: 100.0, y: 70.0 });
+}
