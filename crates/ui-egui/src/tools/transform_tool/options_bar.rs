@@ -236,3 +236,7 @@ pub fn reset_warp(app: &mut PhotocraftApp) {
         pv.split = None;
     }
 }
+
+#[cfg(test)]
+#[path = "interpolation_label_tests.rs"]
+mod interpolation_label_tests;
