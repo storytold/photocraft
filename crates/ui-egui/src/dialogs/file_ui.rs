@@ -51,9 +51,13 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &V
             app.session.active()?;
             Ok(opened(open_print(app)))
         }
-        "file.printOneCopy" if photocraft_engine::print_cmds::last_print(&app.session).is_none() => {
-            app.session.active()?;
-            Ok(opened(open_print(app)))
+        "file.printOneCopy" => {
+            let Some(settings) = photocraft_engine::print_cmds::last_print(&app.session) else {
+                app.session.active()?;
+                return Some(Ok(opened(open_print(app))));
+            };
+            let title = print::label_title(app, settings["labels"].as_bool().unwrap_or(false))?;
+            app.run(id, json!({"labelText": title}))
         }
         "file.export.exportPreferences" => return crate::prefs_ui::invoke(app, ctx, "edit.preferences.export", &json!({})),
         "file.automate.contactSheetII" => Ok(opened(crate::dialogs::file_forms::open_contact_sheet(app))),
