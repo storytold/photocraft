@@ -570,7 +570,12 @@ fn footer(app: &mut PhotocraftApp, picked: Option<crate::smart_ui::FilterDrag>, 
         LayersFooterAction::Link => actions.push(("layer.linkLayers".into(), json!({}))),
         LayersFooterAction::NewLayer { ask, below, .. } => {
             let params = if ask {
-                json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true})
+                // Ctrl+Alt still opens the dialog; the engine keeps that unmeasured case's placement (#20886).
+                let mut p = json!({(photocraft_engine::new_layer::FOOTER_ORIGIN): true});
+                if below {
+                    p[photocraft_engine::new_layer::FOOTER_CTRL] = json!(true);
+                }
+                p
             } else if below {
                 json!({"position": "below"})
             } else {
