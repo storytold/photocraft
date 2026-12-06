@@ -296,9 +296,9 @@ fn perspective_size(q: &[[f64; 2]; 4], center: [f64; 2]) -> Option<(f64, f64)> {
     Some((width, width / aspect))
 }
 
-/// The width and the aspect ratio of the rectangle `q` shows. The width is the largest horizontal
-/// scale at a corner of the unit-square-to-quad map, so the nearest part of the quad keeps its
-/// detail. The aspect ratio is recovered with the principal point at `center` (Zhang and He,
+/// The width and the aspect ratio of the rectangle `q` shows. At each corner the output keeps
+/// enough samples for both axes of the unit-square-to-quad map. The aspect ratio is recovered
+/// with the principal point at `center` (Zhang and He,
 /// "Whiteboard scanning and image enhancement", 2007). `None` when two sides are nearly parallel,
 /// which leaves the focal length undefined.
 fn perspective_estimate(q: &[[f64; 2]; 4], [cx, cy]: [f64; 2]) -> Option<(f64, f64)> {
@@ -313,9 +313,13 @@ fn perspective_estimate(q: &[[f64; 2]; 4], [cx, cy]: [f64; 2]) -> Option<(f64, f
     }
     let focal = focal2.sqrt();
     let aspect = ux.hypot(uy).hypot(g * focal) / vx.hypot(vy).hypot(h * focal);
-    let scale_at = |[s, t]: [f64; 2], [x, y]: [f64; 2]| (a - x * g).hypot(d - y * g) / (1.0 + g * s + h * t);
+    let width_at = |[s, t]: [f64; 2], [x, y]: [f64; 2]| {
+        let horizontal = (a - x * g).hypot(d - y * g);
+        let vertical = (b - x * h).hypot(e - y * h);
+        horizontal.max(vertical * aspect) / (1.0 + g * s + h * t)
+    };
     let [tl, tr, br, bl] = *q;
-    let width = [scale_at([0.0, 0.0], tl), scale_at([1.0, 0.0], tr), scale_at([1.0, 1.0], br), scale_at([0.0, 1.0], bl)].into_iter().fold(0.0, f64::max);
+    let width = [width_at([0.0, 0.0], tl), width_at([1.0, 0.0], tr), width_at([1.0, 1.0], br), width_at([0.0, 1.0], bl)].into_iter().fold(0.0, f64::max);
     Some((width, aspect))
 }
 
@@ -869,3 +873,6 @@ mod tests;
 
 #[cfg(test)]
 mod perspective_bilinear_reduction_tests;
+
+#[cfg(test)]
+mod perspective_free_size_scale_tests;
