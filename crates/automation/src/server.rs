@@ -278,6 +278,12 @@ pub struct SelectParams {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListParams {
+    /// Only the command with this exact id. Omit `compact` to include its parameter docs and disabled reason.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Return only id, label and current enabled state for each matching command.
+    #[serde(default)]
+    pub compact: Option<bool>,
     /// Only commands whose id, label or keywords contain this text (case-insensitive).
     #[serde(default)]
     pub filter: Option<String>,
@@ -291,7 +297,7 @@ pub struct ListParams {
 pub struct RunParams {
     /// Command id, e.g. `layer.new.layer`, `filter.blur.gaussianBlur`.
     pub id: String,
-    /// Command parameters as a JSON object (see the `params` doc in `command_list`).
+    /// Command parameters as a JSON object (see `command_list` with this id for the `params` doc).
     #[serde(default)]
     pub params: Option<Value>,
     /// Wait for a long command (filters, Content-Aware Fill, Photomerge, …) to finish (default
@@ -1032,10 +1038,11 @@ impl PhotocraftMcp {
         }
     }
 
-    #[tool(description = "List engine commands. Returns a JSON array (no wrapper object) of {id, label, menu: [path], \
-        shortcut: string|null, params: doc string, enabled: bool, disabledReason: string|null, needsDocument: bool}. \
-        `disabledReason` says why a command is off (null when enabled); `needsDocument` is true when it is off because no \
-        document is open: create or open one first (doc_new, doc_open).")]
+    #[tool(description = "Discover engine commands with {\"compact\": true} for rows with id, label and enabled. \
+        Pass {\"id\": \"command.id\"} for one exact command's full row, including its params doc and disabled reason. \
+        All modes return a bare JSON array. Full rows (the default) have id, label, menu, shortcut, params, enabled, \
+        disabledReason and needsDocument. A lookup with no matching command returns an empty array. \
+        When needsDocument is true, open or create one with doc_open or doc_new.")]
     async fn command_list(&self, Parameters(p): Parameters<ListParams>) -> Result<CallToolResult, McpError> {
         let (all, headless) = if let Some(r) = self.headless_op(|h| Ok(h.command_list())).await {
             (r, true)
@@ -1051,21 +1058,23 @@ impl PhotocraftMcp {
         };
         let needle = p.filter.map(|f| f.to_lowercase());
         let enabled_only = p.enabled_only.unwrap_or(false);
+        let compact = p.compact.unwrap_or(false);
         let params = json!({});
         let items: Vec<Value> = into_command_rows(all)
             .into_iter()
             .filter(|c| {
-                let allowed = c.get("id").and_then(Value::as_str).is_some_and(|id| {
-                    if headless {
-                        id == "file.export.renderVideo" || crate::workspace::authorize_engine_command(id, &params).is_ok()
-                    } else {
-                        crate::workspace::authorize_desktop_engine_command(id, &params).is_ok()
-                    }
-                });
+                let Some(id) = c.get("id").and_then(Value::as_str) else { return false };
+                let allowed = if headless {
+                    id == "file.export.renderVideo" || crate::workspace::authorize_engine_command(id, &params).is_ok()
+                } else {
+                    crate::workspace::authorize_desktop_engine_command(id, &params).is_ok()
+                };
                 allowed
+                    && p.id.as_deref().is_none_or(|requested| id == requested)
                     && needle.as_ref().is_none_or(|n| photocraft_engine::commands::list_entry_matches(c, n))
                     && (!enabled_only || c.get("enabled").and_then(Value::as_bool).unwrap_or(true))
             })
+            .map(|c| if compact { json!({"id": c["id"], "label": c["label"], "enabled": c["enabled"]}) } else { c })
             .collect();
         Ok(ok_json(&Value::Array(items)))
     }
