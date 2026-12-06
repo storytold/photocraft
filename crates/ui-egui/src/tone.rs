@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use photocraft_doc::adjust::ToneSpace;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{BlendMode, Document, Layer, LayerContent, LayerId};
 
 use crate::PhotocraftApp;
 
@@ -328,11 +328,15 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         .and_then(|l| photocraft_compose::masks::combined_mask(l, doc.bounds()))
         .map(|s| if k > 1 { photocraft_compose::proxy::downsample(&s, k) } else { s });
     let min = reveal_min(doc.depth);
+    let dissolve = below.filter(|l| l.blend == BlendMode::Dissolve).map(|l| l.opacity * l.fill_opacity);
+    let normal_quantum = below
+        .filter(|l| l.blend == BlendMode::Normal && matches!(doc.pixel_format().mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale))
+        .and_then(|_| photocraft_compose::adjustment_quantum(doc.depth));
     let pixel = match (source, &combined) {
         (HistSource::BelowLayer(id), None) => d
             .layer(id)
             .and_then(|l| l.mask.as_ref())
-            .filter(|m| m.enabled && (!reveals_all(m, min) || below.and_then(|l| l.vector_mask.as_ref()).is_some_and(|v| v.enabled))),
+            .filter(|m| m.enabled && (dissolve.is_some() || !reveals_all(m, min) || below.and_then(|l| l.vector_mask.as_ref()).is_some_and(|v| v.enabled))),
         _ => None,
     };
     let vector = match &combined {
@@ -371,12 +375,22 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         // Keep pixels in both scopes. Masked-out pixels also stay out of the total count,
         // which still includes transparent pixels inside the counted area.
         if masked {
+            let w = band.rect.width().max(1) as usize;
+            let keep_mask = |i: usize, value: f32| {
+                if let Some(opacity) = dissolve {
+                    let x = (band.rect.x0 + (i % w) as i32).saturating_mul(k as i32);
+                    let y = (band.rect.y0 + (i / w) as i32).saturating_mul(k as i32);
+                    photocraft_compose::adjustment_dissolves(opacity * value, x, y)
+                } else {
+                    reveals(value, min) || (value >= FEATHER_RESIDUE && normal_quantum.is_some_and(|q| could_cross_sample_step(&band.px[i], value, q)))
+                }
+            };
             if let Some(pass) = &mut sel_pass {
-                for (keep, value) in pass.iter_mut().zip(&revealed) {
-                    *keep &= reveals(*value, min);
+                for (i, (keep, value)) in pass.iter_mut().zip(&revealed).enumerate() {
+                    *keep &= keep_mask(i, *value);
                 }
             } else {
-                sel_pass = Some(revealed.iter().map(|&value| reveals(value, min)).collect());
+                sel_pass = Some(revealed.iter().enumerate().map(|(i, &value)| keep_mask(i, value)).collect());
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -436,17 +450,26 @@ fn sampled_vector_values(mask: &photocraft_vector::CompiledVectorMask, rect: pho
     out
 }
 
-/// Whether a mask value blends the adjustment in visibly: at or above `min` ([`reveal_min`]).
+/// Whether mask coverage reaches the usual visibility threshold ([`reveal_min`]).
 fn reveals(value: f32, min: f32) -> bool {
     value >= min
 }
 
 /// The weakest mask value [`reveals`] counts at `depth`: half the level the compositor rounds an
-/// adjustment's result to ([`photocraft_compose::adjustment_quantum`]), below which the blend
-/// changes no output. A 32-bit float document is not rounded, so there any value past the f32
+/// adjustment's result to ([`photocraft_compose::adjustment_quantum`]). A fractional backdrop can
+/// cross a rounding boundary with less coverage. A 32-bit float document is not rounded, so any value past the f32
 /// residue a feather blur leaves beyond its edge (about 1e-8) counts.
 fn reveal_min(depth: photocraft_doc::SampleType) -> f32 {
     photocraft_compose::adjustment_quantum(depth).map_or(FEATHER_RESIDUE, |q| 0.5 / q)
+}
+
+/// A faint Normal blend can cross a sample boundary when the backdrop is fractional. Measure the
+/// range of possible output instead of depending on the adjustment's current settings.
+fn could_cross_sample_step(px: &[f32; 4], coverage: f32, quantum: f32) -> bool {
+    px[..3].iter().any(|value| {
+        let low = value * (1.0 - coverage);
+        ((low + coverage) * quantum + 0.5).floor() != (low * quantum + 0.5).floor()
+    })
 }
 
 /// Above the f32 drift of a feather blur's running sums, far below any visible blend.
@@ -625,11 +648,17 @@ fn mask_input(doc: &Document, source: HistSource) -> MaskInput<'_> {
 
 /// Fingerprint of [`mask_input`] (tile addresses: see [`ToneHist::_tiles`]).
 fn mask_fingerprint(doc: &Document, source: HistSource) -> u64 {
+    use std::hash::{Hash, Hasher};
     match mask_input(doc, source) {
-        MaskInput::Masks(l) => photocraft_compose::masks::mask_key(l, doc.bounds()),
+        MaskInput::Masks(l) => {
+            let key = photocraft_compose::masks::mask_key(l, doc.bounds());
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            let opacity = (l.blend == BlendMode::Dissolve).then(|| (l.opacity * l.fill_opacity).to_bits());
+            (key, l.blend == BlendMode::Normal, opacity).hash(&mut h);
+            h.finish()
+        }
         // The plane is counted over the canvas, so the canvas is part of what was counted.
         MaskInput::Plane(s) => {
-            use std::hash::{Hash, Hasher};
             let b = doc.bounds();
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (photocraft_compose::masks::surface_key(s), b.x0, b.y0, b.x1, b.y1).hash(&mut h);
@@ -1398,6 +1427,46 @@ mod tests {
         .unwrap();
         let hist = compute_histograms(&s.active().unwrap().doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
         assert_eq!(hist.pixel_count, 0);
+    }
+
+    #[test]
+    fn a_faint_dissolve_mask_counts_exactly_the_pixels_the_compositor_inverts() {
+        let (mut s, id) = masked_adjustment(64, 64, 32, true);
+        s.edit("faint-dissolve", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            l.blend = BlendMode::Dissolve;
+            let mut mask = photocraft_doc::LayerMask::hide_all();
+            mask.density = 0.999;
+            l.mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        let doc = &s.active().unwrap().doc;
+        let output = photocraft_compose::render(doc, doc.bounds());
+        let black = output.px.chunks_exact(64).flat_map(|r| &r[..32]).filter(|p| p[0] == 1.0).count();
+        let white = output.px.chunks_exact(64).flat_map(|r| &r[32..]).filter(|p| p[0] == 0.0).count();
+        assert!(black + white > 0, "Dissolve inverts some pixels through the faint mask");
+        let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
+        assert_eq!((hist[0][0], hist[0][255]), (black as u32, white as u32));
+    }
+
+    #[test]
+    fn a_faint_normal_mask_can_cross_a_fractional_backdrops_sample_boundary() {
+        let (mut s, id) = masked_adjustment(64, 64, 32, true);
+        s.edit("fractional-backdrop", |doc, _| {
+            let paint = doc.layers.iter_mut().rev().find(|l| l.id != id).unwrap();
+            paint.opacity = 1.0 - (63.5 - 0.01) / 255.0;
+            let mut mask = photocraft_doc::LayerMask::hide_all();
+            mask.density = 0.999;
+            doc.layer_mut(id).unwrap().mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        let doc = &s.active().unwrap().doc;
+        let output = photocraft_compose::render(doc, doc.bounds());
+        assert_eq!(output.px[0][0], 64.0 / 255.0, "the faint Invert blend crosses the 63-to-64 boundary");
+        let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
+        assert_eq!(hist.pixel_count, 32 * 64, "only the fractional half can cross a sample boundary");
     }
 
     /// #12325 review: the threshold follows the document's depth. The same 0.1% blend that no 8-bit

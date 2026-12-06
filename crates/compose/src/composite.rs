@@ -110,6 +110,12 @@ pub(crate) fn dissolve_noise(x: i32, y: i32) -> f32 {
     (h & 0xffff) as f32 / 65536.0
 }
 
+/// Whether Dissolve applies an adjustment with this effective coverage at a document pixel.
+#[inline]
+pub fn adjustment_dissolves(coverage: f32, x: i32, y: i32) -> bool {
+    coverage > 0.0 && dissolve_noise(x, y) < coverage
+}
+
 /// Whether `layer` replaces everything beneath it in its stack: a visible, unclipped fill layer
 /// in Normal mode at full opacity and fill, without masks, effects, channel restrictions or Blend
 /// If, whose fill is opaque everywhere (a solid colour, or a gradient whose colour and opacity
@@ -509,7 +515,7 @@ fn composite_layer_plain_with<A: BufferAlloc>(
                 for x in rect.x0..rect.x1 {
                     let i = ((y - rect.y0) as usize) * rect.width() as usize + (x - rect.x0) as usize;
                     let k = opacity * mask_k(&mv, i);
-                    if k > 0.0 && dissolve_noise(x, y) < k {
+                    if adjustment_dissolves(k, x, y) {
                         let a = adjusted.px[i];
                         backdrop.px[i] = [a[0], a[1], a[2], backdrop.px[i][3]];
                     }
