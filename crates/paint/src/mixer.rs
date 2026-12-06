@@ -106,9 +106,9 @@ pub struct MixerState {
     /// in stroke length).
     #[serde(skip)]
     pub travelled: f32,
-    /// The last dab of the current stroke: its index and centre.
+    /// The index of the last dab of the current stroke.
     #[serde(skip)]
-    pub last_dab: Option<(usize, f64, f64)>,
+    pub last_dab: Option<usize>,
 }
 
 impl MixerState {
@@ -273,15 +273,13 @@ pub fn apply_mixer_dab_region(
     let res = state.reservoir.map(native);
     let (mix, flow, load) = (m.mix.clamp(0.0, 1.0), m.flow.clamp(0.0, 1.0), m.load.clamp(0.0, 1.0));
     let mut amount = if res.is_some() { state.amount.clamp(0.0, 1.0) } else { 0.0 };
-    // The supply is a length of stroke (#11943): the dab deposits what is left at its own
-    // distance from the stroke start, the first dab at none.
-    let (x, y) = (fp.dab.center.x, fp.dab.center.y);
-    let before = match state.last_dab {
-        Some((index, ..)) if fp.index > index => state.travelled,
-        _ => 0.0,
-    };
-    let step = state.last_dab.filter(|(index, ..)| fp.index > *index).map_or(0.0, |(_, lx, ly)| (x - lx).hypot(y - ly) as f32);
-    let after = before + if step.is_finite() { step } else { 0.0 };
+    // The supply is a length of stroke (#11943), the path the pointer walked (#13158), not the
+    // straight distance between dab centres: the dab deposits what is left at its own distance
+    // from the stroke start. The first delivered dab starts from none, but its own path counts:
+    // dabs before it may have gone undelivered.
+    let fresh = state.last_dab.is_none_or(|index| fp.index > index);
+    let before = if fresh && state.last_dab.is_some() { state.travelled } else { 0.0 };
+    let after = if fresh && fp.dab.path.is_finite() { fp.dab.path.max(before) } else { before };
     // Far enough past the supply both shares underflow to zero; the load is then simply used up.
     let left = supply_left(load, before);
     amount = if left > 0.0 { amount * supply_left(load, after) / left } else { 0.0 };
@@ -366,7 +364,7 @@ pub fn apply_mixer_dab_region(
         }
     }
     state.travelled = after;
-    state.last_dab = Some((fp.index, x, y));
+    state.last_dab = Some(fp.index);
     state.amount = amount;
     state.pickup = pickup.map(|p| to_rgba(&fmt, &p));
 }

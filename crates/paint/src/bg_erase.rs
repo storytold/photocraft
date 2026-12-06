@@ -133,7 +133,7 @@ pub fn background_eraser_stroke(stroke: &Stroke) -> Stroke {
 
 /// Whether `p`'s tip diameter is below the half pixel a dab's radius is floored at.
 fn tip_narrower_than_half_a_pixel(brush: &crate::BrushSettings, p: &crate::StrokePoint) -> bool {
-    let step = crate::dynamics::StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0 };
+    let step = crate::dynamics::StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step: 0, path: 0.0 };
     crate::dynamics::base_diameter(brush, &step) < 0.5
 }
 

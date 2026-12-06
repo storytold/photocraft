@@ -106,3 +106,86 @@ fn a_dab_deposits_the_supply_left_at_its_own_distance() {
     assert!(alpha(380) >= 250, "alpha {} at x 380, inside the supply", alpha(380));
     assert!(alpha(730) < 250, "alpha {} at x 730, 700 px into a 390 px supply", alpha(730));
 }
+
+#[test]
+fn the_supply_counts_the_walked_path_when_the_pointer_doubles_back() {
+    // A 35 px tip at spacing 100 % lays a dab every 35 px of walked path. A pointer shuffling
+    // 17.5 px forth and back puts every dab on the same centre, so the straight distance between
+    // dabs is nil; the walked path still drains the 390 px supply of a Load 1 % brush.
+    let walked = 800.0;
+    let shuffle: Vec<StrokePoint> = (0..=(walked / 17.5) as usize).map(|i| StrokePoint::new(100.0 + if i % 2 == 0 { 0.0 } else { 17.5 }, Y, 1.0)).collect();
+    let amount_of = |points: Vec<StrokePoint>| {
+        let mut s = Surface::new(PixelFormat::RGBA8);
+        let mut st = MixerState::default();
+        st.load([0.0, 0.0, 0.0, 1.0]);
+        let m = MixerSettings { wet: 0.0, load: 0.01, mix: 0.0, flow: 1.0, ..Default::default() };
+        let brush = BrushSettings { size: 35.0, hardness: 0.0, spacing: 1.0, pressure_size: false, ..Default::default() };
+        apply_mixer_stroke(&mut s, None, &Stroke { brush, points }, &m, &mut st, None, false).unwrap();
+        st.amount
+    };
+    let doubled_back = amount_of(shuffle);
+    let straight = amount_of(vec![StrokePoint::new(100.0, Y, 1.0), StrokePoint::new(100.0 + walked, Y, 1.0)]);
+    assert!(doubled_back < 0.5, "the walked path ran the load down: {doubled_back}");
+    assert!((doubled_back - straight).abs() < 0.05, "the same path length drains the same: {doubled_back} against {straight}");
+}
+
+/// The path length of the last pixel-grid step of a stroke through `points`.
+fn last_step_path(points: &[(f64, f64)]) -> f64 {
+    use crate::dynamics::{PathWalker, StepInput};
+    let mut walker = PathWalker::new(None).pixel_grid(0.5);
+    let mut last = 0.0;
+    let mut out = |s: StepInput| last = s.path;
+    for &(x, y) in points {
+        walker.push(StrokePoint::new(x, y, 1.0), &|_| 1.0, &mut out);
+    }
+    walker.finish(&mut out);
+    last
+}
+
+#[test]
+fn the_path_does_not_depend_on_how_the_input_is_cut_into_points() {
+    // A collinear point added to a straight pixel-grid stroke walks the same length, so its supply
+    // is the same.
+    let whole = last_step_path(&[(0.6, 0.1), (390.01, 0.1)]);
+    let cut = last_step_path(&[(0.6, 0.1), (389.99, 0.1), (390.01, 0.1)]);
+    assert!((whole - cut).abs() < 0.05, "{whole} against {cut}");
+}
+
+/// The reservoir amount left after the first dab a stroke delivers, whose path is `path`.
+fn amount_after_first_dab(path: f32) -> f32 {
+    use crate::retouch::Region;
+    use crate::{BrushContext, mixer::apply_mixer_dab};
+    use photocraft_geom::Rect;
+    let brush = BrushSettings { size: 35.0, hardness: 0.0, pressure_size: false, ..Default::default() };
+    let mut dab = crate::dabs(&Stroke { brush: brush.clone(), points: vec![StrokePoint::new(100.0, Y, 1.0)] })[0];
+    dab.path = path;
+    let fp = BrushContext::new(&brush).footprint(&dab, 0);
+    let surface = Surface::new(PixelFormat::RGBA8);
+    let mut work = Region::read(&surface, Rect::new(0, 0, 200, 200));
+    let mut st = MixerState::default();
+    st.load([0.0, 0.0, 0.0, 1.0]);
+    let m = MixerSettings { wet: 0.0, load: 0.01, mix: 0.0, flow: 1.0, ..Default::default() };
+    apply_mixer_dab(&mut work, &fp, PixelFormat::RGBA8, None, &m, &mut st, false);
+    st.amount
+}
+
+#[test]
+fn the_first_delivered_dab_is_charged_for_the_path_walked_before_it() {
+    // Dabs before it can go undelivered (a zero Size Fade), so the first one that is can already
+    // lie far along the stroke: 600 px in, it is past a 390 px supply and deposits less.
+    let at_start = amount_after_first_dab(0.0);
+    let far_along = amount_after_first_dab(600.0);
+    assert_eq!(at_start, 1.0, "a first dab at zero distance keeps the full supply");
+    assert!(far_along < at_start, "{far_along} against {at_start}");
+}
+
+#[test]
+fn the_path_of_the_last_cell_does_not_depend_on_a_split_inside_it() {
+    // The last cell's centre lies past the segment's end; splitting the line inside that cell must
+    // not shorten the path recorded for it.
+    for end in [390.49, 390.99] {
+        let whole = last_step_path(&[(0.1, 0.1), (end, 0.1)]);
+        let cut = last_step_path(&[(0.1, 0.1), (390.01, 0.1), (end, 0.1)]);
+        assert!((whole - cut).abs() < 0.05, "end {end}: {whole} against {cut}");
+    }
+}

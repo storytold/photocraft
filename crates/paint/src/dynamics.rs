@@ -325,6 +325,9 @@ pub struct StepInput {
     pub initial_direction: f32,
     /// Sequential step number (0 = first).
     pub step: u64,
+    /// Path length walked from the stroke's start to this step, in px: the polyline's own length,
+    /// not the straight distance between dab centres, so a pointer that doubles back still adds to it.
+    pub path: f64,
 }
 
 /// Walks a polyline and emits steps every `step_len(point)` pixels, plus airbrush steps in time.
@@ -338,6 +341,11 @@ pub struct PathWalker {
     initial_dir: Option<f32>,
     dir: f32,
     step: u64,
+    /// Length of the polyline up to `last`, in px.
+    walked: f64,
+    /// How far along its segment (from `last`) the last pixel-grid step was, in px: 0 once the
+    /// segment has just begun, since the step then belongs to the segment before.
+    cell_along: f64,
     /// Airbrush interval in ms (None = off).
     interval: Option<f64>,
     time_acc: f64,
@@ -366,6 +374,8 @@ impl PathWalker {
             initial_dir: None,
             dir: 0.0,
             step: 0,
+            walked: 0.0,
+            cell_along: 0.0,
             interval: build_up_interval_ms,
             time_acc: 0.0,
             speed: None,
@@ -413,6 +423,8 @@ impl PathWalker {
             return false;
         }
         let dir = (m1 - m0).signum();
+        let len = (p.x - a.x).hypot(p.y - a.y);
+        self.cell_along = 0.0;
         for i in 1..=n as u64 {
             let c = m0 + dir * i as f64;
             // The last column's centre can sit up to half a pixel past `p`: the line goes on to
@@ -421,9 +433,15 @@ impl PathWalker {
             let mut q = lerp_pt(a, p, t.clamp(0.0, 1.0));
             let cn = grid_cell(an + dn * t, offset);
             (q.x, q.y) = if steep { (cn, c) } else { (c, cn) };
-            self.bridge(&q, out);
-            self.emit(q, out);
+            // Progress along the segment itself: the step's centre is snapped to the grid, which can
+            // put it off the segment and make the path depend on how the pointer's input is cut up.
+            // The last cell's centre can lie past the segment's end; its progress goes on to it, so
+            // a split inside that cell leaves the recorded path unchanged.
+            let along = t.max(0.0) * len;
+            self.bridge(&q, along, out);
+            self.emit_along(q, along, out);
             self.cell = Some(q);
+            self.cell_along = along;
         }
         true
     }
@@ -431,7 +449,7 @@ impl PathWalker {
     /// Fills the pixels between the last grid step and `q` when they don't touch. Each segment
     /// samples its own line, so where a freehand stroke turns, the last pixel of one segment and
     /// the first of the next can sit two pixels apart, and the 1 px Pencil line breaks (#8040).
-    fn bridge(&mut self, q: &StrokePoint, out: &mut impl FnMut(StepInput)) {
+    fn bridge(&mut self, q: &StrokePoint, q_along: f64, out: &mut impl FnMut(StepInput)) {
         let Some(last) = self.cell else { return };
         let (mut x, mut y) = (last.x, last.y);
         let n = (q.x - x).abs().max((q.y - y).abs()).round();
@@ -449,7 +467,8 @@ impl PathWalker {
             }
             // Pressure, tilt and time run on across the filled-in cells too.
             i += 1.0;
-            self.emit(StrokePoint { x, y, ..lerp_pt(&last, q, i / n) }, out);
+            let along = self.cell_along + (q_along - self.cell_along) * (i / n).min(1.0);
+            self.emit_along(StrokePoint { x, y, ..lerp_pt(&last, q, i / n) }, along, out);
         }
     }
 
@@ -469,11 +488,19 @@ impl PathWalker {
         }
     }
 
+    /// A step on the segment that starts at `last`.
     fn emit(&mut self, point: StrokePoint, out: &mut impl FnMut(StepInput)) {
+        let along = self.last.map_or(0.0, |a| (point.x - a.x).hypot(point.y - a.y));
+        self.emit_along(point, along, out);
+    }
+
+    /// A step `along` px from `last` on its segment, wherever `point` itself lies.
+    fn emit_along(&mut self, point: StrokePoint, along: f64, out: &mut impl FnMut(StepInput)) {
         if self.step >= MAX_STEPS_PER_STROKE {
             return;
         }
-        let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step };
+        let path = self.walked + along;
+        let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step, path };
         self.step += 1;
         self.stepped = Some((point.x, point.y));
         out(s);
@@ -550,6 +577,7 @@ impl PathWalker {
                     // A stalled or hostile timestamp must not replay an arbitrarily long backlog.
                     self.time_acc = 0.0;
                     self.emit(p, out);
+                    self.advance(&a, &p);
                     self.last = Some(p);
                     return;
                 }
@@ -569,7 +597,16 @@ impl PathWalker {
                 }
             }
         }
+        self.advance(&a, &p);
         self.last = Some(p);
+    }
+
+    /// Adds the segment `a` to `p` to the walked path.
+    fn advance(&mut self, a: &StrokePoint, p: &StrokePoint) {
+        let len = (p.x - a.x).hypot(p.y - a.y);
+        if len.is_finite() {
+            self.walked += len;
+        }
     }
 
     pub fn finish(&mut self, out: &mut impl FnMut(StepInput)) {
@@ -713,7 +750,7 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     // The two initial Airbrush dabs share Fade step zero, as in DabBuilder::build_step.
     let step = if brush.build_up { step.saturating_sub(1) } else { step };
-    let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step };
+    let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step, path: 0.0 };
     let d = base_diameter(brush, &s).max(1.0);
     let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
     f64::from(short_axis * brush.spacing.max(0.01)).max(0.5)
@@ -891,6 +928,7 @@ impl DabBuilder {
                 wet,
                 mix,
                 pressure: s.point.pressure.clamp(0.0, 1.0),
+                path: s.path as f32,
             });
         }
     }
@@ -947,6 +985,7 @@ impl DualBuilder {
                 wet: 1.0,
                 mix: 1.0,
                 pressure: 1.0,
+                path: s.path as f32,
             });
         }
     }
