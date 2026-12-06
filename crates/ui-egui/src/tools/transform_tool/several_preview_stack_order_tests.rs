@@ -145,6 +145,27 @@ fn the_unselected_layer_is_over_the_lower_moving_layer_and_under_the_upper_one()
     assert_eq!(rgb([26, 24]), [0, 0, 255], "the moved T over M");
 }
 
+/// With a selection only its pixels move; what the selection leaves of A and T stays at their
+/// places in the stack, under and over M. Outside the selection the box opens showing what the
+/// document showed, and keeps one texture (M between cannot be drawn over a remainder it is
+/// under). The lifted pixels themselves are still drawn as one texture, as before.
+#[test]
+fn a_selection_keeps_the_unselected_remainders_in_their_places() {
+    let (mut app, [a, _, t]) = app_with_stack();
+    select(&mut app, &[a, t]);
+    // x 8..36: all of A, and the left of T. T's remainder (x 36..56) is blue over M's x 36..44.
+    app.session.execute("select.rect", json!({"x": 8, "y": 0, "width": 28, "height": 64})).unwrap();
+    let before: Vec<Color32> = (0..SIZE * SIZE).map(|i| committed_at(&app, [i % SIZE, i / SIZE])).collect();
+    begin(&mut app, &egui::Context::default()).unwrap();
+    assert!(app.transform_preview.as_ref().unwrap().lower.is_empty(), "no split while selected pixels are lifted");
+    for y in 0..SIZE {
+        for x in 36..SIZE {
+            let (shown, want) = (shown_at(&app, [0, 0], [x, y]), at(&before)([x, y]));
+            assert!(near(shown, want), "box just opened: at ({x}, {y}) the preview shows {shown:?}, the document {want:?}");
+        }
+    }
+}
+
 /// Selected layers with nothing between them keep one texture, as before.
 #[test]
 fn adjacent_selected_layers_keep_one_texture() {

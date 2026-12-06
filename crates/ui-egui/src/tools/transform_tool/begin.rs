@@ -406,7 +406,13 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     // Unselected layers between moving ones keep their place: the moving layers under them are
     // their own textures, and the layers between are drawn over each (#17842).
-    let split = super::preview::split_runs(&doc, &ids).filter(|s| s.runs.iter().all(|r| !tc::transform_frame_of(&doc, r).is_empty()));
+    // Not while selected pixels are lifted: the rest of each layer stays in `under`, at the layers'
+    // own places, and a layer between would be drawn over a remainder it is under.
+    let split = lifted
+        .is_empty()
+        .then(|| super::preview::split_runs(&doc, &ids))
+        .flatten()
+        .filter(|s| s.runs.iter().all(|r| !tc::transform_frame_of(&doc, r).is_empty()));
     let mut runs = split.map_or_else(
         || vec![(ids.clone(), None)],
         |SplitRuns { runs, between }| {
