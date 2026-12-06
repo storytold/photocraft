@@ -207,6 +207,8 @@ pub const PREVIEWED: &[&str] = &[
     MATCH_COLOR,
     "image.adjustments.hdrToning",
     "image.mode.indexedColor",
+    // The pending table shows on the canvas, as Photoshop's Preview does (#14368).
+    "image.mode.colorTable",
     "image.mode.bitmap",
     "image.mode.duotone",
     "layer.matting.defringe",
@@ -247,7 +249,6 @@ pub fn has_dialog(command: &str) -> bool {
                 | "image.rotation.arbitrary"
                 | "view.proofSetup"
                 | "layer.layerStyle.globalLight"
-                | "image.mode.colorTable"
                 | "edit.definePattern"
                 | "select.convertToShape"
                 | "layer.new.artboardFromLayers"
