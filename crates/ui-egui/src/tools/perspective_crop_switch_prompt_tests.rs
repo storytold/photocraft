@@ -69,8 +69,15 @@ fn click_tool(h: &mut App, label: &str) {
     }
 }
 
-/// Answers the open prompt with `choice`, as its button does.
+/// Answers the open prompt with `choice`, as its button does, once the queued toolbar command has run (a person takes
+/// longer than a few frames to answer).
 fn answer_with(h: &mut App, choice: PromptChoice) {
+    h.run_steps(4);
+    answer_now(h, choice);
+}
+
+/// Answers the open prompt at once, with no frames in between.
+fn answer_now(h: &mut App, choice: PromptChoice) {
     let ctx = h.ctx.clone();
     let id = prompt(h).expect("the prompt is open");
     let name = match choice {
@@ -195,6 +202,7 @@ fn the_prompt_is_listed_and_answered_over_the_control_channel() {
     assert_eq!((h.state().ui.tool, quad_pending(&h)), (Tool::Lasso, false));
     // And ui.dialog.cancel keeps the session.
     let mut h = harness(true, Os::Windows);
+    let ctx = h.ctx.clone();
     assert!(ask_before_switch(h.state_mut(), Tool::Lasso));
     h.run_steps(2);
     let id = prompt(&h).expect("open");
@@ -234,4 +242,27 @@ fn an_answer_for_another_document_changes_nothing() {
     assert_eq!((steps(&h), size(&h)), (before, (90, 70)), "nothing was cropped");
     assert_eq!(h.state().ui.tool, Tool::PerspectiveCrop, "and the tool stays");
     assert!(h.state().ui.status_error, "the refusal is reported");
+}
+
+/// eliets2 on #14785: a tool command for another tool that runs before the queued toolbar command doesn't use up the
+/// hold, so the queued command still waits for the answer.
+#[test]
+fn a_command_for_another_tool_leaves_the_hold_for_the_queued_one() {
+    let mut h = harness(true, Os::Windows);
+    assert!(ask_before_switch(h.state_mut(), Tool::Lasso));
+    assert!(!holds(h.state_mut(), Tool::Brush), "another tool's command is not held");
+    assert!(holds(h.state_mut(), Tool::Lasso), "the queued command still is");
+    assert!(!holds(h.state_mut(), Tool::Lasso), "and only once");
+}
+
+/// eliets2 on #14785: once the prompt is answered the hold is gone, so a same-tool command from a menu, shortcut or
+/// automation right after is not dropped.
+#[test]
+fn answering_the_prompt_clears_the_hold() {
+    for choice in [PromptChoice::Cancel, PromptChoice::Alternate] {
+        let mut h = harness(true, Os::Windows);
+        assert!(ask_before_switch(h.state_mut(), Tool::Lasso));
+        answer_now(&mut h, choice);
+        assert!(!holds(h.state_mut(), Tool::Lasso), "{choice:?}: no hold is left after the answer");
+    }
 }

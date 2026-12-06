@@ -95,8 +95,17 @@ pub(crate) fn ask_before_switch(app: &mut PhotocraftApp, tool: Tool) -> bool {
 /// waits for the answer. A command older than a few frames is another one.
 pub(crate) fn holds(app: &mut PhotocraftApp, tool: Tool) -> bool {
     let now = app.ctx().cumulative_frame_nr();
-    let held = app.canvas_tools.perspective.held.take();
-    held.is_some_and(|(held, at)| held == tool && now.saturating_sub(at) <= 3)
+    let Some((held, at)) = app.canvas_tools.perspective.held else { return false };
+    if now.saturating_sub(at) > 3 {
+        app.canvas_tools.perspective.held = None;
+        return false;
+    }
+    // A command for another tool leaves the hold for the queued one.
+    if held != tool {
+        return false;
+    }
+    app.canvas_tools.perspective.held = None;
+    true
 }
 
 /// The `PROMPTS` entry: Proceed crops to the quad and switches to the clicked tool, Alternate drops the quad and
@@ -105,6 +114,7 @@ pub(crate) fn holds(app: &mut PhotocraftApp, tool: Tool) -> bool {
 /// another family's answer.
 pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(SwitchTool { tool, doc }) = answer.take_tag::<SwitchTool>() else { return false };
+    app.canvas_tools.perspective.held = None;
     if answer.choice == PromptChoice::Cancel {
         return true;
     }
