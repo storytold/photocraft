@@ -155,3 +155,42 @@ fn live_sponge_in_32_bit_and_lab_matches_the_commit() {
         assert_eq!([shown[0], shown[1], shown[2]], committed, "{convert}: live against commit");
     }
 }
+
+/// How far a drag over the green patch moves the colour at its middle, with dabs `spacing` percent of
+/// the tip apart.
+fn drag_change(convert: &str, spacing: u32) -> f32 {
+    let mut s = patches(Some(convert));
+    s.tools.brush.smoothing.enabled = false;
+    let (x, y) = centre(1);
+    let before = rgb(&s, x, y);
+    s.execute("paint.sponge", json!({"points": [[x - 20, y], [x + 20, y]], "size": 20, "hardness": 100, "flow": 50, "spacing": spacing})).unwrap();
+    let after = rgb(&s, x, y);
+    before.iter().zip(after).map(|(b, a)| (b - a).abs()).sum()
+}
+
+#[test]
+fn a_drag_changes_the_colour_alike_at_any_dab_spacing() {
+    // A click is the measured result; a drag adds up to about one pass over a point, so closer dabs
+    // must not make it stronger.
+    for convert in ["image.mode.bits32", "image.mode.lab"] {
+        let (close, wide) = (drag_change(convert, 10), drag_change(convert, 40));
+        assert!(wide > 0.01 && close > 0.01, "{convert}: the drag changes the colour ({close}, {wide})");
+        assert!((close - wide).abs() <= 0.35 * close.max(wide), "{convert}: spacing 10 % changed {close}, spacing 40 % changed {wide}");
+    }
+}
+
+#[test]
+fn sponge_saturate_in_32_bit_keeps_light_above_white() {
+    let mut s = patches(Some("image.mode.bits32"));
+    s.edit("bright", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let px = photocraft_raster::from_rgba(&surf.format(), [4.0, 1.5, 0.2, 1.0]);
+        surf.write_region(photocraft_geom::Rect::new(0, 0, SIDE, SIDE), &px.repeat((SIDE * SIDE) as usize));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("paint.sponge", json!({"points": [[30, 30]], "size": 40, "hardness": 100, "flow": 50, "mode": "saturate"})).unwrap();
+    let c = rgb(&s, 30, 30);
+    assert!(c[0] > 1.0 && c[1] > 1.0, "light above white stays above white: {c:?}");
+    assert!(c.iter().all(|v| v.is_finite()));
+}

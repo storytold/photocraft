@@ -21,6 +21,15 @@ fn per_dab(e: f32, spacing: f32) -> f32 {
     1.0 - (1.0 - e.clamp(0.0, 1.0)).powf(spacing.clamp(0.01, 1.0))
 }
 
+/// The strength of a dab's coverage `k` for a response measured on a single click: the first dab of
+/// a stroke applies `k` itself, so a click gives the measured result, and each later dab applies
+/// the share of it that [`per_dab`] gives, so a drag adds up to about one pass over a point whatever
+/// the dab spacing.
+fn drag_strength(fp: &Footprint, spacing: f32) -> impl Fn(f32) -> f32 {
+    let first = fp.index == 0;
+    move |k| if first { k } else { per_dab(k, spacing) }
+}
+
 /// The dab spacing, as a share of the tip's diameter, at which the reference's Sharpen drags
 /// with Protect Detail were measured: each point of a drag got 4 dabs (#12938).
 const PROTECT_DETAIL_SPACING: f32 = 0.25;
@@ -119,11 +128,12 @@ fn color_dab(fmt: &PixelFormat, work: &mut Region, fp: &Footprint, strength: imp
 
 /// Apply `f(value, strength)` to the first channel of each covered pixel of a dab on a one-channel
 /// surface (Grayscale, a layer mask), leaving any alpha channel as it is.
-fn grey_dab(work: &mut Region, fp: &Footprint, f: impl Fn(f32, f32) -> f32) {
+fn grey_dab(work: &mut Region, fp: &Footprint, spacing: f32, f: impl Fn(f32, f32) -> f32) {
     let r = fp.rect.intersect(&work.rect);
+    let strength = drag_strength(fp, spacing);
     for y in r.y0..r.y1 {
         for x in r.x0..r.x1 {
-            let k = fp.at(x, y);
+            let k = strength(fp.at(x, y));
             if k > 0.0 {
                 let px = work.px_mut(x, y);
                 px[0] = f(px[0], k);
@@ -134,11 +144,12 @@ fn grey_dab(work: &mut Region, fp: &Footprint, f: impl Fn(f32, f32) -> f32) {
 
 /// Scale the stored a and b of each covered pixel of a Lab dab by [`sponge_chroma_gain`], keeping
 /// L and any alpha (#13036). The channels hold `(a + 128) / 255`.
-fn lab_chroma_dab(work: &mut Region, fp: &Footprint) {
+fn lab_chroma_dab(work: &mut Region, fp: &Footprint, spacing: f32) {
     let r = fp.rect.intersect(&work.rect);
+    let strength = drag_strength(fp, spacing);
     for y in r.y0..r.y1 {
         for x in r.x0..r.x1 {
-            let k = fp.at(x, y);
+            let k = strength(fp.at(x, y));
             if k > 0.0 {
                 let g = sponge_chroma_gain(k);
                 let px = work.px_mut(x, y);
@@ -264,6 +275,32 @@ fn dodge_burn_float(c: [f32; 3], e: f32, range: ToneRange, burn: bool, protect: 
         return dodge_burn(c, e, range, burn, false);
     }
     dodge_burn(c, e, range, burn, protect)
+}
+
+/// [`sponge`] for a float colour: one with a channel above white keeps it above white (the gamut
+/// compression would pull it back to 1) and is pulled back only where a channel goes negative.
+/// Other colours get [`sponge`]'s result.
+#[inline]
+fn sponge_float(c: [f32; 3], amount: f32, saturate: bool, vibrance: bool) -> [f32; 3] {
+    let a = amount.clamp(0.0, 1.0);
+    if a <= 0.0 || c.iter().all(|&v| v <= 1.0) {
+        return sponge(c, amount, saturate, vibrance);
+    }
+    let a = if vibrance {
+        let s = photocraft_algo::retouch::saturation(c);
+        a * if saturate { 1.0 - s } else { 0.25 + 0.75 * s }
+    } else {
+        a
+    };
+    let l = luma(c);
+    let k = if saturate { 1.0 + a } else { 1.0 - a };
+    let out = c.map(|v| l + (v - l) * k);
+    let lo = out[0].min(out[1]).min(out[2]);
+    if lo < 0.0 && l - lo > 1e-9 {
+        let t = l / (l - lo);
+        return out.map(|v| l + (v - l) * t);
+    }
+    out
 }
 
 fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
@@ -426,7 +463,7 @@ impl DabTool {
             Self::Sponge { saturate, vibrance: true, flow, single: true }
                 if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 =>
             {
-                Box::new(move |work, fp| grey_dab(work, fp, |v, k| sponge_single_channel(v, k, saturate)))
+                Box::new(move |work, fp| grey_dab(work, fp, sp, |v, k| sponge_single_channel(v, k, saturate)))
             }
             // The reference's 32-bit RGB Desaturate scales the chroma of the linear values in Oklab,
             // and Lab's scales the stored a and b (#13036), measured at Flow 50 % with Vibrance on.
@@ -435,15 +472,19 @@ impl DabTool {
             Self::Sponge { saturate: false, vibrance: true, flow, .. }
                 if fmt.mode == ColorMode::Rgb && fmt.sample == SampleType::F32 && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 =>
             {
-                Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| k, sponge_oklab_chroma))
+                Box::new(move |work, fp| color_dab(&fmt, work, fp, drag_strength(fp, sp), sponge_oklab_chroma))
             }
             Self::Sponge { saturate: false, vibrance: true, flow, .. } if fmt.mode == ColorMode::Lab && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 => {
-                Box::new(lab_chroma_dab)
+                Box::new(move |work, fp| lab_chroma_dab(work, fp, sp))
             }
             // Flow is already in the dab's coverage. The reference RGB response applies to integer
             // RGB surfaces, including 16-bit. Float RGB and the other models use the legacy curve.
             Self::Sponge { saturate, vibrance, .. } if fmt.mode == ColorMode::Rgb && fmt.sample != SampleType::F32 => {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| k, |c, k| sponge_rgb(c, k, sp, saturate, vibrance)))
+            }
+            // A float document keeps light above white, which the gamut compression would pull back.
+            Self::Sponge { saturate, vibrance, .. } if fmt.sample == SampleType::F32 => {
+                Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| per_dab(k * 0.5, sp), |c, k| sponge_float(c, k, saturate, vibrance)))
             }
             Self::Sponge { saturate, vibrance, .. } => {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| per_dab(k * 0.5, sp), |c, k| sponge(c, k, saturate, vibrance)))
