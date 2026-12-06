@@ -47,6 +47,9 @@ struct GeneralPage {
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
 pub(super) const RECENT_FONTS: &str = "type.recentFonts";
 
+#[path = "raw_workflow_presets.rs"]
+pub(super) mod raw_workflow_presets;
+
 impl PrefPages {
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
@@ -224,6 +227,10 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.gpuBackend", |r| r.hidden());
     }
     tweak(&mut rules, "rawDefaults.writeXmpSidecars", |r| r.custom_rows());
+    // RAW Defaults › Preset draws its select and the New Workflow Preset prompt; the saved presets have no row of their
+    // own, and are the user's library rather than a setting, so a reset keeps them.
+    tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESET, |r| r.custom_rows());
+    tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESETS, |r| r.hidden().keep_on_reset());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
@@ -262,6 +269,11 @@ const TOOLS_TIPS: &[(&str, craft::i18n::Word)] = &[
         craft::i18n::Word::keyed("setting.tools.zoomClickedPointToCenter.help", "Center the view on the point you click when zooming."),
     ),
     ("tools.enableFlickPanning", craft::i18n::Word::keyed("setting.tools.enableFlickPanning.help", "Keep panning after a quick Hand-tool drag.")),
+    (
+        "tools.disableBrushOpacityOnHud",
+        craft::i18n::Word::keyed("setting.tools.disableBrushOpacityOnHud.help", "Keep brush opacity unchanged during vertical movement in the brush-size HUD."),
+    ),
+    ("tools.showReferencePoint", craft::i18n::Word::keyed("setting.tools.showReferencePoint.help", "Show the reference point in the transform box.")),
     (
         "tools.varyRoundBrushHardnessOnHud",
         craft::i18n::Word::keyed(
@@ -357,6 +369,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",
+        "workflowPreset" => "Preset",
         _ => return None,
     })
 }
@@ -446,3 +459,7 @@ mod raw_defaults_labels_tests;
 #[cfg(test)]
 #[path = "tools_tooltips_tests.rs"]
 mod tools_tooltips_tests;
+
+#[cfg(test)]
+#[path = "../raw_workflow_presets_tests.rs"]
+mod raw_workflow_presets_tests;
