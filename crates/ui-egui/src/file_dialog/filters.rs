@@ -65,6 +65,7 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
 ];
 
 pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
+use photocraft_engine::prefs::save_formats::SaveFormats;
 
 /// Save a Copy has measured type lists for these mode/depth combinations.
 #[derive(Clone, Copy)]
@@ -136,8 +137,17 @@ fn netpbm_as_pnm(suggested: &str) -> String {
     if subtype { path.with_extension("pnm").to_string_lossy().into_owned() } else { suggested.to_string() }
 }
 
+/// The save type `ext` names, by its ID (first extension): the type it is first for (`.psb` is
+/// PSB, not PSD's second extension), else any type that lists it (`.jpeg` is JPEG).
+fn save_type(ext: &str) -> Option<&'static str> {
+    let ext = ext.to_ascii_lowercase();
+    let own = SAVE_FILTERS.iter().find(|(_, exts)| exts[0] == ext);
+    own.or_else(|| SAVE_FILTERS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))).map(|(_, exts)| exts[0])
+}
+
 /// Lists the save dialog's file types with the `suggested` type first (added if unlisted), so the dialog keeps that extension instead of .psd.
-fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String, Vec<String>)> {
+/// With `formats` (Save As and Save a Copy), only the types it enables, in its order (#18241).
+fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>, formats: Option<&SaveFormats>) -> Vec<(String, Vec<String>)> {
     let ext = suggested.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     // A Netpbm subtype's name (an opened .pgm) starts on the Netpbm type as .pnm: the encoder picks
     // the subtype from the image, so the old name could describe other data (CodeRabbit on #9775).
@@ -145,8 +155,12 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String,
     if let Some((name, exts)) = OTHER_SAVE_FILTERS.iter().find(|(_, exts)| exts.contains(&ext.as_str())) {
         return vec![(name.to_string(), exts.iter().map(|e| e.to_string()).collect())];
     }
-    let mut v: Vec<(String, Vec<String>)> = SAVE_FILTERS
-        .iter()
+    let types: Vec<&(&str, &[&str])> = match formats {
+        Some(formats) => formats.enabled.iter().filter_map(|id| SAVE_FILTERS.iter().find(|(_, exts)| exts[0] == id.as_str())).collect(),
+        None => SAVE_FILTERS.iter().collect(),
+    };
+    let mut v: Vec<(String, Vec<String>)> = types
+        .into_iter()
         .filter(|(_, exts)| copy.is_none_or(|formats| formats.includes(exts[0])))
         .map(|(name, exts)| (name.to_string(), exts.iter().map(|e| e.to_string()).collect()))
         .collect();
@@ -170,12 +184,18 @@ fn save_filters(suggested: &Path, copy: Option<SaveCopyFormats>) -> Vec<(String,
 
 /// The Save picker for `purpose`, suggesting the file `suggested` (a name, or a path whose folder
 /// the picker starts in) with the types of [`save_filters`]. A name with an extension suggests it
-/// for an answer typed without one.
-pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>) -> PickRequest {
+/// for an answer typed without one. A suggested type that `formats` disables becomes PSD; the name
+/// is kept.
+pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopyFormats>, formats: Option<&SaveFormats>) -> PickRequest {
     let suggested = netpbm_as_pnm(suggested);
     let mut path = PathBuf::from(suggested);
     if let Some(formats) = copy
         && !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| formats.lists_extension(ext))
+    {
+        path.set_extension("psd");
+    }
+    if let Some(formats) = formats
+        && path.extension().and_then(|ext| ext.to_str()).and_then(save_type).is_some_and(|id| !formats.enabled.iter().any(|on| on == id))
     {
         path.set_extension("psd");
     }
@@ -189,7 +209,7 @@ pub(super) fn save_request(purpose: &str, suggested: &str, copy: Option<SaveCopy
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         req = req.directory(dir);
     }
-    for (name, exts) in save_filters(&path, copy) {
+    for (name, exts) in save_filters(&path, copy, formats) {
         let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
         req = req.filter(name, &exts);
     }
