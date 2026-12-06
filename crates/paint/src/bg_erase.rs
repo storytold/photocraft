@@ -26,6 +26,8 @@ pub struct BgEraseSettings {
     /// match is erased fully, then less the further a colour is, and colours at or beyond the
     /// Tolerance are kept (`graded_weight`).
     pub tolerance: f32,
+    /// Optionally scale each dab's Tolerance by its pen pressure.
+    pub tolerance_control: crate::replace::ToleranceControl,
     /// Keep the foreground colour: the erase narrows to the colours between the sampled colour and
     /// the foreground colour (see [`protected_tolerance`]).
     pub protect_foreground: bool,
@@ -50,6 +52,7 @@ impl Default for BgEraseSettings {
             sampling: Sampling::Continuous,
             limits: Limits::Contiguous,
             tolerance: 0.5,
+            tolerance_control: crate::replace::ToleranceControl::Off,
             protect_foreground: false,
             foreground: [0.0, 0.0, 0.0, 1.0],
             background: [1.0; 4],
@@ -144,7 +147,10 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
     let fmt = pre.format();
     let a = alpha_index(&fmt)?;
     let nc = a;
-    let tol = if bs.tolerance.is_finite() { bs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
+    let full_tolerance = if bs.tolerance.is_finite() { bs.tolerance.clamp(0.0, 1.0) } else { 0.0 };
+    use crate::replace::ToleranceControl;
+
+    let tolerance_control = bs.tolerance_control;
     // A colour picked as CMYK is compared by its inks in a CMYK target (#12352), at the precision
     // the document stores them.
     let native = |c: [f32; 4], picked: Option<([f32; 3], [f32; 4])>| -> Vec<f32> {
@@ -190,6 +196,10 @@ pub fn background_eraser_effect(pre: &Surface, bs: &BgEraseSettings) -> Option<i
             Sampling::BackgroundSwatch => Some(swatch.clone()),
         };
         let Some(sampled) = sampled else { return };
+        let tol = match tolerance_control {
+            ToleranceControl::PenPressure => full_tolerance * fp.dab.pressure.clamp(0.0, 1.0),
+            ToleranceControl::Off | ToleranceControl::StylusWheel => full_tolerance,
+        };
         // Protect Foreground Color narrows the Tolerance to the foreground colour (#11903), by the
         // same distance as the sample match: the reference application measures a foreground that
         // is off in two channels that way too.
@@ -375,6 +385,10 @@ fn path_strength(strength: &[f32], w: usize, h: usize, i: usize) -> f32 {
 #[cfg(test)]
 #[path = "bg_erase_protect_foreground_tests.rs"]
 mod protect_foreground_tests;
+
+#[cfg(test)]
+#[path = "bg_erase_tolerance_pressure_tests.rs"]
+mod tolerance_pressure_tests;
 
 #[cfg(test)]
 #[path = "bg_erase_graded_alpha_tests.rs"]
