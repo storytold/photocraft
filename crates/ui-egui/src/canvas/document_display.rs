@@ -265,8 +265,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let from = view.zoom_from.map_or(given, |(zoom, center)| View { zoom, center, ..view.clone() }.canvas_view(rect, ppp, pass.flip, pass.aspect));
     let ease = (view.zoom_animating && !measuring)
         .then(|| (from, view.zoom_anchor.map(|(doc, screen)| (Point::new(doc[0], doc[1]), Pos2::new(screen[0], screen[1])))));
+    let jumped = view.zoom_jumping && !measuring;
     if !measuring {
         view.zoom_animating = false;
+        view.zoom_jumping = false;
         view.zoom_anchor = None;
         view.zoom_from = None;
     }
@@ -326,6 +328,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .tool_regions(regions);
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
+    } else if jumped {
+        canvas = canvas.jumped();
     }
     let mut guides = None;
     let mut turned = None;
