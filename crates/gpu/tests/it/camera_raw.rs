@@ -186,12 +186,11 @@ fn compare_at(g: &mut Gpu, p: &Case, depth: Depth, (w, h): (usize, usize)) -> f3
 
 fn compare_image(g: &mut Gpu, p: &Case, depth: Depth, src: &[[f32; 4]], (w, h): (usize, usize)) -> f32 {
     let float = matches!(depth, Depth::Float);
-    let src = src.to_vec();
-    let mut cpu = src.clone();
+    let mut cpu = src.to_vec();
     develop(&mut cpu, w, h, p, float);
-    let points = white_black_points(&src, w, h, p);
+    let points = white_black_points(src, w, h, p);
     let stages = per_pixel(p, w, h, float, points).unwrap_or_else(|| panic!("{p:?} has a spatial stage"));
-    let out = g.dev.develop(&g.device, &g.queue, None, &src, None, [w as u32, h as u32], &stages).unwrap();
+    let out = g.dev.develop(&g.device, &g.queue, None, src, None, [w as u32, h as u32], &stages).unwrap();
     assert_eq!(out.len(), cpu.len());
     let mut worst = (0.0f32, 0usize);
     for (i, (a, b)) in out.iter().zip(&cpu).enumerate() {
@@ -218,9 +217,13 @@ fn check(name: &str, sets: &[Case]) {
 
 fn check_at(name: &str, sets: &[Case], size: (usize, usize)) {
     let Some(mut g) = gpu() else { return };
+    compare_cases(&mut g, name, sets, size);
+}
+
+fn compare_cases(g: &mut Gpu, name: &str, sets: &[Case], size: (usize, usize)) {
     for (i, p) in sets.iter().enumerate() {
         for depth in depths(i) {
-            let d = compare_at(&mut g, p, depth, size);
+            let d = compare_at(g, p, depth, size);
             eprintln!("{name} {depth:?}: max |GPU - CPU| = {d:.2e}");
         }
     }
@@ -720,8 +723,8 @@ fn detail_with_every_other_stage() {
         noise_color: 50.0,
         sharpen_amount: 60.0},
     ];
-    check("detail + every stage", &sets);
     let Some(mut g) = gpu() else { return };
+    compare_cases(&mut g, "detail + every stage", &sets, (171, 113));
     // At the dialog's proxy size, with and without the other stages.
     let proxy = cr! { noise_luminance: 50.0, noise_color: 50.0, sharpen_amount: 100.0, sharpen_masking: 20.0, pixel_scale: 0.143};
     for p in [Case { inputs: DevelopInputs { pixel_scale: 0.143, ..all.inputs }, ..all.clone() }, proxy] {
