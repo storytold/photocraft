@@ -1215,7 +1215,9 @@ fn photomerge(s: &mut Session, p: &Value) -> Result<Value> {
                 if fill {
                     ctx.progress(0.85, "Photomerge: filling edges");
                     let filled = content_aware_fill(&b.composite, canvas);
-                    doc.layers.push(Layer::new("Content-Aware Fill", LayerContent::Raster(filled)));
+                    // The filled layer is named after the first source, and the merged area stays selected.
+                    doc.layers.push(Layer::new(format!("{} (merged)", srcs[0].name), LayerContent::Raster(filled)));
+                    doc.selection = covered_selection(&b.composite, canvas);
                 }
             } else {
                 for (k, px) in warped.into_iter().enumerate().rev() {
@@ -1300,6 +1302,31 @@ fn open_photomerge_result(s: &mut Session, doc: Document, unblended: Option<Docu
         (true, true) => {}
     }
     idx
+}
+
+/// A rectangular selection over the bounds of the composite's opaque pixels (the merged area the
+/// fill works inside), or `None` when nothing is covered.
+fn covered_selection(comp: &Surface, canvas: Rect) -> Option<Surface> {
+    let fmt = comp.format();
+    let n = fmt.channels();
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for y in canvas.y0..canvas.y1 {
+        let row = Rect::new(canvas.x0, y, canvas.x1, y + 1);
+        let px = comp.read_region(row);
+        for (i, q) in px.chunks_exact(n).enumerate() {
+            if q[n - 1] > 0.0 {
+                let x = canvas.x0 + i as i32;
+                (x0, x1, y0, y1) = (x0.min(x), x1.max(x + 1), y0.min(y), y1.max(y + 1));
+            }
+        }
+    }
+    if x0 >= x1 {
+        return None;
+    }
+    let rect = Rect::new(x0, y0, x1, y1);
+    let mut sel = Surface::new(PixelFormat::GRAY8);
+    sel.fill_rect(rect, &[1.0]);
+    Some(sel)
 }
 
 /// Fills the transparent areas of a composite (inside its bounding rectangle) with
@@ -1693,6 +1720,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod photomerge_fill_layer_tests;
 #[cfg(test)]
 mod photomerge_layer_order_tests;
 #[cfg(test)]

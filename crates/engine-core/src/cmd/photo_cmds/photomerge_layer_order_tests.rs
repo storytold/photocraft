@@ -25,7 +25,7 @@ fn scene(w: usize, h: usize) -> Vec<[f32; 4]> {
 
 /// A session with three 300x300 tiles cut at x 0, 200 and 400 from one 700x300 image, opened
 /// in the order t1.tif, t2.tif, t3.tif.
-fn three_tiles() -> Session {
+pub(super) fn three_tiles() -> Session {
     let (sw, sh, t) = (700usize, 300usize, 300usize);
     let sc = scene(sw, sh);
     let mut s = crate::session();
@@ -66,7 +66,7 @@ fn fill_layer_stays_above_the_sources() {
     let mut s = three_tiles();
     s.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "reposition", "contentAwareFill": true})).unwrap();
     let d = &s.active().unwrap().doc;
-    assert_eq!(top_down(d), ["Content-Aware Fill", "t1.tif", "t2.tif", "t3.tif"]);
+    assert_eq!(top_down(d), ["t1.tif (merged)", "t1.tif", "t2.tif", "t3.tif"]);
 }
 
 #[test]
