@@ -149,8 +149,12 @@ fn the_other_painting_tools_keep_their_cursor() {
         Tool::SpotHealing,
         Tool::MixerBrush,
     ];
-    for tool in tools {
-        for (what, mut h) in targets(tool) {
+    // Hovering leaves each target in place, so every tool can use the same canvas.
+    for (what, mut h) in targets(Tool::Brush) {
+        for tool in tools {
+            let app = h.state_mut();
+            app.ui.tool = tool;
+            app.canvas_tools.last_response = None;
             let got = cursor(&mut h);
             assert!(got.is_some() && got != BLOCKED, "{tool:?} on {what}: {got:?}");
         }
