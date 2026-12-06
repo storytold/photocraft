@@ -23,6 +23,9 @@ use crate::rng::hash2;
 use crate::tile::{Mips, PatternImage};
 use crate::{Dab, StrokePoint, TipProfile};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod round_batches;
+
 /// Salt of the 8-bit dither's per-pixel noise.
 const DITHER_SALT: u64 = 0x0000_6469_7468_6572;
 
@@ -925,6 +928,25 @@ impl DabValues<'_> {
     #[inline(always)]
     fn tile(self, tr: Rect, (tx, ty): (i32, i32), tile: &mut CovTile) {
         let DabValues { vals, rect, w, ceil, color, depth, nc } = self;
+        if color.is_none() && depth.is_none() {
+            // A plain dab can update contiguous coverage spans without per-pixel channel checks.
+            let width = tr.width() as usize;
+            let x = (tr.x0 - rect.x0) as usize;
+            let tile_x = (tr.x0 - tx * COV_TILE) as usize;
+            for y in tr.y0..tr.y1 {
+                let start = (y - rect.y0) as usize * w + x;
+                let tile_start = (y - ty * COV_TILE) as usize * COV_TILE as usize + tile_x;
+                let row = &vals[start..start + width];
+                let coverage = &mut tile.cov[tile_start..tile_start + width];
+                for (&value, dst) in row.iter().zip(coverage) {
+                    let old = *dst;
+                    let next = old + value * (ceil - old);
+                    let unchanged = (value <= 0.0) | (next <= old);
+                    *dst = if (ceil > old) & !unchanged { next } else { old };
+                }
+            }
+            return;
+        }
         for y in tr.y0..tr.y1 {
             let row = (y - rect.y0) as usize * w;
             let trow = ((y - ty * COV_TILE) * COV_TILE) as usize;
@@ -1228,28 +1250,16 @@ impl StrokeRenderer {
     }
 
     fn raster_pending(&mut self) {
-        let mut dabs = std::mem::take(&mut self.dab_buf);
-        let mut duals = std::mem::take(&mut self.dual_buf);
-        let wet = self.ctx.brush.wet_edges;
-        let mut native = [0.0f32; 8];
-        for d in &dabs {
-            let rect = self.ctx.dab_rect(d, false);
-            if !admit(self.clip, &mut self.area_left, &mut self.refused, rect) {
-                continue;
+        let dabs = std::mem::take(&mut self.dab_buf);
+        let duals = std::mem::take(&mut self.dual_buf);
+        #[cfg(not(target_arch = "wasm32"))]
+        let batched = self.raster_round_batches(&dabs);
+        #[cfg(target_arch = "wasm32")]
+        let batched = false;
+        if !batched {
+            for d in &dabs {
+                self.raster_primary_dab(d, self.ctx.dab_rect(d, false));
             }
-            // Wet Edges acts on the whole stroke (#2088): the dab records how deep it reaches each
-            // pixel and the stroke darkens its own rim when composited, not every dab's.
-            self.ctx.rasterize_into(d, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
-            let col = match (self.per_dab_color, self.fmt) {
-                (true, Some(f)) => {
-                    from_rgba_into(&f, d.color, &mut native);
-                    Some(&native[..f.mode.color_channels()])
-                }
-                _ => None,
-            };
-            self.cov.accumulate(rect, &self.scratch, d.opacity, col, wet.then_some(&self.depth_scratch[..]));
-            // Bounds track the full dab rectangle (even fully transparent parts), like the damage.
-            self.cov.bounds = self.cov.bounds.union(&rect);
         }
         if let Some(dm) = self.dual.as_mut() {
             for d in &duals {
@@ -1265,10 +1275,29 @@ impl StrokeRenderer {
         if let Some(all) = self.all_dabs.as_mut() {
             all.extend_from_slice(&dabs);
         }
-        dabs.clear();
-        duals.clear();
         self.dab_buf = dabs;
         self.dual_buf = duals;
+        self.dab_buf.clear();
+        self.dual_buf.clear();
+    }
+
+    fn raster_primary_dab(&mut self, dab: &Dab, rect: Rect) {
+        if !admit(self.clip, &mut self.area_left, &mut self.refused, rect) {
+            return;
+        }
+        // Wet Edges acts on the whole stroke (#2088): the dab records how deep it reaches each
+        // pixel and the stroke darkens its own rim when composited, not every dab's.
+        let wet = self.ctx.brush.wet_edges;
+        self.ctx.rasterize_into(dab, false, rect, &mut self.scratch, wet.then_some(&mut self.depth_scratch));
+        let mut native = [0.0f32; 8];
+        let col = match (self.per_dab_color, self.fmt) {
+            (true, Some(fmt)) => {
+                from_rgba_into(&fmt, dab.color, &mut native);
+                Some(&native[..fmt.mode.color_channels()])
+            }
+            _ => None,
+        };
+        self.cov.accumulate(rect, &self.scratch, dab.opacity, col, wet.then_some(&self.depth_scratch[..]));
     }
 
     /// See [`DabGenerator::wants_time`].
@@ -1681,14 +1710,11 @@ pub fn render_stroke_clipped(
 // radial distance. Both cases can omit the transform (projection is excluded by the caller).
 #[inline(never)]
 fn rasterize_round(d: &Dab, rect: Rect, out: &mut [f32], profile: TipProfile, aliased: bool, rm: f32) {
-    let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
-    let ro = d.roundness.max(0.5 / d.radius).min(1.0);
     let w = rect.width() as usize;
     if w == 0 {
         return;
     }
-    let reach = if aliased { rm } else { profile.reach().max(rm) };
-    let tip = RoundTip { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha: d.alpha, aliased, x0: rect.x0, y0: rect.y0 };
+    let tip = RoundTip::new(d, rect, profile, aliased, rm);
     // Rows are independent: a large tip's rows run in parallel, to the same values. The serial
     // path stays a plain loop over an inlined row: the same code as before the threads (a closure
     // passed to a helper cost a small tip half its rasterization time).
@@ -1719,6 +1745,13 @@ struct RoundTip {
 }
 
 impl RoundTip {
+    fn new(d: &Dab, rect: Rect, profile: TipProfile, aliased: bool, rm: f32) -> Self {
+        let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
+        let ro = d.roundness.max(0.5 / d.radius).min(1.0);
+        let reach = if aliased { rm } else { profile.reach().max(rm) };
+        Self { cx, cy, ro, rm, reach2: (reach + 0.5) * (reach + 0.5), profile, alpha: d.alpha, aliased, x0: rect.x0, y0: rect.y0 }
+    }
+
     /// Row `yy` of the tip's rectangle into `row`.
     #[inline(always)]
     fn row(self, yy: usize, row: &mut [f32]) {
