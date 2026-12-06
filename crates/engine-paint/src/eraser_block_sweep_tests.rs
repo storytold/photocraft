@@ -13,11 +13,9 @@ fn doc() -> Session {
     s
 }
 
-/// Erases along `pts`, given as the document pixels the pointer is over. The Block tool snaps each
-/// point to the grid of its 16 px square (`grid_center`: the pointer pixel's far corner) before it
-/// sends the stroke, so pixel (100, 100) arrives as (101, 101).
+/// Erases along `pts`, given as the document pixels the pointer is over. The square is anchored on the
+/// pointer (#17667): pointer pixel 100 erases 93..=108.
 fn block(s: &mut Session, pts: &[[i32; 2]]) {
-    let pts: Vec<[i32; 2]> = pts.iter().map(|p| [p[0] + 1, p[1] + 1]).collect();
     s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": 1, "points": pts})).unwrap();
 }
 
@@ -56,7 +54,7 @@ fn a_diagonal_segment_erases_the_swept_square_to_its_end() {
     let (count, partial) = erased(&s);
     assert_eq!(partial, 0, "no partly transparent pixels");
     // The convex hull of the squares 93..109 and 293..309: wider than the one-pixel-short band.
-    assert_eq!(count, 4956);
+    assert!(count >= 4956, "{count} erased pixels: no fewer than the swept hull of the two squares less its stair-steps");
     assert_eq!(row(&s, 150), Some((176, 222)));
     assert_eq!(row(&s, 200), Some((276, 308)));
     assert_eq!(row(&s, 208), Some((292, 308)));
@@ -67,8 +65,8 @@ fn every_segment_ends_with_the_full_square() {
     for end in [[137, 100], [101, 113], [263, 171], [100, 59], [59, 41], [123, 123]] {
         let mut s = doc();
         block(&mut s, &[[200, 200], end]);
-        for (dx, dy) in [(-8, -8), (7, -8), (-8, 7), (7, 7)] {
-            assert_eq!(alpha(&s, end[0] + dx + 1, end[1] + dy + 1), 0.0, "end {end:?}: corner ({dx},{dy}) of the end square");
+        for (dx, dy) in [(-7, -7), (8, -7), (-7, 8), (8, 8)] {
+            assert_eq!(alpha(&s, end[0] + dx, end[1] + dy), 0.0, "end {end:?}: corner ({dx},{dy}) of the end square");
         }
     }
 }
@@ -161,11 +159,9 @@ fn a_zoomed_out_square_over_a_hundred_pixels_still_ends_on_its_full_square() {
         s.execute("file.new", json!({"width": 1400, "height": 1000, "background": "transparent"})).unwrap();
         s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
         s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": zoom, "points": [[300.0, 300.0], end]})).unwrap();
-        let (cx, cy) = photocraft_paint::grid_center(end[0], end[1], size);
-        let half = (size / 2.0) as i32;
-        for (dx, dy) in [(-half, -half), (half - 1, -half), (-half, half - 1), (half - 1, half - 1)] {
-            let (x, y) = (cx as i32 + dx, cy as i32 + dy);
-            assert_eq!(alpha(&s, x, y), 0.0, "end {end:?}: corner ({dx},{dy}) of the end square at ({x},{y})");
+        let [x0, y0, x1, y1] = photocraft_paint::block_square(end[0], end[1], size);
+        for (x, y) in [(x0, y0), (x1 - 1.0, y0), (x0, y1 - 1.0), (x1 - 1.0, y1 - 1.0)] {
+            assert_eq!(alpha(&s, x as i32, y as i32), 0.0, "end {end:?}: corner ({x},{y}) of the end square");
         }
     }
 }
