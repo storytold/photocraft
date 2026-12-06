@@ -257,6 +257,7 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             paint_group: None,
             paint_item: &mut |ui, rect, group_index, item_index, _paint_state: ItemPaintState| {
                 let texture = shape_texture(&ctx, &src[group_index].items[item_index]);
+                ui.painter().rect_filled(rect, t.radius_sm, t.field);
                 ui.painter().image(texture.id(), rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), t.text);
             },
             paint_list_item: None,
@@ -671,6 +672,38 @@ mod tests {
         assert_ne!(keys.key(&ProjectionNodeRef::Group(0)), keys.key(&ProjectionNodeRef::Group(1)));
         assert_ne!(keys.key(&ProjectionNodeRef::Item { group_index: 0, item_index: 0 }), keys.key(&ProjectionNodeRef::Item { group_index: 1, item_index: 0 }),);
         assert_eq!(keys.all_keys().len(), 4);
+    }
+
+    #[test]
+    fn shape_card_background_uses_the_active_theme_field_token() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let (mut app, _) = app();
+        let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+        let group_names = groups.iter().map(|group| group.name.clone()).collect::<Vec<_>>();
+        let shape_name = groups.iter().find_map(|group| group.items.first().map(|shape| shape.name.clone())).expect("built-in Shapes library contains a preview");
+        expand_panel_groups(&mut app, "shapes", group_names);
+
+        let mut harness = Harness::builder().with_size(vec2(520.0, 900.0)).build_ui_state(
+            |ui, app: &mut PhotocraftApp| {
+                if ui.ctx().fonts(|fonts| fonts.definitions().families.contains_key(&egui::FontFamily::Name("semibold".into()))) {
+                    shapes_panel(app, ui);
+                }
+            },
+            app,
+        );
+
+        for theme in [crate::theme::ThemeKind::ProMedium, crate::theme::ThemeKind::ProLight] {
+            PhotocraftApp::setup_context(&harness.ctx, theme);
+            harness.run_steps(4);
+            let card_rect = harness.get_by_label(&shape_name).rect();
+            let expected_background = Tokens::get(&harness.ctx).field;
+            let background_is_painted = harness.output().shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => rect.fill == expected_background && rect.rect.contains(card_rect.center()),
+                _ => false,
+            });
+            assert!(background_is_painted, "Shapes preview background must use the {theme:?} field token");
+        }
     }
 
     fn app() -> (PhotocraftApp, egui::Context) {
