@@ -75,7 +75,7 @@ pub(super) fn sponge(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Range
     flow
 }
 
-/// Smudge and Color Replacement keep the original Angle field's truncation of typed fractions.
+/// Healing, Smudge and Color Replacement truncate typed angles toward zero.
 /// The shared field still owns parsing, range alerts, stepping and scrubbing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TruncatedAngle(f32);
@@ -98,13 +98,19 @@ impl NumberValue for TruncatedAngle {
     }
 }
 
-/// The truncating Angle field over the active tool's own brush. `invalid_alert`: text that does not
-/// parse shows the reference's "Invalid numeric entry" alert when the edit ends (Color Replacement,
-/// #11929); without it the field keeps the last value silently, as Smudge's always did.
+/// The truncating Angle field over the active tool's own brush.
 fn truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, invalid_alert: bool) -> Option<RangeAlert> {
     let before = (*app.session.tools.brush).clone();
     let mut brush = before.clone();
-    let mut angle = TruncatedAngle(brush.angle);
+    let (key, alert) = edit_truncated_angle(ui, app, &mut brush.angle, invalid_alert);
+    crate::brush_panel::commit_keyed(app, &before, &brush, key);
+    alert
+}
+
+/// Edit the staged angle so callers can commit it together with other brush fields. Invalid
+/// text raises an alert only for Color Replacement (#11929).
+pub(super) fn edit_truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, value: &mut f32, invalid_alert: bool) -> (Option<String>, Option<RangeAlert>) {
+    let mut angle = TruncatedAngle(*value);
     let shown = Field::new(tl!("Angle"))
         .side(SideLabel::new().scrub(true).icon(IconSpec::svg(IconId::new("rotate_cw"))).layout(FieldLayout::Inside))
         .sizing(Sizing::Content)
@@ -122,15 +128,14 @@ fn truncated_angle(ui: &mut egui::Ui, app: &mut PhotocraftApp, invalid_alert: bo
     let mut key = None;
     let mut alert = None;
     if let Some(shown) = shown {
-        brush.angle = angle.0;
+        *value = angle.0;
         key = shown.edit.events.iter().find_map(|e| crate::history_keys::coalesce("brush", e));
         alert = shown.out_of_range.filter(|alert| !alert.range.contains(&alert.typed.trunc()));
         if invalid_alert {
             invalid_angle_entry(ui, app, &shown.edit);
         }
     }
-    crate::brush_panel::commit_keyed(app, &before, &brush, key);
-    alert
+    (key, alert)
 }
 
 /// Ends an Angle edit whose text does not parse: Enter lets the field go (it then restores the last
