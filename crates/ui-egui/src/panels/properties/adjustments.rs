@@ -72,7 +72,7 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str, mask_states
     let shown = vibrance_layer(app).map(|(id, _)| id);
     let resettable = shown.is_some() && app.session.is_enabled(RESET);
     let auto = auto_select(app.ctx());
-    let facts = (mask, shown, resettable, auto, crate::i18n::current().code());
+    let facts = (mask, shown.map(|id| id.0), resettable, auto, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
         let mut states = (*mask_states()).clone();
         if shown.is_some() {
