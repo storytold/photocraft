@@ -213,6 +213,26 @@ fn a_dropped_preset_lands_where_the_row_before_the_drop_says() {
             vec![],
             Some((f("My Brushes", &[]), Some("M1"))),
         ),
+        (
+            "grid: after the last preset of the other stored group under one header",
+            mixed(),
+            mixed_rows(),
+            "B2",
+            Some(f("Beta", &[])),
+            None,
+            vec![],
+            Some((f("My Brushes", &[]), None)),
+        ),
+        (
+            "list: after the last preset of the other stored group under one header",
+            mixed(),
+            mixed_rows(),
+            "B2",
+            Some(f("Beta", &[])),
+            Some(f("", &[])),
+            vec![],
+            Some((f("My Brushes", &[]), None)),
+        ),
     ];
     let mut wrong = Vec::new();
     for (case, presets, rows, moved, before, parent, closed, lands) in table {

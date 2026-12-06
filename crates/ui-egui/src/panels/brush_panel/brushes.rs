@@ -413,13 +413,21 @@ pub(super) fn drop_place(
         BrushKey::Preset(n) => Some(n),
         BrushKey::Folder { .. } => None,
     });
-    let Some(anchor) = anchor else { return Some((dest, None)) };
     // One header can show two stored groups (presets saved without a group and in "My Brushes"), and the engine counts
-    // the index in one of them: the anchor's, which the moved preset joins.
-    let group = &presets.iter().find(|p| p.name == *anchor)?.group;
+    // the index in one of them: the anchor's, which the moved preset joins. An append joins the group of the folder's
+    // last preset, so it lands after that one.
+    let stored = |n: &str| presets.iter().find(|p| p.name == n).map(|p| &p.group);
+    let BrushKey::Folder { group: header_group, folder } = &dest else { return None };
+    let Some(anchor) = anchor else {
+        let last = remaining.iter().rev().filter(|k| inside(presets, k, &dest)).find_map(|k| match k {
+            BrushKey::Preset(n) => stored(n),
+            BrushKey::Folder { .. } => None,
+        });
+        return Some((BrushKey::Folder { group: last.unwrap_or(header_group).clone(), folder: folder.clone() }, None));
+    };
+    let group = stored(anchor)?;
     let index = presets.iter().filter(|p| p.name != name && p.group == *group).position(|p| p.name == *anchor)?;
-    let BrushKey::Folder { folder, .. } = dest else { return None };
-    Some((BrushKey::Folder { group: group.clone(), folder }, Some(index)))
+    Some((BrushKey::Folder { group: group.clone(), folder: folder.clone() }, Some(index)))
 }
 
 /// The command of a reorder. `to` counts the rows left once the moved ones (a moved folder with
