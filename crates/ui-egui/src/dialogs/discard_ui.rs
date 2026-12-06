@@ -197,12 +197,16 @@ fn advance(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     if let Some(target) = target {
         // The tab may have moved since the command was issued; aim it at the same document.
-        params = match index_of(app, target) {
-            Some(i) => json!({"document": i}),
+        match index_of(app, target) {
+            // Revert reads the active document and takes no document parameter.
+            Some(i) if id == "file.revert" => {
+                app.session.set_active(i);
+            }
+            Some(i) => params = json!({"document": i}),
             // Close All may have closed its target above already; it still closes the rest.
-            None if matches!(reach(&id), Some(Reach::All)) => json!({}),
+            None if matches!(reach(&id), Some(Reach::All)) => params = json!({}),
             None => return,
-        };
+        }
     }
     if let Err(e) = crate::menus::invoke_unguarded(app, ctx, &id, params) {
         app.ui.status = e;
