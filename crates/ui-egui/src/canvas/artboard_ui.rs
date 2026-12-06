@@ -41,37 +41,146 @@ pub(crate) fn pages(app: &PhotocraftApp, idx: usize) -> Arc<[PageFrame]> {
     })
 }
 
+/// Whether `rects` geometrically cover every pixel of `target` without counting bounding-box gaps.
+fn covers_rect(target: photocraft_geom::Rect, rects: &[photocraft_geom::Rect]) -> bool {
+    if rects.is_empty() || target.is_empty() {
+        return false;
+    }
+    let mut xs = Vec::with_capacity(rects.len() * 2 + 2);
+    let mut ys = Vec::with_capacity(rects.len() * 2 + 2);
+    xs.extend([target.x0, target.x1]);
+    ys.extend([target.y0, target.y1]);
+    for r in rects {
+        let r = r.intersect(&target);
+        if !r.is_empty() {
+            xs.push(r.x0);
+            xs.push(r.x1);
+            ys.push(r.y0);
+            ys.push(r.y1);
+        }
+    }
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+    xs.windows(2).all(|xw| {
+        ys.windows(2).all(|yw| {
+            let cell = photocraft_geom::Rect::new(xw[0], yw[0], xw[1], yw[1]);
+            rects.iter().any(|r| r.contains_rect(&cell))
+        })
+    })
+}
+
+/// Whether a layer carries pixel-backed content (`Raster`, `Smart`, or a group containing one).
+fn has_pixel_content(layer: &Layer) -> bool {
+    match &layer.content {
+        LayerContent::Raster(_) | LayerContent::Smart(_) => true,
+        LayerContent::Group(g) if g.artboard.is_none() => g.children.iter().any(|c| c.visible && has_pixel_content(c)),
+        _ => false,
+    }
+}
+
+/// Inspects a layer whose `composite_bounds` span `canvas` (`bounds.contains_rect(&canvas)`),
+/// returning `Some(true)` if it opens the canvas, `Some(false)` if it keeps the pasteboard, or
+/// `None` if it does neither; any visible sub-canvas pixel bounds when a group leaves gaps on
+/// `canvas` are appended to `fallback_regions`.
+fn canvas_wide_layer_state(layer: &Layer, canvas: photocraft_geom::Rect, fallback_rects: &mut Vec<photocraft_geom::Rect>) -> Option<bool> {
+    let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
+        return Some(false);
+    };
+    if bounds.is_empty() {
+        return None;
+    }
+    match &layer.content {
+        LayerContent::Fill(_) => bounds.contains_rect(&canvas).then_some(false),
+        LayerContent::Raster(_) | LayerContent::Smart(_) => bounds.contains_rect(&canvas).then_some(true),
+        LayerContent::Group(g) if g.artboard.is_none() => {
+            if !bounds.contains_rect(&canvas) {
+                return None;
+            }
+            let mut state = None;
+            let mut pixel_rects = Vec::new();
+            let mut local_rects = Vec::new();
+            let mut tile_rects = Vec::new();
+            let flush_tiles = |pixel_rects: &mut Vec<photocraft_geom::Rect>,
+                               local_rects: &mut Vec<photocraft_geom::Rect>,
+                               tile_rects: &mut Vec<photocraft_geom::Rect>|
+             -> bool {
+                let covered = covers_rect(canvas, pixel_rects);
+                if covered {
+                    tile_rects.clear();
+                } else {
+                    local_rects.append(tile_rects);
+                }
+                pixel_rects.clear();
+                covered
+            };
+            for child in g.children.iter().filter(|c| c.visible) {
+                let mut child_rects = Vec::new();
+                if let Some(child_state) = canvas_wide_layer_state(child, canvas, &mut child_rects) {
+                    let _ = flush_tiles(&mut pixel_rects, &mut local_rects, &mut tile_rects);
+                    state = Some(child_state);
+                    local_rects.extend(child_rects);
+                    continue;
+                }
+                if !child_rects.is_empty() {
+                    pixel_rects.extend_from_slice(&child_rects);
+                    tile_rects.extend(child_rects);
+                    continue;
+                }
+                if let Some(child_bounds) = photocraft_compose::composite_bounds(child, canvas)
+                    && !child_bounds.is_empty()
+                    && !child_bounds.contains_rect(&canvas)
+                    && has_pixel_content(child)
+                {
+                    pixel_rects.push(child_bounds);
+                    tile_rects.push(child_bounds);
+                }
+            }
+            if flush_tiles(&mut pixel_rects, &mut local_rects, &mut tile_rects) {
+                state = Some(true);
+            }
+            fallback_rects.extend(local_rects);
+            state
+        }
+        _ => None,
+    }
+}
+
 /// Where visible layers outside the boards draw. Loose work stays over the pasteboard (#5712).
-/// A bounded pixel layer spanning the canvas opens it unless a canvas-wide fill keeps the
-/// pasteboard. A visible Background opens it when no other canvas-wide layer is visible (#17309).
-/// The framework subtracts these rects and the pages from the pasteboard.
+/// A bounded pixel layer or smart object spanning the canvas (including inside ordinary groups)
+/// opens it unless a canvas-wide fill above it keeps the pasteboard. A visible Background opens it
+/// when no other canvas-wide layer is visible (#17309). The framework subtracts these rects and
+/// the pages from the pasteboard.
 pub(crate) fn uncovered(doc: &Document) -> Vec<DocRect> {
     let canvas = doc.bounds();
     let background = doc.background();
     let background_id = background.map(|layer| layer.id);
     let mut regions = Vec::new();
     let mut has_canvas_wide_layer = false;
-    let mut has_canvas_wide_pixels = false;
-    let mut has_canvas_wide_fill = false;
+    let mut show_canvas_wide_pixels = false;
     for layer in doc.layers.iter().filter(|l| l.visible && !is_artboard(l) && Some(l.id) != background_id) {
         let Some(bounds) = photocraft_compose::composite_bounds(layer, canvas) else {
             has_canvas_wide_layer = true;
-            has_canvas_wide_fill |= matches!(layer.content, LayerContent::Fill(_));
+            show_canvas_wide_pixels = false;
             continue;
         };
         if bounds.is_empty() {
             continue;
         }
         if bounds.contains_rect(&canvas) {
-            has_canvas_wide_layer = true;
-            has_canvas_wide_pixels |= matches!(layer.content, LayerContent::Raster(_));
-            has_canvas_wide_fill |= matches!(layer.content, LayerContent::Fill(_));
+            let mut fallback_rects = Vec::new();
+            if let Some(open) = canvas_wide_layer_state(layer, canvas, &mut fallback_rects) {
+                has_canvas_wide_layer = true;
+                show_canvas_wide_pixels = open;
+            }
+            regions.extend(fallback_rects.into_iter().map(doc_rect));
         } else {
             regions.push(doc_rect(bounds));
         }
     }
     let show_background = background.is_some_and(|layer| layer.visible) && !has_canvas_wide_layer;
-    if !canvas.is_empty() && ((has_canvas_wide_pixels && !has_canvas_wide_fill) || show_background) {
+    if !canvas.is_empty() && (show_canvas_wide_pixels || show_background) {
         regions.push(doc_rect(canvas));
     }
     regions
