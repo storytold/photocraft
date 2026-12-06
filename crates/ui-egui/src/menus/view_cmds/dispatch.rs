@@ -106,6 +106,11 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
         "view.rotateView" | "view.actualSize" => doc,
+        // None has something to clear only while a Snap To target is checked (#19606).
+        "view.snapTo.none" => {
+            let s = app.ui.view.snap_to;
+            s.guides || s.grid || s.layers || s.slices || s.document_bounds
+        }
         i if i.starts_with("window.arrange.") => arrange_command(&i["window.arrange.".len()..]).is_some_and(|command| {
             let windows = &app.ui.document_windows;
             command.arrangement().enabled(app.session.documents().len(), windows.docked.len(), windows.floating.len())
@@ -137,6 +142,10 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(!app.session.prefs().artboard_names_hidden);
     }
     let o = &app.ui.view;
+    // Guides is checked when any guide kind's Show flag is on (#18533).
+    if id == "view.show.guides" {
+        return Some(o.show.canvas_guides || o.show.artboard_guides);
+    }
     if let Some(k) = id.strip_prefix("view.show.") {
         let mut s = o.show;
         return show_slot(&mut s, k).map(|b| *b);
@@ -173,7 +182,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return Some(app.ui.panels.options_bar);
     }
     if PANEL_IDS.contains(&id) {
-        return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::is_checked(app, panel)));
+        return Some(crate::panel_docking::toggle_panel(id).is_some_and(|panel| crate::panel_docking::window_menu_checked(app, panel)));
     }
     if let Some(c) = type_checked(app, id) {
         return Some(c);
@@ -358,17 +367,34 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             // Showing an item turns Extras back on, as in Photoshop.
             o.extras = true;
         }
+        if k == "canvasGuides" || k == "artboardGuides" {
+            // Guides follows its two kinds, so guide selection and snapping agree with what is drawn (#18533).
+            app.ui.extras.guides = o.show.canvas_guides || o.show.artboard_guides;
+        }
         return Ok(json!(v));
     }
     if let Some(k) = id.strip_prefix("view.snapTo.") {
         if k == "all" || k == "none" {
             let on = k == "all";
-            o.snap_to = SnapTo { guides: on, grid: on, layers: on, slices: on, document_bounds: on };
+            app.ui.view.snap_to = SnapTo { guides: on, grid: on, layers: on, slices: on, document_bounds: on };
+            if on {
+                app.set_snap(true);
+            }
             return Ok(json!(on));
         }
-        let slot = snap_slot(&mut o.snap_to, k).ok_or("unknown Snap To item")?;
-        *slot = flag_param(p, *slot);
-        return Ok(json!(*slot));
+        // A menu toggle while the master is off chooses just this target. Explicit
+        // setters still change only their own flag, even while snapping is off.
+        let choose_only = !app.active_snap() && p.get("on").is_none();
+        let mut targets =
+            if choose_only { SnapTo { guides: false, grid: false, layers: false, slices: false, document_bounds: false } } else { app.ui.view.snap_to };
+        let slot = snap_slot(&mut targets, k).ok_or("unknown Snap To item")?;
+        let on = choose_only || flag_param(p, *slot);
+        *slot = on;
+        app.ui.view.snap_to = targets;
+        if choose_only {
+            app.set_snap(true);
+        }
+        return Ok(json!(on));
     }
     if let Some(k) = id.strip_prefix("view.pixelAspectRatio.") {
         o.pixel_aspect = k.to_string();
@@ -479,3 +505,11 @@ fn apply_params(current: f32, p: &Value) -> Result<f32, String> {
 #[cfg(test)]
 #[path = "../window_menu_preset_panels_tests.rs"]
 mod window_menu_preset_panels_tests;
+
+#[cfg(test)]
+#[path = "../view_snap_to_snap_off_tests.rs"]
+mod snap_off_tests;
+
+#[cfg(test)]
+#[path = "../view_snap_to_none_tests.rs"]
+mod snap_to_none_tests;

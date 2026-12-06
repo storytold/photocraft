@@ -11,7 +11,7 @@ pub struct StyledTextClipboard {
     pub runs: Vec<(usize, photocraft_doc::text::CharStyle)>,
 }
 
-/// A font choice for subsequent typing, invalidated by navigation or a document edit.
+/// Style choices for subsequent typing, invalidated by navigation or a document edit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TypeInsertionStyle {
     /// The document the choice was made in.
@@ -24,8 +24,14 @@ pub struct TypeInsertionStyle {
     pub revision: u64,
     /// The caret the choice holds at, in characters.
     pub caret: usize,
-    /// The style the next typed characters take.
+    /// The style at the caret with pending choices applied.
     pub style: photocraft_doc::text::CharStyle,
+    /// Whether typing should set the size instead of inheriting it from the text.
+    #[serde(default)]
+    pub size_explicit: bool,
+    /// Whether typing should set the baseline shift instead of inheriting it from the text.
+    #[serde(default)]
+    pub baseline_shift_explicit: bool,
 }
 
 /// In-progress inline type editing (Type tool). Offsets are character indices.

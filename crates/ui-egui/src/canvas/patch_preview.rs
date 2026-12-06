@@ -78,7 +78,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let now_s = t0 / 1000.0;
         // Zoomed out, a finer colour fit than the screen shows is wasted.
         let min_step = (1.0 / app.point_zoom().max(1e-3)).floor().clamp(1.0, 64.0) as u32;
-        let params = json!({"offset": offset, "mode": mode, "target": crate::canvas::paint_target(app)});
+        let params = json!({
+            "offset": offset,
+            "mode": mode,
+            "diffusion": app.ui.tool_options.patch_diffusion.round().clamp(1.0, 7.0) as u8,
+            "target": crate::canvas::paint_target(app),
+        });
         let result = photocraft_engine::retouch_cmds::patch_preview(&app.session, &params, MAX_CELLS, min_step);
         let p = app.patch_preview.as_mut()?;
         match result {
