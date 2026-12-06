@@ -401,7 +401,10 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
-        crate::state::Tool::MagneticLasso => crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx())),
+        crate::state::Tool::MagneticLasso => {
+            let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
+            crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
+        }
         _ => [None, None],
     };
 

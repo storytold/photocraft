@@ -26,14 +26,16 @@ use crate::PhotocraftApp;
 use crate::canvas::tool_feedback::mode_name;
 
 /// The Info panel's hint for the Magnetic Lasso (#19899): what a click does, what Shift does, and the temporary Move
-/// tool's hint while Ctrl is held. Alt and Shift+Alt keep the plain hint.
-pub(crate) fn info_hint(mods: Mods) -> [Option<&'static str>; 2] {
+/// tool's hint while Ctrl is held. Alt and Shift+Alt keep the plain hint. With an outline open the tool keeps the
+/// press, Ctrl included, so Ctrl keeps the plain hint too.
+pub(crate) fn info_hint(mods: Mods, outline_open: bool) -> [Option<&'static str>; 2] {
     let mac = cfg!(target_os = "macos");
-    if mods.cmd && mac {
+    let moves = mods.cmd && !outline_open;
+    if moves && mac {
         [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Option change the move options."))]
-    } else if mods.cmd {
+    } else if moves {
         [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Alt change the move options."))]
-    } else if mods.shift && !mods.alt {
+    } else if mods.shift && !mods.alt && !mods.cmd {
         [Some(tl!("Shift adds to the selection; with the button up it constrains a straight segment.")), None]
     } else if mac {
         [Some(tl!("Click to set the first fastening point; Shift, Option and Command add options.")), None]
