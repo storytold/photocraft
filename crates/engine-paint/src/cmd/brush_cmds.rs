@@ -626,7 +626,7 @@ fn spacing_warning(brush: &BrushSettings, pts: &[StrokePoint]) -> Option<(f64, S
     }
     let first = apply_pose(&brush, *first);
     let pitch = DabBuilder::new(&brush).step_len(&first);
-    let step = StepInput { point: first, direction: 0.0, initial_direction: 0.0, step: 0 };
+    let step = StepInput { point: first, direction: 0.0, initial_direction: 0.0, step: 0, path: 0.0 };
     let diameter = base_diameter(&brush, &step).max(1.0);
     let length: f64 = pts.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y)).filter(|d| d.is_finite()).sum();
     (length > f64::from(diameter) / 2.0 && pitch > length).then(|| {

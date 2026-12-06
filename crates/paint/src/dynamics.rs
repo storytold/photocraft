@@ -325,6 +325,9 @@ pub struct StepInput {
     pub initial_direction: f32,
     /// Sequential step number (0 = first).
     pub step: u64,
+    /// Path length walked from the stroke's start to this step, in px: the polyline's own length,
+    /// not the straight distance between dab centres, so a pointer that doubles back still adds to it.
+    pub path: f64,
 }
 
 /// Walks a polyline and emits steps every `step_len(point)` pixels, plus airbrush steps in time.
@@ -338,6 +341,8 @@ pub struct PathWalker {
     initial_dir: Option<f32>,
     dir: f32,
     step: u64,
+    /// Length of the polyline up to `last`, in px.
+    walked: f64,
     /// Airbrush interval in ms (None = off).
     interval: Option<f64>,
     time_acc: f64,
@@ -361,6 +366,7 @@ impl PathWalker {
             initial_dir: None,
             dir: 0.0,
             step: 0,
+            walked: 0.0,
             interval: build_up_interval_ms,
             time_acc: 0.0,
             speed: None,
@@ -458,7 +464,9 @@ impl PathWalker {
         if self.step >= MAX_STEPS_PER_STROKE {
             return;
         }
-        let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step };
+        // Every step lies on the segment that starts at `last`.
+        let path = self.walked + self.last.map_or(0.0, |a| (point.x - a.x).hypot(point.y - a.y));
+        let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step, path };
         self.step += 1;
         out(s);
     }
@@ -534,6 +542,7 @@ impl PathWalker {
                     // A stalled or hostile timestamp must not replay an arbitrarily long backlog.
                     self.time_acc = 0.0;
                     self.emit(p, out);
+                    self.advance(&a, &p);
                     self.last = Some(p);
                     return;
                 }
@@ -547,7 +556,16 @@ impl PathWalker {
                 }
             }
         }
+        self.advance(&a, &p);
         self.last = Some(p);
+    }
+
+    /// Adds the segment `a` to `p` to the walked path.
+    fn advance(&mut self, a: &StrokePoint, p: &StrokePoint) {
+        let len = (p.x - a.x).hypot(p.y - a.y);
+        if len.is_finite() {
+            self.walked += len;
+        }
     }
 
     pub fn finish(&mut self, out: &mut impl FnMut(StepInput)) {
@@ -688,7 +706,7 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
 fn step_len_for(brush: &BrushSettings, p: &StrokePoint, step: u64) -> f64 {
     // The two initial Airbrush dabs share Fade step zero, as in DabBuilder::build_step.
     let step = if brush.build_up { step.saturating_sub(1) } else { step };
-    let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step };
+    let s = StepInput { point: *p, direction: 0.0, initial_direction: 0.0, step, path: 0.0 };
     let d = base_diameter(brush, &s).max(1.0);
     let short_axis = if !brush.spacing_enabled || (brush.aliased && brush.square) { d } else { d * brush.roundness.clamp(0.01, 1.0) };
     f64::from(short_axis * brush.spacing.max(0.01)).max(0.5)
@@ -866,6 +884,7 @@ impl DabBuilder {
                 wet,
                 mix,
                 pressure: s.point.pressure.clamp(0.0, 1.0),
+                path: s.path as f32,
             });
         }
     }
@@ -922,6 +941,7 @@ impl DualBuilder {
                 wet: 1.0,
                 mix: 1.0,
                 pressure: 1.0,
+                path: s.path as f32,
             });
         }
     }

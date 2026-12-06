@@ -113,7 +113,7 @@ pub(crate) fn pose(brush: &BrushSettings, pen: Option<PointerSample>) -> TipPose
             ..Default::default()
         },
     );
-    let step = StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0 };
+    let step = StepInput { point, direction: 0.0, initial_direction: 0.0, step: 0, path: 0.0 };
     let mut angle = match sd.angle.control {
         Control::PenTilt | Control::Rotation => control_angle(sd.angle.control, sd.angle.fade_steps, &step),
         _ => 0.0,

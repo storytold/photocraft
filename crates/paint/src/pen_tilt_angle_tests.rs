@@ -11,7 +11,7 @@ fn measured_tilts() -> [([f32; 2], f32); 7] {
 }
 
 fn input([tilt_x, tilt_y]: [f32; 2]) -> StepInput {
-    StepInput { point: StrokePoint { tilt_x, tilt_y, ..StrokePoint::new(64.0, 64.0, 1.0) }, direction: 0.0, initial_direction: 0.0, step: 0 }
+    StepInput { point: StrokePoint { tilt_x, tilt_y, ..StrokePoint::new(64.0, 64.0, 1.0) }, direction: 0.0, initial_direction: 0.0, step: 0, path: 0.0 }
 }
 
 /// A long axis has the same orientation after a half turn.

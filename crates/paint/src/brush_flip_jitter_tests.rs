@@ -18,7 +18,7 @@ fn generated(brush: &BrushSettings, point: StrokePoint) -> Vec<Dab> {
     let mut builder = DabBuilder::new(brush);
     let mut dabs = Vec::new();
     for step in 0..64 {
-        builder.build(&StepInput { point, direction: 0.0, initial_direction: 0.0, step }, &mut dabs);
+        builder.build(&StepInput { point, direction: 0.0, initial_direction: 0.0, step, path: 0.0 }, &mut dabs);
     }
     dabs
 }

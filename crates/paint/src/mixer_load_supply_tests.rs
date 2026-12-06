@@ -106,3 +106,25 @@ fn a_dab_deposits_the_supply_left_at_its_own_distance() {
     assert!(alpha(380) >= 250, "alpha {} at x 380, inside the supply", alpha(380));
     assert!(alpha(730) < 250, "alpha {} at x 730, 700 px into a 390 px supply", alpha(730));
 }
+
+#[test]
+fn the_supply_counts_the_walked_path_when_the_pointer_doubles_back() {
+    // A 35 px tip at spacing 100 % lays a dab every 35 px of walked path. A pointer shuffling
+    // 17.5 px forth and back puts every dab on the same centre, so the straight distance between
+    // dabs is nil; the walked path still drains the 390 px supply of a Load 1 % brush.
+    let walked = 800.0;
+    let shuffle: Vec<StrokePoint> = (0..=(walked / 17.5) as usize).map(|i| StrokePoint::new(100.0 + if i % 2 == 0 { 0.0 } else { 17.5 }, Y, 1.0)).collect();
+    let amount_of = |points: Vec<StrokePoint>| {
+        let mut s = Surface::new(PixelFormat::RGBA8);
+        let mut st = MixerState::default();
+        st.load([0.0, 0.0, 0.0, 1.0]);
+        let m = MixerSettings { wet: 0.0, load: 0.01, mix: 0.0, flow: 1.0, ..Default::default() };
+        let brush = BrushSettings { size: 35.0, hardness: 0.0, spacing: 1.0, pressure_size: false, ..Default::default() };
+        apply_mixer_stroke(&mut s, None, &Stroke { brush, points }, &m, &mut st, None, false).unwrap();
+        st.amount
+    };
+    let doubled_back = amount_of(shuffle);
+    let straight = amount_of(vec![StrokePoint::new(100.0, Y, 1.0), StrokePoint::new(100.0 + walked, Y, 1.0)]);
+    assert!(doubled_back < 0.5, "the walked path ran the load down: {doubled_back}");
+    assert!((doubled_back - straight).abs() < 0.05, "the same path length drains the same: {doubled_back} against {straight}");
+}
