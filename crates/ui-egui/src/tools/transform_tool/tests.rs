@@ -2419,16 +2419,17 @@ fn transform_options_actions_follow_the_fields_and_keep_working_at_narrow_widths
         move_box(h.state_mut(), 8.0, 0.0);
         h.run_steps(4);
 
+        let warp = h.get_by_label("Switch between free transform and warp modes").rect();
         let cancel = h.get_by_role_and_label(Role::Button, "Cancel transform");
         let commit = h.get_by_role_and_label(Role::Button, "Commit transform");
-        assert!(cancel.rect().right() <= commit.rect().left());
-        assert!(commit.rect().right() < width && cancel.rect().left() > 0.0);
+        assert!(warp.right() <= cancel.rect().left() && cancel.rect().right() <= commit.rect().left());
+        assert!(commit.rect().right() < width && warp.left() > 0.0);
         if accept {
             commit.click();
         } else {
             let last_field = h.get_by_role_and_label(Role::Label, "Show Reference Point").rect();
-            let gap = cancel.rect().left() - last_field.right();
-            assert!(gap >= 0.0 && gap < 2.0 * cancel.rect().width(), "gap after the transform fields: {gap}");
+            let gap = warp.left() - last_field.right();
+            assert!(gap >= 0.0 && gap < 2.0 * warp.width(), "gap after the transform fields: {gap}");
             cancel.click();
         }
         h.run_steps(4);
