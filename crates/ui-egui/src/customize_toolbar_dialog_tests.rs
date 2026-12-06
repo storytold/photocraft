@@ -166,11 +166,12 @@ fn open_drawn(h: &mut H) {
 fn the_dialog_shows_its_lists_and_buttons_and_its_buttons_and_keys_work() {
     let mut h = harness();
     open_drawn(&mut h);
-    for label in ["Customize Toolbar", HELP, "Extra Tools", "Done", "Cancel", "Restore Defaults", "Clear Tools", "Move", "Rectangular Marquee"] {
+    for label in ["Customize Toolbar", HELP, "Extra Tools", "Done", "Cancel", "Restore Defaults", "Clear Tools", "Rectangular Marquee"] {
         assert!(h.query_all_by_label_contains(label).next().is_some(), "{label} is shown");
     }
-    // "Customize Toolbar" contains "Toolbar", so the list heading is matched exactly.
+    // "Customize Toolbar" contains "Toolbar" and the help text contains "Move", so these are matched exactly.
     assert!(h.query_all_by_label("Toolbar").next().is_some(), "the Toolbar list heading is shown");
+    assert!(h.query_all_by_label("Move").next().is_some(), "the Move row is shown");
     h.get_by_label("Clear Tools").click();
     h.run_steps(3);
     assert!(dialog(h.state()).lists.toolbar.is_empty(), "Clear Tools empties the Toolbar list");
