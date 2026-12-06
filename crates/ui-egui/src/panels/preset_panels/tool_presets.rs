@@ -73,6 +73,10 @@ pub fn select(app: &mut PhotocraftApp, name: &str) {
         }
         if let Ok(opts) = serde_json::from_value(cur) {
             *app.ui.tool_options = opts;
+            if stored.get("type_size").is_some() {
+                let size = app.ui.tool_options.type_size;
+                crate::type_tool::remember_size_choice(app, size);
+            }
             if let Some(show) = show_reference_point {
                 crate::transform_tool::set_reference_point(app, show);
             }

@@ -1168,6 +1168,8 @@ impl Default for PlugIns {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TypePrefs {
+    /// New horizontal type starts at a size computed from document resolution and view zoom.
+    pub set_default_font_size_automatically: bool,
     pub smart_quotes: bool,
     pub missing_glyph_protection: bool,
     pub show_font_names_in_english: bool,
@@ -1184,6 +1186,7 @@ pub struct TypePrefs {
 impl Default for TypePrefs {
     fn default() -> Self {
         Self {
+            set_default_font_size_automatically: true,
             smart_quotes: true,
             missing_glyph_protection: true,
             show_font_names_in_english: true,

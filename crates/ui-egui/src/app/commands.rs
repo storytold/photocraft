@@ -472,7 +472,10 @@ impl PhotocraftApp {
         // Object Selection's analysis put aside by an Adjustment Brush hover goes with its document (#17619).
         crate::object_finder::drop_stale_kept(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        // Explicit new-type sizes belong to this open document, never to a later tab that reuses its id.
+        self.ui.type_size_overrides.retain(|id, _| ids.contains(id));
         crate::menus::retain_transform_modes(self);
+
         // Where the document of view `i` is now. Views not tracked yet keep their index.
         let now = |i: usize| match self.view_docs.get(i) {
             Some(id) => ids.iter().position(|d| d == id),

@@ -236,7 +236,13 @@ impl TypeSnapshot {
     /// Read from the app as it stands at this moment: today's live reading, what the plain drag and
     /// the click create with.
     pub(crate) fn live(app: &PhotocraftApp) -> Self {
-        Self { tool: app.ui.tool, options: (*app.ui.tool_options).clone(), placeholder: app.session.prefs().type_.fill_new_type_layers_with_placeholder }
+        let mut options = (*app.ui.tool_options).clone();
+        // Only the gesture's snapshot takes the computed size: displaying it never rewrites saved tool defaults.
+        // The active-layer inheritance in create_params still wins, and the other type tools keep their defaults.
+        if let Some(size) = super::options_bar::new_type_size(app) {
+            options.type_size = size;
+        }
+        Self { tool: app.ui.tool, options, placeholder: app.session.prefs().type_.fill_new_type_layers_with_placeholder }
     }
 }
 

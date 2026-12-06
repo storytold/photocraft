@@ -295,6 +295,8 @@ mod panel_defaults {
             for paragraph in [false, true] {
                 let mut app = new_app();
                 app.ui.tool_options = options.clone();
+                // Model the explicit size choice that the Character controls applied in the source document.
+                super::super::defaults::apply_defaults(&mut app, &json!({"size": options.type_size}));
                 app.ui.tool = tool;
                 app.session.tools.foreground = [0.2, 0.4, 0.6, 1.0];
                 let revision = app.session.active().unwrap().revision;
@@ -1936,6 +1938,9 @@ fn selection_bounds(app: &PhotocraftApp) -> Option<photocraft_geom::Rect> {
 /// Click with `tool` at (200, 300), type `text` and commit.
 fn type_with(app: &mut PhotocraftApp, tool: crate::state::Tool, text: &str) {
     app.ui.tool = tool;
+    // This geometry oracle compares the same explicitly chosen size across all Type tools.
+    let size = app.ui.tool_options.type_size;
+    defaults_apply(app, json!({"size": size}));
     drag_create(app, [200.0, 300.0], [200.0, 300.0]);
     type_text(app, text); // replaces the Type tool's selected placeholder
     commit_edit(app);
