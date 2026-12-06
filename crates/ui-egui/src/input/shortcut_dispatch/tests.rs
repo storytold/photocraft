@@ -884,3 +884,97 @@ fn bridge_of_finds_the_row_a_fresh_scan_finds() {
     let unknown = CommandRef::new("photocraft.noSuchCommand");
     assert_eq!(bridge_of(&unknown), None);
 }
+
+/// #14319: a run started with Use Legacy Undo Shortcuts gives ⌘Z to Toggle Last State, ⌥⌘Z to Step Backward and
+/// ⇧⌘Z to Step Forward; ticking the box during the run changes no key.
+#[test]
+fn a_legacy_undo_run_binds_the_legacy_undo_keys() {
+    let keys = [("Cmd+Z", "edit.toggleLastState"), ("Cmd+Alt+Z", "history.stepBackward"), ("Cmd+Shift+Z", "history.stepForward")];
+    let fired = |legacy_at_launch: bool| {
+        let mut session = realistic();
+        session.prefs.edit(|p| p.use_legacy_undo_shortcuts = legacy_at_launch);
+        session.prefs.launch();
+        let mut h = app_harness(PhotocraftApp::new(session, services()));
+        // Ticked during the run: read only at the next launch.
+        h.state_mut().session.prefs.edit(|p| p.use_legacy_undo_shortcuts = true);
+        h.run_steps(2);
+        put_focus(&mut h, Place::Canvas);
+        set_dry_run(&h.ctx, true);
+        keys.iter()
+            .map(|(key, _)| {
+                press(&mut h, key);
+                logged(&h)
+            })
+            .collect::<Vec<_>>()
+    };
+    let legacy = fired(true);
+    for ((key, want), log) in keys.iter().zip(&legacy) {
+        assert_eq!(log, &[want.to_string()], "{key} in a legacy run");
+    }
+    let today = fired(false);
+    for ((key, legacy_command), log) in keys.iter().zip(&today) {
+        assert!(!log.iter().any(|id| id == legacy_command), "{key} keeps today's command in a run started without it: {log:?}");
+    }
+}
+
+/// #14325: what each of `keys` fires with Use Legacy Channel Shortcuts `on`, in a new document of `mode` with the
+/// keys of `set` assigned.
+fn legacy_channel_fired(on: bool, mode: &str, set: serde_json::Value, keys: &[&str]) -> Vec<Vec<String>> {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 64, "height": 48, "mode": mode})).unwrap();
+    session.execute("channel.new", json!({})).unwrap();
+    session.execute("edit.keyboardShortcuts", json!({"set": set, "allowUnknown": true, "removeConflicts": false})).unwrap();
+    session.prefs.edit(|p| p.use_legacy_channel_shortcuts = on);
+    let mut h = app_harness(PhotocraftApp::new(session, services()));
+    put_focus(&mut h, Place::Canvas);
+    set_dry_run(&h.ctx, true);
+    keys.iter()
+        .map(|key| {
+            press(&mut h, key);
+            logged(&h)
+        })
+        .collect()
+}
+
+/// #14325: in an RGB document ⌘1…⌘4 target Red, Green, Blue and the first alpha channel (the slots one key lower), while
+/// View › 100% still shows ⌘1. With the box off, ⌘3 is Red again.
+#[test]
+fn legacy_channel_keys_target_the_channels_one_key_lower_in_rgb() {
+    let keys = ["Cmd+1", "Cmd+2", "Cmd+3", "Cmd+4"];
+    let legacy = legacy_channel_fired(true, "rgb", json!({}), &keys);
+    for (key, (log, want)) in keys.iter().zip(legacy.iter().zip(["slot3", "slot4", "slot5", "slot6"])) {
+        assert_eq!(log, &[format!("channel.target.{want}")], "{key} with the box on");
+    }
+    let today = legacy_channel_fired(false, "rgb", json!({}), &["Cmd+3"]);
+    assert_eq!(today[0], ["channel.target.slot3"], "⌘3 is Red with the box off");
+
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 64, "height": 48})).unwrap();
+    session.prefs.edit(|p| p.use_legacy_channel_shortcuts = true);
+    let h = app_harness(PhotocraftApp::new(session, services()));
+    let item = crate::menus::menu_rows(h.state()).into_iter().find(|i| i.command.id == "view.actualPixels").unwrap();
+    assert_eq!(item.shortcut.as_ref().map(|c| c.portable()).as_deref(), Some("Cmd+1"), "View › 100% still shows ⌘1");
+}
+
+/// #14325: a Grayscale document keeps today's keys with the box on.
+#[test]
+fn legacy_channel_keys_leave_a_grayscale_document_alone() {
+    let fired = legacy_channel_fired(true, "grayscale", json!({}), &["Cmd+4"]);
+    assert_eq!(fired[0], ["channel.target.slot4"], "⌘4 keeps its slot in Grayscale");
+}
+
+/// CodeRabbit on #14859: the legacy keys replace only the default ⌘-digit keys. A key the user assigned to one of those
+/// commands stays that command's, and the table doesn't take it.
+#[test]
+fn legacy_channel_keys_keep_an_explicit_assignment_to_a_channel_command() {
+    let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": "Cmd+7"}), &["Cmd+7"]);
+    assert_eq!(fired[0], ["channel.target.slot3"], "the user's ⌘7 stays with slot 3");
+}
+
+/// CodeRabbit on #14859: a key the user removed from a channel command is not given back by the legacy table.
+#[test]
+fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
+    let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": ""}), &["Cmd+1", "Cmd+2"]);
+    assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
+    assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
+}
