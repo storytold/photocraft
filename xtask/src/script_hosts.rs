@@ -37,10 +37,14 @@ pub const ALLOWLIST: &[Allowed] = &[Allowed {
     reason: "macOS display profiles through AppKit by AppleScriptObjC, until craft-appkit offers the call; endpoint protection flags it (#12980)",
 }];
 
+/// Whether `c` continues an identifier, so a host name next to it is part of a longer word.
+fn word(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// What `line` names: the hosts and markers it contains.
 fn found_in(line: &str) -> Vec<&'static str> {
     let lower = line.to_ascii_lowercase();
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
     let mut found = Vec::new();
     for host in HOSTS {
         let hit = lower.match_indices(host).any(|(at, _)| {
@@ -59,35 +63,168 @@ fn found_in(line: &str) -> Vec<&'static str> {
 
 /// The `(line number, host or marker)` pairs of `source` outside comments and inline test modules.
 fn scan(source: &str) -> Vec<(usize, &'static str)> {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut found = Vec::new();
+    let (mut code, structure) = mask(source);
     let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i].trim();
-        if line == "#[cfg(test)]" {
-            let next = lines[i + 1..].iter().position(|l| !l.trim().is_empty()).map(|k| i + 1 + k);
-            if let Some(start) = next.filter(|&k| lines[k].contains("mod ") && lines[k].trim_end().ends_with('{')) {
-                // Skip the module's block; braces in its strings could end it early, which only
-                // scans more lines.
-                let mut depth = 0i64;
-                let mut k = start;
-                while k < lines.len() {
-                    depth += lines[k].matches('{').count() as i64 - lines[k].matches('}').count() as i64;
+    while i < structure.len() {
+        if let Some(end) = starts(&structure, i, "#[cfg(test)]").then(|| test_module_end(&structure, i)).flatten() {
+            blank(&mut code, i, end);
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    let code: String = code.into_iter().collect();
+    code.lines().enumerate().flat_map(|(i, line)| found_in(line).into_iter().map(move |what| (i + 1, what))).collect()
+}
+
+/// Blanks `v[from..to]`, keeping line breaks so line numbers stay.
+fn blank(v: &mut [char], from: usize, to: usize) {
+    let len = v.len();
+    for c in &mut v[from.min(len)..to.min(len)] {
+        if *c != '\n' {
+            *c = ' ';
+        }
+    }
+}
+
+/// Whether `text` reads `word` at `at`.
+fn starts(text: &[char], at: usize, word: &str) -> bool {
+    (at..).zip(word.chars()).all(|(k, w)| text.get(k) == Some(&w))
+}
+
+/// `source` twice, char for char with its line breaks: `code` with comments blanked, and
+/// `structure` with the contents of string and char literals blanked as well, so the braces left
+/// in it are the source's own.
+fn mask(source: &str) -> (Vec<char>, Vec<char>) {
+    let chars: Vec<char> = source.chars().collect();
+    let mut code = chars.clone();
+    let mut structure = chars.clone();
+    let at = |i: usize| chars.get(i).copied();
+    let mut i = 0;
+    while i < chars.len() {
+        if starts(&chars, i, "//") {
+            let end = chars[i..].iter().position(|&c| c == '\n').map_or(chars.len(), |k| i + k);
+            blank(&mut code, i, end);
+            blank(&mut structure, i, end);
+            i = end;
+        } else if starts(&chars, i, "/*") {
+            let (mut depth, mut k) = (1, i + 2);
+            while k < chars.len() && depth > 0 {
+                if starts(&chars, k, "/*") {
+                    depth += 1;
+                    k += 2;
+                } else if starts(&chars, k, "*/") {
+                    depth -= 1;
+                    k += 2;
+                } else {
                     k += 1;
-                    if depth <= 0 {
-                        break;
-                    }
                 }
-                i = k;
-                continue;
+            }
+            blank(&mut code, i, k);
+            blank(&mut structure, i, k);
+            i = k;
+        } else if chars[i] == 'r' && raw_start(&chars, i) {
+            let hashes = chars[i + 1..].iter().take_while(|&&c| c == '#').count();
+            let open = i + 1 + hashes;
+            let close: String = std::iter::once('"').chain(std::iter::repeat_n('#', hashes)).collect();
+            let end = (open + 1..chars.len()).find(|&k| starts(&chars, k, &close)).unwrap_or(chars.len());
+            blank(&mut structure, open + 1, end);
+            i = end + close.len();
+        } else if chars[i] == '"' {
+            let mut k = i + 1;
+            while k < chars.len() && chars[k] != '"' {
+                k += if chars[k] == '\\' { 2 } else { 1 };
+            }
+            blank(&mut structure, i + 1, k);
+            i = k + 1;
+        } else if chars[i] == '\'' {
+            // A char literal ('x' or an escape); otherwise a lifetime or label.
+            let end = if at(i + 1) == Some('\\') {
+                chars.get(i + 3..).and_then(|rest| rest.iter().position(|&c| c == '\'')).map(|k| i + 3 + k)
+            } else {
+                (at(i + 2) == Some('\'')).then_some(i + 2)
+            };
+            match end {
+                Some(end) => {
+                    blank(&mut structure, i + 1, end);
+                    i = end + 1;
+                }
+                None => i += 1,
+            }
+        } else {
+            i += 1;
+        }
+    }
+    (code, structure)
+}
+
+/// Whether the `r` at `i` opens a raw string (`r"`, `r#"`, `br"`, `cr"`) rather than ending a name.
+fn raw_start(chars: &[char], i: usize) -> bool {
+    let before = |k: usize| k.checked_sub(1).and_then(|k| chars.get(k).copied());
+    let token_start = match before(i) {
+        Some('b' | 'c') => !word(before(i - 1)),
+        prev => !word(prev),
+    };
+    let hashes = chars[i + 1..].iter().take_while(|&&c| c == '#').count();
+    token_start && chars.get(i + 1 + hashes) == Some(&'"')
+}
+
+/// The end (exclusive) of the inline test module whose `#[cfg(test)]` is at `at` in `structure`,
+/// or `None` when no `mod name { … }` follows it; more attributes may come between.
+fn test_module_end(structure: &[char], at: usize) -> Option<usize> {
+    let skip_space = |mut k: usize| {
+        while structure.get(k).is_some_and(|c| c.is_whitespace()) {
+            k += 1;
+        }
+        k
+    };
+    let keyword = |k: usize, kw: &str| starts(structure, k, kw) && !word(structure.get(k + kw.len()).copied());
+    let mut k = skip_space(at + "#[cfg(test)]".len());
+    while starts(structure, k, "#[") {
+        k += 1;
+        let mut depth = 0;
+        while k < structure.len() {
+            depth += match structure[k] {
+                '[' => 1,
+                ']' => -1,
+                _ => 0,
+            };
+            k += 1;
+            if depth == 0 {
+                break;
             }
         }
-        if !line.starts_with("//") {
-            found.extend(found_in(line).into_iter().map(|what| (i + 1, what)));
-        }
-        i += 1;
+        k = skip_space(k);
     }
-    found
+    if keyword(k, "pub") {
+        k = skip_space(k + 3);
+        if structure.get(k) == Some(&'(') {
+            k = skip_space(k + structure[k..].iter().position(|&c| c == ')')? + 1);
+        }
+    }
+    if !keyword(k, "mod") {
+        return None;
+    }
+    k = skip_space(k + 3);
+    while word(structure.get(k).copied()) {
+        k += 1;
+    }
+    k = skip_space(k);
+    if structure.get(k) != Some(&'{') {
+        return None;
+    }
+    let mut depth = 0i64;
+    for (j, &c) in structure.iter().enumerate().skip(k) {
+        depth += match c {
+            '{' => 1,
+            '}' => -1,
+            _ => 0,
+        };
+        if depth == 0 {
+            return Some(j + 1);
+        }
+    }
+    Some(structure.len())
 }
 
 fn skipped(path: &Path) -> bool {
@@ -96,23 +233,30 @@ fn skipped(path: &Path) -> bool {
     test_dir || stem == "tests" || stem.ends_with("_tests")
 }
 
-fn collect(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
-    let mut entries: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+/// Every `.rs` file under `dir`; a directory or entry that cannot be read is an error, so a partial
+/// scan never reads as clean.
+fn collect(dir: &Path, files: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    let cannot = |e: std::io::Error| format!("script-hosts: cannot read {}: {e}", dir.display());
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(cannot)? {
+        entries.push(entry.map_err(cannot)?.path());
+    }
     entries.sort();
     for path in entries {
         if path.is_dir() {
-            collect(&path, files);
+            collect(&path, files)?;
         } else if path.extension().is_some_and(|e| e == "rs") {
             files.push(path);
         }
     }
+    Ok(())
 }
 
 /// Every use under `root` that is not allow-listed, plus allow-list entries that no longer match.
-pub fn violations(root: &Path) -> Vec<String> {
+pub fn violations(root: &Path) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
     for top in ["apps", "crates"] {
-        collect(&root.join(top), &mut files);
+        collect(&root.join(top), &mut files)?;
     }
     let mut out = Vec::new();
     let mut seen = Vec::new();
@@ -121,7 +265,7 @@ pub fn violations(root: &Path) -> Vec<String> {
         if skipped(Path::new(&rel)) {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(&file) else { continue };
+        let source = std::fs::read_to_string(&file).map_err(|e| format!("script-hosts: cannot read {rel}: {e}"))?;
         for (line, what) in scan(&source) {
             if let Some(a) = ALLOWLIST.iter().find(|a| a.file == rel && a.what == what) {
                 seen.push(a.file);
@@ -139,11 +283,11 @@ pub fn violations(root: &Path) -> Vec<String> {
             out.push(format!("{}: allow-list entry for `{}` matches nothing; delete it from xtask/src/script_hosts.rs", a.file, a.what));
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn run(root: &Path) -> Result<(), String> {
-    let found = violations(root);
+    let found = violations(root)?;
     if found.is_empty() {
         println!("script-hosts: ok");
         for a in ALLOWLIST {
@@ -203,8 +347,34 @@ fn after() {}
     }
 
     #[test]
+    fn trailing_and_block_comments_unicode_names_and_attributed_test_modules_pass() {
+        let source = r#"
+fn f() {} // powershell
+/* osascript
+   /* nested */ pwsh */
+fn powershellλ() {}
+#[cfg(test)]
+#[allow(dead_code)]
+// helpers
+mod tests {
+    fn helper() { Command::new("powershell"); }
+}
+"#;
+        assert!(scan(source).is_empty(), "{:?}", scan(source));
+        // Comment markers inside a string are not comments.
+        assert_eq!(scan(r#"fn f() { run("// x", "powershell"); }"#), [(1, "powershell")]);
+    }
+
+    #[test]
     fn a_test_module_does_not_hide_the_code_after_it() {
         let source = "#[cfg(test)]\nmod tests {\n}\nfn later() { Command::new(\"powershell\"); }\n";
         assert_eq!(scan(source), [(4, "powershell")]);
+        let source = "#[cfg(test)]\nmod tests {\n    fn brace() { assert_eq!(\"{\".len(), '{'.len_utf8()); let _ = r#\"{\"#; }\n} fn production() { Command::new(\"powershell\"); }\n";
+        assert_eq!(scan(source), [(4, "powershell")]);
+    }
+
+    #[test]
+    fn an_unreadable_tree_is_an_error_not_a_clean_scan() {
+        assert!(super::violations(Path::new("no/such/workspace")).is_err());
     }
 }
