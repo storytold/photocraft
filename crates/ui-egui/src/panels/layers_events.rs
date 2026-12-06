@@ -24,6 +24,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 mod frame_drop_filled_tests;
 
+#[cfg(test)]
+#[path = "layers_opacity_history_merge_tests.rs"]
+mod layers_opacity_history_merge_tests;
+
 fn egui_mods(m: Mods) -> egui::Modifiers {
     egui::Modifiers { alt: m.alt, ctrl: m.ctrl, shift: m.shift, mac_cmd: false, command: m.cmd || m.ctrl }
 }
@@ -527,8 +531,12 @@ fn properties(app: &mut PhotocraftApp, targets: &[LayerId], edit: LayerPropertyE
         },
         LayerPropertyEdit::Opacity(e) | LayerPropertyEdit::Fill(e) => {
             let key = if is_opacity { "opacity" } else { "fill" };
-            // A scrub or slider drag is one undo step: its gesture coalesces its steps.
-            let coalesce = crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e);
+            let coalesce = match (&e, targets) {
+                // Resolve this prefix once earlier panel actions have run.
+                (EditEvent::Set { .. }, [target]) => Some(format!("layer-field:{key}:{}:", target.0)),
+                // Scrubs and slider drags keep their own gesture boundaries.
+                _ => crate::history_keys::coalesce(&format!("layer-{key}-slider"), &e),
+            };
             let value = match e {
                 EditEvent::Update { value, .. } => Some(value),
                 EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after),
@@ -720,7 +728,7 @@ fn select_param_ids(p: &Value) -> Vec<u64> {
 /// Runs the actions in order: a type session commits before a select, the mask targets switch,
 /// `Value::Null` params (and the fill layers that open a dialog) run as the menu item does.
 pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions: Vec<Action>) {
-    for (id, p) in actions {
+    for (id, mut p) in actions {
         // A row click commits even when it selects the layer already being edited (#5584); a
         // multi-row selection that leaves the edited layer out is a layer switch (#6483).
         if id == "layer.select" && app.ui.text_edit.is_some() {
@@ -779,6 +787,9 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
                 app.ui.status_error = true;
             }
             continue;
+        }
+        if let Some(key) = p.get("coalesce").and_then(Value::as_str).and_then(|pending| crate::history_keys::layer_field(&app.session, pending)) {
+            p["coalesce"] = json!(key);
         }
         let _ = app.run(&id, p);
     }
