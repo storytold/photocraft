@@ -132,15 +132,43 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 let decimal = reader.decimal_separator();
                 // The codec displays existing fractional values; the field rounds typed commits.
                 let codec = NumberCodec::new(reader, 3).parse_with(move |text| opacity_typed(text, decimal));
-                let field = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
+                // The overlay layer takes Escape out of the input, so a close with no pointer press and no Enter is the
+                // Escape. The value to restore is the one shown while no keys popup was open: the value at the moment it opened (#18643).
+                let escape_key = ui.make_persistent_id("classic_gradient_opacity_escape");
+                let keys_filter = craft::ui::runtime::overlay::OpenFilter::Keys;
+                let enter = ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
+                let mut held = ui.data(|d| d.get_temp::<OpacityBeforePopup>(escape_key)).unwrap_or_default();
+                if !craft::ui::runtime::overlay::any_open(ui.ctx(), keys_filter) && !held.ours {
+                    held.at_open = fill_opacity;
+                }
+                let shown = NumberField::new(tl!("Opacity").to_owned(), Bind::given(Some(f64::from(fill_opacity))))
                     .range(1.0..=100.0)
                     .commit_decimals(0)
                     .unit("%")
                     .scrub_by_label()
-                    .codec(codec);
-                if let Some(next) = field.show(ui).value().copied().flatten() {
+                    .popup_slider(1.0..=100.0)
+                    .codec(codec)
+                    .show(ui);
+                let open_after = craft::ui::runtime::overlay::any_open(ui.ctx(), keys_filter);
+                if let Some(next) = shown.value().copied().flatten() {
                     app.ui.tool_options.fill_opacity = next as f32;
                 }
+                if open_after && !held.was_open {
+                    held.ours = true;
+                }
+                // Enter accepts the slider value. The popup may close a pass after the key that asked for it.
+                held.accepted |= held.ours && enter;
+                if held.ours && !open_after {
+                    // The popup closes by Escape without a press anywhere; a click away or Enter keeps the slider value.
+                    let pointer = ui.ctx().input(|i| i.pointer.any_click() || i.pointer.any_pressed() || i.pointer.any_released());
+                    if !pointer && !held.accepted {
+                        app.ui.tool_options.fill_opacity = held.at_open;
+                    }
+                    held.ours = false;
+                    held.accepted = false;
+                }
+                held.was_open = open_after;
+                ui.data_mut(|d| d.insert_temp(escape_key, held));
             });
         }
         if let Some(on) = Checkbox::new(Bind::given(app.ui.tool_options.gradient_reverse)).label(tl!("Reverse").to_owned()).show(ui).value().copied() {
@@ -163,6 +191,22 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     options_changed(app, &before);
 }
 
+/// The classic gradient Opacity popup slider's Escape restore state (#18643).
+#[derive(Clone, Copy, Debug, Default)]
+struct OpacityBeforePopup {
+    /// Opacity as of the last pass with no keys popup open: the value when the popup opened.
+    at_open: f32,
+    /// The open keys popup is this field's slider.
+    ours: bool,
+    /// Enter was pressed while the popup was open.
+    accepted: bool,
+    /// A keys popup was open at the end of the last pass.
+    was_open: bool,
+}
+
+#[cfg(test)]
+#[path = "../../gradient_opacity_slider_popup_tests.rs"]
+mod gradient_opacity_slider_popup_tests;
 #[cfg(test)]
 #[path = "../../gradient_preview_swatch_opacity_tests.rs"]
 mod gradient_preview_swatch_opacity_tests;
