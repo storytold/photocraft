@@ -331,8 +331,15 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
         for event in &events {
             let Some(value) = number_proposal(event) else { continue };
             let (length, thickness) = if axis == "w" { (value, h) } else { (w, value) };
-            // A cleared, zero, negative or non-finite value is not a size: no edit.
-            let Some(m) = photocraft_engine::vector_cmds::line_frame_scale(&live, length, thickness) else { continue };
+            // A cleared, zero, negative or non-finite value is not a size: no edit. A size under the
+            // line's minimum is no edit either, and says why.
+            let Some(m) = photocraft_engine::vector_cmds::line_frame_scale(&live, length, thickness) else {
+                if let Some(message) = line_size_limit(&live, length, thickness) {
+                    app.ui.status = message;
+                    app.ui.status_error = true;
+                }
+                continue;
+            };
             if m == photocraft_geom::Affine::IDENTITY {
                 continue;
             }
@@ -346,6 +353,24 @@ fn line_size_fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, targ
         }
     }
     alert
+}
+
+/// Why a live line can't be resized to `length` (W) by `thickness` (H): the size is positive and
+/// finite but under [`line_frame_min_size`](photocraft_engine::vector_cmds::line_frame_min_size), the
+/// smallest an arrowhead line keeps its live controls at. `None` when the size is not a size or is not
+/// too small.
+pub(crate) fn line_size_limit(live: &photocraft_doc::LiveShape, length: f64, thickness: f64) -> Option<String> {
+    let valid = |v: f64| v.is_finite() && v > 0.0;
+    if !valid(length) || !valid(thickness) {
+        return None;
+    }
+    let (min_w, min_h) = photocraft_engine::vector_cmds::line_frame_min_size(live)?;
+    (length < min_w || thickness < min_h).then(|| {
+        crate::i18n::fmt(
+            tl!("A line with arrowheads can't be shorter than {w} px or thinner than {h} px."),
+            &[("w", &format!("{:.2}", (min_w * 100.0).ceil() / 100.0)), ("h", &format!("{:.2}", (min_h * 100.0).ceil() / 100.0))],
+        )
+    })
 }
 
 pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, paint: bool) {
