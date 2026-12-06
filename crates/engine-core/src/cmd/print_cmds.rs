@@ -1314,6 +1314,9 @@ pub fn remember_print(s: &mut Session, p: &Value) {
         // The driver's printable area belongs to the printer and paper chosen now: the dialog
         // reads it again, and a later print to PDF or another printer must not inherit it.
         o.remove("printable");
+        // The label is the title of the document that was printed, not a setting: the next print
+        // of another document must label that document's own title.
+        o.remove("labelText");
     }
     let kept = remembered.clone();
     s.prefs.edit(|prefs| {

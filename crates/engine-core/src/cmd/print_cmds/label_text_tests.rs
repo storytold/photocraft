@@ -70,3 +70,17 @@ fn labels_off_prints_no_label() {
     let content = printed(&mut session(false), json!({"labels": false, "labelText": "oracle @ 50% (Blue, RGB/8)"}));
     assert!(!content.contains("oracle"), "{content}");
 }
+
+#[test]
+fn a_later_print_of_another_document_does_not_reuse_the_earlier_title() {
+    let mut s = session(true);
+    printed(&mut s, json!({"labels": true, "labelText": "first document title"}));
+    assert!(last_print(&s).unwrap().get("labelText").is_none(), "the title is not a remembered setting");
+    s.execute("file.new", json!({"width": 40, "height": 30, "name": "second", "background": "#ffffff"})).unwrap();
+    let path = std::env::temp_dir().join(format!("photocraft-label-one-copy-{}.pdf", std::process::id()));
+    s.execute("file.printOneCopy", json!({"output": path.to_string_lossy(), "dryRun": true, "paper": "a4"})).unwrap();
+    let content = streams(&std::fs::read(&path).unwrap());
+    let _ = std::fs::remove_file(path);
+    assert!(content.contains(&pdf_string("second")) || content.contains("second"), "labelled with its own name: {content}");
+    assert!(!content.contains("first document title"), "{content}");
+}
