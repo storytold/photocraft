@@ -2,6 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Character runs copied (or cut) while editing type, kept beside the plain text on the system clipboard (#18251).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyledTextClipboard {
+    /// The plain characters that were copied, after the engine's line-break normalisation (`\n`).
+    pub text: String,
+    /// Contiguous character runs of `text`, each `(char_len, style)` in order.
+    pub runs: Vec<(usize, photocraft_doc::text::CharStyle)>,
+}
+
 /// Style choices for subsequent typing, invalidated by navigation or a document edit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TypeInsertionStyle {

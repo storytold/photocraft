@@ -27,7 +27,7 @@ use crate::panels::brush_panel::brushes::BrushKey;
 
 pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
-pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
+pub use text_edit::{StyledTextClipboard, TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
 pub use tool_options::{ObjectFinderMode, SampleAllLayers, SelectionOverlayColor, ToolOptions};
 use tool_options::{default_brush_tool, yes};
@@ -252,6 +252,10 @@ pub struct UiState {
     /// Inline type editing session, if any.
     #[serde(default)]
     pub text_edit: Option<TextEdit>,
+    /// Character runs of the last type-edit Copy or Cut, so a paste of the same text keeps its styles (#18251).
+    /// Per app, never written to settings.
+    #[serde(skip)]
+    pub styled_text_clipboard: Option<StyledTextClipboard>,
     /// Whether the text being edited overflows its paragraph box (the box's lower-right handle
     /// shows the overflow "+").
     /// Read by automation while a session edits that box; never written to settings.
@@ -551,6 +555,7 @@ impl Default for UiState {
             type_box_overflow: false,
             focus_selection_brush_opacity: false,
             type_insertion_style: None,
+            styled_text_clipboard: None,
             text_edit_return_tool: None,
             type_transform: None,
             type_transform_pivot: None,

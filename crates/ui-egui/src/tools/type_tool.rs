@@ -48,6 +48,10 @@ use fonts::preview_text;
 pub use fonts::{families, style_label, styles, warm_fonts};
 pub(crate) use fonts::{finish_font_state, font_state, selected_style};
 pub(crate) use host::LayerHost;
+/// Remembers the current type-edit selection's character runs for a styled paste (#18251).
+pub(crate) fn insertion_style_remember_current(app: &mut PhotocraftApp) {
+    insertion_style::remember_current_selection(app);
+}
 pub use layout::layout;
 pub(crate) use layout::{hit_layer, offset_at, shows_own_layout};
 pub use options_bar::options_bar;

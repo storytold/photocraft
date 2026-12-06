@@ -124,6 +124,12 @@ impl TextEditorHost for LayerHost<'_> {
         self.app.session.active().and_then(|st| text_layer(&st.doc, self.layer)).map_or("", |t| t.text.as_str())
     }
 
+    fn copy_html(&mut self, selection: TextSelection) -> Option<String> {
+        // Side channel for #18251: keep the selection's character runs beside the plain clipboard text.
+        insertion_style::remember_selection(self.app, selection);
+        None
+    }
+
     fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
         // A free transform in progress commits before the text changes under it.
         crate::type_transform::finish(self.app);

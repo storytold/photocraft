@@ -39,6 +39,9 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     }
     match app.session.active()?.history.undo_label()? {
         "Master Opacity Change" => Some("Undo Master Opacity Change"),
+        // Type-edit Copy/Paste rename the open coalesced step (#18251).
+        "Paste Text" => Some("Undo Paste Text"),
+        "Copy Text" => Some("Undo Copy Text"),
         _ => None,
     }
 }
@@ -360,7 +363,7 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
         return translated_fade_label(lang, label);
     }
     if id == "edit.undo"
-        && let Some(step) = label.strip_prefix("Undo ").filter(|step| *step == "Master Opacity Change")
+        && let Some(step) = label.strip_prefix("Undo ").filter(|step| matches!(*step, "Master Opacity Change" | "Paste Text" | "Copy Text"))
     {
         return format!("{} {}", crate::i18n::tr_id(lang, id, "Undo"), crate::i18n::tr(lang, step));
     }

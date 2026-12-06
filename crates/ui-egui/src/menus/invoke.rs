@@ -790,6 +790,21 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(EditCommands::SelectAll.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
+        // Copy/Cut while editing type: keep character runs in-app, then let the editor put plain text on the
+        // system clipboard (#18251). Paste goes to the editor too, so it can restore those runs.
+        "edit.copy" | "edit.cut" if app.ui.text_edit.is_some() => {
+            use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
+            crate::type_tool::insertion_style_remember_current(app);
+            let command = if id == "edit.cut" { EditCommands::Cut } else { EditCommands::Copy };
+            fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
+            Some(Ok(Value::Null))
+        }
+        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path.
+        "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|object| object.is_empty()) => {
+            use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
+            fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
+            Some(Ok(Value::Null))
+        }
         _ => None,
     }
 }
