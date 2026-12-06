@@ -388,40 +388,8 @@ fn bool_param(p: &Value, key: &str, default: bool) -> Result<bool> {
 /// the document already has falls back to "Data Set N" (#13928).
 pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<Value> {
     let replace = bool_param(p, "replace", true)?;
-    let first_column_names = bool_param(p, "useFirstColumnForNames", false)?;
-    // Excel's "CSV UTF-8" starts with a byte order mark that is not part of the first header cell.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
-    let mut records = csv_records(text).filter(|r| !r.trim().is_empty());
-    let Some(header_line) = records.next() else {
-        return Err(bad("file.import.variableDataSets", "empty CSV"));
-    };
-    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
-    let header = split_csv(header_line, delim);
-    let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
-    let mut sets = Vec::new();
-    for (row, record) in records.enumerate() {
-        let cells = split_csv(record, delim);
-        // "Data Set N" counts places in the list after the import, so appended sets continue it.
-        let numbered = || format!("Data Set {}", kept.len() + row + 1);
-        let name = if first_column_names {
-            cells.first().filter(|c| !c.trim().is_empty() && !kept.iter().any(|d| d.name == **c)).cloned().unwrap_or_else(numbered)
-        } else {
-            numbered()
-        };
-        let mut values = Vec::new();
-        for (ci, var) in header.iter().enumerate() {
-            let Some(cell) = cells.get(ci) else { continue };
-            let Some(def) = vars.def(var) else { continue };
-            let value = match def.kind {
-                VarKind::Visibility => VarValue::Visibility(cell.trim().eq_ignore_ascii_case("true")),
-                VarKind::PixelReplacement { .. } => VarValue::Pixels(cell.clone()),
-                VarKind::TextReplacement => VarValue::Text(cell.clone()),
-            };
-            values.push(DataValue { variable: var.clone(), value });
-        }
-        sets.push(DataSet { name, values });
-    }
+    let sets = read_data_sets(&vars, text, p)?;
     let n = sets.len();
     // Appending nothing changes nothing, so it adds no history state.
     if replace || n > 0 {
@@ -435,6 +403,166 @@ pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<V
         })?;
     }
     Ok(json!({"imported": n}))
+}
+
+/// What is wrong with `text` as a data file for the active document, if anything: the check
+/// [`import_data_sets_text`] makes, without importing. The menu uses it to word its alert (#13923).
+pub fn data_sets_problem(s: &Session, text: &str, p: &Value) -> Option<ImportProblem> {
+    let vars = &s.active()?.doc.variables;
+    match read_data_sets(vars, text, p) {
+        Err(ReadError::Problem(problem)) => Some(problem),
+        _ => None,
+    }
+}
+
+/// A failed read of a data file: a file that does not fit, or a bad parameter.
+enum ReadError {
+    Problem(ImportProblem),
+    Engine(EngineError),
+}
+
+impl From<ReadError> for EngineError {
+    fn from(e: ReadError) -> Self {
+        match e {
+            ReadError::Problem(p) => EngineError::Other(format!("{DATA_SET_PARSE_FAILED} {p}")),
+            ReadError::Engine(e) => e,
+        }
+    }
+}
+
+impl From<ImportProblem> for ReadError {
+    fn from(p: ImportProblem) -> Self {
+        Self::Problem(p)
+    }
+}
+
+impl From<EngineError> for ReadError {
+    fn from(e: EngineError) -> Self {
+        Self::Engine(e)
+    }
+}
+
+/// Whether a first header cell that is no variable labels the column of set names, as `DataSet`
+/// (any case, spaces ignored) or nothing does.
+fn labels_name_column(cell: &str) -> bool {
+    let squeezed: String = cell.chars().filter(|c| !c.is_whitespace()).collect();
+    squeezed.is_empty() || squeezed.eq_ignore_ascii_case("dataset")
+}
+
+/// The data sets `text` holds, checked against `vars` as a whole before anything is built on
+/// them: a file that does not fit is refused and nothing of it is used (#13923).
+fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Result<Vec<DataSet>, ReadError> {
+    let replace = bool_param(p, "replace", true)?;
+    let first_column_names = bool_param(p, "useFirstColumnForNames", false)?;
+    // Excel's "CSV UTF-8" starts with a byte order mark that is not part of the first header cell.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut records = csv_records(text).filter(|r| !r.trim().is_empty());
+    let Some(header_line) = records.next() else {
+        return Err(bad("file.import.variableDataSets", "empty CSV").into());
+    };
+    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
+    let header = split_csv(header_line, delim);
+    // A first column that is no variable only holds the sets' names: with `useFirstColumnForNames`
+    // whatever its header, else when the header labels it as such. One that is a variable feeds it.
+    let first_is_variable = header.first().is_some_and(|h| vars.def(h).is_some());
+    let name_only = !first_is_variable && header.first().is_some_and(|h| first_column_names || labels_name_column(h));
+    let start = usize::from(name_only);
+    let named = header.get(start..).unwrap_or(&[]);
+    if named.len() > vars.defs.len() {
+        return Err(ImportProblem::TooManyNames.into());
+    }
+    if named.len() < vars.defs.len() {
+        return Err(ImportProblem::TooFewNames.into());
+    }
+    for (i, name) in named.iter().enumerate() {
+        // Names match case-sensitively; a name used twice leaves a variable without a column.
+        if vars.def(name).is_none() {
+            return Err(ImportProblem::UnknownName(name.clone()).into());
+        }
+        if named.iter().take(i).any(|seen| seen == name) {
+            return Err(ImportProblem::RepeatedName(name.clone()).into());
+        }
+    }
+    let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
+    let mut sets = Vec::new();
+    for (row, record) in records.enumerate() {
+        let cells = split_csv(record, delim);
+        let place = row + 1;
+        if cells.len() > header.len() {
+            return Err(ImportProblem::ExtraValues(place).into());
+        }
+        if cells.len() < header.len() || cells.iter().skip(start).any(String::is_empty) {
+            return Err(ImportProblem::MissingValue(place).into());
+        }
+        // "Data Set N" counts places in the list after the import, so appended sets continue it.
+        let numbered = || format!("Data Set {}", kept.len() + place);
+        let name = if first_column_names {
+            cells.first().filter(|c| !c.trim().is_empty() && !kept.iter().any(|d| d.name == **c)).cloned().unwrap_or_else(numbered)
+        } else {
+            numbered()
+        };
+        let mut values = Vec::new();
+        for (var, cell) in named.iter().zip(cells.iter().skip(start)) {
+            let Some(def) = vars.def(var) else { continue };
+            let value = match def.kind {
+                VarKind::Visibility => VarValue::Visibility(cell.trim().eq_ignore_ascii_case("true")),
+                VarKind::PixelReplacement { .. } => VarValue::Pixels(cell.clone()),
+                VarKind::TextReplacement => VarValue::Text(cell.clone()),
+            };
+            values.push(DataValue { variable: var.clone(), value });
+        }
+        sets.push(DataSet { name, values });
+    }
+    Ok(sets)
+}
+
+/// What every refusal of a data file starts with; the rest says what is wrong (#13923). The UI
+/// shows the whole message as an alert.
+pub const DATA_SET_PARSE_FAILED: &str = "This file can't be imported as data sets.";
+
+/// Why a data file does not fit the document's variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportProblem {
+    /// The first line has more names than the document has variables.
+    TooManyNames,
+    /// The first line has fewer names than the document has variables.
+    TooFewNames,
+    /// A name in the first line is not a variable of the document.
+    UnknownName(String),
+    /// A name appears twice in the first line.
+    RepeatedName(String),
+    /// A data row (counted from 1, the first line not counted) lacks a value or has an empty one.
+    MissingValue(usize),
+    /// A data row has more values than the first line has names.
+    ExtraValues(usize),
+}
+
+impl ImportProblem {
+    /// The English message with `{name}` / `{row}` placeholders, and what fills them, so the UI
+    /// can translate the template and fill it in.
+    pub fn template(&self) -> (&'static str, Vec<(&'static str, String)>) {
+        match self {
+            Self::TooManyNames => ("The first line lists more names than the document has variables.", vec![]),
+            Self::TooFewNames => ("The first line lists fewer names than the document has variables.", vec![]),
+            Self::UnknownName(name) => ("'{name}' in the first line is not a variable in this document.", vec![("name", name.clone())]),
+            Self::RepeatedName(name) => ("The first line names '{name}' more than once.", vec![("name", name.clone())]),
+            Self::MissingValue(row) => ("Row {row} is missing a value.", vec![("row", row.to_string())]),
+            Self::ExtraValues(row) => ("Row {row} has more values than the first line has names.", vec![("row", row.to_string())]),
+        }
+    }
+}
+
+impl std::fmt::Display for ImportProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (mut text, args) = {
+            let (t, a) = self.template();
+            (t.to_owned(), a)
+        };
+        for (key, value) in args {
+            text = text.replace(&format!("{{{key}}}"), &value);
+        }
+        f.write_str(&text)
+    }
 }
 
 /// Split logical CSV records without changing line endings inside quoted fields.
@@ -796,6 +924,9 @@ mod tests;
 
 #[cfg(test)]
 mod import_enabled_tests;
+
+#[cfg(test)]
+mod import_validation_tests;
 
 #[cfg(test)]
 mod import_tab_tests;

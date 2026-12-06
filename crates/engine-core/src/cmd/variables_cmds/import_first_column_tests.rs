@@ -76,7 +76,7 @@ fn used_name_falls_back_to_its_position_with_its_values() {
 #[test]
 fn empty_first_column_value_is_numbered() {
     let mut s = session_with_variables();
-    import_data_sets_text(&mut s, "Title,Badge\n,x\n", &json!({"useFirstColumnForNames": true})).unwrap();
+    import_data_sets_text(&mut s, "Label,Title,Badge\n,Alpha,x\n", &json!({"useFirstColumnForNames": true})).unwrap();
     assert_eq!(sets(&s)[0].0, "Data Set 1");
 }
 

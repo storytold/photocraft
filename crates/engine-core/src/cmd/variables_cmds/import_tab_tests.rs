@@ -57,17 +57,22 @@ fn comma_separated_file_still_imports() {
 #[test]
 fn semicolons_are_not_a_delimiter() {
     let mut s = session_with_variables();
-    import_data_sets_text(&mut s, "Title;Badge\nAlpha;New\n", &json!({})).unwrap();
-    // The header is one unknown name, so no value is read from the row.
-    assert!(s.active().unwrap().doc.variables.data_sets[0].values.is_empty());
+    // Read as commas the header is one name, so the file is refused (#13923) and nothing changes.
+    let e = import_data_sets_text(&mut s, "Title;Badge\nAlpha;New\n", &json!({})).unwrap_err().to_string();
+    assert_eq!(e, format!("{DATA_SET_PARSE_FAILED} {}", ImportProblem::TooFewNames));
+    assert!(s.active().unwrap().doc.variables.data_sets.is_empty());
 }
 
 #[test]
 fn explicit_delimiter_wins_over_detection() {
     let mut s = session_with_variables();
-    // The header has a tab, but the caller says comma: the header is one name, "Title\tBadge".
-    import_data_sets_text(&mut s, "Title\tBadge,Title\nx,Alpha\n", &json!({"delimiter": ","})).unwrap();
+    // Detection would read this header as commas (one name, refused); the caller says semicolon.
+    assert!(import_data_sets_text(&mut s, "Title;Badge\nAlpha;New\n", &json!({})).is_err());
+    import_data_sets_text(&mut s, "Title;Badge\nAlpha;New\n", &json!({"delimiter": ";"})).unwrap();
     assert_eq!(sets(&s)[0].1.as_deref(), Some("Alpha"));
+    // The header has a tab, but the caller says comma: tabs are not separators then.
+    let e = import_data_sets_text(&mut s, "Title\tBadge\nx\ty\n", &json!({"delimiter": ","})).unwrap_err().to_string();
+    assert_eq!(e, format!("{DATA_SET_PARSE_FAILED} {}", ImportProblem::TooFewNames));
 }
 
 #[test]
