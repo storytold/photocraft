@@ -178,8 +178,10 @@ fn transform_task_bar_done_and_cancel_match_the_keys() {
         let actual = pixels(&toolbar);
         assert!(actual == pixels(&keys), "{label} should produce the same pixels as the key");
         assert_eq!(actual != original, edits != 0, "{label}");
-        assert!(crate::transform_task_bar::shown_rect(toolbar.state(), &toolbar.ctx).is_none(), "{label} hides the Free Transform bar");
-        assert!(crate::tools::place_action_bar::shown_rect(toolbar.state(), &toolbar.ctx).is_some(), "{label} hands back to the pixel layer bar");
+        // The transform bar is gone; the image layer's bar may show in its place (#16482).
+        let _ = bar(&mut toolbar);
+        assert!(toolbar.query_by_label("Rotate 90° Clockwise").is_none(), "{label} closes the transform bar");
+        assert!(!matches!(toolbar.state().ui.task_bar_track.context, crate::state::TaskBarContext::Transform { .. }), "{label}");
     }
 }
 

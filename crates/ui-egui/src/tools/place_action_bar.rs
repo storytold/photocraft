@@ -13,6 +13,7 @@
 //! - In Indexed Color, Remove background, Select Subject and Free Transform are greyed.
 //! - With two or more layers or a group selected, no bar is shown.
 //! - On the Background layer, Free Transform is greyed.
+//! - On a smart object or a locked layer, Remove background is greyed: it takes unlocked pixel layers.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
@@ -26,15 +27,6 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 
-/// The placed layer that just had its Free Transform committed or is targeted by the bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlaceActionBar {
-    /// The placed layer's id.
-    pub layer: photocraft_doc::LayerId,
-    /// The document the layer belongs to.
-    pub doc: photocraft_doc::DocId,
-}
-
 // ── guards ──────────────────────────────────────────────────────────────────
 
 /// Whether `layer_id` is an image layer that should show the image Quick Actions contextual task bar.
@@ -47,70 +39,51 @@ pub fn is_image_layer(st: &photocraft_engine::DocState, layer_id: photocraft_doc
     matches!(layer.content, photocraft_doc::LayerContent::Smart(_) | photocraft_doc::LayerContent::Raster(_))
 }
 
-/// Where the bar showed, for the layer it showed for.
-#[derive(Clone, Copy)]
-struct ShownRect {
-    layer: u64,
-    rect: [f32; 4],
-}
-
-fn shown_id() -> egui::Id {
-    egui::Id::unique("place-action-task-bar-rect")
-}
-
-/// All conditions for the bar to show: the toggle is on, no dialog, no transform box or gesture
-/// open, no Crop / Frame / Type-edit bar active, no selection active, exactly one active image
-/// layer is selected, and it is not a group.
-fn wanted(app: &PhotocraftApp) -> Option<(u64, photocraft_doc::LayerId)> {
-    if !app.ui.panels.context_task_bar
-        || app.dialog_open()
-        || app.ui.transform.is_some()
-        || app.transform_preview.is_some()
-        || crate::canvas::tools::in_gesture(app)
-        || app.ui.tool == crate::state::Tool::Crop
-        || (app.ui.tool == crate::state::Tool::Frame && crate::frame_tool::selected(app).is_some())
-        || (app.ui.tool.is_type() && app.ui.text_edit.is_some())
-    {
-        return None;
+/// All conditions for the bar to show: the toggle is on, no dialog, no transform box open,
+/// no modal tool (Crop or Type) task bar active, exactly one active image layer is selected,
+/// and it is not a group.
+fn wanted(app: &PhotocraftApp) -> bool {
+    if !app.ui.panels.context_task_bar {
+        return false;
     }
-    let st = app.session.active()?;
-    if st.doc.selection.is_some() {
-        return None;
+    if app.dialog_open() {
+        return false;
     }
+    if app.ui.transform.is_some() {
+        return false;
+    }
+    if app.ui.tool == crate::state::Tool::Crop && app.canvas_tools.crop.tool.frame().is_some() {
+        return false;
+    }
+    if app.ui.tool.is_type() && app.ui.text_edit.is_some() {
+        return false;
+    }
+    let Some(st) = app.session.active() else { return false };
 
     // With two or more layers or a group selected, there should be no bar.
     if st.selected_layers().len() != 1 {
-        return None;
+        return false;
     }
 
-    let active_id = st.active_layer?;
-    let layer = st.doc.layer(active_id)?;
+    let Some(active_id) = st.active_layer else { return false };
+    let Some(layer) = st.doc.layer(active_id) else { return false };
     if matches!(layer.content, photocraft_doc::LayerContent::Group(_)) {
-        return None;
+        return false;
     }
 
-    if let Some(bar) = &app.place_action_bar
-        && bar.doc == st.doc.id
-        && bar.layer == active_id
-        && st.doc.layer(bar.layer).is_some()
-    {
-        return Some((st.doc.id.0, active_id));
-    }
-
-    is_image_layer(st, active_id).then_some((st.doc.id.0, active_id))
+    is_image_layer(st, active_id)
 }
 
-/// Whether the bar can show now — used by unit tests.
-#[cfg(test)]
+/// Whether the bar can show now — called from `ui.inspect` so a bar hidden by `ui.set` before
+/// the next draw no longer reports last frame's rect.
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    wanted(app).is_some()
+    wanted(app)
 }
 
-/// The bar's rect on screen as last shown, while it can still show for the same layer.
-pub(crate) fn shown_rect(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f32; 4]> {
-    let (_, layer) = wanted(app)?;
-    let shown = ctx.data(|data| data.get_temp::<ShownRect>(shown_id()))?;
-    (shown.layer == layer.0).then_some(shown.rect)
+/// Whether Remove background can run: not in Indexed Color, nor on a layer the command refuses (a smart
+/// object, a locked layer).
+fn can_remove_background(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.doc.mode != photocraft_doc::ColorMode::Indexed) && crate::menus::is_enabled(app, "layer.removeBackground")
 }
 
 // ── anchor ──────────────────────────────────────────────────────────────────
@@ -131,12 +104,14 @@ fn bounds(doc: &photocraft_doc::Document, l: &photocraft_doc::Layer) -> photocra
 /// Draws the image Quick Actions contextual task bar below the canvas bottom edge.
 /// Called from the active-document canvas overlay (`canvas::document_display`).
 pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
-    let ctx = ui.ctx().clone();
-    let Some((doc, active_id)) = wanted(app) else {
-        ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
+    if !wanted(app) {
         return;
-    };
+    }
     let Some(st) = app.session.active() else { return };
+    let Some(active_id) = st.active_layer else { return };
+    if st.doc.layer(active_id).is_none() {
+        return;
+    }
 
     // The reference centres the bar under the canvas's bottom edge for a pixel layer,
     // Background or smart object.
@@ -144,7 +119,10 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     let (x0, y0, x1, y1) = (f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1));
     let corners = [Point::new(x0, y0), Point::new(x1, y0), Point::new(x1, y1), Point::new(x0, y1)];
 
-    app.ui.enter_task_bar_context(crate::state::TaskBarContext::Pixel { doc, layer: active_id.0 });
+    // Another layer or document is a new context: an unpinned bar goes back to automatic placement.
+    let context = crate::state::TaskBarContext::Image { doc: st.doc.id.0, layer: active_id.0 };
+    app.ui.enter_task_bar_context(context);
+    let ctx = ui.ctx().clone();
     let mut place = app.ui.panels.task_bar;
     let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place))
         .more_rows(vec![PanelRow::Command(CommandRef::with_params("window.panel.properties", json!({"show": true})))])
@@ -154,17 +132,11 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     app.ui.panels.task_bar = place;
 
     if shown.output.hide {
-        app.place_action_bar = None;
         app.ui.panels.context_task_bar = false;
-        ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
         return;
     }
-    if wanted(app).is_some_and(|(_, id)| id == active_id) {
-        let r = shown.output.rect;
-        ctx.data_mut(|data| data.insert_temp(shown_id(), ShownRect { layer: active_id.0, rect: [r.min.x, r.min.y, r.max.x, r.max.y] }));
-    } else {
-        ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
-    }
+    let r = shown.output.rect;
+    app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
 }
 
 // ── contents ─────────────────────────────────────────────────────────────────
@@ -207,11 +179,12 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         // In Indexed Color, Remove background, Select Subject and Free Transform should be greyed.
         let not_indexed = st.doc.mode != photocraft_doc::ColorMode::Indexed;
         let can_cutout = not_indexed;
+        let can_remove = can_remove_background(app);
         // On Background, Free Transform is greyed.
         let can_transform = not_indexed && !st.doc.is_background(active_id);
 
         // 1. Remove background (text button)
-        if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_cutout).show(ui).clicked() {
+        if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {
             set_active(app);
             if let Err(e) = app.run("layer.removeBackground", layer_param) {
                 crate::notices::error(app, e);
@@ -362,6 +335,20 @@ mod tests {
         assert!(eligible(&app), "indexed color image layer is eligible for task bar");
     }
 
+    /// Remove background is enabled only where the command runs: not on a smart object or a locked layer.
+    #[test]
+    fn remove_background_is_enabled_only_where_the_command_takes_the_layer() {
+        let mut app = app_with_doc();
+        assert!(can_remove_background(&app), "a pixel layer");
+        let layer = app.session.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        app.session.execute("layer.setProps", json!({"layer": layer, "locks": {"all": true}})).unwrap();
+        assert!(!can_remove_background(&app), "a locked layer");
+
+        let mut smart = app_with_image();
+        assert!(!can_remove_background(&smart), "a smart object");
+        assert!(smart.run("layer.removeBackground", json!({})).is_err(), "the command refuses it as well");
+    }
+
     #[test]
     fn more_properties_shows_properties_panel() {
         let mut app = app_with_doc();
@@ -372,20 +359,5 @@ mod tests {
         // Running window.panel.properties with show: true keeps it open and front
         crate::menus::invoke(&mut app, &ctx, "window.panel.properties", json!({"show": true})).unwrap();
         assert!(crate::panel_docking::is_front(&app, "properties"));
-    }
-
-    #[test]
-    fn eligible_false_with_crop_tool() {
-        let mut app = app_with_doc();
-        app.ui.tool = crate::state::Tool::Crop;
-        assert!(!eligible(&app), "Crop tool keeps its own bar");
-    }
-
-    #[test]
-    fn eligible_false_with_active_selection() {
-        let mut app = app_with_doc();
-        app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 50, "height": 50})).unwrap();
-        app.sync_views();
-        assert!(!eligible(&app), "active selection suppresses pixel layer bar");
     }
 }

@@ -76,7 +76,7 @@ fn cropped_commands_match_full_canvas_reads_padding_and_writeback() {
             selection.write_pixel(-10, -10, &[1.0]);
         }
         let doc = document(75, 61, selection);
-        for radius in [0.1, 1.0, 1.5, 5.0, 9.5, 25.0] {
+        for radius in [0.1, 0.2, 0.5, 1.0, 1.5, 5.0, 9.5, 25.0] {
             for op in ["expand", "contract", "border", "smooth", "feather"] {
                 if radius < 1.0 && op != "feather" {
                     continue;

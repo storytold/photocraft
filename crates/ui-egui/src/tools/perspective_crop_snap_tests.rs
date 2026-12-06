@@ -19,8 +19,6 @@ fn app(snap: bool, document_bounds: bool) -> Box<PhotocraftApp> {
     app.ui.tool = Tool::PerspectiveCrop;
     app.ui.extras.snap = snap;
     app.ui.view.snap_to.document_bounds = document_bounds;
-    // The pixel layer's contextual task bar (#16751) would sit over pasteboard drags below the 200x150 canvas.
-    app.ui.panels.context_task_bar = false;
     app
 }
 
@@ -53,8 +51,10 @@ fn a_drag_from_the_pasteboard_beyond_a_corner_starts_at_it() {
     assert!(quad_is(&app, [[0.0, 0.0], [150.0, 0.0], [150.0, 100.0], [0.0, 100.0]]), "while dragging: {:?}", quad(&app));
     tool_event(&mut app, ToolEvent::Up { x: 150.0, y: 100.0 }, Modifiers::NONE);
     assert!(quad_is(&app, [[0.0, 0.0], [150.0, 0.0], [150.0, 100.0], [0.0, 100.0]]), "{:?}", quad(&app));
-    // The bottom right corner too.
+    // The bottom right corner too, from the pasteboard below the image, where the image layer's task bar (#16482)
+    // would take the press.
     let mut app = self::app(true, true);
+    app.ui.panels.context_task_bar = false;
     drag(&mut app, [240.0, 190.0], [50.0, 40.0]);
     assert!(quad_is(&app, [[50.0, 40.0], [200.0, 40.0], [200.0, 150.0], [50.0, 150.0]]), "{:?}", quad(&app));
 }

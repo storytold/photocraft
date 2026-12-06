@@ -11,7 +11,6 @@ use craft::draw::ui::VectorMode;
 use craft::keymap::Mods;
 use egui::Modifiers;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 use super::line_menu_tests::{greyed, menu, shown};
@@ -126,10 +125,7 @@ pub(super) fn opens_nothing(h: &mut Harness<'static, Box<PhotocraftApp>>, doc: [
 
 /// Click the open menu's row `label`, which closes the menu.
 fn pick_row(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
-    h.query_all_by_role(egui::accesskit::Role::MenuItem)
-        .find(|n| n.accesskit_node().label().as_deref() == Some(label))
-        .unwrap_or_else(|| panic!("menu row {label:?} not found"))
-        .click();
+    super::tests::menu_row(h, label).unwrap_or_else(|| panic!("the {label} row")).click();
     h.run_steps(2);
     assert!(h.state().ui.canvas_tool_menu.is_none(), "{label} closes the menu");
 }

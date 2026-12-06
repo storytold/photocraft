@@ -114,16 +114,11 @@ fn drag_grip(h: &mut Harness, d: Vec2) {
 #[test]
 fn shows_only_with_the_crop_tool() {
     let mut h = harness();
-    let crop_bar = bar(&h).expect("Crop bar shows");
-    assert!(h.query_all_by_label("Straighten").any(|n| crop_bar.contains(n.rect().center())));
-    // Switching to another tool hides the Crop bar (while a pixel/Background layer shows its own bar).
+    assert!(bar(&h).is_some());
     control(&mut h, "ui.set", json!({"tool": "brush"}));
-    assert!(bar(&h).is_none(), "another tool hides the Crop bar");
-    assert!(!has(&h, "Straighten"));
-    // With a group layer (no pixel-layer bar), another tool hides the contextual task bar completely.
-    h.state_mut().run("layer.new.group", json!({})).expect("group");
-    h.run_steps(4);
-    assert!(!has(&h, "More options"));
+    // Another tool hides the Crop bar; on the white Background the image layer's bar takes its place (#16482).
+    assert!(!has(&h, "Straighten"), "another tool hides the Crop bar");
+    assert!(has(&h, "Remove background"), "the image bar shows instead");
     // No document: no canvas, no bar (and `ui.inspect` doesn't report the last one drawn).
     control(&mut h, "ui.set", json!({"tool": "crop"}));
     assert!(bar(&h).is_some());
@@ -226,9 +221,6 @@ fn the_options_bar_ratio_list_takes_escape_and_enter_before_the_crop() {
 #[test]
 fn inspect_reports_a_bar_hidden_before_the_next_draw_as_hidden() {
     let mut h = harness();
-    // Select a group layer so switching to Brush hides the Crop bar without showing a pixel-layer bar.
-    h.state_mut().run("layer.new.group", json!({})).expect("group");
-    h.run_steps(4);
     assert!(bar(&h).is_some());
     for hide in [json!({"panels": {"context_task_bar": false}}), json!({"tool": "brush"})] {
         let v = request(&mut h, "ui.set", hide.clone());

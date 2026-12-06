@@ -246,9 +246,6 @@ fn a_menu_key_typed_in_a_panel_windows_text_field_goes_to_the_field() {
 fn a_dialog_blocks_the_panel_windows() {
     for name in ["About", "Gaussian Blur"] {
         let mut desktop = Desktop::new(app_with_document());
-        // The floating TaskBar uses FocusPolicy::PANE, which triggers `palettes_yield` on floating palette windows.
-        desktop.h.state_mut().ui.panels.context_task_bar = false;
-        desktop.steps(2);
         let viewport = desktop.float_and_focus("layers");
         // Read before the dialog opens: the runtime hides the window's nodes behind a modal.
         let close = desktop.close_button(viewport);
@@ -279,7 +276,7 @@ fn a_dialog_blocks_the_panel_windows() {
     }
 }
 
-/// A floated toolbar stays in the main window, where its tooltips, tool flyouts and drawer have room beside the rail;
+/// A floated toolbar stays in the main window, where its tooltips and tool flyouts have room beside the rail;
 /// another panel floats in an OS window of its own.
 #[test]
 fn a_floated_toolbar_stays_in_the_main_window_while_other_panels_get_os_windows() {
