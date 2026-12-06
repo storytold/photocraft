@@ -146,8 +146,11 @@ fn new_layer_respects_existing_clipping_groups_at_the_new_anchor() {
     assert!(doc.layer(id).unwrap().clipped);
 }
 
+#[path = "new_layer_separate_groups_tests.rs"]
+mod separate_groups;
+
 #[test]
-fn separate_ordinary_groups_and_explicit_footer_placements_keep_the_active_anchor() {
+fn two_ordinary_groups_use_the_top_child_and_explicit_footer_placements_keep_the_active_anchor() {
     let a = pixels("A");
     let b = pixels("B");
     let (a_id, b_id) = (a.id, b.id);
@@ -158,10 +161,10 @@ fn separate_ordinary_groups_and_explicit_footer_placements_keep_the_active_ancho
     let mut s = setup(vec![group("X", vec![a], true), upper, high]);
 
     select(&mut s, &[b_id, a_id]);
-    create(&mut s, json!({}), &[0, 1]);
+    create(&mut s, json!({}), &[1, 1]);
     assert!(s.undo());
 
-    // Selecting the upper group's header must not erase its child's membership.
+    // Selecting the upper group's header with its child keeps the prior fallback.
     select(&mut s, &[upper_id, b_id, a_id]);
     create(&mut s, json!({}), &[0, 1]);
     assert!(s.undo());
