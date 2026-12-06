@@ -990,7 +990,7 @@ impl PhotocraftMcp {
     }
 
     #[tool(description = "Render the flattened document and return it as a PNG image (bridge mode: window screenshot).")]
-    async fn doc_render_preview(&self, Parameters(p): Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
+    async fn render_preview(&self, Parameters(p): Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
         let max = p.max_side.unwrap_or(1024);
         if let Some(r) = self
             .headless_op(move |h| {
@@ -1015,11 +1015,6 @@ impl PhotocraftMcp {
             return Ok(fail("`index` is only supported in headless mode; bridge previews capture the app window"));
         }
         self.screenshot(&b, Some(max)).await
-    }
-
-    #[tool(description = "Render a bounded flattened PNG preview (bridge mode: app window screenshot).")]
-    async fn render_preview(&self, p: Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
-        self.doc_render_preview(p).await
     }
 
     #[tool(description = "Make the document at `index` active.")]
