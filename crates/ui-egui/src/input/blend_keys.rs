@@ -159,6 +159,8 @@ fn set_behind(app: &mut PhotocraftApp) {
 pub(crate) fn set_gradient_mode(app: &mut PhotocraftApp, mode: BlendMode) {
     let before = app.ui.tool_options.clone();
     app.ui.tool_options.gradient_blend_mode = mode;
+    // Any blend mode leaves Behind (#12011), as the Paint Bucket's does.
+    app.ui.tool_options.gradient_behind = false;
     // Live mode: a selected gradient fill layer follows, as with the dropdown.
     crate::gradient_ui::options_changed(app, &before);
 }
@@ -181,11 +183,12 @@ fn set_layers_mode(app: &mut PhotocraftApp, mode: BlendMode) {
 }
 
 /// The entries of the active tool's own Mode menu, in the menu's order; Behind and Clear only where the menu offers
-/// them and the active layer takes them.
+/// them. What the menu greys stays listed: the keys pass over it ([`brush_mode_menu::enabled`]), so a step from a
+/// greyed current mode goes on from its place in the list (#11815).
 fn tool_entries(app: &PhotocraftApp) -> Vec<BlendKeyEntry<Item>> {
     brush_mode_menu::items(app.ui.tool)
         .into_iter()
-        .filter(|item| matches!(item, Item::Blend(_) | Item::Behind | Item::Clear) && brush_mode_menu::enabled(app, *item))
+        .filter(|item| matches!(item, Item::Blend(_) | Item::Behind | Item::Clear))
         .map(|item| match item {
             Item::Blend(m) => crate::panels::blend_entry(item, m),
             Item::Behind => BlendKeyEntry::behind(item),
@@ -214,7 +217,8 @@ pub(crate) fn fired(app: &mut PhotocraftApp, f: &Fired) -> bool {
             }
             let entries = tool_entries(app);
             let current = brush_mode_menu::current(app, app.ui.tool);
-            let keys = BlendKeys::new(&entries);
+            let enabled = |item: &Item| brush_mode_menu::enabled(app, *item);
+            let keys = BlendKeys::new(&entries).enabled(&enabled);
             let pick = match &current {
                 Some(c) => keys.current(c),
                 None => keys,

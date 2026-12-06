@@ -63,6 +63,38 @@ fn use_sets_foreground_and_background_through_colour_management() {
     assert!(s.tools.background.iter().all(|v| (v - 1.0).abs() < 0.01), "{:?}", s.tools.background);
 }
 
+#[test]
+fn use_refuses_a_misspelled_target_before_changing_either_colour() {
+    let mut s = crate::session();
+    let (foreground, background) = (s.tools.foreground, s.tools.background);
+    let error = s.execute("swatches.use", json!({"swatch": "Red", "targte": "background"})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `targte`"), "{error}");
+    assert_eq!((s.tools.foreground, s.tools.background), (foreground, background));
+
+    let result = s.execute("swatches.use", json!({"swatch": "Red", "target": "background"})).unwrap();
+    assert_eq!(result["target"], "background");
+    assert_eq!(s.tools.foreground, foreground);
+    assert_eq!(s.tools.background, [230.0 / 255.0, 40.0 / 255.0, 40.0 / 255.0, 1.0]);
+}
+
+#[test]
+fn delete_refuses_a_misspelled_group_before_changing_the_library() {
+    let mut s = crate::session();
+    let before = s.presets().swatches.clone();
+    let revision = s.presets().revision();
+    let red_group = before.iter().find(|group| group.entries.iter().any(|swatch| swatch.name == "Red")).unwrap().name.clone();
+    assert_ne!(red_group, "Grays");
+
+    let error = s.execute("swatches.delete", json!({"swatch": ["Red"], "grop": "Grays"})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `grop`"), "{error}");
+    assert_eq!(s.presets().swatches, before);
+    assert_eq!(s.presets().revision(), revision);
+
+    let result = s.execute("swatches.delete", json!({"swatch": ["Red"], "group": red_group})).unwrap();
+    assert_eq!(result["deleted"], json!(["Red"]));
+    assert!(!names(&s).iter().any(|name| name == "Red"));
+}
+
 /// #7474: a CMYK swatch (an .ase Pantone colour) keeps its inks when it becomes the foreground,
 /// instead of reading back as what its sRGB stand-in converts to (0/0/100/0 -> 5/1/92/0).
 #[test]

@@ -482,6 +482,7 @@ fn test_gradient() -> photocraft_doc::Fill {
         offset: (0.125, -0.25),
         dither: true,
         align: false,
+        interpolation: None,
     }
 }
 
@@ -538,10 +539,10 @@ fn stroke_swatch_gradient_tab_sets_the_next_shapes_stroke() {
     let (_, style, angle) = stroke_gradient(&h);
     assert_eq!((style, angle), (photocraft_doc::GradientStyle::Linear, 90.0));
     assert_eq!(h.state().ui.tool_options.stroke_width, 3.0, "choosing a gradient enables the stroke");
-    h.get_by_label("Blue 01").click();
+    h.get_by_label("Blue_01").click();
     h.run_steps(2);
     let presets = h.state().session.presets().gradients.clone();
-    let blue = presets.iter().flat_map(|g| &g.items).find(|p| p.name == "Blue 01").unwrap();
+    let blue = presets.iter().flat_map(|g| &g.items).find(|p| p.name == "Blue_01").unwrap();
     let (fg, bg) = (h.state().session.tools.foreground, h.state().session.tools.background);
     let blue_stops = blue.fill_stops(fg, bg).0;
     assert_eq!(stroke_gradient(&h).0, blue_stops);

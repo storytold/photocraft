@@ -197,6 +197,37 @@ fn a_pattern_source_mode_round_trips_and_an_older_bundle_loads_without_it() {
     assert_eq!(load_from_bytes(&z.finish().unwrap()).unwrap().patterns[0].source_mode, None, "an older bundle records no source");
 }
 
+/// The colour table of the Indexed document a pattern was defined from (#16726) comes back with
+/// it, and a bundle written before that member existed still loads, with no table recorded.
+#[test]
+fn a_pattern_source_table_round_trips_and_an_older_bundle_loads_without_it() {
+    let mut doc = Document::new("Indexed pattern", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    surface.fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+    let mut pattern = photocraft_doc::Pattern::new("From an Indexed image", surface, 4, 4);
+    pattern.source_mode = Some(ColorMode::Indexed);
+    pattern.source_table = Some(photocraft_doc::ColorTable { colors: vec![[255, 0, 0], [255, 255, 255]], transparent: Some(1) });
+    doc.patterns.push(pattern);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(load_from_bytes(&bytes).unwrap(), doc, "the table comes back with the pixels");
+
+    let zip = zip::ZipReader::new(&bytes).unwrap();
+    let mut z = zip::ZipWriter::new();
+    for e in &zip.entries {
+        let data = zip.read(e, usize::MAX).unwrap();
+        if e.name == "manifest.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            assert!(manifest["document"]["patterns"][0].as_object_mut().unwrap().remove("source_table").is_some(), "the writer names the member");
+            z.add(&e.name, &serde_json::to_vec(&manifest).unwrap()).unwrap();
+        } else {
+            z.add(&e.name, &data).unwrap();
+        }
+    }
+    let older = load_from_bytes(&z.finish().unwrap()).unwrap();
+    assert_eq!(older.patterns[0].source_table, None, "an older bundle records no table");
+    assert_eq!(older.patterns[0].source_mode, Some(ColorMode::Indexed), "and keeps its mode");
+}
+
 /// Rewrite only the fixture's report manifest to exercise corrupt framing and missing-blob validation.
 fn edit_import_manifest(bytes: &[u8], edit: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
     edit_import_bundle(bytes, None, edit)
@@ -302,10 +333,14 @@ fn gradient_overlay_interpolation_roundtrips_in_native_documents() {
     for mode in MODES {
         for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
             let mut doc = rich_doc(mode, depth);
+            // Midpoints and Photoshop's own opacity stops too (#13557).
             let source = GradientInterpolation {
                 method: "smooth".into(),
                 smoothness: 73.0,
                 stops: vec![(0.0, Color::rgb(0.123456, 0.4, 0.9)), (0.4, Color::WHITE), (1.0, Color::BLACK)],
+                midpoints: vec![0.3, 0.65],
+                opacity_stops: vec![(0.0, 1.0), (1.0, 0.25)],
+                opacity_midpoints: vec![0.4],
             };
             let effect = Effect::GradientOverlay {
                 common: FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0),
@@ -339,6 +374,46 @@ fn gradient_map_source_roundtrips_in_native_documents() {
     doc.insert_above(None, Layer::new("map", LayerContent::Adjustment(map)));
     let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
     assert_eq!(load_from_bytes(&bytes).unwrap(), doc);
+}
+
+/// #13557: a Gradient Fill layer keeps Photoshop's own gradient (stops, midpoints, Smoothness,
+/// method, opacity stops) through a native save, in every mode and depth, and a fill saved
+/// before it (no `interpolation` key) still loads.
+#[test]
+fn gradient_fill_source_roundtrips_in_native_documents() {
+    use photocraft_doc::effects::GradientInterpolation;
+    use photocraft_doc::{Color, Fill, GradientStyle};
+    for mode in MODES {
+        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            let mut doc = rich_doc(mode, depth);
+            let mut source = GradientInterpolation::new(
+                "perceptual",
+                100.0,
+                vec![(0.0, Color::rgb(0.9, 0.1, 0.1)), (0.45, Color::rgb(0.1, 0.8, 0.2)), (1.0, Color::rgb(0.1, 0.2, 0.9))],
+            );
+            source.midpoints = vec![0.3, 0.7];
+            source.opacity_stops = vec![(0.0, 1.0), (1.0, 0.4)];
+            source.opacity_midpoints = vec![0.35];
+            let mut fill = Fill::gradient(
+                vec![(0.0, Color::rgb(0.9, 0.1, 0.1)), (0.5, Color::rgb(0.5, 0.5, 0.2)), (1.0, Color::rgb(0.1, 0.2, 0.9))],
+                30.0,
+                1.0,
+                GradientStyle::Radial,
+                false,
+            );
+            if let Fill::Gradient { interpolation, opacity_stops, .. } = &mut fill {
+                *opacity_stops = vec![(0.0, 1.0), (0.5, 0.7), (1.0, 0.4)];
+                *interpolation = Some(Box::new(source));
+            }
+            doc.insert_above(None, Layer::new("fill", LayerContent::Fill(fill.in_mode(mode))));
+            let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+            assert_eq!(load_from_bytes(&bytes).unwrap(), doc, "{mode:?} {depth:?}");
+        }
+    }
+    let plain = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 90.0, 1.0, GradientStyle::Linear, false);
+    let json = serde_json::to_value(&plain).unwrap();
+    assert!(json["Gradient"].get("interpolation").is_none(), "nothing written without one");
+    assert_eq!(serde_json::from_value::<Fill>(json).unwrap(), plain);
 }
 
 #[test]
@@ -1261,7 +1336,8 @@ fn color_lookup_lut_file_round_trips_and_old_files_load() {
     use photocraft_doc::Adjustment;
     use photocraft_doc::adjust::{LutFormat, LutSource};
     let lut = Some(std::sync::Arc::new(vec![0.5f32; 24]));
-    let source = Some(LutSource { format: LutFormat::ThreeDl, bytes: std::sync::Arc::new(b"0 1023\n0 0 0\n".to_vec()) });
+    let source =
+        Some(LutSource { format: LutFormat::ThreeDl, bytes: std::sync::Arc::new(b"0 1023\n0 0 0\n".to_vec()), data_order_bgr: false, table_order_rgb: false });
     let adj = Adjustment::ColorLookup { name: "Film.3dl".into(), lut, size: 2, tetrahedral: false, dither: false, source };
     let mut doc = Document::new("d", photocraft_doc::Size::new(4, 4), ColorMode::Rgb, SampleType::U8);
     doc.insert_above(None, Layer::new("lookup", LayerContent::Adjustment(adj.clone())));
