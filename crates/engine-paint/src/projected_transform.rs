@@ -421,6 +421,7 @@ fn mul(a: &Rot, b: &Rot) -> Rot {
 fn turn_surface(surf: &mut Surface, inv: &Rot, iw: i32, ih: i32, trig: &Trig) {
     let (fw, fh) = (f64::from(iw), f64::from(ih));
     let n = surf.channels();
+    let alpha = surf.format().alpha.then(|| n - 1);
     let src = Band::read(surf, iw, 0, ih);
     let mut y0 = 0;
     while y0 < ih {
@@ -433,7 +434,8 @@ fn turn_surface(surf: &mut Surface, inv: &Rot, iw: i32, ih: i32, trig: &Trig) {
             let mut c = vec![0f32; n];
             for (x, px) in line.chunks_mut(n).enumerate() {
                 let [u, v] = dir_to_equirect(rot(inv, trig.dir(x as i32, y)), fw, fh);
-                src.sample(u, v, &mut c);
+                // Colour is weighted by each tap's alpha, so a clear neighbour doesn't darken an edge.
+                src.sample_weighted(u, v, &mut c, alpha, None);
                 px.copy_from_slice(&c);
             }
         });
@@ -443,7 +445,7 @@ fn turn_surface(surf: &mut Surface, inv: &Rot, iw: i32, ih: i32, trig: &Trig) {
 }
 
 /// `image.rotatePanorama`: Image › Rotate Panorama turns the whole latlong on its sphere by `yaw`, `pitch` and
-/// `roll` (degrees, see [`panorama_rotation`]): every pixel layer and layer mask, as one History step. Levels a
+/// `roll` (degrees, see [`panorama_rotation`]): every pixel layer, layer mask and alpha channel, as one History step. Levels a
 /// tilted horizon or sets which way is the front. The selection is dropped, as it would no longer fit.
 pub fn rotate_panorama(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "image.rotatePanorama";
@@ -456,6 +458,10 @@ pub fn rotate_panorama(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let q = panorama_rotation(num("yaw")?, num("pitch")?, num("roll")?);
+    // No turn moves nothing: it would otherwise resample every layer and drop the selection for no change.
+    if q.iter().flatten().zip(IDENTITY.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-12) {
+        return Ok(json!({}));
+    }
     let inv = transpose(&q);
     let st = s.active().ok_or(EngineError::NoDocument)?;
     // A vector mask is a path, not pixels: it can't be turned on the sphere, and leaving it would clip the turned
@@ -475,6 +481,10 @@ pub fn rotate_panorama(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(mask) = layer.mask.as_mut() {
                 turn_surface(&mut mask.surface, &inv, iw, ih, &trig);
             }
+        }
+        // Saved alpha channels (and the Quick Mask) are full-size pictures too: left alone, they would no longer fit.
+        for c in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
+            turn_surface(&mut c.surface, &inv, iw, ih, &trig);
         }
         doc.selection = None;
         Ok(())
@@ -1351,6 +1361,67 @@ mod rotate_panorama_tests {
         };
         assert!(px(u, v)[1] < 0.2, "the red is where it was sent: {:?}", px(u, v));
         assert!(px(ahead[0], ahead[1])[1] > 0.5, "and gone from where it was");
+    }
+
+    /// A cut-out layer keeps the colour of its edge when turned by a fraction of a degree: clear neighbours add none.
+    #[test]
+    fn turning_a_cut_out_leaves_no_dark_fringe() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 512, "height": 256, "background": "transparent"})).unwrap();
+        s.execute("select.rect", json!({"x": 200, "y": 100, "width": 60, "height": 40})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        s.execute("image.rotatePanorama", json!({"yaw": 0.37})).unwrap();
+        let st = s.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        let mut edge = 0;
+        for y in 90..150 {
+            for x in 190..275 {
+                let c = surf.rgba(x, y);
+                if c[3] > 0.02 && c[3] < 0.98 {
+                    edge += 1;
+                    assert!(c[0] > 0.95, "an edge pixel keeps its red: {c:?}");
+                }
+            }
+        }
+        assert!(edge > 0, "the turn left some partly covered pixels to check");
+    }
+
+    /// A turn of nothing (zero, or a full circle) leaves the document, its selection and its History alone.
+    #[test]
+    fn a_turn_of_nothing_changes_nothing() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 512, "height": 256})).unwrap();
+        s.execute("select.rect", json!({"x": 200, "y": 100, "width": 60, "height": 40})).unwrap();
+        let steps = s.active().unwrap().history.past_len();
+        for p in [json!({}), json!({"yaw": 0}), json!({"yaw": 360}), json!({"yaw": 360, "roll": -360})] {
+            s.execute("image.rotatePanorama", p).unwrap();
+        }
+        let st = s.active().unwrap();
+        assert_eq!(st.history.past_len(), steps);
+        assert!(st.doc.selection.is_some(), "the selection is still there");
+    }
+
+    /// A saved alpha channel turns with the picture, so it still fits it.
+    #[test]
+    fn a_saved_channel_turns_with_the_picture() {
+        use photocraft_color::{ColorMode, PixelFormat, SampleType};
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 512, "height": 256})).unwrap();
+        s.edit("channel", |doc, _| {
+            let mut sf = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+            sf.fill_rect(Rect::new(250, 122, 262, 134), &[1.0]);
+            doc.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", sf));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("image.rotatePanorama", json!({"yaw": 40, "pitch": 15, "roll": 5})).unwrap();
+        let to = rot(&panorama_rotation(40.0, 15.0, 5.0), equirect_to_dir(256.0, 128.0, 512.0, 256.0));
+        let [u, v] = dir_to_equirect(to, 512.0, 256.0);
+        let st = s.active().unwrap();
+        let c = &st.doc.channels[0].surface;
+        assert!(c.rgba(u as i32, v as i32)[0] > 0.5, "the channel's spot is where the picture's went");
+        assert!(c.rgba(256, 128)[0] < 0.2, "and gone from where it was");
     }
 
     /// A layer with an enabled vector mask can't be turned, so the rotation is refused with nothing changed; with the
