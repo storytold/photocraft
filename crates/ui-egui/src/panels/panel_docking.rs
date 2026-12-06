@@ -377,7 +377,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     let flyout = app.ui.flyout.clone();
     let specs = dock_specs(app);
     let keeps_toolbar = Arc::clone(&app.dock_model.keeps_toolbar);
-    let config = DockConfig::default().group_order_items(true).native_windows(cfg!(not(target_arch = "wasm32")));
+    // A dock revealed at a window edge covers the canvas instead of taking room from it (#19876).
+    let config = DockConfig::default().group_order_items(true).native_windows(cfg!(not(target_arch = "wasm32"))).overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
         let mut panels = Panels { app: &mut *app };
         let mut area = DockArea::new(tl!("Panels").to_string(), Bind::given(workspace), &*specs, &mut panels, config);
