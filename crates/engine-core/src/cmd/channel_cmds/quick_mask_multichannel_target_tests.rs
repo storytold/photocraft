@@ -149,3 +149,56 @@ fn redoing_the_exit_targets_the_ink_again() {
     assert!(s.active().unwrap().doc.quick_mask.is_none());
     assert_eq!(view(&s).target, ink);
 }
+
+#[test]
+fn leaving_multichannel_in_quick_mask_exits_to_the_composite() {
+    let mut s = multichannel();
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.quick_mask.is_some(), "the conversion keeps Quick Mask on");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(targeted_name(&s), None, "no alpha channel the user never picked");
+
+    let mut rgb = crate::session();
+    rgb.execute("file.new", json!({"width": 8, "height": 4})).unwrap();
+    rgb.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    quick_mask_round_trip(&mut rgb);
+    assert_eq!(view(&s).target, view(&rgb).target, "the target RGB leaves Quick Mask with");
+}
+
+#[test]
+fn undoing_an_exit_after_leaving_multichannel_keeps_the_saved_ink() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+    let ink = view(&s).target;
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("image.mode.rgb", json!({})).unwrap();
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+
+    assert!(s.undo());
+    assert!(s.active().unwrap().doc.quick_mask.is_some());
+    assert_eq!((view(&s).target, view(&s).before_quick_mask), (ChannelTarget::Composite, Some(ink)), "after undo");
+    assert!(s.redo());
+    assert!(s.active().unwrap().doc.quick_mask.is_none());
+    assert_eq!((view(&s).target, view(&s).before_quick_mask), (ChannelTarget::Composite, None), "after redo");
+
+    assert!(s.undo());
+    assert!(s.undo(), "undo the conversion");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(targeted_name(&s).as_deref(), Some("Cyan"));
+}
+
+#[test]
+fn a_targeted_regular_alpha_is_targeted_again_after_quick_mask() {
+    let mut s = multichannel();
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    s.execute("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+    let before = view(&s).target;
+    assert!(matches!(before, ChannelTarget::Alpha(_)));
+    quick_mask_round_trip(&mut s);
+    assert_eq!(targeted_name(&s).as_deref(), Some("Alpha 1"));
+    assert_eq!(view(&s).target, before);
+}
