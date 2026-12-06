@@ -144,9 +144,20 @@ fn finish_screen_mode_return(
 /// Resizes Windows): the preference is on, the zoom differs between `before` and `after` (compared
 /// bitwise, so a NaN never asks again and again), and neither view is waiting for a Fit or Fill
 /// Screen, which size the image to the window and not the window to the image.
-fn wants_wrap(preference: bool, before: &View, after: &View) -> bool {
+pub(crate) fn wants_wrap(preference: bool, before: &View, after: &View) -> bool {
     let sizing = |v: &View| v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) || v.asks(craft::ui::canvas::ViewCommands::FillScreen);
     preference && after.zoom.to_bits() != before.zoom.to_bits() && !sizing(before) && !sizing(after)
+}
+
+/// Whether this pass's Ctrl+Alt++ / Ctrl+Alt+- should invert Resize Windows to Fit for that zoom
+/// (#18196). Only those zoom keys: Alt+wheel and Ctrl+Alt+wheel stay on the preference as-is.
+pub(crate) fn invert_resize_for_ctrl_alt_zoom(input: &egui::InputState) -> bool {
+    input.events.iter().any(|event| match event {
+        egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.command && modifiers.alt => {
+            matches!(*key, egui::Key::Equals | egui::Key::Plus | egui::Key::Minus)
+        }
+        _ => false,
+    })
 }
 
 /// Closes the floating window `id`: its own view goes, and its documents return to the docked tabs.
@@ -308,7 +319,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         // earlier in it may have moved it since the list was taken.
         let own = app.ui.window_views.contains_key(&id);
         let Some(start) = (if own { app.ui.window_views.get(&id) } else { app.ui.views.get(doc) }).cloned() else { continue };
-        let preference = app.session.prefs().general.zoom_resizes_windows;
+        // Ctrl+Alt++ / Ctrl+Alt+- invert Resize Windows to Fit for this zoom only; the preference stays (#18196).
+        let invert = ui.input(invert_resize_for_ctrl_alt_zoom);
+        let preference = app.session.prefs().general.zoom_resizes_windows ^ invert;
         let size = app.session.documents()[doc].doc.size;
         let doc_size = Size::new(f64::from(size.width), f64::from(size.height));
         let focused = app.session.active_index() == Some(doc);
@@ -790,6 +803,10 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
     });
     out
 }
+
+#[cfg(test)]
+#[path = "../zoom_ctrl_alt_inverts_resize_tests.rs"]
+mod zoom_ctrl_alt_inverts_resize_tests;
 
 #[cfg(test)]
 mod tests {

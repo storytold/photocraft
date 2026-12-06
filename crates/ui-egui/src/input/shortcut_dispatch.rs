@@ -448,7 +448,21 @@ pub(crate) fn overrides(app: &PhotocraftApp, rows: &[CommandDef]) -> Overrides {
         let main = crate::shortcuts::effective_shortcut(app, id, crate::shortcuts::default_shortcut(id).as_deref());
         let mut keys: Vec<String> = main.iter().cloned().collect();
         keys.extend(prefs.alternates(id, main.as_deref()));
+        // A command whose own key the user cleared has no Ctrl+Alt variant either.
+        let cleared = main.is_none();
         keys.retain(|key| !held_by_action(&taken, key));
+        // Ctrl+Alt with Zoom In / Zoom Out inverts Resize Windows to Fit for that one zoom (#18196).
+        let extras: &[&str] = match *id {
+            _ if cleared => &[],
+            "view.zoomIn" => &["Cmd+Alt+=", "Cmd+Alt++"],
+            "view.zoomOut" => &["Cmd+Alt+-"],
+            _ => &[],
+        };
+        for key in extras {
+            if !keys.iter().any(|bound| bound == key) && !held_by_action(&taken, key) {
+                keys.push((*key).into());
+            }
+        }
         overrides.insert(bridged.command().key(), keys);
     }
     // A key an action holds is the action's alone (it is checked before every command's key, as in Photoshop): the
