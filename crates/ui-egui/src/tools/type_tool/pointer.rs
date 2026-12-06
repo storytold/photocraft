@@ -200,10 +200,23 @@ fn press_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64, mods: 
         crate::dialogs::alerts::alert(app, tl!("Could not use the type tool because the layer is locked."));
         return ToolAction::Done;
     }
-    let key = session_key(app);
-
-    if begin_edit(app, ctx, id, &key).is_err() {
+    // Type with a missing font asks first (#18328); a Type Mask click keeps editing as before.
+    if !app.ui.tool.is_type_mask() && super::missing_font_alert::ask(app, id, x, y) {
         return ToolAction::Done;
+    }
+    start_edit_at(app, ctx, id, x, y, false);
+    ToolAction::Done
+}
+
+/// Starts editing type layer `id` with the caret at document `(x, y)`, as a press on shown type does. With
+/// `replace_missing`, the layer's missing fonts become the default font in the session's own history step (#18328).
+pub(super) fn start_edit_at(app: &mut PhotocraftApp, ctx: &egui::Context, id: LayerId, x: f64, y: f64, replace_missing: bool) {
+    let key = session_key(app);
+    if begin_edit(app, ctx, id, &key).is_err() {
+        return;
+    }
+    if replace_missing {
+        super::missing_font_alert::replace_in_session(app, id, &key);
     }
     let off = offset_at(app, id, x, y);
     app.ui.text_edit = Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: off, anchor: off, session: key, created: false, mask: false });
@@ -215,7 +228,6 @@ fn press_at(app: &mut PhotocraftApp, ctx: &egui::Context, x: f64, y: f64, mods: 
             app.session.active().and_then(|st| text_layer(&st.doc, id)).is_some_and(|t| t.orientation == photocraft_doc::text::Orientation::Vertical);
         app.ui.tool = if vertical { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
     }
-    ToolAction::Done
 }
 
 /// The settings a `type.create` is built from: the tool in hand (horizontal or vertical, and which

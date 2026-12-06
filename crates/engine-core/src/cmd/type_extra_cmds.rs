@@ -993,6 +993,21 @@ pub fn try_layers_with_missing_fonts(doc: &Document) -> Option<Vec<LayerId>> {
     Some(layers.into_iter().filter(|(_, t)| t.char_runs().into_iter().any(|r| style_font_missing(&mut engine.fonts, &r.style))).map(|(id, _)| id).collect())
 }
 
+/// The character ranges (`start`, `end`, in characters) of the runs of `t` whose font the font database cannot supply.
+pub fn missing_font_ranges(t: &TextLayer) -> Vec<(usize, usize)> {
+    let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
+    let chars = |bytes: usize| t.text.get(..bytes).map_or(0, |head| head.chars().count());
+    let mut at = 0;
+    let mut out = Vec::new();
+    for r in t.char_runs() {
+        if style_font_missing(&mut engine.fonts, &r.style) {
+            out.push((chars(at), chars(at + r.len)));
+        }
+        at += r.len;
+    }
+    out
+}
+
 /// Warnings for missing font families in `doc`.
 pub fn missing_font_warnings(doc: &Document) -> Vec<String> {
     fonts_to_warnings(missing_fonts(doc))
