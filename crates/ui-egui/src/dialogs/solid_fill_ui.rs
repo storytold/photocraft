@@ -31,11 +31,24 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Option<DialogId> {
     let st = app.session.active()?;
     let layer = st.active_layer?;
     let LayerContent::Fill(Fill::Solid(color)) = st.doc.layer(layer)?.content else { return None };
+    if let Some(alert) = refuse_locked(app, layer) {
+        return Some(alert);
+    }
+    let st = app.session.active()?;
     let document = st.doc.id;
     // A CMYK fill reopens showing its own inks, not ones recomputed from its sRGB stand-in (#8568).
     let kept = (color.mode == photocraft_color::ColorMode::Cmyk).then(|| inks_model(color.c));
     let start = Srgba::from_rgb_array(color.to_rgb());
     Some(color_picker_ui::open_for(app, "Color Picker (Solid Color)", start, kept, PickTarget::SolidFill { document, layer }))
+}
+
+/// A fill `layer` whose pixels are locked (Lock Image Pixels or Lock All, its own or a group's)
+/// can't take a new colour or pattern: the alert the engine would give at OK, shown before the
+/// picker or Pattern Fill dialog opens, so no pick is wasted (#18346). `None` when it is unlocked.
+pub(crate) fn refuse_locked(app: &mut PhotocraftApp, layer: LayerId) -> Option<DialogId> {
+    let st = app.session.active()?;
+    let why = photocraft_engine::commands::check_pixels_unlocked(&st.doc, layer).err()?;
+    Some(crate::dialogs::alerts::alert(app, why.to_string()))
 }
 
 /// Creating a Solid Color fill is transactional: the document is unchanged until OK.
@@ -153,3 +166,6 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod locked_tests;
