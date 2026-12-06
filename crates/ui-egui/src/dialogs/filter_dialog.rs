@@ -373,6 +373,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     p = p.unit(UnitKind::Percent);
                 }
             }
+            // Unsharp Mask uses tenths of a pixel, including the 0.1 px minimum.
+            if command == "filter.sharpen.unsharpMask" && p.key == "radius" {
+                p = p.decimals(1);
+            }
             if let ParamKind::Choice { options, .. } = &mut p.kind {
                 // The profile menus also list the profiles installed in the system, by description.
                 options.extend(rows::installed_choices(command, &p.key, &installed).into_iter().map(|(path, description)| (path, Label::from(description))));
