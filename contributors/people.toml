@@ -378,3 +378,6 @@ display_name = "mexicann"
 
 [people.webglobepl]
 real_name = "Maciej Malinowski"
+
+[people.beingDurgesh]
+sync_github_name = true
