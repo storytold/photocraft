@@ -50,6 +50,11 @@ fn applies(tool: Tool) -> bool {
     tool.is_brushlike() || tool == Tool::QuickSelection
 }
 
+/// The coverage of the outline-only preview of a Mixer sampled tip: a thin ring at `rim`, nothing inside or outside it.
+fn outline_coverage(rim: f64) -> impl Fn(f64) -> f32 {
+    move |d| if (d - rim).abs() <= 1.5 { 1.0 } else { 0.0 }
+}
+
 /// Whether the live tip is a sampled (image) tip.
 fn sampled_tip(app: &PhotocraftApp) -> bool {
     app.session.tools.brush.tip.bitmap().is_some()
@@ -198,7 +203,7 @@ impl PaintResize {
         // Mixer sampled tip: outline only, no fill (#17737).
         let falloff = if mixer_sampled(app) {
             let rim = f64::from(reach);
-            TipFalloff::sampled(rim, rim, move |d| if (d - rim).abs() <= 1.5 { 1.0 } else { 0.0 })
+            TipFalloff::sampled(rim, rim, outline_coverage(rim))
         } else {
             TipFalloff::sampled(f64::from(core), f64::from(reach), |d| photocraft_paint::tip_falloff(d as f32, radius, hardness))
         };

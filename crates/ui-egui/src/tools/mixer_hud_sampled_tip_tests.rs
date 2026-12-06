@@ -78,3 +78,12 @@ fn round_mixer_tip_keeps_hardness_drag() {
     assert_eq!(values(&down)[1], "55%", "round tip still varies hardness");
     readout(&mut a, ToolEvent::Up { x: 100.0, y: 70.0 });
 }
+
+#[test]
+fn mixer_sampled_preview_is_an_outline_without_fill() {
+    let coverage = outline_coverage(20.0);
+    assert_eq!(coverage(0.0), 0.0, "the centre is not filled");
+    assert!(coverage(10.0) < coverage(20.0), "inside the rim is emptier than the rim");
+    assert!(coverage(20.0) > 0.0, "the rim is drawn");
+    assert!(coverage(30.0) < coverage(20.0), "outside the rim is emptier than the rim");
+}
