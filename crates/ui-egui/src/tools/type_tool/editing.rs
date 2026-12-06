@@ -389,9 +389,16 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         .session
         .active()
         .is_some_and(|st| text_layer(&st.doc, session_layer).is_some_and(|t| photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t)));
-    let leaves_a_selection = ed.created && !text.trim().is_empty() && converts;
+    // #17919: a Multichannel document prints the glyphs into its active inks as well; the same
+    // conversion runs with `fillInks`, in the same one step.
+    let fills_inks = app.session.active().is_some_and(|st| photocraft_engine::type_cmds::commits_as_ink_fill(st, session_layer));
+    let leaves_a_selection = ed.created && !text.trim().is_empty() && (converts || fills_inks);
     if leaves_a_selection {
-        if let Err(e) = app.run("type.createSelection", json!({"layer": ed.layer, "removeLayer": true, "operation": "new", "coalesce": ed.session})) {
+        let mut params = json!({"layer": ed.layer, "removeLayer": true, "operation": "new", "coalesce": ed.session});
+        if fills_inks {
+            params["fillInks"] = json!(true);
+        }
+        if let Err(e) = app.run("type.createSelection", params) {
             // The refused step left the document alone: keep today's type layer, so what was typed
             // is not lost with a selection that was never made.
             app.ui.status = e;
@@ -624,11 +631,11 @@ mod indexed_commit_tests {
 
     /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     /// Type tool still clicks, types and shows its text on a working layer there; the commit then
-    /// does what it did before (a selection in Indexed Color and Bitmap, today's type layer in
-    /// Multichannel, whose commit was not part of that issue).
+    /// does what it did before (a selection in Indexed Color and Bitmap) or, in Multichannel, makes
+    /// the selection and prints the glyphs into the active inks (#17919).
     #[test]
     fn the_type_tool_still_types_where_new_type_layer_is_refused() {
-        for (mode, keeps_layer) in [("indexed", 0), ("bitmap", 0), ("multichannel", 1)] {
+        for (mode, keeps_layer) in [("indexed", 0), ("bitmap", 0), ("multichannel", 0)] {
             let mut app = app(mode);
             assert!(app.run("type.create", json!({"x": 80, "y": 120, "text": "Hi"})).is_err(), "{mode}: New Type Layer is refused");
             assert_eq!(text_layers(&app), 0, "{mode}: and made nothing");
