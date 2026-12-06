@@ -42,7 +42,7 @@ pub use brush::{
 pub use curve::ResponseCurve;
 pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
 pub use mixer::MixerSettings;
-pub use render::{BrushContext, StrokeRenderer, UnionLive, grid_center, grid_square, render_stroke, render_stroke_clipped};
+pub use render::{BrushContext, StrokeRenderer, UnionLive, block_square, grid_center, grid_square, render_stroke, render_stroke_clipped};
 pub use tile::{GrayTile, StoredTile};
 
 /// One input sample. Missing stylus data paints at full pressure unless Brush Pose supplies it.
@@ -519,6 +519,12 @@ mod brush_noise_strength_tests;
 
 #[cfg(test)]
 mod brush_size_fade_end_tests;
+
+#[cfg(test)]
+mod brush_wet_edges_profile_tests;
+
+#[cfg(test)]
+mod pressure_toggle_override_tests;
 
 #[cfg(test)]
 mod symmetry_diagonal_angle_tests;
