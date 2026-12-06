@@ -1009,7 +1009,8 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
             // Emulsion Down mirrors the page as it prints: fit the mirror of the printable area,
             // so the printed image lands inside the real one.
             let x = if emulsion_down { pw - x - w } else { x };
-            let inset = if has_marks { 36.0 } else { 0.0 };
+            // The frame is centred on the image edge, so half its width falls outside the image.
+            let inset = if has_marks { 36.0 } else { 0.0 } + border / 2.0;
             if !(w > 2.0 * inset && h > 2.0 * inset) {
                 return Err(bad(cmd, "the printable area is too small for crop and registration marks"));
             }

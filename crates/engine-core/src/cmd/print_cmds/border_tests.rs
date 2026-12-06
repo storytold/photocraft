@@ -98,6 +98,29 @@ fn native_windows_printing_strokes_the_frame_around_the_image_box() {
             (lo, hi) = ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y)));
         }
     }
-    // The strokes run past the image on every side, so their corners meet.
-    assert!(lo.0 < rect.0 && lo.1 < rect.1 && hi.0 > rect.0 + rect.2 && hi.1 > rect.1 + rect.3);
+    // The pen's round end caps reach half its width past each end: the drawn extent is the
+    // image box grown by half the width, no further (the PDF frame's outer edge).
+    let e = 3.0;
+    assert_eq!(
+        (lo.0 - e, lo.1 - e, hi.0 + e, hi.1 + e),
+        (rect.0 - e, rect.1 - e, rect.0 + rect.2 + e, rect.1 + rect.3 + e),
+        "caps do not bulge past the frame"
+    );
+    assert!(lo == (rect.0, rect.1) && hi == (rect.0 + rect.2, rect.1 + rect.3), "the strokes meet at the corners");
+}
+
+#[test]
+fn scale_to_fit_keeps_the_whole_frame_inside_the_printable_area() {
+    let mut s = session();
+    let printable = [18.0, 18.0, 576.0, 756.0];
+    for border in [0.0, 0.15] {
+        let (_, result) = printed(&mut s, json!({"paper": "letter", "scaleToFit": true, "printable": printable, "border": border}));
+        let r: Vec<f64> = (0..4).map(|i| result["imageRect"][i].as_f64().unwrap()).collect();
+        let e = border * 72.0 / 2.0;
+        assert!(r[0] - e >= printable[0] - 1e-6 && r[0] + r[2] + e <= printable[0] + printable[2] + 1e-6, "{border}: frame fits across: {r:?}");
+        assert!(r[1] - e >= printable[1] - 1e-6 && r[1] + r[3] + e <= printable[1] + printable[3] + 1e-6, "{border}: frame fits down: {r:?}");
+        if border == 0.0 {
+            assert!((r[2] - printable[2]).abs() < 1e-6 || (r[3] - printable[3]).abs() < 1e-6, "no border keeps the old fit");
+        }
+    }
 }
