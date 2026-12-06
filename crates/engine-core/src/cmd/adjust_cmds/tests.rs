@@ -142,6 +142,28 @@ fn disabled_without_pixels() {
 }
 
 #[test]
+fn selective_color_rejects_a_misspelled_channel_before_editing() {
+    let red = |_, _| [0.9, 0.1, 0.1, 1.0];
+    let mut s = session(8, "rgb");
+    paint(&mut s, red);
+    let cmd = "image.adjustments.selectiveColor";
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    let input = rgba(&s, 1, 1);
+    let err = s.execute(cmd, json!({"colors":"reds","magetna":40,"black":60})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `magetna`"));
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    s.execute(cmd, json!({"method":"absolute","reds":[0,40,0,60]})).unwrap();
+    assert!(changed(input, rgba(&s, 1, 1)) > 0.05);
+    let mut legacy = session(8, "rgb");
+    paint(&mut legacy, red);
+    legacy.execute(cmd, json!({"relative":false,"colors":"reds","magenta":40,"black":60})).unwrap();
+    assert_eq!(rgba(&s, 1, 1), rgba(&legacy, 1, 1));
+}
+
+#[test]
 fn selective_color_layer_and_destructive() {
     for depth in DEPTHS {
         for mode in ["rgb", "cmyk", "lab"] {
