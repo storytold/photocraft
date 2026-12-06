@@ -152,7 +152,9 @@ fn tip(size: f32, hardness: f32, canvas: Rect) -> StrokeRenderer {
         smoothing: photocraft_paint::Smoothing { enabled: false, amount: 0.0, ..Default::default() },
         ..BrushSettings::default()
     };
-    StrokeRenderer::new(&brush, None, 1.0).with_clip(canvas)
+    // The painted edge must follow the same polygon as the fill, including its straight closing
+    // edge. Freehand curve reconstruction would bow that edge outside the selected polygon.
+    StrokeRenderer::new_polyline(&brush, None, 1.0).with_clip(canvas)
 }
 
 /// A stroke fed point by point while the drag goes on, for the live preview (#20340). Its coverage at

@@ -154,7 +154,7 @@ fn dense_tail_coverage_keeps_older_tiles_inside_its_bounding_rectangle() {
 fn sequential_effects_keep_their_immediate_path_and_match_their_commit() {
     let b = brush();
     let pts = arc();
-    let mut live = StrokeRenderer::for_sequential_dabs(&b, None, 1.0).record_dabs();
+    let mut live = StrokeRenderer::new_polyline(&b, None, 1.0).record_dabs();
     for chunk in pts.chunks(1) {
         live.push(chunk);
     }

@@ -94,6 +94,11 @@ to restart checks while waiting for maintainer review.
 - Preserve per-format sampled-tip anchors in `StrokeRenderer` and the sequential-stroke
   working-region budget and `Result` error propagation.
 - Keep the canvas harness's boxed application and shared-context setup.
+- Selection Brush's painted boundary and closed fill share exact polygon geometry. Its shared
+  live/commit tip uses `StrokeRenderer::new_polyline`, so closing a loop keeps the measured
+  straight edge instead of bowing into previously unselected pixels. The existing closing-edge
+  regression exposed this integration issue (coverage 9/255 where it requires zero); none of
+  its assertions was changed.
 - The buffered-walker oracle now walks reconstructed geometry before comparing every dab
   with streaming generation. The sampled-tip Direction regression has an extra collinear point
   so it still exercises both exactly axis-aligned and turned dabs, with its pixel assertions

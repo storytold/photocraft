@@ -1194,9 +1194,9 @@ impl StrokeRenderer {
         Self::with_generator(brush, fmt, DabGenerator::new(brush, zoom))
     }
 
-    /// The path used by sequential effects and their one-shot commits. These tools carry state
-    /// between dabs, so their preview cannot replace a curve segment on scratch pixels alone.
-    pub fn for_sequential_dabs(brush: &BrushSettings, fmt: Option<PixelFormat>, zoom: f32) -> Self {
+    /// Preserve the input's straight segments, for exact geometric paths and sequential effects.
+    /// Stateful effects cannot replace a curve segment on scratch pixels alone.
+    pub fn new_polyline(brush: &BrushSettings, fmt: Option<PixelFormat>, zoom: f32) -> Self {
         Self::with_generator(brush, fmt, DabGenerator::new_polyline(brush, zoom))
     }
 
