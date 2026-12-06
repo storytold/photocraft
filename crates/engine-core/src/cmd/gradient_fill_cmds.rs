@@ -101,6 +101,7 @@ pub fn style_name(s: GradientStyle) -> &'static str {
         GradientStyle::Angle => "angle",
         GradientStyle::Reflected => "reflected",
         GradientStyle::Diamond => "diamond",
+        GradientStyle::ShapeBurst => "shapeburst",
     }
 }
 
