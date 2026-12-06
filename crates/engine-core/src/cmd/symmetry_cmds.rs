@@ -297,49 +297,29 @@ fn path_missing(st: &DocState, name: &str) -> bool {
 /// left unchanged: there its dropped entries describe steps that were undone inside the action,
 /// and remapping them would turn off the symmetry the inner undo brought back.
 pub(crate) fn history_consolidated(st: &mut DocState, recorded: bool, boundary: Option<u64>, prior: &History, started: Option<&PaintingSymmetry>) {
-    let current = st.history.row_id(st.history.past_len());
-    let mut remapped: Vec<(u64, u64)> = Vec::new();
-    st.undo_symmetry.retain_mut(|(from, to, _)| {
-        let mut moved = false;
-        if prior.row_of(*to).is_none() {
-            match current {
-                Some(id) if recorded => {
-                    *to = id;
-                    moved = true;
-                }
-                _ => return false,
-            }
-        }
-        if prior.row_of(*from).is_some() {
-            if moved {
-                remapped.push((*from, *to));
-            }
+    let group_pair = st.history.row_id(st.history.past_len()).filter(|_| recorded).zip(boundary);
+    let mut landed = false;
+    st.undo_symmetry.retain_mut(|(from, to, symmetry)| {
+        if prior.row_of(*to).is_some() {
+            // The step this entry names is one the action started from: its rows come back with
+            // the group's undo, so it needs no remap even when the budget evicted them while the
+            // action played.
             return true;
         }
-        match boundary {
-            Some(id) if recorded => {
-                *from = id;
-                remapped.push((*from, *to));
-                true
-            }
-            _ => false,
-        }
+        // Its destination was a step of the action, which the group's one row replaced. The
+        // group's undo lands on the state the action started from, whatever row that step itself
+        // started from, so both ends belong to that landing (#17580).
+        let Some((group, landing)) = group_pair else { return false };
+        // Undo brings back the symmetry in force there, not the one a step switched to before
+        // deleting its path: one entry carries it, and a sibling names a path the landing state
+        // never mirrored or a symmetry an action that started with none did have (#17580).
+        let Some(started) = started.filter(|_| !landed) else { return false };
+        *from = landing;
+        *to = group;
+        *symmetry = started.clone();
+        landed = true;
+        true
     });
-    // A group can hold the delete of a path it made itself and the delete of the path whose
-    // symmetry was in force at its start: both are remapped onto the group's one row, and undo
-    // lands on a state that holds both paths again. The symmetry to bring back is the one the
-    // group started with, so a sibling entry remapped onto the same pair names a path the
-    // boundary never mirrored (#17580).
-    let Some(started) = started else { return };
-    let boundary_pairs: Vec<(u64, u64)> = st
-        .undo_symmetry
-        .iter()
-        .filter(|(from, to, symmetry)| symmetry == started && remapped.contains(&(*from, *to)))
-        .map(|(from, to, _)| (*from, *to))
-        .collect();
-    if !boundary_pairs.is_empty() {
-        st.undo_symmetry.retain(|(from, to, symmetry)| !boundary_pairs.contains(&(*from, *to)) || symmetry == started);
-    }
 }
 
 /// The rows a new recorded step discards: the redo states in front of the current one.

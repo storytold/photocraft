@@ -401,3 +401,85 @@ fn an_edit_keeps_the_entry_of_a_redo_state_non_linear_history_keeps() {
     s.execute("path.set", json!({"name": "Guide", "path": {"subpaths": [{"knots": [[10, 10], [20, 20]]}]}})).unwrap();
     assert_eq!(s.active().unwrap().undo_symmetry.len(), 1, "the redo state is still reachable, so its entry stays");
 }
+
+/// An action that edits the document, switches to a symmetry it found and cuts that path leaves no
+/// entry for the symmetry it started with: undo must not bring back the one it only switched to.
+#[test]
+fn undo_of_an_action_that_switched_to_a_guide_and_cut_it_restores_the_starting_symmetry() {
+    let mut s = session();
+    add_path(&mut s, "Path 1");
+    add_path(&mut s, "Guide");
+    s.execute("actions.record", json!({"name": "Switch and Cut"})).unwrap();
+    s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"knots": [[100, 50], [150, 50], [200, 101]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Guide"})).unwrap();
+    s.execute("path.delete", json!({"name": "Guide"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    add_path(&mut s, "Path 1");
+    add_path(&mut s, "Guide");
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    let original = symmetry(&s);
+
+    let played = s.execute("actions.play", json!({"action": "Switch and Cut"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(!has_path(&s, "Guide"), "the action cut the guide");
+    assert!(symmetry(&s).is_null());
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(has_path(&s, "Guide"), "undo restores the guide");
+    assert_eq!(symmetry(&s), original, "so the symmetry in force at the action's start comes back, not the guide's");
+}
+
+/// The same action played on a document with no symmetry at all: its starting state mirrored
+/// nothing, so the undo of the group must leave symmetry off rather than bring the guide back.
+#[test]
+fn undo_of_an_action_that_made_its_own_symmetry_without_one_keeps_symmetry_off() {
+    let mut s = session();
+    add_path(&mut s, "Guide");
+    s.execute("actions.record", json!({"name": "Cut Guide"})).unwrap();
+    s.execute("path.set", json!({"name": "Guide", "path": {"subpaths": [{"knots": [[100, 50], [150, 50], [200, 101]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Guide"})).unwrap();
+    s.execute("path.delete", json!({"name": "Guide"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    add_path(&mut s, "Guide");
+
+    let played = s.execute("actions.play", json!({"action": "Cut Guide"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(!has_path(&s, "Guide"));
+    assert!(symmetry(&s).is_null());
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(has_path(&s, "Guide"), "undo restores the guide");
+    assert!(symmetry(&s).is_null(), "the action started with no symmetry, so the undo leaves it off");
+}
+
+/// An action that steps back into history before deleting records the delete from a row below its
+/// start: the group's undo still lands on the start's row, so the entry has to name that row.
+#[test]
+fn undo_of_an_action_that_stepped_back_before_deleting_restores_the_starting_symmetry() {
+    let mut s = session();
+    add_path(&mut s, "Path 1");
+    add_path(&mut s, "Marker");
+    s.execute("actions.record", json!({"name": "Step Back and Cut"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("path.delete", json!({"name": "Path 1"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    add_path(&mut s, "Path 1");
+    add_path(&mut s, "Marker");
+    s.execute("paint.symmetryFromPath", json!({"name": "Path 1"})).unwrap();
+    let original = symmetry(&s);
+
+    let played = s.execute("actions.play", json!({"action": "Step Back and Cut"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(!has_path(&s, "Path 1"), "the action stepped back over the marker and cut the path");
+    assert!(symmetry(&s).is_null());
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(has_path(&s, "Path 1") && has_path(&s, "Marker"), "undo restores the state the action started from");
+    assert_eq!(symmetry(&s), original, "and the symmetry in force there");
+}
