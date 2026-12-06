@@ -1,7 +1,8 @@
 //! #16828: Preferences › Cursors › Show Brush Leash While Smoothing and Brush Leash Color. A smoothed Brush drag
 //! through the real canvas shows the leash (one line in the leash colour, no halo, no dot) from the lagging brush
 //! end to the pointer only while the setting is on; the leash never reaches the document. The page shows the
-//! checkbox and the swatch, and the swatch opens its named picker.
+//! checkbox and the swatch, and the swatch opens its named picker. #21276: Pulled String Mode rings the brush end
+//! whatever the leash setting.
 
 use egui::accesskit::Role;
 use egui::epaint::Shape;
@@ -164,6 +165,54 @@ fn the_leash_is_not_part_of_the_document() {
     let surface = doc.layers.iter().find_map(|l| l.surface()).unwrap();
     let magenta = |p: [f32; 4]| p[0] > 0.9 && (p[1] - 74.0 / 255.0).abs() < 0.1 && p[2] > 0.9;
     assert!((0..200).all(|y| (0..400).all(|x| !magenta(surface.rgba(x, y)))), "no leash pixel in the document");
+}
+
+/// The rings in the leash colour painted this frame (closed outlines or unfilled circles), as (centre, smaller half
+/// extent) on screen.
+fn leash_rings(h: &H) -> Vec<(Pos2, f32)> {
+    let mut all = Vec::new();
+    for clipped in &h.output().shapes {
+        flatten(&clipped.shape, &mut all);
+    }
+    all.iter()
+        .filter_map(|shape| match shape {
+            Shape::Path(p) if p.closed && p.fill.a() == 0 && p.stroke.color == egui::epaint::ColorMode::Solid(MAGENTA) => {
+                let bounds = egui::Rect::from_points(&p.points);
+                Some((bounds.center(), bounds.width().min(bounds.height()) / 2.0))
+            }
+            Shape::Circle(c) if c.fill.a() == 0 && c.stroke.color == MAGENTA => Some((c.center, c.radius)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #21276: in Pulled String Mode a stroke rings the brush end with the string's reach from the press on, with the
+/// leash off too, so a slack string that paints only the press dab still shows. Exponential smoothing has no ring.
+#[test]
+fn a_pulled_string_rings_the_brush_end_with_the_leash_off() {
+    for pulled_string in [true, false] {
+        let mut h = canvas(None, None);
+        h.state_mut().run("tools.setBrush", json!({"brush": {"smoothing": {"amount": 0.5, "pulledString": pulled_string}}})).unwrap();
+        h.run_steps(2);
+        let press = crate::canvas::testing::to_screen(h.state(), [100.0, 100.0]);
+        h.event(egui::Event::PointerMoved(press));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: press, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        let slack = press + vec2(40.0, 0.0);
+        h.event(egui::Event::PointerMoved(slack));
+        h.run_steps(3);
+        let rings = leash_rings(&h);
+        if pulled_string {
+            assert_eq!(rings.len(), 1, "one ring: {rings:?}");
+            let (centre, radius) = rings[0];
+            assert!(centre.distance(press) < 1.5, "centred on the brush end at the press, not the pointer: {centre:?}");
+            assert!(radius > press.distance(slack), "the slack pointer is inside the ring: {radius}");
+        } else {
+            assert!(rings.is_empty(), "no ring without Pulled String Mode: {rings:?}");
+        }
+        release(&mut h);
+    }
 }
 
 fn preferences() -> H {

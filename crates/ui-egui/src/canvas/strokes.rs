@@ -366,6 +366,11 @@ impl LiveStroke {
         self.paint.shown().smoothing_string
     }
 
+    /// See `photocraft_engine::brush_cmds::LiveStroke::pulled_string`.
+    pub(crate) fn pulled_string(&self) -> Option<([f64; 2], f64)> {
+        self.paint.shown().pulled_string
+    }
+
     pub(super) fn display_key(&self) -> u64 {
         self.key + self.damage.len() as u64
     }
