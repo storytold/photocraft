@@ -1417,7 +1417,17 @@ fn define_from_selection_with_renderer(
         }
     }
     let (brush, tw, th) = sampled_brush(cmd, &v, w, h)?;
-    upsert(s, BrushPreset { name: name.clone(), brush: brush.clone(), builtin: false, group: String::new(), folder: Vec::new(), captures: Default::default() });
+    upsert(
+        s,
+        BrushPreset {
+            name: name.clone(),
+            brush: brush.clone(),
+            builtin: false,
+            group: String::new(),
+            folder: Vec::new(),
+            captures: PresetCaptures { tool_settings: false, ..Default::default() },
+        },
+    );
     *s.tools.brush = brush;
     s.tools.current_preset = Some(name.clone());
     s.tools.brush_changed();
@@ -1979,5 +1989,32 @@ mod preset_tool_options_tests {
         let b = &s.tools.brush;
         assert_eq!((b.mode, b.opacity, b.flow, b.pressure_size, b.pressure_opacity), (photocraft_color::BlendMode::Multiply, 0.5, 0.6, true, false));
         assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+
+    #[test]
+    fn picking_a_defined_brush_keeps_tool_options() {
+        // photocraft#20095: Define Brush Preset has no capture boxes, so its preset must not
+        // carry the sampled brush's Mode, Opacity, Flow and pressure toggles into later picks.
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+        s.edit("setup", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(4, 4, 8, 8), &[0.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+        s.execute("brush.defineFromSelection", json!({"name": "Defined"})).unwrap();
+        let defined = s.tools.brush.clone();
+        s.execute("tools.setBrush", json!({"preset": "Hard Round"})).unwrap();
+        s.execute("tools.setBrush", json!({"mode": "Multiply", "opacity": 0.5, "flow": 0.6, "pressureSize": !defined.pressure_size})).unwrap();
+        s.execute("tools.setBrush", json!({"preset": "Defined"})).unwrap();
+        let b = &s.tools.brush;
+        assert_eq!(
+            (b.mode, b.opacity, b.flow, b.pressure_size),
+            (photocraft_color::BlendMode::Multiply, 0.5, 0.6, !defined.pressure_size),
+            "the defined preset's own options differ: {:?}",
+            (defined.mode, defined.opacity, defined.flow)
+        );
+        assert!(matches!(&*b.tip, photocraft_paint::TipShape::Sampled(_)), "the defined tip still applies");
     }
 }
