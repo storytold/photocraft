@@ -95,6 +95,7 @@ pub(crate) fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Sess
         return edit(s);
     }
     let occurrence = s.tools.current_preset_occurrence;
+    let saved_entry = s.tools.remembered_preset_entry();
     let source =
         std::sync::Arc::make_mut(&mut *s.tools.presets).iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(occurrence).map(|p| p.brush.tip.source());
     let result = edit(s);
@@ -106,6 +107,8 @@ pub(crate) fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Sess
     if s.tools.current_preset != name || s.tools.current_preset_occurrence != occurrence {
         s.tools.current_preset = name;
         s.tools.current_preset_occurrence = occurrence;
+        s.tools.brush_changed();
+    } else if saved_entry != s.tools.remembered_preset_entry() {
         s.tools.brush_changed();
     }
     result
@@ -500,7 +503,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "brush.presets.renameGroup",
             "Rename Brush Group",
             r##"{"group":string,"folder":[name]? (rename this nested folder instead),"newName":string} → {group, folder?}"##,
-            rename_group
+            |s, p| preserve_selection(s, |s| rename_group(s, p))
         ),
         spec!(
             "brush.presets.deleteGroup",
