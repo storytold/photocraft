@@ -7,7 +7,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::prefs;
 
-use super::{PrefPages, choice_label, rules, spelled};
+use super::{PrefPages, choice_label, rules, rules_for, spelled};
 
 /// The labels hang on stored ids written as text, so a renamed id would silently fall back to `spelled`.
 #[test]
@@ -62,4 +62,20 @@ fn raw_color_spaces_are_reordered_without_losing_one() {
         super::super::apply_window(h.state_mut()).unwrap();
         assert_eq!(&h.state().session.prefs().raw_defaults.color_space, expected, "{label}");
     }
+}
+
+/// The dialog shows what the build can do: the settings that do nothing in a browser (the update check, the plug-in folder) are visible rows on the desktop and not on the web
+/// (a hidden setting keeps its row in the model with `visible` false).
+#[test]
+fn the_web_dialog_has_no_rows_for_the_settings_that_do_nothing_there() {
+    let rows = |web| {
+        let doc = SettingsDocument::new(PrefPages::default()).expect("the default preferences").rules(rules_for(&egui::Context::default(), web));
+        PreferencesModel::pages(&doc).iter().flat_map(|p| &p.groups).flat_map(|g| &g.rows).filter(|r| r.visible).map(|r| r.key.to_string()).collect::<Vec<_>>()
+    };
+    let (web, desktop) = (rows(true), rows(false));
+    for path in prefs::NOT_ON_THE_WEB {
+        assert!(desktop.iter().any(|k| k == path), "{path} is a row on the desktop");
+        assert!(!web.iter().any(|k| k == path), "{path} is not a row on the web");
+    }
+    assert_eq!(web.len() + prefs::NOT_ON_THE_WEB.len(), desktop.len(), "only those rows differ");
 }
