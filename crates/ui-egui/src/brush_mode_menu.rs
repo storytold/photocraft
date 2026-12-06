@@ -102,8 +102,9 @@ fn blend_items(behind: bool, clear: bool) -> Vec<Item> {
 
 /// `tool`'s menu, top to bottom. Empty for a tool without one (its Shift+right-click keeps its
 /// other route). Only what the tool's options bar offers is listed: the reference application's
-/// Behind for the Clone Stamp, History Brush, Gradient and Paint Bucket, the Blur, Sharpen and
-/// Smudge modes, the Spot Healing modes and the Healing Brush's source have no setting here.
+/// Behind for the Clone Stamp, History Brush and Paint Bucket, the Blur, Sharpen and Smudge
+/// modes, the Spot Healing modes and the Healing Brush's source have no setting here. The
+/// Gradient's list has no Behind either; `context_items` adds it on ordinary RGB 8-bit layers.
 pub(crate) fn items(tool: Tool) -> Vec<Item> {
     let with_brush = |rest: Vec<Item>| std::iter::once(Item::EditBrush).chain(std::iter::once(Item::Separator)).chain(rest).collect::<Vec<_>>();
     match tool {
@@ -321,7 +322,9 @@ pub(crate) fn current(app: &PhotocraftApp, tool: Tool) -> Option<Item> {
                 Item::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
             }
         }
-        // This menu has no Behind row for the Gradient, so no row is checked rather than Normal (#12011).
+        // Outside ordinary RGB 8-bit layers the menu has no Behind row for the Gradient, so no row
+        // is checked rather than Normal (#12011). On those layers `context_items` adds Behind and
+        // `checked` leaves every row unchecked.
         Tool::Gradient if o.gradient_behind => Item::Behind,
         Tool::Gradient => Item::Blend(o.gradient_blend_mode),
         Tool::PaintBucket if o.bucket_clear => Item::Clear,
