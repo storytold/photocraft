@@ -2044,13 +2044,20 @@ impl Preferences {
         // The favourite fonts are the user's library, not a Type setting: resetting the Type
         // section keeps them (only `type.favoriteFonts` itself, or Reset All, clears them).
         let favorites = (path == "type").then(|| self.type_.favorite_fonts.clone());
+        // `to_json` answers `notifications.showTooltips` with the merged value (#17388), so the round
+        // trip below would otherwise write that merged answer back as the page's own stored value.
+        let page_tooltips = self.notifications.show_tooltips;
         let mut root = self.to_json();
         set_path(&mut root, path, def)?;
         *self = serde_json::from_value(root).map_err(|e| e.to_string())?;
         // #17388: a reset of the Tooltips key, or of the section that holds it, restores the page's
-        // default, so the shell's two older readers follow it as they follow a write.
+        // default, so the shell's two older readers follow it as they follow a write. A reset of
+        // anything else keeps the page's own value: the key it did reset goes back to its default,
+        // and the merged answer follows from there.
         if path == "notifications" || path.starts_with("notifications.") {
             self.sync_tooltips(true);
+        } else {
+            self.notifications.show_tooltips = page_tooltips;
         }
         if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {
             // Resetting just one field can pair its default with a unit or spacing outside that unit's range.

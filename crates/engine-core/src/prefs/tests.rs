@@ -1093,6 +1093,39 @@ fn the_removed_enable_animations_preference_still_loads_and_is_unknown() {
 }
 
 #[test]
+fn resetting_a_tooltips_reader_keeps_the_page_key_and_turns_tooltips_on() {
+    // #17388 review: a file with the page key on and one older reader off loads with tooltips off.
+    // Resetting that older key (or its section) to its default on must turn tooltips back on and must
+    // not write the merged off back over the page's own value.
+    for path in ["interface.showTooltips", "interface"] {
+        let mut s = crate::session();
+        s.load_prefs_json(r#"{"notifications": {"showTooltips": true}, "interface": {"showTooltips": false}}"#).unwrap();
+        assert!(s.prefs().notifications.show_tooltips, "the page key loaded on");
+        assert!(!s.prefs().tooltips_on(), "the older reader off keeps tooltips off");
+        s.execute("prefs.reset", json!({"path": path})).unwrap();
+        assert!(s.prefs().interface.show_tooltips, "the reset key is on again");
+        assert!(s.prefs().notifications.show_tooltips, "the page key stays on through an unrelated reset");
+        assert!(s.prefs().tooltips_on(), "resetting {path} leaves tooltips on");
+    }
+}
+
+#[test]
+fn a_tooltips_reset_never_collapses_the_page_value_and_a_notifications_reset_still_syncs() {
+    // Neighbours: an unrelated reset keeps the raw page value instead of the merged one, and a reset
+    // on the Notifications page still moves the two older readers with it.
+    let mut s = crate::session();
+    s.load_prefs_json(r#"{"notifications": {"showTooltips": true}, "tools": {"showTooltips": false}}"#).unwrap();
+    assert!(!s.prefs().tooltips_on(), "a reader off keeps tooltips off");
+    s.execute("prefs.reset", json!({"path": "performance.historyStates"})).unwrap();
+    assert!(s.prefs().notifications.show_tooltips, "an unrelated reset keeps the page value raw");
+    s.execute("prefs.set", json!({"path": "notifications.showTooltips", "value": false})).unwrap();
+    assert!(!s.prefs().interface.show_tooltips, "writing the page key moves the older readers");
+    s.execute("prefs.reset", json!({"path": "notifications"})).unwrap();
+    assert!(s.prefs().notifications.show_tooltips && s.prefs().interface.show_tooltips, "resetting the page syncs the older readers back on");
+    assert!(s.prefs().tooltips_on());
+}
+
+#[test]
 fn a_wrongly_typed_section_or_colour_setting_resets_only_that_part() {
     let mut s = crate::session();
     let invalid = s
