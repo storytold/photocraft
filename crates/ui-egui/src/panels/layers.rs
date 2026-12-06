@@ -163,7 +163,14 @@ fn crop_rows(app: &PhotocraftApp, ui: &mut egui::Ui, st: &craft::ui::contract::T
     let tree = Tracked::new(rows);
     let thumbs = Thumbnails::<LayerThumb<photocraft_doc::LayerId>>::in_context(&ctx, "photocraft-layer-thumbs", ThumbnailOptions::new());
     let source = crate::layer_row_ui::CropThumbs::new(&st.doc, keys, st.revision(), app.session.tools.background);
-    let _ = LayersPanel::new(&tree).settings(settings).thumbnails(&thumbs, &source).filter(Bind::given(app.ui.layer_filter.clone())).filter_enabled(false).footer(disabled_footer).document(st.doc.id).show(ui);
+    let _ = LayersPanel::new(&tree)
+        .settings(settings)
+        .thumbnails(&thumbs, &source)
+        .filter(Bind::given(app.ui.layer_filter.clone()))
+        .filter_enabled(false)
+        .footer(disabled_footer)
+        .document(st.doc.id)
+        .show(ui);
 }
 
 /// The panel's disabled footer has no menu openers or layer drop targets.
