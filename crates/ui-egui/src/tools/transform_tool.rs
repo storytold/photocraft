@@ -148,8 +148,12 @@ pub struct OpenPreview {
     /// warp, Free Transform the layer's render with it; leaving or re-entering Warp mode, and
     /// Undo across it, swap them.
     other_texels: Option<OtherTexels>,
-    /// A box over several layers (#6501): their composite, which `textures` holds.
+    /// A box over several layers (#6501): their composite, which `textures` holds. With unselected
+    /// layers between the moving ones, only the topmost run of them (`lower` has the rest).
     several: Option<Several>,
+    /// The runs of moving layers under an unselected layer that lies between them, bottom to
+    /// top, each with the layers over it up to the next run (#17842). Drawn before `textures`.
+    lower: Vec<preview::Lower>,
 }
 
 impl OpenPreview {
@@ -172,6 +176,7 @@ impl OpenPreview {
             content_aware: None,
             other_texels: None,
             several: None,
+            lower: Vec::new(),
         }
     }
 }
@@ -189,9 +194,11 @@ struct Several {
     lifted: Vec<(LayerId, photocraft_raster::Surface)>,
     /// The document showing only the moving layers, as last composited.
     moving: Document,
-    /// The box's frame.
+    /// The box's frame (all the moving layers').
     frame: photocraft_geom::Rect,
-    /// The document area the texture covers: the frame grown by the reach of the moving layers'
+    /// The frame of the layers this texture holds: `frame` unless a lower run of the box (#17842).
+    own: photocraft_geom::Rect,
+    /// The document area the texture covers: the own frame grown by the reach of the moving layers'
     /// styles, so a shadow, glow or outside stroke past their content moves with the box.
     rect: photocraft_geom::Rect,
 }
@@ -224,7 +231,7 @@ impl Several {
 
     /// Composite the moving layers over their frame and their styles' reach.
     fn render(&mut self, serials: &mut craft::ui::primitives::Serials) -> PreviewTextures {
-        self.rect = self.frame.inflate(style_reach(&self.moving, &self.ids));
+        self.rect = self.own.inflate(style_reach(&self.moving, &self.ids));
         let (image, uv) = composite_image(&self.moving, self.rect, self.max_side);
         PreviewTextures::new(serials, self.name.clone(), PreviewPixels::new(image, uv))
     }
@@ -381,3 +388,6 @@ mod tests;
 
 #[cfg(test)]
 mod reference_point_pref_tests;
+
+#[cfg(test)]
+mod several_preview_stack_order_tests;
