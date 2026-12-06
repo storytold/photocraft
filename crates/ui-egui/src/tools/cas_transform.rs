@@ -28,28 +28,31 @@ use crate::state::{ContentAwareOptions, FreeTransform};
 pub const COMMAND: &str = "edit.contentAwareScale";
 
 /// UI-only restrictions aren't visible to the engine's disabled-reason lookup (#7107).
-pub(crate) fn disabled_reason(app: &PhotocraftApp) -> Option<&'static str> {
-    let background_needs_selection =
-        app.session.active().is_some_and(|st| st.doc.selection.is_none() && st.active_layer.is_some_and(|id| st.doc.is_background(id)))
-            && app.session.is_enabled(COMMAND);
+pub(crate) fn disabled_reason(app: &PhotocraftApp) -> Option<String> {
+    let layer_refusal = crate::enable_rules::refusal(app, COMMAND, &Value::Null);
+    let background_needs_selection = layer_refusal.is_none()
+        && app.session.active().is_some_and(|st| st.doc.selection.is_none() && st.active_layer.is_some_and(|id| st.doc.is_background(id)))
+        && app.session.is_enabled(COMMAND);
     if crate::crop_ui::blocks(app, COMMAND) {
         // Resolve the pending edit before selecting pixels or converting the Background.
-        return Some(if background_needs_selection {
+        let reason = if background_needs_selection {
             "commit or cancel the current crop, then choose Select > All or Layer > New > Layer from Background"
         } else {
             "commit or cancel the current crop first"
-        });
+        };
+        return Some(reason.into());
     }
     if crate::transform_tool::is_enabled(app, COMMAND) == Some(false) {
-        return Some(if crate::transform_tool::committing(app).is_some() {
+        let reason = if crate::transform_tool::committing(app).is_some() {
             "wait for the transform to finish"
         } else if background_needs_selection {
             "commit or cancel the current transform, then choose Select > All or Layer > New > Layer from Background"
         } else {
             "commit or cancel the current transform first"
-        });
+        };
+        return Some(reason.into());
     }
-    background_needs_selection.then_some("choose Select > All or Layer > New > Layer from Background")
+    layer_refusal.or_else(|| background_needs_selection.then(|| "choose Select > All or Layer > New > Layer from Background".into()))
 }
 
 /// Long side of the live preview's reduced copy, px: carving it takes milliseconds, so the
