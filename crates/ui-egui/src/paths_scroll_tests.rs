@@ -3,6 +3,7 @@
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_doc::vector::{NamedPath, Path, Subpath};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -12,11 +13,23 @@ fn harness(paths: usize, size: egui::Vec2, ppp: f32) -> Harness<'static, Box<Pho
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
-        for i in 0..paths {
-            let x = (i % 8) as i32 * 40;
+        // Seed saved paths for the list without rasterizing a selection for each row.
+        app.session
+            .edit("Paths fixture", |doc, _| {
+                doc.paths.extend((0..paths).map(|i| {
+                    let x = (i % 8) as f64 * 40.0;
+                    NamedPath {
+                        name: format!("Path {}", i + 1),
+                        path: Path::new(vec![Subpath::polygon(&[(x, 20.0), (x + 30.0, 20.0), (x + 30.0, 50.0), (x, 50.0)])]),
+                        psd_raw: None,
+                    }
+                }));
+                Ok(())
+            })
+            .unwrap();
+        if paths > 0 {
+            let x = ((paths - 1) % 8) as i32 * 40;
             app.run("select.rect", json!({"x": x, "y": 20, "width": 30, "height": 30})).unwrap();
-            app.run("select.toWorkPath", json!({"tolerance": 2})).unwrap();
-            app.run("path.rename", json!({"name": "work", "to": format!("Path {}", i + 1)})).unwrap();
         }
 
         crate::panel_docking::show_panel(&mut app, "paths", Some(true)).unwrap();
