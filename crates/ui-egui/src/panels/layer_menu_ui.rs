@@ -129,7 +129,7 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     // One frame entry, as in the reference (#17327): type and shape rows convert to a frame,
     // other rows make one from the layers.
     if !multi && matches!(l.content, LayerContent::Shape(_) | LayerContent::Text(_)) {
-        // No dialog from the row, so no ellipsis; the catalogs have the "…" form only.
+        // The measured row label has no ellipsis (#17327). Both menu routes still open the Add Frame to Layer dialog (#20040).
         v.push(Some((tl!("Convert to Frame…").trim_end_matches('…'), "layer.frame.convert")));
     } else {
         v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
