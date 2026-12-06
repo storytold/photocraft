@@ -101,6 +101,7 @@ fn change_find_steps_through_the_selected_layers_only() {
 fn a_saved_selection_does_not_widen_a_search_in_another_document() {
     let (mut s, [_, l2, _, l4, _, _]) = doc();
     select(&mut s, &[l2, l4]);
+    let original_selection = selection(&s);
     let p = |action: &str| json!({"find": "cat", "replace": "X", "action": action, "allLayers": false});
     assert_eq!(found(&s.execute(COMMAND, p("find")).unwrap()), Some(l2));
     // A second document whose layers carry the same ids, with only L2 selected.
@@ -111,6 +112,95 @@ fn a_saved_selection_does_not_widen_a_search_in_another_document() {
     let r = s.execute(COMMAND, p("changeAll")).unwrap();
     assert_eq!(r["count"].as_u64(), Some(1), "only the selected layer of this document: {r}");
     assert!(text(&s, l2).ends_with('X') && text(&s, l4).ends_with("cat"));
+    assert!(s.set_active(0));
+    assert_eq!(selection(&s), original_selection, "opening another document restores the old selection");
+}
+
+#[test]
+fn change_and_change_find_cannot_use_a_match_from_another_document() {
+    for action in ["change", "changeFind"] {
+        let (mut s, [_, l2, _, l4, _, _]) = doc();
+        let copy = (*s.active().unwrap().doc).clone();
+        let other = s.add_document(copy, None);
+        select(&mut s, &[l4]);
+        assert!(s.set_active(0));
+        select(&mut s, &[l2, l4]);
+        let p = |action: &str| json!({"find": "cat", "replace": "X", "action": action, "allLayers": false});
+        assert_eq!(found(&s.execute(COMMAND, p("find")).unwrap()), Some(l2));
+
+        assert!(s.set_active(other));
+        let steps = s.active().unwrap().history.past_len();
+        let r = s.execute(COMMAND, p(action)).unwrap();
+        assert!(r["changed"].is_null(), "{action}: {r}");
+        assert_eq!(text(&s, l2), "the black cat");
+        assert_eq!(text(&s, l4), "warp cat");
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+        if action == "changeFind" {
+            assert_eq!(found(&r), Some(l4), "the next search starts on this document's selected layer: {r}");
+        }
+    }
+}
+
+#[test]
+fn switching_documents_restores_selection_and_restarts_each_search_round() {
+    let (mut s, [_, l2, _, l4, _, _]) = doc();
+    let copy = (*s.active().unwrap().doc).clone();
+    let other = s.add_document(copy, None);
+    select(&mut s, &[l4]);
+    assert!(s.set_active(0));
+    select(&mut s, &[l2, l4]);
+    let original_selection = selection(&s);
+    let original_anchor = s.active().unwrap().layer_anchor;
+    let selected = json!({"find": "cat", "action": "find", "allLayers": false});
+    let all = json!({"find": "cat", "action": "find", "allLayers": true});
+    assert_eq!(found(&s.execute(COMMAND, selected.clone()).unwrap()), Some(l2));
+    assert_eq!(selection(&s), (Some(l2), vec![l2]));
+
+    assert!(s.set_active(other));
+    assert_eq!(selection(&s), (Some(l4), vec![l4]));
+    assert_eq!(found(&s.execute(COMMAND, all.clone()).unwrap()), Some(l4));
+
+    assert!(s.set_active(0));
+    assert_eq!(selection(&s), original_selection);
+    assert_eq!(s.active().unwrap().layer_anchor, original_anchor);
+    assert_eq!(found(&s.execute(COMMAND, selected).unwrap()), Some(l2));
+
+    // With identical query options, a cursor at the same layer ID in the other document
+    // must not skip the first match or impose that document's round origin.
+    assert!(s.set_active(other));
+    assert_eq!(found(&s.execute(COMMAND, all.clone()).unwrap()), Some(l4));
+    assert!(s.set_active(0));
+    select(&mut s, &[l4]);
+    assert_eq!(found(&s.execute(COMMAND, all).unwrap()), Some(l4));
+}
+
+#[test]
+fn change_all_ends_the_round_and_restores_the_saved_selection() {
+    let (mut s, [_, l2, _, l4, _, _]) = doc();
+    select(&mut s, &[l2, l4]);
+    let original = selection(&s);
+    let p = |action: &str| json!({"find": "cat", "replace": "X", "action": action, "allLayers": false});
+    assert_eq!(found(&s.execute(COMMAND, p("find")).unwrap()), Some(l2));
+    let r = s.execute(COMMAND, p("changeAll")).unwrap();
+    assert_eq!(r["count"].as_u64(), Some(2), "{r}");
+    assert_eq!(selection(&s), original);
+    assert!(s.edit_state.find_cursor.is_none());
+}
+
+#[test]
+fn switching_does_not_restore_a_selection_the_user_replaced() {
+    let (mut s, [_, l2, _, l4, _, l6]) = doc();
+    let copy = (*s.active().unwrap().doc).clone();
+    let other = s.add_document(copy, None);
+    assert!(s.set_active(0));
+    select(&mut s, &[l2, l4]);
+    let p = json!({"find": "cat", "action": "find", "allLayers": false});
+    assert_eq!(found(&s.execute(COMMAND, p).unwrap()), Some(l2));
+    select(&mut s, &[l6]);
+
+    assert!(s.set_active(other));
+    assert!(s.set_active(0));
+    assert_eq!(selection(&s), (Some(l6), vec![l6]));
 }
 
 #[test]

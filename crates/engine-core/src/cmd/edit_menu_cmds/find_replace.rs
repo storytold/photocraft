@@ -55,16 +55,6 @@ fn start_index(doc: &Document, layers: &[LayerId], active: Option<LayerId>) -> u
     walk.iter().skip(active_walk + 1).find_map(|(_, _, l)| layers.iter().position(|id| *id == l.id)).unwrap_or(0)
 }
 
-/// Ends a search: forgets the match and the round, and puts back the multi-selection a Find Next
-/// narrowed to its match layer.
-fn end_search(s: &mut Session) {
-    s.edit_state.find_cursor = None;
-    s.edit_state.find_start = None;
-    if let Some(saved) = s.edit_state.find_selection.take() {
-        let _ = s.restore_layer_selection(saved.active, &saved.selected, saved.anchor);
-    }
-}
-
 /// Takes the document's current revision as Find's own change, which keeps the saved multi-selection.
 fn own_revision(s: &mut Session) {
     let revision = s.active().map(|st| st.revision);
@@ -132,7 +122,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 layers.iter().filter_map(|id| Some((*id, find_matches(&text_of(&doc, *id)?, &find, case, whole)))).filter(|(_, m)| !m.is_empty()).collect();
             let count: usize = plan.iter().map(|(_, m)| m.len()).sum();
             if count == 0 {
-                end_search(s);
+                s.end_find_round();
                 return Ok(json!({"count": 0, "layers": 0}));
             }
             s.edit("Replace All Text", |doc, _| {
@@ -147,7 +137,8 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Ok(())
             })?;
-            end_search(s);
+            own_revision(s);
+            s.end_find_round();
             Ok(json!({"count": count, "layers": plan.len()}))
         }
         "find" | "change" | "changeFind" => {
@@ -247,7 +238,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
             }
-            end_search(s);
+            s.end_find_round();
             Ok(json!({"found": null, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b}))}))
         }
         other => Err(bad(cmd, format!("unknown action `{other}` (find|change|changeFind|changeAll)"))),
