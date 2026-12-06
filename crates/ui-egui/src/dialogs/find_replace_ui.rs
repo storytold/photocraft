@@ -5,6 +5,7 @@ use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, EditResponse, LeastWidth, Props as _, Show as _, clicked};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use craft::ui::text::TextField;
 use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_engine::edit_menu_cmds::{BlockedTextLayer, FIND_REPLACE_MAX_CHARS, FindCursor, FindReplaceWarning, find_replace_warning};
@@ -849,7 +850,11 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
 fn wrap_tab(ctx: &egui::Context, window: &mut Open, stops: &[egui::Id], field_focused: bool, find_focused: bool) {
     let now = ctx.memory(|memory| memory.focused());
     let last = stops.last().copied();
-    let left = !field_focused && now.is_some_and(|id| !stops.contains(&id)) && !ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_click());
+    // Focus that went into a popup over the window (a field's edit menu, #18268) is no Tab out: the popup gives it back
+    // to the field when a pick or Escape closes it. `any_open` reads last pass's layers; `focus_came_with_open` covers
+    // the pass a menu first shows with its row focused.
+    let in_popup = overlay::any_open(ctx, OpenFilter::Keys) || focus::focus_came_with_open(ctx);
+    let left = !field_focused && !in_popup && now.is_some_and(|id| !stops.contains(&id)) && !ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_click());
     let mut now_end = if find_focused {
         Some(TabEnd::First)
     } else if now.is_some() && now == last {
