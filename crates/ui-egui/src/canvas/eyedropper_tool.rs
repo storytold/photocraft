@@ -179,8 +179,11 @@ impl<'a> PcEyedropper<'a> {
         let window_color = Rc::new(Cell::new(None));
         let window = Rc::clone(&window_color);
         let sample = move |at: [f64; 2], size: SampleSize, source: SampleSource| {
-            // Off the image outside the image area, the window as drawn (#11755), so the ring shows it too.
-            if let Some(c) = window.take() {
+            // Off the image outside the image area, the window as drawn (#11755), so the ring shows it too. `at` is
+            // the point after the drag's auto-scroll step, which decides whether the pointer is off the image.
+            if let Some(c) = window.take()
+                && scope.with_app(|app| measures_window(app, at, source))
+            {
                 sampled_native.set(None);
                 return Some(c);
             }
@@ -240,20 +243,20 @@ impl<'a> PcEyedropper<'a> {
         eyedropper && !inside
     }
 
-    /// The colour the window shows at `pointer` while it is off the image and outside the image area (#11755): the
-    /// last grabbed frame's pixel there. Each call asks for a newer frame, which arrives in a later pass, so the first
-    /// call of a gesture finds none, and the sample follows the window as it changes.
-    /// A pick from a targeted layer mask is not measured there, nor is a drag off an inactive document's image
-    /// (#17719): both keep picking nothing, as the sample function does inside the image area.
+    /// The colour the window shows at `pointer` while it is off the image and outside the image area (#11755), through
+    /// the view as it is now ([`measures_window`]).
     fn sample_window(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> Option<Srgba> {
         let at = cx.space()?.view.to_doc(pointer.pos);
-        let measured = self.scope.with_app(|app| {
-            let source = app.ui.tool_options.eyedropper.source;
-            sampling::off_image(app, [at.x, at.y]) && !sampling::has_inactive_source(app) && !sampling::samples_mask(app, source)
-        });
-        if !measured {
+        if !self.scope.with_app(|app| measures_window(app, [at.x, at.y], app.ui.tool_options.eyedropper.source)) {
             return None;
         }
+        self.window_pixel(pointer, cx)
+    }
+
+    /// The colour the window shows at `pointer`: the last grabbed frame's pixel there. Each call asks for a newer
+    /// frame, which arrives in a later pass, so the first call of a gesture finds none, and the sample follows the
+    /// window as it changes.
+    fn window_pixel(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> Option<Srgba> {
         let windows = WindowHost::of(self.scope.ctx());
         let viewport = windows.current();
         let facts = windows.screenshot_facts(viewport)?;
@@ -404,6 +407,13 @@ fn shift_click(app: &mut PhotocraftApp, x: f64, y: f64, alt: bool) {
     }
 }
 
+/// Whether a sample at document point `at` outside the image area takes the window's colour (#11755): off the image
+/// only, and not for a pick from a targeted layer mask nor a drag off an inactive document's image (#17719), which
+/// both keep picking nothing, as the sample function does inside the image area.
+fn measures_window(app: &PhotocraftApp, at: [f64; 2], source: SampleSource) -> bool {
+    sampling::off_image(app, at) && !sampling::has_inactive_source(app) && !sampling::samples_mask(app, source)
+}
+
 /// The colour of `frame` (the window's pixels at `pixels_per_point`) under the window point `at`.
 fn frame_pixel(frame: &egui::ColorImage, pixels_per_point: f32, at: egui::Pos2) -> Option<Srgba> {
     let [w, h] = frame.size;
@@ -481,7 +491,9 @@ impl CanvasTool for PcEyedropper<'_> {
         }
         let window = self.arm_pasteboard(pointer, cx);
         self.native.set(None);
-        let shown = if window { self.sample_window(pointer, cx) } else { None };
+        // The sample function decides whether it is taken: the drag scrolls a step first, which can move the pointer
+        // off the image.
+        let shown = if window { self.window_pixel(pointer, cx) } else { None };
         self.window_color.set(shown);
         self.inner.drag(pointer, cx);
         self.window_color.set(None);

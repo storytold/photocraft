@@ -149,3 +149,36 @@ fn an_alt_drag_outside_the_image_area_reads_no_window_colour() {
     assert_eq!(rgb(app.session.tools.background), RED, "the press took the image for the background, and nothing after it");
     assert_eq!(foreground(&app), BLUE);
 }
+
+/// A drag that leaves the image area with the image still under the pointer scrolls a step first, which takes the
+/// pointer off the image: that point decides, so the foreground takes the window's colour there.
+#[test]
+fn a_drag_the_scroll_takes_off_the_image_takes_the_window_colour() {
+    let mut app = app();
+    // Overscroll lets the view pan the image's edge past the image area, under the scroll bar.
+    app.session.prefs.edit(|prefs| prefs.tools.overscroll = true);
+    crate::canvas::testing::shown(&mut app);
+    let view = crate::canvas::testing::view(&app).expect("the canvas shows the document");
+    let bar = view.rect.right_center() - egui::vec2(3.0, 0.0);
+    // Pan so the image's last column lies under the scroll bar, at the point the pointer will reach (a whole number of
+    // pixels, as the view shows its centre on the pixel grid).
+    let shift = 399.0 - doc_at(&app, bar)[0];
+    if let Some(i) = app.session.active_index() {
+        let v = &mut app.ui.views[i];
+        v.center[0] += shift as f32;
+        v.clear_pending();
+    }
+    crate::canvas::testing::shown(&mut app);
+    let before = doc_at(&app, bar);
+    assert!(before[0] < 400.0, "the image is under the pointer before the drag scrolls: {before:?}");
+    let press = doc_at(&app, bar - egui::vec2(60.0, 0.0));
+    crate::canvas::testing::press(&mut app, press, Modifiers::NONE);
+    assert_eq!(foreground(&app), RED, "the press samples the image");
+    window_frame(&mut app, egui::Color32::from_rgb(123, 83, 83));
+    move_screen(&mut app, bar, Modifiers::NONE);
+    // The move's own pass takes the colour; a later pass would sample the scrolled view anew.
+    let taken = foreground(&app);
+    crate::canvas::testing::shown(&mut app);
+    assert!(doc_at(&app, bar)[0] >= 400.0, "the drag scrolled the image out from under the pointer");
+    assert_eq!(taken, [123, 83, 83], "the move takes the window's colour at the point after the scroll");
+}
