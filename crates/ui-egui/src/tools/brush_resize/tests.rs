@@ -127,7 +127,15 @@ fn rows() -> Vec<Row> {
     use PointerButton::{Primary, Secondary};
     let mut rows = Vec::new();
     // Control+Alt with the primary button resizes every brush tool and Quick Selection.
-    let resizing: Vec<Tool> = Tool::ALL.into_iter().filter(|t| PaintResize::takes(&app(*t), Primary, mods_of(ctrl_alt()))).collect();
+    // The eligibility check only reads the tool and its default options. Each gesture below still gets a fresh app.
+    let mut probe = app(Tool::Move);
+    let resizing: Vec<Tool> = Tool::ALL
+        .into_iter()
+        .filter(|&tool| {
+            probe.ui.tool = tool;
+            PaintResize::takes(&probe, Primary, mods_of(ctrl_alt()))
+        })
+        .collect();
     assert!(resizing.len() > 10 && resizing.contains(&Tool::Brush) && resizing.contains(&Tool::Eraser) && resizing.contains(&Tool::CloneStamp));
     assert!(resizing.contains(&Tool::QuickSelection) && resizing.contains(&Tool::Pencil) && resizing.contains(&Tool::BackgroundEraser));
     for tool in resizing {
