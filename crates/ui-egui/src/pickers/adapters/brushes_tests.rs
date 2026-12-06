@@ -44,6 +44,97 @@ fn preset(name: &str, group: &str, folder: &[&str]) -> BrushPreset {
 }
 
 #[test]
+fn new_brush_position_is_after_selected_item_at_group_end_or_at_ungrouped_root_end() {
+    use crate::pickers::browser::selection::{BrowserSelection, SelectionTarget};
+    use crate::pickers::adapters::brush_engine_adapter::new_preset_destination;
+
+    let presets = vec![
+        preset("Pen A", "Pens", &[]),
+        preset("Ink", "Pens", &["Fine"]),
+        preset("Pen B", "Pens", &[]),
+        preset("Marker", "Markers", &[]),
+        preset("Loose", "", &[]),
+        preset("Loose 2", "", &[]),
+    ];
+    let mut state = crate::pickers::state::PresetUi::default();
+    let projection = project_brush_browser(&presets, &mut state, "brushes");
+
+    let group_selection = BrowserSelection { targets: vec![SelectionTarget::Group(root_group_key("Pens"))], ..Default::default() };
+    assert_eq!(new_preset_destination(&presets, &mut state, "brushes", Some(&group_selection)), ("Pens".into(), Vec::new(), 3));
+
+    let ink = presets.iter().find(|preset| preset.name == "Ink").expect("selected brush");
+    let folder = projection.containers.values().find(|container| container.engine_group == "Pens" && container.folder == vec!["Fine".to_owned()])
+        .expect("selected brush folder");
+    let brush_selection = BrowserSelection {
+        targets: vec![SelectionTarget::Item { group: folder.key.clone(), path: Vec::new(), key: ink.name.clone() }],
+        ..Default::default()
+    };
+    assert_eq!(new_preset_destination(&presets, &mut state, "brushes", Some(&brush_selection)), ("Pens".into(), vec!["Fine".into()], 2));
+
+    assert_eq!(new_preset_destination(&presets, &mut state, "brushes", None), (String::new(), Vec::new(), 2));
+}
+
+#[test]
+fn creating_from_each_brush_selection_context_uses_the_computed_position() {
+    use crate::pickers::browser::selection::{BrowserSelection, SelectionTarget};
+
+    let presets = vec![
+        preset("Pen A", "Pens", &[]),
+        preset("Ink", "Pens", &["Fine"]),
+        preset("Pen B", "Pens", &[]),
+        preset("Marker", "Markers", &[]),
+        preset("Loose", "", &[]),
+        preset("Loose 2", "", &[]),
+    ];
+    let mut group_state = crate::pickers::state::PresetUi::default();
+    let group_projection = project_brush_browser(&presets, &mut group_state, "brushes");
+    let fine = group_projection.containers.values().find(|container| container.engine_group == "Pens" && container.folder == vec!["Fine".to_owned()])
+        .expect("Fine folder");
+
+    let cases = [
+        (
+            "selected group",
+            Some(BrowserSelection { targets: vec![SelectionTarget::Group(root_group_key("Pens"))], ..Default::default() }),
+            "Pens",
+            Vec::new(),
+        ),
+        (
+            "selected brush",
+            Some(BrowserSelection {
+                targets: vec![SelectionTarget::Item { group: fine.key.clone(), path: Vec::new(), key: "Ink".into() }],
+                ..Default::default()
+            }),
+            "Pens",
+            vec!["Fine".to_owned()],
+        ),
+        ("nothing selected", None, "", Vec::new()),
+    ];
+
+    for (context, selection, group, folder) in cases {
+        let mut app = crate::PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.tools.presets = presets.clone();
+        if let Some(selection) = selection {
+            app.ui.presets_ui.browser_selection_snapshot.insert("brushes".into(), selection);
+        }
+        crate::brush_preset_dialog::open(&mut app, None);
+        let fields = app.ui.dialogs.last().map(|dialog| dialog.fields.clone()).expect("new brush preview dialog");
+        assert_eq!(fields.get("__insertGroup").and_then(serde_json::Value::as_str), Some(group), "{context}");
+        assert_eq!(fields.get("__insertFolder").and_then(serde_json::Value::as_array).map(|parts| parts.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>()),
+            Some(folder.iter().map(String::as_str).collect()), "{context}");
+        let new_name = fields.get("name").and_then(serde_json::Value::as_str).expect("suggested brush name").to_owned();
+        crate::brush_preset_dialog::confirm(&mut app, &fields).expect("save and move the new brush");
+
+        let actual = app.session.tools.presets.iter().filter(|preset| preset.group == group).map(|preset| preset.name.clone()).collect::<Vec<_>>();
+        let expected = match context {
+            "selected group" => vec!["Pen A".into(), "Ink".into(), "Pen B".into(), new_name],
+            "selected brush" => vec!["Pen A".into(), "Ink".into(), new_name, "Pen B".into()],
+            _ => vec!["Loose".into(), "Loose 2".into(), new_name],
+        };
+        assert_eq!(actual, expected, "{context}");
+    }
+}
+
+#[test]
 fn folders_project_as_shared_group_views_and_items_keep_name_keys() {
     let presets = vec![preset("Ink", "Pens", &["Fine"]), preset("Marker", "Pens", &["Fine"]), preset("Pencil", "Pens", &[])];
     let mut state = crate::pickers::state::PresetUi::default();
