@@ -268,7 +268,7 @@ fn invoke_shell_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     // Save for Web's dialog would export the committed document, not the open Free Transform (#6737).
     if id == crate::transform_tool::SAVE_FOR_WEB
-        && let Some(r) = crate::transform_tool::intercept(app, id)
+        && let Some(r) = crate::transform_tool::intercept(app, id, params)
     {
         return Some(r);
     }
