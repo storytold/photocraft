@@ -376,7 +376,7 @@ fn execute(program: &Path, cwd: &Path, args: &[String], progress: ToolProgress, 
         let stderr = read_output(child.stderr().take().ok_or_else(|| other("Missing tool stderr"))?, progress, ctx)?;
         loop {
             ctx.check()?;
-            if let Some(status) = child.try_wait().map_err(other)? {
+            if let Some(status) = child.inner_mut().try_wait().map_err(other)? {
                 ctx.check()?;
                 if status.success() {
                     return Ok(());
@@ -392,11 +392,9 @@ fn execute(program: &Path, cwd: &Path, args: &[String], progress: ToolProgress, 
             std::thread::sleep(Duration::from_millis(80));
         }
     })();
-    if result.is_err() {
-        let _ = child.start_kill();
-        // The wrapper signals the entire group. Reap the tool itself without waiting for
-        // another Windows job notification after try_wait may have consumed the last one.
-        let _ = child.inner_mut().wait();
-    }
+    // The detached readers drain independently. Signal the entire group even on success
+    // so descendants cannot keep the pipes open. Wait only for the direct child.
+    let _ = child.start_kill();
+    let _ = child.inner_mut().wait();
     result
 }
