@@ -240,6 +240,11 @@ fn shell_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
     Some(match req.method.as_str() {
         "ui.set" => ui_set(app, ctx, p),
         "ui.window.open" => {
+            // A modal dialog acts on the document it opened for: switching documents under it would apply its
+            // result to the wrong one (#13165).
+            if app.dialog_open() {
+                return Some(err("ui.window.open is unavailable while a modal dialog is open; close the dialog first"));
+            }
             if let Some(d) = u64_param(p, "document")
                 && !app.session.set_active(d as usize)
             {
