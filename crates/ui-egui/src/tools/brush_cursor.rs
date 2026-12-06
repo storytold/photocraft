@@ -32,10 +32,23 @@ pub(crate) struct TipKey {
     flip_y: bool,
     /// The size of a plain round tip, 0 for a traced one.
     size: f32,
+    sampled: Option<SampledCursorKey>,
+}
+
+/// Only the mixed-parity nominal cursor can change registration; keep its eligibility in the
+/// cache without keying every traced outline by size or rebuilding it on pointer moves.
+#[derive(Clone, PartialEq)]
+struct SampledCursorKey {
+    format: Option<photocraft_color::PixelFormat>,
+    native: bool,
+    aliased: bool,
+    dual: bool,
+    active_shape_dynamics: bool,
+    pressure_size: bool,
 }
 
 impl TipKey {
-    fn of(b: &BrushSettings) -> Self {
+    fn of(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Self {
         Self {
             tip: (*b.tip).clone(),
             angle: b.angle,
@@ -44,6 +57,14 @@ impl TipKey {
             flip_x: b.flip_x,
             flip_y: b.flip_y,
             size: if is_plain(b) { b.size } else { 0.0 },
+            sampled: b.tip.bitmap().filter(|t| t.is_valid() && t.width % 2 != t.height % 2).map(|t| SampledCursorKey {
+                format,
+                native: b.size.is_finite() && b.size.min(photocraft_paint::brush::MAX_BRUSH_SIZE) >= t.width.max(t.height) as f32,
+                aliased: b.aliased,
+                dual: b.dual_brush.enabled,
+                active_shape_dynamics: b.shape_dynamics.is_active(),
+                pressure_size: b.pressure_size,
+            }),
         }
     }
 }
@@ -69,7 +90,9 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
         return;
     }
     let brush = &app.session.tools.brush;
-    let key = TipKey::of(brush);
+    let mixed = brush.tip.bitmap().is_some_and(|t| t.width % 2 != t.height % 2);
+    let format = if mixed { paint_format(app) } else { None };
+    let key = TipKey::of(brush, format);
     let size = f64::from(brush.size);
     if let Some((held, tip)) = &mut app.brush_tip
         && *held == key
@@ -77,16 +100,42 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
         tip.diameter = size;
         return;
     }
-    let tip = build(brush);
+    let tip = build(brush, format);
     app.brush_tip = Some((key, tip));
 }
 
+/// Only regular Brush/Eraser strokes use the format-aware renderer path corrected by #19071.
+/// Read the actual target (a mask/channel can differ from the document's depth), without cloning
+/// or materializing it. Other tools and Erase to History retain their existing cursor.
+fn paint_format(app: &PhotocraftApp) -> Option<photocraft_color::PixelFormat> {
+    if !matches!(app.ui.tool, Tool::Brush | Tool::Eraser) {
+        return None;
+    }
+    let alt = craft::ui::runtime::pointer::mods(app.ctx()).alt || app.ui.shell.latched.alt;
+    if crate::eraser_ui::drag_tool(app, app.ui.tool, alt) != app.ui.tool {
+        return None;
+    }
+    let st = app.session.active()?;
+    let params = serde_json::json!({"target": crate::canvas::paint_target(app)});
+    photocraft_engine::channel_cmds::read_target_surface(&st.doc, st.active_layer, &params).ok().map(|surface| surface.format())
+}
+
 /// The tip of `brush`: two circles for a plain round tip, else the engine's traced outlines.
-fn build(brush: &BrushSettings) -> BrushTip {
+fn build(brush: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> BrushTip {
     let size = f64::from(brush.size);
     if !is_plain(brush)
-        && let (Some(normal), Some(full)) = (photocraft_paint::outline::tip_outline(brush, false), photocraft_paint::outline::tip_outline(brush, true))
+        && let (Some(mut normal), Some(mut full)) = (photocraft_paint::outline::tip_outline(brush, false), photocraft_paint::outline::tip_outline(brush, true))
     {
+        if let Some(offset) = photocraft_paint::outline::sampled_cursor_offset(brush, format) {
+            for point in normal.iter_mut().chain(full.iter_mut()).flatten() {
+                // Keep an already-correct even axis bit-exact, including signed zero.
+                for (value, delta) in point.iter_mut().zip(offset) {
+                    if delta != 0.0 {
+                        *value += delta;
+                    }
+                }
+            }
+        }
         return BrushTip::new(size, BrushTipOutline::traced(TipRings::new(normal), TipRings::new(full)));
     }
     // The reference application's rings for a round tip of radius r and hardness h, fitted to its measured widths
@@ -373,6 +422,10 @@ mod brush_ring_backdrop_tests;
 #[cfg(test)]
 #[path = "../canvas/eraser_block_caps_lock_cursor_tests.rs"]
 mod eraser_block_caps_lock_cursor_tests;
+
+#[cfg(test)]
+#[path = "sampled_cursor_hotspot_tests.rs"]
+mod sampled_cursor_hotspot_tests;
 
 #[cfg(test)]
 #[path = "../canvas/brush_tip_outline_tests.rs"]

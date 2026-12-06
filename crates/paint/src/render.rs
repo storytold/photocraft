@@ -314,6 +314,38 @@ pub(crate) fn rect_around(d: &Dab, reach: f32) -> Rect {
     Rect::new(cx.saturating_sub(rr), cy.saturating_sub(rr), cx.saturating_add(rr).saturating_add(1), cy.saturating_add(rr).saturating_add(1))
 }
 
+/// Shared renderer eligibility; cursor metadata must not guess a different painted path.
+pub(crate) fn sampled_pixel_hotspot_applies(
+    b: &BrushSettings,
+    binary: bool,
+    dimensions: Option<(usize, usize)>,
+    d: &Dab,
+    dual: bool,
+    pixel_hotspot: bool,
+) -> bool {
+    // Only binary, static native/enlarged primary tips were measured. Pressure and effectful
+    // Shape Dynamics keep the legacy mapping as size or pose changes; an enabled but inert
+    // section remains static. The cursor shares this eligibility.
+    pixel_hotspot
+        && binary
+        && !dual
+        && !b.dual_brush.enabled
+        && !b.aliased
+        && d.angle == 0.0
+        && d.roundness == 1.0
+        && !d.flip_x
+        && !d.flip_y
+        && d.proj_scale >= 0.999
+        && !b.pressure_size
+        && !b.shape_dynamics.is_active()
+        && dimensions.is_some_and(|(w, h)| 2.0 * d.radius >= w.max(h) as f32)
+}
+
+/// Source edge-space coordinates of the centre texel, independently on each axis.
+pub(crate) fn sampled_pixel_hotspot(width: f32, height: f32) -> (f32, f32) {
+    ((width * 0.5).floor() + 0.5, (height * 0.5).floor() + 0.5)
+}
+
 impl BrushContext {
     /// This context for a target of `fmt`: a 32-bit RGB or Grayscale target gets the smaller
     /// aliased round tip the reference paints there (#17560). Only measured 8/16-bit painting
@@ -343,40 +375,13 @@ impl BrushContext {
     }
 
     fn uses_pixel_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> bool {
-        // Only binary, untransformed native/enlarged primary tips were measured. Keep grey,
-        // transformed, jittered, dual and reduced-size mip sampling on their existing mapping.
-        let b = &self.brush;
-        let sd = &b.shape_dynamics;
-        self.pixel_hotspot
-            && m.binary
-            && !dual
-            && !b.dual_brush.enabled
-            && !b.aliased
-            && !b.pressure_size
-            && d.angle == 0.0
-            && d.roundness == 1.0
-            && !d.flip_x
-            && !d.flip_y
-            && d.proj_scale >= 0.999
-            // Eligibility belongs to the stroke, not an accidentally axis-aligned dab. Otherwise
-            // Direction or flip jitter switches between anchors by half a scaled source pixel.
-            && (!sd.enabled
-                || (sd.size.control == crate::Control::Off
-                    && sd.size.jitter == 0.0
-                    && sd.angle.control == crate::Control::Off
-                    && sd.angle.jitter == 0.0
-                    && sd.roundness.control == crate::Control::Off
-                    && sd.roundness.jitter == 0.0
-                    && !sd.flip_x_jitter
-                    && !sd.flip_y_jitter
-                    && !sd.brush_projection))
-            && m.levels.first().is_some_and(|(w, h, _)| 2.0 * d.radius >= *w.max(h) as f32)
+        sampled_pixel_hotspot_applies(&self.brush, m.binary, m.levels.first().map(|(w, h, _)| (*w, *h)), d, dual, self.pixel_hotspot)
     }
 
     fn sampled_hotspot(&self, m: &Mips, d: &Dab, dual: bool) -> (f32, f32) {
         let (w, h, _) = &m.levels[0];
         let (x, y) = (*w as f32 * 0.5, *h as f32 * 0.5);
-        if self.uses_pixel_hotspot(m, d, dual) { (x.floor() + 0.5, y.floor() + 0.5) } else { (x, y) }
+        if self.uses_pixel_hotspot(m, d, dual) { sampled_pixel_hotspot(*w as f32, *h as f32) } else { (x, y) }
     }
 
     /// The hardness the Wet Edges profile follows: #17316 measured a plain round brush at full flow and opacity,
