@@ -1,9 +1,9 @@
 //! ⌘ (Ctrl on Windows) with a selection tool outside the selection, or with none, hands the press to the temporary
 //! Move tool, so the pointer is the Move tool's cursor; ⌘+Alt the move-duplicate cursor the selection shows inside
-//! (#19882). Inside the selection ⌘ keeps the tool's own cursor for it, and releasing ⌘ brings the tool's cursor back.
+//! (#19882). Inside the selection ⌘ keeps the scissors, and releasing ⌘ brings the tool's cursor back.
 //! Driven through real egui input on the real canvas; the assertions read the cursor the tool asked the tool host for.
 
-use craft::behavior::Cursor;
+use craft::behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
 use egui::Modifiers;
 use egui_kittest::Harness;
 use serde_json::json;
@@ -70,13 +70,16 @@ fn command_outside_the_selection_shows_the_move_tools_cursor_and_inside_the_tool
         let mut h = selected(tool);
         let duplicate = cursor_at(&mut h, 100.0, 100.0, Modifiers::COMMAND | Modifiers::ALT);
         let inside = cursor_at(&mut h, 100.0, 100.0, Modifiers::COMMAND);
-        assert_ne!(inside, mover, "{tool:?}, ⌘ inside: the tool's cursor for ⌘ stays");
+        assert_ne!(inside, mover, "{tool:?}, ⌘ inside: not the Move tool's cursor");
         let [own, cmd, cmd_shift, cmd_alt, released] = cursors(&mut h, 300.0, 220.0);
         assert_ne!(own, mover, "{tool:?}: without ⌘ the tool's own cursor");
         assert_eq!(cmd, mover, "{tool:?}, ⌘ outside: the Move tool's cursor");
         assert_eq!(cmd_shift, mover, "{tool:?}, ⌘+Shift outside: the Move tool's cursor");
+        // The Magnetic Lasso has no selection cursors inside yet (its own item, not this one), so only the others show
+        // the scissors and the move-duplicate cursor there.
         if tool != Tool::MagneticLasso {
-            // The Magnetic Lasso has no selection cursors inside yet; the others show the move-duplicate cursor there.
+            let scissors = Some(Cursor::from(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors)));
+            assert_eq!(inside, scissors, "{tool:?}, ⌘ inside: the scissors stay");
             assert_eq!(cmd_alt, duplicate, "{tool:?}, ⌘+Alt outside: the move-duplicate cursor shown inside");
         }
         assert_ne!(cmd_alt, mover, "{tool:?}, ⌘+Alt outside duplicates rather than moves");
