@@ -49,3 +49,20 @@ fn none_is_greyed_when_everything_is_already_off() {
     menu(&mut app, &ctx, "view.show.selectionEdges", json!({"show": true})).unwrap();
     assert_eq!(view_cmds::is_enabled(&app, "view.show.none"), Some(true));
 }
+
+#[test]
+fn none_turns_artboard_names_off_and_all_turns_them_back_on() {
+    let (mut app, ctx) = app();
+    menu(&mut app, &ctx, "view.show.all", json!({})).unwrap();
+    assert_eq!(view_cmds::checked(&app, "view.show.artboardNames"), Some(true));
+
+    menu(&mut app, &ctx, "view.show.none", json!({})).unwrap();
+    assert_eq!(view_cmds::checked(&app, "view.show.artboardNames"), Some(false), "None clears Artboard Names too");
+    assert_eq!(view_cmds::is_enabled(&app, "view.show.none"), Some(false));
+
+    app.session.prefs.edit(|prefs| prefs.artboard_names_hidden = false);
+    assert_eq!(view_cmds::is_enabled(&app, "view.show.none"), Some(true), "a shown Artboard Names leaves None something to clear");
+
+    menu(&mut app, &ctx, "view.show.all", json!({})).unwrap();
+    assert_eq!(view_cmds::checked(&app, "view.show.artboardNames"), Some(true));
+}

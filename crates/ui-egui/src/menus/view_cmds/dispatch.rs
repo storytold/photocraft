@@ -130,7 +130,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
     })
 }
 
-/// Whether every View › Show flag is already off (including Grid and Guides in `extras`).
+/// Whether every View › Show flag is already off (including Grid and Guides in `extras`, and Artboard Names).
 fn show_all_off(app: &PhotocraftApp) -> bool {
     let mut show = app.ui.view.show;
     let show_off = [
@@ -150,7 +150,7 @@ fn show_all_off(app: &PhotocraftApp) -> bool {
     ]
     .iter()
     .all(|k| show_slot(&mut show, k).is_none_or(|b| !*b));
-    show_off && !app.ui.extras.grid && !app.ui.extras.guides
+    show_off && !app.ui.extras.grid && !app.ui.extras.guides && app.session.prefs().artboard_names_hidden
 }
 
 /// A full screen mode with no document left (the last one closed) goes back to Standard Screen
@@ -404,6 +404,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
             };
             app.ui.extras.grid = false;
             app.ui.extras.guides = false;
+            app.session.prefs.edit(|prefs| prefs.artboard_names_hidden = true);
             return Ok(json!(true));
         }
         let slot = show_slot(&mut o.show, k).ok_or("unknown Show item")?;
