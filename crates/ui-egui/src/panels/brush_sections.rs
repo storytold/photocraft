@@ -182,9 +182,14 @@ impl Pane<'_> {
     /// The Hardness row over the stored `hardness`. It applies to a computed round tip only: with a sampled tip it is
     /// disabled, its field is empty and its slider has no thumb, and the stored hardness is kept for a round tip picked
     /// later.
-    fn hardness(&mut self, ui: &mut Ui, hardness: &mut f32, reset: f32, round: bool) {
+    fn hardness(&mut self, ui: &mut Ui, hardness: &mut f32, reset: f32, tip: &TipShape) {
+        // Exhaustive, so a new tip kind must say whether Hardness applies to it rather than being blanked by default.
+        let sampled = match tip {
+            TipShape::Round => false,
+            TipShape::Sampled(_) | TipShape::Stored(_) => true,
+        };
         let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
-        let edit = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, round).blank_when_disabled().show(ui);
+        let edit = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
         if self.out.note(&edit) {
             *hardness = AMOUNT.store(shown);
         }
@@ -388,7 +393,7 @@ impl Pane<'_> {
             b.angle = tip.degrees as f32;
             b.roundness = tip.roundness as f32;
         }
-        self.hardness(ui, &mut b.hardness, d.hardness, matches!(*b.tip, TipShape::Round));
+        self.hardness(ui, &mut b.hardness, d.hardness, &b.tip);
         self.spacing(ui, b, d.spacing);
     }
 
