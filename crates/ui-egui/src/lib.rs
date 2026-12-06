@@ -96,6 +96,7 @@ mod app;
 mod input;
 mod prefs;
 mod services;
+mod smart_objects_edit_contents_hint;
 #[cfg(not(target_arch = "wasm32"))]
 mod smart_svg_ui;
 #[cfg(target_arch = "wasm32")]
@@ -818,6 +819,8 @@ mod patch_shift_constrain_tests;
 mod paths_scroll_tests;
 #[cfg(test)]
 mod pencil_pressure_toggles_tests;
+#[cfg(test)]
+mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
 
