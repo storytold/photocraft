@@ -163,6 +163,12 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                     // degraded on import (a damaged channel, a substituted profile) is a warning
                     // on the merge, as it is for a PDF page — not silent.
                     let result = photocraft_io::import_with_options(&file_name(file), &bytes, &photocraft_io::ImportOptions::default()).map_err(|e| bad_input(cmd, file, e))?;
+                    // An auxiliary import must refuse a stand-in picture (an Affinity file whose
+                    // native data could not be read): writing the preview as a successful page
+                    // would pass a thumbnail off as the document.
+                    if result.preview_only {
+                        return Err(bad_input(cmd, file, "only this file's embedded preview could be read; open it with File › Open to see the warning, or export it from its editor before using it here".to_string()));
+                    }
                     warnings.extend(result.warnings.iter().map(|w| format!("{}: {w}", file_name(file))));
                     let doc = result.document;
                     let dpi = doc.resolution_dpi.max(1.0);
