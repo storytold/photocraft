@@ -557,10 +557,28 @@ impl CanvasTool for PaintTool<'_> {
         });
     }
 
-    fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         let Self { scope, state } = self;
         scope.with_app(|app| {
-            drop_stroke(app, state);
+            // Escape during a mouse Brush stroke keeps it (#17608): commit as if the button were released there. Pen
+            // strokes and Airbrush (Build-up) were not measured and Mixer Brush keeps its discard, as do the other
+            // cancel reasons.
+            let keep_brush = reason == CancelReason::Escape
+                && app.stylus.feed.get().is_none()
+                && !app.session.tools.brush.build_up
+                && state.stroke.as_ref().is_some_and(|s| s.tool == Tool::Brush);
+            if keep_brush {
+                // As `release` ends it. A Brush ⇧-click already holds its connecting point in the stroke's points
+                // (`background_connection` is only the Background Eraser's), and the live stroke stays for `finish`,
+                // whose commit reads its seed.
+                state.background_connection = None;
+                if let Some(stroke) = state.stroke.take() {
+                    super::strokes::finish(app, stroke);
+                    app.trail = None;
+                }
+            } else {
+                drop_stroke(app, state);
+            }
             state.bucket = None;
             with_resize(app, |r, app| r.cancel(app, cx));
             // A cancelled right-press (Escape) ends the HUD whoever opened it; the held button's release is then no gesture.
@@ -668,3 +686,7 @@ mod paint_tool_shift_drag_no_connect_tests;
 #[cfg(test)]
 #[path = "color_hud_pasteboard_tests.rs"]
 mod color_hud_pasteboard_tests;
+
+#[cfg(test)]
+#[path = "brush_escape_keeps_stroke_tests.rs"]
+mod brush_escape_keeps_stroke_tests;
