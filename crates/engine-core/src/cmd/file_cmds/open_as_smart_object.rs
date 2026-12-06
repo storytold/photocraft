@@ -6,7 +6,7 @@
 //! snapshot already shows it.
 
 use super::open::import_result_for_open;
-use super::paths::{file_name, read_file, stem, untitled_name};
+use super::paths::{absolute_path, file_name, read_file, stem, untitled_name};
 use super::{Affine, Arc, Document, Layer, LayerContent, Result, Session, SmartObject, SmartSource, Value, flattened_checked, json, str_param};
 use crate::color_cmds::ColorExt;
 use crate::layer_place::Place;
@@ -73,6 +73,8 @@ fn apply(
     // Embedded (not linked): the original file name keeps its extension, so Edit Contents opens it.
     let source = SmartSource::Embedded { file_name: file.to_string(), bytes };
     let so = SmartObject::new(source, Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }, Some(pixels));
+    // Edit Contents resolves the contents' relative links against the file they came from (#12239).
+    s.smart_origins.push((so.contents_id, absolute_path(path)));
     let layer = Layer::new(layer_name, LayerContent::Smart(so));
     let layer_id = layer.id;
     crate::layer_place::insert_new(&mut doc, None, layer, Place::AutoEditable);

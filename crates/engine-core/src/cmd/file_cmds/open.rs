@@ -587,11 +587,18 @@ pub(crate) struct Prepared {
     pub(super) frame: Option<LayerId>,
     /// The place was centred on the selection, which it removes in the same step.
     pub(super) deselect: bool,
+    /// The file an embedded place read, as an absolute path: Edit Contents resolves the
+    /// contents' relative links against it (#12239).
+    pub(super) origin: Option<String>,
 }
 
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
-    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, deselect } = p;
+    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, deselect, origin } = p;
+    if let (Some(origin), LayerContent::Smart(object)) = (origin, &content) {
+        s.smart_origins.retain(|(id, _)| *id != object.contents_id);
+        s.smart_origins.push((object.contents_id, origin));
+    }
     let embedded_frame =
         frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
     let label = if let Some(frame_id) = embedded_frame {

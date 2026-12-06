@@ -110,6 +110,11 @@ const OPENABLE: &[&str] = &[
     "nrw", "arw", "pef", "tx",
 ];
 
+/// `path` as an absolute path (as given when the working directory can't be told).
+pub(super) fn absolute_path(path: &str) -> String {
+    std::path::absolute(path).map_or_else(|_| path.to_string(), |a| a.to_string_lossy().into_owned())
+}
+
 pub(crate) fn file_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
