@@ -353,7 +353,13 @@ fn command_of(app: &PhotocraftApp, event: PresetEvent<BrushKey>, rows: &[BrushKe
             Some(("brush.presets.move", json!({ "name": name, "group": group, "folder": folder })))
         }
         // A drag is applied once, on its commit (or as a single `Set`).
-        PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(GesturePhase::Commit) | None) => reorder_command(presets, edit.value()?, rows),
+        // Only the Brushes panel reorders (the picker has no drag), so its closed groups are the ones hiding rows. A
+        // search opens every group.
+        PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(GesturePhase::Commit) | None) => {
+            let state = &app.ui.brushes_panel;
+            let closed: Vec<BrushKey> = if state.filtering() { Vec::new() } else { state.toggled.iter().cloned().collect() };
+            reorder_command(presets, edit.value()?, rows, state.view == PresetView::Grid, &closed)
+        }
         _ => None,
     }
 }
@@ -368,27 +374,68 @@ fn inside(presets: &[BrushPreset], k: &BrushKey, root: &BrushKey) -> bool {
     matches!(at, Some(BrushKey::Folder { group, folder }) if group == *g && folder.starts_with(f))
 }
 
+/// Where the preset `name`, dropped at `to` among the `remaining` rows (every row in panel order, the moved ones out),
+/// lands: the folder, and the index `brush.presets.move` takes, which counts the presets of the whole group in the
+/// engine's order (`None`: the folder's end). `parent` is the folder the list names; the `grid` names none (#17658),
+/// and a list drop without one (a top-level gap between groups) moves nothing, as before. The rows inside a `closed`
+/// group are hidden, and the browser places a drop after them.
+///
+/// The row shown before the drop decides: after a group or folder header (open or closed) the preset goes first in it;
+/// after a preset it goes after that preset, or before the preset shown next when that one is in an outer folder, so a
+/// drop on a tile lands beside that tile and not in the folder above it. With no parent and no preset next, it goes
+/// to the end of the folder of the preset before it.
+pub(super) fn drop_place(
+    presets: &[BrushPreset],
+    name: &str,
+    remaining: &[&BrushKey],
+    to: usize,
+    parent: Option<&BrushKey>,
+    grid: bool,
+    closed: &[BrushKey],
+) -> Option<(BrushKey, Option<usize>)> {
+    if parent.is_none() && !grid {
+        return None;
+    }
+    let hidden = |k: &BrushKey| closed.iter().any(|c| c != k && inside(presets, k, c));
+    let to = to.min(remaining.len());
+    let shown_before = remaining[..to].iter().rposition(|k| !hidden(k))?;
+    let next = remaining[to..].iter().find(|k| !hidden(k));
+    let dest = match (parent, remaining[shown_before], next) {
+        (Some(parent), _, _) => parent.clone(),
+        (None, folder @ BrushKey::Folder { .. }, _) => folder.clone(),
+        (None, BrushKey::Preset(_), Some(BrushKey::Preset(after))) => parent_of(presets, after)?,
+        (None, BrushKey::Preset(before), _) => parent_of(presets, before)?,
+    };
+    let BrushKey::Folder { group, .. } = &dest else { return None };
+    let header = remaining[..to].iter().rposition(|k| **k == dest)?;
+    // Right after the destination's own header the preset goes first, even past the hidden rows of a closed one.
+    let from = if header == shown_before { header + 1 } else { to };
+    let anchor = remaining[from..].iter().take_while(|k| inside(presets, k, &dest)).find_map(|k| match k {
+        BrushKey::Preset(n) => Some(n),
+        BrushKey::Folder { .. } => None,
+    });
+    let index = match anchor {
+        Some(anchor) => Some(presets.iter().filter(|p| p.name != name && p.group == *group).position(|p| p.name == *anchor)?),
+        None => None,
+    };
+    Some((dest, index))
+}
+
 /// The command of a reorder. `to` counts the rows left once the moved ones (a moved folder with
-/// its presets) are taken out.
-fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[BrushKey]) -> Option<(&'static str, Value)> {
+/// its presets) are taken out; the rows inside a `closed` group are hidden. The `grid` gives no parent.
+fn reorder_command(presets: &[BrushPreset], mv: &ReorderMove<BrushKey>, rows: &[BrushKey], grid: bool, closed: &[BrushKey]) -> Option<(&'static str, Value)> {
     let remaining: Vec<&BrushKey> = rows.iter().filter(|k| !mv.keys.iter().any(|m| *k == m || inside(presets, k, m))).collect();
     let to = mv.to.min(remaining.len());
     match &mv.key {
         BrushKey::Preset(name) => {
-            let head = &remaining[..to];
-            // The grid gives no parent (#17658). A preset lands next to a preset, in its folder, or on a group header,
-            // first in that group: the row before the drop says which.
-            let parent = match &mv.parent {
-                Some(parent) => parent.clone(),
-                None => match head.last()? {
-                    folder @ BrushKey::Folder { .. } => (*folder).clone(),
-                    BrushKey::Preset(before) => parent_of(presets, before)?,
-                },
+            let (BrushKey::Folder { group, folder }, index) = drop_place(presets, name, &remaining, to, mv.parent.as_ref(), grid, closed)? else {
+                return None;
             };
-            let BrushKey::Folder { group, folder } = &parent else { return None };
-            let at = head.iter().rposition(|k| **k == parent)?;
-            let index = head[at + 1..].iter().filter(|k| matches!(k, BrushKey::Preset(n) if parent_of(presets, n).as_ref() == Some(&parent))).count();
-            Some(("brush.presets.move", json!({ "name": name, "group": group, "folder": folder, "index": index })))
+            let mut p = json!({ "name": name, "group": group, "folder": folder });
+            if let Some(index) = index {
+                p["index"] = json!(index);
+            }
+            Some(("brush.presets.move", p))
         }
         BrushKey::Folder { group, folder } => {
             let tail = &remaining[to..];

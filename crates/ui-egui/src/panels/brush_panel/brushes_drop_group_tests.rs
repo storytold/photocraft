@@ -121,6 +121,109 @@ fn a_row_dropped_on_a_list_group_row_still_goes_first_in_that_group() {
     assert_eq!(group(&h, "Beta").first().map(String::as_str), Some("A3"));
 }
 
+fn nested(name: &str, group: &str, folder: &[&str]) -> paint::BrushPreset {
+    paint::BrushPreset { folder: folder.iter().map(|s| s.to_string()).collect(), ..kit(name, group) }
+}
+
+/// The resolver of every preset drop, grid and list, run through the engine command: the moved preset ends up in the
+/// folder the drop names, right before the preset it was dropped before (#17658). A list drop in a top-level gap moves
+/// nothing, as before.
+#[test]
+fn a_dropped_preset_lands_where_the_row_before_the_drop_says() {
+    use super::brushes::{BrushKey, drop_place};
+    let f = |group: &str, path: &[&str]| BrushKey::Folder { group: group.into(), folder: path.iter().map(|s| s.to_string()).collect() };
+    let p = |name: &str| BrushKey::Preset(name.into());
+    let flat = || vec![kit("A1", "Alpha"), kit("A2", "Alpha"), kit("A3", "Alpha"), kit("B1", "Beta"), kit("B2", "Beta")];
+    let flat_rows = || vec![f("Alpha", &[]), p("A1"), p("A2"), p("A3"), f("Beta", &[]), p("B1"), p("B2")];
+    // Alpha: F/F1 then A1 at its top level.
+    let folder_first = || vec![nested("F1", "Alpha", &["F"]), kit("A1", "Alpha"), kit("B2", "Beta")];
+    let folder_first_rows = || vec![f("Alpha", &[]), f("Alpha", &["F"]), p("F1"), p("A1"), f("Beta", &[]), p("B2")];
+    // Alpha: S0 at its top level, then Ink/I1 and Ink/I2.
+    let ink = || vec![kit("S0", "Alpha"), nested("I1", "Alpha", &["Ink"]), nested("I2", "Alpha", &["Ink"]), kit("B2", "Beta")];
+    let ink_rows = || vec![f("Alpha", &[]), p("S0"), f("Alpha", &["Ink"]), p("I1"), p("I2"), f("Beta", &[]), p("B2")];
+    // (case, its view first, presets, rows, moved, the row the drop is before (None: the end), the list's parent,
+    //  closed groups, the folder it lands in and the preset after it in panel order (None: no move))
+    type Case = (
+        &'static str,
+        Vec<paint::BrushPreset>,
+        Vec<BrushKey>,
+        &'static str,
+        Option<BrushKey>,
+        Option<BrushKey>,
+        Vec<BrushKey>,
+        Option<(BrushKey, Option<&'static str>)>,
+    );
+    let table: Vec<Case> = vec![
+        ("grid: on an open group header", flat(), flat_rows(), "A3", Some(p("B1")), None, vec![], Some((f("Beta", &[]), Some("B1")))),
+        ("grid: on a closed group header", flat(), flat_rows(), "A3", None, None, vec![f("Beta", &[])], Some((f("Beta", &[]), Some("B1")))),
+        ("grid: between two tiles", flat(), flat_rows(), "B2", Some(p("A2")), None, vec![], Some((f("Alpha", &[]), Some("A2")))),
+        (
+            "grid: on a top-level tile after a folder",
+            folder_first(),
+            folder_first_rows(),
+            "B2",
+            Some(p("A1")),
+            None,
+            vec![],
+            Some((f("Alpha", &[]), Some("A1"))),
+        ),
+        ("grid: between tiles of a nested folder", ink(), ink_rows(), "B2", Some(p("I2")), None, vec![], Some((f("Alpha", &["Ink"]), Some("I2")))),
+        ("list: on a group row", flat(), flat_rows(), "A3", Some(p("B1")), Some(f("Beta", &[])), vec![], Some((f("Beta", &[]), Some("B1")))),
+        ("list: in a top-level gap", flat(), flat_rows(), "B2", Some(f("Beta", &[])), None, vec![], None),
+        (
+            "list: between rows of a nested folder",
+            ink(),
+            ink_rows(),
+            "B2",
+            Some(p("I2")),
+            Some(f("Alpha", &["Ink"])),
+            vec![],
+            Some((f("Alpha", &["Ink"]), Some("I2"))),
+        ),
+        (
+            "list: after a closed folder, in its group",
+            ink(),
+            ink_rows(),
+            "B2",
+            Some(f("Beta", &[])),
+            Some(f("Alpha", &[])),
+            vec![f("Alpha", &["Ink"])],
+            Some((f("Alpha", &[]), None)),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (case, presets, rows, moved, before, parent, closed, lands) in table {
+        let remaining: Vec<&BrushKey> = rows.iter().filter(|k| **k != p(moved)).collect();
+        let to = before.as_ref().map_or(remaining.len(), |b| remaining.iter().position(|k| *k == b).expect("the row after the drop"));
+        let place = drop_place(&presets, moved, &remaining, to, parent.as_ref(), case.starts_with("grid"), &closed);
+        let (place, (lands_in, followed_by)) = match (place, lands) {
+            (None, None) => continue,
+            (Some(place), Some(lands)) => (place, lands),
+            (place, lands) => {
+                wrong.push(format!("{case}: {place:?}, not {lands:?}"));
+                continue;
+            }
+        };
+        let (dest, index) = place;
+        let BrushKey::Folder { group, folder } = &dest else { panic!("{case}: {dest:?}") };
+        let mut s = photocraft_engine::Session::new();
+        *s.tools.presets = std::sync::Arc::new(presets);
+        let mut params = serde_json::json!({ "name": moved, "group": group, "folder": folder });
+        if let Some(index) = index {
+            params["index"] = serde_json::json!(index);
+        }
+        s.execute("brush.presets.move", params).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let presets = s.tools.presets.as_slice();
+        let order: Vec<&paint::BrushPreset> = photocraft_engine::brush_key_cmds::panel_layout(presets).into_iter().filter_map(|i| presets.get(i)).collect();
+        let at = order.iter().position(|q| q.name == moved).expect("the moved preset");
+        let landed = (BrushKey::Folder { group: order[at].group.clone(), folder: order[at].folder.clone() }, order.get(at + 1).map(|q| q.name.as_str()));
+        if landed != (lands_in.clone(), followed_by) {
+            wrong.push(format!("{case}: landed in {:?} before {:?}, not in {lands_in:?} before {followed_by:?}", landed.0, landed.1));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_stacking_key_past_a_grid_group_header_moves_like_the_drop() {
     let mut h = panel(PresetView::Grid);
