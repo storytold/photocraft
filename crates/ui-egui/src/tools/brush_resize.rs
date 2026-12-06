@@ -171,7 +171,8 @@ impl PaintResize {
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
     /// The Background Eraser shows its Tolerance on the third row labeled Opacity (#18053).
-    /// The Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their opacity.
+    /// The round-tip Brush (#16792), the Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their
+    /// opacity.
     /// Color Replacement shows its tolerance (#17760).
     pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
         if !self.resize.active() {
@@ -189,7 +190,8 @@ impl PaintResize {
                 // This tool has no opacity: the reference shows its Tolerance, including 0 and 100 % (#18053).
                 Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
                 Tool::ArtHistoryBrush => Some(stored_opacity),
-                Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
+                // A sampled tip's readout is #17617's, so only the round tip gets the row (#16792, #17736).
+                Tool::Brush | Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
                 _ => None,
             };
             if let Some(opacity) = opacity {
@@ -300,6 +302,10 @@ mod brush_resize_opacity_rate_tests;
 #[cfg(test)]
 #[path = "mixer_hud_opacity_row_tests.rs"]
 mod mixer_hud_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_brush_opacity_row_tests.rs"]
+mod brush_opacity_row_tests;
 
 #[cfg(test)]
 #[path = "brush_resize_opacity_zero_tests.rs"]
