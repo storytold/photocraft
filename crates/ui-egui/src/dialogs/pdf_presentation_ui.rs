@@ -77,6 +77,13 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     let quality = result.fields.number("quality").unwrap_or(10.0);
     let pdf_resolution = result.fields.number("pdfResolution").unwrap_or(300.0);
     let outcome = app.pick_save("presentation.pdf", move |app, path| {
+        // The picker's suggested extension covers bare names, but a typed one passes through
+        // unchanged: the command writes PDF bytes whatever the name says, so refuse a name that
+        // says otherwise.
+        let is_pdf = std::path::Path::new(&path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        if !is_pdf {
+            return Err(tl!("PDF Presentation writes a PDF: choose a name ending in .pdf").to_string());
+        }
         let r = app.run(COMMAND, json!({"input": input, "path": path, "encoding": encoding, "quality": quality, "pdfResolution": pdf_resolution}));
         if let Ok(v) = &r {
             crate::notices::io_result_warnings(app, v, tl!("PDF saved"));
@@ -126,19 +133,29 @@ pub(crate) fn feed_dropped(app: &mut PhotocraftApp, ctx: &egui::Context, files: 
         })
         .unwrap_or_default();
     let mut folders = 0usize;
+    let mut unreadable_names = 0usize;
     for file in files {
         let Some(path) = file.path.as_deref().filter(|path| path.is_absolute()) else { continue };
         if crate::file_open::folder_error(path).is_some() {
             folders += 1;
             continue;
         }
-        let path = path.to_string_lossy().into_owned();
+        // A lossy copy would name another file than the one dropped (#6601), so the merge would
+        // fail on — or worse, read — the wrong path: refuse the name as Open does.
+        let Ok(path) = crate::file_open::path_text(path, false) else {
+            unreadable_names += 1;
+            continue;
+        };
         if !merged.contains(&path) {
             merged.push(path);
         }
     }
-    if folders > 0 {
-        app.ui.status = tl!("Folders skipped: drop the files inside them instead").to_string();
+    if folders > 0 || unreadable_names > 0 {
+        app.ui.status = match (folders, unreadable_names) {
+            (0, _) => tl!("Files skipped: their names are not valid Unicode").to_string(),
+            (_, 0) => tl!("Folders skipped: drop the files inside them instead").to_string(),
+            (_, _) => tl!("Folders and files with non-Unicode names skipped").to_string(),
+        };
         app.ui.status_error = true;
     }
     let value = json!({"files": merged, "folder": "", "useFolder": false});

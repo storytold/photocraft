@@ -125,3 +125,18 @@ fn page_order_follows_the_input_order() {
     let tall_at = text.find("/MediaBox [0 0 10.000 30.000]").expect("tall page");
     assert!(wide_at < tall_at, "the wide page leads: {text}");
 }
+
+#[test]
+fn the_page_budget_is_enforced_across_inputs() {
+    // 1001 one-page inputs: the budget check runs before every source, so the merge fails
+    // strictly instead of writing page 1001 — or underflowing the remaining-pages count of a
+    // later PDF input.
+    let dir = tmp("budget");
+    let a = png(&format!("{dir}/a.png"), 4, 4, 120);
+    let inputs: Vec<String> = (0..1001).map(|_| a.clone()).collect();
+    let out = format!("{dir}/out.pdf");
+    let mut s = crate::session();
+    let r = s.execute("file.automate.pdfPresentation", json!({"input": inputs, "path": out}));
+    assert!(r.is_err(), "1001 pages exceed the 1000-page limit of one merged PDF");
+    assert!(!std::path::Path::new(&out).exists(), "a failed merge writes nothing");
+}

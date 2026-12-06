@@ -16,7 +16,7 @@
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::file_cmds::{f64_param, file_name, import_with_options, read_file, write_file};
+use crate::file_cmds::{f64_param, file_name, read_file, write_file};
 use crate::{EngineError, Result, Session};
 
 /// The output page budget across every input. The writer paginates freely; the cap bounds the
@@ -99,6 +99,15 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
     for input in &inputs {
         // Everything one input yields is encoded before the next is read: the pages held at
         // once are compressed payloads, never two inputs' pixels.
+        let label = match input {
+            Source::Document(id) => format!("document {id}"),
+            Source::Path(file) => file.clone(),
+        };
+        // The budget is checked before every source: images and documents count against it too,
+        // and a PDF's `remaining` below never underflows.
+        if pages.len() >= MAX_PAGES {
+            return Err(bad(cmd, format!("{label}: the {MAX_PAGES}-page limit of one merged PDF is already reached")));
+        }
         match input {
             Source::Document(id) => {
                 let label = format!("document {id}");
@@ -108,16 +117,18 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                     .find(|d| d.doc.id.0 == *id)
                     .ok_or_else(|| bad(cmd, format!("{label} is not open")))?;
                 let dpi = doc.doc.resolution_dpi.max(1.0);
+                // A spilled tile that cannot reload flattens as zero pixels the encoder cannot
+                // tell from content: the guard refuses before they reach a page, as Artboards
+                // to PDF does for the same helper.
+                let guard = crate::artboard_cmds::ScratchGuard::new(&doc.doc).map_err(|e| bad_input(cmd, &label, e))?;
                 let payload = crate::artboard_cmds::jpeg_page_masked(&doc.doc, quality, zip, false, cmd).map_err(|e| bad_input(cmd, &label, e))?.0;
+                guard.check().map_err(|e| bad_input(cmd, &label, e))?;
                 pages.push((doc.doc.size.width, doc.doc.size.height, dpi, payload));
             }
             Source::Path(file) => {
                 let bytes = read_file(file).map_err(|e| bad_input(cmd, file, e))?;
                 if bytes.starts_with(b"%PDF-") {
                     let remaining = MAX_PAGES - pages.len();
-                    if remaining == 0 {
-                        return Err(bad(cmd, format!("{file}: the {MAX_PAGES}-page limit of one merged PDF is already reached")));
-                    }
                     // An encode failure inside the callback ends the rasterisation with a
                     // placeholder error; the real one surfaces here.
                     let mut failed: Option<EngineError> = None;
@@ -148,10 +159,17 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                         ));
                     }
                 } else {
-                    let doc = import_with_options(&file_name(file), &bytes, &photocraft_io::ImportOptions::default()).map_err(|e| bad_input(cmd, file, e))?;
+                    // The io call keeps the import's warnings: a readable file whose content
+                    // degraded on import (a damaged channel, a substituted profile) is a warning
+                    // on the merge, as it is for a PDF page — not silent.
+                    let result = photocraft_io::import_with_options(&file_name(file), &bytes, &photocraft_io::ImportOptions::default()).map_err(|e| bad_input(cmd, file, e))?;
+                    warnings.extend(result.warnings.iter().map(|w| format!("{}: {w}", file_name(file))));
+                    let doc = result.document;
                     let dpi = doc.resolution_dpi.max(1.0);
                     let (w, h) = (doc.size.width, doc.size.height);
+                    let guard = crate::artboard_cmds::ScratchGuard::new(&doc).map_err(|e| bad_input(cmd, file, e))?;
                     let payload = crate::artboard_cmds::jpeg_page_masked(&doc, quality, zip, false, cmd).map_err(|e| bad_input(cmd, file, e))?.0;
+                    guard.check().map_err(|e| bad_input(cmd, file, e))?;
                     pages.push((w, h, dpi, payload));
                 }
             }
