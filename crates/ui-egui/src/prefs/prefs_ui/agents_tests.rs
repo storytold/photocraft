@@ -36,6 +36,21 @@ fn port(app: &PhotocraftApp) -> Option<u16> {
     app.services.agent_link.as_ref().and_then(|link| link.status().port)
 }
 
+/// Report the failing startup stage without dumping connection or token details.
+fn startup_problem(app: &PhotocraftApp) -> &'static str {
+    match app.services.agent_link.as_ref().and_then(|link| link.status().problem.as_ref()) {
+        Some(LinkProblem::NotAllowed) => "agent control disabled",
+        Some(LinkProblem::NoSettingsFolder) => "settings folder missing",
+        Some(LinkProblem::TokenFile(_)) => "token file preparation or validation failed",
+        Some(LinkProblem::Listen { .. }) => "local listener failed",
+        Some(LinkProblem::PortOutOfRange(_)) => "control port out of range",
+        Some(LinkProblem::Publish(_)) => "connection file publication failed",
+        Some(LinkProblem::App(_)) => "app policy problem",
+        Some(_) => "other link problem",
+        None => "no link problem reported",
+    }
+}
+
 #[test]
 fn preferences_start_and_stop_the_agent_link_and_the_policy_follows() {
     let (mut app, _dir, asked) = linked_app(AgentSwitch::fixed(false, false));
@@ -48,7 +63,7 @@ fn preferences_start_and_stop_the_agent_link_and_the_policy_follows() {
     // On: the control channel and the policy over the chosen folder, without a restart.
     app.run("prefs.set", json!({"values": {"integrations.connectAgents": true, "integrations.readRoot": "/work"}})).unwrap();
     tick(&mut app, &ctx);
-    assert!(port(&app).is_some() && app.control.is_some());
+    assert!(port(&app).is_some() && app.control.is_some(), "agent link did not start: {}", startup_problem(&app));
     assert!(app.services.automation_command.is_some());
     assert!(app.session.automation_gate.is_some(), "actions agents record keep the policy");
     assert_eq!(asked.lock().unwrap().last().map(|s| s.read_root.clone()).as_deref(), Some("/work"));
@@ -85,7 +100,7 @@ fn with_the_flag_the_launcher_switch_alone_turns_the_agent_link_on_and_off() {
     app.services.agent_switch = Some(AgentSwitch::fixed(true, true));
     tick(&mut app, &ctx);
     let on = port(&app);
-    assert!(on.is_some() && app.control.is_some(), "the launcher's switch alone starts it");
+    assert!(on.is_some() && app.control.is_some(), "the launcher's switch alone starts it: {}", startup_problem(&app));
     tick(&mut app, &ctx);
     assert_eq!((port(&app), asked.lock().unwrap().len()), (on, 1), "no change, no restart");
     app.services.agent_switch = Some(AgentSwitch::fixed(true, false));
@@ -103,7 +118,7 @@ fn without_the_flag_the_launcher_switch_means_nothing() {
     assert!(port(&app).is_none(), "the launcher's switch needs the flag");
     app.run("prefs.set", json!({"values": {"integrations.connectAgents": true}})).unwrap();
     tick(&mut app, &ctx);
-    assert!(port(&app).is_some(), "a saved Control Port still counts");
+    assert!(port(&app).is_some(), "a saved Control Port still counts: {}", startup_problem(&app));
 }
 
 #[test]
