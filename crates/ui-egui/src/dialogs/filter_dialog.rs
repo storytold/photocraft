@@ -397,7 +397,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = p.not_remembered();
             }
             // The document's own profile wins over the one last confirmed in another document (#14233).
-            if document_derived(command, &p.key) || (command == "edit.assignProfile" && p.key == "profile") {
+            if document_derived(command, &p.key) || (command == "edit.assignProfile" && p.key == "profile" && assign_profile_measured(app)) {
                 p = p.not_remembered();
             }
             // Global Light's Altitude takes whole degrees, as its Angle does (#14980).
@@ -1236,16 +1236,34 @@ struct AssignOpen {
     description: Option<String>,
 }
 
+/// Whether the active document is one whose opening choice is specified (#14233). Duotone and
+/// 32-bit Gray documents are not: they keep the remembered choice they always opened on.
+fn assign_profile_measured(app: &PhotocraftApp) -> bool {
+    use photocraft_engine::color_cmds::mode_space;
+    app.session.active().is_some_and(|st| {
+        let doc = &st.doc;
+        let gray_32 = mode_space(doc.mode) == craft::cms::ColorSpace::Gray && doc.depth == photocraft_doc::SampleType::F32;
+        doc.mode != photocraft_doc::ColorMode::Duotone && !gray_32
+    })
+}
+
 /// The entry Assign Profile opens on, so OK at once keeps the document's profile (#14233): `none`
 /// for an untagged document, `working` for one tagged with its colour model's working space, else
-/// the listed profile with the same description, else a `document` entry for the embedded one.
+/// the listed profile with the same description and colours, else a `document` entry for the
+/// embedded one. `None` for a document whose opening is not specified (see
+/// [`assign_profile_measured`]).
 fn assign_profile_open(app: &PhotocraftApp) -> Option<AssignOpen> {
     use photocraft_engine::color_cmds::{mode_space, profile_from_bytes};
+    if !assign_profile_measured(app) {
+        return None;
+    }
     let doc = &app.session.active()?.doc;
     let space = mode_space(doc.mode);
     let tagged = doc.icc_profile.as_ref().and_then(|bytes| profile_from_bytes(bytes).ok()).filter(|p| p.color_space == space);
     let Some(tagged) = tagged else { return Some(AssignOpen { id: "none".into(), description: None }) };
-    if app.session.color().working(doc.mode).description == tagged.description {
+    // The same description is not enough: two profiles can share one and differ in colours.
+    let working = app.session.color().working(doc.mode);
+    if working.description == tagged.description && working.same_colors(&tagged) {
         return Some(AssignOpen { id: "working".into(), description: None });
     }
     let spec = photocraft_engine::commands::find("edit.assignProfile")?;
@@ -1255,7 +1273,12 @@ fn assign_profile_open(app: &PhotocraftApp) -> Option<AssignOpen> {
     });
     let installed = photocraft_engine::installed_profiles::installed().into_iter().filter(|i| i.is_destination() && i.color_space == space).map(|i| i.path);
     let same = |id: &String| {
-        !matches!(id.as_str(), "none" | "working") && app.session.color().resolve(id, Some(doc), None).is_ok_and(|p| p.description == tagged.description)
+        !matches!(id.as_str(), "none" | "working")
+            && app
+                .session
+                .color()
+                .resolve(id, Some(doc), None)
+                .is_ok_and(|p| p.color_space == space && p.description == tagged.description && p.same_colors(&tagged))
     };
     let listed = builtin.chain(installed).find(same);
     Some(match listed {
