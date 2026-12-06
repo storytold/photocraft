@@ -93,8 +93,28 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     is_enabled_with_engine(app, id, || app.session.is_enabled(id))
 }
 
+/// The Japanese OpenType rows while an inline edit is open: the menu writes that edit's layer and
+/// selection, so the row is only enabled when the selection itself holds a Japanese run (#18312).
+/// Outside an edit, and for a bare caret, the engine's parameterless rule over the selected layers
+/// stands.
+fn japanese_rows_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    if !matches!(id, "type.openType.kana" | "type.openType.romanItalics") {
+        return None;
+    }
+    let (_, range) = crate::type_tool::target(app)?;
+    let [a, b] = range?;
+    if a >= b {
+        return None;
+    }
+    let t = crate::type_tool::target_text(app)?;
+    Some(photocraft_engine::type_extra_cmds::any_japanese_run(t, a, b))
+}
+
 /// Keep picker enablement testable with the engine's native filesystem check disabled.
 pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabled: impl FnOnce() -> bool) -> Option<bool> {
+    if let Some(on) = japanese_rows_enabled(app, id) {
+        return Some(on);
+    }
     if !handles(id) && !wraps(id) {
         return None;
     }

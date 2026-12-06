@@ -153,3 +153,45 @@ fn proportional_metrics_stays_greyed_in_every_state_measured() {
     s.execute("type.openType.kana", json!({"on": true})).unwrap();
     assert!(!on_at(&s, ja, 0, "palt"), "the greyed row writes nothing");
 }
+
+#[test]
+fn kana_is_enabled_when_any_targeted_run_is_japanese() {
+    let mut s = session();
+    let ja = text_layer(&mut s, "kana", "ja");
+    let en = text_layer(&mut s, "abc", "en-US");
+    s.execute("select.allLayers", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().active_layer, Some(en), "the English layer is the active one");
+    assert!(s.is_enabled("type.openType.kana") && s.is_enabled("type.openType.romanItalics"), "the target set holds the Japanese layer {ja:?}");
+}
+
+#[test]
+fn the_toggles_write_only_the_japanese_runs() {
+    let mut s = session();
+    let ja = text_layer(&mut s, "kana", "ja");
+    let en = text_layer(&mut s, "abc", "en-US");
+    s.execute("select.allLayers", json!({})).unwrap();
+    s.execute("type.openType.kana", json!({"layers": [ja.0, en.0], "on": true})).unwrap();
+    assert!(on_at(&s, ja, 0, "hkna"), "the Japanese layer");
+    assert!(!on_at(&s, en, 0, "hkna"), "the English layer keeps its runs untouched");
+    s.execute("type.openType.kana", json!({"layers": [ja.0, en.0]})).unwrap();
+    assert!(!on_at(&s, ja, 0, "hkna"), "the next click reads the Japanese run and turns it off");
+    // Mixed runs in one layer: only the Japanese run of the whole-target write.
+    let mixed = text_layer(&mut s, "kana abc", "ja");
+    s.execute("type.setStyle", json!({"layer": mixed.0, "range": [5, 8], "language": "en-US"})).unwrap();
+    s.execute("select.allLayers", json!({})).unwrap();
+    s.execute("type.openType.romanItalics", json!({"layer": mixed.0, "on": true})).unwrap();
+    let flags: Vec<bool> = (0..8).map(|i| on_at(&s, mixed, i, "ital")).collect();
+    assert_eq!(flags, [true, true, true, true, true, false, false, false], "the English tail stays upright");
+}
+
+#[test]
+fn proportional_metrics_takes_no_parameters_and_writes_nothing() {
+    let mut s = session();
+    let ja = text_layer(&mut s, "kana", "ja");
+    for p in [json!({}), json!({"layer": ja.0}), json!({"on": true}), json!({"layer": ja.0, "range": [0, 2]})] {
+        assert!(s.execute("type.openType.proportionalMetrics", p.clone()).is_err(), "{p} changes nothing");
+    }
+    assert!(!on_at(&s, ja, 0, "palt"), "no palt written");
+    let spec = crate::commands::find("type.openType.proportionalMetrics").unwrap();
+    assert!(!spec.params.contains("layer") && !spec.params.contains("on") && !spec.params.contains("range"), "advertises no parameters: {}", spec.params);
+}
