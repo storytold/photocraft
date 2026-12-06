@@ -186,6 +186,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     let samplers = st.color_samplers.clone();
     // So is the painting symmetry, which a rotation moves with the pixels.
     let symmetry = st.symmetry.clone();
+    let last_symmetry = st.last_symmetry.clone();
     let r = f(s);
     if r.is_err() {
         s.journal.truncate(journal);
@@ -212,6 +213,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             st.coalesce = coalesce;
             st.color_samplers = samplers;
             st.symmetry = symmetry;
+            st.last_symmetry = last_symmetry;
             st.revision += 1;
             st.record_unknown_damage();
             // A failed compound does not make an otherwise untouched document dirty.
