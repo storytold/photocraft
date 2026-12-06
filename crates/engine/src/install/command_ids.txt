@@ -1007,6 +1007,7 @@ plugin.list
 plugin.install
 plugin.remove
 plugin.reload
+plugin.runDocument
 plugin.run
 layer.setExpanded
 layer.setEffectsExpanded

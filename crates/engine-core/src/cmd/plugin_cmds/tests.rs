@@ -73,6 +73,81 @@ fn pixels(s: &Session) -> Vec<f32> {
     d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(Rect::new(0, 0, 40, 28))
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn document_plugin_exports_runs_and_applies_one_edit() {
+    #[cfg(unix)]
+    let tool = json!({"program": "/bin/cp", "args": ["{input}", "{output}"]});
+    #[cfg(windows)]
+    let tool = json!({
+        "program": std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("Windows system directory"))
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+        "args": ["-NoProfile", "-NonInteractive", "-Command", "Copy-Item -ErrorAction Stop -LiteralPath '{input}' -Destination '{output}'"]
+    });
+    let manifest = json!({
+        "id": "test.document.copy",
+        "name": "Copy composite",
+        "kind": "document",
+        "document": {
+            "resize": {"width": 2, "height": 3},
+            "externalTool": tool
+        }
+    })
+    .to_string();
+    let data: String = manifest.bytes().map(|byte| format!("\\{byte:02x}")).collect();
+    let bytes = wat::parse_str(format!(
+        r#"(module
+            (memory (export "memory") 1)
+            (data (i32.const 0) "{data}")
+            (func (export "pc_abi_version") (result i32) (i32.const 1))
+            (func (export "pc_manifest") (result i64) (i64.const {})))"#,
+        (manifest.len() as u64) << 32
+    ))
+    .unwrap();
+    let mut session = doc(8);
+    session
+        .edit("Test composite", |doc, active| {
+            let area = Rect::new(0, 0, 12, 12);
+            doc.layers[0].surface_mut().unwrap().fill_rect(area, &[1.0, 1.0, 1.0, 1.0]);
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(area, &[1.0, 0.0, 0.0, 0.5]);
+            Ok(())
+        })
+        .unwrap();
+    let id = "test.document.copy";
+    session.execute("plugin.install", json!({"data": b64(&bytes)})).unwrap();
+    let before = session.active().unwrap().doc.clone();
+    let steps = session.active().unwrap().history.past_len();
+    session.authorize = Some(|_, _| Ok(()));
+    let error = session.execute(RUN_DOCUMENT, json!({"id": id})).unwrap_err();
+    assert!(error.to_string().contains("restricted automation"));
+    assert_eq!(session.active().unwrap().history.past_len(), steps);
+    session.authorize = None;
+    let start = session.start(RUN_DOCUMENT, json!({"id": id})).unwrap();
+    let crate::jobs::Started::Job(job) = start else { panic!("document plug-in must start a job") };
+    let reason = session.disabled_reason(RUN_DOCUMENT).expect("the first job locks its document");
+    let next = session.start(RUN_DOCUMENT, json!({"id": id})).unwrap_err();
+    assert!(matches!(next, EngineError::Disabled(command, message) if command == RUN_DOCUMENT && message == reason));
+    let completed = (0..1500)
+        .find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            session.poll_jobs().into_iter().find(|event| event.id == job)
+        })
+        .expect("tool completed");
+    assert!(matches!(completed.outcome, crate::jobs::JobOutcome::Done(_)), "{:?}", completed.outcome);
+    let state = session.active().unwrap();
+    assert_eq!(state.doc.size, photocraft_geom::Size::new(80, 84));
+    assert_eq!(state.doc.layers.len(), before.layers.len() + 1);
+    let result = state.doc.layers.last().unwrap();
+    assert_eq!(result.name, "Copy composite");
+    let pixel = result.surface().unwrap().pixel(10, 15);
+    assert!(pixel[0] > 0.98 && (0.45..0.85).contains(&pixel[1]) && (pixel[1] - pixel[2]).abs() < 0.01 && pixel[3] > 0.98, "{pixel:?}");
+    assert_eq!(state.history.past_len(), steps + 1);
+    session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(session.active().unwrap().doc.size, before.size);
+    assert_eq!(session.active().unwrap().doc.layers.len(), before.layers.len());
+    session.execute("plugin.remove", json!({"id": id})).unwrap();
+}
+
 fn select_partial(s: &mut Session) {
     s.edit("sel", |doc, _| {
         let mut sel = Surface::new(photocraft_color::PixelFormat::GRAY8);

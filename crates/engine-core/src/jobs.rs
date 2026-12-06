@@ -1707,7 +1707,8 @@ impl Session {
 
     /// Why command `id` can't run now because of a background job (None = no conflict).
     pub(crate) fn job_conflict(&self, id: &str, journal: bool) -> Option<String> {
-        if !journal || independent_of_document(id) {
+        // Document plug-ins edit the document without recording an action step.
+        if (!journal && id != crate::plugin_cmds::RUN_DOCUMENT) || independent_of_document(id) {
             return None;
         }
         let job = self.active_job()?;
