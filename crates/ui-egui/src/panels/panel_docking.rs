@@ -400,7 +400,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         area.flyout(Bind::given(flyout)).show(ui)
     };
     #[cfg(test)]
-    probe::record_windows(&ctx, app.ui.docking.layout(), &output.windows);
+    {
+        probe::record_windows(&ctx, app.ui.docking.layout(), &output.windows);
+        probe::record_columns(&ctx, &output.columns);
+    }
     let DockAreaOutput { actions, requested, events, error, edit, window_files, .. } = output;
     if let Some(error) = error {
         app.ui.status = format!("{}: {}", tl!("Invalid panel layout"), error.error);
@@ -1138,6 +1141,18 @@ pub(crate) mod probe {
     }
 
     type Windows = Vec<(String, egui::ViewportId)>;
+
+    fn dock_columns_id() -> egui::Id {
+        egui::Id::unique("photocraft dock columns")
+    }
+
+    pub(super) fn record_columns(ctx: &egui::Context, columns: &[(String, Rect)]) {
+        ctx.data_mut(|data| data.insert_temp(dock_columns_id(), columns.iter().map(|(_, rect)| *rect).collect::<Vec<_>>()));
+    }
+
+    pub(super) fn dock_columns(ctx: &egui::Context) -> Vec<Rect> {
+        ctx.data(|data| data.get_temp(dock_columns_id()).unwrap_or_default())
+    }
 
     /// Notes the OS windows the dock reported, `windows` by a panel of each, for every panel of their floating
     /// windows in `layout`, the layout the pass showed.
