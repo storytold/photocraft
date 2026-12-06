@@ -1449,6 +1449,9 @@ fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         result.remember(ctx);
+        if cmd == "file.export.layersToFiles" {
+            crate::view_cmds::dialogs::keep_layers_quality(app, &result.fields);
+        }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;
