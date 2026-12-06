@@ -475,7 +475,8 @@ pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) 
     let key = key.finish();
     Param::custom("__shapePreview", Label::Empty, move |ui, _, _| {
         let render = || image.as_ref().clone();
-        Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+        // This sample sits beside Name in the compact form, so use a size that fits its column.
+        Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Small)).checker(false).show(ui)
     })
     .beside_next()
     .not_remembered()
