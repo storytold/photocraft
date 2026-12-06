@@ -261,3 +261,22 @@ fn the_band_takes_no_colour_from_transparent_content() {
     let (half, full) = (blend_band(0.9, 0.2, 5, 0.5) - 0.2, blend_band(0.9, 0.2, 5, 1.0) - 0.2);
     assert!((half * 2.0 - full).abs() < 1e-6);
 }
+
+#[test]
+fn the_band_colour_of_a_resampled_edge_ignores_the_hidden_rgb_of_transparent_neighbours() {
+    // Two pixels side by side: dark and opaque, bright and fully transparent. Sampled halfway between them.
+    let rect = Rect::new(0, 0, 2, 1);
+    let src = |alpha: f32| Region { rect, ch: 4, data: vec![0.2, 0.2, 0.2, 1.0, 1.0, 1.0, 1.0, alpha] };
+    let halfway = shift(0.5, 0.0);
+    let one = Rect::new(0, 0, 1, 1);
+    let plain = resample(&src(0.0), &halfway, one);
+    let band = resample_straight(&src(0.0), &halfway, one, Some(3));
+    assert!(plain.data[0] > 0.5, "the plain resample mixes the transparent pixel's bright RGB in: {:?}", plain.data);
+    assert!(band.data[0] < plain.data[0], "the band colour takes less of it: {:?}", band.data);
+    assert!((band.data[0] - 0.2).abs() < 1e-5, "all of the colour comes from the opaque pixel: {:?}", band.data);
+    assert!((band.data[3] - plain.data[3]).abs() < 1e-6, "the alpha is the same mix");
+    // Opaque content is unchanged.
+    let opaque = resample_straight(&src(1.0), &halfway, one, Some(3));
+    let same = resample(&src(1.0), &halfway, one);
+    assert!(opaque.data.iter().zip(&same.data).all(|(a, b)| (a - b).abs() < 1e-5), "{:?} vs {:?}", opaque.data, same.data);
+}

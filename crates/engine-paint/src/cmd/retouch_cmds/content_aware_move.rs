@@ -186,6 +186,33 @@ fn resample(src: &Region, inv: &Homography, rect: Rect) -> Region {
     out
 }
 
+/// [`resample`] for the colour of the content's edge band: the colour channels are weighted by `alpha` (channel index
+/// `alpha`, if any) while they mix, then divided by the mixed alpha, so a partly transparent pixel takes no colour from
+/// the hidden RGB of the transparent pixels around it. Opaque content gives what [`resample`] gives.
+fn resample_straight(src: &Region, inv: &Homography, rect: Rect, alpha: Option<usize>) -> Region {
+    let Some(a) = alpha.filter(|a| *a < src.ch) else { return resample(src, inv, rect) };
+    let n = src.ch;
+    let mut weighted = Region { rect: src.rect, ch: n, data: src.data.clone() };
+    for px in weighted.data.chunks_exact_mut(n) {
+        let k = px[a];
+        for (c, v) in px.iter_mut().enumerate() {
+            if c != a {
+                *v *= k;
+            }
+        }
+    }
+    let mut out = resample(&weighted, inv, rect);
+    for px in out.data.chunks_exact_mut(n) {
+        let k = px[a];
+        for (c, v) in px.iter_mut().enumerate() {
+            if c != a {
+                *v = if k > 0.0 { (*v / k).clamp(0.0, 1.0) } else { 0.0 };
+            }
+        }
+    }
+    out
+}
+
 /// Which pixels of `rect` the content of `area` covers once mapped (`inv`: destination to source, nearest): the shape
 /// [`landed_mask`] samples a full-coverage selection through, without building that coverage.
 fn mapped_area_mask(area: Rect, inv: &Homography, rect: Rect) -> Vec<bool> {
@@ -660,6 +687,7 @@ fn land_at(
     win: Rect,
     selected: &[bool],
     content: &Region,
+    band_colour: Option<&Region>,
     avoid: &[bool],
     structure: u8,
     color: u8,
@@ -720,7 +748,7 @@ fn land_at(
                 let content_alpha = alpha.map_or(1.0, |a| content.data[i * n + a]);
                 for (c, &(g, b)) in gb.iter().enumerate() {
                     if Some(c) != alpha {
-                        let kept = g * content.data[i * n + c] + b;
+                        let kept = g * band_colour.unwrap_or(content).data[i * n + c] + b;
                         buf.data[i * n + c] = blend_band(kept, filled[i * n + c], depth[i], content_alpha);
                     } else {
                         buf.data[i * n + c] = filled[i * n + c];
@@ -764,22 +792,31 @@ fn run_move(doc: &mut Document, sel: &Surface, plan: &Plan, p: &Value, ctx: &cra
     // 1. The content at its new place: the content with its original surroundings laid over the
     // window there; never sampling the content's old place.
     let win = window_within(plan.dest, plan.canvas, plan.margin);
-    let (content, moved) = match &inv {
+    let (content, band_colour, moved) = match &inv {
         None => {
             let mut content = read(doc, plan.target, p, win.translate(-dx, -dy))?;
             content.rect = win;
-            (content, mask_within(sel, win.translate(-dx, -dy), plan.area))
+            (content, None, mask_within(sel, win.translate(-dx, -dy), plan.area))
         }
         Some(inv) => {
             // Only the content and a ring around it (the colour fit's reference) matter: read
             // the source behind that, a few pixels past the area, and resample it.
             let src = mapped_bounds(inv, plan.dest.inflate(8)).intersect(&plan.area.inflate(plan.margin)).intersect(&plan.canvas);
             let src = if src.is_empty() { plan.area } else { src };
-            (resample(&read(doc, plan.target, p, src)?, inv, win), landed_mask(&cov, plan.area, inv, win))
+            let source = read(doc, plan.target, p, src)?;
+            // The edge band's colour is mixed by alpha, so transparent neighbours add none (#20993 review).
+            let band_colour = if plan.structure >= 3 {
+                let alpha = alpha_index(&crate::channel_cmds::target_surface(doc, plan.target.id, p)?.0.format());
+                Some(resample_straight(&source, inv, win, alpha))
+            } else {
+                None
+            };
+            (resample(&source, inv, win), band_colour, landed_mask(&cov, plan.area, inv, win))
         }
     };
     let old_place = mask(sel, win);
-    let mut damage = land_at(doc, plan.target, p, win, &moved, &content, &old_place, plan.structure, plan.color, (0.0, split), ctx, label)?;
+    let mut damage =
+        land_at(doc, plan.target, p, win, &moved, &content, band_colour.as_ref(), &old_place, plan.structure, plan.color, (0.0, split), ctx, label)?;
 
     // 2. Move: fill the place the content left (where the content didn't land on it).
     if plan.mode == Mode::Move {
