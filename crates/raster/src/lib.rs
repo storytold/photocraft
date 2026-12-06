@@ -1368,6 +1368,13 @@ impl Surface {
         Arc::new(Tile::filled(&self.format, &enc))
     }
 
+    /// [`Surface::solid_tile`] with the pixel storage reserved fallibly.
+    pub fn try_solid_tile(&self, px: &[f32]) -> Result<Arc<Tile>, AllocationError> {
+        let mut enc = vec![0u8; self.format.bytes_per_pixel()];
+        encode_pixel(&self.format, px, &mut enc);
+        Ok(Arc::new(Tile::try_filled(&self.format, &enc)?))
+    }
+
     /// The default pixel's encoded bytes.
     pub fn default_bytes(&self) -> &[u8] {
         &self.default_pixel

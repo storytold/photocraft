@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use photocraft_color::PixelFormat;
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
-use photocraft_raster::Surface;
+use photocraft_raster::{AllocationError, Surface, Tile};
 use serde::{Deserialize, Serialize};
 
-use crate::photo_util::{par_map, par_rows};
+use crate::photo_util::{par_rows, try_par_map};
 
 /// How a new selection combines with the current one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -35,17 +35,37 @@ impl SelectionMode {
     }
 }
 
+/// What the infallible entry points do when their fallible twin runs out of memory: what the
+/// allocator would have done. Their areas are bounded by the canvas; a band that is not (a Type
+/// Mask past the pasteboard) goes through the `try_` entry points instead.
+fn out_of_memory(_: AllocationError) -> ! {
+    std::alloc::handle_alloc_error(std::alloc::Layout::new::<Tile>())
+}
+
+/// A zeroed `f32` buffer of `n`, or the error when it cannot be had.
+fn try_zeroed(n: usize) -> Result<Vec<f32>, AllocationError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| AllocationError::NotEnoughMemory { bytes: n.saturating_mul(std::mem::size_of::<f32>()) })?;
+    v.resize(n, 0.0);
+    Ok(v)
+}
+
 /// Reads a selection surface over `area` (no selection → all zero).
 pub fn mask_from_surface(s: Option<&Surface>, area: Rect) -> Vec<f32> {
-    let n = area.width() as usize * area.height() as usize;
-    match s {
-        None => vec![0.0; n],
+    try_mask_from_surface(s, area).unwrap_or_else(|e| out_of_memory(e))
+}
+
+/// [`mask_from_surface`] that reports a buffer it cannot have instead of aborting.
+pub fn try_mask_from_surface(s: Option<&Surface>, area: Rect) -> Result<Vec<f32>, AllocationError> {
+    let n = (area.width() as usize).checked_mul(area.height() as usize).ok_or(AllocationError::SizeOverflow)?;
+    Ok(match s {
+        None => try_zeroed(n)?,
         // Selections are GRAY8: copy tile bytes through a table, tile rows in parallel.
         Some(s) if s.format() == PixelFormat::GRAY8 && !area.is_empty() => {
             let w = area.width() as usize;
             let lut: [f32; 256] = std::array::from_fn(|i| i as f32 / 255.0);
             let dp = s.default_pixel().first().copied().unwrap_or(0.0);
-            let mut out = vec![0.0f32; n];
+            let mut out = try_zeroed(n)?;
             par_rows(&mut out, w, 1, |yy, row| {
                 let y = area.y0 + yy as i32;
                 let mut x = area.x0;
@@ -68,12 +88,18 @@ pub fn mask_from_surface(s: Option<&Surface>, area: Rect) -> Vec<f32> {
             out
         }
         Some(s) => {
-            let mut v = Vec::new();
-            s.read_region_into(area, &mut v);
+            let mut v = s.try_read_region(area)?;
             let ch = s.channels();
-            if ch > 1 { v.chunks_exact(ch).map(|p| p[0]).collect() } else { v }
+            if ch > 1 {
+                // The first channel of each pixel, packed to the front: no second buffer.
+                for i in 0..v.len() / ch {
+                    v[i] = v[i * ch];
+                }
+                v.truncate(v.len() / ch);
+            }
+            v
         }
-    }
+    })
 }
 
 /// 8-bit selection value of a coverage (clamped and rounded, as GRAY8 surfaces store it; NaN → 0).
@@ -89,13 +115,18 @@ fn coverage8(v: f32) -> u8 {
 /// would leave them), and fully selected tiles share one tile (copy-on-write), so the inside of a
 /// large selection costs no memory per tile (#211).
 fn surface_from_masks(area: Rect, new: &[f32], prev: Option<&[f32]>, f: impl Fn(f32, f32) -> f32 + Sync + Send) -> Surface {
+    try_surface_from_masks(area, new, prev, f).unwrap_or_else(|e| out_of_memory(e))
+}
+
+/// [`surface_from_masks`] that reports tiles it cannot have instead of aborting.
+fn try_surface_from_masks(area: Rect, new: &[f32], prev: Option<&[f32]>, f: impl Fn(f32, f32) -> f32 + Sync + Send) -> Result<Surface, AllocationError> {
     let mut s = Surface::new(PixelFormat::GRAY8);
     if area.is_empty() {
-        return s;
+        return Ok(s);
     }
     let w = area.width() as usize;
     let ts = TILE_SIZE as usize;
-    let full = s.solid_tile(&[1.0]);
+    let full = s.try_solid_tile(&[1.0])?;
     let row = |i0: usize, dst: &mut [u8]| {
         let n = dst.len();
         match (new.get(i0..i0 + n), prev.map(|p| p.get(i0..i0 + n))) {
@@ -110,12 +141,12 @@ fn surface_from_masks(area: Rect, new: &[f32], prev: Option<&[f32]>, f: impl Fn(
         }
     };
     // Every tile starts as one shared blank tile; `Arc::make_mut` gives each task its own copy.
-    let blanks = s.take_tiles(area);
-    let built = par_map(blanks.len(), |k| {
-        let (tc, blank) = blanks.get(k)?;
+    let blanks = s.try_take_tiles(area)?;
+    let built = try_par_map(blanks.len(), |k| -> Result<Option<(TileCoord, Arc<Tile>)>, AllocationError> {
+        let Some((tc, blank)) = blanks.get(k) else { return Ok(None) };
         let tr = tc.rect().intersect(&area);
         let (lx, span) = ((tr.x0 - area.x0) as usize, tr.width() as usize);
-        let mut tile = Arc::clone(blank);
+        let mut tile = Arc::new(blank.try_clone()?);
         let mut data = Arc::make_mut(&mut tile).bytes_mut();
         let (mut lo, mut hi) = (if tr == tc.rect() { u8::MAX } else { 0 }, 0u8);
         for y in tr.y0..tr.y1 {
@@ -125,10 +156,13 @@ fn surface_from_masks(area: Rect, new: &[f32], prev: Option<&[f32]>, f: impl Fn(
             (lo, hi) = dst.iter().fold((lo, hi), |(lo, hi), b| (lo.min(*b), hi.max(*b)));
         }
         drop(data);
-        (hi > 0).then(|| (*tc, if lo == u8::MAX { Arc::clone(&full) } else { tile }))
-    });
-    s.put_tiles(built.into_iter().flatten());
-    s
+        Ok((hi > 0).then(|| (*tc, if lo == u8::MAX { Arc::clone(&full) } else { tile })))
+    })?;
+    if let Some(error) = built.iter().find_map(|tile| tile.as_ref().err()) {
+        return Err(error.clone());
+    }
+    s.put_tiles(built.into_iter().flatten().flatten());
+    Ok(s)
 }
 
 /// Builds a GRAY8 selection surface from a mask over `area` (missing samples are 0).
@@ -136,38 +170,48 @@ pub fn mask_to_surface(m: &[f32], area: Rect) -> Surface {
     surface_from_masks(area, m, None, |_, v| v)
 }
 
+/// [`mask_to_surface`] that reports tiles it cannot have instead of aborting.
+pub fn try_mask_to_surface(m: &[f32], area: Rect) -> Result<Surface, AllocationError> {
+    try_surface_from_masks(area, m, None, |_, v| v)
+}
+
 mod combine_mask;
-pub use combine_mask::combine_band;
+pub use combine_mask::{combine_band, try_combine_band};
 
 /// Combines `new` with `old` by `mode`. Returns `None` when nothing is selected.
 pub fn combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode) -> Option<Surface> {
+    try_combine(old, new, area, mode).unwrap_or_else(|e| out_of_memory(e))
+}
+
+/// [`combine`] that reports buffers and tiles it cannot have instead of aborting.
+pub fn try_combine(old: Option<&Surface>, new: &[f32], area: Rect, mode: SelectionMode) -> Result<Option<Surface>, AllocationError> {
     if area.is_empty() {
-        return None;
+        return Ok(None);
     }
     // Replace already writes straight from the input mask to tiles; it needs no old mask.
     if mode == SelectionMode::Replace || (old.is_none() && mode == SelectionMode::Add) {
-        let s = mask_to_surface(new, area);
-        return (s.tile_count() > 0).then_some(s);
+        let s = try_mask_to_surface(new, area)?;
+        return Ok((s.tile_count() > 0).then_some(s));
     }
-    let old = old?;
+    let Some(old) = old else { return Ok(None) };
     if old.format() == PixelFormat::GRAY8 {
-        return combine_mask::gray8(Some(old), new, area, mode, false);
+        return combine_mask::try_gray8(Some(old), new, area, mode, false);
     }
     // Quantize to the 8-bit grid selections are stored on, so combining a mask with itself is
     // exact. Below half an 8-bit step is nothing.
     let q = |v: f32| f32::from(coverage8(v)) / 255.0;
     let s = match mode {
-        SelectionMode::Replace => surface_from_masks(area, new, None, |_, v| v),
+        SelectionMode::Replace => try_surface_from_masks(area, new, None, |_, v| v)?,
         _ => {
-            let prev = mask_from_surface(Some(old), area);
+            let prev = try_mask_from_surface(Some(old), area)?;
             match mode {
-                SelectionMode::Add => surface_from_masks(area, new, Some(&prev), |p, v| p.max(q(v))),
-                SelectionMode::Subtract => surface_from_masks(area, new, Some(&prev), |p, v| (p - q(v)).max(0.0)),
-                _ => surface_from_masks(area, new, Some(&prev), |p, v| p.min(q(v))),
+                SelectionMode::Add => try_surface_from_masks(area, new, Some(&prev), |p, v| p.max(q(v)))?,
+                SelectionMode::Subtract => try_surface_from_masks(area, new, Some(&prev), |p, v| (p - q(v)).max(0.0))?,
+                _ => try_surface_from_masks(area, new, Some(&prev), |p, v| p.min(q(v)))?,
             }
         }
     };
-    (s.tile_count() > 0).then_some(s)
+    Ok((s.tile_count() > 0).then_some(s))
 }
 
 /// [`combine`] for a channel loaded as a selection, with Photoshop's channel arithmetic: where
