@@ -249,13 +249,14 @@ fn damage_json(s: &mut Session, dmg: Rect) -> Value {
 
 /// The target layer (`None` for a channel), brush and zoom of a stroke. On a mask or channel the
 /// eraser paints the background colour (Photoshop).
-fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
+fn stroke_target(s: &Session, p: &Value, brush: BrushSettings, ink_erase: bool) -> Result<(Option<photocraft_doc::LayerId>, BrushSettings, f32)> {
     use crate::channel_cmds::{Target, target_of};
 
     let target = target_of(p);
+    // An Eraser stroke on a Multichannel document's inks has no layer to name: an imported one has none.
     let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
     let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
-    let id = if channel { None } else { Some(layer_id(s, p)?) };
+    let id = if channel || ink_erase { None } else { Some(layer_id(s, p)?) };
     let brush = if gray && brush.erase { target.erase_with_background(s, brush) } else { brush };
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
@@ -290,9 +291,9 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let bg = crate::color_cmds::swatch_in_doc(s, raw_bg);
     let fg = brush.color;
     let symmetry = s.active().and_then(|st| st.symmetry.clone());
-    let (id, brush, zoom) = stroke_target(s, p, brush)?;
-    let cmyk = doc_cmyk_space(s);
     let ink_erase = ink_erase_grey(s, p, &brush, raw_bg)?;
+    let (id, brush, zoom) = stroke_target(s, p, brush, ink_erase.is_some())?;
+    let cmyk = doc_cmyk_space(s);
     let mut auto_erase_background = None;
     // The live stroke the canvas already rendered for exactly these params: take its pixels
     // instead of rendering the whole stroke again (the hitch at pen-up).
@@ -306,13 +307,13 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
     let threshold = cmd == "paint.stroke" && threshold_mode(s, p).is_some();
     let dmg = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
         s.edit(label, |doc, _| {
+            if let Some(grey) = ink_erase {
+                return Ok(erase_inks(doc, &brush, grey, &pts, zoom));
+            }
             if let Some(l) = live {
                 let (surf, _) = crate::channel_cmds::target_surface(doc, id, p)?;
                 *surf = l.surface;
                 return Ok(l.bounds);
-            }
-            if let Some(grey) = ink_erase {
-                return Ok(erase_inks(doc, &brush, grey, &pts, zoom));
             }
             let sel = doc.selection.clone();
             let table = paint_color_table(doc, p);
@@ -425,7 +426,8 @@ fn erase_inks(doc: &mut photocraft_doc::Document, brush: &BrushSettings, grey: [
     let sel = doc.selection.clone();
     let canvas = doc.bounds();
     let ink = 1.0 - grey[0];
-    let brush = BrushSettings { erase: false, color: [ink, ink, ink, grey[3]], color_cmyk: None, ..brush.clone() };
+    // The tone is a density, not a colour to vary: Color Dynamics would turn it into a hue.
+    let brush = BrushSettings { erase: false, color: [ink, ink, ink, grey[3]], color_cmyk: None, color_dynamics: Default::default(), ..brush.clone() };
     let mut dmg = Rect::EMPTY;
     for surf in photocraft_engine_core::multichannel_cmds::inks_mut(doc) {
         let clip = paintable_area(canvas, surf);
@@ -740,6 +742,8 @@ pub fn paint_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     let brush = mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, "paint.stroke")?, p, threshold_mode(s, p)));
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Brush Tool" };
     if flag(p, "fill", false) {
+        // The command's guard admits a Multichannel document for the Eraser; a fill is refused there.
+        ink_erase_grey(s, p, &brush, s.tools.background)?;
         return fill_region(s, p, label, brush, pts);
     }
     let warning = spacing_warning(&brush, &pts);
@@ -767,7 +771,7 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
     if pts.len() < 3 {
         return Err(bad("paint.stroke", "\"fill\" needs at least three points (a closed region)"));
     }
-    let (id, mut brush, _zoom) = stroke_target(s, p, brush)?;
+    let (id, mut brush, _zoom) = stroke_target(s, p, brush, false)?;
     // Indexed and Bitmap fill by Threshold, as their strokes do: full or nothing, hard-edged, and
     // the filled pixels kept in the table (black or white in Bitmap).
     let doc_threshold = threshold_mode(s, p);
@@ -934,7 +938,7 @@ impl LiveStroke {
         let brush =
             if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, cmd)?, p, threshold_mode(s, p))) };
         let (seed, fg) = (brush.seed, brush.color);
-        let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
+        let (layer, mut brush, zoom) = stroke_target(s, p, brush, false)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let base = (st.doc.id, st.revision);
         let mut doc = (*st.doc).clone();
