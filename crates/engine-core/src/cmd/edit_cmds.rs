@@ -976,14 +976,22 @@ fn can_transform_again(s: &Session) -> std::result::Result<(), String> {
         && (h.0[6].abs() >= 1e-12 || h.0[7].abs() >= 1e-12)
         && s.active().is_some_and(|st| {
             let selected = crate::transform_cmds::selection_targets(st);
-            crate::transform_cmds::box_targets(&st.doc, &selected)
-                .into_iter()
-                .any(|id| st.doc.layer(id).is_some_and(|layer| matches!(layer.content, LayerContent::Text(_))))
+            crate::transform_cmds::box_targets(&st.doc, &selected).into_iter().any(|id| st.doc.layer(id).is_some_and(holds_type))
         })
     {
         return Err("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)".into());
     }
     Ok(())
+}
+
+/// Whether a projective transform of `layer` reaches editable type: the layer itself, or any layer in
+/// it, since the transform moves a group's children at every depth and refuses at type (#19416).
+fn holds_type(layer: &photocraft_doc::Layer) -> bool {
+    match &layer.content {
+        LayerContent::Text(_) => true,
+        LayerContent::Group(g) => g.children.iter().any(holds_type),
+        _ => false,
+    }
 }
 
 /// The map saved for a four-corner transform. A rectangle and quad can also describe an affine edit.
