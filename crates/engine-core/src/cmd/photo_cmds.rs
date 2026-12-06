@@ -1694,6 +1694,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+mod hdr_ghost_exposure_tests;
+#[cfg(test)]
 mod photomerge_layer_order_tests;
 #[cfg(test)]
 mod tests;
