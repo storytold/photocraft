@@ -260,8 +260,8 @@ fn blend_rgb(mode: i32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
         case 25: { return set_lum(set_sat(cb, sat(cs)), lum(cb), top); } // Saturation
         case 26: { return set_lum(cs, lum(cb), top); }                  // Color
         case 27: { return set_lum(cb, lum(cs), top); }                  // Luminosity
-        case 7: { return select(cb, cs, lum(cs) < lum(cb)); }      // DarkerColor
-        case 12: { return select(cb, cs, lum(cs) > lum(cb)); }     // LighterColor
+        case 7: { return select(cb, cs, lum(cs) < lum(cb) - 1.0 / 255.0); } // DarkerColor (#17533 near ties keep cb)
+        case 12: { return select(cb, cs, lum(cs) > lum(cb) + 1.0 / 255.0); } // LighterColor (#17533 near ties keep cb)
         default: {
             return vec3(blend_channel(mode, cb.r, cs.r), blend_channel(mode, cb.g, cs.g), blend_channel(mode, cb.b, cs.b));
         }
