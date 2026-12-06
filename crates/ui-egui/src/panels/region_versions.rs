@@ -1,8 +1,9 @@
 //! The versions of what the shell's slots, the docked panels and the document area show (#16118). The shell replays
 //! a slot, and PhotoCraft's views a panel body or the document area, while its version holds and no input reaches it:
-//! the frame adds its last run again instead of running every control in it. The title bar, the options bar and the
-//! status bar are the shell's versioned slots ([`title_bar`], [`options_bar`], [`status_bar`]); each panel body and
-//! the document area is a `MemoView` whose key is its version. A version covers the app data its region shows that
+//! the frame adds its last run again instead of running every control in it. The title and options bars are the shell's
+//! versioned slots ([`title_bar`], [`options_bar`]); the status bar ([`status_bar`]) is a `MemoView` at the bottom of
+//! the document area, or the shell's status slot in n-up layouts; each panel body and the document area is a `MemoView`
+//! whose key is its version. A version covers the app data its region shows that
 //! can change while no input reaches the region: the active document and layer, the targets, the tool and the
 //! preferences in every version (`chrome`); what a command changes (the commands run and the active document's
 //! revision) in the versions of the regions that show the document, which `version` builds on `chrome`; the
@@ -88,10 +89,10 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
-/// preferences, which [`chrome`] holds with the tool), the tools its groups remember, whether the Edit Toolbar drawer
-/// is open, and what the footer shows ([`toolbar_footer`]).
+/// preferences, which [`chrome`] holds with the tool), the tools its groups remember, and what the
+/// footer shows ([`toolbar_footer`]).
 pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
-    chrome(app, (toolbar_footer(app), &app.ui.group_tools, app.ui.toolbar_drawer))
+    chrome(app, (toolbar_footer(app), &app.ui.group_tools))
 }
 
 /// The version of the title bar: the title it shows (the active document's name and its unsaved mark), the language
@@ -298,15 +299,23 @@ pub(crate) fn show_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, show: fn(&
         .show(ui);
 }
 
-/// The version of the document area, which keys its view and, through `DockPanels::content`, the docked tree it sits
-/// in. It holds what the tabs and every shown canvas draw that can change while no input reaches the area and its run
+/// The dock's document group includes the status bar, but its memoized tabs and canvas do not.
+pub(crate) fn canvas_dock(app: &PhotocraftApp) -> u64 {
+    let status = (app.ui.panels.status_bar && !super::status_bar::uses_shell_slot(app)).then(|| status_bar(app));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (canvas(app), status).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The version of the tabs and document canvas, which keys their view and contributes to the dock group's version.
+/// It holds what the tabs and every shown canvas draw that can change while no input reaches the area and its run
 /// asked for no pass: what every slot holds ([`version`]); each document's revision and unsaved mark (the tabs, the
 /// arranged panes); each view as stored, with the view commands queued for its next pass and a zoom ease asked; the
 /// document windows, the arrangement and its dividers; the View menu's options and the panels shown (the scroll bars
 /// go with the screen mode); the tool options and the on-canvas state of the tools (a transform box, a crop frame and whether its crop is pending, a pen draft, the
 /// type caret, a picked guide, the samplers, slices, frames and artboards), whose drags and keys change them without a
 /// command; the canvas menu and where the Brush Preset picker is open; whether a dialog is open (it holds back the tools and the task bars); the Layers panel's hovered layer, which the Move tool outlines; the previews a dialog or a panel drag shows
-/// on the canvas (an adjustment's live values, a filter's or Levels' preview, Color Range's mask); the opening files
+/// on the canvas (an adjustment's live values or its held previous state, a filter's or Levels' preview, Color Range's mask); the opening files
 /// and their progress; the Batch input shown in place of the documents; the display the window is on; and the blocks a background redraw has landed
 /// (`background_redraw::poll`). A run that waits for work of its own (a preview worker, a tile stream) asks for its
 /// next pass through the framework, which runs the view then.
@@ -340,6 +349,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     let editing = (text_target(app), ui.pen.as_ref().map(|p| p.draft.knots.len()), crate::canvas::tools::in_gesture(app), crop, task_bars);
     let previews = (
         adjustment_preview(app),
+        crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),
         crate::levels_clipping::canvas_key(app),
         crate::color_range_ui::canvas_key(app),

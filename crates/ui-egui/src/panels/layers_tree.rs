@@ -99,6 +99,8 @@ struct LayersFacts<'a> {
     working_text: Option<u64>,
     /// The missing linked files of the open documents (the Smart Object filter).
     missing: craft::ui::contract::Revision,
+    /// The shared text engine's fonts, `None` while the installed-font scan runs (the missing-font warnings).
+    fonts: Option<u64>,
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
 }
@@ -121,6 +123,12 @@ pub(crate) fn model(
     foreign_drag: bool,
     picked: Option<crate::smart_ui::FilterDrag>,
 ) -> Arc<Model> {
+    let fonts = photocraft_text::try_shared().map(|_| photocraft_text::fonts::shared_generation());
+    // The font scan ends on its own thread and wakes nobody: look again soon, so an idle window shows the
+    // missing-font warnings once it can tell (#18326).
+    if fonts.is_none() && photocraft_engine::type_extra_cmds::has_type_layers(&st.doc) {
+        app.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
     let facts = LayersFacts {
         doc: st,
         filter,
@@ -131,6 +139,7 @@ pub(crate) fn model(
         hovered: app.canvas_hover_layer,
         working_text: working_text(app),
         missing: app.session.missing_links_revision(),
+        fonts,
         foreign_drag,
         picked,
     };
@@ -143,9 +152,12 @@ pub(crate) fn no_model(app: &PhotocraftApp) {
     let _ = craft::ui::runtime::derived::derived(app.ctx(), model_id(), &(), || Model::None);
 }
 
-/// A Type Mask session's working text, which the panel never lists.
+/// Text being edited through the mask preview is omitted from the Layers panel.
 fn working_text(app: &PhotocraftApp) -> Option<u64> {
-    app.ui.text_edit.as_ref().filter(|ed| ed.mask).map(|ed| ed.layer)
+    app.ui.text_edit.as_ref().filter(|ed| ed.mask).map(|ed| ed.layer).or_else(|| {
+        let document = app.session.active_index()?;
+        crate::type_tool::special_mode_mask_layer(app, document).map(|id| id.0)
+    })
 }
 
 /// The part of the active layer edits go to ([`LayerTree::selection`]).
@@ -193,6 +205,8 @@ pub(crate) struct PhotoLayers {
     empty: Option<Arc<HashSet<LayerId>>>,
     /// The missing linked files, while the filter is Smart Object.
     missing: HashSet<String>,
+    /// The type layers that use a font that is not installed; none while the installed-font scan runs.
+    missing_fonts: HashSet<LayerId>,
     /// A layer drag from another document (a transfer) is under way: rows take no drop.
     foreign_drag: bool,
     /// The Smart Filter row selected on its own, as stored ([`crate::smart_ui::selected`]).
@@ -206,6 +220,7 @@ impl PhotoLayers {
             _ => None,
         };
         let missing = if filter.by == FilterBy::SmartObject { app.session.missing_links() } else { HashSet::new() };
+        let missing_fonts = photocraft_engine::type_extra_cmds::try_layers_with_missing_fonts(&st.doc).unwrap_or_default().into_iter().collect();
         let ui = &app.ui;
         let target = edit_target(app, st);
         Self {
@@ -229,6 +244,7 @@ impl PhotoLayers {
             working_text: working_text(app),
             empty,
             missing,
+            missing_fonts,
             foreign_drag,
             picked,
         }
@@ -385,7 +401,8 @@ impl LayerTree for PhotoLayers {
         }
         info.has_effects = !l.effects.items.is_empty();
         info.warning = crate::layer_row_ui::unsupported_key(l)
-            .map(|key| crate::i18n::fmt(tl!("Not rendered: this adjustment ({key}) is kept as imported."), &[("key", key)]));
+            .map(|key| crate::i18n::fmt(tl!("Not rendered: this adjustment ({key}) is kept as imported."), &[("key", key)]))
+            .or_else(|| self.missing_fonts.contains(id).then(|| tl!("This layer uses a font that is not installed.").to_string()));
         info.thumb_loads_selection = !info.background;
         info
     }
@@ -576,6 +593,7 @@ impl LayerTree for PhotoLayers {
         // A layer that has a pixel mask asks "Replace Layer Mask?" first (#16787).
         part == LayerPart::LayerMask
             && from != to
+            && !self.doc().is_background(*to)
             && self.layer(to).is_some_and(|l| l.mask.is_none() || crate::dialogs::replace_layer_mask_prompt::asks_before_replacing(l))
     }
 

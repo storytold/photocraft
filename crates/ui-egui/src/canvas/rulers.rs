@@ -254,11 +254,11 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         None => {}
     }
     // ⌥-click turns the guide at its own number (a vertical guide at x 800 becomes a horizontal one at y 800, wherever
-    // along it the click lands), as one "Edit Guide" step; the turned guide stays selected.
+    // along it the click lands), with the same History operation as a drag; the turned guide stays selected.
     if let Some((key, position)) = output.clicked.filter(|(_, mods, _)| mods.alt).and_then(|(key, _, _)| Some((key, passed(key)?.position))) {
         let (vertical, index) = guide_select::unkey(key);
-        let params = json!({"orientation": orientation(vertical), "index": index, "newOrientation": orientation(!vertical), "position": position});
-        match app.run("view.editGuide", params) {
+        let params = json!({"orientation": orientation(vertical), "index": index, "toOrientation": orientation(!vertical), "position": position});
+        match app.run("view.moveGuide", params) {
             Ok(_) => select_position(app, !vertical, position),
             Err(e) => app.ui.status = e,
         }

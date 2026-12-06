@@ -1003,9 +1003,9 @@ fn shape_layer_row(command: &str) -> bool {
 }
 
 /// Shape tools whose right-click opens [`SHAPE_MENU`]: the Line (#13249), the Rectangle (#13341)
-/// and the Triangle (#13367). The other shape tools join here once measured.
+/// the Triangle (#13367), and the Star (#16874).
 pub fn shape_tool_menu(tool: Tool) -> bool {
-    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle)
+    matches!(tool, Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Star)
 }
 
 /// Shape tools whose menu was measured in Path mode too, over a Work Path with a pixel layer
@@ -2399,6 +2399,9 @@ mod cam_menu_tests;
 pub(crate) mod tests;
 
 #[cfg(test)]
+#[path = "canvas_selection_menu_locked_and_adjustment_tests.rs"]
+mod canvas_selection_menu_locked_and_adjustment_tests;
+#[cfg(test)]
 #[path = "canvas_selection_menu_mode_greying_tests.rs"]
 mod canvas_selection_menu_mode_greying_tests;
 
@@ -2467,7 +2470,15 @@ mod wand_menu_tests;
 mod line_menu_tests;
 
 #[cfg(test)]
+#[path = "star_canvas_menu_tests.rs"]
+mod star_canvas_menu_tests;
+
+#[cfg(test)]
 mod quick_selection_menu_tests;
 
 #[cfg(test)]
 mod document_switch_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_copy_hex_32bit_tests.rs"]
+mod eyedropper_copy_hex_32bit_tests;

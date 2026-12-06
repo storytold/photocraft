@@ -299,6 +299,12 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
 fn background_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.backgroundEraser";
     let (stroke, bs, id, colors) = background_eraser_setup(s, p)?;
+    if flag(p, "mouseShiftClick", false) && stroke.brush.spacing_enabled && stroke.brush.spacing < 0.5 {
+        // The first click already laid the only dab. Keep this gesture's History step
+        // without erasing it a second time or converting the target layer.
+        s.edit("Background Eraser", |_, _| Ok(()))?;
+        return Ok(damage(s, Rect::EMPTY, false));
+    }
     let bg = s.tools.background;
     let dmg = s.edit("Background Eraser", |doc, _| {
         let selection = doc.selection.clone();
@@ -412,7 +418,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Background Eraser",
             menu: &[],
             shortcut: None,
-            params: r##"{"points":[[x,y,pressure?],…],"size":px?,"hardness":0..1?,"brush":{…}?,"preset":name?,"sampling":"continuous|once|backgroundSwatch"="continuous","limits":"discontiguous|contiguous|findEdges"="contiguous","tolerance":1..100=50,"protectForegroundColor":bool=false,"seed":u64?}"##,
+            params: r##"{"points":[[x,y,pressure?],…],"size":px?,"hardness":0..1?,"brush":{…}?,"preset":name?,"sampling":"continuous|once|backgroundSwatch"="continuous","limits":"discontiguous|contiguous|findEdges"="contiguous","tolerance":1..100=50,"protectForegroundColor":bool=false,"seed":u64?,"mouseShiftClick":bool=false (a connected mouse click adds no dabs when checked spacing is below 50%)}"##,
             enabled: has_pixel_layer,
             run: background_eraser,
             journal: true,
