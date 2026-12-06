@@ -398,8 +398,12 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::display::{Divider, Text};
     use craft::ui::runtime::pointer;
 
-    let [first, second] =
-        if has_document && app.ui.tool == crate::state::Tool::Gradient { crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())) } else { [None, None] };
+    let [first, second] = match app.ui.tool {
+        _ if !has_document => [None, None],
+        crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
+        crate::state::Tool::MagneticLasso => crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx())),
+        _ => [None, None],
+    };
 
     if !ui.is_sizing_pass() {
         let key = ui.scope_id().with("info-tool-hint");
@@ -426,6 +430,10 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
 #[cfg(test)]
 #[path = "../info_tool_hint_tests.rs"]
 mod info_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_panel_magnetic_lasso_hint_tests.rs"]
+mod info_panel_magnetic_lasso_hint_tests;
 
 /// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK) they were
 /// composited for.

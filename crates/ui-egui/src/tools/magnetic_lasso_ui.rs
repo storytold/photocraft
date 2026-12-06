@@ -16,6 +16,7 @@
 
 use craft::behavior::kurbo::Point;
 use craft::imaging::ui::select::{EdgeSearch, EdgeTracer, MagneticLassoTool};
+use craft::keymap::Mods;
 use photocraft_algo::magnetic::Settings;
 use photocraft_engine::Session;
 use photocraft_engine::magnetic_cmds::EdgeSource;
@@ -23,6 +24,23 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::canvas::tool_feedback::mode_name;
+
+/// The Info panel's hint for the Magnetic Lasso (#19899): what a click does, what Shift does, and the temporary Move
+/// tool's hint while Ctrl is held. Alt and Shift+Alt keep the plain hint.
+pub(crate) fn info_hint(mods: Mods) -> [Option<&'static str>; 2] {
+    let mac = cfg!(target_os = "macos");
+    if mods.cmd && mac {
+        [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Option change the move options."))]
+    } else if mods.cmd {
+        [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Alt change the move options."))]
+    } else if mods.shift && !mods.alt {
+        [Some(tl!("Shift adds to the selection; with the button up it constrains a straight segment.")), None]
+    } else if mac {
+        [Some(tl!("Click to set the first fastening point; Shift, Option and Command add options.")), None]
+    } else {
+        [Some(tl!("Click to set the first fastening point; Shift, Alt and Ctrl add options.")), None]
+    }
+}
 
 /// The edge finder over the pixels being traced: a snapshot of the document, rebuilt when the
 /// engine says it is no longer current.
