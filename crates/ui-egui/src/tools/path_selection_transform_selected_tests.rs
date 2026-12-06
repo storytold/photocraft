@@ -113,3 +113,25 @@ fn escape_cancels_without_a_history_step() {
     assert_eq!(path_1(&app), before);
     assert_eq!(steps(&app), n);
 }
+
+/// Two or more selected components were not measured: they keep the whole-path transform.
+#[test]
+fn two_selected_subpaths_keep_the_whole_path_transform() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let path = json!({"subpaths": [
+        {"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
+        {"closed": true, "knots": [[400, 300], [600, 300], [500, 500]]},
+        {"closed": true, "knots": [[650, 300], [750, 300], [750, 400], [650, 400]]}
+    ]});
+    app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.selected_path = Some("Path 1".into());
+    crate::path_components::press(&mut app, [300.0, 300.0], false);
+    crate::path_components::press(&mut app, [600.0, 300.0], true);
+    let (_, _, heads) = crate::path_components::selected(&app).expect("two components are selected");
+    assert_eq!(heads.len(), 2);
+    open_box(&mut app);
+    assert_eq!(box_rect(&app), [100.0, 300.0, 750.0, 500.0], "the box frames the whole path");
+}
