@@ -58,6 +58,9 @@ const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
+/// Let Agents Connect on the Agents page: without the suite's `AI-MCP` flag, the person's consent to agents.
+#[cfg(not(target_arch = "wasm32"))]
+const CONNECT_AGENTS: &str = "integrations.connectAgents";
 /// The scratch disk entry that names the system's temporary folder rather than a path.
 const SYSTEM_TEMP: &str = "(system temp)";
 
@@ -147,6 +150,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if page == AGENTS_PAGE {
+            // With the flag the ArtCraft Launcher's switch decides, and the page says so.
+            if !self.mcp_flag {
+                connect_agents_row(ui, draft);
+            }
             craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, draft, &self.agent_status).mcp_flag(self.mcp_flag).show(ui);
         }
         false
@@ -155,6 +162,21 @@ impl CustomSettings<PrefPages> for PrefsCustom {
     fn nested_open(&self) -> bool {
         self.picker_open
     }
+}
+
+/// Let Agents Connect, over the Agents page's own rows: without the suite's `AI-MCP` flag nothing else lets agents in
+/// (Allow Agent Control can only refuse them). Off by default; OK or Apply starts or stops the agent link at once.
+#[cfg(not(target_arch = "wasm32"))]
+fn connect_agents_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let on: bool = draft.get(CONNECT_AGENTS).unwrap_or(false);
+    let mut next = on;
+    Field::new(tl!("Let Agents Connect")).id_salt("connect-agents").layout(craft::ui::contract::FieldLayout::After).show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut next)).show(ui);
+    });
+    if next != on {
+        draft.set(CONNECT_AGENTS, &next);
+    }
+    help(ui, tl!("AI apps such as Claude can open, edit and save documents in this window. Only programs on this computer can connect."));
 }
 
 pub(super) fn reset_warning_dialogs_id() -> egui::Id {
