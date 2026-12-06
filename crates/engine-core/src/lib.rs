@@ -58,8 +58,8 @@ mod slots;
 pub mod snap;
 mod state;
 pub use variables_cmds::{
-    DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DataSetsExportReport, StoppedDataSet, data_set_preview, export_data_sets_report_with, export_data_sets_with,
-    import_data_sets_text,
+    DATA_SET_FILE_MISSING, DATA_SET_LAYER_LOCKED, DATA_SET_PARSE_FAILED, DataSetsExportReport, ImportProblem, StoppedDataSet, data_set_preview,
+    data_sets_problem, export_data_sets_report_with, export_data_sets_with, import_data_sets_text,
 };
 pub use video_cmds::render_video_with;
 
