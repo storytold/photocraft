@@ -138,7 +138,7 @@ fn export_formats() -> Vec<(String, Label)> {
     opts(&[("png", tl!("PNG")), ("jpg", tl!("JPEG")), ("psd", tl!("PSD")), ("tiff", tl!("TIFF")), ("webp", tl!("WebP")), ("bmp", tl!("BMP"))])
 }
 
-/// The reference application's File Type list of Artboards to Files, in its order (#13635). Format names, not
+/// The reference application's File Type list of Artboards to Files and of Layer Comps to Files, in its order (#13635, #13947). Format names, not
 /// translated.
 fn artboard_formats() -> Vec<(String, Label)> {
     opts(&[("bmp", "BMP"), ("jpg", "JPEG"), ("pdf", "PDF"), ("psd", "PSD"), ("tga", "Targa"), ("tiff", "TIFF"), ("png8", "PNG-8"), ("png24", "PNG-24")])
@@ -194,7 +194,29 @@ fn folder(key: &str, label: &'static str, default: impl Into<String>) -> Param {
 /// The JPEG quality of the exports to files: sent only for a JPEG with the Custom check box on, so an untouched
 /// export writes what the command writes with no quality (a quality would also make a WebP lossy).
 fn export_quality() -> Param {
-    Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, None, 10.0, 0)).enabled_when("format", "jpg")
+    export_quality_from(None)
+}
+
+/// [`export_quality`] opening with `kept`, the quality a run of the dialog chose (None: the Custom box off).
+fn export_quality_from(kept: Option<f64>) -> Param {
+    Param::new("quality", tl!("Quality"), ParamKind::optional_number(0.0, 12.0, kept, 10.0, 0)).enabled_when("format", "jpg")
+}
+
+/// The quality the last run of Layers to Files chose (#13976). The dialog remembers its other rows itself, but a row
+/// with a Custom check box is not among the values it keeps, so the quality is kept in the preferences.
+fn kept_layers_quality(app: &PhotocraftApp) -> Option<f64> {
+    app.session.prefs().dialogs.get(LAYERS_TO_FILES).and_then(|kept| kept.get("quality")).and_then(Value::as_f64).filter(|q| (0.0..=12.0).contains(q))
+}
+
+const LAYERS_TO_FILES: &str = "file.export.layersToFiles";
+
+/// After a successful run of Layers to Files: keeps the quality it ran with, or that it ran without one, for the next
+/// open (#13976). Cancel and a failed run never get here.
+pub(crate) fn keep_layers_quality(app: &mut PhotocraftApp, fields: &DialogFields) {
+    let kept = fields.number("quality").map_or_else(|| json!({}), |quality| json!({"quality": quality}));
+    app.session.prefs.edit(|p| {
+        p.dialogs.insert(LAYERS_TO_FILES.into(), kept);
+    });
 }
 
 /// The boards Export Selected Artboards exports: the selected top-level artboards while an artboard is the active
@@ -327,7 +349,7 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
                 Param::new("visibleOnly", tl!("Visible Layers Only"), ParamKind::bool(true)),
                 choice("format", tl!("File Type"), export_formats(), "png"),
-                export_quality(),
+                export_quality_from(kept_layers_quality(app)),
                 // Shown for every file type (#13973).
                 Param::new("iccProfile", tl!("Include ICC Profile"), ParamKind::bool(true)),
                 Param::new("trim", tl!("Trim Layers"), ParamKind::bool(false)),
@@ -338,8 +360,12 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             plain(vec![
                 folder("dir", tl!("Destination"), dir),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
+                // Right of the prefix field in the reference application, with the same label although it controls the
+                // running index; ticked by default (#13941).
+                Param::new("index", tl!("File Name Prefix:"), ParamKind::bool(true)),
                 Param::new("selectedOnly", tl!("Selected Layer Comp Only"), ParamKind::bool(false)),
-                choice("format", tl!("File Type"), export_formats(), "png"),
+                // The reference application's list, PSD chosen when the dialog opens (#13947); scripts still default to png.
+                choice("format", tl!("File Type:"), artboard_formats(), "psd"),
                 export_quality(),
             ])
         }
@@ -861,6 +887,21 @@ fn calculations_opened(app: &PhotocraftApp, doc: photocraft_doc::DocId, channels
     fields
 }
 
+/// Layer Comps to Files with Selected Layer Comps Only on exports the comp the Layer Comps panel shows as selected (#13945):
+/// the dialog adds it as `"comps": [id]`, which the command takes before the last applied comp. With no comp to target
+/// (none selected and none applied) the run is refused, so it never falls back to every comp. Other commands and an
+/// unticked box pass through.
+pub(crate) fn add_selected_comp(app: &PhotocraftApp, command: &str, params: &mut Value) -> Result<(), String> {
+    if command != "file.export.layerCompsToFiles" || params.get("selectedOnly").and_then(Value::as_bool) != Some(true) || params.get("comps").is_some() {
+        return Ok(());
+    }
+    let Some(id) = crate::panels::comps_ui::target(app) else {
+        return Err(tl!("No layer comp is selected or applied, so nothing was exported.").to_string());
+    };
+    params["comps"] = json!([id]);
+    Ok(())
+}
+
 /// After a successful OK in Calculations opened on `doc`: keeps its values for the next opening on that document.
 pub(crate) fn calculations_confirmed(app: &PhotocraftApp, doc: photocraft_doc::DocId, fields: &DialogFields) {
     let mut kept = fields.clone();
@@ -1245,6 +1286,21 @@ pub(crate) fn batch_check(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
         None => return Ok(()),
     };
     crate::dialogs::alerts::show(app, craft::ui::dialog::Alert::new(tl!("Batch"), message));
+    Err(Label::from(message))
+}
+
+/// Layer Comps to Files' OK (#13953): an empty Destination or one that does not exist shows its alert and keeps the
+/// dialog open with its values; nothing is written.
+pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let dir = result.fields.text("dir").unwrap_or_default();
+    let message = if dir.trim().is_empty() {
+        tl!("Please specify destination.")
+    } else if cfg!(not(target_arch = "wasm32")) && matches!(std::path::Path::new(dir.trim()).try_exists(), Ok(false)) {
+        tl!("Destination does not exist.")
+    } else {
+        return Ok(());
+    };
+    crate::dialogs::alerts::alert(app, message);
     Err(Label::from(message))
 }
 
