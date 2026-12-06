@@ -14,7 +14,7 @@ use craft::ui::canvas::RasterDisplay;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::primitives::PaintSlot;
 use craft::ui::runtime::env::{Word, WordRows, WordsOverride, with_env};
-use photocraft_doc::{DocId, Document, LayerContent, LayerId};
+use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::WarpStyle;
 
 use super::{OpenPreview, begin, cancel, commit, warp};
@@ -140,7 +140,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
             // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
             let id = super::box_id(ui);
             let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id(id).show_at(ui, rect);
-            let shown = match box_menu_words(t, &pv.doc) {
+            let shown = match box_menu_words(t, pv) {
                 Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
                 None => show(ui),
             };
@@ -154,12 +154,16 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
 }
 
 /// The menu names the resolved session target, independently of the current tool or active layer.
-fn box_menu_words(t: &FreeTransform, doc: &Document) -> Option<WordRows> {
+fn box_menu_words(t: &FreeTransform, pv: &OpenPreview) -> Option<WordRows> {
+    // An anchor-only box keeps the inherited label rather than naming the entire path.
+    if pv.path_points.is_some() {
+        return None;
+    }
     let shape = t.layers.is_empty()
         && !t.selection
         && t.target.is_none()
         && t.content_aware.is_none()
-        && doc.layer(LayerId(t.layer)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)));
+        && pv.doc.layer(LayerId(t.layer)).is_some_and(|layer| matches!(layer.content, LayerContent::Shape(_)));
     (t.path.is_some() || shape).then(|| WordRows::new().row(Word::keyed("transformMenu.freeTransform", "Free Transform"), tl!("Free Transform Path")))
 }
 
