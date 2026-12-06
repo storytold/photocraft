@@ -45,9 +45,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
     let background = app.session.tools.background;
     let background = Srgba::from_rgb_array([background[0], background[1], background[2]]);
     let units = app.session.prefs().units_and_rulers.clone();
-    // A resolution that is not a positive finite number leaves the dialog's own default.
-    let usable = |ppi: f64| Some(ppi).filter(|ppi| ppi.is_finite() && *ppi > 0.0);
-    let (print, screen) = (usable(units.print_resolution), usable(units.screen_resolution));
+    let (print, screen) = (usable_resolution(units.print_resolution), usable_resolution(units.screen_resolution));
     let profiles = profiles(app);
     let custom = custom_pixel_aspects(app);
     let dialog = HostedNewDocument::new(app.ctx(), options, move |options| {
@@ -139,8 +137,25 @@ fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
     let mut kept = options.clone();
     kept.name.clear();
     craft::ui::runtime::memory::set_saved_value(app.ctx(), &LAST_CREATED, Some(kept));
-    // Best effort: the document exists either way.
-    let _ = app.run("document.recent.add", json!({"settings": to_settings(options)}));
+    if records_recent(app, options) {
+        // Best effort: the document exists either way.
+        let _ = app.run("document.recent.add", json!({"settings": to_settings(options)}));
+    }
+}
+
+/// A resolution that is not a positive finite number leaves the dialog's own default.
+fn usable_resolution(ppi: f64) -> Option<f64> {
+    Some(ppi).filter(|ppi| ppi.is_finite() && *ppi > 0.0)
+}
+
+/// Whether creating a document with `options` adds it to Recent. A document made at the Clipboard
+/// preset's unmodified size and resolution is not recorded: the Clipboard card already offers that
+/// size while the image is on the clipboard, and afterwards the size only clutters Recent as a
+/// "Custom" card. Editing the size, unit or resolution records the customized document.
+pub(crate) fn records_recent(app: &PhotocraftApp, options: &DocumentOptions) -> bool {
+    let clipboard = app.session.clipboard.as_ref().filter(|c| !c.bounds.is_empty()).map(|c| PixelSize::new(c.bounds.width(), c.bounds.height()));
+    let screen_ppi = usable_resolution(app.session.prefs().units_and_rulers.screen_resolution).unwrap_or(72.0);
+    !(clipboard == Some(options.size) && options.unit == UnitKind::Pixels && options.pixels_per_inch == screen_ppi)
 }
 
 /// View › Pixel Aspect Ratio's saved custom ratios as the dialog's own entries: `(id, name)` with the view's

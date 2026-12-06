@@ -285,3 +285,40 @@ fn advanced_options_follows_background_contents_and_the_float_depth_reads_32_bit
     assert!(h.query_by_label("32 bit").is_some(), "the float depth reads 32 bit");
     assert!(h.query_by_label("32 bit (float)").is_none());
 }
+
+/// Widths of the entries currently recorded in `recent_documents`, newest first.
+fn recent_widths(h: &crate::new_doc_remember_tests::AppHarness) -> Vec<u32> {
+    h.state().session.presets().recent_documents.iter().map(|r| r.width).collect()
+}
+
+/// Creating a document at the unmodified Clipboard size skips Recent, while customizing its size or resolution records it.
+#[test]
+fn a_document_at_the_clipboard_size_is_not_added_to_recent() {
+    let mut h = harness(app());
+    h.state_mut().run("file.new", json!({"width": 800, "height": 1000})).unwrap();
+    h.state_mut().run("select.rect", json!({"x": 0, "y": 0, "width": 590, "height": 894})).unwrap();
+    h.state_mut().run("edit.fill", json!({"color": "#336699"})).unwrap();
+    h.state_mut().run("edit.copy", json!({})).unwrap();
+
+    let id = open(&mut h);
+    assert_eq!(crate::new_doc_remember_tests::options(h.state(), id).size, PixelSize::new(590, 894));
+    assert!(press_create(&mut h, id), "Create is enabled");
+    let doc = &h.state().session.active().expect("a document was created").doc;
+    assert_eq!((doc.size.width, doc.size.height, doc.resolution_dpi), (590, 894, 72.0));
+    assert!(recent_widths(&h).is_empty(), "the Clipboard card already offers this size");
+
+    // Changing the clipboard size makes it the user's own size, which Recent keeps.
+    create_with(&mut h, |o| o.size.width = 640);
+    assert_eq!(recent_widths(&h), [640]);
+
+    // Changing only the resolution in pixel units also records the customized Clipboard entry.
+    create_with(&mut h, |o| o.pixels_per_inch = 300.0);
+    assert_eq!(recent_widths(&h), [590, 640]);
+
+    // Resizing through `set_json_field` also records the customized size.
+    let id = open(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "size", json!({"width": 720, "height": 894})).unwrap();
+    assert!(press_create(&mut h, id), "Create is enabled");
+    assert_eq!(recent_widths(&h), [720, 590, 640]);
+}
