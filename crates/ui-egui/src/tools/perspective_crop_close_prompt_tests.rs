@@ -176,6 +176,8 @@ fn the_prompt_is_listed_and_answered_over_the_control_channel() {
     assert_ne!(size(&h), (160, 120), "Crop cropped");
     // ui.dialog.cancel keeps the document and the quad.
     let mut h = harness(true);
+    // The new harness has its own egui context: the control request goes through that one.
+    let ctx = h.ctx.clone();
     close(&mut h).unwrap();
     let id = prompt(&h).expect("open");
     let (cancel, _rx) = ControlRequest::new("ui.dialog.cancel", json!({"dialog": id.value()}));
