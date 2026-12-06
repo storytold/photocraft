@@ -359,7 +359,10 @@ impl LayerTree for PhotoLayers {
         let mut info = LayerInfo::new(if index_row { tl!("Index").to_string() } else { l.name.clone() }, kind);
         info.italic = doc.is_background(l.id);
         info.visible = l.visible;
-        info.label = ui_label(l.label);
+        // Drawing only: an untagged row takes its nearest tagged ancestor group's colour (#18280).
+        // `document.inspect` and the colour filter still read the layer's own tag.
+        info.label = ui_label(l.label)
+            .or_else(|| std::iter::successors(index.parent(*id), |p| index.parent(*p)).find_map(|p| self.layer(&p).and_then(|g| ui_label(g.label))));
         let mut locks = LayerLocks::default();
         locks.transparency = l.locks.transparency;
         locks.pixels = l.locks.pixels;
@@ -427,6 +430,8 @@ impl LayerTree for PhotoLayers {
                 }),
                 _ => false,
             },
+            // The colour filter reads the layer's own tag, not the colour an untagged row is drawn in (#18280).
+            FilterBy::Color => ui_label(l.label) == filter.color,
             _ => filter.lists(self, id),
         }
     }
@@ -1065,6 +1070,9 @@ mod layers_group_mask_menu_tests;
 #[path = "layers_row_menu_type_entries_tests.rs"]
 mod layers_row_menu_type_entries_tests;
 
+#[cfg(test)]
+#[path = "layers_inherited_tag_colour_tests.rs"]
+mod layers_inherited_tag_colour_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_adjustment_entries_tests.rs"]
 mod layers_row_menu_adjustment_entries_tests;
