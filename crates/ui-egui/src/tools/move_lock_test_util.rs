@@ -1,6 +1,8 @@
 //! Helpers shared by the Move tool's lock tests (#18131, #18138): a document with the Move tool
 //! picked, locks set directly and the alerts a refused move leaves open.
 
+#![cfg(test)]
+
 use photocraft_doc::{LayerId, Locks};
 use serde_json::Value;
 

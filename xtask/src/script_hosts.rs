@@ -148,6 +148,37 @@ fn also_production() { launch("powershell"); }
     }
 
     #[test]
+    fn skips_test_signatures_with_const_generics_and_trailing_cfg_commas() {
+        let source = r#"
+#[cfg(test,)]
+fn helper() -> Value<fn() -> Value<{ 1 }>> { launch("pwsh"); }
+fn production() { launch("wscript"); }
+"#;
+        let errors = scan("crates/tool/src/lib.rs", source, &mut [0]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains(":4: wscript"));
+        assert!(scan("crates/tool/src/helpers.rs", "#![cfg(test,)]\nconst TEXT: &str = \"mshta\";", &mut [0]).is_empty());
+    }
+
+    #[test]
+    fn applies_inner_test_cfg_and_ignores_inner_docs_without_skipping_production() {
+        let source = r#"
+mod fixture {
+    #![doc = "test fixture"]
+    #![cfg(test)]
+    fn helper() { launch("pwsh"); }
+}
+mod production {
+    #![doc = "Mention osascript."]
+    fn launch_native() { launch("cscript"); }
+}
+"#;
+        let errors = scan("crates/tool/src/lib.rs", source, &mut [0]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains(":9: cscript"));
+    }
+
+    #[test]
     fn permits_only_the_one_known_launch_and_detects_stale_or_duplicate_entries() {
         let path = ALLOWLIST[0].path;
         let source = "fn detect() { launch(\"/usr/bin/osascript\"); }\nfn extra() { launch(\"osascript\"); }";

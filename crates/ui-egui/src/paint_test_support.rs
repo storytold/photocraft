@@ -1,5 +1,7 @@
 //! Paint inspection shared by unit and integration UI tests.
 
+#![cfg(test)]
+
 /// Every text shape drawn this frame, including nested lists and retained paint chunks.
 pub(crate) fn drawn_text<State>(h: &egui_kittest::Harness<'_, State>) -> Vec<String> {
     fn collect(shape: &egui::Shape, text: &mut Vec<String>) {

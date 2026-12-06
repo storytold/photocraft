@@ -291,8 +291,10 @@ fn strip_cfg_test(toks: Vec<Token>) -> Vec<Token> {
             while toks.get(k).is_some_and(|t| t.is_punct('#')) && toks.get(k + 1).is_some_and(|t| t.is_punct('[')) {
                 k = matching(&toks, k + 1) + 1;
             }
-            i = test_item_end(&toks, k).unwrap_or(toks.len());
-            continue;
+            if let Some(end) = test_item_end(&toks, k) {
+                i = end;
+                continue;
+            }
         }
         if let Some(t) = toks.get(i) {
             out.push(t.clone());
@@ -315,7 +317,7 @@ fn test_item_end(toks: &[Token], mut start: usize) -> Option<usize> {
     let semicolon = matches!(keyword, Some("static" | "type" | "use"))
         || (keyword == Some("const") && !toks.get(start + 1).is_some_and(|t| matches!(t.ident(), Some("fn" | "unsafe" | "extern"))));
     loop {
-        let edge = next_block_or_semi(toks, start)?;
+        let edge = if semicolon { next_block_or_semi(toks, start)? } else { test_body_edge(toks, start)? };
         if toks[edge].is_punct(';') {
             return Some(edge + 1);
         }
@@ -326,16 +328,53 @@ fn test_item_end(toks: &[Token], mut start: usize) -> Option<usize> {
     }
 }
 
+/// Find the body after any brace groups in the type header, such as a const generic.
+fn test_body_edge(toks: &[Token], mut i: usize) -> Option<usize> {
+    let mut angles = 0usize;
+    while let Some(token) = toks.get(i) {
+        match token.kind {
+            Kind::Punct('<') => angles += 1,
+            Kind::Punct('>') if i > 0 && !toks[i - 1].is_punct('-') => angles = angles.saturating_sub(1),
+            Kind::Punct('{' | ';') if angles == 0 => return Some(i),
+            Kind::Punct('}') => return None,
+            Kind::Punct('{' | '(' | '[') => i = matching(toks, i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn is_test_attr(toks: &[Token], i: usize) -> bool {
-    let Some(attrs) = attribute(toks, i) else { return false };
+    if toks.get(i + 1).is_some_and(|t| t.is_punct('!')) {
+        return false;
+    }
+    let Some((attrs, _)) = attribute(toks, i) else { return false };
     attrs.first().is_some_and(|t| t.is_ident("test")) || is_test_cfg(attrs)
 }
 
-fn attribute(toks: &[Token], i: usize) -> Option<&[Token]> {
-    if !toks.get(i)?.is_punct('#') || !toks.get(i + 1)?.is_punct('[') {
+fn attribute(toks: &[Token], i: usize) -> Option<(&[Token], usize)> {
+    if !toks.get(i)?.is_punct('#') {
         return None;
     }
-    toks.get(i + 2..matching(toks, i + 1))
+    let open = i + if toks.get(i + 1)?.is_punct('!') { 2 } else { 1 };
+    if !toks.get(open)?.is_punct('[') {
+        return None;
+    }
+    let close = matching(toks, open);
+    Some((toks.get(open + 1..close)?, close + 1))
+}
+
+/// The first token after leading inner attributes, or None if they guard a test-only body.
+fn after_inner_attributes(toks: &[Token], mut start: usize) -> Option<usize> {
+    while toks.get(start + 1).is_some_and(|t| t.is_punct('!')) {
+        let Some((attrs, end)) = attribute(toks, start) else { break };
+        if is_test_cfg(attrs) {
+            return None;
+        }
+        start = end;
+    }
+    Some(start)
 }
 
 fn is_test_cfg(attrs: &[Token]) -> bool {
@@ -347,6 +386,7 @@ fn is_test_cfg(attrs: &[Token]) -> bool {
 /// Evaluate with test disabled. Other configuration values are unknown because this lint runs
 /// on every platform's code, regardless of the platform that happens to host it.
 fn cfg_without_test(toks: &[Token]) -> Option<bool> {
+    let toks = if toks.last()?.is_punct(',') { &toks[..toks.len() - 1] } else { toks };
     let name = toks.first()?.ident()?;
     if toks.len() == 1 {
         return (name == "test").then_some(false);
@@ -383,24 +423,19 @@ fn cfg_without_test(toks: &[Token]) -> Option<bool> {
 /// Identifiers and string bodies in production Rust, with their source lines.
 pub(crate) fn production_text(src: &str) -> impl Iterator<Item = (usize, String)> {
     let toks = lex(src, true);
-    let mut start = 0;
-    while toks.get(start).is_some_and(|t| t.is_punct('#')) && toks.get(start + 1).is_some_and(|t| t.is_punct('!')) {
-        let open = start + 2;
-        if !toks.get(open).is_some_and(|t| t.is_punct('[')) {
-            break;
-        }
-        let close = matching(&toks, open);
-        if toks.get(open + 1..close).is_some_and(is_test_cfg) {
-            return Vec::new().into_iter();
-        }
-        start = close + 1;
-    }
+    let Some(start) = after_inner_attributes(&toks, 0) else { return Vec::new().into_iter() };
     let toks = strip_cfg_test(toks.into_iter().skip(start).collect());
     let mut words = Vec::new();
     let mut i = 0;
     while let Some(t) = toks.get(i) {
-        if attribute(&toks, i).and_then(|attrs| attrs.first()).is_some_and(|a| a.is_ident("doc")) {
-            i = matching(&toks, i + 1) + 1;
+        if t.is_punct('{') && after_inner_attributes(&toks, i + 1).is_none() {
+            i = matching(&toks, i) + 1;
+            continue;
+        }
+        if let Some((attrs, end)) = attribute(&toks, i)
+            && attrs.first().is_some_and(|a| a.is_ident("doc"))
+        {
+            i = end;
             continue;
         }
         if let Kind::Ident(text) | Kind::Text(text) = &t.kind {
