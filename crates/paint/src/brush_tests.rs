@@ -498,16 +498,60 @@ fn tilt_direction_and_rotation_drive_angle() {
     q.rotation = 30.0;
     let d = dabs_of(&mk(Control::Rotation), &[q, StrokePoint { x: 20.0, ..q }]);
     assert!((d[0].angle.to_degrees() - 30.0).abs() < 1e-3);
-    // Pen tilt on size: upright pen full size, flat pen minimum.
+}
+
+#[test]
+fn pen_tilt_on_size_grows_the_dab_as_the_pen_leans() {
+    // A pencil shades with its side: the upright pen is thin, a flat one broad (#16714).
     let b = BrushSettings {
-        shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), ..Default::default() },
+        shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic { control: Control::PenTilt, minimum: 0.1, ..Default::default() }, ..Default::default() },
         size: 20.0,
         ..brush()
     };
-    let mut flat = StrokePoint::new(0.0, 0.0, 1.0);
-    flat.tilt_x = 90.0;
-    let d = dabs_of(&b, &[flat]);
-    assert!(d[0].radius <= 0.5 + 1e-6);
+    let radius = |tilt: f32| dabs_of(&b, &[StrokePoint { tilt_x: tilt, ..StrokePoint::new(0.0, 0.0, 1.0) }])[0].radius;
+    let (upright, leaning, flat) = (radius(0.0), radius(45.0), radius(90.0));
+    assert!(upright < leaning && leaning < flat, "{upright} < {leaning} < {flat}");
+    assert!((flat - 10.0).abs() < 1e-3, "a flat pen paints the full size, got radius {flat}");
+    // A mouse has no pen data and no tilt: its dabs stay at the full size, not the minimum.
+    let mouse = dabs_of(&b, &[StrokePoint::without_pressure(0.0, 0.0)])[0].radius;
+    assert!(mouse > upright && (mouse - flat).abs() < 1e-3, "mouse {mouse}, upright pen {upright}, flat pen {flat}");
+}
+
+#[test]
+fn pen_tilt_keeps_the_full_value_when_no_tilt_was_reported() {
+    let b = BrushSettings {
+        shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic { control: Control::PenTilt, minimum: 0.0, ..Default::default() }, ..Default::default() },
+        size: 20.0,
+        ..brush()
+    };
+    let radius = |b: &BrushSettings, p: StrokePoint| dabs_of(b, &[p])[0].radius;
+    // A pen with pressure whose platform drops tilt (Windows Ink): tilt 0,0, not reported.
+    let no_tilt = StrokePoint { tilt_present: false, ..StrokePoint::new(0.0, 0.0, 0.6) };
+    assert!((radius(&b, no_tilt) - 10.0).abs() < 1e-3, "{}", radius(&b, no_tilt));
+    // The same readings reported as a measured upright pen paint the minimum.
+    assert!(radius(&b, StrokePoint::new(0.0, 0.0, 0.6)) <= 0.5 + 1e-6);
+    // A mouse with Brush Pose on (which supplies a pen pressure) still has no tilt.
+    let mut posed = b.clone();
+    posed.pose = Pose { enabled: true, pressure: 0.8, ..Default::default() };
+    assert!((radius(&posed, StrokePoint::without_pressure(0.0, 0.0)) - 10.0).abs() < 1e-3);
+    // A pose that sets the tilt makes it a reported one.
+    posed.pose = Pose { enabled: true, override_tilt_x: true, tilt_x: 45.0, ..Default::default() };
+    let r = radius(&posed, StrokePoint::without_pressure(0.0, 0.0));
+    assert!(r > 0.5 && r < 10.0, "{r}");
+}
+
+#[test]
+fn tilt_presence_survives_the_point_wire_format() {
+    for p in [
+        StrokePoint::new(1.0, 2.0, 0.5),
+        StrokePoint { tilt_present: false, ..StrokePoint::new(1.0, 2.0, 0.5) },
+        StrokePoint::without_pressure(1.0, 2.0),
+        StrokePoint { tilt_x: 20.0, tilt_present: false, ..StrokePoint::without_pressure(1.0, 2.0) },
+        StrokePoint { tilt_x: 20.0, ..StrokePoint::without_pressure(1.0, 2.0) },
+    ] {
+        let back: StrokePoint = serde_json::from_value(serde_json::to_value(p).unwrap()).unwrap();
+        assert_eq!(back, p);
+    }
 }
 
 #[test]
@@ -1126,7 +1170,18 @@ fn catch_up_on_stroke_end_finishes_the_pose_of_a_still_pen() {
 
 #[test]
 fn pose_axes_override_only_the_selected_stylus_components() {
-    let input = StrokePoint { x: 20.0, y: 30.0, pressure: 0.71, pressure_present: true, tilt_x: 13.0, tilt_y: -27.0, rotation: 67.0, wheel: 0.24, time: 73.0 };
+    let input = StrokePoint {
+        x: 20.0,
+        y: 30.0,
+        pressure: 0.71,
+        pressure_present: true,
+        tilt_x: 13.0,
+        tilt_y: -27.0,
+        tilt_present: true,
+        rotation: 67.0,
+        wheel: 0.24,
+        time: 73.0,
+    };
     for enabled in [false, true] {
         for (x, y) in [(false, false), (true, false), (false, true), (true, true)] {
             let b: BrushSettings = serde_json::from_value(serde_json::json!({"pose": {

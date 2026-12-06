@@ -60,16 +60,22 @@ pub(crate) const MAX_COORD: f64 = 1_000_000.0;
 
 /// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?, pressurePresent?]` or
 /// objects `{"x":…, "y":…, "pressure":…, "tiltX":…, …, "time":…}`.
-/// The optional presence marker is 0/1 in arrays or `pressurePresent: false/true` in objects.
+/// The optional presence markers (pressure at index 8, tilt at index 9) are 0/1 in arrays or
+/// `pressurePresent` / `tiltPresent: false/true` in objects.
 pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
     let arr = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
     // Invalid pressure or provenance must not silently become a mouse sample or be discarded.
     if arr.iter().any(|v| match v {
-        Value::Array(a) => a.get(2).is_some_and(|v| v.as_f64().is_none()) || a.get(8).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0))),
-        Value::Object(o) => o.get("pressure").is_some_and(|v| v.as_f64().is_none()) || o.get("pressurePresent").is_some_and(|v| v.as_bool().is_none()),
+        Value::Array(a) => {
+            a.get(2).is_some_and(|v| v.as_f64().is_none()) || [8, 9].iter().any(|&i| a.get(i).is_some_and(|v| !matches!(v.as_f64(), Some(0.0 | 1.0))))
+        }
+        Value::Object(o) => {
+            o.get("pressure").is_some_and(|v| v.as_f64().is_none())
+                || ["pressurePresent", "tiltPresent"].iter().any(|k| o.get(*k).is_some_and(|v| v.as_bool().is_none()))
+        }
         _ => false,
     }) {
-        return Err(bad(cmd, "point pressure must be numeric and its presence marker must be 0 or 1 in arrays or boolean in objects"));
+        return Err(bad(cmd, "point pressure must be numeric and its pressure and tilt presence markers must be 0 or 1 in arrays or boolean in objects"));
     }
     let pts: Vec<StrokePoint> = arr
         .iter()
@@ -85,6 +91,9 @@ pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
                 }
                 sp.tilt_x = g(3).unwrap_or(0.0) as f32;
                 sp.tilt_y = g(4).unwrap_or(0.0) as f32;
+                // Tilt counts as reported with pen pressure or a nonzero tilt, unless the tenth value
+                // says otherwise (1 or 0).
+                sp.tilt_present = g(9).map_or(sp.pressure_present || sp.tilt_x != 0.0 || sp.tilt_y != 0.0, |v| v == 1.0);
                 sp.rotation = g(5).unwrap_or(0.0) as f32;
                 sp.time = g(6).unwrap_or(0.0);
                 sp.wheel = g(7).unwrap_or(1.0) as f32;
