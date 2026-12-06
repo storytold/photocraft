@@ -176,8 +176,8 @@ fn an_erased_sampling_area_previews_as_an_error() {
 }
 
 /// A fill the engine refuses reaches the workspace as the held OK's `Err`: the engine's reason shows, no history
-/// step is added, and once the lock is lifted OK fills once and closes. Output To Current Layer is what a lock
-/// refuses; a new layer takes the fill (#20560).
+/// step is added, and once the lock is lifted OK fills once and closes. A layer locked while the workspace is open
+/// refuses every output there (#20831).
 #[test]
 fn a_failed_ok_keeps_the_workspace_open() {
     let mut app = app_with_selection();
