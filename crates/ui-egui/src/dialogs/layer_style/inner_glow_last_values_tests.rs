@@ -87,3 +87,15 @@ fn reset_to_default_still_gives_the_factory_values() {
     assert_ne!(reset, committed);
     assert_eq!(reset, factory, "the last OK does not change what Reset to Default gives");
 }
+
+#[test]
+fn reset_to_a_partial_saved_default_replaces_every_remembered_field() {
+    let mut before = app_with_layer(48);
+    let mut want = reset_values(&mut before);
+    want["opacity"] = json!(18.0);
+    let mut app = app_with_layer(48);
+    commit_glow(&mut app);
+    app.run("layer.layerStyle.makeDefault", json!({"kind": "innerGlow", "params": {"opacity": 18.0}})).unwrap();
+    other_document(&mut app);
+    assert_eq!(reset_values(&mut app), want, "the saved Opacity over the factory values, none of the last OK's");
+}
