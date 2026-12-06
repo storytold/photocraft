@@ -218,6 +218,9 @@ pub fn adjustment_program(adj: &Adjustment, transfer: Transfer, depth: photocraf
         }
         Adjustment::Exposure { exposure, offset, gamma } => {
             p[0] = [2f32.powf(*exposure), *offset, gamma.max(0.01), transfer_exponent(transfer.for_exposure())];
+            if let Some([threshold, slope]) = transfer.gray_exposure_toe(mode) {
+                p[1] = [threshold, slope, f32::from(u8::from(*exposure == 0.0 && *offset == 0.0 && p[0][2] == 1.0)), 0.0];
+            }
             (6, p, None)
         }
         Adjustment::Levels { master, per_channel, space: ToneSpace::Rgb, .. } if depth == photocraft_color::SampleType::F32 => {

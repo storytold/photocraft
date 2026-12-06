@@ -609,13 +609,15 @@ fn selective_color(c: vec3<f32>, relative: bool) -> vec3<f32> {
 
 // Exposure on one channel (p = exposure scale, offset, gamma, transfer gamma). Per channel, not a
 // loop over `c[i]`: FXC aborts on that inside `adjust`'s switch.
-fn exposure(v: f32, p: vec4<f32>) -> f32 {
+fn exposure(v: f32, p: vec4<f32>, toe: vec3<f32>) -> f32 {
     if ((op.flags & F_HDR) != 0u) {
         let lin = v * p.x + p.y;
         if (p.z == 1.0) { return lin; }
         return sign(lin) * pow(abs(lin), 1.0 / p.z);
     }
+    if (toe.z != 0.0) { return v; }
     let lin = pow(max(t_decode(v, p.w) * p.x + p.y, 0.0), 1.0 / p.z);
+    if (lin < toe.x) { return lin * toe.y; }
     return clamp(t_encode(lin, p.w), 0.0, 1.0);
 }
 
@@ -675,7 +677,7 @@ fn adjust(c: vec3<f32>) -> vec3<f32> {
             if (hdr) { return v; }
             return clamp(v, vec3(0.0), vec3(1.0));
         }
-        case 6: { return vec3(exposure(c.r, p0), exposure(c.g, p0), exposure(c.b, p0)); }  // Exposure
+        case 6: { return vec3(exposure(c.r, p0, p1.xyz), exposure(c.g, p0, p1.xyz), exposure(c.b, p0, p1.xyz)); }  // Exposure
         case 7: { return vec3(tone_channel(0, c.r, p0.x, p0.w), tone_channel(1, c.g, p0.y, p0.w), tone_channel(2, c.b, p0.z, p0.w)); } // Levels / Curves / modern Brightness/Contrast (compose::adjust::modern_lut)
         case 17: { return vec3(levels_float(0, levels_float(1, c.r)), levels_float(0, levels_float(2, c.g)), levels_float(0, levels_float(3, c.b))); }
         case 8: {                                                              // Hue/Saturation

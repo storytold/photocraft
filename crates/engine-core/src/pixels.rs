@@ -1,5 +1,7 @@
 //! Destructive pixel operations on layers (Image → Adjustments, flips, fills).
 
+use std::sync::Arc;
+
 use photocraft_compose::{Buffer, adjust};
 use photocraft_doc::{Adjustment, Document, Layer, LayerContent};
 use photocraft_geom::{Rect, TILE_SIZE};
@@ -97,12 +99,23 @@ pub(crate) fn check_adjustment_tile_budget(area: Rect, stored: usize, format: &p
 /// Works tile by tile in parallel, so a large layer needs one tile's buffers per thread rather
 /// than four full-layer copies, and the result is the same as one pass over the whole region.
 pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Result<(), String> {
+    adjust_surface_with_profile(s, adj, selection, mode, None)
+}
+
+pub(crate) fn adjust_surface_with_profile(
+    s: &mut Surface,
+    adj: &Adjustment,
+    selection: Option<&Surface>,
+    mode: photocraft_color::ColorMode,
+    icc: Option<&Arc<Vec<u8>>>,
+) -> Result<(), String> {
     use rayon::prelude::*;
     let r = s.content_bounds();
     if r.is_empty() {
         return Ok(());
     }
     let fmt = s.format();
+    let transfer = adjust::Transfer::for_profile(mode, fmt.sample, icc);
     // Two distant tiles make the content bounds a grid of millions of tiles that hold nothing.
     // Past a budget a transparent default needs only the stored tiles adjusted (the gaps stay
     // transparent); an opaque default would change under the adjustment everywhere in that grid,
@@ -117,11 +130,11 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
     let done: Vec<_> = taken
         .into_par_iter()
         .flat_map_iter(|(tc, tile)| {
-            // A one-tile surface, so `adjusted` reads and writes this tile only.
+            // A one-tile surface, so the adjustment reads and writes this tile only.
             let mut one = Surface::new(fmt);
             one.put_tiles([(tc, tile)]);
             let tr = tc.rect().intersect(&r);
-            let out = adjusted(&one, tr, adj, selection, mode);
+            let out = adjusted_with_transfer(&one, tr, adj, selection, mode, transfer);
             one.write_region(tr, &out);
             photocraft_raster::scratch::give(out);
             one.take_tiles(tc.rect())
@@ -217,6 +230,7 @@ pub(crate) fn adjust_mask_with_transfer(
 }
 
 /// `s`'s pixels over `r` (untouched ones included) with `adj` applied through the selection, encoded.
+#[cfg(test)]
 fn adjusted(s: &Surface, r: Rect, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Vec<f32> {
     adjusted_with_transfer(s, r, adj, selection, mode, adjust::Transfer::for_document(mode, s.format().sample))
 }
@@ -264,7 +278,7 @@ fn adjusted_with_transfer(
     mix_through_selection(&fmt, r, &orig.px, &buf.px, selection)
 }
 
-/// [`adjusted`] for an adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
+/// An adjustment Photoshop applies to a Lab or CMYK layer's own channels: `op`
 /// changes one pixel's colour channels, exact on the stored values with no trip through RGB, and
 /// the selection mixes those values (alpha untouched).
 fn adjusted_channels(s: &Surface, r: Rect, selection: Option<&Surface>, op: impl Fn(&mut [f32])) -> Vec<f32> {
