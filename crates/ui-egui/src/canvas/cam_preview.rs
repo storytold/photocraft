@@ -546,16 +546,35 @@ mod tests {
         assert!(step(&mut app, 0.0).is_none() && app.cam_preview.is_none(), "a drag does not start the filled preview");
         tool_event(&mut app, ToolEvent::Up { x: 72.0, y: 30.0 }, m);
         assert!(crate::cam_transform::active(&app));
+        assert_failed_preview_is_not_retried(&mut app, 0.0);
+    }
+
+    #[test]
+    fn a_preview_rejected_by_its_worker_is_not_retried() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 128, "height": 64})).unwrap();
+        app.run("select.rect", json!({"x": 96, "y": 22, "width": 20, "height": 20, "ellipse": true})).unwrap();
+        app.ui.tool = Tool::ContentAwareMove;
+        app.ui.tool_options.cam_transform_on_drop = true;
+        // The translated bounds reach (127, 0), but the ellipse leaves its bottom-left corner
+        // empty. The bounds check passes; the worker's selected-pixel check rejects the drop.
+        crate::cam_no_pixels_alert_tests::drag(&mut app, &[[106.0, 32.0], [137.0, -9.0]]);
+        assert_eq!(wanted(&mut app).expect("the transform box is active")["offset"], json!([31, -41]));
         assert!(step(&mut app, 0.0).is_none());
-        let mut now = SETTLE_MS + 1.0;
+        let now = SETTLE_MS + 1.0;
         assert!(step(&mut app, now).is_none());
-        assert!(app.cam_preview.as_ref().unwrap().running.is_some(), "the worker checks the locked target");
-        assert!(wait_for(&mut app, &mut now, 0).is_none(), "the failed worker shows no preview");
+        assert!(app.cam_preview.as_ref().unwrap().running.is_some(), "the landing check must run on a worker");
+        assert_failed_preview_is_not_retried(&mut app, now);
+    }
+
+    fn assert_failed_preview_is_not_retried(app: &mut PhotocraftApp, mut now: f64) {
+        assert!(wait_for(app, &mut now, 0).is_none(), "a failed move shows no preview");
         let p = app.cam_preview.as_ref().unwrap();
         let key = p.key;
-        assert!(p.running.is_none() && p.shown.is_none() && p.failed == Some(key));
+        assert!(p.running.is_none() && p.shown.is_none());
+        assert_eq!(p.failed, Some(key), "the failed request must be recorded");
         // Resting longer starts nothing new for the same failed request.
-        assert!(step(&mut app, now + 1000.0).is_none());
+        assert!(step(app, now + 1000.0).is_none());
         let p = app.cam_preview.as_ref().unwrap();
         assert_eq!(p.key, key);
         assert!(p.running.is_none(), "the failed key must not start another worker");
