@@ -1786,10 +1786,15 @@ fn replace_color_localized_color_clusters() {
     set(&mut app, id, "localized", json!(true));
     set(&mut app, id, "range", json!(10));
     set(&mut app, id, "hue", json!(120));
-    let f = params_json(&fields_of(&app, id));
-    assert_eq!((f["localized"].clone(), f["points"].clone()), (json!(true), json!([[2.0, 5.0]])));
-    // The command with the dialog's fields, small range and a hue shift: only near (2, 5).
-    app.run(REPLACE_COLOR, f).unwrap();
+    let fields = fields_of(&app, id);
+    assert_eq!(fields.text(rows::SAMPLE_TOOL), Some("sample"));
+    let params = command_params(REPLACE_COLOR, &fields);
+    assert!(params.get(rows::SAMPLE_TOOL).is_none(), "the armed eyedropper is dialog state");
+    assert_eq!((params["localized"].clone(), params["points"].clone()), (json!(true), json!([[2.0, 5.0]])));
+    // OK applies the localized hue shift only near (2, 5).
+    let before = history(&app);
+    assert!(ok(&mut app, id));
+    assert_eq!(history(&app), before + 1);
     let doc = &app.session.active().unwrap().doc;
     let px = |x: i32| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(x, 5, x + 1, 6));
     assert!(px(2)[1] > 0.5, "near the point: shifted to green {:?}", px(2));

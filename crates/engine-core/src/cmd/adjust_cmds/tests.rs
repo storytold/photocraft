@@ -1160,7 +1160,9 @@ fn replace_color_rejects_unknown_keys_before_editing_pixels_or_smart_filters() {
             assert!(smart_filters_of(&s).is_empty());
         }
 
-        s.execute(id, json!({"color": "#4d66cc", "fuzziness": 200, "lightness": 65})).unwrap();
+        // An older Replace Color recording can include the dialog's UI-only fields.
+        let recorded = json!({"color": "#4d66cc", "fuzziness": 200, "lightness": 65, "sampleTool": "sample", "resultPicked": "#aabbcc"});
+        s.execute(id, recorded).unwrap();
         assert!(max_diff(&before, &flatten(&s)) > 1e-3);
         assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
         if smart {

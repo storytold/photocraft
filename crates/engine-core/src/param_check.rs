@@ -115,6 +115,8 @@ pub fn is_incomplete(id: &str) -> bool {
 fn implied(id: &str, key: &str) -> bool {
     (key == "layer" && id.starts_with("filter."))
         || (id.starts_with("image.adjustments.") && matches!(key, "layer" | "channel" | "targetChannel"))
+        // Older Replace Color dialogs could put these UI-only values in Actions and saved filters.
+        || (id == "image.adjustments.replaceColor" && matches!(key, "sampleTool" | "resultPicked"))
         || key.starts_with('_')
 }
 
