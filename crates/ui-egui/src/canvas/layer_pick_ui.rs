@@ -23,10 +23,17 @@ pub fn row_id(layer: u64) -> String {
     format!("{ROW}{layer}")
 }
 
+/// Is `tool` with `mods` the Gradient gestures of #17509 (Ctrl(+Shift)+right-click lists Isolate
+/// Layers; Ctrl+Alt+right-click opens nothing)? They are for Windows and Linux; macOS is
+/// unmeasured and keeps its Cmd+right-click layer list.
+pub fn is_gradient_ctrl_gesture(tool: Tool, mods: Mods) -> bool {
+    tool == Tool::Gradient && mods.cmd && !cfg!(target_os = "macos")
+}
+
 /// Does a right-click with `tool` and `mods` open the layer menu (rather than the tool's own)?
 /// Gradient Ctrl+Alt+right-click opens nothing (#17509); other tools keep today's Cmd list.
 pub fn is_gesture(tool: Tool, mods: Mods) -> bool {
-    tool == Tool::Move || tool == Tool::Frame || (mods.cmd && !(tool == Tool::Gradient && mods.alt))
+    tool == Tool::Move || tool == Tool::Frame || (mods.cmd && !(is_gradient_ctrl_gesture(tool, mods) && mods.alt))
 }
 
 /// The Frame tool's picker (#13885): a separator and Isolate Layers end it.

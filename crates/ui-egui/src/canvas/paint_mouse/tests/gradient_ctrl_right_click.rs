@@ -33,6 +33,7 @@ fn rows(app: &PhotocraftApp) -> (Vec<String>, Vec<String>) {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))]
 fn ctrl_right_click_lists_layers_then_isolate_layers() {
     let mut app = app(Tool::Gradient);
     testing::secondary_click(&mut app, [100.0, 100.0], Modifiers::COMMAND);
@@ -48,6 +49,7 @@ fn ctrl_right_click_lists_layers_then_isolate_layers() {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))]
 fn ctrl_shift_right_click_lists_isolate_layers_too() {
     let mut app = app(Tool::Gradient);
     testing::secondary_click(&mut app, [100.0, 100.0], Modifiers::COMMAND | Modifiers::SHIFT);
@@ -55,6 +57,7 @@ fn ctrl_shift_right_click_lists_isolate_layers_too() {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))]
 fn ctrl_alt_right_click_opens_nothing() {
     let mut app = app(Tool::Gradient);
     testing::secondary_click(&mut app, [100.0, 100.0], Modifiers::COMMAND | Modifiers::ALT);
@@ -75,4 +78,23 @@ fn other_tools_ctrl_right_click_keeps_todays_list() {
     // Brush with Cmd still opens the layer list; Gradient with Cmd+Alt does not.
     assert!(is_gesture(Tool::Brush, Mods { alt: true, ..Mods::CMD }));
     assert!(!is_gesture(Tool::Brush, Mods::NONE));
+}
+
+/// Off the image, where the Pasteboard menu would otherwise open, Ctrl+Alt+right-click still opens nothing.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn ctrl_alt_right_click_off_the_image_opens_nothing() {
+    let mut app = app(Tool::Gradient);
+    testing::secondary_click(&mut app, [-30.0, -30.0], Modifiers::COMMAND | Modifiers::ALT);
+    assert!(app.ui.canvas_tool_menu.is_none(), "no Pasteboard menu");
+    assert!(crate::brush_picker::opened_at(&app).is_none());
+}
+
+/// macOS is unmeasured: Cmd+right-click with Gradient keeps the plain layer list, with no Isolate Layers row.
+#[test]
+#[cfg(target_os = "macos")]
+fn macos_cmd_right_click_keeps_the_plain_layer_list() {
+    let mut app = app(Tool::Gradient);
+    testing::secondary_click(&mut app, [100.0, 100.0], Modifiers::COMMAND);
+    assert_eq!(rows(&app).0, ["Red", "Background"]);
 }
