@@ -73,12 +73,10 @@ pub(super) fn save_from(d: &Descriptor) -> Mapped {
     let Some(path) = d.get("In  ").and_then(path_text) else { return unsupported };
     let class = trimmed(&format.class_id);
     if get_bool(d, "DIDr") == Some(true) || (d.get("DIDr").is_none() && path.ends_with(['/', '\\'])) {
-        // `In` is the folder alone. Save a Copy has no folder step: it stays kept.
+        // `In` is the folder alone; a Save a Copy keeps its folder form too (#17197).
         let Some(ext) = SAVE_FORMATS.iter().find(|(c, _)| *c == class).and_then(|(_, exts)| exts.first()) else { return unsupported };
-        if get_bool(d, "Cpy ") == Some(true) {
-            return unsupported;
-        }
-        return step("file.saveAs", json!({"folder": path, "extension": ext}));
+        let id = if get_bool(d, "Cpy ") == Some(true) { "file.saveACopy" } else { "file.saveAs" };
+        return step(id, json!({"folder": path, "extension": ext}));
     }
     let Some(ext) = path_extension(&path) else { return unsupported };
     let Some((_, exts)) = SAVE_FORMATS.iter().find(|(c, _)| *c == class) else { return unsupported };
@@ -95,11 +93,12 @@ pub(super) fn save_to(id: &str, p: &Value) -> Option<Descriptor> {
     let Some(path) = jstr(p, "path").filter(|v| !v.is_empty()) else {
         // A Save As recorded with the document's own name: "save in directory" (#5305).
         let (folder, ext) = (jstr(p, "folder")?, jstr(p, "extension")?.to_ascii_lowercase());
-        if id != "file.saveAs" {
+        if id != "file.saveAs" && id != "file.saveACopy" {
             return None;
         }
         let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
-        return Some(desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(folder)).with("DIDr", D::Boolean(true)));
+        let d = desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(folder)).with("DIDr", D::Boolean(true));
+        return Some(if id == "file.saveACopy" { d.with("Cpy ", D::Boolean(true)) } else { d });
     };
     let ext = path_extension(path)?;
     let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;

@@ -1667,6 +1667,22 @@ fn save_a_copy_keeps_path_and_dirty_state() {
     assert!(s.execute("file.saveACopy", json!({})).is_err());
 }
 
+/// #17197: a Save a Copy recorded with a `folder` and an `extension` writes the document's own
+/// name there, the way a recorded Save As does, and leaves the document's path and unsaved state.
+#[test]
+fn save_a_copy_into_a_folder_uses_the_documents_own_name() {
+    let dir = tmp("copy-folder");
+    let mut s = session(20, 10, 8);
+    let name = std::path::Path::new(&s.active().unwrap().doc.name).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+    let rev = s.active().unwrap().revision;
+    s.execute("file.saveACopy", json!({"folder": dir, "extension": "png"})).unwrap();
+    let written = std::path::Path::new(&dir).join(format!("{name}.png"));
+    assert!(std::fs::metadata(&written).unwrap().len() > 0, "{written:?}");
+    assert_eq!((s.active().unwrap().path.clone(), s.active().unwrap().revision), (None, rev));
+    // A folder without an extension names no file.
+    assert!(s.execute("file.saveACopy", json!({"folder": dir})).is_err());
+}
+
 /// A copy over the document's own file, however the path is spelt, would replace it (a lossy
 /// re-encode can't be undone), so it is refused unless `overwrite` is passed (#7437).
 #[test]
