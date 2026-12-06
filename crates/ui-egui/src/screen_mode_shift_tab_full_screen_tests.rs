@@ -58,12 +58,7 @@ fn canvas_rect(h: &mut AppHarness) -> Value {
 fn shown(h: &AppHarness) -> (bool, bool, bool, bool) {
     let options = h.query_all_by_label_contains("Auto-Select").next().is_some();
     let move_buttons = h.query_all_by_label_contains("Move Tool").count();
-    (
-        h.query_by_label("File").is_some(),
-        options,
-        move_buttons > usize::from(options),
-        h.query_all_by_label_contains("Create a new layer").next().is_some(),
-    )
+    (h.query_by_label("File").is_some(), options, move_buttons > usize::from(options), h.query_all_by_label_contains("Create a new layer").next().is_some())
 }
 
 fn press_tab(h: &mut AppHarness) {
