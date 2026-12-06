@@ -717,8 +717,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
         // A window on the fallback layer has no OS viewport to gain focus, so the sampling is noted here: its
-        // next key, text or clipboard input promotes it (#20144).
-        if sampling_press && sampling_viewport == egui::ViewportId::ROOT && WindowHost::of(ui.ctx()).viewport_of(output.response.id).is_none() {
+        // next key, text or clipboard input promotes it (#20144). A window that is already the active document's
+        // needs no mark: it would outlive the next keyboard-only change of the active document and promote the
+        // window then.
+        if sampling_press
+            && sampling_viewport == egui::ViewportId::ROOT
+            && app.session.active_index() != Some(doc)
+            && WindowHost::of(ui.ctx()).viewport_of(output.response.id).is_none()
+        {
             sampled_on_fallback = Some(id);
         }
         shown_by_window.push((doc, output.response.id));
