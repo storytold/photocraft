@@ -15,6 +15,12 @@ const GRADIENT: &str = "Drag to fill with a gradient.";
 const MOVE: &str = "Drag to move the layer or selection.";
 const MOVE_MODIFIERS: &str = "Shift and Alt change the move options.";
 
+/// The Info panel's line `label`, not the status node, which keeps the line's announcement for a moment after it
+/// (craft-libs e272db5).
+fn line<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, label: &str) -> Option<egui_kittest::Node<'h>> {
+    h.query_all_by_label(label).find(|node| node.accesskit_node().role() != egui::accesskit::Role::Status)
+}
+
 fn info_harness() -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 240, "height": 160})).unwrap();
@@ -42,21 +48,21 @@ fn announcements_over(h: &mut Harness<'static, Box<PhotocraftApp>>, steps: usize
 fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     let mut h = info_harness();
-    assert!(h.query_by_label(GRADIENT).is_some());
+    assert!(line(&h, GRADIENT).is_some());
 
     for mods in [Modifiers::SHIFT, Modifiers::ALT] {
         h.event(Event::ModifiersChanged(mods));
         h.run_steps(4);
-        assert!(h.query_by_label(GRADIENT).is_none());
-        assert!(h.query_by_label(MOVE).is_none());
+        assert!(line(&h, GRADIENT).is_none());
+        assert!(line(&h, MOVE).is_none());
     }
 
     let command = Modifiers { command: true, mac_cmd: cfg!(target_os = "macos"), ctrl: cfg!(not(target_os = "macos")), ..Modifiers::default() };
     h.event(Event::ModifiersChanged(command));
     let announced = announcements_over(&mut h, 4);
-    assert!(h.query_by_label(GRADIENT).is_none());
-    let move_line = h.get_by_label(MOVE).rect();
-    let options_line = h.get_by_label(MOVE_MODIFIERS).rect();
+    assert!(line(&h, GRADIENT).is_none());
+    let move_line = line(&h, MOVE).expect("the line").rect();
+    let options_line = line(&h, MOVE_MODIFIERS).expect("the line").rect();
     assert!(move_line.top() < options_line.top());
     let announcement = format!("{MOVE} {MOVE_MODIFIERS}");
     assert_eq!(announced.iter().filter(|text| **text == announcement).count(), 1);
@@ -64,13 +70,13 @@ fn info_gradient_hint_tracks_modifiers_and_leaves_other_tools_alone() {
 
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(4);
-    assert!(h.query_by_label(GRADIENT).is_some());
-    assert!(h.query_by_label(MOVE).is_none());
+    assert!(line(&h, GRADIENT).is_some());
+    assert!(line(&h, MOVE).is_none());
 
     h.state_mut().ui.tool = Tool::Brush;
     h.run_steps(4);
-    assert!(h.query_by_label(GRADIENT).is_none());
-    assert!(h.query_by_label(MOVE).is_none());
+    assert!(line(&h, GRADIENT).is_none());
+    assert!(line(&h, MOVE).is_none());
 }
 
 #[test]
@@ -85,18 +91,18 @@ fn info_gradient_hint_survives_modes_a_live_drag_and_indexed_color() {
     h.input_mut().events.push(Event::PointerMoved(end));
     h.run_steps(2);
     assert!(h.state().canvas_tools.gradient.from.is_some(), "a live Gradient gesture reached the canvas");
-    assert!(h.query_by_label(GRADIENT).is_some());
+    assert!(line(&h, GRADIENT).is_some());
     h.input_mut().events.push(button(end, false));
     h.run_steps(4);
-    assert!(h.query_by_label(GRADIENT).is_some(), "the live handles leave the hint visible");
+    assert!(line(&h, GRADIENT).is_some(), "the live handles leave the hint visible");
 
     h.state_mut().ui.tool_options.gradient_classic = true;
     h.run_steps(4);
-    assert!(h.query_by_label(GRADIENT).is_some());
+    assert!(line(&h, GRADIENT).is_some());
 
     h.state_mut().run("file.new", json!({"width": 240, "height": 160, "background": "white"})).unwrap();
     h.state_mut().run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none", "transparency": false})).unwrap();
     h.input_mut().events.push(Event::PointerMoved(egui::pos2(5.0, 5.0)));
     h.run_steps(4);
-    assert!(h.query_by_label(GRADIENT).is_some());
+    assert!(line(&h, GRADIENT).is_some());
 }
