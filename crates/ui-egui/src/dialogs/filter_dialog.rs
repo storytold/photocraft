@@ -1422,6 +1422,7 @@ fn finish(
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;
+        app.ui.view.guide_layout_saved = true;
     }
     // OK in New Artboard from Layers makes the Artboard tool current, its bar showing the new board (#14579). A
     // step dialog of a playing action keeps the tool, as scripts and the control channel do.
