@@ -393,11 +393,54 @@ fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout:
     });
 }
 
+fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'static str> {
+    use craft::ui::runtime::{keys, pointer};
+
+    let ctx = ui.ctx();
+    if ui.input(|input| input.pointer.any_down())
+        && let Some(hint) = ctx.data(|data| data.get_temp::<Option<&'static str>>(key))
+    {
+        return hint;
+    }
+
+    let mods = pointer::mods(ctx);
+    let command = mods.cmd || mods.ctrl;
+    let space = keys::held(ctx).contains(&egui::Key::Space);
+    let zoom_in = app.ui.tool_options.zoom_in || crate::spring_tools::holds(app, crate::state::Tool::Zoom);
+    let temporary_move = command && (!space || mods.alt);
+    let temporary_hand = space && !command && !mods.alt;
+    let hint = if temporary_move || temporary_hand {
+        // Temporary Hand and Move hints have their own routes.
+        None
+    } else if app.hover_doc.is_none() {
+        Some(tl!("Click or drag over the area to enlarge. Use the options bar to change zoom direction."))
+    } else if mods.alt {
+        Some(if zoom_in || space { tl!("Zoom out") } else { tl!("Zoom in") })
+    } else if zoom_in || (command && space) {
+        Some(if cfg!(target_os = "macos") {
+            tl!("Click to zoom in or drag around an area to enlarge.  Option and Command give more options.")
+        } else {
+            tl!("Click to zoom in or drag around an area to enlarge.  Alt and Ctrl give more options.")
+        })
+    } else {
+        Some(if cfg!(target_os = "macos") {
+            tl!("Click to zoom out. Option and Command give more options.")
+        } else {
+            tl!("Click to zoom out. Alt and Ctrl give more options.")
+        })
+    };
+    if !ui.is_sizing_pass() {
+        ctx.data_mut(|data| data.insert_temp(key, hint));
+    }
+    hint
+}
+
 fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::contract::{Politeness, Show as _, announce};
     use craft::ui::display::{Divider, Text};
     use craft::ui::runtime::pointer;
 
+    let zoom_hint_key = ui.scope_id().with("info-zoom-hint");
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
@@ -405,12 +448,16 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
         }
+        crate::state::Tool::Zoom => [zoom_hint(app, ui, zoom_hint_key), None],
         _ => [None, None],
     };
 
     if !ui.is_sizing_pass() {
         let key = ui.scope_id().with("info-tool-hint");
         let previous = ui.ctx().data_mut(|data| {
+            if !has_document || app.ui.tool != crate::state::Tool::Zoom {
+                data.remove::<Option<&'static str>>(zoom_hint_key);
+            }
             let previous = data.get_temp::<Option<&'static str>>(key).flatten();
             data.insert_temp(key, first);
             previous
@@ -437,6 +484,10 @@ mod info_tool_hint_tests;
 #[cfg(test)]
 #[path = "../info_panel_magnetic_lasso_hint_tests.rs"]
 mod info_panel_magnetic_lasso_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_zoom_tool_hint_tests.rs"]
+mod info_zoom_tool_hint_tests;
 
 /// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK) they were
 /// composited for.
