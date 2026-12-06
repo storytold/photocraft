@@ -96,6 +96,11 @@ pub(super) fn save_to(id: &str, p: &Value) -> Option<Descriptor> {
         if id != "file.saveAs" && id != "file.saveACopy" {
             return None;
         }
+        // The descriptor holds the folder and the format only: a step with any other save option (a layered TIFF, a
+        // quality) would play back without it, so it is not exported rather than exported wrong.
+        if p.as_object().is_some_and(|o| o.keys().any(|k| k != "folder" && k != "extension")) {
+            return None;
+        }
         let (class, _) = SAVE_FORMATS.iter().find(|(_, exts)| exts.contains(&ext.as_str()))?;
         let d = desc("null").with("As  ", D::Descriptor(desc(class))).with("In  ", path_value(folder)).with("DIDr", D::Boolean(true));
         return Some(if id == "file.saveACopy" { d.with("Cpy ", D::Boolean(true)) } else { d });

@@ -520,7 +520,14 @@ impl PhotocraftApp {
             // A step recorded with the document's own name has a `folder` and an `extension` (#17197).
             let path = self.recorded_save_path(params).map_err(|_| "Save a Copy needs a `path`, or a `folder` and an `extension`")?;
             // A copy: the document keeps its own file and unsaved state, as when recorded (#4373).
-            let doc = self.session.active().ok_or("no document")?.doc.clone();
+            let st = self.session.active().ok_or("no document")?;
+            // As the command: a copy that would replace the document's own file needs an explicit `overwrite`.
+            if st.path.as_deref().is_some_and(|own| photocraft_engine::file_cmds::same_file(&path, own))
+                && params.get("overwrite").and_then(Value::as_bool) != Some(true)
+            {
+                return Err("Save a Copy: the path is the document's own file, so the copy would replace it; choose another folder, or set `overwrite`".into());
+            }
+            let doc = st.doc.clone();
             return crate::view_cmds::write_copy(self, &doc, &path, choices);
         }
         let path = self.recorded_save_path(params)?;

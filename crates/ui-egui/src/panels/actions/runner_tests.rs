@@ -811,6 +811,35 @@ fn recorded_save_as_with_the_suggested_name_saves_each_document_under_its_own() 
     assert!(app.replay_save("file.saveAs", &json!({"folder": "out"})).is_err());
 }
 
+/// #17197: a recorded Save a Copy whose folder and format resolve to the document's own file replaces it only with
+/// `overwrite`, as the engine's command does; a copy into another folder is unaffected.
+#[test]
+fn a_recorded_folder_copy_onto_the_documents_own_file_needs_overwrite() {
+    let written = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let log = written.clone();
+    let services = crate::Services {
+        export: Some(Box::new(|doc, path, _| photocraft_io::export(doc, path, &Default::default()).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string()))),
+        write: Some(Box::new(move |path, _| {
+            log.borrow_mut().push(path.to_string());
+            Ok(())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 16, "height": 16, "name": "first"})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "out/first.psd"})).unwrap();
+    let saved = written.borrow().len();
+    let own = json!({"folder": "out", "extension": "psd"});
+    assert!(app.replay_save("file.saveACopy", &own).is_err(), "the document's own file is not replaced without consent");
+    assert_eq!(written.borrow().len(), saved, "nothing was written");
+    app.replay_save("file.saveACopy", &json!({"folder": "out", "extension": "psd", "overwrite": true})).unwrap();
+    assert_eq!(written.borrow().len(), saved + 1, "an approved replacement writes");
+    app.replay_save("file.saveACopy", &json!({"folder": "elsewhere", "extension": "psd"})).unwrap();
+    assert_eq!(written.borrow().len(), saved + 2, "a different folder needs no consent");
+}
+
 fn layer_names(app: &PhotocraftApp) -> Vec<String> {
     app.session.active().unwrap().doc.walk().iter().map(|(_, _, l)| l.name.clone()).filter(|n| n != "Background").collect()
 }

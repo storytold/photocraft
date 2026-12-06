@@ -3878,6 +3878,15 @@ fn save_as_into_a_folder_recorded_without_didr_imports_as_a_folder_step() {
     assert_eq!(import(&bytes).unwrap().actions[0].steps[2], steps[2]);
 }
 
+/// The folder form carries only the folder and the format: a Save a Copy with another save option (a layered TIFF)
+/// is not exported as a plain copy that would play back without it (#17197).
+#[test]
+fn a_folder_copy_with_save_options_is_not_exported_without_them() {
+    use super::steps_doc::save_to;
+    assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tiff", "tiffLayers": true})).is_none());
+    assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tiff"})).is_some(), "the option-free copy still round-trips");
+}
+
 #[test]
 fn saves_round_trip_through_photoshop_events() {
     let steps = vec![
