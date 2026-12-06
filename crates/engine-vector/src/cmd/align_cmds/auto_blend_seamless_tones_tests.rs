@@ -124,3 +124,63 @@ fn a_focus_stack_moves_the_means_by_a_few_levels_at_most() {
         assert!(moved <= 4.0 / 255.0, "the mean of {id:?} moved {} levels", moved * 255.0);
     }
 }
+
+/// Review of #21151: the correction is not the place to clip a 32-bit highlight. A sample above 1 on a source layer,
+/// away from the overlap, stays above 1.
+#[test]
+fn seamless_tones_does_not_clip_a_32_bit_highlight() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "background": "transparent", "depth": 32})).unwrap();
+    let left = scene_layer(&mut s, "Left", 0, 240, 1.0);
+    let right = scene_layer(&mut s, "Right", 160, W, 0.7);
+    s.edit("highlight", |doc, _| {
+        doc.layer_mut(left).unwrap().surface_mut().unwrap().fill_rect(Rect::new(30, 120, 31, 121), &[4.0, 4.0, 4.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    select(&mut s, &[left, right]);
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
+    let peak = s.active().unwrap().doc.layer(left).unwrap().surface().unwrap().pixel(30, 120)[0];
+    assert!(peak > 1.0, "the highlight stays above 1: {peak}");
+}
+
+/// Review of #21151: a pixel-locked layer keeps its pixels (and the reply says so) while the other layer is still
+/// corrected.
+#[test]
+fn a_pixel_locked_layer_keeps_its_pixels() {
+    let (mut s, left, right) = panorama_pair();
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(left).unwrap().locks.set("pixels", true);
+        Ok(())
+    })
+    .unwrap();
+    let (l0, r0) = patches(&s, left, right);
+    let r = s.execute("edit.autoBlendLayers", json!({"method": "panorama"})).unwrap();
+    let (l1, r1) = patches(&s, left, right);
+    assert_eq!(l1, l0, "the locked layer's pixels are as they were: {r}");
+    assert!(r1 != r0, "the unlocked layer is still corrected: {r}");
+    assert!(r["warnings"].as_array().is_some_and(|w| w.len() == 1 && w[0].as_str().is_some_and(|m| m.contains("\"Left\""))), "{r}");
+}
+
+/// Review of #21151: Fill Transparent Areas on a canvas too large to load its transparency is refused before the
+/// blend changes anything.
+#[test]
+fn a_fill_that_cannot_load_the_canvas_is_refused_before_the_blend() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 50_000, "height": 50_000, "background": "transparent"})).unwrap();
+    let mut ids = Vec::new();
+    for (name, x) in [("A", 0), ("B", 20)] {
+        s.execute("layer.new.layer", json!({"name": name})).unwrap();
+        s.edit(name, |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(x, 0, x + 40, 40), &[0.5, 0.5, 0.5, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        ids.push(s.active().unwrap().active_layer.unwrap());
+    }
+    select(&mut s, &ids);
+    let past = s.active().unwrap().history.past_len();
+    let e = s.execute("edit.autoBlendLayers", json!({"method": "panorama", "contentAwareFill": true})).unwrap_err().to_string();
+    assert!(e.contains("working memory"), "{e}");
+    assert_eq!(s.active().unwrap().history.past_len(), past, "nothing was changed");
+}
