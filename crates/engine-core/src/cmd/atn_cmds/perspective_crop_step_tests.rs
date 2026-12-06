@@ -188,3 +188,19 @@ fn perspective_crop_atn_exports_the_real_center_and_only_recorded_fields() {
     assert!(export_item(CMD, &json!({"corners": RECT}), "Crops").is_none());
     assert!(export_item(CMD, &json!({"corners": RECT, "center": CENTER, "interpolation": "nearest"}), "Crops").is_none());
 }
+
+/// #20730: a droplet runs its stored steps as an explicit step list through Batch, where no named
+/// action plays. A loaded Perspective Crop step still runs there, and a direct call is refused.
+#[test]
+fn perspective_crop_atn_runs_in_a_batch_step_list_but_not_directly() {
+    let (mut s, result) = load(recorded(CENTER, RECT, D::Double));
+    assert_eq!(result["unsupported"], json!([]), "{result}");
+    let imported = s.actions().list.actions()[0].steps[0].params.clone();
+    new_document(&mut s, 180, 120, 144);
+    assert!(s.execute(CMD, imported.clone()).is_err(), "a direct call outside playback is still refused");
+    let before = readback(&s);
+    let r = s.execute("file.automate.batch", json!({"source": "open", "steps": [[CMD, imported]]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    let after = readback(&s);
+    assert!(after.0 < before.0 && after.1 < before.1, "the batch step cropped: {before:?} -> {after:?}");
+}

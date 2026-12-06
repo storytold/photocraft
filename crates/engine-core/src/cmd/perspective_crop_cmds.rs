@@ -325,7 +325,8 @@ fn map_samplers(points: &[[f64; 2]], h: &Homography, (w, ht): (u32, u32)) -> Vec
 fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let recorded;
     let (p, max_resolution) = if p.get(crate::atn_cmds::CROP_SOURCE).is_some() {
-        if s.recording.playing == 0 {
+        // A Batch or droplet runs an action's stored steps as a step list (#20730): that is playback too.
+        if s.recording.playing == 0 && s.recording.batch_depth == 0 {
             return Err(bad("a recorded Perspective Crop descriptor may only run during action playback"));
         }
         let dpi = s.active().ok_or(EngineError::NoDocument)?.doc.resolution_dpi;
