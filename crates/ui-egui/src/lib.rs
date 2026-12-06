@@ -822,6 +822,8 @@ mod patch_shift_constrain_tests;
 #[cfg(test)]
 mod paths_scroll_tests;
 #[cfg(test)]
+mod pencil_behind_clear_refused_tests;
+#[cfg(test)]
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
