@@ -1,0 +1,115 @@
+//! #13288: Path Selection with one subpath of a saved path selected: Free Transform Path frames and transforms only
+//! that subpath. Measured on the epic's document: the square A (100,300 to 300,500) selected beside the triangle B,
+//! the box spans A, W 50 % (linked) and Enter scale A about its centre to 150,350 to 250,450, B stays, and History
+//! holds one step "Transform Path". With no component selected the whole path transforms as before; Escape cancels
+//! without a History step.
+
+use craft::behavior::kurbo::Point;
+use egui::{Key, Modifiers};
+use photocraft_doc::vector::Path;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::state::Tool;
+
+/// 800 x 600 with the saved path "Path 1" (the square A and the triangle B) targeted, Path Selection on.
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let path = json!({"subpaths": [
+        {"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
+        {"closed": true, "knots": [[400, 300], [600, 300], [500, 500]]}
+    ]});
+    app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    app.ui.selected_path = Some("Path 1".into());
+    app
+}
+
+/// [`app`] with the square A selected as a component.
+fn square_selected() -> Box<PhotocraftApp> {
+    let mut app = app();
+    crate::path_components::press(&mut app, [300.0, 300.0], false);
+    assert!(crate::path_components::selected(&app).is_some(), "the square is selected");
+    app
+}
+
+fn open_box(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, "edit.freeTransform", json!({})).expect("the path is transformable");
+    assert!(app.ui.transform.is_some(), "the box opened");
+}
+
+fn box_rect(app: &PhotocraftApp) -> [f64; 4] {
+    app.ui.transform.as_ref().expect("a Free Transform is open").rect_array()
+}
+
+fn scale_box(app: &mut PhotocraftApp, k: f64) {
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = b.scaled_about_pivot(k, k));
+}
+
+fn path_1(app: &PhotocraftApp) -> Path {
+    app.session.active().unwrap().doc.paths.iter().find(|p| p.name == "Path 1").unwrap().path.clone()
+}
+
+/// The anchors of subpath `sub`.
+fn anchors(path: &Path, sub: usize) -> Vec<Point> {
+    path.subpaths[sub].knots.iter().map(|k| Point::new(k.anchor.x, k.anchor.y)).collect()
+}
+
+fn steps(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
+
+fn close(a: &[Point], b: &[[f64; 2]]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| (p.x - q[0]).abs() < 1e-6 && (p.y - q[1]).abs() < 1e-6)
+}
+
+#[test]
+fn the_box_frames_only_the_selected_subpath() {
+    let mut app = square_selected();
+    open_box(&mut app);
+    assert_eq!(box_rect(&app), [100.0, 300.0, 300.0, 500.0], "the box spans A, not A and B");
+}
+
+#[test]
+fn committing_scales_the_selected_subpath_and_leaves_the_others() {
+    let mut app = square_selected();
+    let (before, n) = (path_1(&app), steps(&app));
+    open_box(&mut app);
+    scale_box(&mut app, 0.5);
+    crate::transform_tool::commit(&mut app);
+    assert!(app.ui.transform.is_none(), "the box closed: {}", app.ui.status);
+    let after = path_1(&app);
+    assert!(close(&anchors(&after, 0), &[[150.0, 350.0], [250.0, 350.0], [250.0, 450.0], [150.0, 450.0]]), "A: {:?}", anchors(&after, 0));
+    assert_eq!(anchors(&after, 1), anchors(&before, 1), "B did not move");
+    assert_eq!(steps(&app), n + 1, "one History step");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Transform Path"));
+}
+
+#[test]
+fn with_no_component_selected_the_whole_path_transforms() {
+    let mut app = app();
+    assert!(crate::path_components::selected(&app).is_none());
+    let before = path_1(&app);
+    open_box(&mut app);
+    assert_eq!(box_rect(&app), [100.0, 300.0, 600.0, 500.0], "the box spans both subpaths");
+    scale_box(&mut app, 0.5);
+    crate::transform_tool::commit(&mut app);
+    let after = path_1(&app);
+    assert_ne!(anchors(&after, 0), anchors(&before, 0), "A moved");
+    assert_ne!(anchors(&after, 1), anchors(&before, 1), "B moved too");
+}
+
+#[test]
+fn escape_cancels_without_a_history_step() {
+    let mut app = square_selected();
+    let (before, n) = (path_1(&app), steps(&app));
+    open_box(&mut app);
+    scale_box(&mut app, 0.5);
+    crate::canvas::testing::key(&mut app, Key::Escape, Modifiers::NONE);
+    assert!(app.ui.transform.is_none(), "Esc cancels the transform");
+    assert_eq!(path_1(&app), before);
+    assert_eq!(steps(&app), n);
+}
