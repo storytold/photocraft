@@ -115,7 +115,7 @@ pub fn install_macos(feed: &StylusFeed) -> Option<photocraft_tablet::macos::Moni
 #[cfg(target_os = "linux")]
 pub fn spawn_x11(feed: &StylusFeed, display: Option<DisplayKind>) {
     if display != Some(DisplayKind::X11) {
-        log::info!("tablet pressure: not available on this display server ({display:?})");
+        log::info!("tablet: no XInput2 reader on this display server ({display:?})");
         return;
     }
     match photocraft_tablet::x11::spawn(None, sink(feed.clone())) {
