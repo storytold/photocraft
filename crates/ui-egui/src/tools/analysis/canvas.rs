@@ -187,6 +187,9 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 }
                 let r = app.run("view.colorSamplers.add", json!({"x": at[0], "y": at[1]}));
                 if r.is_ok() {
+                    // As with Count below: a new point with no marker or Info row looks like the click did nothing, so
+                    // adding one shows Color Samplers again. It is view state, not a history step.
+                    app.ui.analysis.hide_color_samplers = false;
                     reveal_info_panel(app);
                 }
                 r
