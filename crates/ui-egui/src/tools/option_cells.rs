@@ -4,7 +4,7 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents, IconId, Mixed, NumberCodec};
+use craft::behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton};
 use craft::ui::contract::{Bind, FieldLayout, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::dialog::Alert;
@@ -12,6 +12,7 @@ use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, Label};
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::text::{NumberField, RangeAlert};
 
 use crate::PhotocraftApp;
@@ -39,6 +40,8 @@ pub(crate) struct NumberCell<'a> {
     tooltip: Option<Label>,
     enabled: bool,
     icon: Option<IconSpec<'static>>,
+    /// The field's document key: it selects the whole value when it takes focus; `true` asks for the focus.
+    take_focus: Option<(DocKey, bool)>,
 }
 
 /// A number cell named `caption` over `value`, held to `range`.
@@ -55,6 +58,7 @@ pub(crate) fn number<'a>(caption: impl Into<Label>, value: Bind<'a, f32>, range:
         tooltip: None,
         enabled: true,
         icon: None,
+        take_focus: None,
     }
 }
 
@@ -116,15 +120,24 @@ impl<'a> NumberCell<'a> {
         self
     }
 
+    /// The field, found by `key`, selects its whole value when it takes focus, and with `now` it asks
+    /// for the keyboard focus, as a key that jumps to the field does ([`NumberCellOutput::focused`]
+    /// says when a pass took the request).
+    #[must_use]
+    pub(crate) fn take_focus(mut self, key: DocKey, now: bool) -> Self {
+        self.take_focus = Some((key, now));
+        self
+    }
+
     /// Shows the cell. Returns the pass's edit events, which a caller keys its history step by
     /// (`history_keys::coalesce`), and the alert of a typed value that was clamped to the range.
     pub(crate) fn show(self, ui: &mut egui::Ui) -> NumberCellOutput {
-        let Self { caption, mut value, range, unit, whole, alert_fractions, leading_plus_absolute, popup_slider, tooltip, enabled, icon } = self;
+        let Self { caption, mut value, range, unit, whole, alert_fractions, leading_plus_absolute, popup_slider, tooltip, enabled, icon, take_focus } = self;
         let mut side = SideLabel::new().scrub(true);
         if let Some(icon) = icon {
             side = side.icon(icon).layout(FieldLayout::Inside);
         }
-        let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, rounded: false };
+        let mut out = NumberCellOutput { events: EditEvents::default(), out_of_range: None, rounded: false, focused: false };
         Field::new(caption.clone()).enabled(enabled).side(side).sizing(Sizing::Content).show(ui, |ui, _| {
             let mut field =
                 NumberField::named(caption.clone(), value.reborrowed()).range(range.clone()).leading_plus_absolute(leading_plus_absolute).scrub_by_label();
@@ -146,8 +159,13 @@ impl<'a> NumberCell<'a> {
             if let Some(tooltip) = tooltip.clone() {
                 field = field.tooltip(tooltip);
             }
+            if let Some((key, _)) = take_focus {
+                field = field.select_on_focus().doc_key(key);
+            }
             let shown = field.show(ui);
-            out = NumberCellOutput { events: shown.edit.events, out_of_range: shown.out_of_range, rounded: false };
+            // A measuring run moves no focus: the caller keeps asking until a run takes it.
+            let focused = matches!(take_focus, Some((key, true)) if focus::request(ui.ctx(), FocusTarget::Doc(key)));
+            out = NumberCellOutput { events: shown.edit.events, out_of_range: shown.out_of_range, rounded: false, focused };
         });
         if alert_fractions && out.events.committed().is_some_and(|v| v.is_finite() && v.fract() != 0.0) {
             if let Some(&typed) = value.value() {
@@ -169,6 +187,8 @@ pub(crate) struct NumberCellOutput {
     /// A typed fraction was rounded to a whole number, in the pass it committed (only for a cell
     /// built with [`NumberCell::whole_alerting_fractions`]).
     pub rounded: bool,
+    /// The focus asked for with [`NumberCell::take_focus`] moved to the field in this pass.
+    pub focused: bool,
 }
 
 /// Opens the out-of-range alert for `alert`; `ui` supplies the env that words its range. One alert

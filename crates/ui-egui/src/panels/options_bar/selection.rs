@@ -1,10 +1,10 @@
-//! The options-bar members of the selection tools: the marquees, the lassos and the Magic Wand.
+//! The options-bar members of the selection tools: the marquees, the lassos, the Magic Wand and the Selection Brush.
 
 use std::ops::RangeInclusive;
 
 use craft::behavior::geometry::{Constraint, SelectionOperation};
 use craft::behavior::quantity::Reader;
-use craft::behavior::{IconId, NumberCodec, PixelSize};
+use craft::behavior::{DocKey, IconId, NumberCodec, PixelSize};
 use craft::color_ui::ui::{SampleSize, SampleSizeSelect};
 use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
@@ -13,13 +13,18 @@ use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
+use craft::ui::layout_components::Row;
+use craft::ui::pickers::Select;
+use craft::ui::popover::Popover;
+use craft::ui::primitives::ContentPainterCx;
+use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::text::NumberField;
 use photocraft_engine::prefs::Unit;
 
 use crate::PhotocraftApp;
-use crate::state::Tool;
+use crate::state::{SelectionOverlayColor, Tool};
 
 /// The ruler units Fixed Size can show, with the framework's kind of each.
 const FIXED_SIZE_UNITS: [(Unit, UnitKind); 7] = [
@@ -427,12 +432,86 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     select_and_mask(app, ui);
 }
 
+/// Whether the Selection Brush's Overlay Option popup is open, kept by the framework per viewer.
+#[derive(Clone, Copy, Default)]
+struct OverlayOpen(bool);
+
+/// The swatch of an overlay colour, in its dropdown row and on the closed dropdown.
+fn overlay_swatch(color: &SelectionOverlayColor, cx: &ContentPainterCx, rect: egui::Rect) {
+    let [r, g, b] = color.rgb();
+    cx.painter.add(egui::Shape::rect_filled(rect, egui::CornerRadius::same(1), egui::Color32::from_rgb(r, g, b)));
+}
+
+/// The gear at the bar's right end and its Overlay Option popup (#16849): one Color dropdown of the
+/// thirteen tint colours, each named and with its swatch. A pick recolours the tint at once.
+fn selection_brush_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    let colors: Vec<Entry<SelectionOverlayColor>> = SelectionOverlayColor::ALL.iter().map(|c| Entry::new(*c, label(c.name()))).collect();
+    // A copy, written back only on a pick: a borrow of the tracked options every frame moves their revision.
+    let mut picked = app.ui.tool_options.selection_brush_overlay;
+    let current = &mut picked;
+    Row::new().show(ui, |ui, cx| {
+        let open = &mut cx.memory.shown::<OverlayOpen>(cx.id).0;
+        let button = IconButton::new(IconId::new("settings")).label(label("Overlay Option")).popup(PopupKind::Dialog).expanded(*open).show(ui).response;
+        if craft::ui::contract::clicked(&button) {
+            *open = !*open;
+        }
+        Popover::new(label("Overlay Option"), Bind::bound(open)).opened_by(&button).show(ui, |ui, _| {
+            Text::new(label("Overlay Option")).show(ui);
+            Field::new(label("Color:")).show(ui, |ui, _| {
+                Select::new(label("Color:"), Bind::bound(&mut *current), &colors)
+                    .picture(|c: &SelectionOverlayColor, cx: &ContentPainterCx, rect: egui::Rect| overlay_swatch(c, cx, rect))
+                    .show(ui);
+            });
+        });
+    });
+    if picked != app.ui.tool_options.selection_brush_overlay {
+        app.ui.tool_options.selection_brush_overlay = picked;
+    }
+}
+
+/// The Selection Brush's Opacity field, which its Enter puts the keyboard in (#20341).
+const SELECTION_BRUSH_OPACITY: DocKey = DocKey::new("photocraft.selection-brush-opacity");
+
+/// The Selection Brush (#16848): Add and Subtract (no New, no Intersect; Subtract is greyed while
+/// there is no selection), Opacity 1-100 % with a pop-up slider, then the brush field, whose picker
+/// holds Size and Hardness alone. Opacity, Size and Hardness are the tool's own brush, kept per tool.
+/// Enter on the canvas with no stroke puts the keyboard in Opacity with its value selected (#20341).
+fn selection_brush(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    crate::retouch_ui::settle_selection_brush_mode(app);
+    let selected = crate::tool_feedback::has_selection(app);
+    let modes = [Entry::new(false, label("Add")).icon(IconId::new("plus")), Entry::new(true, label("Subtract")).icon(IconId::new("minus")).enabled(selected)];
+    let subtract = crate::retouch_ui::selection_brush_subtracts(app);
+    if let Some(next) = Segmented::new(label("Selection Brush mode"), Bind::given(subtract), &modes).show(ui).value().copied() {
+        // A greyed Subtract takes no pick.
+        app.ui.tool_options.selection_brush_subtract = next && selected;
+    }
+    divider(ui);
+    let mut opacity = (app.session.tools.brush.opacity * 100.0).round();
+    let focus = app.ui.focus_selection_brush_opacity;
+    let out = crate::tools::option_cells::number(label("Opacity"), Bind::bound(&mut opacity), 1.0..=100.0)
+        .whole()
+        .unit("%")
+        .popup_slider()
+        .take_focus(SELECTION_BRUSH_OPACITY, focus)
+        .show(ui);
+    if out.focused {
+        app.ui.focus_selection_brush_opacity = false;
+    }
+    super::edit_brush(app, &out.events.map(|percent| percent / 100.0), |b, v| b.opacity = v);
+    if let Some(alert) = &out.out_of_range {
+        crate::tools::option_cells::range_alert(app, ui, alert);
+    }
+    crate::brush_picker::show_field(ui, app, true);
+    selection_brush_overlay(app, ui);
+}
+
 /// Shows the members of `tool`'s bar; false for a tool without selection members.
 pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bool {
     match tool {
         Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee => marquee(app, ui, tool),
         Tool::Lasso | Tool::PolygonLasso | Tool::MagneticLasso => lasso(app, ui, tool),
         Tool::MagicWand => wand(app, ui),
+        Tool::SelectionBrush => selection_brush(app, ui),
         _ => return false,
     }
     true
@@ -445,3 +524,11 @@ mod marquee_held_shift_mode_tests;
 #[cfg(test)]
 #[path = "../../marquee_feather_field_tests.rs"]
 mod feather_tests;
+
+#[cfg(test)]
+#[path = "../../selection_brush_options_tests.rs"]
+mod selection_brush_options_tests;
+
+#[cfg(test)]
+#[path = "../../selection_brush_overlay_tests.rs"]
+mod selection_brush_overlay_tests;
