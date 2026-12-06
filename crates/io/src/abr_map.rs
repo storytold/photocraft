@@ -71,7 +71,7 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
             step(i)?;
             let spacing = if b.spacing == 0 { 0.25 } else { f32::from(b.spacing) / 100.0 };
             let base = BrushSettings { pressure_size: false, spacing, ..Default::default() };
-            let (brush, default_name) = match &b.tip {
+            let (mut brush, default_name) = match &b.tip {
                 LegacyTip::Computed { diameter, hardness, angle, roundness } => (
                     BrushSettings {
                         size: f32::from((*diameter).max(1)),
@@ -88,6 +88,9 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                 }
             };
             let name = if b.name.trim().is_empty() { default_name } else { b.name.trim().to_string() };
+            if !matches!(*brush.tip, TipShape::Round) {
+                brush.tip_name = Some(name.clone());
+            }
             out.presets.push(BrushPreset {
                 name,
                 brush,
@@ -102,9 +105,10 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
         for (i, s) in f.samples.iter().enumerate() {
             step(i)?;
             let (tip, size) = m.tip(s);
-            let brush = BrushSettings { pressure_size: false, spacing: 0.25, size, tip: tip.into(), ..Default::default() };
+            let name = format!("Sampled Brush {}", i + 1);
+            let brush = BrushSettings { pressure_size: false, spacing: 0.25, size, tip: tip.into(), tip_name: Some(name.clone()), ..Default::default() };
             out.presets.push(BrushPreset {
-                name: format!("Sampled Brush {}", i + 1),
+                name,
                 brush,
                 builtin: false,
                 group: group.to_string(),
@@ -119,7 +123,10 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
             match m.preset(d) {
                 // The file's folders nest inside `group`, as Photoshop nests them inside a folder
                 // named after the imported file.
-                Some(brush) => {
+                Some(mut brush) => {
+                    if !matches!(*brush.tip, TipShape::Round) {
+                        brush.tip_name = Some(name.clone());
+                    }
                     let folder = f.folders.get(i).cloned().unwrap_or_default();
                     // Keep explicitly captured tool options; absence is an ordinary brush preset.
                     out.presets.push(BrushPreset {

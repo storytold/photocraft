@@ -13,7 +13,10 @@ use crate::procedural::{bristle_tip, chalk_tip, charcoal_tip, grass_tip, leaf_ti
 /// Preset groups, in panel order.
 pub const GROUPS: [&str; 4] = ["General", "Dry Media", "Wet Media", "Special Effects"];
 
-fn preset(group: &str, name: &str, brush: BrushSettings) -> BrushPreset {
+fn preset(group: &str, name: &str, mut brush: BrushSettings) -> BrushPreset {
+    if !matches!(*brush.tip, TipShape::Round) && brush.tip_name.is_none() {
+        brush.tip_name = Some(name.to_string());
+    }
     BrushPreset {
         name: name.to_string(),
         brush,
