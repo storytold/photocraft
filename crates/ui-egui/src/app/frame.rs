@@ -223,6 +223,7 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
@@ -240,7 +241,7 @@ impl PhotocraftApp {
             .screen_mode(Bind::bound(&mut mode))
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
             .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
-            .status(status_bar && !home, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
+            .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());

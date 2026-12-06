@@ -333,7 +333,7 @@ id = "P23"
 title = "Warp / Puppet / Perspective preview at 4K"
 issue = 210
 target = "≤ 16 ms per frame, commit in the background"
-not_measurable = "the previews run inside the UI tools; no headless frame harness, no background commit"
+not_measurable = "the previews run inside the UI tools; no headless frame harness (the commits are P116-P118)"
 
 [[scenario]]
 id = "P24"
@@ -982,3 +982,68 @@ issue = 9330
 bench = "perf_scenarios"
 row = "app frame after moving a styled layer (CPU canvas)"
 enforce = false  # tracked only
+
+# ---- #9332: moving and pasting a photo layer (track only) -------------------------------------
+#
+# A layer copied from a 36 MP photo, so every tile is its own: P14 and the full-canvas drag rows
+# move solid fills, which `Surface::translated` shares as one tile. Each row checks its path: the
+# layer's tiles are at least 90 % distinct, the document has two layers, the drag stays under the
+# live-copy limit, and the paste lands in the layer mask.
+
+[[scenario]]
+id = "P113"
+title = "Move a 36 MP photo layer + refresh"
+issue = 9332
+bench = "perf_scenarios"
+row = "move photo layer 36 MP + refresh"
+budget_ms = 80
+enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P114"
+title = "Simulated live-move copy + canvas refresh, 36 MP photo layer (not UI drag latency)"
+issue = 9332
+bench = "perf_scenarios"
+row = "simulated live-move copy + canvas refresh, 36 MP photo layer"
+budget_ms = 16
+enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P115"
+title = "Paste a 36 MP photo into a layer mask + refresh"
+issue = 9332
+bench = "perf_scenarios"
+row = "paste 36 MP into a layer mask + refresh"
+enforce = false  # new; no baseline yet
+
+# ---- #210: Liquify, Puppet Warp and Perspective Warp commits off the UI thread -----------------
+
+[[scenario]]
+id = "P116"
+title = "Commit Liquify on 24 MP (longest UI-thread step)"
+issue = 210
+bench = "perf_scenarios"
+row = "Liquify commit 24 MP: longest UI-thread step"
+metric = "max"
+budget_ms = 100
+enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P117"
+title = "Commit Puppet Warp on 24 MP (longest UI-thread step)"
+issue = 210
+bench = "perf_scenarios"
+row = "Puppet Warp commit 24 MP: longest UI-thread step"
+metric = "max"
+budget_ms = 100
+enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P118"
+title = "Commit Perspective Warp on 24 MP (longest UI-thread step)"
+issue = 210
+bench = "perf_scenarios"
+row = "Perspective Warp commit 24 MP: longest UI-thread step"
+metric = "max"
+budget_ms = 100
+enforce = false  # new; no baseline yet
