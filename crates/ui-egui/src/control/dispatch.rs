@@ -49,18 +49,39 @@ fn engine_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlReq
     Some(match req.method.as_str() {
         "ui.context.choose" => context_choose(app, ctx, &req.params),
         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, req),
-        "engine.commands" => Reply::from_result(app.run("command.list", json!({}))),
+        "engine.commands" => Reply::from_result(engine_commands(app)),
         // Background jobs (#210): running ones with progress, then the last few that ended.
         "jobs.list" => Reply::from_result(app.session.execute("jobs.list", json!({})).map_err(|e| e.to_string())),
         "jobs.cancel" => jobs_cancel(app, &req.params),
         "ui.menu.list" => {
             // Report the same enablement the native menu shows, so a listed item is invokable.
-            let rows = crate::menus::model(app, ctx).rows.clone();
+            let rows = crate::menus::model(app, ctx).rows().to_vec();
             ok(menu_list(app, &rows))
         }
         "ui.inspect" => ok(inspect(app, ctx)),
         _ => return None,
     })
+}
+
+fn engine_commands(app: &mut PhotocraftApp) -> std::result::Result<Value, String> {
+    let mut commands = app.run("command.list", json!({}))?;
+    // Free Transform opens an editor session, so its current availability comes from the shell.
+    let Some(&(id, label, menu, shortcut)) = crate::menus::UI_COMMANDS.iter().find(|command| command.0 == "edit.freeTransform") else {
+        return Ok(commands);
+    };
+    if let Some(rows) = commands.as_array_mut() {
+        let enabled = crate::menus::is_enabled(app, id);
+        let reason =
+            (!enabled).then(|| crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id)));
+        let row = json!({"id": id, "label": label, "menu": menu, "shortcut": shortcut, "params": "{}",
+            "enabled": enabled, "disabledReason": reason, "needsDocument": app.session.active().is_none()});
+        if let Some(existing) = rows.iter_mut().find(|entry| entry["id"] == id) {
+            *existing = row;
+        } else {
+            rows.push(row);
+        }
+    }
+    Ok(commands)
 }
 
 /// The menu rows as `ui.menu.list` reports them: one flat entry per row, its menu path in `path`.
@@ -97,6 +118,11 @@ fn context_choose(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Re
     use crate::canvas_tool_menu::MenuKind;
     let Some(id) = str_param(p, "id") else { return err("missing `id`") };
     let Some(menu) = app.ui.canvas_tool_menu.as_ref() else { return err("no canvas context menu is open") };
+    // A menu opened on another document closes, and its row runs nowhere (#12359).
+    if !crate::canvas_tool_menu::opened_here(app, menu) {
+        app.ui.canvas_tool_menu = None;
+        return err("the canvas context menu was opened on another document; it is now closed");
+    }
     if matches!(menu.kind, MenuKind::BrushMode { .. }) {
         return mode_menu_choose(app, id);
     }
@@ -151,6 +177,9 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     if !continuation && !crate::menus::allows(app, &CommandRef::new(id)) {
         return err("command is unavailable while a modal dialog is open");
     }
+    if req.method == "ui.menu.invoke" && id == "view.zoomOut" && crate::menus::zoom_out_at_minimum(app) {
+        return err("Zoom Out is unavailable at the document's minimum zoom");
+    }
     if let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(id, &params)
     {
@@ -161,11 +190,17 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
     // result). `ui.menu.invoke` behaves like a menu click, so it may open the dialog.
     if req.method == "engine.execute" && photocraft_engine::commands::find(id).is_some() {
         return run_waiting(app, wait, |app| {
-            // These bypass `menus::invoke`: a Type box drag in progress applies its box first.
-            crate::type_box_preview::end_drag(app);
+            // These bypass `menus::invoke`: apply a live Type box first unless only its view changes.
+            if id != photocraft_engine::artboard_cmds::SHOW_NAMES_COMMAND {
+                crate::type_box_preview::end_drag(app);
+            }
+            let revealed = (id == "layer.select").then(|| crate::layer_reveal::mark(app));
             let previous = std::mem::replace(&mut app.programmatic_playback, true);
             let result = app.run(id, params);
             app.programmatic_playback = previous;
+            if let Some(revealed) = revealed {
+                crate::layer_reveal::file(app, revealed);
+            }
             result
         });
     }
@@ -290,7 +325,9 @@ fn screenshot(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply 
     // (modals, popups) have settled (craft-automation's screenshot queue).
     let token = app.ui.alloc_id();
     ctx.request_repaint();
-    Reply::screenshot(token, path, viewport)
+    let mut params = craft::automation::screenshot::ScreenshotParams::default();
+    params.path = path;
+    Reply::screenshot(token, params, viewport)
 }
 
 /// `ui.notice.post {title, lines?, tone?}`: shows a notice in the named tone and replies its id.
@@ -399,6 +436,7 @@ fn theme_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Option<(cr
 // -- tools: stroke, tool, gradient, eyedropper, Content-Aware Move, tile grid, layer filter, marquee --
 
 struct ToolSet {
+    use_aligned_rendering: Option<bool>,
     gradient_blend: Option<photocraft_color::BlendMode>,
     shape_stroke: Option<Option<photocraft_doc::ShapeStroke>>,
     frame_shape: Option<String>,
@@ -425,6 +463,7 @@ impl ToolSet {
     fn parse(app: &PhotocraftApp, p: &Value) -> std::result::Result<Self, String> {
         let (marquee_style, marquee_size) = marquee_params(app, p)?;
         Ok(Self {
+            use_aligned_rendering: bool_field(p, "useAlignedRendering")?,
             gradient_blend: gradient_blend_param(p)?,
             shape_stroke: shape_stroke_param(app, p)?,
             frame_shape: frame_shape_param(p)?,
@@ -484,6 +523,9 @@ impl ToolSet {
             // sets the new tool's size.
             crate::paint_mouse::sync_tool_brush(app);
         }
+        if let Some(value) = self.use_aligned_rendering {
+            app.ui.tool_options.align_edges = value;
+        }
         self.apply_gradient_and_trace(app);
         let eyedropper = &mut app.ui.tool_options.eyedropper;
         if let Some(size) = self.eyedropper_size {
@@ -526,6 +568,7 @@ impl ToolSet {
         let gradient_before = app.ui.tool_options.clone();
         if let Some(mode) = self.gradient_blend {
             app.ui.tool_options.gradient_blend_mode = mode;
+            app.ui.tool_options.gradient_behind = false;
         }
         if let Some(v) = &self.stroke_trace {
             app.stroke_trace.set(v);
@@ -615,7 +658,7 @@ fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<(Option
 fn gradient_blend_param(p: &Value) -> std::result::Result<Option<photocraft_color::BlendMode>, String> {
     let Some(value) = p.get("gradientBlendMode") else { return Ok(None) };
     let Some(name) = value.as_str() else { return Err("gradientBlendMode must be a blend mode name".into()) };
-    photocraft_engine::commands::blend_from_str(name)
+    photocraft_engine::commands::parse_blend(name)
         .filter(|m| photocraft_color::BlendMode::LAYER_MODES.contains(m))
         .map(Some)
         .ok_or_else(|| format!("unknown gradient blend mode `{name}`"))
@@ -696,9 +739,11 @@ impl CropSet {
             let show = parse_like(&crop.guide_show, v, || "cropOverlayShow must be one of auto, always, never".to_string())?;
             writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_show = show));
         }
+        // Up to the Golden Spiral's eight (#17672); a guide with fewer starts over when it shows.
+        let orientations = CropGuide::ALL.iter().map(|g| g.orientations()).max().unwrap_or(1);
         match uint_field(p, "cropOverlayOrientation")? {
-            Some(o) if o < 4 => writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_orientation = o as u8)),
-            Some(_) => return Err("cropOverlayOrientation must be 0, 1, 2 or 3".into()),
+            Some(o) if o < u64::from(orientations) => writes.push(Box::new(move |app| app.ui.tool_options.crop.guide_orientation = o as u8)),
+            Some(_) => return Err(format!("cropOverlayOrientation must be 0 to {}", orientations - 1)),
             None => {}
         }
         // The Crop tool's Fill (#3823): "background" (Background (default), or Transparent
@@ -708,6 +753,12 @@ impl CropSet {
                 return Err("cropFill must be \"background\" or \"contentAware\"".into());
             }
             let fill = parse_like(&crop.fill, v, || "cropFill must be \"background\" or \"contentAware\"".to_string())?;
+            // Greyed in the bar for the active layer (#17686): refused here too, with the bar's reason.
+            if fill == craft::draw::ui::crop::CropFill::ContentAware
+                && let Some(reason) = crate::crop_ui::content_aware_unavailable(app)
+            {
+                return Err(reason);
+            }
             writes.push(Box::new(move |app| app.ui.tool_options.crop.fill = fill));
         }
         // The Crop tool's gear menu: Show Cropped Area and the shield (#1919).
@@ -799,7 +850,9 @@ impl PanelSet {
         writes.extend(preset_browsers_param(app, p)?);
         // The toolbar's width in tool columns: its dock column's steps, from one to the cells of its grid.
         if let Some(columns) = uint_field(p, "toolbarColumns")? {
-            let most = crate::panels::toolbar::cells(app);
+            // With the "…" slot hidden and every tool in the extras the grid has no cell of its own
+            // (#14622); one column is still a width the channel can set.
+            let most = crate::panels::toolbar::cells(app).max(1);
             let steps = u16::try_from(columns).ok().filter(|steps| (1..=most).contains(&usize::from(*steps)));
             let steps = steps.ok_or_else(|| format!("toolbarColumns must be 1 to {most}"))?;
             writes.push(Box::new(move |app| {
@@ -992,7 +1045,7 @@ impl ViewSet {
         }
         if let Some(z) = self.zoom {
             let size = app.session.documents().get(i).map_or(Size::ZERO, |st| Size::new(f64::from(st.doc.size.width), f64::from(st.doc.size.height)));
-            app.ui.views[i].zoom = craft::behavior::canvas::ZoomLadder::clamp(z, size) as f32;
+            app.ui.views[i].zoom = craft::behavior::canvas::ZoomScheme::PHOTOSHOP.clamp(z, size) as f32;
             app.ui.views[i].clear_pending();
         }
         if let Some(c) = self.center {
@@ -1165,7 +1218,7 @@ fn input_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
         return Some(pointer(app, ctx, &req.params));
     }
     let view = crate::canvas::document_display::active_view(app);
-    let map = move |at: egui::Pos2| view.as_ref().map(|view| view.to_screen(Point::new(f64::from(at.x), f64::from(at.y))));
+    let map = move |_page: usize, at: egui::Pos2| view.as_ref().map(|view| view.to_screen(Point::new(f64::from(at.x), f64::from(at.y))));
     let host = WindowHost::of(ctx);
     let queued = craft::automation::synthetic::input_method(&req.method, &req.params, &host, egui::ViewportId::ROOT, &map)?;
     Some(match queued {
@@ -1208,6 +1261,9 @@ struct ParsedPointer {
 /// pickers, Color Range, the preview locator, context menus, Move transform controls). The host takes the
 /// whole queue on its next pass; a held Space is queued with the events (`hold`, then `let_go`), so it is down for
 /// exactly the events between them.
+///
+/// The exception: with a Color Picker as the top dialog its press and drag steps sample at the request, here, so the
+/// events never reach the window's input, where the dialog's own controls would take them (#16747).
 fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
     // Every field and event is validated before the first event is queued, so a rejected call
     // changes nothing (#2449).
@@ -1243,6 +1299,35 @@ fn pointer(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
         !(at.x.is_finite() && at.y.is_finite())
     }) {
         return err(format!("events[{i}] is too far off the canvas: the point must be finite"));
+    }
+    // #16747: with a Color Picker as the top dialog, whose canvas eyedropper it arms as top, a primary
+    // `down` and the `move`s of its drag sample the composite at their document points into the picker's
+    // new colour - the same pick a press on the canvas runs through the dialog tool - and the tool
+    // underneath is not driven. Nothing is queued for the window either: the dialog's modal layer sits
+    // over the canvas, so the picker's own controls would take the synthetic events as clicks. A gesture
+    // the canvas is already running keeps its tool to its release (the picker's pick begins at the next press).
+    if button == PointerButton::Primary
+        && !ToolHost::in_gesture(ctx, canvas)
+        && crate::dialogs::canvas_input::armed(app) == Some(crate::dialogs::canvas_input::DialogPick::Color)
+    {
+        let mut held = false;
+        for step in &parsed.events {
+            match step.kind {
+                PointerKind::Down => {
+                    held = true;
+                    crate::dialogs::canvas_input::pick_color(app, [step.x, step.y]);
+                }
+                PointerKind::Move if held => {
+                    crate::dialogs::canvas_input::pick_color(app, [step.x, step.y]);
+                }
+                // A release ends the gesture without sampling (as the dialog tool's release does), and a
+                // move before any press is a hover: the picker's pipette samples neither.
+                PointerKind::Up => held = false,
+                PointerKind::Move => {}
+            }
+        }
+        ctx.request_repaint();
+        return ok(json!({"status": app.ui.status}));
     }
     let mods = tool_mods(modifiers_from(&parsed.modifiers));
     // Space held: the Crop tool moves the frame being drawn, a marquee, lasso or shape being drawn moves
@@ -1362,7 +1447,8 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         let warnings = app.open_automation_bytes_with_approval(&name, &bytes, approved)?;
         // Brushes/gradients go to the preset libraries: no document, no Open Recent entry.
         if !crate::preset_files_ui::is_preset_file(&name) {
-            app.opened_from(path);
+            let recent = automation_location(app, path);
+            app.opened_from_listed(path, recent.as_deref());
             if let Some(state) = app.session.active_mut()
                 && state.path.is_some()
             {
@@ -1371,6 +1457,13 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
         }
         Ok(json!({"path": path, "name": name, "warnings": warnings}))
     }))
+}
+
+/// Where the file an automation open read is on disk, for Open Recent. The request path is
+/// relative to an automation root, so it names nothing when the person reopens it from Open
+/// Recent or Home; without a location the open is not listed there.
+fn automation_location(app: &PhotocraftApp, path: &str) -> Option<String> {
+    app.services.automation_locate.as_ref().and_then(|locate| locate(path))
 }
 
 /// Directory .pcraft (the native on-disk form) loads through a capability-scoped
@@ -1386,7 +1479,9 @@ fn open_pcraft_directory(app: &mut PhotocraftApp, path: &str) -> Option<Reply> {
             app.session.add_document(doc, None);
             // Recent files, but no save-back target: the capability writer
             // replaces files, never directories.
-            app.push_recent(path);
+            if let Some(recent) = automation_location(app, path) {
+                app.push_recent(&recent);
+            }
             app.sync_views();
             app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &name)]);
             app.ui.status_error = false;

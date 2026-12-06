@@ -4,6 +4,7 @@ use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::imaging::raw::RawDevelopSettings as CameraRaw;
 use craft::imaging::ui::raw_develop::RawDevelopWorkspace;
 use craft::ui::dialog::HostedWorkspace;
+use egui::Color32;
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -144,6 +145,59 @@ fn histogram_follows_preview_and_view_changes_do_not_render_or_edit() {
     assert!((pixel[0] - 128.0 / 255.0).abs() < 0.0001);
 }
 
+/// Develops the open dialog's source with `settings` at 100%, as the workspace asks when its view shows more pixels than
+/// the proxy has, and runs frames until the after picture shows the full-resolution develop.
+fn refine_at_full_size(app: &mut PhotocraftApp, settings: CameraRaw) {
+    let request = RawPreviewRequest::new(1, settings, None, craft::ui::canvas::PixelRect::new(0, 0, 400, 200), 1.0);
+    drop(session(app).source.develop(&request));
+    for _ in 0..3000 {
+        frame(app);
+        if describe(app)["previewApproximate"] == false {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let d = describe(app);
+    panic!("the full-resolution preview never showed: pending {} error {}", d["detailPending"], d["detailError"]);
+}
+
+/// The after picture's pixels of columns 8..14 of row 0 at 100%.
+fn after_row(app: &PhotocraftApp) -> Vec<Color32> {
+    let mut out = ColorImage::filled([6, 1], Color32::TRANSPARENT);
+    session(app).source.after().read(craft::ui::canvas::PixelRect::new(8, 0, 14, 1), 1, &mut out);
+    out.pixels
+}
+
+/// A layer larger than the proxy: once the view shows more pixels than the proxy has, the visible part is developed at
+/// full resolution and replaces the proxy, and newer settings are developed again (#17012). Before, nothing collected
+/// the refinement, so the preview stayed the proxy scaled up: pixelated.
+#[test]
+fn the_full_resolution_preview_replaces_the_proxy_and_follows_the_settings() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 2400, "height": 1200})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+    // One black column: the proxy averages it with its grey neighbours.
+    app.run("select.rect", json!({"x": 10, "y": 0, "width": 1, "height": 1200})).unwrap();
+    app.run("edit.fill", json!({"color": "#000000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    open(&mut app, &ctx).unwrap();
+    settle(&mut app);
+    let proxy = describe(&app)["proxy"].clone();
+    assert!(proxy[0].as_u64().unwrap() < 2400, "the dialog develops a proxy: {proxy}");
+    refine_at_full_size(&mut app, CameraRaw::default());
+    let row = after_row(&app);
+    assert_eq!(row[2], Color32::BLACK, "the 1-pixel column is sharp: {row:?}");
+    assert_eq!(row[3], Color32::from_gray(0x80), "{row:?}");
+    let mut brighter = CameraRaw::default();
+    brighter.exposure = 1.0;
+    refine_at_full_size(&mut app, brighter);
+    let row = after_row(&app);
+    assert!(row[3].r() > 0x90, "the refinement follows the new settings: {row:?}");
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
+}
+
 /// A layer with tonal variation, a selection over part of it and the dialog open on it.
 fn worker_app() -> (Box<PhotocraftApp>, egui::Context) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -181,7 +235,11 @@ fn worker_preview_matches_the_synchronous_render_and_ends_on_the_latest_settings
     assert_eq!(last["previewPending"], false);
     let now = shown(&app);
     assert_eq!((now.exposure, now.highlights, now.shadows), (1.0, -60.0, 45.0));
-    // PLAN: the develop `Job` cannot be run outside the runtime, so the frame is compared with a fresh dialog's develop of the same settings, not a direct `ProxyJob::run`.
+    // The runtime owns the real job; its published pixels must also match the synchronous proxy calculation.
+    let synchronous = session(&app).source.proxy_job(&now).run();
+    assert_eq!(processed(&app), synchronous.px, "the real worker develops exactly the same proxy pixels");
+    assert_eq!(session(&app).source.developed().unwrap().after_histogram.channels, synchronous.histogram.channels);
+    assert!(craft::ui::runtime::pending::finish_jobs(&ctx, std::time::Duration::from_secs(30)), "all actual preview jobs have terminated");
     assert_eq!(
         last["histogram"],
         single_develop_histogram(json!({"exposure": 1.0, "highlights": -60, "shadows": 45})),
@@ -189,23 +247,125 @@ fn worker_preview_matches_the_synchronous_render_and_ends_on_the_latest_settings
     );
 }
 
+/// An old job held after its real cancellation check. Drop always releases it and drains its queue, including on
+/// an assertion failure; all waits have bounds. This never substitutes for the production menu or develop job.
+#[cfg(not(target_arch = "wasm32"))]
+struct HeldPreview {
+    ctx: egui::Context,
+    release: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    timed_out: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HeldPreview {
+    fn release_and_finish(&self) -> bool {
+        let (released, wake) = &*self.release;
+        *released.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        wake.notify_all();
+        craft::ui::runtime::pending::finish_jobs(&self.ctx, std::time::Duration::from_secs(30))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for HeldPreview {
+    fn drop(&mut self) {
+        let _ = self.release_and_finish();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn hold_old_preview(app: &PhotocraftApp) -> (HeldPreview, std::sync::mpsc::Receiver<u64>) {
+    let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (arrived, waiting) = std::sync::mpsc::channel();
+    let held = HeldPreview { ctx: app.ctx().clone(), release: release.clone(), timed_out: timed_out.clone() };
+    *session(app).source.before_preview_publish.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(move |order, settings| {
+        if settings.highlights != -80.0 {
+            return;
+        }
+        let _ = arrived.send(order);
+        let (released, wake) = &*release;
+        let released = released.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (released, _) =
+            wake.wait_timeout_while(released, std::time::Duration::from_secs(30), |released| !*released).unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !*released {
+            timed_out.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }));
+    (held, waiting)
+}
+
+/// Observe only the newer publication: `settle` deliberately waits for the older held job too.
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_newer_preview(app: &mut PhotocraftApp, order: u64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        frame(app);
+        if session(app)
+            .source
+            .developed()
+            .is_some_and(|result| result.revision > order && result.settings.exposure == -1.0 && result.settings.highlights == 0.0)
+        {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "the real newer request must publish while the older job is held");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// An older develop that lands after a newer request must not replace the frame of the newer
 /// settings.
 #[test]
 fn a_stale_worker_never_replaces_a_newer_synchronous_render() {
-    let (mut app, ctx) = worker_app();
-    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"highlights": -80}}})).unwrap().unwrap();
-    // The develop of the older request is running.
-    frame(&mut app);
-    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"highlights": 0, "exposure": -1.0}}})).unwrap().unwrap();
-    settle(&mut app);
-    let landed = describe(&app);
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    frame(&mut app);
-    frame(&mut app);
-    let later = describe(&app);
-    assert_eq!((&later["previewRevision"], &later["histogram"]), (&landed["previewRevision"], &landed["histogram"]), "nothing replaced the newer frame");
-    assert_eq!(landed["histogram"], single_develop_histogram(json!({"exposure": -1.0})), "the frame shown is the one for the latest settings");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (mut app, ctx) = worker_app();
+        let (held, arrived) = hold_old_preview(&app);
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"highlights": -80}}})).unwrap().unwrap();
+        frame(&mut app);
+        let old_order = arrived.recv_timeout(std::time::Duration::from_secs(10)).expect("the real old request passed cancellation and reached publication");
+        assert!(session(&app).source.pending(), "the old job remains live at the gate");
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"highlights": 0, "exposure": -1.0}}})).unwrap().unwrap();
+        wait_for_newer_preview(&mut app, old_order);
+        let landed = describe(&app);
+        let shown_pixels = processed(&app);
+        assert_eq!(landed["previewPending"], true, "observing the new publication did not release the older job");
+        assert!(landed["previewRevision"].as_u64().unwrap() > old_order);
+        assert!(held.release_and_finish(), "every actual queued or running develop has terminated");
+        assert!(!held.timed_out.load(std::sync::atomic::Ordering::Relaxed), "the old result was released by the test, not its deadline");
+        frame(&mut app);
+        frame(&mut app);
+        let later = describe(&app);
+        assert_eq!(later["previewPending"], false);
+        assert_eq!(
+            (&later["previewRevision"], &later["histogram"]),
+            (&landed["previewRevision"], &landed["histogram"]),
+            "the old result reached publication last and did not replace the newer frame"
+        );
+        assert_eq!(processed(&app), shown_pixels, "the old result did not replace the displayed proxy pixels");
+        assert_eq!(
+            session(&app).source.proxy_job(&shown(&app)).run().px,
+            shown_pixels,
+            "the pixels still match a synchronous develop of the control channel's settings"
+        );
+        assert_eq!(landed["histogram"], single_develop_histogram(json!({"exposure": -1.0})), "the frame shown is the one for the latest settings");
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let (mut app, ctx) = worker_app();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"highlights": -80}}})).unwrap().unwrap();
+        // The develop of the older request is running.
+        frame(&mut app);
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"highlights": 0, "exposure": -1.0}}})).unwrap().unwrap();
+        settle(&mut app);
+        let landed = describe(&app);
+        assert!(craft::ui::runtime::pending::finish_jobs(&ctx, std::time::Duration::from_secs(30)), "all preview jobs have terminated");
+        frame(&mut app);
+        frame(&mut app);
+        let later = describe(&app);
+        assert_eq!((&later["previewRevision"], &later["histogram"]), (&landed["previewRevision"], &landed["histogram"]), "nothing replaced the newer frame");
+        assert_eq!(landed["histogram"], single_develop_histogram(json!({"exposure": -1.0})), "the frame shown is the one for the latest settings");
+    }
 }
 
 #[test]
@@ -308,6 +468,10 @@ std::thread_local! {
 /// test is about to take. The turn is held until the test's thread ends (nextest runs each test
 /// in its own process, where this costs nothing).
 fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
+    raw_app_with_files(None)
+}
+
+fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<PhotocraftApp>, Vec<u8>) {
     use photocraft_raw::testgen::{DngSpec, mosaic, scene};
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     RAW_OPEN_TURN.with(|held| {
@@ -320,6 +484,7 @@ fn raw_app() -> (Box<PhotocraftApp>, Vec<u8>) {
         import: Some(Box::new(|name: &str, b: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, b, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
         })),
+        files,
         ..Default::default()
     };
     let (w, h) = (48, 32);
@@ -709,9 +874,9 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
     app.run("layer.new.layer", json!({})).unwrap();
     let st = app.session.active_mut().unwrap();
     let id = st.doc.layers.iter().find(|l| l.surface().is_some()).unwrap().id;
-    st.active_layer = Some(id);
+    st.set_active_layer(Some(id));
     let document = st.doc.id;
-    let Some(photocraft_doc::LayerContent::Raster(s)) = std::sync::Arc::make_mut(&mut st.doc).layer_mut(id).map(|l| &mut l.content) else {
+    let Some(photocraft_doc::LayerContent::Raster(s)) = std::sync::Arc::make_mut(st.doc_mut()).layer_mut(id).map(|l| &mut l.content) else {
         panic!("a pixel layer")
     };
     let format = s.format();
@@ -722,8 +887,9 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         }
     }
     let method = photocraft_io::raw::Demosaic::Ahd;
-    let raw = RawOpen { document, name: "pattern.dng".into(), path: None, bytes: None, decoded: None, developed_with: method, demosaic: method, crop: None };
-    let (unshown, _) = filmstrip::first_settings(&app, &raw);
+    let mut raw =
+        RawOpen { document, name: "pattern.dng".into(), path: None, bytes: None, decoded: None, developed_with: method, demosaic: method, crop: None };
+    let (unshown, _) = filmstrip::first_settings(&app, &mut raw);
     open_raw(&mut app, &ctx, raw).unwrap();
     let current = shown(&app);
     let tone = |p: &CameraRaw| [p.exposure, p.contrast, p.highlights, p.shadows, p.whites, p.blacks];
@@ -938,7 +1104,15 @@ const LIGHTROOM_SIDECAR: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="
 /// folder with `sidecar` beside it when given. Returns the app, the raw's bytes, the folder,
 /// the raw's path and the recorded writes.
 fn raw_with_sidecar(tag: &str, sidecar: Option<&str>) -> (Box<PhotocraftApp>, Vec<u8>, std::path::PathBuf, String, Written) {
-    let (mut app, dng) = raw_app();
+    raw_with_sidecar_and_files(tag, sidecar, None)
+}
+
+fn raw_with_sidecar_and_files(
+    tag: &str,
+    sidecar: Option<&str>,
+    files: Option<Arc<dyn craft::host::Files>>,
+) -> (Box<PhotocraftApp>, Vec<u8>, std::path::PathBuf, String, Written) {
+    let (mut app, dng) = raw_app_with_files(files);
     let dir = std::env::temp_dir().join(format!("photocraft-sidecar-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1356,3 +1530,211 @@ fn done_keeps_the_raws_open_when_a_sidecar_write_fails() {
     assert!(app.raw.is_none() && !app.ui.status_error, "{}", app.ui.status);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Runs the jobs tick until every background open has finished (bounded).
+fn finish_background_opens(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let t = std::time::Instant::now();
+    loop {
+        crate::jobs_ui::tick(app, ctx);
+        if app.jobs.opens.is_empty() || t.elapsed() > std::time::Duration::from_secs(30) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.jobs.opens.is_empty(), "the background open finished");
+}
+
+/// #12415: a raw dropped or pasted has no path to read again, so its bytes ride along from the
+/// background open to the Camera Raw open dialog, which re-develops from them.
+#[test]
+fn a_pathless_raw_background_open_keeps_its_bytes_for_camera_raw() {
+    let (mut app, dng) = raw_app();
+    app.background_jobs = true;
+    let ctx = egui::Context::default();
+    app.open_bytes("IMG_0001.dng", &dng).unwrap();
+    finish_background_opens(&mut app, &ctx);
+    let raw = take_queued(&mut app).expect("a raw open queues the dialog");
+    let kept = raw.bytes.as_ref().expect("the sensor data is kept for Open");
+    assert_eq!(kept.as_slice(), dng.as_slice());
+    open_raw(&mut app, &ctx, raw).unwrap();
+    assert!(app.jobs.open_bytes.is_empty(), "the bytes were handed over, not left behind");
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
+    assert!(r.get("openingRaw").is_some(), "{r}");
+    let before = mean_red(&app);
+    let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert!(r["redeveloped"] == true || r["pending"] == true, "{r}");
+    let t = std::time::Instant::now();
+    while mean_red(&app) <= before + 0.05 && t.elapsed() < std::time::Duration::from_secs(30) {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(mean_red(&app) > before + 0.05, "re-developed from the kept sensor data: {before} → {}", mean_red(&app));
+}
+
+#[test]
+fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preference_changes() {
+    let (mut app, dng) = raw_app();
+    app.background_jobs = true;
+    let ctx = egui::Context::default();
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    crate::open_prompt::arrive(
+        &mut app,
+        crate::open_prompt::Held {
+            doc: (*session.active().unwrap().doc).clone(),
+            read_only: false,
+            damage_pending: true,
+            name: "Earlier damaged file".into(),
+            path: None,
+            warnings: Vec::new(),
+            bytes: None,
+            slot: None,
+            order: None,
+            question: None,
+            policy_applied: false,
+            smart_object: false,
+        },
+    );
+    app.open_bytes("IMG_0001.dng", &dng).unwrap();
+    finish_background_opens(&mut app, &ctx);
+    assert_eq!(app.held_opens.len(), 2, "the RAW is waiting behind the earlier prompt");
+    assert!(take_queued(&mut app).is_none());
+
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": true})).unwrap();
+    let prompt = crate::dialogs::alerts::prompt_tagged::<crate::open_prompt::DamageTag>(&app).unwrap();
+    assert!(app.framework.dialogs.cancel_by_id(&ctx, prompt));
+    crate::open_prompt::answer_damage(&mut app, false).unwrap();
+    let raw = take_queued(&mut app).expect("admission sees the changed preference");
+    assert_eq!(raw.bytes.as_ref().expect("sensor bytes survive the hold").as_slice(), dng.as_slice());
+}
+
+/// Only a raw keeps its bytes: a pathless PNG held nothing before and holds nothing now.
+#[test]
+fn a_pathless_png_background_open_keeps_nothing() {
+    let (mut app, _) = raw_app();
+    app.background_jobs = true;
+    let ctx = egui::Context::default();
+    let png = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        photocraft_io::export(&doc, "a.png", &Default::default()).unwrap().bytes
+    };
+    app.open_bytes("a.png", &png).unwrap();
+    finish_background_opens(&mut app, &ctx);
+    assert!(app.raw_shelf.is_empty(), "a PNG never queues the raw dialog");
+    assert!(app.jobs.open_bytes.is_empty(), "nothing is kept once the open finished");
+    assert_eq!(app.session.documents().len(), 1);
+}
+
+/// A cancelled open prompt clears the open tabs and frees the kept bytes at once, through the
+/// prompt's real Cancel answer; the jobs still end afterwards without anything left over.
+#[test]
+fn a_cancelled_open_prompt_frees_kept_raw_bytes() {
+    let (mut app, dng) = raw_app();
+    app.background_jobs = true;
+    let ctx = egui::Context::default();
+    app.open_bytes("IMG_0001.dng", &dng).unwrap();
+    assert_eq!(app.jobs.open_bytes.len(), 1, "kept while the job runs");
+    let r = crate::open_prompt::answer(&mut app, None).unwrap();
+    assert_eq!(r["cancelled"], 0);
+    assert!(app.jobs.opens.is_empty(), "Cancel drops the open tabs");
+    assert!(app.jobs.open_bytes.is_empty(), "Cancel frees the kept bytes");
+    let t = std::time::Instant::now();
+    while t.elapsed() < std::time::Duration::from_millis(300) {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.jobs.open_bytes.is_empty());
+}
+
+/// Inline (background jobs off, or the web) the bytes go straight to the Camera Raw open dialog
+/// and nothing is parked in `open_bytes`.
+#[test]
+fn a_pathless_raw_inline_open_hands_its_bytes_to_camera_raw() {
+    let (mut app, dng) = raw_app();
+    app.background_jobs = false;
+    app.open_bytes("IMG_0001.dng", &dng).unwrap();
+    let raw = take_queued(&mut app).expect("a raw open queues the dialog");
+    assert_eq!(raw.bytes.as_ref().expect("the sensor data is kept for Open").as_slice(), dng.as_slice());
+    assert!(app.jobs.open_bytes.is_empty());
+}
+
+/// Ticks until no background open is left, whatever its outcome.
+fn drain_opens(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let t = std::time::Instant::now();
+    while (!app.jobs.opens.is_empty() || !app.jobs.open_bytes.is_empty()) && t.elapsed() < std::time::Duration::from_secs(30) {
+        crate::jobs_ui::tick(app, ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A raw whose decode fails ends its job Failed with its tab still there: the kept bytes go and
+/// no Camera Raw dialog is queued.
+#[test]
+fn a_pathless_raw_open_that_fails_frees_its_bytes() {
+    let (mut app, dng) = raw_app();
+    app.background_jobs = true;
+    let ctx = egui::Context::default();
+    // The longest cut that still reads as a raw but no longer develops: the data behind the header is gone.
+    let limits = photocraft_raw::Limits::default();
+    let cut = (1..dng.len())
+        .rev()
+        .find(|&n| photocraft_io::raw::is_raw(&dng[..n]) && photocraft_raw::decode(&dng[..n], &limits).is_err())
+        .expect("some truncation is still a raw but fails to decode");
+    let broken = &dng[..cut];
+    app.open_bytes("IMG_0001.dng", broken).unwrap();
+    assert_eq!(app.jobs.open_bytes.len(), 1, "kept while the job runs");
+    drain_opens(&mut app, &ctx);
+    assert!(app.jobs.opens.is_empty(), "the open ended");
+    assert!(app.jobs.open_bytes.is_empty(), "a failed open frees its kept bytes");
+    assert!(app.raw_shelf.is_empty(), "a failed open queues no Camera Raw dialog");
+    assert!(app.session.documents().is_empty());
+}
+
+/// A cancelled job (its tab still listed) frees the kept bytes and queues no dialog.
+#[test]
+fn a_pathless_raw_open_that_is_cancelled_frees_its_bytes() {
+    let (mut app, dng) = raw_app();
+    app.background_jobs = true;
+    let ctx = egui::Context::default();
+    app.open_bytes("IMG_0001.dng", &dng).unwrap();
+    let job = app.jobs.opens.first().expect("the open tab").job;
+    assert!(app.session.cancel_job(job), "the job was still running");
+    drain_opens(&mut app, &ctx);
+    assert!(app.jobs.opens.is_empty());
+    assert!(app.jobs.open_bytes.is_empty(), "a cancelled open frees its kept bytes");
+    assert!(app.raw_shelf.is_empty(), "a cancelled open queues no Camera Raw dialog");
+    assert!(app.session.documents().is_empty());
+}
+
+/// A raw opened from a path can be read again: nothing is kept.
+#[test]
+fn a_raw_opened_with_a_path_keeps_nothing() {
+    let (mut app, dng) = raw_app();
+    app.background_jobs = true;
+    let ctx = egui::Context::default();
+    app.open_bytes_from("IMG_0001.dng", &dng, Some("/photos/IMG_0001.dng")).unwrap();
+    assert!(app.jobs.open_bytes.is_empty(), "no copy while the job runs");
+    drain_opens(&mut app, &ctx);
+    assert!(app.jobs.open_bytes.is_empty());
+}
+
+/// A pathless PNG parks no bytes, not even while its job runs.
+#[test]
+fn a_pathless_png_keeps_no_bytes() {
+    let (mut app, _) = raw_app();
+    app.background_jobs = true;
+    let png = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        photocraft_io::export(&doc, "a.png", &Default::default()).unwrap().bytes
+    };
+    app.open_bytes("a.png", &png).unwrap();
+    assert!(app.jobs.open_bytes.is_empty(), "nothing is kept for a PNG, even while the open runs");
+}
+
+#[path = "sidecar_choice_tests.rs"]
+mod sidecar_choice_tests;

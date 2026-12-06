@@ -2,13 +2,14 @@
 //! `tools.select.<tool>` (saved shortcuts, `.kys` files, protocol calls), and the rail's slots built from them.
 
 use craft::ui::contract::CommandSet;
-use craft::ui::rails::{RailTool, SlotId, ToolSlot};
+use craft::ui::contract::Tracked;
+use craft::ui::rails::{LastUsed, RailTool, SlotId, ToolSlot};
 use photocraft_engine::prefs::ToolbarCustomization;
 
 use super::toolbar::layout_sections;
 use crate::state::Tool;
 
-/// Selecting a tool, as a command: the rail's buttons and the Edit Toolbar drawer's rows run it, and the application
+/// Selecting a tool, as a command: the rail's buttons run it, and the application
 /// routes a fired one to `tool_memory::select`. A tool's letter is the command's default key and its group, so the rail's tooltips and the menus show it; the
 /// tools of one letter cycle through `shortcut_dispatch::run_fired`, and the Shift+letter step is `tool_shortcuts`'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, CommandSet)]
@@ -62,13 +63,13 @@ pub(crate) enum ToolCommand {
     BackgroundEraser,
     #[command(label = "Magic Eraser Tool", icon = "eraser_magic", kind = "tool", group = "E", default = "E", alias = "tools.select.magicEraser")]
     MagicEraser,
-    #[command(label = "Gradient Tool", icon = "gradient", kind = "tool", group = "G", default = "G", alias = "tools.select.gradient")]
+    #[command(label = "Gradient Tool", icon = "gradient-tool", kind = "tool", group = "G", default = "G", alias = "tools.select.gradient")]
     Gradient,
     #[command(label = "Paint Bucket Tool", icon = "paint_bucket", kind = "tool", group = "G", default = "G", alias = "tools.select.paintBucket")]
     PaintBucket,
     #[command(label = "Horizontal Type Tool", icon = "type", kind = "tool", group = "T", default = "T", alias = "tools.select.type")]
     Type,
-    #[command(label = "Vertical Type Tool", icon = "type", kind = "tool", group = "T", default = "T", alias = "tools.select.verticalType")]
+    #[command(label = "Vertical Type Tool", icon = "type-vertical", kind = "tool", group = "T", default = "T", alias = "tools.select.verticalType")]
     VerticalType,
     #[command(label = "Horizontal Type Mask Tool", icon = "type_mask", kind = "tool", group = "T", default = "T", alias = "tools.select.horizontalTypeMask")]
     HorizontalTypeMask,
@@ -113,6 +114,8 @@ pub(crate) enum ToolCommand {
     Sharpen,
     #[command(label = "Smudge Tool", icon = "pointer", kind = "tool", group = "tools", alias = "tools.select.smudge")]
     Smudge,
+    #[command(label = "Adjustment Brush Tool", icon = "adjustment_layer", kind = "tool", group = "tools", alias = "tools.select.adjustmentBrush")]
+    AdjustmentBrush,
     #[command(label = "Dodge Tool", icon = "lollipop", kind = "tool", group = "O", default = "O", alias = "tools.select.dodge")]
     Dodge,
     #[command(label = "Burn Tool", icon = "flame", kind = "tool", group = "O", default = "O", alias = "tools.select.burn")]
@@ -217,6 +220,7 @@ pub(crate) fn command_of(tool: Tool) -> ToolCommand {
         Tool::Blur => ToolCommand::Blur,
         Tool::Sharpen => ToolCommand::Sharpen,
         Tool::Smudge => ToolCommand::Smudge,
+        Tool::AdjustmentBrush => ToolCommand::AdjustmentBrush,
         Tool::Dodge => ToolCommand::Dodge,
         Tool::Burn => ToolCommand::Burn,
         Tool::Sponge => ToolCommand::Sponge,
@@ -292,6 +296,7 @@ pub(crate) fn tool_of(command: ToolCommand) -> Tool {
         ToolCommand::Blur => Tool::Blur,
         ToolCommand::Sharpen => Tool::Sharpen,
         ToolCommand::Smudge => Tool::Smudge,
+        ToolCommand::AdjustmentBrush => Tool::AdjustmentBrush,
         ToolCommand::Dodge => Tool::Dodge,
         ToolCommand::Burn => Tool::Burn,
         ToolCommand::Sponge => Tool::Sponge,
@@ -338,34 +343,70 @@ pub(crate) fn slots(toolbar: &ToolbarCustomization) -> Vec<ToolSlot<Tool>> {
     slots
 }
 
-/// The rail's [`slots`] for the stored layout, built once per preferences revision ([`PrefsStore::rev`]): the toolbar, its
-/// measure and the dock's grid read them several times a frame, and the layout changes only with the preferences.
+/// The rail's [`slots`] for the stored layout, built once per catalog revision ([`PrefsStore::catalog_rev`], which moves
+/// with the toolbar layout): the toolbar, its measure and the dock's grid read them several times a frame.
 ///
-/// [`PrefsStore::rev`]: photocraft_engine::prefs::PrefsStore::rev
+/// [`PrefsStore::catalog_rev`]: photocraft_engine::prefs::PrefsStore::catalog_rev
+///
+/// It also holds the rail's remembered tools, written only when they change, so the rail's key stays while they do, and
+/// the Extra Tools slot of the same revision.
 #[derive(Default)]
-pub(crate) struct ToolbarSlots(std::cell::RefCell<Option<(u64, RailSlots)>>);
+pub(crate) struct ToolbarSlots(
+    std::cell::RefCell<Option<(u64, RailSlots)>>,
+    std::cell::RefCell<Option<Remembered>>,
+    std::cell::RefCell<Option<(u64, RailExtras)>>,
+);
 
-/// The rail's slots, shared by the readers of one preferences revision.
-type RailSlots = std::sync::Arc<[ToolSlot<Tool>]>;
+/// The rail's slots, shared by the readers of one catalog revision.
+pub(crate) type RailSlots = std::sync::Arc<Tracked<Vec<ToolSlot<Tool>>>>;
+
+/// The Extra Tools slot, shared by the readers of one catalog revision.
+pub(crate) type RailExtras = std::sync::Arc<Tracked<ToolSlot<Tool>>>;
+
+/// The id of the Extra Tools slot, which keys its last-used tool: past every id [`slots`] gives.
+pub(crate) const EXTRAS_SLOT: SlotId = SlotId::MAX - 1;
+
+/// The tool each slot showed last, as the rail reads it.
+pub(crate) type Remembered = std::sync::Arc<Tracked<LastUsed<Tool>>>;
 
 impl ToolbarSlots {
     /// The slots of `prefs`' toolbar layout.
     pub(crate) fn get(&self, prefs: &photocraft_engine::prefs::PrefsStore) -> RailSlots {
         let mut held = self.0.borrow_mut();
         match &*held {
-            Some((rev, slots)) if *rev == prefs.rev() => slots.clone(),
+            Some((rev, slots)) if *rev == prefs.catalog_rev() => slots.clone(),
             _ => {
-                let built: RailSlots = slots(&prefs.get().toolbar).into();
-                *held = Some((prefs.rev(), built.clone()));
+                let built: RailSlots = std::sync::Arc::new(Tracked::new(slots(&prefs.get().toolbar)));
+                *held = Some((prefs.catalog_rev(), built.clone()));
                 built
             }
         }
     }
-}
 
-/// `slots` as the group layout `edit.toolbar {"toolbar": ..}` stores: one list of `Tool` names per slot.
-pub(crate) fn saved_groups(slots: &[ToolSlot<Tool>]) -> serde_json::Value {
-    slots.iter().map(|slot| slot.tools.iter().map(|tool| format!("{:?}", tool.id)).collect::<Vec<String>>()).collect()
+    /// The Extra Tools slot of `prefs`' toolbar layout: its extra tools in order ([`extra_tools`]).
+    ///
+    /// [`extra_tools`]: super::toolbar::extra_tools
+    pub(crate) fn extras(&self, prefs: &photocraft_engine::prefs::PrefsStore) -> RailExtras {
+        let mut held = self.2.borrow_mut();
+        match &*held {
+            Some((rev, extras)) if *rev == prefs.catalog_rev() => extras.clone(),
+            _ => {
+                let tools = super::toolbar::extra_tools(&prefs.get().toolbar).into_iter().map(rail_tool).collect();
+                let built: RailExtras = std::sync::Arc::new(Tracked::new(ToolSlot::new(EXTRAS_SLOT, tools)));
+                *held = Some((prefs.catalog_rev(), built.clone()));
+                built
+            }
+        }
+    }
+
+    /// `now` as the rail reads it: the held value while it is equal, a new one when it changed.
+    pub(crate) fn remembered(&self, now: LastUsed<Tool>) -> Remembered {
+        let mut held = self.1.borrow_mut();
+        match &*held {
+            Some(kept) if ***kept == now => kept.clone(),
+            _ => held.insert(std::sync::Arc::new(Tracked::new(now))).clone(),
+        }
+    }
 }
 
 #[cfg(test)]

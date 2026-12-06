@@ -238,6 +238,26 @@ fn render_shape_formats_and_paint() {
 }
 
 #[test]
+fn native_cmyk_shape_drops_invisible_ink_in_alpha_free_output() {
+    let ink = [1.0, 0.0, 0.0, 0.0];
+    let canvas = Rect::new(0, 0, 20, 20);
+    let format = PixelFormat::new(ColorMode::Cmyk, SampleType::U8, false);
+    let mut shape = ShapeLayer {
+        path: shapes::rect(2.0, 2.0, 10.0, 10.0),
+        fill: Some(Fill::Solid(Color { mode: ColorMode::Cmyk, c: ink, alpha: 0.0 })),
+        ..Default::default()
+    };
+
+    let transparent = render_shape(&shape, format, canvas);
+    assert_eq!(transparent.pixel(7, 7), vec![0.0; 4]);
+    assert!(transparent.content_bounds().is_empty());
+
+    shape.fill = Some(Fill::Solid(Color { mode: ColorMode::Cmyk, c: ink, alpha: 1.0 }));
+    let opaque = render_shape(&shape, format, canvas);
+    assert_eq!(opaque.pixel(7, 7), ink);
+}
+
+#[test]
 fn gradient_fill_spans_bounds() {
     let sh = ShapeLayer {
         path: shapes::rect(0.0, 0.0, 100.0, 10.0),
@@ -272,6 +292,7 @@ fn gradient_midpoints_opacity_stops_offset_and_sorted_stops() {
         offset,
         dither: false,
         align: true,
+        interpolation: None,
     };
     // Midpoint 0.25: the colour is half-way at t = 0.25 (pixel 25).
     let px = grad(g(vec![0.25], vec![], (0.0, 0.0), vec![(0.0, Color::BLACK), (1.0, Color::WHITE)]), Rect::new(0, 0, 100, 10));
@@ -301,6 +322,7 @@ fn gradient_without_align_with_layer_uses_the_canvas_frame() {
         offset: (0.0, 0.0),
         dither: false,
         align,
+        interpolation: None,
     };
     // Aligned: the 100-px path bounds are the frame, pixel 55 sits at t = 0.55.
     let px = grad(g(true), canvas);
@@ -323,6 +345,7 @@ fn gradient_dither_is_deterministic_and_one_level() {
         offset: (0.1, -0.1),
         dither,
         align: true,
+        interpolation: None,
     };
     let a = grad(g(true), Rect::new(0, 0, 100, 10));
     let b = grad(g(true), Rect::new(0, 0, 100, 10));

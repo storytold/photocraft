@@ -10,6 +10,7 @@ use craft::ui::canvas::RasterDisplay;
 use craft::ui::canvas_controls::StraightLinePreview;
 use craft::ui::canvas_controls::brush::SourceMarker;
 use craft::ui::contract::Show as _;
+use craft::ui::style::DataColor;
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
@@ -32,11 +33,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect,
     show_smoothing_string(ui, app, rect);
     crate::object_finder::show(ui, app, at);
     if let Some(at) = at {
-        let shift = craft::ui::runtime::pointer::frame(ui.ctx()).mods.shift;
+        let shift = craft::ui::runtime::pointer::mods(ui.ctx()).shift;
         let tool = app.ui.tool;
         crate::stroke_constraint::show_line_preview(ui, app, at, tool, shift);
     }
-    app.brush_resize.show_preview(ui, app);
+    app.brush_resize.show_preview(ui, app, rect);
 }
 
 /// The Clone Source crosshair, while a Clone Stamp or Healing Brush stroke paints.
@@ -54,7 +55,7 @@ fn show_clone_overlay(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: Option<Poi
     if !matches!(app.ui.tool, Tool::CloneStamp | Tool::Healing) {
         return;
     }
-    if app.brush_resize.active() || craft::ui::runtime::pointer::frame(ui.ctx()).mods.alt {
+    if app.brush_resize.active() || craft::ui::runtime::pointer::mods(ui.ctx()).alt {
         return;
     }
     let Some(source) = crate::canvas::strokes::clone_source(app, [at.x, at.y]) else { return };
@@ -63,10 +64,17 @@ fn show_clone_overlay(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: Option<Poi
     RasterDisplay::new(tl!("Clone source overlay"), &source).mapped(frame, 1).show_at(ui, rect);
 }
 
-/// The smoothing string: the line from the brush end to the pointer's end with a dot at the brush
-/// end, while a stroke's live preview has one.
+/// The brush leash: the line from the brush end to the pointer's end, in the Brush Leash colour with
+/// no halo, while a stroke's live preview lags and Show Brush Leash While Smoothing is on.
 fn show_smoothing_string(ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rect) {
+    let cursors = &app.session.prefs().cursors;
+    if !cursors.show_brush_leash_while_smoothing {
+        return;
+    }
     let Some(idx) = app.session.active_index() else { return };
     let Some((brush_end, pointer_end)) = crate::canvas::strokes::live_stroke(app, idx).and_then(|l| l.smoothing_string()) else { return };
-    StraightLinePreview::new(tl!("Smoothing"), Point::new(brush_end[0], brush_end[1]), Point::new(pointer_end[0], pointer_end[1])).dot().show_at(ui, rect);
+    let [r, g, b] = crate::color_picker_ui::parse_hex(&cursors.brush_leash_color).map_or([255, 74, 255], |c| c.map(|v| (v * 255.0).round() as u8));
+    StraightLinePreview::new(tl!("Brush Leash"), Point::new(brush_end[0], brush_end[1]), Point::new(pointer_end[0], pointer_end[1]))
+        .color(DataColor::new(egui::Color32::from_rgb(r, g, b)))
+        .show_at(ui, rect);
 }

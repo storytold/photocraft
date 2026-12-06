@@ -1,5 +1,5 @@
 use craft::behavior::{RulerUnits, Ticks};
-use craft::draw::ui::transform::{BarSlot, TransformBar, TransformGroups, TransformRequest};
+use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
 use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpGridChoice, WarpStyleEntry};
 use craft::ui::canvas::RulerText;
 use craft::ui::contract::{Bind, Entry};
@@ -14,8 +14,8 @@ use crate::state::SessionWarp;
 
 /// Free Transform's options bar: the framework's [`TransformBar`] over the open session. The bar
 /// reports edits and the app applies them in the order they came; the persisted choices (unit,
-/// aspect link, interpolation, relative position, reference point) are written by the bar to
-/// `tool_options.transform`.
+/// aspect link, interpolation and relative position) go to `tool_options.transform`. The
+/// reference point's visibility is shared with Preferences › Tools.
 ///
 /// Content-Aware Scale shows the reference point, position and size groups and its own Amount and
 /// Protect group. The Warp phase shows the warp group in place of the fields. Each pass applies
@@ -23,12 +23,19 @@ use crate::state::SessionWarp;
 /// reports none.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The bar reads a copy of the session; its edits are applied to the open one after `show`.
-    let Some(t) = app.ui.transform.clone() else { return };
+    let Some(t) = app.ui.transform.as_mut() else { return };
+    let reference_point = app.session.prefs().tools.show_reference_point;
+    let now = ui.input(|i| i.time);
+    if t.session.reference_point() != reference_point {
+        t.session.apply(TransformEdit::ReferencePoint(reference_point), now);
+    }
+    let t = t.clone();
     let ctx = ui.ctx().clone();
     let (x_text, y_text) = ruler_texts(app);
     let units = size_unit_entries();
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
     let mut settings = app.ui.tool_options.transform.clone();
+    settings.show_reference_point = reference_point;
     let styles = style_entries();
     let split = app.transform_preview.as_ref().and_then(|pv| pv.split);
     let mut warp_out = WarpFieldsOutput::default();
@@ -59,11 +66,18 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         bar.show(ui)
     };
+    // The framework returns the checkbox through a session edit as well as its settings.
+    settings.show_reference_point = app.ui.tool_options.transform.show_reference_point;
     if settings != app.ui.tool_options.transform {
         app.ui.tool_options.transform = settings;
     }
-    let now = ui.input(|i| i.time);
     for edit in out.edits {
+        if let TransformEdit::ReferencePoint(show) = edit {
+            if app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": show})).is_err() {
+                continue;
+            }
+            ctx.request_repaint();
+        }
         let request = app.ui.transform.as_mut().and_then(|open| open.session.apply(edit, now));
         if let Some(TransformRequest::NeedWarp { .. }) = request {
             enter_warp(app, &ctx);
@@ -80,6 +94,27 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     } else if out.discard {
         cancel(app);
     }
+}
+
+/// A key of what the bar shows of the open session: the box, its skew, the phase, the interpolation, the reference
+/// point, the Warp group's values and the armed split. A drag on the canvas changes them without a command, so the
+/// options bar's content version holds this key.
+pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let t = app.ui.transform.as_ref()?;
+    let s = &t.session;
+    let state = s.state();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for p in state.quad.iter().chain([&state.pivot]) {
+        (p.x.to_bits(), p.y.to_bits()).hash(&mut hasher);
+    }
+    (s.skew_v().to_bits(), s.phase(), s.interpolation(), s.reference_point(), s.allows()).hash(&mut hasher);
+    if let Some(w) = s.warp() {
+        let v = warp_values(w);
+        (v.style, v.vertical, v.bend.to_bits(), v.horizontal.to_bits(), v.vertical_distortion.to_bits(), v.grid, w.on_type).hash(&mut hasher);
+    }
+    app.transform_preview.as_ref().and_then(|pv| pv.split).hash(&mut hasher);
+    Some(hasher.finish())
 }
 
 /// The units of the W and H menu, in Photoshop's order.
@@ -112,12 +147,17 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
 }
 
 /// The Warp menu's styles in Photoshop's order: None, Custom and the presets, then Cylinder
-/// (#4112). Custom and Cylinder are not offered over type (#3004: Warp Text has neither), and a
-/// cylinder has no splits or grid (its handles are its own).
+/// (#4112). Over type, None and Cylinder are not offered and Custom is listed greyed (#3004: Warp
+/// Text has neither Custom nor Cylinder; #12499: the reference lists Custom greyed and no None),
+/// and a cylinder has no splits or grid (its handles are its own).
 pub(super) fn style_entries() -> Vec<WarpStyleEntry> {
     let entry = |s: WarpStyle| WarpStyleEntry::new(s.id(), s.label()).preset(s.is_preset());
     WarpStyle::all()
-        .map(|s| if s == WarpStyle::Custom { entry(s).over_type(false) } else { entry(s) })
+        .map(|s| match s {
+            WarpStyle::None => entry(s).over_type(false),
+            WarpStyle::Custom => entry(s).greyed_over_type(true),
+            _ => entry(s),
+        })
         .chain(std::iter::once(entry(WarpStyle::Cylinder).over_type(false).splits(false)))
         .collect()
 }
@@ -187,11 +227,11 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
     set_warp(app, next);
 }
 
-/// Back to the untouched box: the default one-patch grid over the box, no bend (over type, the
-/// None style). One undo step through the session, and no Split tool armed.
+/// Back to the untouched box: the default one-patch grid over the box, no bend (over type, Arc at
+/// Bend 0, as Warp opens there, #12499). One undo step through the session, and no Split tool armed.
 pub fn reset_warp(app: &mut PhotocraftApp) {
     let Some((b, on_type)) = app.ui.transform.as_ref().and_then(|t| t.session.warp()).map(|w| (w.warp.bounds, w.on_type)) else { return };
-    set_warp(app, if on_type { Warp::none(b) } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
+    set_warp(app, if on_type { Warp { style: WarpStyle::Arc, ..Warp::none(b) } } else { Warp::custom(BezierMesh::identity(b, 1, 1), b) });
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.split = None;
     }

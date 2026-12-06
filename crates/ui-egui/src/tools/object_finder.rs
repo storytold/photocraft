@@ -11,7 +11,14 @@
 //! pixels, so an edit drops it. The preview itself is keyed by document revision, sampled layer and
 //! Sample All Layers, and clears when the pointer leaves the canvas, the tool changes, a button
 //! goes down or the option is off. Quality of the object found is out of scope here (#2788).
+//!
+//! The options bar has a Refresh button and a gear menu (#12857): Object Finder on/off, Object
+//! Subtract (stored only) and Object Finder Mode. Auto Refresh re-analyses after every edit, as
+//! above. Manual Refresh keeps the analysed pixels (`Finder::basis`) across the pointer leaving,
+//! a tool switch and selection-only changes; it analyses nothing until Refresh is clicked
+//! ([`refresh`]): not on the first hover, on another document, or after a pixel edit.
 
+use photocraft_engine::smartselect_cmds::SmartSelectExt;
 use std::sync::Arc;
 
 use craft::behavior::kurbo::{Point, Rect};
@@ -23,13 +30,14 @@ use photocraft_engine::smartselect_cmds::{empty_sampled_area, find_object, sampl
 
 use crate::PhotocraftApp;
 use crate::canvas::tools::in_gesture;
-use crate::state::Tool;
+use crate::state::{ObjectFinderMode, Tool};
 
 /// Seconds the pointer must rest before an object is looked up.
 pub const DEBOUNCE: f64 = 0.12;
 
-/// What a lookup job sends: the object and its hover mask.
-type Found = Option<(Arc<Region>, HoverMask)>;
+/// What a lookup job sends: the object. Its hover mask is made on the UI thread, whose
+/// `texture_serials` number it.
+type Found = Option<Arc<Region>>;
 
 /// A lookup running off the UI thread.
 struct Job {
@@ -53,6 +61,11 @@ pub(crate) struct Finder {
     shown: Option<Arc<Region>>,
     /// The hover mask of `shown`, with the object it was made from.
     mask: Option<(Arc<Region>, HoverMask)>,
+    /// Started for the Adjustment Brush's "Choose an object" (#17619): never kept as Object
+    /// Selection's Manual Refresh analysis.
+    brush: bool,
+    /// The document whose pixels were last analysed (Manual Refresh compares against it).
+    basis: Arc<Document>,
 }
 
 /// What [`update`] decided.
@@ -72,20 +85,42 @@ fn empty_layer_hint() -> &'static str {
     tl!("The active layer has no pixels here — turn on Sample All Layers or select a layer with pixels")
 }
 
+/// Whether the finder runs at all for the active tool: Object Selection with its Object Finder
+/// option, or the Adjustment Brush while its "Choose an object" toggle is on (#17619) — that toggle
+/// does not follow Object Selection's own option.
+pub(crate) fn lets_find(app: &PhotocraftApp) -> bool {
+    match app.ui.tool {
+        Tool::ObjectSelection => app.ui.tool_options.object_finder,
+        Tool::AdjustmentBrush => app.ui.tool_options.adjustment_brush_choose_object,
+        _ => false,
+    }
+}
+
+/// Whether the finder samples the composite: Object Selection follows its own Sample All Layers,
+/// while the Adjustment Brush finds the object on the composite whatever layer is active (#17619).
+fn samples_all(app: &PhotocraftApp) -> bool {
+    match app.ui.tool {
+        Tool::AdjustmentBrush => true,
+        _ => app.ui.tool_options.sample_all.object_selection,
+    }
+}
+
+/// Whether Object Selection's Manual Refresh mode applies: the Adjustment Brush's toggle always
+/// analyses on hover (#17619).
+fn manual_refresh(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::ObjectSelection && app.ui.tool_options.object_finder_mode == ObjectFinderMode::Manual
+}
+
 /// Whether the preview applies now (`pressed`: a pointer button is down).
 fn active(app: &PhotocraftApp, pressed: bool) -> bool {
-    app.ui.tool == Tool::ObjectSelection
-        && app.ui.tool_options.object_finder
-        && !pressed
-        && !in_gesture(app)
-        && app.ui.transform.is_none()
-        && app.session.active().is_some()
+    lets_find(app) && !pressed && !in_gesture(app) && app.ui.transform.is_none() && app.session.active().is_some()
 }
 
 /// The hover mask of an object: the one place a region becomes the tint the outline shows.
-fn mask_of(r: &Region) -> HoverMask {
+/// `serials` (the app's `texture_serials`) keeps its texture apart from earlier masks'.
+fn mask_of(serials: &mut craft::ui::primitives::Serials, r: &Region) -> HoverMask {
     let b = r.bbox;
-    HoverMask::sampled(Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)), |x, y| r.at(x.floor() as i32, y.floor() as i32))
+    HoverMask::sampled(serials, Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)), |x, y| r.at(x.floor() as i32, y.floor() as i32))
 }
 
 /// Advances the hover preview with the pointer at `at` (document px; `None` = off the canvas)
@@ -95,19 +130,37 @@ fn mask_of(r: &Region) -> HoverMask {
 pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: bool, now: f64, ctx: &egui::Context) -> Update {
     let at = at.filter(|p| p[0].is_finite() && p[1].is_finite());
     let (Some(at), true) = (at, active(app, pressed)) else {
-        app.object_finder = None;
+        idle(app);
         return Update::default();
     };
+    trade(app, app.ui.tool == Tool::AdjustmentBrush);
     let Some(st) = app.session.active() else { return Update::default() };
-    let all_layers = app.ui.tool_options.sample_all.object_selection;
+    let all_layers = samples_all(app);
     let target = sampled_target(&st.doc, st.active_layer, all_layers);
     let (doc, revision, layer) = (st.doc.id, st.revision, st.active_layer);
     let px = [at[0].floor() as i32, at[1].floor() as i32];
-    let fresh = app.object_finder.as_ref().is_some_and(|f| f.doc == doc && f.revision == revision && f.target == target && f.all_layers == all_layers);
-    if !fresh {
-        app.object_finder = Some(Finder { doc, revision, target, all_layers, at: px, since: now, job: None, misses: Vec::new(), shown: None, mask: None });
-    }
+    let fresh = app.object_finder.as_ref().is_some_and(|f| {
+        f.doc == doc && f.revision == revision && f.target == target && f.all_layers == all_layers && f.brush == (app.ui.tool == Tool::AdjustmentBrush)
+    });
     let doc_arc = Arc::clone(&st.doc);
+    if !fresh {
+        let manual = manual_refresh(app);
+        match app.object_finder.as_mut() {
+            // Manual Refresh: a selection-only change keeps the analysis, a pixel edit makes it stale.
+            // A finder kept from the Adjustment Brush is not Object Selection's analysis.
+            Some(f) if manual && f.doc == doc && !f.brush => {
+                if f.target == target && f.all_layers == all_layers && photocraft_engine::layer_multi_cmds::same_pixels(&f.basis, &doc_arc) {
+                    f.revision = revision;
+                } else {
+                    return Update::default();
+                }
+            }
+            // Manual Refresh analyses nothing until Refresh is clicked: no finder yet, or one kept
+            // for another document, waits for [`refresh`] (#12857).
+            _ if manual => return Update::default(),
+            _ => app.object_finder = start(app),
+        }
+    }
     // The click reports an empty sampled layer; the hover says so too instead of showing nothing.
     let here = photocraft_geom::Rect::from_xywh(px[0], px[1], 1, 1);
     if doc_arc.bounds().contains(px[0], px[1]) && empty_sampled_area(&doc_arc, layer, all_layers, here).is_some() {
@@ -127,9 +180,10 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     if let Some(job) = &f.job {
         match job.rx.try_recv() {
             Ok(found) => {
-                if let Some((r, mask)) = found {
+                if let Some(r) = found {
                     if photocraft_engine::layer_multi_cmds::same_pixels(&job.doc, &doc_arc) {
-                        app.session.object_finder.insert(&doc_arc, target, Arc::clone(&r));
+                        app.session.object_finder_mut().insert(&doc_arc, target, Arc::clone(&r));
+                        let mask = mask_of(&mut app.texture_serials, &r);
                         f.mask = Some((r, mask));
                     }
                 } else {
@@ -146,10 +200,10 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     }
     let inside = |r: &Region| r.at(px[0], px[1]) >= 0.5;
     if !f.shown.as_deref().is_some_and(inside) {
-        f.shown = app.session.object_finder.lookup(&doc_arc, target, at[0] as f32, at[1] as f32);
+        f.shown = app.session.object_finder().lookup(&doc_arc, target, at[0] as f32, at[1] as f32);
     }
     match &f.shown {
-        Some(r) if !f.mask.as_ref().is_some_and(|(m, _)| Arc::ptr_eq(m, r)) => f.mask = Some((Arc::clone(r), mask_of(r))),
+        Some(r) if !f.mask.as_ref().is_some_and(|(m, _)| Arc::ptr_eq(m, r)) => f.mask = Some((Arc::clone(r), mask_of(&mut app.texture_serials, r))),
         None => f.mask = None,
         _ => {}
     }
@@ -159,7 +213,7 @@ pub(crate) fn update(app: &mut PhotocraftApp, at: Option<[f64; 2]>, pressed: boo
     }
     let resting = f.shown.is_none() && !missed && now - f.since < DEBOUNCE;
     if resting {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(DEBOUNCE - (now - f.since)));
+        craft::ui::runtime::frame::request_repaint_after(ctx, DEBOUNCE - (now - f.since));
     }
     #[cfg(test)]
     let busy = f.job.is_some() || resting;
@@ -177,10 +231,7 @@ fn spawn(doc: Arc<Document>, layer: Option<LayerId>, all_layers: bool, px: [i32;
     let work = {
         let doc = Arc::clone(&doc);
         move || {
-            let found = find_object(&doc, layer, all_layers, at[0] as f32, at[1] as f32).map(|r| {
-                let mask = mask_of(&r);
-                (Arc::new(r), mask)
-            });
+            let found = find_object(&doc, layer, all_layers, at[0] as f32, at[1] as f32).map(Arc::new);
             let _ = tx.send(found);
             ctx.request_repaint();
         }
@@ -197,9 +248,83 @@ fn spawn(doc: Arc<Document>, layer: Option<LayerId>, all_layers: bool, px: [i32;
     Job { at: px, doc, rx }
 }
 
+/// Puts the finder of the tool that is not hovering aside and brings back the hovering tool's:
+/// the Adjustment Brush's own finder never replaces Object Selection's (a Manual Refresh analysis
+/// survives brush hovers), and the brush's is never kept. Only a Manual Refresh analysis is put
+/// aside: an Auto Refresh finder is dropped, as a tool switch drops it.
+fn trade(app: &mut PhotocraftApp, brush: bool) {
+    drop_stale_kept(app);
+    if app.object_finder.as_ref().is_some_and(|f| f.brush == brush) {
+        return;
+    }
+    let current = app.object_finder.take();
+    if app.object_finder_kept.as_ref().is_some_and(|f| f.brush == brush) {
+        app.object_finder = app.object_finder_kept.take();
+    }
+    if let Some(f) = current.filter(|f| !f.brush && app.ui.tool_options.object_finder_mode == ObjectFinderMode::Manual) {
+        app.object_finder_kept = Some(f);
+    }
+}
+
+/// Drops the analysis put aside for Object Selection once it can't come back: Auto Refresh, or its
+/// document closed. Runs before [`trade`] could restore it, on every idle pass and when the open
+/// documents change (`sync_views`), so closing the last document, which leaves no canvas to pass
+/// over, drops it too.
+pub(crate) fn drop_stale_kept(app: &mut PhotocraftApp) {
+    let manual = app.ui.tool_options.object_finder_mode == ObjectFinderMode::Manual;
+    if app.object_finder_kept.as_ref().is_some_and(|f| !manual || !app.session.documents().iter().any(|st| st.doc.id == f.doc)) {
+        app.object_finder_kept = None;
+    }
+}
+
+/// Drops the preview. Auto Refresh forgets the finder; Manual Refresh keeps the analysed
+/// pixels so the pointer leaving or a tool switch doesn't lose them.
+fn idle(app: &mut PhotocraftApp) {
+    drop_stale_kept(app);
+    // Object Selection's own setting, whatever tool is active now: a switch away from it keeps
+    // its Manual Refresh analysis. The Adjustment Brush's finder is never kept.
+    if app.ui.tool_options.object_finder_mode == ObjectFinderMode::Manual
+        && let Some(f) = app.object_finder.as_mut().filter(|f| !f.brush)
+    {
+        f.shown = None;
+        f.job = None;
+        f.mask = None;
+        f.misses.clear();
+    } else {
+        app.object_finder = None;
+    }
+}
+
 /// Clears the preview (a tool switch or an edit made elsewhere is caught by [`update`] too).
 pub(crate) fn clear(app: &mut PhotocraftApp) {
-    app.object_finder = None;
+    idle(app);
+}
+
+/// The options bar's Refresh button: the next [`update`] analyses the current pixels. Under
+/// Manual Refresh this is the only way a finder starts.
+pub(crate) fn refresh(app: &mut PhotocraftApp) {
+    app.object_finder = start(app);
+}
+
+/// A new finder for the active document's current pixels, sampled layer and Sample All Layers.
+/// Its pointer position is unset, so the first hover starts the debounce.
+fn start(app: &PhotocraftApp) -> Option<Finder> {
+    let st = app.session.active()?;
+    let all_layers = samples_all(app);
+    Some(Finder {
+        doc: st.doc.id,
+        revision: st.revision,
+        target: sampled_target(&st.doc, st.active_layer, all_layers),
+        all_layers,
+        at: [i32::MIN, i32::MIN],
+        since: 0.0,
+        job: None,
+        misses: Vec::new(),
+        shown: None,
+        mask: None,
+        brush: app.ui.tool == Tool::AdjustmentBrush,
+        basis: Arc::clone(&st.doc),
+    })
 }
 
 /// Updates the preview for this frame and shows the highlight. `at` is the pointer in document
@@ -280,7 +405,7 @@ mod tests {
         // Elsewhere on the same object: served from the cache, no new lookup.
         let u = update(&mut app, Some([120.0, 90.0]), false, 200.0, &ctx);
         assert!(u.shown.is_some_and(|s| Arc::ptr_eq(&s, &r)) && !u.busy);
-        assert_eq!(app.session.object_finder.len(), 1);
+        assert_eq!(app.session.object_finder().len(), 1);
         // The background highlights nothing.
         assert!(hover(&mut app, [4.0, 4.0]).shown.is_none());
     }

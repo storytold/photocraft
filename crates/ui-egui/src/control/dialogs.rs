@@ -35,12 +35,9 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
     }),
     ("newSnapshot", |app, _, _| crate::snapshot_dialog::open(app).ok_or_else(|| "no document is open".to_string())),
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
-    ("channelOptions", |app, _, p| {
-        let opened = match p.get("channel") {
-            Some(channel) => crate::channel_options_ui::open(app, channel),
-            None => crate::channel_options_ui::open_new_channel(app),
-        };
-        opened.ok_or_else(|| "no channel to show options for".to_string())
+    ("channelOptions", |app, _, p| match p.get("channel") {
+        Some(channel) => crate::channel_options_ui::open(app, channel).ok_or_else(|| "no channel to show options for".to_string()),
+        None => crate::channel_options_ui::open_new_channel(app),
     }),
     ("mergeChannels", |app, _, _| crate::dialogs::merge_channels_ui::open(app).ok_or_else(|| "Merge Channels needs open documents".to_string())),
     ("formatOptions", |app, ctx, p| {
@@ -152,7 +149,7 @@ fn is_prompt<T: std::any::Any>(app: &PhotocraftApp, id: DialogId) -> bool {
 }
 
 fn is_unsaved(app: &PhotocraftApp, id: DialogId) -> bool {
-    host(app).get_by_id::<craft::ui::dialog::UnsavedChangesDialog>(id).is_some()
+    host(app).get_by_id::<craft::ui::dialog::HostedUnsavedChangesDialog>(id).is_some()
 }
 
 /// Whether confirming dialog `id` answers the unsaved-changes prompt with Save.
@@ -199,14 +196,10 @@ fn dont_save_all(_: &Value, _: &Value) -> Vec<(String, Value)> {
     vec![pair("applyToAll", json!(true)), pair("choice", json!("dontSave"))]
 }
 
-/// A blend label such as "Multiply" to the Blend row's id; a string `blend_from_str` refuses passes through so the
+/// A blend label such as "Multiply" to the Blend row's id; a string `parse_blend` refuses passes through so the
 /// row refuses it.
 fn blend_id(value: &Value) -> Value {
-    value
-        .as_str()
-        .and_then(photocraft_engine::commands::blend_from_str)
-        .map(|mode| json!(crate::panels::layers_tree::blend_key(mode).to_string()))
-        .unwrap_or_else(|| value.clone())
+    value.as_str().and_then(photocraft_engine::commands::parse_blend).map(|mode| json!(mode.key().to_string())).unwrap_or_else(|| value.clone())
 }
 
 // PLAN: the framework field ids `mode` (Fill, Stroke) and `blend` (Smart Filter) are assumed (dialogs-w22 by request).
@@ -256,6 +249,8 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::rasterize_prompt::Rasterize, &[("rasterize", "proceed"), ("smartObject", "alternate"), CANCEL]),
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::MemoryTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
@@ -345,8 +340,10 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
 /// engine command or a shell one such as `file.save`). Automation is judged for it when the dialog is confirmed.
 pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(String, Value)> {
     let key = key_of(app, id)?;
-    (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key))
-        .then(|| (key, fields_of(app, id)))
+    (host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && crate::menus::is_live(&key)).then(|| {
+        let params = crate::dialogs::filter_dialog::with_exr_parts_source(app, &key, fields_of(app, id));
+        (key, params)
+    })
 }
 
 // ---- ui.dialog.* ----
@@ -360,9 +357,26 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
     if !matches!(req.method.as_str(), "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.dialog.apply") {
         return None;
     }
-    let id = match dialog_id(host(app), p) {
-        Ok(id) => id,
-        Err(e) => return Some(err(e)),
+    // Keyboard Shortcuts and Menus draws outside the host: Cancel closes it; its changes go through
+    // `edit.keyboardShortcuts` params (#15544).
+    if p.get("dialog").and_then(Value::as_str) == Some(crate::prefs_ui::shortcuts::CONTROL_ID) {
+        return Some(match req.method.as_str() {
+            "ui.dialog.cancel" if crate::prefs_ui::shortcuts::cancel(app) => ok(Value::Null),
+            "ui.dialog.cancel" => err("Keyboard Shortcuts and Menus is not open"),
+            _ => err("Keyboard Shortcuts and Menus takes its changes as `edit.keyboardShortcuts` params; `ui.dialog.cancel` closes it"),
+        });
+    }
+    // The unsaved-changes prompt is listed as "discard" and answered by that id.
+    let id = if p.get("dialog").and_then(Value::as_str) == Some(crate::discard_ui::CONTROL_ID) {
+        match crate::discard_ui::host_id(app) {
+            Some(id) => id,
+            None => return Some(err("no unsaved-changes prompt is open")),
+        }
+    } else {
+        match dialog_id(host(app), p) {
+            Ok(id) => id,
+            Err(e) => return Some(err(e)),
+        }
     };
     Some(match req.method.as_str() {
         "ui.dialog.set" => set(app, ctx, id, p),

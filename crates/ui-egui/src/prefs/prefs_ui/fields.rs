@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct PrefPages {
-    general: prefs::General,
+    general: GeneralPage,
     interface: prefs::Interface,
     workspace: prefs::Workspace,
     tools: prefs::Tools,
@@ -35,11 +35,23 @@ pub(super) struct PrefPages {
     integrations: prefs::Integrations,
 }
 
+/// The General page adds a button after its engine-backed settings. Its placeholder never becomes a preference.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct GeneralPage {
+    #[serde(flatten)]
+    settings: prefs::General,
+    reset_warning_dialogs: bool,
+}
+
+pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+pub(super) const RECENT_FONTS: &str = "type.recentFonts";
+
 impl PrefPages {
     /// The pages of `prefs`.
     pub(super) fn of(prefs: &prefs::Preferences) -> Self {
         PrefPages {
-            general: prefs.general.clone(),
+            general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
             interface: prefs.interface.clone(),
             workspace: prefs.workspace.clone(),
             tools: prefs.tools.clone(),
@@ -66,6 +78,9 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
+            if key == RESET_WARNING_DIALOGS_ROW {
+                continue;
+            }
             match value {
                 Some(value) => {
                     if let Ok(json) = serde_json::to_value(&value) {
@@ -79,9 +94,17 @@ impl PrefPages {
     }
 }
 
+/// A missing optional script font must not prevent opening Preferences. Keep that locale selectable
+/// by its code; native names are used when egui's active font stack can draw them.
+fn language_label(ctx: &egui::Context, native: &str, code: &str) -> String {
+    // Automation can open Preferences before egui's first pass, when fonts_mut() panics.
+    let can_draw = native.is_ascii() || (ctx.cumulative_pass_nr() > 0 && ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(12.0), native)));
+    if can_draw { native.to_string() } else { code.to_string() }
+}
+
 /// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
 /// at launch, and the labels and groups the window shows.
-pub(super) fn rules() -> Vec<SettingRule> {
+pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     let defaults = prefs::Preferences::default().to_json();
     let mut rules: BTreeMap<String, SettingRule> = BTreeMap::new();
     for (section, _) in SECTIONS {
@@ -91,9 +114,12 @@ pub(super) fn rules() -> Vec<SettingRule> {
             if let Some(label) = label_override(key) {
                 tweak(&mut rules, &path, |r| r.label(label));
             }
+            if section == "interface" {
+                tweak(&mut rules, &path, |r| r.group(interface_group(key)));
+            }
             if path == "interface.language" {
                 let mut pairs: Vec<(String, String)> = vec![("auto".into(), "Auto".into())];
-                pairs.extend(crate::i18n::Lang::for_picker().into_iter().map(|l| (l.code().to_string(), l.name().to_string())));
+                pairs.extend(crate::i18n::Lang::for_picker().into_iter().map(|l| (l.code().to_string(), language_label(ctx, l.name(), l.code()))));
                 let refs: Vec<(&str, &str)> = pairs.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
                 tweak(&mut rules, &path, |r| r.choices(&refs));
             } else if let Some(options) = prefs::choices(&path) {
@@ -121,24 +147,28 @@ pub(super) fn rules() -> Vec<SettingRule> {
         }
     }
 
-    // Interface groups, in Photoshop's order.
-    for key in ["canvasColor", "canvasCustomColor", "canvasBorder"] {
-        tweak(&mut rules, &format!("interface.{key}"), |r| r.group("Appearance"));
+    // The artboard controls share two rows, with the inactive row gated by the checkbox in between.
+    use super::custom_rows::artboard_guides;
+    for key in ["guidesGridAndSlices.guideColor", "guidesGridAndSlices.guideStyle"] {
+        tweak(&mut rules, key, |r| r.group("Guides"));
     }
-    for key in ["language", "uiFontSize", "uiScale"] {
-        tweak(&mut rules, &format!("interface.{key}"), |r| r.group("Presentation"));
+    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
+    for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
+        tweak(&mut rules, key, |r| r.hidden());
     }
 
-    // Drawn elsewhere or not at all: the theme keys follow the Appearance row, View › Rulers sets showRulers, and the
-    // GPU row draws the adapter, backend and GPU switch together.
+    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers, and the
+    // Graphics block (the backend's row) draws the adapter on Linux.
     for path in [
         "interface.theme",
         "interface.lightTheme",
         "interface.darkTheme",
         "interface.favoriteThemes",
+        "interface.density",
         "unitsAndRulers.showRulers",
         "performance.useGpu",
-        "performance.gpuBackend",
+        "performance.gpuAdapter",
+        "rawDefaults.ignoreXmpSidecars",
     ] {
         tweak(&mut rules, path, |r| r.hidden());
     }
@@ -153,27 +183,47 @@ pub(super) fn rules() -> Vec<SettingRule> {
     if cfg!(target_arch = "wasm32") {
         tweak(&mut rules, "performance.lowLatencyDrawing", |r| r.hidden());
     }
-    // WinTab is a Windows-only opt-in, drawn with its note.
+    tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
+        r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
+            .help("With a pen tablet, use the active paintbrush tip when erasing with the stylus eraser end.")
+    });
+    // WinTab is a Windows-only opt-in, drawn with its note; the row labels itself.
     if cfg!(target_os = "windows") {
-        tweak(&mut rules, "tools.tabletInput", |r| r.custom());
+        tweak(&mut rules, "tools.tabletInput", |r| r.custom_rows());
     } else {
         tweak(&mut rules, "tools.tabletInput", |r| r.hidden());
     }
 
     // Rows the app draws itself (`PrefsCustom`).
-    for path in [
-        "performance.memoryUsagePercent",
-        "performance.memoryUsageMb",
-        "performance.renderingMode",
-        "performance.gpuAdapter",
-        "tools.pressureCurve",
-        "scratchDisks.disks",
-        "fileHandling.recentFiles",
-        "type.favoriteFonts",
-        "interface.appearanceMode",
-    ] {
+    for path in ["tools.pressureCurve", "scratchDisks.disks", "fileHandling.recentFiles", "type.favoriteFonts"] {
         tweak(&mut rules, path, |r| r.custom());
     }
+    // RAW Defaults › Resolution drops a typed comma and alerts when it clamps (#18027), which the window's own
+    // whole-number row does not.
+    tweak(&mut rules, "rawDefaults.resolution", |r| r.custom());
+    tweak(&mut rules, RECENT_FONTS, |r| r.custom());
+    for path in ["guidesGridAndSlices.gridlineEvery", "guidesGridAndSlices.subdivisions"] {
+        tweak(&mut rules, path, |r| r.custom());
+    }
+    tweak(&mut rules, "guidesGridAndSlices.gridUnit", |r| r.custom_rows());
+    // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
+    tweak(&mut rules, "rawDefaults.colorSpace", |r| r.custom_rows());
+    tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
+    tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
+    // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
+    // themes), Rendering Mode's select, the Graphics block, the Memory Usage block and its labelled percent checkbox.
+    // The Graphics block hangs on the backend, which every system has, not on the Linux-only adapter.
+    for path in
+        ["interface.appearanceMode", "performance.renderingMode", "performance.gpuBackend", "performance.memoryUsageMb", "performance.memoryUsagePercent"]
+    {
+        tweak(&mut rules, path, |r| r.custom_rows());
+    }
+    // The web build picks its backends from the page's query string and never reads the backend preference, so it has no
+    // Graphics block to show.
+    if cfg!(target_arch = "wasm32") {
+        tweak(&mut rules, "performance.gpuBackend", |r| r.hidden());
+    }
+    tweak(&mut rules, "rawDefaults.writeXmpSidecars", |r| r.custom_rows());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
 
@@ -186,7 +236,19 @@ pub(super) fn rules() -> Vec<SettingRule> {
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
 
+    tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     rules.into_values().collect()
+}
+
+/// The Interface group of `key`: Appearance (the mode, its themes and the canvas), Presentation (language, font size,
+/// scale) and Options for the rest, as in Photoshop. Groups show in the order of their first row, so
+/// `prefs::Interface` lists its fields in this order.
+fn interface_group(key: &str) -> &'static str {
+    match key {
+        "appearanceMode" | "darkTheme" | "lightTheme" | "favoriteThemes" | "density" | "canvasColor" | "canvasCustomColor" | "canvasBorder" => "Appearance",
+        "language" | "uiFontSize" | "uiScale" => "Presentation",
+        _ => "Options",
+    }
 }
 
 /// Changes the rule of `key`, starting one when it has none.
@@ -210,14 +272,21 @@ fn label_override(key: &str) -> Option<&'static str> {
         "webpQuality" => "Quality",
         "notificationAutoHide" => "Auto Hide Notifications",
         "notificationDurationSeconds" => "Notification Duration (seconds)",
+        "disableBrushOpacityOnHud" => "Disable brush opacity based on HUD vertical movement",
         "bundleNudges" => "Bundle Arrow-Key Nudges",
         "nudgeBundlePauseMs" => "Nudge Bundle Pause (ms)",
+        "showReferencePoint" => "Show Reference Point when using Transform",
         "doNotAppendCopy" => "Do not append \"copy\" to filename when saving a copy",
         "pcraftFullComposite" => "Save Full-Size Composite in .pcraft Files",
         "generatorEnabled" => "Enable Generator",
         "lowLatencyDrawing" => "Low-Latency Drawing (vsync off, applies at next launch)",
         "sizeLimitMb" => "Scratch Size Limit (MB, 0 = No Limit)",
         "gpuMemoryMb" => "GPU Memory (MB, 0 = Automatic)",
+        // The Graphics block draws its own heading, the backend and the adapter; the label is what the search reads.
+        "gpuBackend" => "Graphics: GPU Backend and GPU Adapter",
+        "openInCameraRaw" => "Open in RAW Develop",
+        "openAsSmartObject" => "Open as Smart Object",
+        "writeXmpSidecars" => "Sidecars",
         _ => return None,
     })
 }
@@ -242,6 +311,13 @@ pub(super) fn choice_label(v: &str) -> String {
         "ahd" => "AHD (adaptive homogeneity)".into(),
         "mhc" => "Malvar–He–Cutler".into(),
         "cpu" => "CPU (no GPU acceleration)".into(),
+        // The print dialog's name for this space, so one catalog key covers both.
+        "adobeRgb" => "Adobe RGB (1998) compatible".into(),
+        "displayP3" => "Display P3".into(),
+        "proPhoto" => "ProPhoto RGB".into(),
+        "srgb" => "sRGB IEC61966-2.1".into(),
+        "glossy" => "Glossy Paper".into(),
+        "matte" => "Matte Paper".into(),
         v => spelled(v),
     }
 }
@@ -278,3 +354,21 @@ pub(super) fn read_at_launch(path: &str) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod language_label_tests {
+    use super::{language_label, rules};
+
+    #[test]
+    fn preferences_language_choices_are_safe_before_the_first_pass() {
+        let ctx = egui::Context::default();
+        assert_eq!(ctx.cumulative_pass_nr(), 0);
+        assert_eq!(language_label(&ctx, "தமிழ்", "ta"), "ta");
+        assert_eq!(language_label(&ctx, "English", "en"), "English");
+        assert!(!rules(&ctx).is_empty());
+    }
+}
+
+#[cfg(test)]
+#[path = "../raw_defaults_labels_tests.rs"]
+mod raw_defaults_labels_tests;
