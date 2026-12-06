@@ -108,8 +108,9 @@ pub(crate) struct CanvasTools {
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
     /// The snap lines of each document's own canvas's last pass: an alignment that wasn't there pulses a haptic mouse.
-    /// One history per canvas, since every document shown at once has its own canvas.
-    snapped_before: std::collections::HashMap<CanvasHost, Vec<crate::haptics::Alignment>>,
+    /// One history per canvas, since every document shown at once has its own canvas. Keyed by the document's id and the
+    /// canvas's window, not its index, so a document that takes a closed one's place starts with no history.
+    snapped_before: std::collections::HashMap<(u64, Option<u64>), Vec<crate::haptics::Alignment>>,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -774,11 +775,16 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     }
     after_run(app, &mut tools, &response);
     if primary {
-        let before = tools.snapped_before.entry(host).or_default();
-        crate::haptics::on_snap_lines(app, before, &response.snapped);
-        // A canvas with no alignment keeps no history: a closed document's canvas leaves nothing behind.
-        if before.is_empty() {
-            tools.snapped_before.remove(&host);
+        // A closed document's history goes, even when it closed with an alignment showing.
+        let documents = app.session.documents();
+        tools.snapped_before.retain(|(doc, _), _| documents.iter().any(|state| state.doc.id.0 == *doc));
+        if let Some(key) = documents.get(host.idx).map(|state| (state.doc.id.0, host.window)) {
+            let before = tools.snapped_before.entry(key).or_default();
+            crate::haptics::on_snap_lines(app, before, &response.snapped);
+            // A canvas with no alignment keeps no history.
+            if before.is_empty() {
+                tools.snapped_before.remove(&key);
+            }
         }
     }
     #[cfg(test)]
