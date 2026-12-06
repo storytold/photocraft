@@ -37,6 +37,31 @@ use crate::state::{ContentAwareOptions, FreeTransform};
 
 pub const COMMAND: &str = "edit.contentAwareScale";
 
+/// UI-only restrictions aren't visible to the engine's disabled-reason lookup (#7107).
+pub(crate) fn disabled_reason(app: &PhotocraftApp) -> Option<&'static str> {
+    let background_needs_selection =
+        app.session.active().is_some_and(|st| st.doc.selection.is_none() && st.active_layer.is_some_and(|id| st.doc.is_background(id)))
+            && app.session.is_enabled(COMMAND);
+    if crate::crop_ui::blocks(app, COMMAND) {
+        // Resolve the pending edit before selecting pixels or converting the Background.
+        return Some(if background_needs_selection {
+            "commit or cancel the current crop, then choose Select > All or Layer > New > Layer from Background"
+        } else {
+            "commit or cancel the current crop first"
+        });
+    }
+    if crate::transform_tool::is_enabled(app, COMMAND) == Some(false) {
+        return Some(if crate::transform_tool::committing(app).is_some() {
+            "wait for the transform to finish"
+        } else if background_needs_selection {
+            "commit or cancel the current transform, then choose Select > All or Layer > New > Layer from Background"
+        } else {
+            "commit or cancel the current transform first"
+        });
+    }
+    background_needs_selection.then_some("choose Select > All or Layer > New > Layer from Background")
+}
+
 /// Long side of the live preview's reduced copy, px: carving it takes milliseconds, so the
 /// preview follows a drag.
 const PROXY_SIDE: u32 = 384;
@@ -136,7 +161,7 @@ pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, sett
         .reference_point(session.reference_point())
         .reach(TransformReach::Box)
         .own_context_menu(true)
-        .id_salt(crate::transform_tool::BOX_ID_SALT)
+        .id(crate::transform_tool::box_id(ui))
         .show_at(ui, rect);
     out.edits.extend(shown.edit.events.iter().cloned().map(TransformEdit::Box));
     out.apply = shown.apply;
