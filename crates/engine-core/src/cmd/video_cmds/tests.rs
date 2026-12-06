@@ -899,3 +899,41 @@ fn render_video_names_frames_after_the_leaf_of_the_document_name() {
         assert!(!stem.contains(['/', '\\']) && !stem.is_empty() && stem.chars().any(|c| c != '.'), "{hostile:?} -> {stem:?}");
     }
 }
+
+/// Moving a video layer (the Move tool with no selection) moves every frame, not only the one shown (#20824).
+#[test]
+fn moving_a_video_layer_moves_every_frame() {
+    use photocraft_doc::LayerContent;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let r = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    // A dot on every frame, at a different place on each.
+    let left = |s: &Session| match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Raster(surf) => surf.content_bounds().x0,
+        _ => panic!("a video layer is raster"),
+    };
+    let mut before = Vec::new();
+    for f in 0..3u64 {
+        s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+        let st = s.active_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(st.doc_mut());
+        if let LayerContent::Raster(surf) = &mut doc.layer_mut(id).unwrap().content {
+            let x = 4 + 8 * f as i32;
+            surf.fill_rect(photocraft_geom::Rect { x0: x, y0: 4, x1: x + 2, y1: 6 }, &[1.0, 0.0, 0.0, 1.0]);
+        }
+    }
+    for f in 0..3u64 {
+        s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+        before.push(left(&s));
+    }
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    s.execute("layer.translate", json!({"layer": id.0, "dx": 10, "dy": 5})).unwrap();
+    for f in 0..3u64 {
+        s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+        assert!(left(&s) > before[f as usize], "frame {f} moved right with the layer");
+    }
+    assert_eq!(frames(&s, id), 3, "still a video layer of 3 frames");
+}
