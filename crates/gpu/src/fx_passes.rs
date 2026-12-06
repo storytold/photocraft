@@ -27,13 +27,22 @@ impl Compositor {
         let (content_src, mask_src) = if is_group { (None, None) } else { fx::shape_sources(layer) };
         let frame = self.frame;
         let (rw, rh) = (region.width(), region.height());
+        let translation = photocraft_compose::effects::raster_shape_source(layer).and_then(photocraft_raster::Surface::translation);
 
         // What changed: everything (new settings / size), the position only, some tiles, or
         // nothing.
         let mut damage = Rect::EMPTY;
-        let prev = self.fx.get(&key).filter(|e| e.shape_key == shape_key).map(|e| e.region);
+        let cached = self.fx.get_mut(&key).filter(|e| e.shape_key == shape_key);
+        let prev = cached.as_deref().map(|e| e.region);
         let mut rebuild = true;
-        if prev == Some(region)
+        if let Some(e) = cached
+            && e.region != region
+            && translation.zip(e.translation).is_some_and(|(new, prior)| new.same_window(region, prior, e.region))
+        {
+            e.region = region;
+            stats.fx_translated += 1;
+            rebuild = false;
+        } else if prev == Some(region)
             && let Some(e) = self.fx.get(&key)
         {
             rebuild = false;
@@ -71,6 +80,7 @@ impl Compositor {
                     doc: doc.id,
                     region,
                     shape_key,
+                    translation: None,
                     tiles: [None, None],
                     _pin: if is_group {
                         let mut pin = Vec::new();
@@ -92,6 +102,13 @@ impl Compositor {
         // Present: kept or (re)inserted above.
         let stamp = self.stamp;
         let Some(e) = self.fx.get_mut(&key) else { return Ok(()) };
+        // A moved or rebuilt region has its entire shape verified. A partial tile update
+        // in a stationary region can only keep a proof that still names the same pixels.
+        if prev != Some(region) {
+            e.translation = translation;
+        } else if e.translation != translation {
+            e.translation = None;
+        }
         e.last_used = frame;
         e.stamp = stamp;
         e.doc = doc.id;

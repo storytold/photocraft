@@ -27,6 +27,8 @@ pub struct Stats {
     pub tiles_shared: usize,
     /// Effect layers whose shape was (re)rendered, fully or partially.
     pub fx_shapes: usize,
+    /// Moved effect regions whose coverage was identified from the raster shift without a pixel scan.
+    pub fx_translated: usize,
     /// Effect map programs run (one per effect whose maps were rebuilt).
     pub fx_programs: usize,
     /// Effect-map pixels written (all stages).
@@ -223,6 +225,8 @@ pub(crate) struct FxEntry {
     pub(crate) doc: DocId,
     pub(crate) region: Rect,
     pub(crate) shape_key: u64,
+    /// Set only when the cached shape is the stored alpha of this unedited translation.
+    pub(crate) translation: Option<photocraft_raster::Translation>,
     /// Tiles the shape was rendered from (content, mask): damage is their difference.
     pub(crate) tiles: [Option<fx::Tiles>; 2],
     /// Groups: the tiles `shape_key` hashes, by address only (see [`fx::Tiles`]).

@@ -2322,6 +2322,59 @@ fn layer_effects_move_with_a_layer_overhanging_the_canvas() {
 }
 
 #[test]
+fn repeated_move_previews_share_only_the_unchanged_raster_shape() {
+    let Some(mut g) = gpu() else { return };
+    for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+        // Cross the small compositor's page boundary; its fixed window sees different pixels
+        // as the whole-region compositor carries the layer's moving window.
+        let mut doc = fx_doc(300, 120, depth);
+        let crop = Rect::new(12, 15, 287, 97);
+        let mut layer = noise_layer("moving", doc.pixel_format(), crop, 7, 0.4);
+        layer.effects.items = vec![Effect::DropShadow(shadow(BlendMode::Multiply, 0.8, 120.0, 6.0, 5.0, 0.0))];
+        let mut source = layer.surface().unwrap().clone();
+        doc.layers.push(layer);
+        let move_to = |doc: &mut Document, source: &photocraft_raster::Surface, dx, dy| {
+            *doc.layers[1].surface_mut().unwrap() = source.translated_with_source(dx, dy, crop);
+        };
+        move_to(&mut doc, &source, 3, -5);
+        fx_check(&mut g, &doc, "first move preview");
+        move_to(&mut doc, &source, -16, 9);
+        let stats = fx_check(&mut g, &doc, "same source, overhanging the canvas");
+        assert_eq!((stats.fx_translated, stats.fx_shapes, stats.fx_programs), (1, 0, 0), "{stats:?}");
+
+        let Effect::DropShadow(style) = &mut doc.layers[1].effects.items[0] else { unreachable!() };
+        style.spread = 0.3;
+        move_to(&mut doc, &source, -7, 11);
+        let stats = fx_check(&mut g, &doc, "changed shadow spread during a move");
+        assert_eq!(stats.fx_translated, 1);
+        assert!(stats.fx_programs > 0);
+
+        // An edit inside the existing bounds partially updates the cached shape. Returning to
+        // the original source at a new offset must restore the alpha erased by that edit.
+        doc.layers[1].surface_mut().unwrap().fill_rect(Rect::new(38, 42, 71, 67), &[0.0; 4]);
+        fx_check(&mut g, &doc, "painted preview");
+        move_to(&mut doc, &source, 4, 3);
+        let stats = fx_check(&mut g, &doc, "original pixels restored");
+        assert_eq!(stats.fx_translated, 0);
+        assert!(stats.fx_programs > 0);
+
+        source.fill_rect(Rect::new(30, 32, 73, 61), &[0.0; 4]);
+        move_to(&mut doc, &source, 7, 2);
+        let stats = fx_check(&mut g, &doc, "changed source, same bounds");
+        assert_eq!(stats.fx_translated, 0);
+        assert!(stats.fx_programs > 0);
+
+        // An unlinked mask stays fixed in document space while the raster moves under it.
+        let mut fixed = mask(crop, 9, 0.0);
+        fixed.linked = false;
+        doc.layers[1].mask = Some(fixed);
+        fx_check(&mut g, &doc, "fixed mask");
+        move_to(&mut doc, &source, 2, -3);
+        assert_eq!(fx_check(&mut g, &doc, "raster moved under fixed mask").fx_translated, 0);
+    }
+}
+
+#[test]
 fn layer_effects_on_shape_layers() {
     let Some(mut g) = gpu() else { return };
     use photocraft_doc::vector::{Path, ShapeLayer, Subpath};

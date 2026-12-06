@@ -12,7 +12,7 @@ mod interrupt;
 pub use interrupt::{Cancelled, Interrupt};
 pub mod scratch;
 mod shift;
-pub use shift::TranslateSteps;
+pub use shift::{TranslateSteps, Translation};
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -348,6 +348,7 @@ pub struct Surface {
     /// 0 means no number assigned yet; see [`Surface::generation`].
     generation: std::sync::atomic::AtomicU64,
     known_solid_selection: Option<Rect>,
+    translation: Option<Arc<Translation>>,
     format: PixelFormat,
     default_pixel: Box<[u8]>,
     tiles: BTreeMap<TileCoord, Arc<Tile>>,
@@ -364,6 +365,7 @@ impl Clone for Surface {
         Self {
             generation: std::sync::atomic::AtomicU64::new(generation),
             known_solid_selection: self.known_solid_selection,
+            translation: self.translation.clone(),
             format: self.format,
             default_pixel: self.default_pixel.clone(),
             tiles: self.tiles.clone(),
@@ -679,6 +681,7 @@ impl Surface {
     fn note_mutation(&mut self) {
         *self.generation.get_mut() = 0;
         self.known_solid_selection = None;
+        self.translation = None;
     }
 
     /// A rectangle proved by a full GRAY8 fill into a previously empty, zero-default surface.
@@ -757,6 +760,7 @@ impl Surface {
         Self {
             generation: unassigned_generation(),
             known_solid_selection: None,
+            translation: None,
             format,
             default_pixel: vec![0u8; format.bytes_per_pixel()].into_boxed_slice(),
             tiles: BTreeMap::new(),
@@ -1559,6 +1563,7 @@ impl Surface {
         let mut out = Surface {
             generation: unassigned_generation(),
             known_solid_selection: None,
+            translation: None,
             format: self.format,
             default_pixel: self.default_pixel.clone(),
             tiles: BTreeMap::new(),

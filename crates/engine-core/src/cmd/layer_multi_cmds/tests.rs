@@ -112,6 +112,33 @@ fn select_remove_takes_a_layer_out_of_the_selection() {
     assert_eq!(sel(&s), vec![a], "the last selected layer stays");
 }
 
+#[test]
+fn move_preview_tracks_only_an_enabled_effects_unmasked_raster() {
+    let mut s = session(8);
+    let id = rect_layer(&mut s, Rect::new(10, 10, 20, 20));
+    let tracked = |doc: &Document, dx, wrap| {
+        let preview = moved_wrapping(doc, &[id], dx, 1, false, wrap).unwrap();
+        preview.layer(id).unwrap().surface().unwrap().translation().is_some()
+    };
+    assert!(!tracked(doc(&s), 3, None));
+    s.execute("layer.layerStyle.dropShadow", json!({"layer": id.0})).unwrap();
+    let mut styled = doc(&s).clone();
+    assert!(tracked(&styled, 3, None));
+    assert!(tracked(&styled, 3, Some(styled.bounds())));
+    assert!(!tracked(&styled, 85, Some(styled.bounds())), "wrapping splits the source across the canvas edge");
+    styled.layer_mut(id).unwrap().advanced.transparency_shapes = false;
+    assert!(!tracked(&styled, 3, None));
+    styled.layer_mut(id).unwrap().advanced.transparency_shapes = true;
+    styled.layer_mut(id).unwrap().effects.enabled = false;
+    assert!(!tracked(&styled, 3, None));
+    let layer = styled.layer_mut(id).unwrap();
+    layer.effects.enabled = true;
+    layer.effects.items[0].set_enabled(false);
+    assert!(!tracked(&styled, 3, None));
+    s.execute("layer.layerMask.hideAll", json!({"layer": id.0})).unwrap();
+    assert!(!tracked(doc(&s), 3, None));
+}
+
 /// A mask with its chain off stays put while the layer moves; a linked one moves along.
 #[test]
 fn translate_leaves_an_unlinked_mask_in_place() {

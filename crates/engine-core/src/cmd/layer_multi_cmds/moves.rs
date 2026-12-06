@@ -431,7 +431,11 @@ fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32, wrap: Option<pho
             None => vm.path.transform(&a),
         };
     }
+    let track_shape = photocraft_compose::effects::has_effects(l) && photocraft_compose::effects::raster_shape_source(l).is_some();
     match &mut l.content {
+        LayerContent::Raster(s) if track_shape => {
+            *s = move_surface_with(s, dx, dy, wrap, |s, dx, dy| s.translated_with_source(dx, dy, photocraft_compose::bounds::content_bounds(s)));
+        }
         LayerContent::Raster(s) => *s = move_surface(s, dx, dy, wrap),
         LayerContent::Text(t) => {
             t.transform = a.mul(&t.transform);
@@ -479,10 +483,7 @@ fn subtree_wraps_only(l: &Layer, depth: usize) -> bool {
 }
 
 fn move_surface(s: &photocraft_raster::Surface, dx: i32, dy: i32, wrap: Option<photocraft_geom::Rect>) -> photocraft_raster::Surface {
-    match wrap {
-        Some(tile) => wrap_surface(s, dx, dy, tile),
-        None => shift_surface(s, dx, dy),
-    }
+    move_surface_with(s, dx, dy, wrap, shift_surface)
 }
 
 /// Linked raster and vector masks wrap with the layer when its pixels wrap. A group's mask wraps
@@ -511,7 +512,18 @@ fn wrap_axis(delta: i32, period: i32) -> i32 {
 /// ordinary move. Each wrap piece is a [`shift_surface`]-style tile copy of its source rect, so a
 /// live drag never materializes the in-canvas bounding rectangle as one buffer.
 pub(crate) fn wrap_surface(s: &photocraft_raster::Surface, dx: i32, dy: i32, tile: photocraft_geom::Rect) -> photocraft_raster::Surface {
-    let Some((w, h)) = tile_period(tile) else { return shift_surface(s, dx, dy) };
+    move_surface(s, dx, dy, Some(tile))
+}
+
+fn move_surface_with(
+    s: &photocraft_raster::Surface,
+    dx: i32,
+    dy: i32,
+    wrap: Option<photocraft_geom::Rect>,
+    shift: impl Fn(&photocraft_raster::Surface, i32, i32) -> photocraft_raster::Surface,
+) -> photocraft_raster::Surface {
+    let Some(tile) = wrap else { return shift(s, dx, dy) };
+    let Some((w, h)) = tile_period(tile) else { return shift(s, dx, dy) };
     let dx = wrap_axis(dx, w);
     let dy = wrap_axis(dy, h);
     if dx == 0 && dy == 0 {
@@ -524,13 +536,13 @@ pub(crate) fn wrap_surface(s: &photocraft_raster::Surface, dx: i32, dy: i32, til
     }
     let moved = inside.translate(dx, dy);
     if tile.contains_rect(&moved) && tile.contains_rect(&content) {
-        return shift_surface(s, dx, dy);
+        return shift(s, dx, dy);
     }
     let mut pieces = wrap_pieces(inside, dx, dy, tile, w, h).into_iter();
     let Some((dest, from)) = pieces.next() else { return s.clone() };
-    let Some(mut out) = shifted_piece(s, dest, from) else { return shift_surface(s, dx, dy) };
+    let Some(mut out) = shifted_piece(s, dest, from) else { return shift(s, dx, dy) };
     for (dest, from) in pieces {
-        let Some(piece) = shifted_piece(s, dest, from) else { return shift_surface(s, dx, dy) };
+        let Some(piece) = shifted_piece(s, dest, from) else { return shift(s, dx, dy) };
         copy_rect(&mut out, &piece, dest);
     }
     if !tile.contains_rect(&content) {
