@@ -153,3 +153,47 @@ fn rgba_drag_copy_matches_the_converted_backdrop_at_each_depth() {
         assert_eq!(samples, expected.read_region(doc.bounds()), "{depth:?}");
     }
 }
+
+/// Whether the composite shows a blue pixel at (`x`, `y`).
+fn blue_shown(doc: &Document, x: i32, y: i32) -> bool {
+    let px = photocraft_compose::render(doc, photocraft_geom::Rect::new(x, y, x + 1, y + 1)).into_px()[0];
+    px[3] > 0.5 && px[0] < 0.5
+}
+
+/// Drags the selection from (50, 50) to (150, 100) on a layer whose mask reveals only `revealed`, and whether the
+/// landing place shows blue while dragging and after release (#13066): the drag shows what release leaves.
+fn drag_under_mask(revealed: [i32; 4], sample_all: bool) -> (bool, bool) {
+    let mut app = app(Tool::ContentAwareMove);
+    app.ui.tool_options.sample_all.content_aware_move = sample_all;
+    let [x, y, width, height] = revealed;
+    app.run("select.rect", json!({"x": x, "y": y, "width": width, "height": height})).unwrap();
+    app.run("layer.layerMask.revealSelection", json!({})).unwrap();
+    app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::Composite;
+    app.run("select.rect", json!({"x": 40, "y": 40, "width": 40, "height": 40})).unwrap();
+    press(&mut app);
+    tool_event(&mut app, ToolEvent::Move { x: 150.0, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    let (shown, _) = drag_doc(&mut app).expect("the canvas shows the copy");
+    let dragging = blue_shown(&shown, 155, 105);
+    tool_event(&mut app, ToolEvent::Up { x: 150.0, y: 100.0 }, egui::Modifiers::NONE);
+    (dragging, blue_shown(&doc(&app), 155, 105))
+}
+
+/// A layer mask that hides the landing place hides the copy there, as it hides the moved pixels once released.
+#[test]
+fn the_copy_is_hidden_where_the_layer_mask_hides_the_landing_place() {
+    for sample_all in [false, true] {
+        let (dragging, released) = drag_under_mask([40, 40, 40, 40], sample_all);
+        assert_eq!(dragging, released, "the drag shows what release leaves (sample all layers: {sample_all})");
+        assert!(!released, "the mask hides the landing place (sample all layers: {sample_all})");
+    }
+}
+
+/// A mask that hides the source and reveals the landing place: the moved pixels show there, in the drag and after.
+#[test]
+fn the_copy_of_pixels_the_layer_mask_hides_shows_where_the_mask_reveals() {
+    for sample_all in [false, true] {
+        let (dragging, released) = drag_under_mask([140, 90, 40, 40], sample_all);
+        assert_eq!(dragging, released, "the drag shows what release leaves (sample all layers: {sample_all})");
+    }
+}
+
