@@ -39,9 +39,9 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<Sour
     derived_states(app, name, &facts, || {
         [
             (CommandRef::new(layers_tree::MASK_OPTIONS), tl!("Mask Options…")),
-            (load_command("add"), tl!("Add Mask to Selection")),
-            (load_command("subtract"), tl!("Subtract Mask from Selection")),
-            (load_command("intersect"), tl!("Intersect Mask with Selection")),
+            (load_command("add"), tl!("Add Mask To Selection")),
+            (load_command("subtract"), tl!("Subtract Mask From Selection")),
+            (load_command("intersect"), tl!("Intersect Mask With Selection")),
         ]
         .map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label)))
         .into()
