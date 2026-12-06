@@ -27,7 +27,7 @@ mod properties_panel;
 pub(crate) mod stops;
 pub(crate) mod tool;
 
-pub(crate) use bar::bar;
+pub(crate) use bar::{bar, reset_greyed_mode};
 
 #[cfg(test)]
 mod canvas_history_names_tests;
