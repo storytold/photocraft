@@ -172,10 +172,14 @@ fn content_rects(doc: &photocraft_doc::Document, id: LayerId) -> Vec<DocRect> {
     out
 }
 
-/// An enabled layer mask hides `layer` wherever nothing is painted on it (Hide All): with nothing painted, the layer
-/// shows nowhere. A Reveal All mask shows it everywhere.
+/// An enabled layer mask hides `layer` wherever nothing is painted on it: a Hide All mask at full density shows it
+/// nowhere. The untouched pixels' value counts the density as `LayerMask::value` does, so a Hide All mask at density
+/// 0 hides nothing, and a Reveal All mask shows it everywhere.
 fn hidden_by_mask(layer: &Layer) -> bool {
-    layer.mask.as_ref().is_some_and(|m| m.enabled && m.surface.default_pixel().first().copied().unwrap_or(0.0) <= 0.0)
+    layer.mask.as_ref().is_some_and(|m| {
+        let untouched = m.surface.default_pixel().first().copied().unwrap_or(0.0);
+        m.enabled && 1.0 - m.density * (1.0 - untouched) <= 0.0
+    })
 }
 
 /// The size a click places while Add New Artboard's mode is on.

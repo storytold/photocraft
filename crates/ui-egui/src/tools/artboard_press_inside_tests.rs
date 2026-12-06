@@ -177,3 +177,18 @@ fn a_fill_layer_a_hide_all_mask_hides_is_no_content() {
     assert_eq!(app.ui.tool, Tool::Move, "a press where the hidden fill would be is a press on an empty part of the board");
     assert_eq!(rect(&app, board), before);
 }
+
+#[test]
+fn a_hide_all_mask_at_density_zero_leaves_the_fill_as_content() {
+    let (mut app, board) = board();
+    app.session.execute("layer.newFillLayer.solidColor", json!({"color": "#2040c0"})).unwrap();
+    let fill = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.layerMask.hideAll", json!({"layer": fill.0})).unwrap();
+    app.session.execute("layer.layerMask.edit", json!({"layer": fill.0, "density": 0})).unwrap();
+    app.session.execute("layer.select", json!({"layer": board.0})).unwrap();
+    let before = rect(&app, board);
+    drag(&mut app, [330.0, 330.0], [350.0, 340.0], |_| {});
+    assert_eq!(app.ui.tool, Tool::Artboard, "a mask at density 0 hides nothing: the fill is content");
+    let after = rect(&app, board);
+    assert!(after.x0 > before.x0 && after.y0 > before.y0, "the board moved: {before:?} -> {after:?}");
+}
