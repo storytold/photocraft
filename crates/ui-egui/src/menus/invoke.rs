@@ -130,11 +130,26 @@ fn frame_convert_rows(units: &craft::ui::runtime::env::Units, extent: (f64, f64)
     use craft::ui::runtime::env::UnitKind;
     let size = |key: &'static str, label: &'static str, extent: f64| {
         let reader = units.document_reader(UnitKind::Pixels, extent, ppi, units.points_per_inch());
+        // Text that is no size (`abc`, or `10.6` where the decimal mark is a comma) is the smallest frame, with no
+        // alert, as in the reference (#18316).
+        let codec = NumberCodec::new(reader, 0).or_parse(|_| Some(*FRAME_SIZE.start()));
         Param::new(key, label, ParamKind::number(Some(*FRAME_SIZE.start()), Some(*FRAME_SIZE.end()), 100.0, 1.0, 0))
             .unit(UnitKind::Pixels)
-            .codec(NumberCodec::new(reader, 0))
+            .codec(codec)
+            .on_change(whole_frame_size)
     };
     vec![Param::new("name", tl!("Name"), ParamKind::text("")), size("width", tl!("Width"), extent.0), size("height", tl!("Height"), extent.1)]
+}
+
+/// The frame is a whole number of pixels, as in the reference: a size typed in another unit (`3 cm` at 72 ppi is
+/// 85.04 px) or with a fraction (`10.6`) rounds to the nearest pixel (#18316).
+fn whole_frame_size(fields: &mut craft::ui::patterns::form_dialogs::DialogFields) {
+    use craft::ui::patterns::form_dialogs::FieldValue;
+    for key in ["width", "height"] {
+        if let Some(size) = fields.number(key).filter(|size| size.fract() != 0.0) {
+            fields.set(key, FieldValue::Number(size.round()));
+        }
+    }
 }
 
 /// Layer › New › Convert to Frame without params: asks for the frame's name and size first.
