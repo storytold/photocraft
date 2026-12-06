@@ -72,12 +72,15 @@ fn labels(menu: &[Entry<String>]) -> Vec<String> {
     menu.iter().map(|e| e.label().as_str().to_owned()).collect()
 }
 
+/// Whether `Group A` is open, the groups set open or closed besides, and the two entries the arrow menu then reads.
+type Case = (bool, &'static [(&'static str, bool)], [&'static str; 2]);
+
 /// The four measured cases on `Group A`, and a closed nested group counting as a closed other group.
 #[test]
 fn the_arrow_menu_words_follow_this_group_and_the_others() {
     let mut app = app();
     let a = layer_id(&app, "Group A");
-    let cases: [(bool, &[(&str, bool)], [&str; 2]); 5] = [
+    let cases: [Case; 5] = [
         (true, &[], ["Close This Group", "Close All Other Groups"]),
         (true, &[("Group B", false)], ["Close This Group", "Open Other Groups"]),
         (false, &[("Group B", false), ("Outer", false), ("Inner", false)], ["Open This Group", "Open Other Groups"]),
