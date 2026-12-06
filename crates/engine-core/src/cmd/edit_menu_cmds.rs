@@ -445,6 +445,10 @@ mod caf_select_all_tests;
 mod caf_new_layer_name_tests;
 
 #[cfg(test)]
+#[path = "edit_menu_cmds/caf_locked_layer_tests.rs"]
+mod caf_locked_layer_tests;
+
+#[cfg(test)]
 #[path = "edit_menu_cmds/find_replace_change_tests.rs"]
 mod find_replace_change_tests;
 #[cfg(test)]
