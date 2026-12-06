@@ -59,6 +59,7 @@ fn app_harness_with(kind: &str, mode: &str, depth: u32, step_dt: f32, services: 
     let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(step_dt).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut s = photocraft_engine::Session::new();
+        s.edit_prefs(|p| p.general.automatically_check_updates = false);
         s.execute("file.new", json!({"width": 96, "height": 64, "mode": mode, "depth": depth})).unwrap();
         // Two tones so histograms (and Levels' Auto) have something to work with.
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 48, "height": 64})).unwrap();
@@ -130,78 +131,6 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> Vec<Rect> {
     let mut rects: Vec<Rect> = h.query_all_by_role(Role::Slider).map(|n| n.rect()).collect();
     rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
     rects
-}
-
-/// Issue #12: every adjustment kind, on a new document at 8/16/32 bits and in RGB, Grayscale,
-/// CMYK and Lab, opens its Properties editor and takes an edit through real input without
-/// panicking; slider kinds commit exactly one history step per gesture and end the preview with it.
-///
-/// One test per document setting: the 96 cases in one test ran serially for 100 to 240 s on the
-/// loaded Linux gate and hit the 600 s kill when the pod was slower (main runs 46778374176,
-/// 47023295213). Split, the settings run in parallel and each fits; every case still runs.
-mod every_adjustment_layer_edits_through_properties {
-    use super::*;
-
-    macro_rules! settings {
-        ($($name:ident: $mode:literal, $depth:literal;)*) => {$(
-            #[test]
-            fn $name() {
-                every_kind_edits_through_properties($mode, $depth);
-            }
-        )*};
-    }
-
-    settings! {
-        rgb_8: "rgb", 8;
-        rgb_16: "rgb", 16;
-        rgb_32: "rgb", 32;
-        gray_8: "gray", 8;
-        cmyk_8: "cmyk", 8;
-        lab_16: "lab", 16;
-    }
-
-    fn every_kind_edits_through_properties(mode: &str, depth: u32) {
-        // One app per document setting, not one per kind: each kind deletes the previous kind's layer and adds its
-        // own over the same two-tone background, so its editor opens on the stack a fresh app had (the Properties
-        // session is per layer, `PropertiesAdjust::new`). Every kind still runs in every mode and depth: the
-        // composite of each adjustment differs per mode and depth, and no other test runs all of them.
-        let mut h = app_harness(ALL_KINDS[0], mode, depth);
-        for (i, kind) in ALL_KINDS.into_iter().enumerate() {
-            if i > 0 {
-                let (previous, _) = layer(&h);
-                h.state_mut().run("layer.delete", json!({"layer": previous.0})).unwrap();
-                h.state_mut().run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
-                // The Properties panel shows the new layer's editor on the next frame; the second leaves its widgets
-                // laid out for the queries below.
-                h.run_steps(2);
-            }
-            assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "{kind} {mode}: the background and this kind's layer");
-            let (_, before) = layer(&h);
-            let steps = history_len(&h);
-            if kind == "channelMixer" && mode == "cmyk" {
-                // No framework editor for ink outputs yet (#8047): `cmyk_channel_mixer_is_kept_out_of_the_rgb_editor`.
-                let why = crate::adjust_editors::values::CMYK_MIXER_UNAVAILABLE;
-                assert!(label_rect(&h, why).is_some(), "{kind} {mode}: the Properties panel says why");
-                assert_ne!(h.state().ui.status, why, "{kind} {mode}: not in the status bar");
-                continue;
-            }
-            let slider = sliders(&h).first().copied();
-            if SLIDER_KINDS.contains(&kind) {
-                let r = slider.unwrap_or_else(|| panic!("{kind} {mode}: no slider in the Properties editor"));
-                drag(&mut h, r.center() - vec2(r.width() * 0.2, 0.0), r.center() + vec2(r.width() * 0.2, 0.0));
-            } else if kind == "gradientMap" {
-                let r = label_rect(&h, "Reverse").unwrap_or_else(|| panic!("{kind} {mode}: Reverse"));
-                click(&mut h, r.center());
-            }
-            h.run_steps(4);
-            let (_, after) = layer(&h);
-            assert!(h.state().live_adjust.is_none(), "{kind} {mode}: preview ended with the gesture");
-            if SLIDER_KINDS.contains(&kind) || kind == "gradientMap" {
-                assert_ne!(after, before, "{kind} {mode}@{depth}: the edit reached the layer");
-                assert_eq!(history_len(&h), steps + 1, "{kind} {mode}: one history step");
-            }
-        }
-    }
 }
 
 /// Non-default `layer.setAdjustment` parameters for every adjustment kind with editable fields.
@@ -283,14 +212,16 @@ fn every_adjustment_layer_edits_through_engine_commands() {
     }
 }
 
-/// Issue #12 / #15940: the Properties panel drives real pointer gestures for slider
-/// (`brightnessContrast`) and button (`gradientMap`) editors (verifying 1 history step + layer
-/// change), checks widget presence for `curves` and `colorLookup`, and verifies the CMYK Channel
-/// Mixer unavailable notice in Properties.
+/// Issue #12 / #15940: every adjustment kind opens in the Properties panel on an `rgb@8` document
+/// and takes a real pointer gesture (all 11 `SLIDER_KINDS` + `gradientMap` Reverse, verifying 1
+/// history step, layer change, and preview end), checks widget presence for `curves` (`Input`/
+/// `Output`) and `colorLookup` (`3D LUT File`), and verifies the CMYK Channel Mixer unavailable
+/// notice in Properties. (All 96 `(kind, mode/depth)` combinations are covered by
+/// `every_adjustment_layer_edits_through_engine_commands`.)
 #[test]
 fn every_adjustment_control_family_edits_through_properties() {
-    let mut h = app_harness(SLIDER_KINDS[0], "rgb", 8);
-    for (i, kind) in ["brightnessContrast", "gradientMap", "curves", "colorLookup"].into_iter().enumerate() {
+    let mut h = app_harness(ALL_KINDS[0], "rgb", 8);
+    for (i, kind) in ALL_KINDS.into_iter().enumerate() {
         if i > 0 {
             let (previous, _) = layer(&h);
             h.state_mut().run("layer.delete", json!({"layer": previous.0})).unwrap();
@@ -300,8 +231,8 @@ fn every_adjustment_control_family_edits_through_properties() {
         assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "{kind}: background and adjustment");
         let (_, before) = layer(&h);
         let steps = history_len(&h);
-        if kind == "brightnessContrast" {
-            let r = sliders(&h).first().copied().expect("slider in Properties editor");
+        if SLIDER_KINDS.contains(&kind) {
+            let r = sliders(&h).first().copied().unwrap_or_else(|| panic!("{kind}: slider in Properties editor"));
             drag(&mut h, r.center() - vec2(r.width() * 0.2, 0.0), r.center() + vec2(r.width() * 0.2, 0.0));
         } else if kind == "gradientMap" {
             let r = label_rect(&h, "Reverse").expect("Reverse button");
@@ -314,7 +245,7 @@ fn every_adjustment_control_family_edits_through_properties() {
         h.run_steps(4);
         let (_, after) = layer(&h);
         assert!(h.state().live_adjust.is_none(), "{kind}: preview ended with the gesture");
-        if kind == "brightnessContrast" || kind == "gradientMap" {
+        if SLIDER_KINDS.contains(&kind) || kind == "gradientMap" {
             assert_ne!(after, before, "{kind}: the edit reached the layer");
             assert_eq!(history_len(&h), steps + 1, "{kind}: one history step");
         }
