@@ -185,6 +185,8 @@ pub(crate) enum Family {
     Slice,
     /// Patch, Content-Aware Move, Red Eye and Object Selection.
     Retouch,
+    /// The Edit Toolbar pseudo-tool (#17833): it does nothing on the canvas.
+    Inert,
 }
 
 /// The family `tool` belongs to. Clone Stamp and Healing are painting tools whose Alt press is the retouch source pick;
@@ -228,18 +230,23 @@ pub(crate) fn family(tool: Tool) -> Family {
         | Tool::Star
         | Tool::Line
         | Tool::CustomShape => Family::Vector,
+        Tool::EditToolbar => Family::Inert,
         _ => Family::Paint,
     }
 }
 
 /// Whether holding ⌘ (Ctrl off the Mac) over `tool` makes the Move tool take the press: every tool but the ones ⌘ means
-/// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools). Rotate View hands off
+/// something else to (Hand, Zoom, the crops, Slice, the path and shape tools, the Type tools) and the Edit Toolbar
+/// pseudo-tool, which does nothing on the canvas. Rotate View hands off
 /// only drags, so it keeps the ordinary press behavior around guides and other controls. The
 /// selection tools read ⌘ per press themselves and hand the press to the stand-in (`Ignored`) where ⌘ moves the layer.
 /// `run` installs the Command stand-in by it. Snapping also considers the Rotate View handoff.
 pub(crate) fn takes_command_stand_in(tool: Tool) -> bool {
     !tool.is_type()
-        && !matches!(family(tool), Family::Move | Family::Hand | Family::Zoom | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice)
+        && !matches!(
+            family(tool),
+            Family::Move | Family::Hand | Family::Zoom | Family::RotateView | Family::Crop | Family::PerspectiveCrop | Family::Slice | Family::Inert
+        )
         && family(tool) != Family::Vector
 }
 
@@ -634,7 +641,7 @@ fn with_rig<R>(
                 },
                 Family::Selection => dynamic(boxed.insert(selection::tool(&scope, selection, host))),
                 Family::Move => match mover.take() {
-                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, false, None))),
+                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, host, false, None))),
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::Paint => dynamic(boxed.insert(super::paint_tool::tool(&scope, paint, host))),
@@ -654,13 +661,14 @@ fn with_rig<R>(
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::PerspectiveCrop => dynamic(boxed.insert(crate::perspective_crop_ui::tool(&scope, perspective, host))),
+                Family::Inert => dynamic(boxed.insert(Box::new(NoTool))),
             }
         };
         if command_wanted
             && !dialog_picked
             && let Some(state) = mover.take()
         {
-            command_t = Some(move_tool::tool(&scope, state, rotate_view, move_snap.as_ref()));
+            command_t = Some(move_tool::tool(&scope, state, host, rotate_view, move_snap.as_ref()));
         }
         if alt_wanted
             && !dialog_picked
@@ -722,6 +730,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let primary = host.is_primary(app);
     let mut tools = std::mem::take(&mut app.canvas_tools);
     let tool = app.ui.tool;
+    if primary
+        && !ToolHost::in_gesture(&ctx, host.canvas_id())
+        && (!matches!(tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee) || app.current_zoom() != 1.0)
+    {
+        tools.selection.cancel_rectangle_scan();
+    }
     // A tool switch ends the other lassos' outlines between presses; a gesture keeps its tool (`ToolHost`).
     if primary && !ToolHost::in_gesture(&ctx, host.canvas_id()) {
         tools.selection.end_outlines_but(tool);

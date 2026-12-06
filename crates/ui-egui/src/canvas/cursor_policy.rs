@@ -2,7 +2,7 @@
 //! which let ⌥ sample or load paint, the Pencil's tip shape, and the pointers of the tools whose
 //! cursor is no brush tip.
 
-use craft::behavior::{Cursor, CursorBadge, PaintedCursor, PointerGlyph};
+use craft::behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, PointerGlyph};
 use craft::keymap::Mods;
 use photocraft_engine::prefs::PaintingCursor as PaintingPref;
 
@@ -60,6 +60,12 @@ pub(crate) fn source_target(tool: Tool, option: bool, painting: PaintingPref, ca
 /// The sample target [`source_target`] and the Mixer Brush's ⌥ load show.
 pub(crate) fn sample_target() -> Cursor {
     Cursor::Painted(PaintedCursor::circle(5.0).marked(true, None))
+}
+
+/// The Color Sampler tool's delete pointer over a sampler with Alt (an arrow with scissors), which
+/// a painting tool's Shift+Alt shows over a colour sampler, where a click deletes it (#17570).
+pub(crate) fn sampler_delete() -> Cursor {
+    PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors).into()
 }
 
 /// The pointer of a painting tool that acts on a click and has no brush tip: the Paint Bucket's
