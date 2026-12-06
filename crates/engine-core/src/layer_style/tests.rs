@@ -14,6 +14,29 @@ fn effects(s: &Session) -> Vec<Effect> {
     d.doc.layer(d.active_layer.unwrap()).unwrap().effects.items.clone()
 }
 
+#[test]
+fn pattern_overlay_rejects_an_unknown_scale_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap().active_layer.unwrap();
+    let target = s.execute("layer.new.layer", json!({"name": "Pattern Target"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("layer.select", json!({"layer": active.0})).unwrap();
+    let cmd = "layer.layerStyle.patternOverlay";
+    s.execute(cmd, json!({"layer": target, "pattern": "Bubbles", "scale": 125, "enabled": false})).unwrap();
+    let st = s.active().unwrap();
+    let overlay = &st.doc.layer(photocraft_doc::LayerId(target)).unwrap().effects.items[0];
+    assert!(matches!(overlay, Effect::PatternOverlay { scale, common, .. } if *scale == 1.25 && !common.enabled));
+    assert!(effects(&s).is_empty(), "the active layer is not the target");
+    let before = st.doc.clone();
+    let history = st.history.past_len();
+
+    let error = s.execute(cmd, json!({"layer": target, "pattern": "Bubbles", "scsale": 200})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `scsale`") && error.contains("scale"), "{error}");
+    let st = s.active().unwrap();
+    assert_eq!(st.active_layer, Some(active));
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "the layer style stays unchanged");
+    assert_eq!(st.history.past_len(), history);
+}
+
 /// #8639: Stroke Emboss bevels the outline of the layer with its Stroke effect, shading only
 /// the stroke, not the layer; without a stroke it shows nothing, as in Photoshop.
 #[test]
