@@ -3,7 +3,8 @@
 use craft::keymap::Mods;
 use craft::ui::dialog::DialogId;
 use egui::accesskit::Role;
-use egui::{Color32, Event, Modifiers, PointerButton, pos2, vec2};
+use egui::epaint::ClippedShape;
+use egui::{Color32, Event, Modifiers, PointerButton, Pos2, Rect, Shape, TextureId, pos2, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use photocraft_doc::vector::{Knot, Path, PathOp, Subpath};
 use serde_json::json;
@@ -99,6 +100,23 @@ fn dialog(path: Path, pen: bool) -> (H, DialogId) {
     (h, id)
 }
 
+/// Finds the painted thumbnail at the named image's location, including retained dialog paint.
+fn visible_thumbnail(shapes: &[ClippedShape], center: Pos2, name_left: f32) -> Option<Rect> {
+    fn find(shape: &Shape, clip: Rect, center: Pos2, name_left: f32) -> Option<Rect> {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, center, name_left)),
+            Shape::PaintChunk(shapes) => shapes.iter().find_map(|part| find(&part.shape, clip.intersect(part.clip_rect), center, name_left)),
+            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => {
+                let visible = mesh.calc_bounds().intersect(clip);
+                (visible.is_positive() && visible.contains(center) && visible.right() <= name_left).then_some(visible)
+            }
+            _ => None,
+        }
+    }
+
+    shapes.iter().find_map(|part| find(&part.shape, part.clip_rect, center, name_left))
+}
+
 #[test]
 fn both_entry_points_show_a_read_only_thumbnail_left_of_name_and_store_the_path() {
     for pen in [false, true] {
@@ -106,8 +124,10 @@ fn both_entry_points_show_a_read_only_thumbnail_left_of_name_and_store_the_path(
         let (mut h, id) = dialog(path.clone(), pen);
         let image = h.get_by_role_and_label(Role::Image, "Shape preview").rect();
         let name = h.get_by_role_and_label(Role::TextInput, "Name").rect();
-        assert!(image.right() <= name.left(), "the image is left of Name");
-        assert!((image.width() - image.height()).abs() < 1.0);
+        assert!(image.is_positive() && image.right() <= name.left(), "the named image is visible left of Name");
+        // The platform node's bounds can be clamped by the dialog clip. Read the square from the image paint.
+        let painted = visible_thumbnail(&h.output().shapes, image.center(), name.left()).expect("the dialog paints a thumbnail left of Name");
+        assert!((painted.width() - painted.height()).abs() < 1.0, "the visible thumbnail is square: {painted:?}");
         let before = fields(h.state(), id).clone();
         h.event(Event::PointerMoved(image.center()));
         for pressed in [true, false] {
