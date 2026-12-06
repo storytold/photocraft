@@ -113,6 +113,9 @@ pub(crate) struct CanvasTools {
     /// What the host reported in the document's own canvas pass, for the test driver's `tool_event`.
     #[cfg(test)]
     pub(crate) last_response: Option<ToolHostResponse>,
+    /// The pointer the tool showed over the document's own canvas in the last pass; the Shift line preview reads it to
+    /// draw the footprint exactly when the cursor shows no tip (#20752).
+    pub(crate) shown_cursor: Option<craft::behavior::Cursor>,
 }
 
 impl Default for CanvasTools {
@@ -144,6 +147,7 @@ impl Default for CanvasTools {
             frames: None,
             #[cfg(test)]
             last_response: None,
+            shown_cursor: None,
         }
     }
 }
@@ -769,6 +773,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
         _ => {}
     }
     after_run(app, &mut tools, &response);
+    if primary {
+        tools.shown_cursor = response.cursor.clone();
+    }
     #[cfg(test)]
     if primary {
         tools.last_response = Some(response.clone());
