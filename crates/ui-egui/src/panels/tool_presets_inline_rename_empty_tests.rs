@@ -53,7 +53,10 @@ fn explicit_empty_rename_keeps_one_addressable_preset_and_survives_reload() {
     assert_eq!(app.session.presets().tool_presets, before, "bulk delete is all or nothing");
     assert_eq!(app.run("tool.presets.edit", json!({"action": "delete", "preset": ""})).unwrap()["deleted"], 1);
     assert_eq!(app.session.presets().tool_presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), [SECOND]);
-    let created = app.run("tool.presets.new", json!({"name": "", "tool": "crop", "allowEmptyName": true})).unwrap();
+    let before = app.session.presets().tool_presets.clone();
+    assert!(app.run("tool.presets.new", json!({"name": "", "tool": "crop", "allowEmptyName": true})).is_err(), "the opt-in belongs to rename only");
+    assert_eq!(app.session.presets().tool_presets, before, "a rejected creation changes no presets");
+    let created = app.run("tool.presets.new", json!({"name": "", "tool": "crop"})).unwrap();
     assert!(!created["name"].as_str().unwrap().is_empty(), "new presets retain their fallback-name policy");
 }
 
