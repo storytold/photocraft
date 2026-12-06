@@ -175,6 +175,50 @@ pub fn sponge_single_channel(v: f32, coverage: f32, saturate: bool) -> f32 {
     (v + delta / 255.0 * (k / SPONGE_SINGLE_CHANNEL_FLOW)).clamp(0.0, 1.0)
 }
 
+/// The gain on a colour's chroma for a Desaturate dab of `coverage` in a 32-bit or Lab document
+/// (#13036), measured at Flow 50 % with Vibrance on: `1 − 0.2·coverage`, the 0.9 that fits every
+/// measured colour within about one level in both models.
+#[inline]
+pub fn sponge_chroma_gain(coverage: f32) -> f32 {
+    1.0 - 0.2 * coverage.clamp(0.0, 1.0)
+}
+
+/// Desaturate of a linear RGB colour from a 32-bit document (#13036): the chroma of its Oklab
+/// colour is scaled by [`sponge_chroma_gain`] and lightness is kept, which fits the reference's
+/// six measured colours within one level (read as 8-bit RGB). The weak channels of a colour rise
+/// more than in the 8-bit response. Light above white and negative channels are kept, not
+/// clipped; a grey is returned as it is.
+///
+/// ```
+/// use photocraft_algo::retouch::sponge_oklab_chroma;
+/// assert_eq!(sponge_oklab_chroma([0.5; 3], 0.5), [0.5; 3]);
+/// let out = sponge_oklab_chroma([0.6, 0.02, 0.02], 0.5);
+/// assert!(out[0] < 0.6 && out[1] > 0.02);
+/// ```
+pub fn sponge_oklab_chroma(c: [f32; 3], coverage: f32) -> [f32; 3] {
+    let [r, g, b] = c;
+    let lms = [
+        0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b,
+        0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b,
+        0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b,
+    ]
+    .map(f32::cbrt);
+    let l = 0.210_454_26 * lms[0] + 0.793_617_8 * lms[1] - 0.004_072_047 * lms[2];
+    let a = 1.977_998_5 * lms[0] - 2.428_592_2 * lms[1] + 0.450_593_7 * lms[2];
+    let bb = 0.025_904_037 * lms[0] + 0.782_771_77 * lms[1] - 0.808_675_77 * lms[2];
+    let chroma = a.hypot(bb);
+    if chroma.is_nan() || chroma <= 1e-6 {
+        return c;
+    }
+    let (a, bb) = (a * sponge_chroma_gain(coverage), bb * sponge_chroma_gain(coverage));
+    let lms = [l + 0.396_337_78 * a + 0.215_803_76 * bb, l - 0.105_561_346 * a - 0.063_854_17 * bb, l - 0.089_484_18 * a - 1.291_485_5 * bb].map(|v| v * v * v);
+    [
+        4.076_741_7 * lms[0] - 3.307_711_6 * lms[1] + 0.230_969_93 * lms[2],
+        -1.268_438 * lms[0] + 2.609_757_4 * lms[1] - 0.341_319_4 * lms[2],
+        -0.004_196_086_3 * lms[0] - 0.703_418_6 * lms[1] + 1.707_614_7 * lms[2],
+    ]
+}
+
 /// Compound a reference dab's gain, with closed forms for common spacings.
 #[inline]
 fn sponge_gain(gain: f32, steps: f32) -> f32 {
