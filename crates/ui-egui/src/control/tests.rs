@@ -458,7 +458,7 @@ fn agent_right_click_with_the_zoom_tool_opens_and_runs_the_view_menu() {
 }
 
 /// #11271: an agent's right-click with Space held is the held Hand's: the view menu, whatever the
-/// tool; with ⌘ as well (the held Zoom) it is not.
+/// tool. With ⌘ or ⌥ as well, the held Zoom opens the Zoom's own view menu (#20622).
 #[test]
 fn agent_space_right_click_opens_the_hand_view_menu() {
     for tool in [crate::state::Tool::Move, crate::state::Tool::Brush, crate::state::Tool::RectMarquee, crate::state::Tool::Pen] {
@@ -479,14 +479,21 @@ fn agent_space_right_click_opens_the_hand_view_menu() {
         assert_eq!(app.ui.tool, tool);
         app.ui.canvas_tool_menu = None;
         assert_eq!(pointer(&mut app, click(true, true))["ok"], true, "{tool:?}");
-        // ⌘ still makes it a ⌘/Ctrl+right-click, which lists the layers under the pointer (#307):
-        // the Zoom held by ⌘Space has no menu of its own, so the only menu is the layer list.
-        assert!(matches!(app.ui.canvas_tool_menu.as_ref().map(|m| &m.kind), Some(MenuKind::Layers { .. })), "{tool:?}: ⌘+right-click lists the layers");
+        // The modifier that activates the held Zoom belongs to the shortcut, so it opens the
+        // Zoom's view menu, not the layer list (#20622).
+        let zoom = app.ui.canvas_tool_menu.clone().unwrap_or_else(|| panic!("{tool:?}: the held Zoom opens no menu"));
+        assert_eq!(zoom.kind, MenuKind::View, "{tool:?}: the held Zoom's view menu, not the layer list");
+        assert_eq!(zoom.tool, crate::state::Tool::Zoom, "{tool:?}: the menu is the held Zoom's");
+        assert_eq!(zoom.under, Some(tool), "{tool:?}: held over the selected tool");
+        assert!(crate::canvas_tool_menu::rows(&zoom) == crate::canvas_tool_menu::VIEW_MENU, "{tool:?}: the Zoom's rows");
+        assert_eq!(app.ui.tool, tool, "{tool:?}: the tool is kept");
         app.ui.canvas_tool_menu = None;
-        // ⌥Space holds the Zoom too: no view menu, and not the Move tool's layer list.
+        // ⌥Space holds the Zoom too, and opens the same menu.
         let alt = json!({"space": true, "alt": true, "button": "secondary", "events": [{"kind":"down","x":8,"y":8},{"kind":"up","x":8,"y":8}]});
         assert_eq!(pointer(&mut app, alt)["ok"], true, "{tool:?}");
-        assert!(app.ui.canvas_tool_menu.is_none(), "{tool:?}: ⌥Space opens no menu and doesn't list the layers");
+        let zoom = app.ui.canvas_tool_menu.clone().unwrap_or_else(|| panic!("{tool:?}: Alt+Space opens no menu"));
+        assert_eq!(zoom.kind, MenuKind::View, "{tool:?}: Alt+Space opens the Zoom's view menu");
+        assert_eq!(zoom.tool, crate::state::Tool::Zoom, "{tool:?}: the menu is the held Zoom's");
     }
 }
 
