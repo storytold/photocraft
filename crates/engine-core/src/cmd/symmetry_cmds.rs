@@ -240,7 +240,10 @@ fn last_used(s: &Session) -> std::result::Result<&PaintingSymmetry, String> {
         return Err("a painting symmetry is already on".into());
     }
     let last = st.last_symmetry.as_ref().ok_or("no last used painting symmetry")?;
-    if let Some(source) = last.path_source() {
+    // `"layer"` names whichever layer is active now, not the one the axis was taken from, so it
+    // can't tell whether that path is gone; the axis comes back as it was, as an active one stays
+    // on when another layer is selected.
+    if let Some(source) = last.path_source().filter(|source| *source != "layer") {
         active_path(s, source).map_err(|_| format!("the symmetry path `{source}` is gone"))?;
     }
     Ok(last)

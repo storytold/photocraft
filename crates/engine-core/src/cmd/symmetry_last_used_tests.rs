@@ -85,6 +85,20 @@ fn the_remembered_symmetry_stays_on_its_pixels_through_a_crop() {
 }
 
 #[test]
+fn a_symmetry_from_a_layer_path_comes_back_with_another_layer_selected() {
+    let mut s = session();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [100, 50, 120, 80], "fill": "#ff0000"})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "layer"})).unwrap();
+    let axis = symmetry(&s).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+
+    s.execute("layer.new.layer", json!({})).unwrap();
+    assert!(s.is_enabled(LAST_USED), "the shape layer's path is still there");
+    s.execute(LAST_USED, json!({})).unwrap();
+    assert_eq!(symmetry(&s), Some(axis), "the axis taken from the shape layer comes back");
+}
+
+#[test]
 fn a_path_symmetry_whose_path_is_deleted_has_nothing_to_bring_back() {
     let mut s = session();
     s.execute("path.set", json!({"name": "Path 1", "path": {"subpaths": [{"knots": [[100, 50], [150, 50], [200, 100]]}]}})).unwrap();
