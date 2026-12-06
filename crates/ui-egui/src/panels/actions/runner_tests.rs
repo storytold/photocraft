@@ -1999,6 +1999,26 @@ fn a_paused_playback_keeps_its_automation_gate_when_the_dialog_is_confirmed() {
     assert!(app.ui.status.contains("select.all denied"), "{}", app.ui.status);
 }
 
+/// A shortcut-played action that fails on Exposure keeps its "Step N (id) failed" status line (the played action's
+/// status is not translated a second time on the shortcut path).
+#[test]
+fn a_shortcut_played_action_failing_on_exposure_keeps_its_step_line() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 8, "height": 8, "mode": "cmyk", "depth": 8, "background": "white"})).unwrap();
+    add_action(&mut app, new_action("Expose", vec![("image.adjustments.exposure".into(), json!({"exposure": -1}))]));
+    assign_shortcut(&mut app, "Expose", "F9").unwrap();
+    let ctx = app.ctx().clone();
+    let catalog = "\tExposure needs an RGB or Grayscale document (this one is {mode})\tL'exposition exige un document RVB (celui-ci est {mode})\n";
+    let cases = [
+        (crate::i18n::Lang::EN, "Exposure needs an RGB or Grayscale document (this one is CMYK Color)"),
+        (crate::i18n::fixture_lang("fr", catalog), "L'exposition exige un document RVB (celui-ci est CMYK Color)"),
+    ];
+    for (lang, expected) in cases {
+        crate::i18n::with_language(lang, || crate::shortcut_dispatch::dispatch(&mut app, &ctx, &shortcut_id("Expose")));
+        assert_eq!(app.ui.status, format!("Step 1 (image.adjustments.exposure) failed: {expected}"));
+    }
+}
+
 /// A shortcut-played action that fails on Global Light keeps its "Step N (id) failed" status line (the played
 /// action's status is not translated a second time on the shortcut path).
 #[test]

@@ -61,6 +61,8 @@ pub mod edit_cmds;
 pub mod edit_menu_cmds;
 mod enabled;
 pub mod export_preset_cmds;
+#[cfg(test)]
+mod exposure_mode_refusal_tests;
 pub mod exr_cmds;
 pub mod extra_cmds;
 pub mod file_cmds;

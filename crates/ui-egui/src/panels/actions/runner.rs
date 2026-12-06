@@ -783,7 +783,7 @@ fn step_error(error: &str) -> std::borrow::Cow<'_, str> {
         )
         .into();
     }
-    // The refusals the status bar spells out (Global Light's Background-only reason, #14681).
+    // Translate recognized command refusals without changing the action step prefix.
     crate::app::translated_refusal(error).map_or(error.into(), Into::into)
 }
 

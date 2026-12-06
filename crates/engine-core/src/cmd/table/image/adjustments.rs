@@ -133,6 +133,7 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: match kind {
                 "brightnessContrast" => crate::adjust_cmds::brightness_contrast_enabled,
                 "channelMixer" => crate::adjust_cmds::channel_mixer_target_enabled,
+                "exposure" => crate::adjust_cmds::exposure_enabled,
                 _ => crate::adjust_cmds::has_adjustable,
             },
             run: |s, p| {
