@@ -617,7 +617,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     // Clicking a preset with a Gradient Fill layer selected changes that layer (Photoshop).
     if apply && let Some(id) = active_gradient_fill(s) {
         let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
-        s.edit("Change Gradient Fill", |doc, _| {
+        s.edit("Apply gradient fill preset", |doc, _| {
             let mode = doc.mode;
             if let Some(l) = doc.layer_mut(id)
                 && let LayerContent::Fill(Fill::Gradient { stops, opacity_stops, midpoints, interpolation, .. }) = &mut l.content

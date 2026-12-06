@@ -388,6 +388,106 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "layer": id.0 }))
 }
 
+const EDIT_HISTORY: &str = "Edit Gradient Fill";
+
+fn effective_opacity(stops: &[(f32, f32)]) -> &[(f32, f32)] {
+    if stops.is_empty() { &[(0.0, 1.0), (1.0, 1.0)] } else { stops }
+}
+
+/// Compare editor-visible values, including the implicit midpoint/opacity defaults. Kept
+/// source stops change when rebaked; their method and smoothness remain separate properties.
+fn equivalent_history_view(mut before: Fill, mut after: Fill) -> bool {
+    let (
+        Fill::Gradient { stops: a, midpoints: am, opacity_stops: ao, interpolation: ai, .. },
+        Fill::Gradient { stops: b, midpoints: bm, opacity_stops: bo, interpolation: bi, .. },
+    ) = (&mut before, &mut after)
+    else {
+        return false;
+    };
+    let segments = a.len().max(b.len()).saturating_sub(1);
+    if (0..segments).any(|i| am.get(i).copied().unwrap_or(0.5) != bm.get(i).copied().unwrap_or(0.5))
+        || effective_opacity(ao) != effective_opacity(bo)
+        || ai.as_ref().map(|v| (v.method.as_str(), v.smoothness)) != bi.as_ref().map(|v| (v.method.as_str(), v.smoothness))
+    {
+        return false;
+    }
+    am.clear();
+    bm.clear();
+    ao.clear();
+    bo.clear();
+    *ai = None;
+    *bi = None;
+    before == after
+}
+
+/// A single actual property change gets a descriptive name even when a Properties commit
+/// carries unchanged stop arrays/defaults. Multiple changes and other gestures keep the generic name.
+fn edit_history_label(before: &Fill, after: &Fill, radial_only: Option<&Fill>) -> &'static str {
+    let mut before = source_view(before);
+    let after = source_view(after);
+    let (Fill::Gradient { style: old_style, reverse: old_reverse, .. }, Fill::Gradient { style: new_style, reverse: new_reverse, .. }) = (&before, &after)
+    else {
+        return EDIT_HISTORY;
+    };
+    if old_style != new_style {
+        return if *new_style == GradientStyle::Radial && radial_only.is_some_and(|expected| equivalent_history_view(source_view(expected), after)) {
+            "Change gradient fill style"
+        } else {
+            EDIT_HISTORY
+        };
+    }
+    if old_reverse != new_reverse {
+        let enabled = *new_reverse;
+        if let Fill::Gradient { reverse, .. } = &mut before {
+            *reverse = enabled;
+        }
+        return if equivalent_history_view(before, after) {
+            if enabled { "Enable gradient fill reversal" } else { "Disable gradient fill reversal" }
+        } else {
+            EDIT_HISTORY
+        };
+    }
+    stop_history_label(before, after)
+}
+
+fn stop_history_label(mut before: Fill, mut after: Fill) -> &'static str {
+    let (Fill::Gradient { stops: old_stops, opacity_stops: old_opacity, .. }, Fill::Gradient { stops: new_stops, opacity_stops: new_opacity, .. }) =
+        (&before, &after)
+    else {
+        return EDIT_HISTORY;
+    };
+    if old_stops != new_stops {
+        if old_stops.len() == new_stops.len() && old_stops.iter().zip(new_stops).all(|(a, b)| a.0 == b.0) {
+            let mut changed = old_stops.iter().zip(new_stops).enumerate().filter(|(_, (a, b))| a.1 != b.1);
+            let first = changed.next().map(|(i, (_, b))| (i, b.1));
+            if changed.next().is_none()
+                && let Some((i, color)) = first
+                && let Fill::Gradient { stops, .. } = &mut before
+                && let Some(stop) = stops.get_mut(i)
+            {
+                stop.1 = color;
+                if equivalent_history_view(before, after) {
+                    return "Change gradient stop color";
+                }
+            }
+        }
+        return EDIT_HISTORY;
+    }
+    let (a, b) = (effective_opacity(old_opacity), effective_opacity(new_opacity));
+    if a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0) && a.iter().zip(b).filter(|(a, b)| a.1 != b.1).take(2).count() == 1 {
+        if let Fill::Gradient { opacity_stops, .. } = &mut before {
+            opacity_stops.clear();
+        }
+        if let Fill::Gradient { opacity_stops, .. } = &mut after {
+            opacity_stops.clear();
+        }
+        if equivalent_history_view(before, after) {
+            return "Change gradient stop opacity";
+        }
+    }
+    EDIT_HISTORY
+}
+
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let gesture = Gesture::of(SET, p)?;
@@ -400,14 +500,25 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let new = apply_set(&layer, &fill, canvas, p, fg, bg)?;
     // A midpoint's drag records a state even where it leaves the gradient as it was (#17495).
     if new != fill || gesture == Some(Gesture::ChangeColorSpread) {
-        replace_fill(s, id, gesture.map_or("Edit Gradient Fill", Gesture::label), new)?;
+        let label = if let Some(gesture) = gesture {
+            gesture.label()
+        } else {
+            // A style change preserves the placed handles, which also changes stored geometry.
+            let radial_only = if style_param(SET, p)? == Some(GradientStyle::Radial) {
+                apply_set(&layer, &fill, canvas, &json!({"style":"radial"}), fg, bg).ok()
+            } else {
+                None
+            };
+            edit_history_label(&fill, &new, radial_only.as_ref())
+        };
+        replace_fill(s, id, label, new)?;
     }
     describe(s, id)
 }
 
 /// The canvas gesture an edit of a gradient fill was made by, the `gesture` param of [`SET`] and [`STOP`]: the
-/// History state takes its name. A call without it, from the Properties panel or the control channel, records
-/// "Edit Gradient Fill" (#17495).
+/// History state takes its name. Without an explicit gesture, Properties panel and control-channel calls
+/// derive a property label from the changed values, falling back to "Edit Gradient Fill".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gesture {
     MoveEndpoint,
@@ -648,7 +759,8 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let (fill, _) = gradient_of(s, id, STOP)?;
     let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
     if new != fill {
-        replace_fill(s, id, gesture.map_or("Edit Gradient Fill", Gesture::label), new)?;
+        let label = gesture.map_or_else(|| edit_history_label(&fill, &new, None), Gesture::label);
+        replace_fill(s, id, label, new)?;
     }
     describe(s, id)
 }
@@ -759,6 +871,10 @@ mod gradient_fill_method_tests;
 #[cfg(test)]
 #[path = "gradient_fill_mode_refusal_tests.rs"]
 mod gradient_fill_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_history_names_tests.rs"]
+mod gradient_fill_history_names_tests;
 
 #[cfg(test)]
 #[path = "gradient_fill_fg_bg_stops_tests.rs"]

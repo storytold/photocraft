@@ -36,6 +36,8 @@ mod canvas_stop_picker_title_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
+mod gradient_fill_history_names_tests;
+#[cfg(test)]
 mod live_overlay_tests;
 #[cfg(test)]
 mod right_click_during_drag_tests;
