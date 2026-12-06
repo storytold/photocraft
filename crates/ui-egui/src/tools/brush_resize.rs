@@ -48,9 +48,9 @@ pub(crate) struct PaintResize {
     opacity_changed: bool,
 }
 
-/// Tools that have a brush the gesture can resize: every painting tool, and Quick Selection.
+/// Tools that have a brush the gesture can resize: every painting tool, Quick Selection and the Selection Brush.
 fn brushlike(tool: Tool) -> bool {
-    tool.is_brushlike() || tool == Tool::QuickSelection
+    tool.is_brushlike() || matches!(tool, Tool::QuickSelection | Tool::SelectionBrush)
 }
 
 /// Tools the gesture resizes. The Eraser's Block mode has no size or hardness to change (#17696).
