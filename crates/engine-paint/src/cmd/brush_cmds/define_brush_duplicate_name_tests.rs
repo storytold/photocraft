@@ -110,4 +110,15 @@ fn unnamed_update_targets_the_newest_duplicate() {
     assert_eq!(presets.len(), 2);
     assert!((presets[0].brush.spacing - 0.77).abs() >= f32::EPSILON);
     assert!((presets[1].brush.spacing - 0.77).abs() < f32::EPSILON);
+
+    s.execute("tools.setBrush", json!({"preset": "duplicate"})).unwrap();
+    s.execute("brush.presets.update", json!({"brush": {"spacing": 0.25}})).unwrap();
+    let mut matches = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case("duplicate"));
+    assert!((matches.next().unwrap().brush.spacing - 0.25).abs() < f32::EPSILON);
+    assert!((matches.next().unwrap().brush.spacing - 0.77).abs() < f32::EPSILON);
+
+    s.execute("brush.presets.move", json!({"name": "Duplicate", "group": "Moved"})).unwrap();
+    s.execute("brush.presets.update", json!({"brush": {"spacing": 0.3}})).unwrap();
+    let moved = s.tools.presets.iter().find(|p| p.group == "Moved").unwrap();
+    assert!((moved.brush.spacing - 0.3).abs() < f32::EPSILON);
 }

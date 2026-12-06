@@ -101,6 +101,23 @@ fn tip_decoder_rejects_garbage() {
 }
 
 #[test]
+fn duplicate_names_keep_their_factory_entry_and_panel_order_after_restart() {
+    let dir = TempDir::new("duplicate-order");
+    let (mut s, _) = session(&dir);
+    let name = s.tools.presets[0].name.clone();
+    let library = Arc::make_mut(&mut *s.tools.presets);
+    library.push(sampled("Marker", "G1", tip8(2, 2, 1)));
+    library.push(sampled(&name, "G2", tip8(2, 2, 2)));
+    library.push(sampled(&name, "G1", tip8(2, 2, 3)));
+    library.push(sampled(&name, "G2", tip8(2, 2, 4)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let (reopened, warnings) = session(&dir);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(reopened.tools.presets.as_slice(), s.tools.presets.as_slice());
+}
+
+#[test]
 fn group_with_sampled_8_and_16_bit_tips_round_trips() {
     let dir = TempDir::new("roundtrip");
     let (mut s, w) = session(&dir);

@@ -48,7 +48,7 @@
 //! A failed migration leaves the legacy library usable and retries at the next startup.
 
 use crate::actions_cmds::ActionsExt;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -345,6 +345,30 @@ struct IndexFile {
     hidden_builtins: Vec<String>,
     /// Every preset's name in library (panel) order; empty when it is the default order.
     order: Vec<String>,
+    /// Disambiguates repeated names by their group and occurrence within its file.
+    /// A missing group identifies a factory preset.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    entry_order: Vec<(String, Option<String>)>,
+}
+
+fn entry_key(p: &BrushPreset) -> (String, Option<String>) {
+    (p.name.to_ascii_lowercase(), (!p.builtin).then(|| p.group.clone()))
+}
+
+fn restore_entry_order(presets: &mut Arc<Vec<BrushPreset>>, order: &[(String, Option<String>)]) {
+    let mut positions = HashMap::<_, VecDeque<usize>>::new();
+    for (i, key) in order.iter().enumerate() {
+        positions.entry(key).or_default().push_back(i);
+    }
+    let mut ranked: Vec<_> = Arc::unwrap_or_clone(std::mem::take(presets))
+        .into_iter()
+        .map(|p| {
+            let rank = positions.get_mut(&entry_key(&p)).and_then(VecDeque::pop_front).unwrap_or(usize::MAX);
+            (rank, p)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    *presets = Arc::new(ranked.into_iter().map(|(_, p)| p).collect());
 }
 
 /// The group's file name: a readable, sanitised prefix plus a hash of the exact name, so
@@ -980,8 +1004,12 @@ impl PresetStore {
             .is_some()
         };
         let order = if builtins_in_order && order == default_order { Vec::new() } else { order };
-        let want = IndexFile { version: 1, groups, hidden_builtins: hidden, order };
-        let same = self.index.as_ref().is_some_and(|i| i.groups == want.groups && i.hidden_builtins == want.hidden_builtins && i.order == want.order);
+        let mut names = HashSet::new();
+        let entry_order = if presets.iter().any(|p| !names.insert(p.name.to_ascii_lowercase())) { presets.iter().map(entry_key).collect() } else { Vec::new() };
+        let want = IndexFile { version: 1, groups, hidden_builtins: hidden, order, entry_order };
+        let same = self.index.as_ref().is_some_and(|i| {
+            i.groups == want.groups && i.hidden_builtins == want.hidden_builtins && i.order == want.order && i.entry_order == want.entry_order
+        });
         if !same {
             let empty = want.groups.is_empty() && want.hidden_builtins.is_empty() && want.order.is_empty();
             let r = if empty && self.index.is_none() {
@@ -1186,10 +1214,14 @@ impl PresetStoreExt for Session {
         if self.tools.presets.iter().any(hide) {
             std::sync::Arc::make_mut(&mut *self.tools.presets).retain(|p| !hide(p));
         }
+        let entry_order = store.index.as_ref().map(|index| index.entry_order.as_slice()).unwrap_or_default();
+        let kept_factory: HashSet<_> = entry_order.iter().filter(|(_, group)| group.is_none()).map(|(name, _)| name.as_str()).collect();
         for p in presets {
             let found = self.tools.presets.iter().position(|x| x.name.eq_ignore_ascii_case(&p.name));
             match found {
-                Some(i) if self.tools.presets[i].builtin && self.tools.presets[i] != p => std::sync::Arc::make_mut(&mut *self.tools.presets)[i] = p,
+                Some(i) if self.tools.presets[i].builtin && !kept_factory.contains(p.name.to_ascii_lowercase().as_str()) && self.tools.presets[i] != p => {
+                    std::sync::Arc::make_mut(&mut *self.tools.presets)[i] = p
+                }
                 Some(_) if !p.builtin => {
                     // User presets may intentionally share a name. Preserve each saved entry;
                     // only a builtin is reconciled with its factory entry above.
@@ -1200,7 +1232,9 @@ impl PresetStoreExt for Session {
             }
         }
         // The saved panel order (stable: presets it doesn't name keep their order, at the end).
-        if !order.is_empty() {
+        if !entry_order.is_empty() {
+            restore_entry_order(&mut self.tools.presets, entry_order);
+        } else if !order.is_empty() {
             let pos: HashMap<String, usize> = order.iter().enumerate().map(|(i, n)| (n.to_lowercase(), i)).collect();
             let key = |p: &BrushPreset| pos.get(&p.name.to_lowercase()).copied().unwrap_or(usize::MAX);
             if !self.tools.presets.iter().map(key).is_sorted() {

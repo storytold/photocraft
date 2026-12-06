@@ -361,6 +361,8 @@ pub struct ToolState {
     /// preset stays "the current brush" so `brush.presets.update` can overwrite it); cleared when
     /// the brush is reset or the preset is gone.
     pub current_preset: Option<String>,
+    /// Which case-insensitive name match was picked. Name-based commands pick the first.
+    pub current_preset_occurrence: usize,
     /// Bumped whenever `brush` or `current_preset` changes ([`ToolState::brush_changed`]). The
     /// last-brush persistence watches it instead of comparing the brush itself, so an unchanged
     /// brush costs a counter compare per frame, not a clone and serialise.
@@ -497,6 +499,7 @@ impl Default for ToolState {
             mixer: Default::default(),
             brush_gesture: None,
             current_preset: None,
+            current_preset_occurrence: 0,
             brush_rev: 0,
             brush_saved_rev: 0,
             mask_targeted: false,

@@ -157,23 +157,23 @@ pub(super) fn preset_manager(s: &mut Session, p: &Value) -> Result<Value> {
             match kind.as_str() {
                 // Same rules as Brush Settings: no duplicate names (case-insensitive), the current
                 // preset follows, a renamed built-in is the user's preset now (and persists as one).
-                "brushes" => crate::brush_preset_cmds::rename_at(s, i, &new, cmd)?,
+                "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| crate::brush_preset_cmds::rename_at(s, i, &new, cmd))?,
                 "patterns" => s.patterns.items[i].name = new,
                 _ => s.edit_state.custom_shapes[i].name = new,
             }
         }
         "delete" => match kind.as_str() {
-            "brushes" => {
+            "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| {
                 let gone = std::sync::Arc::make_mut(&mut *s.tools.presets).remove(i);
                 crate::preset_store::forget_deleted_preset(s, &gone.name);
-            }
+            }),
             "patterns" => drop(s.patterns.items.remove(i)),
             _ => drop(s.edit_state.custom_shapes.remove(i)),
         },
         "move" => {
             let to = p.get("to").and_then(Value::as_u64).ok_or_else(|| bad(cmd, "missing `to`"))? as usize;
             match kind.as_str() {
-                "brushes" => crate::move_item(std::sync::Arc::make_mut(&mut *s.tools.presets), i, to),
+                "brushes" => crate::brush_preset_cmds::preserve_selection(s, |s| crate::move_item(std::sync::Arc::make_mut(&mut *s.tools.presets), i, to)),
                 "patterns" => crate::move_item(&mut s.patterns.items, i, to),
                 _ => crate::move_item(&mut s.edit_state.custom_shapes, i, to),
             };

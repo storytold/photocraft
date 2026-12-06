@@ -1025,6 +1025,7 @@ fn presets_save(s: &mut Session, p: &Value) -> Result<Value> {
     upsert(s, BrushPreset { name: name.clone(), brush, builtin: false, group: String::new(), folder: Vec::new(), captures });
     // The saved brush is the current brush now (Photoshop selects the brush it just saved).
     s.tools.current_preset = Some(name.clone());
+    s.tools.current_preset_occurrence = 0;
     s.tools.brush_changed();
     Ok(json!({ "name": name, "count": s.tools.presets.len() }))
 }
@@ -1056,16 +1057,12 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         Some(patch) => merge_brush(&s.tools.brush, patch, cmd)?,
         None => (*s.tools.brush).clone(),
     };
-    let presets = std::sync::Arc::make_mut(&mut *s.tools.presets);
-    let index = if explicit_name {
-        presets.iter().position(|x| x.name.eq_ignore_ascii_case(&name))
-    } else {
-        // A duplicate defined from the current brush is the last matching entry. Keep unnamed
-        // updates attached to that newly-defined preset instead of overwriting an older one.
-        presets.iter().rposition(|x| x.name.eq_ignore_ascii_case(&name))
-    }
-    .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))?;
-    let pr = presets.get_mut(index).ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))?;
+    let occurrence = if explicit_name { 0 } else { s.tools.current_preset_occurrence };
+    let pr = std::sync::Arc::make_mut(&mut *s.tools.presets)
+        .iter_mut()
+        .filter(|x| x.name.eq_ignore_ascii_case(&name))
+        .nth(occurrence)
+        .ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))?;
     pr.brush = brush;
     pr.builtin = false;
     let (name, group) = (pr.name.clone(), pr.group.clone());
@@ -1083,6 +1080,7 @@ fn presets_set_current(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, format!("no brush preset named `{name}`")));
     }
     s.tools.current_preset = Some(name.clone());
+    s.tools.current_preset_occurrence = 0;
     s.tools.brush_changed();
     Ok(json!({ "name": name }))
 }
@@ -1198,6 +1196,7 @@ fn define_from_selection_with_renderer(
     }
     let (brush, tw, th) = sampled_brush(cmd, &v, w, h)?;
     // Defining a tip adds a preset, even when its name already exists.
+    s.tools.current_preset_occurrence = s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(&name)).count();
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(BrushPreset {
         name: name.clone(),
         brush: brush.clone(),
@@ -1255,6 +1254,7 @@ pub(crate) fn set_brush(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.current_preset = None;
     } else if let Some(name) = picked {
         s.tools.current_preset = Some(name);
+        s.tools.current_preset_occurrence = 0;
         // A preset saved with Include Color brings its colour as the foreground (Photoshop).
         if let Some(c) = picked_color {
             s.tools.foreground = c;
@@ -1301,7 +1301,11 @@ pub fn remember_brush(s: &mut Session) {
 /// bitmap. `None` while a sampled bitmap too big to embed is current (only before the store
 /// externalizes it; see [`ref_tip`]), so the previous remembered brush stands.
 fn remembered_brush(s: &Session) -> Option<Value> {
-    Some(json!({ "preset": s.tools.current_preset.clone(), "brush": remembered_settings(&s.tools.brush)? }))
+    let mut value = json!({ "preset": s.tools.current_preset.clone(), "brush": remembered_settings(&s.tools.brush)? });
+    if s.tools.current_preset.is_some() && s.tools.current_preset_occurrence != 0 {
+        value["presetOccurrence"] = json!(s.tools.current_preset_occurrence);
+    }
+    Some(value)
 }
 
 /// A brush as JSON for the preferences (the last brush, each painting tool's own brush): its
@@ -1343,6 +1347,7 @@ pub fn restore_brush(s: &mut Session) {
     let Some(b) = v.get("brush").and_then(|b| restored_settings(s, b)) else { return };
     *s.tools.brush = b;
     s.tools.current_preset = v.get("preset").and_then(Value::as_str).map(str::to_string);
+    s.tools.current_preset_occurrence = v.get("presetOccurrence").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or_default();
     // What was just restored is exactly what the preferences hold: nothing new to write.
     s.tools.brush_saved_rev = s.tools.brush_rev;
 }

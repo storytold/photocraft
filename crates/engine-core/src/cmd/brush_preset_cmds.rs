@@ -86,6 +86,31 @@ fn index_of(presets: &[BrushPreset], name: &str) -> Option<usize> {
     presets.iter().position(|x| x.name.eq_ignore_ascii_case(name))
 }
 
+/// A library edit can move, rename, or remove one of several equal names. Each tip's
+/// tracked source survives these operations. Capture it after making the library unique
+/// because cloning the library gives the cloned tips fresh sources.
+pub(crate) fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
+    let Some(name) = s.tools.current_preset.as_deref() else { return edit(s) };
+    if s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(1).is_none() {
+        return edit(s);
+    }
+    let occurrence = s.tools.current_preset_occurrence;
+    let source =
+        std::sync::Arc::make_mut(&mut *s.tools.presets).iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(occurrence).map(|p| p.brush.tip.source());
+    let result = edit(s);
+    let picked = source.and_then(|id| s.tools.presets.iter().position(|p| p.brush.tip.source() == id));
+    let (name, occurrence) = picked.map_or((None, 0), |i| {
+        let name = &s.tools.presets[i].name;
+        (Some(name.clone()), s.tools.presets[..i].iter().filter(|p| p.name.eq_ignore_ascii_case(name)).count())
+    });
+    if s.tools.current_preset != name || s.tools.current_preset_occurrence != occurrence {
+        s.tools.current_preset = name;
+        s.tools.current_preset_occurrence = occurrence;
+        s.tools.brush_changed();
+    }
+    result
+}
+
 fn find(s: &Session, p: &Value, k: &str, cmd: &str) -> Result<usize> {
     let name = text(p, k, cmd)?;
     index_of(&s.tools.presets, &name).ok_or_else(|| bad(cmd, format!("no brush preset named `{name}`")))
@@ -110,7 +135,7 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "brush.presets.rename";
     let i = find(s, p, "name", cmd)?;
     let new = text(p, "newName", cmd)?;
-    rename_at(s, i, &new, cmd)?;
+    preserve_selection(s, |s| rename_at(s, i, &new, cmd))?;
     Ok(json!({ "name": new }))
 }
 
@@ -463,13 +488,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "brush.presets.move",
             "Move Brush",
             r##"{"name":string,"group":string?=its group ("" = ungrouped),"folder":[name]? (nested folder names in the group, outermost first; [] = the group itself)=before's folder, else its own if it stays in its group, else [],"before":name? (preset to land before, in that folder) | "index":n? (position in the group)=end of the folder} → {name, group, folder, index}"##,
-            move_preset
+            |s, p| preserve_selection(s, |s| move_preset(s, p))
         ),
         spec!(
             "brush.presets.moveGroup",
             "Move Brush Group",
             r##"{"group":string,"folder":[name]? (move this nested folder instead),"into":{"group":string?,"folder":[name]?}? (move it inside that folder of that group, [] = directly in the group; no group = out to the top level as a group of its own; the folder keeps its content),"before":group? (or sibling folder name, in its new place with `into`) | "index":n? (group or sibling folder position, without `into`)=end} → {group, folder?, index}"##,
-            move_group
+            |s, p| preserve_selection(s, |s| move_group(s, p))
         ),
         spec!(
             "brush.presets.renameGroup",
@@ -481,7 +506,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "brush.presets.deleteGroup",
             "Delete Brush Group",
             r##"{"group":string,"folder":[name]? (delete this nested folder instead)} → {deleted, count}"##,
-            delete_group
+            |s, p| preserve_selection(s, |s| delete_group(s, p))
         ),
     ]
 }
