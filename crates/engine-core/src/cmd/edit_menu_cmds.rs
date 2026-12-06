@@ -387,7 +387,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Find and Replace Text…",
             ["Edit"],
             None,
-            r##"{"find":text,"replace":text,"action":"changeAll|find|change|changeFind","caseSensitive":bool=false,"wholeWord":bool=false,"ignoreAccents":bool=false,"forward":bool=true,"allLayers":bool=true}"##,
+            r##"{"find":text,"replace":text,"action":"changeAll|find|change|changeFind","caseSensitive":bool=false,"wholeWord":bool=false,"ignoreAccents":bool=false,"forward":bool=true,"allLayers":bool=true,"caret":n?,"anchor":n?}"##,
             can_find_replace,
             find_replace
         ),

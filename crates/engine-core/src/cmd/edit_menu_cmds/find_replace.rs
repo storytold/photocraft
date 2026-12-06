@@ -12,6 +12,36 @@ mod hidden_tests;
 /// per session, so all its replacements share one state.
 const HISTORY_NAME: &str = "Find Replace";
 
+/// In text-edit mode the replacements join the typing session's state (#14670).
+const TYPE_EDIT_NAME: &str = "Edit Type Layer";
+
+/// Text-edit mode (#14670): the window was opened while a type layer is edited. The search covers that layer alone
+/// and starts at the caret. `from..to` is the selection the caret ends, in bytes.
+struct TypeEdit {
+    layer: LayerId,
+    from: usize,
+    to: usize,
+}
+
+/// The `caret` (and `anchor`) params, character indices into the `layer`'s text: `None` outside text-edit mode.
+fn type_edit(s: &Session, p: &Value) -> Result<Option<TypeEdit>> {
+    let cmd = "edit.findAndReplaceText";
+    let Some(caret) = p.get("caret") else {
+        return if p.get("anchor").is_some() { Err(bad(cmd, "`anchor` needs `caret`")) } else { Ok(None) };
+    };
+    let index = |key: &str, v: &Value| v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, format!("`{key}` must be a character index")));
+    let caret = index("caret", caret)?;
+    let anchor = p.get("anchor").map(|v| index("anchor", v)).transpose()?.unwrap_or(caret);
+    let layer = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    let text = text_of(doc, layer).ok_or_else(|| bad(cmd, "the `layer` of a `caret` is not a type layer"))?;
+    let byte = |key: &str, chars: usize| {
+        text.char_indices().map(|(i, _)| i).chain([text.len()]).nth(chars).ok_or_else(|| bad(cmd, format!("`{key}` {chars} is past the end of the text")))
+    };
+    let (anchor, caret) = (byte("anchor", anchor)?, byte("caret", caret)?);
+    Ok(Some(TypeEdit { layer, from: anchor.min(caret), to: anchor.max(caret) }))
+}
+
 /// Byte ranges of `find` in `text` (case-insensitive unless `case`; whole words only with `whole`).
 pub fn find_matches(text: &str, find: &str, case: bool, whole: bool) -> Vec<(usize, usize)> {
     find_matches_with(text, find, case, whole, false)
@@ -158,7 +188,8 @@ impl<'a> Query<'a> {
             whole: bool_or(params, "wholeWord", false),
             accents: bool_or(params, "ignoreAccents", false),
             forward: bool_or(params, "forward", true),
-            all_layers: bool_or(params, "allLayers", true),
+            // Text-edit mode searches the edited layer alone (#14670).
+            all_layers: bool_or(params, "allLayers", true) && params.get("caret").is_none(),
         })
     }
 
@@ -242,15 +273,19 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.findAndReplaceText";
     let find = p.get("find").and_then(Value::as_str).filter(|f| !f.is_empty()).ok_or_else(|| bad(cmd, "missing `find`"))?.to_string();
     let replace = str_or(p, "replace", "").to_string();
+    let edit = type_edit(s, p)?;
     let (case, whole, forward, all_layers) =
-        (bool_or(p, "caseSensitive", false), bool_or(p, "wholeWord", false), bool_or(p, "forward", true), bool_or(p, "allLayers", true));
+        (bool_or(p, "caseSensitive", false), bool_or(p, "wholeWord", false), bool_or(p, "forward", true), bool_or(p, "allLayers", true) && edit.is_none());
     let accents = bool_or(p, "ignoreAccents", false);
     let matches = |text: &str| find_matches_with(text, &find, case, whole, accents);
+    let history = if edit.is_some() { TYPE_EDIT_NAME } else { HISTORY_NAME };
     let action = str_or(p, "action", "changeAll").to_string();
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let active_layer = st.active_layer;
     let mut layers = type_layers(&st.doc);
-    if !all_layers {
+    if let Some(edit) = &edit {
+        layers.retain(|id| *id == edit.layer);
+    } else if !all_layers {
         let active = layer_param(s, p).ok();
         layers.retain(|id| Some(*id) == active);
     }
@@ -271,7 +306,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 s.edit_state.find_start = None;
                 return Ok(json!({"count": 0, "layers": 0}));
             }
-            s.edit(HISTORY_NAME, |doc, _| {
+            s.edit(history, |doc, _| {
                 let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
                 for (id, matches) in &plan {
                     if let Some(LayerContent::Text(t)) = doc.layer_mut(*id).map(|l| &mut l.content) {
@@ -310,7 +345,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 && text_of(&doc, id).is_some_and(|t| matches(&t).contains(&(a, b)))
             {
                 crate::type_cmds::check_text_unlocked(&doc, id)?;
-                s.edit(HISTORY_NAME, |doc, _| {
+                s.edit(history, |doc, _| {
                     let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
                     if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
                         crate::type_cmds::replace_text(t, a, b, &replace);
@@ -341,15 +376,27 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
             if action == "change" {
                 return Ok(json!({"changed": null}));
             }
-            // Find the next match after the cursor (upward, wrapping once, stopping before the start layer).
             let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
             let cursor = s.edit_state.find_cursor.as_ref().map(|c| (c.layer, c.start, c.end));
-            if !layers.is_empty() {
+            let hit = if let Some(edit) = edit.as_ref().filter(|edit| layers.contains(&edit.layer)) {
+                // Text-edit mode (#14670): the edited layer from the caret, or from the change just made, without wrapping.
+                let (a, b) = match (changed, cursor) {
+                    (Some(_), Some((_, a, b))) => (a, b),
+                    _ => (edit.from, edit.to),
+                };
+                text_of(&doc, edit.layer).and_then(|text| {
+                    let ms = matches(&text);
+                    let next = if forward { ms.into_iter().find(|m| m.0 >= b) } else { ms.into_iter().rev().find(|m| m.1 <= a) };
+                    next.map(|m| (edit.layer, m, text, edit.layer))
+                })
+            } else if edit.is_none() && !layers.is_empty() {
+                // Find the next match after the cursor (upward, wrapping once, stopping before the start layer).
                 let start = cursor.and_then(|(id, _, _)| layers.iter().position(|l| *l == id)).unwrap_or_else(|| start_index(&doc, &layers, active_layer));
                 let origin = match cursor {
                     Some(_) => s.edit_state.find_start.filter(|o| layers.contains(o)).unwrap_or(layers[start]),
                     None => layers[start],
                 };
+                let mut hit = None;
                 for k in 0..layers.len() {
                     let Some(&id) = layers.get((start + k) % layers.len()) else { break };
                     if k > 0 && id == origin {
@@ -357,7 +404,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     let Some(text) = text_of(&doc, id) else { continue };
                     let ms = matches(&text);
-                    let hit = match (k, cursor) {
+                    let next = match (k, cursor) {
                         (0, Some((cid, a, b))) if cid == id => {
                             if forward {
                                 ms.into_iter().find(|m| m.0 >= b)
@@ -373,25 +420,24 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                             }
                         }
                     };
-                    if let Some((a, b)) = hit {
-                        s.edit_state.find_cursor = Some(FindCursor {
-                            layer: id,
-                            start: a,
-                            end: b,
-                            find,
-                            case_sensitive: case,
-                            whole_word: whole,
-                            ignore_accents: accents,
-                            forward,
-                            all_layers,
-                        });
-                        s.edit_state.find_start = Some(origin);
-                        let _ = s.select_layer(id);
-                        return Ok(
-                            json!({"found": {"layer": id.0, "start": a, "end": b, "text": &text[a..b]}, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b}))}),
-                        );
+                    if let Some(m) = next {
+                        hit = Some((id, m, text, origin));
+                        break;
                     }
                 }
+                hit
+            } else {
+                None
+            };
+            if let Some((id, (a, b), text, origin)) = hit {
+                s.edit_state.find_cursor =
+                    Some(FindCursor { layer: id, start: a, end: b, find, case_sensitive: case, whole_word: whole, ignore_accents: accents, forward, all_layers });
+                s.edit_state.find_start = Some(origin);
+                // In text-edit mode the edited layer is the active one already.
+                if edit.is_none() {
+                    let _ = s.select_layer(id);
+                }
+                return Ok(json!({"found": {"layer": id.0, "start": a, "end": b, "text": &text[a..b]}, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b}))}));
             }
             s.edit_state.find_cursor = None;
             s.edit_state.find_start = None;
@@ -404,3 +450,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 #[path = "find_replace_enabled_tests.rs"]
 mod enabled_tests;
+
+#[cfg(test)]
+#[path = "find_replace_edit_mode_tests.rs"]
+mod edit_mode_tests;

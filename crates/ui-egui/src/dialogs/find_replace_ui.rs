@@ -4,7 +4,7 @@ use craft::behavior::DocKey;
 use craft::ui::contract::{Bind, EditResponse, Props as _, Show as _};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::text::TextField;
-use photocraft_doc::{DocId, LayerId};
+use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_engine::edit_menu_cmds::{BlockedTextLayer, FindCursor, FindReplaceWarning, find_replace_warning};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -86,6 +86,8 @@ struct CanvasMatch {
     session: String,
     anchor: usize,
     caret: usize,
+    /// The match is selected inside the user's own type edit (#14670), which the window must not end.
+    in_edit: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -206,7 +208,16 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 fn owns_edit(app: &PhotocraftApp, window: &Open) -> bool {
-    window.canvas_match.as_ref().zip(app.ui.text_edit.as_ref()).is_some_and(|(m, edit)| m.session == edit.session)
+    window.canvas_match.as_ref().zip(app.ui.text_edit.as_ref()).is_some_and(|(m, edit)| m.session == edit.session && !m.in_edit)
+}
+
+/// Text-edit mode (#14670): a type layer of the window's document is being edited, and not by the window showing a
+/// match. The search then covers that layer alone, starts at its caret and joins its session. A Type Mask session
+/// is not measured and keeps today's search.
+fn type_edit(app: &PhotocraftApp, window: &Open) -> Option<crate::state::TextEdit> {
+    let edit = app.ui.text_edit.as_ref().filter(|edit| !edit.mask && !owns_edit(app, window))?;
+    let active = app.session.active().filter(|st| st.doc.id == window.doc)?;
+    edit.document.is_none_or(|doc| doc == active.doc.id.0).then(|| edit.clone())
 }
 
 fn has_match(app: &PhotocraftApp, window: &Open) -> bool {
@@ -282,7 +293,14 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     let mut params = serde_json::to_value(fields).map_err(|err| err.to_string())?;
     params["action"] = json!(action.command());
     params["coalesce"] = json!(window.history_key);
-    if !fields.all_layers {
+    let editing = type_edit(app, window);
+    if let Some(edit) = &editing {
+        params["allLayers"] = json!(false);
+        params["layer"] = json!(edit.layer);
+        params["caret"] = json!(edit.caret);
+        params["anchor"] = json!(edit.anchor);
+        params["coalesce"] = json!(edit.session);
+    } else if !fields.all_layers {
         params["layer"] = json!(window.layer.ok_or("no layer was selected when Find and Replace Text opened")?.0);
     }
     if from_control && let Some(authorize) = app.services.automation_command.as_ref() {
@@ -330,7 +348,10 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     } else if action == Action::Find {
         window.round_skips = skips.kinds;
     }
-    window.canvas_match = show_match(app, &reply["found"]);
+    window.canvas_match = match &editing {
+        Some(edit) => show_in_edit(app, edit, &reply),
+        None => show_match(app, &reply["found"]),
+    };
     if window.canvas_match.is_some() {
         window.focus = Some(FocusField::Replace);
     }
@@ -389,7 +410,27 @@ fn show_match(app: &mut PhotocraftApp, found: &Value) -> Option<CanvasMatch> {
     let start = usize::try_from(found.get("start")?.as_u64()?).ok()?;
     let end = usize::try_from(found.get("end")?.as_u64()?).ok()?;
     let (session, anchor, caret) = crate::type_tool::select_find_match(app, layer, start..end)?;
-    Some(CanvasMatch { session, anchor, caret, revision: app.session.active()?.revision })
+    Some(CanvasMatch { session, anchor, caret, revision: app.session.active()?.revision, in_edit: false })
+}
+
+/// [`show_match`] in text-edit mode (#14670): the match becomes the selection of the user's own edit, which stays
+/// open. With no match the selection stays where it was, inside the text the replacements left.
+fn show_in_edit(app: &mut PhotocraftApp, edit: &crate::state::TextEdit, reply: &Value) -> Option<CanvasMatch> {
+    let st = app.session.active()?;
+    let LayerContent::Text(text) = &st.doc.layer(LayerId(edit.layer))?.content else { return None };
+    let chars = |bytes: &Value| Some(text.text.get(..usize::try_from(bytes.as_u64()?).ok()?)?.chars().count());
+    let len = text.text.chars().count();
+    let (revision, found) = (st.revision, reply.get("found").filter(|found| !found.is_null()));
+    let selection = match found {
+        Some(found) => Some((chars(&found["start"])?, chars(&found["end"])?)),
+        // Change: the caret goes after the replacement.
+        None => reply.get("changed").and_then(|changed| chars(&changed["end"])).map(|end| (end, end)),
+    };
+    let current = app.ui.text_edit.as_mut().filter(|current| current.session == edit.session)?;
+    let (anchor, caret) = selection.unwrap_or((current.anchor.min(len), current.caret.min(len)));
+    (current.anchor, current.caret) = (anchor, caret);
+    app.ui.type_insertion_style = None;
+    found.map(|_| CanvasMatch { session: edit.session.clone(), anchor, caret, revision, in_edit: true })
 }
 
 /// Whether one of the window's text fields has the keyboard focus. The edit commands (Undo, Cut, Paste, ...) are
@@ -404,9 +445,15 @@ pub(crate) fn inspect(app: &PhotocraftApp) -> Option<Value> {
         .pending
         .as_ref()
         .map(|pending| json!({"layer": pending.warning.layer.0, "message": warning_message(&pending.warning), "dontShowAgain": pending.dont_show_again}));
-    Some(
-        json!({"id": CONTROL_ID, "kind": CONTROL_ID, "title": TITLE, "fields": app.ui.find_replace.fields, "hasMatch": has_match(app, window), "warning": warning}),
-    )
+    Some(json!({
+        "id": CONTROL_ID,
+        "kind": CONTROL_ID,
+        "title": TITLE,
+        "fields": app.ui.find_replace.fields,
+        "hasMatch": has_match(app, window),
+        "warning": warning,
+        "typeEditMode": type_edit(app, window).is_some(),
+    }))
 }
 
 pub(crate) fn set_field(app: &mut PhotocraftApp, key: &str, value: Value) -> Result<Value, String> {
@@ -417,6 +464,9 @@ pub(crate) fn set_field(app: &mut PhotocraftApp, key: &str, value: Value) -> Res
         return Ok(Value::Null);
     }
     let window = inspect(app).ok_or("Find and Replace Text is closed")?;
+    if key == "allLayers" && window["typeEditMode"] == true {
+        return Err(tl!("Search All Layers is not available while editing type").into());
+    }
     let mut fields = window["fields"].clone();
     let previous = fields.get_mut(key).ok_or_else(|| format!("unknown field `{key}`"))?;
     *previous = value;
@@ -474,6 +524,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
     let window = app.ui.find_replace.open.as_ref()?;
     let warning_was_open = window.pending.is_some();
     let can_change = has_match(app, window);
+    let editing = type_edit(app, window).is_some();
     let focus = window.focus;
     let mut fields = app.ui.find_replace.fields.clone();
     let mut action = None;
@@ -509,7 +560,12 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
                 ui.add_space(8.0);
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.checkbox(&mut fields.all_layers, tl!("Search All Layers"));
+                        if editing {
+                            // Text-edit mode searches the edited layer alone: greyed and unticked (#14670).
+                            ui.add_enabled(false, egui::Checkbox::new(&mut false, tl!("Search All Layers")));
+                        } else {
+                            ui.checkbox(&mut fields.all_layers, tl!("Search All Layers"));
+                        }
                         ui.checkbox(&mut fields.forward, tl!("Forward"));
                     });
                     ui.vertical(|ui| {
@@ -602,3 +658,7 @@ mod tests;
 #[cfg(test)]
 #[path = "find_replace_cancel_session_tests.rs"]
 mod cancel_session_tests;
+
+#[cfg(test)]
+#[path = "find_replace_edit_mode_tests.rs"]
+mod edit_mode_tests;
