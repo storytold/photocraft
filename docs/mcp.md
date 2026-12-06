@@ -205,6 +205,10 @@ request, cancels the job: the document stays unchanged and a cancelled batch run
 step. A job that already finished before the cancellation arrived stays applied. Commands that
 are not jobs still run to the end.
 
+`file.printOneCopy`, while another print is in the printer driver, may wait for it inside
+the job to list the printers before sending. If that nonempty list omits the remembered
+printer, the job sends to the default printer, or to the printer the call names.
+
 Headless, the session runs the job itself (#8129). In bridge mode (#8130) the app runs it: the
 server starts it with `engine.execute {wait: false}` (sent once, never resent) and polls
 `jobs.list`, so a job may run past the bridge's 55s reply timeout. A command that is not a job,
