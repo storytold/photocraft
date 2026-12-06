@@ -378,8 +378,33 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
     let mut params = target.params(app);
     if let Some(anchors) = free_transform_anchor_selection(app, target, &path) {
         params.as_object_mut()?.insert("anchors".into(), json!(anchors));
+    } else if let Some(heads) = free_transform_components(app, target, &path) {
+        params.as_object_mut()?.insert("subpaths".into(), json!(heads));
     }
     Some((params, path))
+}
+
+/// The components Path Selection's Free Transform Path acts on (#13288): the first subpath of each selected
+/// component of the saved path the box transforms, when some but not all of them are selected. The reference
+/// application was measured on a saved path with one component selected; none selected, every component selected, a
+/// shape layer's path, a vector mask and the Work Path keep the whole-path transform.
+fn free_transform_components(app: &PhotocraftApp, target: PathRef, path: &Path) -> Option<Vec<usize>> {
+    if app.ui.tool != Tool::PathSelection || !matches!(target, PathRef::Saved(_)) {
+        return None;
+    }
+    let (selected_on, _, heads) = crate::path_components::selected(app)?;
+    let components = path.components();
+    if selected_on != target || heads.len() >= components.len() {
+        return None;
+    }
+    // Whole components only: an anchor pressed on its own (Ctrl held, #13284) selects part of one, which keeps the
+    // whole-path transform.
+    let knots: usize =
+        components.iter().filter(|c| heads.contains(&c.start)).flat_map(|c| c.clone()).map(|s| path.subpaths.get(s).map_or(0, |sp| sp.knots.len())).sum();
+    let mut anchors = app.ui.direct_selection.anchors.clone();
+    anchors.sort_unstable();
+    anchors.dedup();
+    (anchors.len() == knots).then_some(heads)
 }
 
 /// The anchors Free Transform Points acts on: the tool's own anchor selection of the path the box
@@ -413,8 +438,21 @@ fn free_transform_anchor_selection(app: &PhotocraftApp, target: PathRef, path: &
 }
 
 /// The anchors Free Transform Points params name (`[subpath, knot]`, as `path.moveAnchors` names
-/// them); `None` when the params transform the whole path (#13209).
-pub(crate) fn free_transform_point_anchors(params: &Value) -> Option<Vec<[usize; 2]>> {
+/// them), or every anchor of the components they name by `subpaths` (#13288); `None` when the params transform the
+/// whole path (#13209).
+pub(crate) fn free_transform_point_anchors(params: &Value, path: &Path) -> Option<Vec<[usize; 2]>> {
+    if let Some(heads) = params.get("subpaths").and_then(Value::as_array) {
+        let components = path.components();
+        let mut out = Vec::new();
+        for head in heads {
+            let head = usize::try_from(head.as_u64()?).ok()?;
+            let range = components.iter().find(|c| c.start == head)?;
+            for s in range.clone() {
+                out.extend((0..path.subpaths.get(s)?.knots.len()).map(|k| [s, k]));
+            }
+        }
+        return (!out.is_empty()).then_some(out);
+    }
     let list = params.get("anchors")?.as_array()?;
     let mut out = Vec::with_capacity(list.len());
     for a in list {
@@ -433,7 +471,7 @@ pub(crate) fn free_transform_point_anchors(params: &Value) -> Option<Vec<[usize;
 /// (#19684). `None` when the params name no anchors: the whole path's control bounds then frame the
 /// box.
 pub(crate) fn free_transform_point_bounds(params: &Value, path: &Path) -> Option<(f64, f64, f64, f64)> {
-    let anchors = free_transform_point_anchors(params)?;
+    let anchors = free_transform_point_anchors(params, path)?;
     let frame @ (x0, y0, x1, y1) = point_frame(path, &anchors)?;
     if x1 > x0 && y1 > y0 {
         return Some(frame);

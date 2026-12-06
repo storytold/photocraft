@@ -748,11 +748,8 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         format!("transform-{session}"),
         PreviewPixels::new(egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]),
     );
-    app.transform_preview = Some(OpenPreview {
-        path: Some(path),
-        path_points: crate::vector_ui::free_transform_point_anchors(&params),
-        ..OpenPreview::new(session, doc, textures, app.ui.tool)
-    });
+    let path_points = crate::vector_ui::free_transform_point_anchors(&params, &path);
+    app.transform_preview = Some(OpenPreview { path: Some(path), path_points, ..OpenPreview::new(session, doc, textures, app.ui.tool) });
     app.ui.transform = Some(FreeTransform {
         session: open_session(app, rect, BoxAllow::default(), warp_ok),
         id: session,
