@@ -475,7 +475,11 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // PNG file names use dashes for spaces (measured); the other formats keep them.
     let part = |text: &str| if ext == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
-    let save = SaveOpts::from_params(s, p, cmd)?;
+    let mut save = SaveOpts::from_params(s, p, cmd)?;
+    // A TIFF keeps the layers and layer comps, as the PSD does, unless the caller passes `"tiffLayers": false` (#13948).
+    if p.get("tiffLayers").is_none() {
+        save.tiff_layers = true;
+    }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let prefix = p.get("prefix").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&d.doc.name));
     let doc = d.doc.clone();
@@ -608,7 +612,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder,"format":"png|jpg|psd|tiff|…"="png","prefix":str=document name,"selectedOnly":bool=false (only the last applied comp),"comps":[id]?,"quality":0..12?} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder,"format":"png|jpg|psd|tiff|…"="png","prefix":str=document name,"selectedOnly":bool=false (only the last applied comp),"comps":[id]?,"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),
@@ -626,3 +630,7 @@ mod layer_comps_to_files_history_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_names_tests.rs"]
 mod layer_comps_to_files_names_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_tiff_tests.rs"]
+mod layer_comps_to_files_tiff_tests;

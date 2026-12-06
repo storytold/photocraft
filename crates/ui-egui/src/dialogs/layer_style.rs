@@ -57,6 +57,8 @@ mod gradient_method_tests;
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod pattern_overlay_picker_tests;
+#[cfg(test)]
+mod satin_canvas_drag_tests;
 
 /// The Styles preset gallery page id.
 pub const STYLES_PAGE: &str = "styles";
@@ -568,8 +570,9 @@ pub(crate) fn open_layer(app: &PhotocraftApp) -> Option<LayerId> {
 }
 
 /// The effects whose new instance starts with the values of the last one committed with OK, also after a restart, as
-/// the reference's do (#14877, Drop Shadow).
-const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow];
+/// the reference's do (#14877, Drop Shadow). Inner Glow (#14919) follows the same rule: the reference reuses its last
+/// OK in the session, and whether that survives a restart is not measured.
+const STARTS_FROM_LAST: &[EffectKind] = &[EffectKind::DropShadow, EffectKind::InnerGlow];
 
 /// Where the last committed values of `kind` are kept (the framework's saved memory, so they survive a restart).
 fn last_committed_key(kind: EffectKind) -> craft::ui::runtime::memory::SaveKey {
@@ -1104,7 +1107,7 @@ fn reset_to_default(app: &mut PhotocraftApp, dialog: DialogId, instance: EffectI
     };
     let Ok(v) = app.run("layer.layerStyle.defaultFor", json!({"kind": kind.key()})) else { return };
     let mut values = v["params"].clone();
-    if kind == EffectKind::OuterGlow {
+    if matches!(kind, EffectKind::OuterGlow | EffectKind::InnerGlow) {
         // A partial saved default should clear every field seeded from the last OK.
         values = with_defaults(kind.key(), &values);
     }
@@ -1213,3 +1216,6 @@ pub(crate) fn gradient_layer_bounds(session: &Session, layer: LayerId) -> Option
 mod ok_history_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod inner_glow_last_values_tests;
