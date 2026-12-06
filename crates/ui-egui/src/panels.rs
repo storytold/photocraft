@@ -136,6 +136,9 @@ mod color_tests;
 mod fx_drag_tests;
 
 #[cfg(test)]
+mod mask_alt_drag_trash_tests;
+
+#[cfg(test)]
 mod unsupported_marker_tests;
 
 #[cfg(test)]

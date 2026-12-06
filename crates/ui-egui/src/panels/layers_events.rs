@@ -291,7 +291,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             }
         }
         LayersEvent::Footer(action) => footer(app, picked, action, actions),
-        LayersEvent::FooterDrop { button, rows, .. } => {
+        LayersEvent::FooterDrop { button, rows, mods, .. } => {
             let layers: Vec<LayerId> = rows.iter().filter_map(|r| if let LayerRowKey::Layer(id) = r { Some(*id) } else { None }).collect();
             let layer_params = || if layers.len() == 1 && !selection.contains(&layers[0]) { json!({"layer": layers[0].0}) } else { json!({}) };
             match button {
@@ -311,7 +311,7 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
                             LayerRowKey::Filters(id, r) => actions.push(crate::smart_ui::trash_action((id.0, r.and_then(|r| filter_index(id, r))))),
                             LayerRowKey::Mask(id, part) => {
                                 if let Some(kind) = mask_kind(*part) {
-                                    actions.push(crate::mask_trash_prompt::drop_action(id.0, kind));
+                                    actions.push(crate::mask_trash_prompt::drop_action(id.0, kind, mods.alt));
                                 }
                             }
                             _ => {}
