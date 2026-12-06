@@ -510,7 +510,7 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         .collect();
     if !with_index {
         let mut seen = std::collections::HashSet::new();
-        if let Some(name) = names.iter().find(|name| !seen.insert(name.to_lowercase())) {
+        if let Some(name) = names.iter().find(|name| !seen.insert(nfc_key(name))) {
             return Err(bad(cmd, format!("more than one layer comp would be written to `{name}`: turn the index on, or rename a comp")));
         }
     }
@@ -548,6 +548,13 @@ fn destination(p: &Value) -> Result<String> {
         return Err(EngineError::Other(format!("Destination does not exist: {dir}")));
     }
     Ok(dir.to_string())
+}
+
+/// A file name's identity on a case- and normalization-insensitive file system: canonically equivalent names
+/// (a precomposed Hangul syllable and its jamo) name one file there, so they compare equal here.
+fn nfc_key(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfc().collect::<String>().to_lowercase()
 }
 
 /// How a PNG file of Layer Comps to Files is written.

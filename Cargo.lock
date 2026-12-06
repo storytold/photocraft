@@ -6893,6 +6893,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]
