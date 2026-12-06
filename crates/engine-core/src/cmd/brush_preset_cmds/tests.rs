@@ -82,17 +82,6 @@ fn rename_checks_names() {
 }
 
 #[test]
-fn misspelled_move_position_leaves_presets_and_groups_in_order() {
-    let mut s = with_groups();
-    let before = (*s.tools.presets).clone();
-    for (id, params) in [("brush.presets.move", json!({"name": "A1", "indx": 0})), ("brush.presets.moveGroup", json!({"group": "Alpha", "indx": 0}))] {
-        let err = s.execute(id, params).unwrap_err().to_string();
-        assert!(err.contains("unknown parameter `indx`"), "{id}: {err}");
-        assert_eq!(*s.tools.presets, before, "{id}: preset library changed");
-    }
-}
-
-#[test]
 fn bad_params_fail_without_changes() {
     let mut s = with_groups();
     let before = (*s.tools.presets).clone();
@@ -270,6 +259,28 @@ fn folders_move_into_folders_and_groups() {
     assert!(names(&s, "Fine").is_empty());
     assert_eq!(folder_of(&s, "D1"), ["Fine", "Dry"]);
     assert_eq!(subfolder_order(&s.tools.presets, "Set", &[]), ["Fine"]);
+}
+
+#[test]
+fn misspelled_preset_move_options_do_not_reorder_or_lift_presets() {
+    let mut s = with_two_groups();
+    let before = (*s.tools.presets).clone();
+    for (command, params, unknown) in [
+        ("brush.presets.move", json!({"name": "S0", "befroe": "I2"}), "befroe"),
+        ("brush.presets.move", json!({"name": "S0", "indx": 0}), "indx"),
+        ("brush.presets.moveGroup", json!({"group": "Set", "floder": ["Dry"], "before": "Other"}), "floder"),
+        ("brush.presets.moveGroup", json!({"group": "Set", "folder": ["Dry"], "into": {"gruop": "Other"}}), "into.gruop"),
+    ] {
+        let error = s.execute(command, params).unwrap_err().to_string();
+        assert!(error.contains(&format!("unknown parameter `{unknown}`")), "{error}");
+        assert_eq!(*s.tools.presets, before);
+    }
+
+    s.execute("brush.presets.move", json!({"name": "S0", "before": "I2"})).unwrap();
+    assert_eq!(folder_of(&s, "S0"), ["Ink"]);
+    let result = s.execute("brush.presets.moveGroup", json!({"group": "Set", "folder": ["Dry"], "into": {"group": "Other"}})).unwrap();
+    assert_eq!(result["group"], "Other");
+    assert_eq!(names(&s, "Other"), ["O1", "B1", "D1"]);
 }
 
 #[test]
