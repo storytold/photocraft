@@ -413,6 +413,27 @@ fn crosswise_split_of_an_identity_custom_warp_is_four_by_four() {
 }
 
 #[test]
+fn split_warp_rejects_a_misspelled_point_before_editing_the_stored_warp() {
+    let mut s = session(8);
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("layer.smartObjects.warp", json!({"style": "wave", "bend": 25})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let past = s.active().unwrap().history.past_len();
+
+    let err = s.execute("edit.transform.splitWarpCrosswise", json!({"att": [15, 20]})).unwrap_err();
+    assert!(matches!(&err, EngineError::BadParams { msg, .. } if msg.contains("unknown parameter `att`")), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+
+    let args = json!({"style": "custom", "grid": [1, 1], "rect": [0, 0, 90, 60], "at": [30, 20]});
+    let reply = s.execute("edit.transform.splitWarpHorizontally", args).unwrap();
+    let cut: Warp = serde_json::from_value(reply["warp"].clone()).unwrap();
+    assert!(cut.mesh.unwrap().is_valid());
+    assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+}
+
+#[test]
 fn extreme_rect_is_bad_params_not_a_giant_warp() {
     let mut s = session(8);
     for cmd in ["edit.transform.warp", "layer.smartObjects.warp"] {
