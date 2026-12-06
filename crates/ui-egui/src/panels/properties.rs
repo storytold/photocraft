@@ -2,14 +2,19 @@
 //! controls of what is targeted: a mask, the document, an adjustment, an artboard, a frame or a layer.
 
 use craft::behavior::IconId;
+use craft::ui::choice::Switch;
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::menu::PanelRow;
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::commands::CommandRef;
 
 use photocraft_doc::{Layer, LayerContent, LayerId};
-#[cfg(test)]
 use serde_json::json;
+use std::sync::Arc;
 
 use crate::PhotocraftApp;
+use crate::app::framework::SourceStates;
 
 pub(super) mod adjustments;
 
@@ -18,6 +23,27 @@ pub(super) mod masks_flyout;
 
 #[cfg(test)]
 mod combine_shapes_tests;
+
+#[cfg(test)]
+#[path = "properties_flyout_vibrance_tests.rs"]
+mod properties_flyout_vibrance_tests;
+
+/// The Properties panel menu's own rows, before the dock's: the mask entries while a mask is targeted, else a Vibrance
+/// layer's entries (#19661).
+pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let rows = masks_flyout::panel_rows(app);
+    if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
+}
+
+/// The states of the menu's own entries.
+pub(super) fn flyout_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    adjustments::source_states(app, name, || masks_flyout::source_states(app, "properties.masks"))
+}
+
+/// Runs a fired entry of the menu; `false` for another command.
+pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)
+}
 
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,7 +171,16 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
 /// An adjustment layer's controls: its editor, then the row of icon buttons (clip, view previous state, reset,
 /// visibility, delete) the reference application ends them with (#18411).
 fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &photocraft_doc::Adjustment) {
+    let layer = |app: &PhotocraftApp| app.session.active().and_then(|s| s.doc.layer(id).map(|l| (l.clipped, l.visible)));
+    if let Some((clipped, _)) = layer(app)
+        && let Some(&on) = Switch::new(Bind::given(clipped)).label(tl!("Clip to layer below")).show(ui).events.committed()
+    {
+        let _ = app.run("layer.setProps", json!({"layer": id.0, "clipped": on}));
+    }
+    ui.add_space(6.0);
+    let mark = adjustments::widget_mark(ui);
     crate::adjust_editors::layer_editor(app, ui, id, adj);
+    adjustments::auto_select_field(app, ui, adj, mark);
     ui.add_space(6.0);
     super::adjustment_bottom_row::row(app, ui, id, adj);
 }
