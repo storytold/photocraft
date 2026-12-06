@@ -60,11 +60,12 @@ pub fn load(app: &mut PhotocraftApp) {
 /// moved aside on the status line; the values reset to defaults, from either source, come back.
 #[cfg(not(target_arch = "wasm32"))]
 fn adopt_stored(app: &mut PhotocraftApp) -> Vec<craft::settings::SectionError> {
-    let Some((store, report)) = app.services.settings.as_ref() else { return Vec::new() };
+    let Some((store, report)) = app.services.settings.as_mut() else { return Vec::new() };
     let saved = store.get().clone();
     let mut reset = report.section_errors.clone();
     let moved = report.broken_moved_to.clone();
     reset.extend(app.session.set_saved_prefs(saved).iter().map(prefs::reset_value));
+    photocraft_engine::prefs::settle_loaded(store, &app.session);
     if let Some(moved) = moved {
         let template = "Preferences were reset: {error}";
         let error = format!("the settings file was damaged and was kept as {}", moved.display());

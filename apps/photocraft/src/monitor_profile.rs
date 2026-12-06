@@ -12,7 +12,7 @@
 //! reports no display profiles: eframe/winit has no safe way to set the app surface's Wayland
 //! image description, so applying the output ICC in PhotoCraft could double-transform it.
 //! Windows: every display attached to the desktop with the profile Windows colour-manages it with
-//! (`craft_win32::displays`: the monitor's assigned profile, else its device context's), frames
+//! (`craft_win32::display::displays`: the monitor's assigned profile, else its device context's), frames
 //! in physical desktop pixels. No process is started. Other platforms report no displays (sRGB,
 //! or the profile chosen in Color Settings).
 
@@ -143,16 +143,22 @@ fn detect() -> Detection {
 
 #[cfg(target_os = "windows")]
 fn detect() -> Detection {
-    let displays: Vec<Display> = craft_win32::displays().into_iter().enumerate().map(|(i, d)| windows_display(i, d)).collect();
+    let displays: Vec<Display> = craft_win32::display::displays().into_iter().enumerate().map(|(i, d)| windows_display(i, d)).collect();
     if displays.is_empty() { Err("Windows reported no display attached to the desktop".into()) } else { Ok(displays) }
 }
 
 /// `d` as the engine's display: its number from the device name (`DISPLAY2` is 2, else its
 /// place in the list), and its profile's bytes and file name when the file is an ICC profile.
 #[cfg(target_os = "windows")]
-fn windows_display(index: usize, d: craft_win32::Display) -> Display {
+fn windows_display(index: usize, d: craft_win32::display::Display) -> Display {
+    if let Some(e) = &d.profile_error {
+        log::warn!("couldn't read the colour profile of {}: {e}", d.device);
+    }
     let id = device_number(&d.device).unwrap_or_else(|| u32::try_from(index + 1).unwrap_or(u32::MAX));
     let icc = d.profile.as_deref().and_then(read_icc_file);
+    if let (Some(path), None) = (&d.profile, &icc) {
+        log::warn!("the colour profile of {} isn't a readable ICC file: {}", d.device, path.display());
+    }
     let file_name = d.profile.as_deref().and_then(std::path::Path::file_name).map(|n| n.to_string_lossy().into_owned());
     let profile_name = file_name.filter(|_| icc.is_some());
     let name = if d.name.trim().is_empty() { format!("Display {id}") } else { d.name.trim().to_owned() };

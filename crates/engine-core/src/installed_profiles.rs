@@ -97,10 +97,9 @@ fn collect(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
 }
 
 fn read_one(path: &Path) -> Option<InstalledProfile> {
-    if std::fs::metadata(path).ok()?.len() > MAX_BYTES {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
+    // Regular files only, read no further than the limit: a `.icc` link to a device or a named
+    // pipe must not hang the scan the dialogs run.
+    let bytes = photocraft_format::read_file_limited(path, MAX_BYTES).ok()?;
     let p = Profile::parse(&bytes).ok()?;
     let path = path.to_string_lossy().into_owned();
     let description = if p.description.trim().is_empty() {
