@@ -323,9 +323,9 @@ pub(crate) fn sampled_pixel_hotspot_applies(
     dual: bool,
     pixel_hotspot: bool,
 ) -> bool {
-    // Only binary, static native/enlarged primary tips were measured. Pressure and Shape
-    // Dynamics (even zero jitter) keep the legacy mapping as size or pose changes; the
-    // cursor shares this same eligibility rather than guessing a different exclusion set.
+    // Only binary, static native/enlarged primary tips were measured. Pressure and effectful
+    // Shape Dynamics keep the legacy mapping as size or pose changes; an enabled but inert
+    // section remains static. The cursor shares this eligibility.
     pixel_hotspot
         && binary
         && !dual
@@ -337,7 +337,7 @@ pub(crate) fn sampled_pixel_hotspot_applies(
         && !d.flip_y
         && d.proj_scale >= 0.999
         && !b.pressure_size
-        && !b.shape_dynamics.enabled
+        && !b.shape_dynamics.is_active()
         && dimensions.is_some_and(|(w, h)| 2.0 * d.radius >= w.max(h) as f32)
 }
 

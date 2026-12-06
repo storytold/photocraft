@@ -136,6 +136,7 @@ fn all_even_and_excluded_settings_keep_their_exact_legacy_rings() {
     let b = patch(10, 9, 15.0);
     let mut dynamics = b.clone();
     dynamics.shape_dynamics.enabled = true;
+    dynamics.shape_dynamics.size.jitter = 0.5;
     let mut dual = b.clone();
     dual.dual_brush.enabled = true;
     let grey = GrayTile::from_fn(10, 9, |_, _| 0.75);
@@ -155,4 +156,34 @@ fn all_even_and_excluded_settings_keep_their_exact_legacy_rings() {
         assert_eq!(build(&brush, Some(PixelFormat::RGBA8)), build(&brush, None));
     }
     assert_eq!(build(&b, Some(PixelFormat::RGBA32F)), build(&b, None));
+}
+
+#[test]
+fn inert_shape_dynamics_reuses_registered_rings_and_jitter_changes_the_cache_gate() {
+    let mut app = app(8);
+    *app.session.tools.brush = patch(10, 9, 10.0);
+    sync_tip(&mut app);
+    let registered = normal(&app);
+    app.session.tools.brush.shape_dynamics.enabled = true;
+    sync_tip(&mut app);
+    assert!(registered.same(&normal(&app)), "enabling inert dynamics leaves static registration and cached rings unchanged");
+    app.session.tools.brush.shape_dynamics.size.jitter = 0.5;
+    sync_tip(&mut app);
+    let dynamic = normal(&app);
+    assert!(!registered.same(&dynamic), "an effectful slider change invalidates the cache even while enabled stays true");
+    assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None));
+    app.session.tools.brush.shape_dynamics.size.jitter = 0.75;
+    sync_tip(&mut app);
+    assert!(dynamic.same(&normal(&app)), "changes within the legacy gate do not retrace the outline");
+    app.session.tools.brush.shape_dynamics.enabled = false;
+    sync_tip(&mut app);
+    assert_eq!(app.session.tools.brush.shape_dynamics.size.jitter, 0.75, "disabling preserves the stored slider setting");
+    assert_ne!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None));
+    app.session.tools.brush.shape_dynamics.enabled = true;
+    sync_tip(&mut app);
+    assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None));
+    app.session.tools.brush.shape_dynamics.size.jitter = 0.0;
+    sync_tip(&mut app);
+    assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
+    assert_ne!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None));
 }

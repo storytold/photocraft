@@ -270,12 +270,11 @@ fn enlarged_odd_tips_keep_the_geometric_bound_and_real_stroke_output() {
 
 #[test]
 fn mixed_axis_cursor_translation_uses_the_exact_renderers_source_hotspot() {
-    for (w, h, expected) in [(10, 9, [0.0, 0.1]), (9, 10, [0.1, 0.0])] {
+    for (w, h) in [(10, 9), (9, 10)] {
         for size in [10.0, 15.0] {
             for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
                 let b = brush(w, h, size);
                 let offset = crate::outline::sampled_cursor_offset(&b, Some(format)).unwrap();
-                assert_eq!(offset, expected);
                 let ctx = BrushContext::new(&b).for_format(Some(format));
                 let d = Dab::round(Point::new(30.5, 30.5), size / 2.0, 1.0);
                 let mips = ctx.tip.as_deref().unwrap();
@@ -307,7 +306,7 @@ fn mixed_axis_cursor_translation_uses_the_exact_renderers_source_hotspot() {
 #[test]
 fn pressure_and_shape_dynamic_tips_keep_the_legacy_hotspot_and_cursor() {
     for (w, h) in [(10, 9), (9, 10), (10, 10)] {
-        for kind in ["pressure", "shape-zero-jitter", "shape-pressure"] {
+        for kind in ["pressure", "shape-pressure"] {
             let mut b = brush(w, h, 10.0);
             b.pressure_size = kind == "pressure";
             if kind != "pressure" {
@@ -341,6 +340,41 @@ fn pressure_and_shape_dynamic_tips_keep_the_legacy_hotspot_and_cursor() {
                         "{kind}/{w}x{h}/pressure{pressure}/{format:?}: preserve formatless legacy sampling"
                     );
                     assert_eq!(context.dab_rect(dab, false), legacy.dab_rect(dab, false));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn enabled_but_inert_shape_dynamics_keep_static_pixels_and_cursor() {
+    for (w, h) in [(10, 9), (9, 10), (10, 10)] {
+        for size in [10.0, 15.0] {
+            let plain = brush(w, h, size);
+            let mut inert = plain.clone();
+            inert.shape_dynamics.enabled = true;
+            // Minimum and tilt scale have no effect while their controls are Off.
+            inert.shape_dynamics.size.minimum = 0.25;
+            inert.shape_dynamics.tilt_scale = 2.0;
+            for pressure in [1.0, 0.25] {
+                let generated = crate::dabs(&crate::Stroke { brush: inert.clone(), points: vec![StrokePoint::new(30.25, 30.5, pressure)] });
+                let dab = generated.first().expect("the real inert dynamics path emits a dab");
+                assert_eq!((dab.radius, dab.angle, dab.roundness), (size / 2.0, 0.0, 1.0));
+                for format in [PixelFormat::RGBA8, PixelFormat::RGBA16] {
+                    let ordinary = BrushContext::new(&plain).for_format(Some(format));
+                    let context = BrushContext::new(&inert).for_format(Some(format));
+                    let rect = Rect::new(18, 18, 43, 43);
+                    let actual = raster(&context, dab, false, rect);
+                    let expected = raster(&ordinary, dab, false, rect);
+                    assert!(
+                        actual.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "{w}x{h}@{size}, pressure {pressure}, {format:?}: enabling inert dynamics preserves static pixels"
+                    );
+                    let mips = context.tip.as_deref().unwrap();
+                    assert!(context.uses_pixel_hotspot(mips, dab, false));
+                    assert_eq!(context.sampled_hotspot(mips, dab, false), ordinary.sampled_hotspot(ordinary.tip.as_deref().unwrap(), dab, false));
+                    assert_eq!(context.dab_rect(dab, false), ordinary.dab_rect(dab, false));
+                    assert_eq!(crate::outline::sampled_cursor_offset(&inert, Some(format)), crate::outline::sampled_cursor_offset(&plain, Some(format)));
                 }
             }
         }

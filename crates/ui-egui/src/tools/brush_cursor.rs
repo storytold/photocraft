@@ -43,7 +43,7 @@ struct SampledCursorKey {
     native: bool,
     aliased: bool,
     dual: bool,
-    dynamic: bool,
+    active_shape_dynamics: bool,
     pressure_size: bool,
 }
 
@@ -62,7 +62,7 @@ impl TipKey {
                 native: b.size.is_finite() && b.size.min(photocraft_paint::brush::MAX_BRUSH_SIZE) >= t.width.max(t.height) as f32,
                 aliased: b.aliased,
                 dual: b.dual_brush.enabled,
-                dynamic: b.shape_dynamics.enabled,
+                active_shape_dynamics: b.shape_dynamics.is_active(),
                 pressure_size: b.pressure_size,
             }),
         }
