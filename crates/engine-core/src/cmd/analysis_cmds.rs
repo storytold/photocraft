@@ -1290,17 +1290,20 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
         o => return Err(bad(CMD, format!("color `{o}` (black|white)"))),
     };
     // Bottom-left with a margin; the text sits under (or over) the bar.
-    let margin = (w.min(h) * 0.03).round().max(2.0);
+    // 5% of the width in from the left and of the height up from the bottom (#16547).
+    let (margin_x, margin_y) = ((w * 0.05).round().max(2.0), (h * 0.05).round().max(2.0));
     // `fontSize` is in points; `type.create` renders it at resolution/72 px per point, so lay out
     // the bar and label in those pixels (at 300 ppi, 12 pt is 50 px) (#5754).
     let dpi = f64::from(d.resolution_dpi);
     let font_px = font_size * if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    let bar_h = (font_px / 4.0).round().clamp(2.0, h / 4.0);
-    let text_h = if show_text { font_px * 1.25 } else { 0.0 };
+    // At least 4 px tall (as the reference draws it for a 4 pt caption), at most a quarter of the image (#16547).
+    let bar_h = (font_px / 4.0).round().max(4.0).min(h / 4.0);
+    // The block under the bar: the reference leaves 9 px below the bar of a 4 px caption (#16547).
+    let text_h = if show_text { font_px * 2.25 } else { 0.0 };
     // Keep the bar on the canvas when the text under it doesn't fit; the label is clipped instead (#932).
-    let bar_y = if text_top { h - margin - bar_h } else { h - margin - bar_h - text_h }.max(0.0);
+    let bar_y = if text_top { h - margin_y - bar_h } else { h - margin_y - bar_h - text_h }.max(0.0);
     // Likewise pull a bar nearly as wide as the image in from the right edge (#932).
-    let bar_x = margin.min(w - px);
+    let bar_x = margin_x.min(w - px);
     let bar = Rect::new(bar_x.round() as i32, bar_y.round() as i32, (bar_x + px).round() as i32, (bar_y + bar_h).round() as i32);
     let label = format!("{} {}", trim_num(length), sc.units);
     compound(s, "Place Scale Marker", |s| {
@@ -1487,5 +1490,7 @@ mod data_points_one_list_tests;
 mod record_no_data_points_tests;
 #[cfg(test)]
 mod scale_history_names_tests;
+#[cfg(test)]
+mod scale_marker_bar_tests;
 #[cfg(test)]
 mod tests;

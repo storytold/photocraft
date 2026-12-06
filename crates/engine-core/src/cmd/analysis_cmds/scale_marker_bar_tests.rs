@@ -1,0 +1,30 @@
+//! The Place Scale Marker bar's size and position, measured against the reference application
+//! (#16547): on a 160 x 120 px document at 20 px = 5 mm with a 4 pt caption, the bar is 20 x 4 px,
+//! 8 px from the left edge, and sits at the same place whether the caption is above or hidden.
+
+use super::*;
+
+fn marker(extra: Value) -> Vec<i64> {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 160, "height": 120, "resolution": 72, "background": "white"})).unwrap();
+    s.execute("image.analysis.setMeasurementScale", json!({"preset": "custom", "pixelLength": 20, "logicalLength": 5, "units": "mm"})).unwrap();
+    let mut p = json!({"length": 5, "font": "Times New Roman", "fontSize": 4, "color": "black"});
+    p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let r = s.execute("image.analysis.placeScaleMarker", p).unwrap();
+    r["barRect"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect()
+}
+
+#[test]
+fn bar_matches_the_measured_size_and_position() {
+    assert_eq!(marker(json!({"textPosition": "bottom"})), [8, 101, 28, 105]);
+    assert_eq!(marker(json!({"textPosition": "top"})), [8, 110, 28, 114]);
+    assert_eq!(marker(json!({"displayText": false})), [8, 110, 28, 114]);
+}
+
+#[test]
+fn bar_is_never_thinner_than_the_caption_scales_it() {
+    // Only the 4 px floor is measured; a large caption keeps growing the bar as before.
+    let thin = marker(json!({"fontSize": 4, "displayText": false}));
+    let thick = marker(json!({"fontSize": 40, "displayText": false}));
+    assert!(thick[3] - thick[1] > thin[3] - thin[1]);
+}
