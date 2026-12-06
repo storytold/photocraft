@@ -117,7 +117,11 @@ fn validate_grid_edit(changes: &[(String, Value)], previous_unit: super::Unit, g
 
 /// Validate policy-changing resets before mutating either preferences or color settings.
 fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p.get("path").or_else(|| p.get("section")).and_then(Value::as_str);
+    let path = match p.get("path").or_else(|| p.get("section")) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(path)) => Some(path.as_str()),
+        Some(_) => return Err(bad("prefs.reset", "`path` or `section` must be a string")),
+    };
     if !path.is_some_and(|path| path == "colorSettings" || path.starts_with("colorSettings.")) {
         let mut candidate = s.prefs().clone();
         candidate.reset(path).map_err(|e| bad("prefs.reset", e))?;
@@ -291,7 +295,15 @@ pub fn specs() -> Vec<CommandSpec> {
             prefs_set,
             false
         ),
-        spec!("prefs.reset", "Reset Preferences", [], None, r##"{"path":"section|section.key"?=everything}"##, prefs_reset, false),
+        spec!(
+            "prefs.reset",
+            "Reset Preferences",
+            [],
+            None,
+            r##"{"path":"section|section.key"?=everything,"section":"section|section.key"? (alias when path is omitted)}"##,
+            prefs_reset,
+            false
+        ),
         CommandSpec {
             id: RESET_WARNING_DIALOGS,
             label: "Reset All Warning Dialogs",
