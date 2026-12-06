@@ -358,7 +358,11 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 r.map_err(|e| e.to_string())
             })
         }
-        // File > Import > Variable Data Sets… asks for the CSV (#8816); with a `path` the engine reads it itself.
+        // The menu opens the form. Parameterized scripts keep the existing picker/direct path.
+        "file.import.variableDataSets" if params.is_null() || params.as_object().is_some_and(|params| params.is_empty()) => {
+            crate::import_data_set_dialog::open(app).map(dialog_reply)
+        }
+        // Parameterized no-path imports still ask for the CSV (#8816); a path imports directly.
         "file.import.variableDataSets" if params.get("path").and_then(Value::as_str).is_none() => {
             let doc = app.active_doc_id()?;
             let params = params.clone();
