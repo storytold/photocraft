@@ -1375,6 +1375,12 @@ fn finish(
     result: &ParamResult,
     token: Option<u64>,
 ) -> Result<Value, String> {
+    let mut params = params;
+    if let Err(error) = crate::view_cmds::dialogs::add_selected_comp(app, command, &mut params) {
+        app.filter_preview = None;
+        abandon(app, token);
+        return Err(error);
+    }
     let (cmd, params) = match crate::smart_ui::confirm_command(app, captured, command.to_owned(), params) {
         Ok(edit) => edit,
         Err(error) => {
@@ -1420,6 +1426,10 @@ fn finish(
     match app.filter_preview.as_mut() {
         Some(p) if outcome.is_ok() && running => p.committing = true,
         _ => app.filter_preview = None,
+    }
+    // A finished Layer Comps to Files says so (#13953); scripts get the reply and no alert.
+    if outcome.is_ok() && cmd == "file.export.layerCompsToFiles" {
+        crate::dialogs::alerts::alert(app, tl!("Layer Comps To Files was successful."));
     }
     if outcome.is_ok() && cmd == "view.newGuideLayout" {
         app.ui.view.guide_layout = params;

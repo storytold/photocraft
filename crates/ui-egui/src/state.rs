@@ -387,6 +387,9 @@ pub struct UiState {
     /// Layer Comps panel: the selected comp (by comp id).
     #[serde(default)]
     pub layer_comp_selected: Option<u32>,
+    /// The document `layer_comp_selected` was made on: comp ids are numbered per document, so the selection means nothing on another one.
+    #[serde(skip)]
+    pub layer_comp_selected_doc: Option<photocraft_doc::DocId>,
     /// Preset panels (Gradients, Patterns, Styles, Shapes, Tool Presets, Clone Source).
     #[serde(default)]
     pub presets_ui: crate::preset_panels::PresetUi,
@@ -577,6 +580,7 @@ impl Default for UiState {
             view: Default::default(),
             actions: Default::default(),
             layer_comp_selected: None,
+            layer_comp_selected_doc: None,
             presets_ui: Default::default(),
             type_panels: Default::default(),
             font_filters: Default::default(),
