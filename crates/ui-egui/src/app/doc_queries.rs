@@ -31,8 +31,8 @@ struct Entries {
     builds: u64,
 }
 
-/// The history's generation and the snapshots' generation.
-type HistoryKey = (u64, u64);
+/// The history's generation, the snapshots' generation and the language and catalog the row text was written in.
+type HistoryKey = (u64, u64, (&'static str, usize));
 
 /// One document's values. Those keyed on the document revision are valid for `revision`; the History rows carry
 /// their own key.
@@ -48,7 +48,7 @@ struct Entry {
     moving: Option<MovingLayers>,
     /// The uncovered rects and the display revision of the document they were measured on.
     uncovered: Option<(u64, Arc<[DocRect]>)>,
-    /// The History rows and the history and snapshot generations they were built from.
+    /// The History rows and the history and snapshot generations and language they were built from.
     history: Option<(HistoryKey, Arc<[HistoryRow]>)>,
 }
 
@@ -144,9 +144,10 @@ impl DocQueries {
         })
     }
 
-    /// The History panel's rows of `st`, `compute`d when its history or its snapshots change.
+    /// The History panel's rows of `st`, `compute`d when its history or its snapshots change, or when the UI language or its
+    /// catalog does (the row text is translated).
     pub(crate) fn history_rows(&self, session: &Session, st: &DocState, compute: impl FnOnce() -> Vec<HistoryRow>) -> Arc<[HistoryRow]> {
-        let key = (st.history.generation(), st.snapshots_generation());
+        let key = (st.history.generation(), st.snapshots_generation(), crate::i18n::current_key());
         self.with(session, st, |entry, builds| match &entry.history {
             Some((at, rows)) if *at == key => rows.clone(),
             _ => built(builds, &mut entry.history, || (key, compute().into())).1.clone(),

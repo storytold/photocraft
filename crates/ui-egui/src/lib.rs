@@ -69,6 +69,8 @@ pub mod theme;
 pub mod tone;
 pub(crate) mod tool_memory;
 pub mod updates_ui;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod warm;
 
 use std::collections::HashMap;
 
@@ -94,6 +96,7 @@ mod app;
 mod input;
 mod prefs;
 mod services;
+mod smart_objects_edit_contents_hint;
 #[cfg(not(target_arch = "wasm32"))]
 mod smart_svg_ui;
 #[cfg(target_arch = "wasm32")]
@@ -141,6 +144,7 @@ pub use dialogs::color_table_ui;
 pub use dialogs::count_group_name_ui;
 pub use dialogs::credits;
 pub use dialogs::dds_options_ui;
+pub use dialogs::delete_group_alert;
 pub use dialogs::delete_layer_prompt;
 pub use dialogs::discard_ui;
 pub use dialogs::disk_change_prompt;
@@ -206,6 +210,7 @@ pub use menus::view_cmds;
 pub use menus::workspace_ui;
 pub use panels::actions;
 pub use panels::adjust_ui;
+pub(crate) use panels::adjustment_bottom_row;
 pub use panels::apply_color;
 pub(crate) use panels::blend_preview;
 pub use panels::brush_panel;
@@ -250,8 +255,8 @@ pub use services::{
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
     FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
-    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, Services, SystemThemeFn, TabletPollFn, WindowFrameFn,
-    WriteFn,
+    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn,
+    WindowFrameFn, WriteFn,
 };
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
 pub use text::cjk_fonts;
@@ -379,12 +384,18 @@ pub struct PhotocraftApp {
     pub(crate) move_preview: Option<move_ui::MovePreview>,
     /// Move tool › Show Highlight on Rollover: the last hover answer (`move_hover`).
     pub(crate) move_hover: Option<move_hover::Hover>,
+    /// Move tool › Show Previous / Next Layer Boundary: where the keys left the outline (`move_hover`).
+    pub(crate) move_boundary: Option<move_hover::Cycle>,
     /// Smart Guides distances shown with ⌘ held over the canvas: the last answer (`move_distance`).
     pub(crate) move_distance: Option<move_distance::Cache>,
     /// Object Selection › Object Finder: the hover preview (`object_finder`).
     pub(crate) object_finder: Option<object_finder::Finder>,
+    /// Object Selection's finder, set aside while the Adjustment Brush hovers with its own (#17619).
+    pub(crate) object_finder_kept: Option<object_finder::Finder>,
     /// A blend mode hovered in the Layers panel, shown live (`blend_preview`).
     pub(crate) blend_preview: Option<blend_preview::BlendPreview>,
+    /// An adjustment layer's Properties: the settings found and View previous state (`adjustment_bottom_row`).
+    pub(crate) adjust_previous: Option<adjustment_bottom_row::PreviousState>,
     /// Layers panel drag: temporary reordered document displayed until mouse release.
     pub(crate) reorder_preview: Option<layers_panel_ui::ReorderPreview>,
     /// Whether the currently dragged layer is over a valid destination this frame.
@@ -393,12 +404,18 @@ pub struct PhotocraftApp {
     pub(crate) patch_preview: Option<patch_preview::PatchPreview>,
     /// Content-Aware Move drag or box shown with its result (`cam_preview`).
     pub(crate) cam_preview: Option<cam_preview::CamPreview>,
+    /// Content-Aware Move drag: the document with a copy of the selected pixels at the pointer (`cam_preview`).
+    pub(crate) cam_drag: Option<cam_preview::CamDrag>,
     /// Image › Apply Data Set…'s Preview: the set shown in the document (`apply_data_set_ui`).
     pub(crate) data_set_preview: panels::apply_data_set_ui::PreviewState,
     /// The Brush or Pencil erase key is held this frame (`hold_keys::erase_held`, #3439).
     held_erase: bool,
+    /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
+    /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
+    standard_maximized: bool,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
+    pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
     /// Control+Alt-drag brush resize in progress (`brush_resize`, #231).
     pub(crate) brush_resize: brush_resize::PaintResize,
     /// The layer a canvas click picked the Move tool way (its Auto-Select, or a ⌘-click from another
@@ -431,6 +448,10 @@ pub struct PhotocraftApp {
     pub last_canvas_rect: egui::Rect,
     /// The egui layer the main canvas was drawn on last frame: preset drops target it.
     pub last_canvas_layer: egui::LayerId,
+    /// The laid-out document area, including when all open documents float.
+    pub(crate) document_arrange_area: Option<egui::Rect>,
+    /// Default-position windows created before the first document-area layout.
+    pub(crate) pending_float_placement: Vec<u64>,
     /// Physical pixels per egui point of the canvas last frame (`ctx.pixels_per_point`, which
     /// folds in both the display scale and Interface › UI Scale). The canvas maps document pixels
     /// to physical pixels, so point-space geometry divides the view zoom by this (see
@@ -564,6 +585,9 @@ pub struct PhotocraftApp {
     transform_area: Option<crate::transform_tool::OpenArea>,
     /// A large layer's Free Transform box being prepared in the background.
     transform_preparing: Option<crate::transform_tool::Preparing>,
+    /// The smart object box the Move tool's transform controls last showed, with what it was read at
+    /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
+    pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
     /// Move-tool ⇧/⌥ drag state (move_mods).
     pub(crate) move_mods: move_mods::MoveDrag,
     /// Cached document for a modal text Style Options color preview.
@@ -597,6 +621,8 @@ pub struct PhotocraftApp {
     pub(crate) color_picker_live: Vec<color_picker_ui::live_preview::Live>,
     /// A command clicked while Free Transform commits in the background, run when it lands.
     pub(crate) after_transform_commit: Option<(String, serde_json::Value)>,
+    /// The file Raw Options waits to have checked for a camera raw before it opens.
+    pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
     /// Last mirrored or imported OS image; this can predate the current internal copy.
     os_clip_sig: Option<u64>,
     /// Last observed SVG bytes, to distinguish an unchanged OS source from a newer internal copy.
@@ -671,6 +697,10 @@ pub struct PhotocraftApp {
     /// When (in `egui::InputState::time`) to try saving unsaved work for recovery again after a
     /// failed attempt; the app closes only once it succeeded.
     window_recovery_retry: Option<f64>,
+    /// When unsaved work is next saved for recovery after a panic in GPU work (`None`: nothing to do; see `gpu_status`).
+    gpu_panic_recovery: Option<f64>,
+    /// Failed recovery saves since the last panic in GPU work (they stop after `gpu_status::PANIC_RECOVERY_ATTEMPTS`).
+    gpu_panic_attempts: u32,
     /// The render state the GPU canvas was built on, kept after it is dropped so Retry GPU can
     /// build a new one on the same device (see `gpu_status::choose_recovery`, #6577).
     gpu_render_state: Option<eframe::egui_wgpu::RenderState>,
@@ -746,13 +776,23 @@ struct InputTarget {
 }
 
 #[cfg(test)]
+mod alpha_channel_swatch_pair_tests;
+#[cfg(test)]
 mod artboard_add_mode_tests;
 #[cfg(test)]
 mod artboards_to_files_background_tests;
 #[cfg(test)]
 mod background_eraser_tolerance_field_tests;
 #[cfg(test)]
+mod bitmap_quick_mask_alert_tests;
+#[cfg(test)]
+mod blur_bar_pressure_size_tests;
+#[cfg(test)]
+mod brush_mode_greyed_tests;
+#[cfg(test)]
 mod brush_picker_escape_tests;
+#[cfg(test)]
+mod brush_preset_tool_switch_tests;
 #[cfg(test)]
 mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
@@ -764,9 +804,13 @@ mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
 #[cfg(test)]
+mod layer_style_submenu_separator_tests;
+#[cfg(test)]
 mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
+#[cfg(test)]
+mod panel_layers_missing_font_badge_tests;
 #[cfg(test)]
 mod patch_rasterize_prompt_tests;
 #[cfg(test)]
@@ -775,6 +819,8 @@ mod patch_shift_constrain_tests;
 mod paths_scroll_tests;
 #[cfg(test)]
 mod pencil_pressure_toggles_tests;
+#[cfg(test)]
+mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
 
@@ -870,6 +916,9 @@ mod dialog_title_ellipsis_tests;
 mod profile_open_tests;
 
 #[cfg(test)]
+mod type_missing_font_brackets_tests;
+
+#[cfg(test)]
 mod input_tests;
 
 #[cfg(test)]
@@ -884,6 +933,8 @@ mod color_replacement_digit_keys_tests;
 mod color_replacement_size_pressure_default_tests;
 #[cfg(test)]
 mod color_replacement_tests;
+#[cfg(test)]
+mod customize_toolbar_show_toggles_tests;
 #[cfg(test)]
 mod eyedropper_shift_sampler_tests;
 #[cfg(test)]
@@ -909,11 +960,17 @@ mod tool_shortcut_tests;
 #[cfg(test)]
 mod toolbar_custom_group_layout_tests;
 #[cfg(test)]
+mod toolbar_ellipsis_slot_flyout_tests;
+#[cfg(test)]
+mod toolbar_extras_slot_tools_tests;
+#[cfg(test)]
 mod toolbar_group_order_tests;
 
 #[cfg(test)]
 mod pixel_aspect_tests;
 
+#[cfg(test)]
+mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod transform_controls_pointer_tests;
 #[cfg(test)]
@@ -927,7 +984,11 @@ mod transform_drag_start_tests;
 #[cfg(test)]
 mod artboard_from_group_label_tests;
 #[cfg(test)]
+mod free_transform_points_one_anchor_tests;
+#[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
+#[cfg(test)]
+mod free_transform_video_layer_tests;
 #[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
@@ -982,6 +1043,8 @@ mod move_shift_diagonal_tests;
 
 #[cfg(test)]
 mod layer_reveal_automation_tests;
+#[cfg(test)]
+mod layers_artboard_row_ctrl_click_tests;
 #[cfg(test)]
 mod layers_footer_tests;
 #[cfg(test)]
@@ -1066,6 +1129,9 @@ mod field_wheel_app_tests;
 mod brush_shift_drag_axis_tests;
 
 #[cfg(test)]
+mod marquee_draw_snap_tests;
+
+#[cfg(test)]
 mod marquee_tests;
 
 #[cfg(test)]
@@ -1119,6 +1185,10 @@ mod artboards_to_pdf_reverse_tests;
 #[cfg(test)]
 mod browse_field_tests;
 #[cfg(test)]
+mod eraser_history_mask_missing_layer_tests;
+#[cfg(test)]
+mod export_data_sets_extension_tests;
+#[cfg(test)]
 mod export_data_sets_missing_image_tests;
 #[cfg(test)]
 mod export_quality_tests;
@@ -1145,6 +1215,8 @@ mod doc_tab_menu_tests;
 #[cfg(test)]
 mod preferences_submenu_tests;
 #[cfg(test)]
+mod selection_move_snap_tests;
+#[cfg(test)]
 mod selection_move_step_tests;
 #[cfg(test)]
 mod vertical_type_icon_tests;
@@ -1167,6 +1239,8 @@ mod rotate_steps_tests;
 #[cfg(test)]
 mod window_options_toggle_tests;
 #[cfg(test)]
+mod zoom_keys_floating_active_document_tests;
+#[cfg(test)]
 mod zoom_mode_tests;
 
 #[cfg(test)]
@@ -1179,7 +1253,13 @@ mod clone_stamp_indexed_bar_tests;
 mod edit_presets_submenu_tests;
 
 #[cfg(test)]
+mod edit_menu_free_transform_path_label_tests;
+
+#[cfg(test)]
 mod place_visible_centre_tests;
+
+#[cfg(test)]
+mod screen_mode_tab_standard_tests;
 
 #[cfg(test)]
 mod file_info_categories_tests;
@@ -1189,3 +1269,8 @@ mod quick_mask_exit_alert_tests;
 
 #[cfg(test)]
 mod brush_transfer_control_entries_tests;
+
+#[cfg(test)]
+mod background_eraser_shift_line_spacing_tests;
+#[cfg(test)]
+mod shape_stroke_width_alert_title_tests;

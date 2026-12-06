@@ -177,6 +177,23 @@ mod tests {
     }
 
     #[test]
+    fn full_canvas_pixel_layers_open_the_canvas() {
+        // An ordinary pixel layer filling the whole canvas draws around the boards (#18169), with or without a Background.
+        let (mut app, _) = app();
+        app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
+        let mut doc = (*app.session.active().unwrap().doc).clone();
+        let canvas = doc.bounds();
+        assert!(doc.background().unwrap().visible);
+        let mut px = photocraft_doc::Layer::raster("Wash", doc.pixel_format());
+        px.surface_mut().unwrap().fill_rect(canvas, &[0.0, 0.0, 1.0, 1.0]);
+        doc.layers.push(px);
+        assert_eq!(uncovered(&doc), vec![doc_rect(canvas)], "a visible Background does not hide the full-canvas layer");
+        doc.background_mut().unwrap().locks.position = false;
+        assert!(doc.background().is_none());
+        assert_eq!(uncovered(&doc), vec![doc_rect(canvas)], "the same rule applies without a Background");
+    }
+
+    #[test]
     fn layers_with_an_opaque_default_keep_the_pasteboard() {
         let (mut app, _) = app();
         app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 50]})).unwrap();
