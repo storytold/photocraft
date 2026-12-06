@@ -192,11 +192,17 @@ mod tests {
         }
     }
 
-    /// The value of `attr="…"` inside `element`.
+    /// The value of `attr` inside `element`, in either XML quote style and with any whitespace
+    /// around the `=`.
     fn attr<'a>(element: &'a str, attr: &str) -> Option<&'a str> {
-        let key = format!(" {attr}=\"");
-        let start = element.find(&key)? + key.len();
-        element[start..].split('"').next()
+        element.match_indices(attr).find_map(|(i, _)| {
+            if !element[..i].ends_with(char::is_whitespace) {
+                return None;
+            }
+            let rest = element[i + attr.len()..].trim_start().strip_prefix('=')?.trim_start();
+            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            rest[1..].split(quote).next()
+        })
     }
 
     /// Each `<tag …>` element's text up to its closing `>`.
