@@ -196,13 +196,33 @@ pub(crate) fn state_made(st: &mut DocState, from: Option<u64>, before: Option<Pa
     remember_step(st, from, before, after);
 }
 
-/// Steps folded into one (an action's single history state) put the history back as it was before
-/// them, `kept` its states' symmetry, and then made one step from the state `from` (or none, when
-/// the document is as it was): the states keep the symmetry they had, and the current state keeps
-/// the one in force.
-pub(crate) fn fold_steps(st: &mut DocState, kept: Vec<StateSymmetry>, from: Option<u64>, before: Option<PaintingSymmetry>) {
-    st.state_symmetry = kept;
-    state_made(st, from, before);
+/// A document's history saved to be put back whole (a compound step, on success and on failure;
+/// an action's single history state), with the symmetry its states keep: the steps run after the
+/// save can evict or discard states, dropping their symmetry, and the states that come back must
+/// bring theirs back with them. History is saved and put back whole only through this.
+#[derive(Clone, Debug)]
+pub(crate) struct SavedHistory {
+    pub(crate) history: photocraft_ops::History,
+    state_symmetry: Vec<StateSymmetry>,
+}
+
+impl SavedHistory {
+    pub(crate) fn of(st: &DocState) -> Self {
+        Self { history: st.history.clone(), state_symmetry: st.state_symmetry.clone() }
+    }
+
+    /// Puts the saved history back, and the symmetry its states keep.
+    pub(crate) fn restore(self, st: &mut DocState) {
+        st.history = self.history;
+        st.state_symmetry = self.state_symmetry;
+    }
+
+    /// Puts `history`, rebuilt from the saved one (an action's steps folded into one state), back
+    /// with the symmetry the saved states keep.
+    pub(crate) fn restore_rebuilt(&self, st: &mut DocState, history: photocraft_ops::History) {
+        st.history = history;
+        st.state_symmetry = self.state_symmetry.clone();
+    }
 }
 
 /// After an edit moved the symmetry from `before` to the one in force (an artboard that shifted

@@ -23,6 +23,13 @@ enum Step {
     /// A crop of the whole canvas with the frame turned 180°: one compound Crop state that turns
     /// the symmetry about the canvas centre.
     TurnedCrop,
+    /// The same crop with Delete Cropped Pixels on, whose inner steps record states of their own.
+    TurnedCropDeleting,
+    /// A compound step whose recorded inner edit (a new work path) is followed by a failure: the
+    /// compound rolls back. Test-only: no command fails after a recorded inner edit on demand.
+    FailedCompound,
+    /// The history keeps at most this many states.
+    MaxStates(usize),
     Undo,
     Redo,
     /// History panel: select row `i` (0 = oldest).
@@ -122,6 +129,27 @@ fn every_history_move_brings_back_the_symmetry_of_the_state_it_reaches() {
                 Expect(Some(("vertical", 30.0))),
             ],
         ),
+        // The compound's inner steps evict the x90 redo state, which comes back with the history.
+        (
+            "a compound state made after a redo state its inner steps evicted",
+            &[
+                NonLinear,
+                MaxStates(2),
+                Vertical,
+                Move(20.0, None),
+                Move(20.0, None),
+                Undo,
+                TurnedCropDeleting,
+                Expect(Some(("vertical", 30.0))),
+                Undo,
+                Expect(Some(("vertical", 90.0))),
+            ],
+        ),
+        // The inner edit discards the x70 redo state, which comes back when the compound fails.
+        (
+            "a failed compound keeps the redo state's symmetry",
+            &[Vertical, Move(20.0, None), Undo, FailedCompound, Expect(Some(("vertical", 50.0))), Redo, Expect(Some(("vertical", 70.0)))],
+        ),
     ];
     let failed: Vec<String> = cases.iter().filter_map(|(name, steps)| run(steps).err().map(|e| format!("{name}: {e}"))).collect();
     assert!(failed.is_empty(), "{failed:#?}");
@@ -164,6 +192,21 @@ fn run(steps: &[Step]) -> std::result::Result<(), String> {
                 played.get("failed").map_or(Ok(()), |failed| Err(format!("the action failed: {failed}")))
             }
             TurnedCrop => s.execute("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 80, "angle": 180})).map(drop).map_err(|e| e.to_string()),
+            TurnedCropDeleting => s
+                .execute("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 80, "angle": 180, "deleteCroppedPixels": true}))
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            FailedCompound => {
+                let failed = crate::analysis_cmds::compound(&mut s, "Failing", |s| -> Result<()> {
+                    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[1, 1], [9, 9]]}]}}))?;
+                    Err(EngineError::Other("the compound's second step fails".into()))
+                });
+                failed.err().map(drop).ok_or_else(|| "the compound did not fail".to_owned())
+            }
+            MaxStates(n) => {
+                s.active_mut().ok_or("no document")?.history.max_states = n;
+                Ok(())
+            }
             Undo => s.undo().then_some(()).ok_or_else(|| "nothing to undo".to_owned()),
             Redo => s.redo().then_some(()).ok_or_else(|| "nothing to redo".to_owned()),
             Select(row) => s.execute("history.selectState", json!({"state": row})).map(drop).map_err(|e| e.to_string()),
