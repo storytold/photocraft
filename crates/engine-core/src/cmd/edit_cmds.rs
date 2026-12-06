@@ -1109,7 +1109,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).ok_or(EngineError::Other("missing `index`".into()))?;
     let pos = guide_position(s, p, to)?;
     let color = guide_color(p)?;
-    s.edit("Edit Guide", |doc, _| {
+    s.edit("Edit Selected Guides", |doc, _| {
         let guides = &mut doc.guides;
         let list = if from { &guides.vertical } else { &guides.horizontal };
         let i = usize::try_from(index).ok().filter(|i| *i < list.len()).ok_or(EngineError::Other("no such guide".into()))?;
@@ -1132,7 +1132,7 @@ fn edit_guide(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// View › New Guide / guide moves (undoable, like Photoshop's "New Guide"/"Move Guide" states).
+/// View › New Guide / guide moves (undoable as "New Guide" and "Drag Guide").
 fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let vertical = p.get("orientation").and_then(Value::as_str).unwrap_or("horizontal") == "vertical";
     // Move Guide can turn the guide (⌥ while dragging it, as in Photoshop): `toOrientation`.
@@ -1151,7 +1151,7 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let index = p.get("index").and_then(Value::as_u64).map(|v| v as usize);
     let label = match op {
         "new" => "New Guide",
-        "move" => "Move Guide",
+        "move" => "Drag Guide",
         "delete" => "Delete Guide",
         _ => "Clear Guides",
     };
