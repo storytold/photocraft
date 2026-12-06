@@ -498,7 +498,7 @@ pub(crate) fn delete_key_command(app: &PhotocraftApp, id: String) -> String {
     // The path tools own Delete: it deletes the selected path or anchors, so it never opens Fill under them.
     if st.doc.selection.is_some()
         && composite
-        && !path_tool_owns_delete(crate::tool_memory::selected(app))
+        && !path_tool_owns_delete(app.ui.tool)
         && !photocraft_engine::fill_cmds::greyed_contents(st.doc.mode).contains(&"contentAware")
         && st.active_layer.and_then(|lid| st.doc.layer(lid)).is_some_and(|l| crate::doc_props_ui::is_background(&st.doc, l))
     {

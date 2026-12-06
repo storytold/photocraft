@@ -158,3 +158,20 @@ fn delete_under_a_path_tool_does_not_open_fill() {
         assert!(!fill_is_open(h.state()), "{tool:?}");
     }
 }
+
+/// A path tool held with its letter from Brush is the active tool: Delete belongs to the path, so Fill stays closed.
+#[test]
+fn delete_under_a_held_path_tool_does_not_open_fill() {
+    let mut app = app_with_background_selection();
+    app.ui.tool = Tool::Pen;
+    app.ui.spring = Some(crate::input::spring_tools::Spring {
+        previous: Tool::Brush,
+        tool: Tool::Pen,
+        keys: vec!['P'],
+        since: 0.0,
+        up: None,
+        used: false,
+        released: false,
+    });
+    assert_eq!(delete_key_command(&app, "edit.clear".into()), "edit.clear");
+}
