@@ -150,12 +150,11 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
-    // The artboard controls share two rows, with the inactive row gated by the checkbox in between.
+    // The artboard controls share two rows, with the inactive row gated by the checkbox in between. They stay ungrouped,
+    // like the Canvas guide rows: the page draws ungrouped rows first, so a named group would move them below the smart
+    // guide, grid and slice rows.
     use super::custom_rows::artboard_guides;
-    for key in ["guidesGridAndSlices.guideColor", "guidesGridAndSlices.guideStyle"] {
-        tweak(&mut rules, key, |r| r.group("Guides"));
-    }
-    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.group("Guides").custom_rows());
+    tweak(&mut rules, artboard_guides::SHOW_INACTIVE, |r| r.custom_rows());
     for key in [artboard_guides::ACTIVE_COLOR, artboard_guides::INACTIVE_COLOR, artboard_guides::ACTIVE_STYLE, artboard_guides::INACTIVE_STYLE] {
         tweak(&mut rules, key, |r| r.hidden());
     }

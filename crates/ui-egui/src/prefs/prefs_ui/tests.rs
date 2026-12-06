@@ -1839,6 +1839,21 @@ fn artboard_guide_controls_gate_inactive_edits_and_keep_choices_on_reopen() {
     assert_eq!(prefs.inactive_artboard_guide_style, prefs::GuideLineStyle::Dashed);
 }
 
+/// #19807: the Canvas guide rows and the artboard rows stay at the top of the page, above the smart guide, grid and
+/// slice rows.
+#[test]
+fn guide_and_artboard_rows_come_before_smart_guide_grid_and_slice_rows() {
+    use egui_kittest::kittest::Queryable;
+    let (_, store) = app_with_store();
+    let h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 1400.0), |_| {});
+    let top = |label: &str| h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label}")).rect().top();
+    let guides = ["Guide color", "Guide style", "Artboard guide color", "Show Inactive Artboard Guides", "Inactive artboard guide color"];
+    let lowest_guide = guides.iter().map(|label| top(label)).fold(f32::MIN, f32::max);
+    for label in ["Smart guide color", "Grid color", "Slice color"] {
+        assert!(top(label) > lowest_guide, "{label} is drawn above a guide row");
+    }
+}
+
 /// #13588: a scratch disk's Browse… asks for a folder and fills that disk's path in the window's draft only; a
 /// cancelled Browse keeps it, and the system's temporary folder has no Browse.
 #[test]
