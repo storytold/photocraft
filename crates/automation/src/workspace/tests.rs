@@ -977,6 +977,96 @@ fn svg_smart_handoff_is_memory_only_and_linked_sources_stay_denied() {
     assert!(headless.command_run("layer.smartObjects.exportContents", serde_json::json!({"layer": layer, "path": "/outside/export.svg"})).is_err());
 }
 
+/// A headless session with one embedded 4 × 4 SVG smart object, scaled to 200 %.
+fn headless_with_scaled_smart_object() -> (crate::Headless, serde_json::Value) {
+    let mut headless = crate::Headless::new();
+    headless.command_run("file.new", serde_json::json!({"width": 16, "height": 16})).unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>"#;
+    let inserted = photocraft_engine::file_cmds::place_bytes(
+        &mut headless.session,
+        "Artwork.svg",
+        svg.as_bytes().to_vec(),
+        None,
+        &serde_json::json!({"smartObject":true}),
+    )
+    .unwrap();
+    let layer = inserted["layer"].clone();
+    headless.command_run("edit.transform", serde_json::json!({"layer": layer, "scaleX": 200, "scaleY": 200})).unwrap();
+    (headless, layer)
+}
+
+/// #18044: the smart-object commands that work on the document alone (no path parameter, no
+/// file written) run in a confined session, as their non-smart-object equivalents do.
+#[test]
+fn path_free_smart_object_commands_run_in_a_confined_session() {
+    let ids = [
+        "layer.smartObjects.rasterize",
+        "layer.smartObjects.resetTransform",
+        "layer.smartObjects.newSmartObjectViaCopy",
+        "layer.smartObjects.warp",
+        "layer.smartObjects.puppetWarp",
+        "layer.smartObjects.perspectiveWarp",
+        "layer.smartObjects.stackMode.median",
+        "layer.smartObjects.stackMode.none",
+    ];
+    for id in ids {
+        assert!(authorize_engine_command(id, &serde_json::json!({"layer": 2})).is_ok(), "{id}");
+        assert!(authorize_desktop_engine_command(id, &serde_json::json!({"layer": 2})).is_ok(), "{id}");
+    }
+    let (mut headless, layer) = headless_with_scaled_smart_object();
+    let reset = headless.command_run("layer.smartObjects.resetTransform", serde_json::json!({"layer": layer})).unwrap();
+    assert_eq!(reset["transform"][0], 1.0, "{reset}");
+    headless.command_run("layer.smartObjects.warp", serde_json::json!({"layer": layer, "style": "arc", "bend": 30})).unwrap();
+    headless.command_run("layer.smartObjects.puppetWarp", serde_json::json!({"pins": [{"src": [8, 8], "dst": [9, 8]}], "mode": "rigid"})).unwrap();
+    let plane = serde_json::json!([{"src": [[4, 4], [12, 4], [12, 12], [4, 12]], "dst": [[4, 5], [12, 4], [12, 12], [5, 12]]}]);
+    headless.command_run("layer.smartObjects.perspectiveWarp", serde_json::json!({"planes": plane})).unwrap();
+    headless.command_run("layer.smartObjects.stackMode.median", serde_json::json!({"layer": layer})).unwrap();
+    headless.command_run("layer.smartObjects.stackMode.none", serde_json::json!({"layer": layer})).unwrap();
+    let copy = headless.command_run("layer.smartObjects.newSmartObjectViaCopy", serde_json::json!({"layer": layer})).unwrap();
+    assert_ne!(copy["layer"], layer);
+    headless.command_run("layer.smartObjects.rasterize", serde_json::json!({"layer": layer})).unwrap();
+    let doc = &headless.session.active().unwrap().doc;
+    let id = photocraft_doc::LayerId(layer.as_u64().unwrap());
+    assert!(matches!(doc.layer(id).unwrap().content, photocraft_doc::LayerContent::Raster(_)), "rasterized");
+}
+
+/// A linked smart object pointing at a readable file outside the granted roots.
+fn headless_with_linked_outside_smart_object(name: &str) -> (crate::Headless, serde_json::Value) {
+    let (_, outside, _) = roots(name);
+    let source = outside.join("source.svg");
+    let wide = r#"<svg xmlns="http://www.w3.org/2000/svg" width="6" height="2"><rect width="6" height="2" fill="blue"/></svg>"#;
+    std::fs::write(&source, wide).unwrap();
+    let (mut headless, layer) = headless_with_scaled_smart_object();
+    let id = photocraft_doc::LayerId(layer.as_u64().unwrap());
+    let doc = Arc::make_mut(headless.session.active_mut().unwrap().doc_mut());
+    let photocraft_doc::LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart object") };
+    sm.source = photocraft_doc::SmartSource::Linked { path: source.to_string_lossy().into_owned() };
+    (headless, layer)
+}
+
+/// The newly allowed commands never read a linked smart object's file outside the granted
+/// roots. Reset Transform measures the contents before its edit; the gate the session installs
+/// around every command covers that read too.
+#[test]
+fn path_free_smart_object_commands_do_not_read_linked_files_outside_the_roots() {
+    // Without the gate the same document resets: the file is readable, so a refusal below is the gate's.
+    let (mut trusted, layer) = headless_with_linked_outside_smart_object("smart-linked-trusted");
+    trusted.session.authorize = None;
+    trusted.command_run("layer.smartObjects.resetTransform", serde_json::json!({"layer": layer})).unwrap();
+
+    let (mut headless, layer) = headless_with_linked_outside_smart_object("smart-linked-confined");
+    let before = headless.session.active().unwrap().doc.clone();
+    let error = headless.command_run("layer.smartObjects.resetTransform", serde_json::json!({"layer": layer})).unwrap_err();
+    assert!(error.to_string().contains("unavailable"), "{error}");
+    assert_eq!(headless.session.active().unwrap().doc, before, "nothing changed");
+    // A copy of a linked object whose file can't be read stays linked: no outside bytes embedded.
+    let copy = headless.command_run("layer.smartObjects.newSmartObjectViaCopy", serde_json::json!({"layer": layer})).unwrap();
+    let doc = &headless.session.active().unwrap().doc;
+    let copy = photocraft_doc::LayerId(copy["layer"].as_u64().unwrap());
+    let photocraft_doc::LayerContent::Smart(sm) = &doc.layer(copy).unwrap().content else { panic!("smart object copy") };
+    assert!(matches!(sm.source, photocraft_doc::SmartSource::Linked { .. }), "{:?}", sm.source);
+}
+
 #[test]
 fn svg_update_cannot_replay_desktop_lut_file_in_any_shared_instance() {
     let (_, outside, _) = roots("svg-stored-filter");
