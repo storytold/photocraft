@@ -16,7 +16,7 @@ use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, color_param, int, int_i32, parse_hex};
-use crate::file_cmds::{encode, f64_param, join, native_doc, sanitize, stem, str_param, write_file};
+use crate::file_cmds::{SaveOpts, encode, f64_param, join, native_doc, sanitize, stem, str_param, write_file};
 use crate::{EngineError, Result, Session};
 
 /// Artboard size presets (name, width, height) in pixels, Photoshop's common devices and pages.
@@ -1269,6 +1269,18 @@ fn png8(one: &Document, cmd: &str) -> Result<Vec<u8>> {
     let (wdoc, _, _) = web_document(one, &json!({}), &st)?;
     let buf = photocraft_compose::flatten(&wdoc);
     Ok(optimize(&buf.px, wdoc.size.width as usize, wdoc.bounds(), &st, None, None, None, wdoc.resolution_dpi, false)?.bytes)
+}
+
+/// Writes `one` to `path` as an indexed PNG (PNG-8), as Layer Comps to Files' PNG-8 type does.
+pub fn write_png8(one: &Document, path: &str, cmd: &str) -> Result<()> {
+    write_file(path, &png8(one, cmd)?)
+}
+
+/// Writes `one` to `path` as a truecolour PNG (PNG-24): a Grayscale or other non-RGB document becomes RGB first, as
+/// Layer Comps to Files' PNG-24 type does.
+pub fn write_png24(one: &Document, path: &str, save: SaveOpts) -> Result<()> {
+    let (bytes, _) = if one.mode == ColorMode::Rgb { encode(one, path, save)? } else { encode(&rgb_copy(one)?, path, save)? };
+    write_file(path, &bytes)
 }
 
 /// `one` converted to RGB (its depth, layers and transparency kept), for a truecolour file.
