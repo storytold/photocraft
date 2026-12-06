@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use egui::accesskit::Role;
-use egui::{Modifiers, vec2};
+use egui::{Modifiers, Rect, Shape, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
@@ -168,6 +168,24 @@ fn camera_value(h: &H, label: &str) -> String {
     h.get_by(|node| camera_value_node(node, label)).accesskit_node().value().unwrap().to_owned()
 }
 
+/// The History galley's layout and the part painted inside the scroll viewport.
+fn history_paint(h: &H, history: &str) -> (Rect, Rect) {
+    fn find(shape: &Shape, clip: Rect, history: &str) -> Option<(Rect, Rect)> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == history => {
+                let bounds = text.visual_bounding_rect();
+                let visible = bounds.intersect(clip);
+                visible.is_positive().then_some((bounds, visible))
+            }
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, history)),
+            Shape::PaintChunk(shapes) => shapes.iter().find_map(|part| find(&part.shape, clip.intersect(part.clip_rect), history)),
+            _ => None,
+        }
+    }
+
+    h.output().shapes.iter().find_map(|part| find(&part.shape, part.clip_rect, history)).expect("the History viewport paints part of the selectable value")
+}
+
 #[test]
 fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
     let mut h = harness(vec2(1200.0, 900.0), false);
@@ -197,9 +215,9 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
         assert_eq!(fields["history"], history);
         assert_eq!(camera_value(&h, "History"), history);
         if title.is_none() {
-            let text = h.get_by(|node| camera_value_node(node, "History")).rect();
+            let (text, visible) = history_paint(&h, &history);
             let footer = h.get_by_role_and_label(Role::Button, "OK").rect();
-            h.hover_at(text.left_top() + vec2(10.0, 10.0));
+            h.hover_at(visible.center());
             for _ in 0..4 {
                 h.event(egui::Event::MouseWheel {
                     source: egui::MouseWheelSource::Unknown,
@@ -210,8 +228,9 @@ fn file_info_history_shows_selectable_text_and_keeps_it_through_ok() {
                 });
                 h.run_steps(1);
             }
-            let moved_y = h.query_by(|node| camera_value_node(node, "History")).map(|node| node.rect().top());
-            assert_ne!(moved_y, Some(text.top()), "the History field really scrolled");
+            // Platform bounds can stay at the viewport edge while the text moves inside it.
+            let (after_scroll, _) = history_paint(&h, &history);
+            assert!(after_scroll.top() < text.top(), "the wheel advances the visible History: {text:?} to {after_scroll:?}");
             assert_eq!(h.get_by_role_and_label(Role::Button, "OK").rect(), footer);
         }
         let rejected = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "history", "value": "replacement"}));
