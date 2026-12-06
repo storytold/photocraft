@@ -366,9 +366,10 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
         if let Some(warning) = warning {
             let revision = app.session.active().ok_or("no document open")?.revision;
             let reply = json!({"warning": warning_message(&warning)});
-            let window = app.ui.find_replace.open.as_mut().ok_or("Find and Replace Text is closed")?;
             let from_control = from_control || app.automation_input;
-            window.pending = Some(PendingSearch { action, warning, skips, revision, dont_show_again: false, from_control });
+            let dont_show_again = super::alerts::take_restored(app, warning_pref(warning.reason));
+            let window = app.ui.find_replace.open.as_mut().ok_or("Find and Replace Text is closed")?;
+            window.pending = Some(PendingSearch { action, warning, skips, revision, dont_show_again, from_control });
             return Ok(reply);
         }
     }
@@ -416,7 +417,7 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     if let Some(message) = &message
         && !silenced
     {
-        window.end = Some(EndMessage { message: message.clone(), dont_show_again: false });
+        window.end = Some(EndMessage { message: message.clone(), dont_show_again: super::alerts::take_restored(app, END_PREF) });
     }
     app.ui.find_replace.open = Some(window);
     if let Some(message) = message {

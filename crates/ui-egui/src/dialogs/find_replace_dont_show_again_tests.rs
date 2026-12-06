@@ -105,3 +105,34 @@ fn with_all_three_silenced_change_all_changes_the_open_layers_and_closes_without
     assert_eq!(app.session.active().unwrap().history.past_len(), before + 1);
     assert_eq!(app.session.active().unwrap().active_layer, Some(LayerId(t1)));
 }
+
+#[test]
+fn the_three_settings_survive_a_restart_and_the_warning_reset_restores_them_ticked() {
+    let files = std::sync::Arc::new(craft::settings::testing::MemoryFiles::new());
+    let mut first = PhotocraftApp::new(Session::new(), crate::testing::services_over(&files));
+    first.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    type_layer(&mut first, "cat");
+    search(&mut first);
+    command(&mut first, "changeAll").unwrap();
+    set_field(&mut first, "dontShowAgain", json!(true)).unwrap();
+    command(&mut first, "ok").unwrap();
+    remember_skip(&mut first, "findReplaceHidden");
+    remember_skip(&mut first, "findReplaceLocked");
+    drop(first);
+
+    let mut app = PhotocraftApp::new(Session::new(), crate::testing::services_over(&files));
+    for pref in ["findReplaceHidden", "findReplaceLocked", END_PREF] {
+        assert!(dismissed(&app, pref), "{pref} is kept after a restart");
+    }
+
+    // Reset All Warning Dialogs brings the questions back, their box ticked the first time.
+    app.run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    type_layer(&mut app, "cat");
+    blocked_layer(&mut app, true);
+    search(&mut app);
+    command(&mut app, "changeAll").unwrap();
+    assert_eq!(inspect(&app).unwrap()["warning"]["dontShowAgain"], true);
+    command(&mut app, "skip").unwrap();
+    assert_eq!(inspect(&app).unwrap()["endMessage"]["dontShowAgain"], true);
+}
