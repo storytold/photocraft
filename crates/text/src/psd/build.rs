@@ -20,13 +20,18 @@ fn fill_color(c: &Color) -> (i64, Vec<E>) {
     }
 }
 
+/// `tag` as Photoshop's on/off flag for it: the style's first entry for the tag, on at value 1 (the
+/// first alternate). A character's own alternate (`import::txt2_alternate`), which Photoshop keeps
+/// apart from the flags, follows that entry, so it never decides the flag. `None` when the style
+/// doesn't set the feature.
+fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
+    s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1)
+}
+
 pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
     let (color_type, values) = fill_color(&s.color);
-    let mut opentype: Vec<(String, E)> = OPENTYPE_KEYS
-        .iter()
-        .filter(|(_, tag)| s.features.iter().any(|f| f.tag == *tag && f.value > 0))
-        .map(|(key, _)| (key.to_string(), E::Bool(true)))
-        .collect();
+    let mut opentype: Vec<(String, E)> =
+        OPENTYPE_KEYS.iter().filter(|(_, tag)| flag_feature(s, tag) == Some(true)).map(|(key, _)| (key.to_string(), E::Bool(true))).collect();
     let mut dict = vec![
         ("Font".into(), E::Int(font as i64)),
         ("FontSize".into(), real(s.size_pt / k)),
@@ -260,7 +265,7 @@ fn txt2_style_runs(layer: &TextLayer, base: &E, fonts: &mut Vec<E>, dpi: f32, se
             paint.set("0", E::Int(kind));
             paint.set("1", E::Array(values));
         }
-        let feature = |tag: &str| s.features.iter().find(|f| f.tag == tag).map(|f| f.value > 0);
+        let feature = |tag: &str| flag_feature(s, tag);
         for (key, tag) in TXT2_FEATURES {
             style.set(key, E::Bool(feature(tag).unwrap_or(tag == "calt")));
         }
@@ -383,7 +388,7 @@ fn txt2_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
             }
         }
     }
-    let feature = |tag: &str| s.features.iter().find(|f| f.tag == tag).map(|f| f.value > 0);
+    let feature = |tag: &str| flag_feature(s, tag);
     if !TXT2_FEATURES.iter().all(|&(key, tag)| flag(key, feature(tag).unwrap_or(tag == "calt"))) {
         return false;
     }
@@ -480,7 +485,7 @@ fn td_style_agrees(s: &CharStyle, style: &E, fonts: &[E], k: f32) -> bool {
             }
         }
     }
-    let feature = |tag: &str| s.features.iter().find(|f| f.tag == tag).map(|f| f.value > 0);
+    let feature = |tag: &str| flag_feature(s, tag);
     if !TD_FEATURES.iter().all(|&(key, tag)| flag(key, feature(tag).unwrap_or(tag == "calt"))) {
         return false;
     }
@@ -570,7 +575,7 @@ fn td_restyled(entry: &E, layer: &TextLayer, fonts: &mut Vec<E>, dpi: f32) -> Op
             paint.set("Type", E::Int(kind));
             paint.set("Values", E::Array(values));
         }
-        let feature = |tag: &str| s.features.iter().find(|f| f.tag == tag).map(|f| f.value > 0);
+        let feature = |tag: &str| flag_feature(s, tag);
         for (key, tag) in TD_FEATURES {
             features.set(key, E::Bool(feature(tag).unwrap_or(tag == "calt")));
         }
