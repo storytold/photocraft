@@ -61,12 +61,19 @@ fn alt_segments_show_the_lasso_glyphs_with_the_latched_badge() {
     for (start, badge) in [(Modifiers::NONE, None), (Modifiers::SHIFT, Some(CursorBadge::Add)), (Modifiers::ALT, Some(CursorBadge::Subtract))] {
         let mut app = outline(false, start);
         assert_eq!(glyph(&app), Some((ToolIcon::MagneticLasso, badge)), "{start:?}: tracing");
-        // Alt pressed during a drag: a freehand segment.
+        // Alt pressed during a plain drag: a freehand segment, back to the edges after the release.
         down(&mut app, (100.0, 60.0), Modifiers::NONE);
         to(&mut app, (110.0, 70.0), Modifiers::ALT);
         to(&mut app, (120.0, 80.0), Modifiers::ALT);
         assert_eq!(glyph(&app), Some((ToolIcon::Lasso, badge)), "{start:?}: freehand segment");
-        // Released with Alt held, then Alt released: straight-segment mode.
+        up(&mut app, (120.0, 80.0), Modifiers::ALT);
+        to(&mut app, (125.0, 80.0), Modifiers::NONE);
+        assert_eq!(glyph(&app), Some((ToolIcon::MagneticLasso, badge)), "{start:?}: after a plain drag");
+        // An Alt-drag: freehand, then straight-segment mode once released with Alt held, also after Alt is released.
+        down(&mut app, (125.0, 80.0), Modifiers::ALT);
+        to(&mut app, (125.0, 85.0), Modifiers::ALT);
+        assert_eq!(glyph(&app), Some((ToolIcon::Lasso, badge)), "{start:?}: Alt-drag");
+        to(&mut app, (120.0, 80.0), Modifiers::ALT);
         up(&mut app, (120.0, 80.0), Modifiers::ALT);
         assert_eq!(glyph(&app), Some((ToolIcon::PolygonalLasso, badge)), "{start:?}: straight-segment mode");
         to(&mut app, (130.0, 90.0), Modifiers::NONE);
