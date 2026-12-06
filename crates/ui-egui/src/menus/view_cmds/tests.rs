@@ -987,3 +987,39 @@ fn rotate_view_params_set_add_reset_and_reject() {
     run(&mut app, json!({"angle": 1.0e20})).unwrap();
     assert!(angle(&app).is_finite() && angle(&app).abs() <= 180.0);
 }
+
+/// #18312: the Japanese OpenType rows read the characters the menu would write.
+#[test]
+fn japanese_opentype_rows_follow_the_edit_range() {
+    let (mut app, ctx) = app_with(1);
+    let id = "type.openType.kana";
+    assert!(!crate::menus::is_enabled(&app, id), "no type layer");
+    let r = app.run("type.create", json!({"x": 10, "y": 50, "text": "abc kana", "size": 24, "language": "en-US"})).unwrap();
+    let layer = r["layer"].as_u64().unwrap();
+    app.run("type.setStyle", json!({"layer": layer, "range": [4, 8], "language": "ja"})).unwrap();
+    app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "s".into(), created: false, mask: false });
+    assert!(!crate::menus::is_enabled(&app, id), "the selection is the English run");
+    assert_eq!(checked(&app, id), Some(false));
+    app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 8, anchor: 4, session: "s".into(), created: false, mask: false });
+    assert!(crate::menus::is_enabled(&app, id), "the selection is the Japanese run");
+    menu(&mut app, &ctx, id, json!({})).unwrap();
+    assert_eq!(checked(&app, id), Some(true), "the checkmark follows the edit range");
+    assert_eq!(checked(&app, "type.openType.romanItalics"), Some(false), "the other row is untouched");
+    app.ui.text_edit = Some(crate::state::TextEdit { layer, document: None, caret: 3, anchor: 0, session: "s".into(), created: false, mask: false });
+    assert_eq!(checked(&app, id), Some(false), "the English run was not written");
+}
+
+/// #18312: Proportional Metrics is greyed and checked in the menu, in every state measured.
+#[test]
+fn proportional_metrics_row_is_greyed_and_checked() {
+    let (mut app, _ctx) = app_with(1);
+    let id = "type.openType.proportionalMetrics";
+    assert!(!crate::menus::is_enabled(&app, id), "greyed without a document target");
+    assert_eq!(checked(&app, id), Some(true), "checked with no type layer");
+    app.run("type.create", json!({"x": 10, "y": 50, "text": "kana", "size": 24, "language": "ja"})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, id), "greyed with a Japanese type layer");
+    assert_eq!(checked(&app, id), Some(true));
+    assert!(crate::menus::is_enabled(&app, "type.openType.kana"), "the neighbour is enabled here");
+    assert_eq!(checked(&app, "type.openType.kana"), Some(false));
+    assert_eq!(checked(&app, "type.openType.romanItalics"), Some(false));
+}
