@@ -51,22 +51,42 @@ fn screen(h: &Harness<'static, Box<PhotocraftApp>>, x: f64, y: f64) -> Pos2 {
     at
 }
 
-/// The slanted strokes in `COLOR`: arrowhead legs (every rule, cap and outline runs level or upright).
-fn collect(shape: &Shape, legs: &mut Vec<[Pos2; 2]>) {
+fn collect(shape: &Shape, segments: &mut Vec<[Pos2; 2]>) {
     match shape {
-        Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, legs)),
-        Shape::PaintChunk(shapes) => shapes.iter().for_each(|shape| collect(&shape.shape, legs)),
-        Shape::LineSegment { points, stroke } if stroke.color == COLOR && (points[1] - points[0]).abs().min_elem() > 0.5 => legs.push(*points),
+        Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, segments)),
+        Shape::PaintChunk(shapes) => shapes.iter().for_each(|shape| collect(&shape.shape, segments)),
+        Shape::LineSegment { points, stroke } if stroke.color == COLOR => segments.push(*points),
         _ => {}
     }
 }
 
-fn legs(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<[Pos2; 2]> {
-    let mut legs = Vec::new();
+fn segments(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<[Pos2; 2]> {
+    let mut segments = Vec::new();
     for shape in &h.output().shapes {
-        collect(&shape.shape, &mut legs);
+        collect(&shape.shape, &mut segments);
     }
-    legs
+    segments
+}
+
+/// Slanted strokes are arrowheads; rules, caps and outlines run level or upright.
+fn legs(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<[Pos2; 2]> {
+    segments(h).into_iter().filter(|[a, b]| (*b - *a).abs().min_elem() > 0.5).collect()
+}
+
+/// A horizontal measure spans the two endpoints and has a short vertical cap at each.
+fn assert_horizontal_measure(h: &Harness<'static, Box<PhotocraftApp>>, from: Pos2, to: Pos2) {
+    let rules = segments(h);
+    let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
+    let line = rules.iter().any(|[a, b]| near(a.y, from.y) && near(b.y, from.y) && near(a.x.min(b.x), from.x) && near(a.x.max(b.x), to.x));
+    assert!(line, "missing measuring line from {from:?} to {to:?}: {rules:?}");
+    for end in [from, to] {
+        let cap = rules.iter().any(|[a, b]| {
+            let (top, bottom) = (a.y.min(b.y), a.y.max(b.y));
+            near(a.x, end.x) && near(b.x, end.x) && top < end.y - 1.0 && bottom > end.y + 1.0 && bottom - top <= 12.0 && near((top + bottom) * 0.5, end.y)
+        });
+        // The long box outlines must not count as caps, even when they share the same column.
+        assert!(cap, "missing end cap at {end:?}: {rules:?}");
+    }
 }
 
 /// Rests the pointer on document point (x, y) with ⌘ held and no button down; the arrowhead legs painted then.
@@ -125,6 +145,8 @@ fn distances_to_another_layer_and_an_alt_drag_copy_keep_their_caps() {
     assert!(!command_hover(&mut h, 300.0, 600.0).is_empty(), "the canvas case draws arrowheads");
     // ⌘ over A: B's distances to A end in caps, no arrowheads.
     assert_eq!(command_hover(&mut h, 200.0, 100.0), Vec::<[Pos2; 2]>::new(), "no arrowheads between two layers");
+    // The gap from A's right edge to B's left edge runs through B's vertical midpoint.
+    assert_horizontal_measure(&h, screen(&h, 300.0, 460.0), screen(&h, 600.0, 460.0));
 
     // An ⌥-drag of B to the left: the distance from the original to the copy keeps its caps.
     h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
@@ -141,6 +163,10 @@ fn distances_to_another_layer_and_an_alt_drag_copy_keep_their_caps() {
     }
     h.run_steps(2);
     assert!(crate::move_mods::duplicated(h.state()), "the drag duplicates B");
+    let (original, copy) = super::current(h.state_mut(), None, false, true).expect("the original and copy are measured");
+    assert!(copy.x1 < original.x0, "the copy leaves a horizontal gap");
+    let y = (original.y0 + original.y1) * 0.5;
+    assert_horizontal_measure(&h, screen(&h, copy.x1, y), screen(&h, original.x0, y));
     assert_eq!(legs(&h), Vec::<[Pos2; 2]>::new(), "no arrowheads on an ⌥-drag's distance");
     h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT });
     h.run_steps(2);
