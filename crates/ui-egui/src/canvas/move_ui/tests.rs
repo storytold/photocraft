@@ -384,9 +384,18 @@ fn a_large_solid_layer_follows_the_pointer() {
     app.session.execute("file.new", json!({"width": 12000, "height": 12000, "depth": 16})).unwrap();
     app.sync_views();
     app.session.execute("layer.new.layer", json!({})).unwrap();
-    app.session.execute("select.all", json!({})).unwrap();
-    app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    app.session.execute("select.deselect", json!({})).unwrap();
+    // Seed the shared solid tiles before exercising the real drag.
+    app.session
+        .edit("paint", |doc, active| {
+            let bounds = doc.bounds();
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(bounds, &[1.0, 0.0, 0.0, 1.0]);
+            let first = surface.tile(photocraft_geom::TileCoord::new(0, 0)).unwrap();
+            let second = surface.tile(photocraft_geom::TileCoord::new(1, 0)).unwrap();
+            assert!(std::sync::Arc::ptr_eq(first, second), "interior tiles share their pixels");
+            Ok(())
+        })
+        .unwrap();
     app.ui.tool = Tool::Move;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
