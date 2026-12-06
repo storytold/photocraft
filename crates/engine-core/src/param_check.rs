@@ -75,7 +75,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "plugin.run",
     "prefs.reset",
     "prefs.set",
-    "select.modify.border",
     "select.object",
     "select.transformSelection",
     "shape.create",
@@ -116,6 +115,8 @@ pub fn is_incomplete(id: &str) -> bool {
 fn implied(id: &str, key: &str) -> bool {
     (key == "layer" && id.starts_with("filter."))
         || (id.starts_with("image.adjustments.") && matches!(key, "layer" | "channel" | "targetChannel"))
+        // Shared Select > Modify callers can send this flag. Border always uses the canvas edge.
+        || (id == "select.modify.border" && key == "applyAtCanvasBounds")
         || key.starts_with('_')
 }
 
