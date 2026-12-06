@@ -496,24 +496,23 @@ mod tests {
     #[test]
     fn a_large_selection_shows_a_coarse_result_then_the_exact_one() {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-        // The selection is just past the engine's full-resolution preview budget (256 x 256 pixels), the one condition
-        // for the coarse stage; the solve's cost grows with the selection and the canvas, so both stay as small as the
-        // move to x 250..507 allows (#15652).
-        app.run("file.new", json!({"width": 520, "height": 280})).unwrap();
-        app.run("paint.pencil", json!({"points": [[150, 160], [170, 160]], "size": 12, "color": "#0000ff"})).unwrap();
+        // Keep the selection just over the coarse-preview budget. A short move leaves a smaller strip to fill,
+        // while the blue mark starts wholly inside that strip and lands well inside the destination.
+        app.run("file.new", json!({"width": 320, "height": 280})).unwrap();
+        app.run("paint.pencil", json!({"points": [[27, 160], [39, 160]], "size": 10, "color": "#0000ff"})).unwrap();
         app.run("select.rect", json!({"x": 10, "y": 10, "width": 257, "height": 256})).unwrap();
         app.ui.tool = Tool::ContentAwareMove;
         app.ui.tool_options.cam_transform_on_drop = true;
         let m = egui::Modifiers::NONE;
         tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 100.0, pressure: 1.0 }, m);
-        tool_event(&mut app, ToolEvent::Move { x: 340.0, y: 100.0, pressure: 1.0 }, m);
+        tool_event(&mut app, ToolEvent::Move { x: 136.0, y: 100.0, pressure: 1.0 }, m);
         assert!(step(&mut app, 0.0).is_none() && app.cam_preview.is_none(), "a drag shows the document, not the filled result");
-        tool_event(&mut app, ToolEvent::Up { x: 340.0, y: 100.0 }, m);
+        tool_event(&mut app, ToolEvent::Up { x: 136.0, y: 100.0 }, m);
         assert!(crate::cam_transform::active(&app), "the box keeps today's result preview");
         let mut now = SETTLE_MS + 1.0;
         // First the coarse result, while the exact one computes.
         let (coarse, first) = wait_for(&mut app, &mut now, 0).expect("a coarse preview");
-        assert!(blue(&coarse, 400, 160) && !blue(&coarse, 160, 160), "the coarse preview shows the move");
+        assert!(blue(&coarse, 69, 160) && !blue(&coarse, 33, 160), "the coarse preview shows the move");
         let key = app.cam_preview.as_ref().unwrap().key;
         assert_eq!(first, key.stage(1).raw(), "the coarse result shows under the stage key");
         let refining = app.cam_preview.as_ref().unwrap().running.as_ref().is_some_and(|r| r.refining);
@@ -522,7 +521,7 @@ mod tests {
         let (exact, second) = wait_for(&mut app, &mut now, first).expect("the exact preview");
         assert_eq!(second, key.raw());
         assert!(app.cam_preview.as_ref().unwrap().running.is_none() && showing(&app));
-        assert!(!blue(&app.session.active().unwrap().doc, 400, 160), "the document is untouched");
+        assert!(!blue(&app.session.active().unwrap().doc, 69, 160), "the document is untouched");
         crate::cam_transform::commit(&mut app);
         let doc = app.session.active().unwrap().doc.clone();
         let b = doc.bounds();
