@@ -225,7 +225,7 @@ pub fn handles(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32),
     let c = centre(offset, frame);
     let (s, co) = angle.to_radians().sin_cos();
     let dir = [co, -s];
-    let reach = unit_reach(style, angle, frame) * scale.max(1e-3);
+    let reach = (unit_reach(style, angle, frame) * scale).max(MIN_LEN);
     match style {
         GradientStyle::Linear => {
             let h = reach / 2.0;
@@ -335,6 +335,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn short_linear_handles_round_trip_on_a_large_canvas() {
+        let frame = Rect::new(0, 0, 6000, 3000);
+        let from = [3000.0, 1500.0];
+        let to = [3003.0, 1500.0];
+        let (angle, scale, offset) = from_handles(GradientStyle::Linear, from, to, frame, 0.0);
+        let (start, end) = handles(GradientStyle::Linear, angle, scale, offset, frame);
+        for (actual, expected) in [(start, from), (end, to)] {
+            assert!((actual[0] - expected[0]).hypot(actual[1] - expected[1]) < 0.01);
+        }
+    }
+
+    #[test]
+    fn zero_length_drag_keeps_the_fallback_direction_and_minimum_reach() {
+        let frame = Rect::new(0, 0, 6000, 3000);
+        let point = [3000.0, 1500.0];
+        let (angle, scale, offset) = from_handles(GradientStyle::Linear, point, point, frame, 90.0);
+        assert_eq!(angle, 90.0);
+        let (start, end) = handles(GradientStyle::Linear, angle, scale, offset, frame);
+        assert!((start[0] - end[0]).abs() < 0.01);
+        assert!((start[1] - end[1] - MIN_LEN).abs() < 0.01);
     }
 
     #[test]
