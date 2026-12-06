@@ -735,6 +735,9 @@ pub(crate) fn run_view(app: &mut PhotocraftApp, id: &str, params: Value) -> Resu
 
 /// Journals the view command `id` that ran, which records it into the action being recorded.
 pub(crate) fn journal_view(app: &mut PhotocraftApp, id: &str, params: Value) {
+    if id == "view.resetView" {
+        crate::canvas::tools::follow_rotation(app, 0.0);
+    }
     actions_cmds::note_automation_step(&mut app.session, id, &params);
     app.session.journal.push((id.into(), params));
 }
