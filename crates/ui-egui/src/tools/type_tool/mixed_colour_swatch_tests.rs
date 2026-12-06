@@ -18,16 +18,12 @@ use super::{PhotocraftApp, options_bar, text_layer};
 fn bar_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     // Wait for the font scan: while it runs the bar repaints every 100 ms and `Harness::run` gives up.
     let _ = photocraft_text::shared();
-    let mut h = Harness::builder()
-        .with_context(app.ctx().clone())
-        .with_size(vec2(1100.0, 600.0))
-        .with_max_steps(64)
-        .build_app(
-            |ui, app: &mut PhotocraftApp| {
-                ui.horizontal(|ui| options_bar(app, ui));
-            },
-            app,
-        );
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1100.0, 600.0)).with_max_steps(64).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            ui.horizontal(|ui| options_bar(app, ui));
+        },
+        app,
+    );
     h.run_steps(4);
     h
 }
@@ -44,7 +40,8 @@ fn new_app() -> Box<PhotocraftApp> {
 
 /// A type layer "Hello" in `color`.
 fn create(app: &mut PhotocraftApp, color: &str) -> LayerId {
-    let layer = app.run("type.create", json!({"text": "Hello", "font": "Inter", "size": 24, "x": 40.0, "y": 60.0, "color": color})).unwrap()["layer"].as_u64().unwrap();
+    let layer =
+        app.run("type.create", json!({"text": "Hello", "font": "Inter", "size": 24, "x": 40.0, "y": 60.0, "color": color})).unwrap()["layer"].as_u64().unwrap();
     LayerId(layer)
 }
 
@@ -133,15 +130,8 @@ fn mixed_colors_in_an_edit_selection_start_the_picker_at_white() {
     let id = create(&mut app, "#00ff00");
     recolour(&mut app, id, 2, 5, "#0000ff");
     select(&mut app, &[id]);
-    app.ui.text_edit = Some(crate::state::TextEdit {
-        layer: id.0,
-        document: None,
-        caret: 4,
-        anchor: 1,
-        session: "mixed-edit".into(),
-        created: false,
-        mask: false,
-    });
+    app.ui.text_edit =
+        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 4, anchor: 1, session: "mixed-edit".into(), created: false, mask: false });
     let mut h = bar_harness(app);
     click_well(&mut h);
     assert_eq!(opening(&h), "#ffffff", "the selection covers both colours");
@@ -153,15 +143,8 @@ fn one_color_in_an_edit_selection_keeps_the_picker_start() {
     let id = create(&mut app, "#00ff00");
     recolour(&mut app, id, 2, 5, "#0000ff");
     select(&mut app, &[id]);
-    app.ui.text_edit = Some(crate::state::TextEdit {
-        layer: id.0,
-        document: None,
-        caret: 5,
-        anchor: 2,
-        session: "single-edit".into(),
-        created: false,
-        mask: false,
-    });
+    app.ui.text_edit =
+        Some(crate::state::TextEdit { layer: id.0, document: None, caret: 5, anchor: 2, session: "single-edit".into(), created: false, mask: false });
     let mut h = bar_harness(app);
     click_well(&mut h);
     assert_eq!(opening(&h), "#0000ff", "the selection is one colour, so its picker start stays");
