@@ -102,10 +102,22 @@ pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bo
     background && !multi && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel)
 }
 
+/// Frame, artboard and video rows were not measured for the common entries (#18483); they keep today's menu.
+fn keeps_today_common_menu(l: &Layer) -> bool {
+    l.artboard().is_some() || l.frame.is_some() || l.video.is_some()
+}
+
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
 pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
+    // #18483: single rows (except frames, artboards and video) gain New Layer/Group, Collapse All
+    // Groups, New Artboard, Lock/Hide and (on some kinds) Mask All Objects.
+    let common = !multi && !keeps_today_common_menu(l);
     let mut v: Vec<Entry> = vec![Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions"))];
     v.push(None);
+    if common {
+        v.push(Some((tl!("New Layer…"), "layer.new.layer")));
+        v.push(Some((tl!("New Group…"), "layer.new.group")));
+    }
     for id in ["layer.duplicate", "layer.delete"] {
         if let Some(label) = layer_count_label(id, multi) {
             v.push(Some((tl!(label), id)));
@@ -119,11 +131,14 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     v.push(Some((tl!("Export As…"), "layer.exportAs")));
     v.push(None);
     // A group's row leads the artboard block with New Artboard and Artboard from Group (#14566); the
-    // right-click selected the row, so both act on the clicked group. Artboards, frames and a
+    // right-click selected the row, so both act on the clicked group. Other measured single rows
+    // get New Artboard… before Artboard from Layers… (#18483). Artboards, frames, video and a
     // multi-selection keep the block as it was.
-    if !multi && l.is_group() && l.artboard().is_none() && l.frame.is_none() {
+    if !multi && l.is_group() && l.artboard().is_none() && l.frame.is_none() && l.video.is_none() {
         v.push(Some((tl!("New Artboard"), "layer.new.artboard")));
         v.push(Some((tl!("Artboard from Group"), "layer.new.artboardFromGroup")));
+    } else if common && !l.is_group() {
+        v.push(Some((tl!("New Artboard…"), "layer.new.artboard")));
     }
     v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
     // One frame entry, as in the reference (#17327): type and shape rows convert to a frame,
@@ -163,6 +178,10 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     // Photoshop offers it under Rasterize Layer for a layer with a style (it bakes the effects).
     if multi || (!matches!(l.content, LayerContent::Text(_)) && !l.effects.items.is_empty()) {
         v.push(Some(("Rasterize Layer Style", "layer.rasterize.layerStyle")));
+    }
+    // After the smart-object block on pixel, smart object, adjustment and Background rows (#18483).
+    if common && matches!(l.content, LayerContent::Raster(_) | LayerContent::Smart(_) | LayerContent::Adjustment(_)) {
+        v.push(Some((tl!("Mask All Objects"), "layer.maskAllObjects")));
     }
     v.push(None);
     // A selection has no single mask to toggle, apply or delete, so its menu offers Add Layer Mask only.
@@ -212,6 +231,12 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     }
     v.push(Some((tl!("Merge Visible"), "layer.mergeVisible")));
     v.push(Some((tl!("Flatten Image"), "layer.flattenImage")));
+    // Lock / Hide with Rename Layer… between them in `layers_tree::row_menu` (#18483).
+    if common {
+        v.push(None);
+        v.push(Some((tl!("Lock Layers…"), "layer.lockLayers")));
+        v.push(Some((if l.visible { tl!("Hide Layers") } else { tl!("Show Layers") }, if l.visible { "layer.hideLayers" } else { "layer.showLayers" })));
+    }
     v
 }
 
@@ -254,3 +279,7 @@ mod background_row_menu_tests;
 #[cfg(test)]
 #[path = "background_row_menu_special_modes_tests.rs"]
 mod background_row_menu_special_modes_tests;
+
+#[cfg(test)]
+#[path = "layers_row_menu_common_entries_tests.rs"]
+mod layers_row_menu_common_entries_tests;

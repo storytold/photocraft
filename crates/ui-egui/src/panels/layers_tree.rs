@@ -679,6 +679,8 @@ fn thumbnail_sizes() -> [(ThumbSize, &'static str); 4] {
 
 /// Menu values that are no engine command: the panel handles them (`layers_events`).
 pub(crate) const RENAME: &str = "layersPanel:rename";
+/// Collapse All Groups from the panel menu; `menus::invoke` routes it to the panel command set (#18483).
+pub(crate) const COLLAPSE_ALL: &str = "layersPanel.collapse_all";
 /// A vector mask thumbnail's entries: the engine command after the prefix, run on the clicked layer.
 pub(crate) const VECTOR_MASK: &str = "layersPanel:vectorMask:";
 pub(crate) const REPLACE_ADJUSTMENT: &str = "layersPanel:replaceAdjustment:";
@@ -868,9 +870,25 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let clip_base = photocraft_engine::layer_multi_cmds::merges_clipping_mask(tree.doc(), id);
             let mut out =
                 commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, tree.doc().mode), target.on_selection);
+            // #18483: Collapse All Groups is panel-only; insert it after Group from Layers… on rows
+            // that gained the common New Layer… entry.
+            if out.iter().any(|e| e.value().is_some_and(|v| v == "layer.new.layer"))
+                && let Some(i) = out.iter().position(|e| e.value().is_some_and(|v| v == "layer.new.groupFromLayers"))
+            {
+                let collapse =
+                    Entry::new(COLLAPSE_ALL.to_string(), tl!("Collapse All Groups").to_string()).enabled(app.session.is_enabled("layer.setExpanded"));
+                out.insert(i + 1, collapse);
+            }
             if !short_background {
-                out.push(Entry::separator());
-                out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+                // #18483: Lock Layers…, Rename Layer… and Hide/Show Layers form one block when present.
+                let hide_at = out.iter().position(|e| e.value().is_some_and(|v| v == "layer.hideLayers" || v == "layer.showLayers"));
+                let has_lock = out.iter().any(|e| e.value().is_some_and(|v| v == "layer.lockLayers"));
+                if let Some(hide_at) = hide_at.filter(|_| has_lock) {
+                    out.insert(hide_at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+                } else {
+                    out.push(Entry::separator());
+                    out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+                }
             }
             if !target.on_selection
                 && let LayerContent::Text(text) = &l.content
