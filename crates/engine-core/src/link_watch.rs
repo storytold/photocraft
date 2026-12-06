@@ -72,7 +72,7 @@ pub(crate) fn update_changed(s: &mut Session, _: &Value) -> Result<Value> {
 /// [`linked_files`] of `st`'s document with the file each path resolves to, or `None` for a path
 /// that is not followed ([`crate::doc_path`]).
 fn resolved_files(st: &crate::DocState) -> Vec<(String, Option<std::path::PathBuf>, Vec<u64>)> {
-    let document = st.path.as_deref().map(std::path::Path::new);
+    let document = st.link_path().map(std::path::Path::new);
     linked_files(&st.doc)
         .into_iter()
         .map(|(p, ids)| {
@@ -159,7 +159,7 @@ fn note_missing_links(s: &mut Session, doc: u64, now: &[(String, Vec<u64>, Optio
     let open: HashSet<u64> = s.documents().iter().map(|d| d.doc.id.0).collect();
     let mut missing: HashSet<(u64, String)> = s.link_missing.iter().filter(|(d, _)| *d != doc && open.contains(d)).cloned().collect();
     if !cfg!(target_arch = "wasm32") {
-        let document = s.active().and_then(|st| st.path.clone());
+        let document = s.active().and_then(|st| st.link_path().map(str::to_string));
         for (path, _, stamp) in now {
             if stamp.is_none() && crate::doc_path::resolve_in(path, document.as_deref().map(std::path::Path::new)).is_ok() {
                 missing.insert((doc, path.clone()));
@@ -437,6 +437,23 @@ mod tests {
         s.saved_to(new.join("doc.pcraft").to_string_lossy().into_owned());
         assert_eq!(s.poll_link_scan().unwrap().unwrap(), json!({"updated": []}));
         assert!(s.missing_links().is_empty());
+    }
+
+    #[test]
+    fn a_pathless_document_with_a_link_base_follows_and_lists_its_relative_links() {
+        // A smart object's contents opened for editing have no file of their own; their relative
+        // links resolve against the file they came from (#12239).
+        let d = dir("link-base");
+        let path = d.join("art.png");
+        std::fs::write(&path, png(10, 10, "#ff0000")).unwrap();
+        let (mut s, _) = placed(&path);
+        s.saved_to(d.join("doc.pcraft").to_string_lossy().into_owned());
+        s.execute("layer.smartObjects.relinkToFile", json!({"path": "art.png"})).unwrap();
+        let st = s.active_mut().unwrap();
+        st.link_base = st.path.take();
+        std::fs::remove_file(&path).unwrap();
+        s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
+        assert_eq!(s.missing_links(), ["art.png".to_string()].into(), "the deleted file is listed through the link base");
     }
 
     #[test]

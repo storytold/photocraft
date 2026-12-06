@@ -104,6 +104,39 @@ fn linked_smart_objects_follow_only_local_files() {
     assert!(s.link_scan.is_some(), "a followed link is looked at");
 }
 
+/// Edit Contents of an embedded `.pcraft` keeps the folder it was embedded from as the base of
+/// the relative links inside, and gives the contents no Save path (#12239).
+#[test]
+fn edit_contents_resolves_links_against_the_embedded_file() {
+    let d = dir("embedded-origin");
+    png(&d.join("red.png"), |_| [255, 0, 0]);
+    let (mut inner, id) = document(&d, &d.join("red.png"));
+    relink(&mut inner, id, "red.png");
+    let inner_file = d.join("inner.pcraft");
+    inner.execute("file.saveACopy", json!({"path": inner_file.to_string_lossy()})).unwrap();
+
+    // The linked file is not beside the outer document, which lives elsewhere.
+    let other = dir("embedded-origin-parent");
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    s.active_mut().unwrap().path = Some(other.join("outer.pcraft").to_string_lossy().into_owned());
+    s.execute("file.placeEmbedded", json!({"path": inner_file.to_string_lossy(), "smartObject": true})).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    assert!(s.active().unwrap().path.is_none(), "the contents still ask where to save");
+
+    let nested = s.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).unwrap();
+    s.execute("layer.smartObjects.editContents", json!({"layer": nested.0})).expect("the relative link resolves next to inner.pcraft");
+
+    // Without the file it came from, the same contents have nothing to resolve against.
+    let mut bare = crate::session();
+    bare.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let bytes = std::fs::read(&inner_file).unwrap();
+    crate::file_cmds::place_bytes(&mut bare, "inner.pcraft", bytes, None, &json!({"smartObject": true})).unwrap();
+    bare.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    let nested = bare.active().unwrap().doc.walk().into_iter().find(|(_, _, l)| matches!(l.content, LayerContent::Smart(_))).map(|(_, _, l)| l.id).unwrap();
+    assert!(bare.execute("layer.smartObjects.editContents", json!({"layer": nested.0})).is_err());
+}
+
 #[test]
 fn package_copies_only_followed_links() {
     let d = dir("package");
