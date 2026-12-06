@@ -477,6 +477,7 @@ pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) 
         let render = || image.as_ref().clone();
         Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
     })
+    .full_width()
     .beside_next()
     .not_remembered()
 }
@@ -1374,6 +1375,12 @@ fn finish(
     result: &ParamResult,
     token: Option<u64>,
 ) -> Result<Value, String> {
+    let mut params = params;
+    if let Err(error) = crate::view_cmds::dialogs::add_selected_comp(app, command, &mut params) {
+        app.filter_preview = None;
+        abandon(app, token);
+        return Err(error);
+    }
     let (cmd, params) = match crate::smart_ui::confirm_command(app, captured, command.to_owned(), params) {
         Ok(edit) => edit,
         Err(error) => {
