@@ -671,12 +671,33 @@ fn begin_lone(
 fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocraft_doc::vector::Path) -> Result<(), String> {
     let (x0, y0, x1, y1) =
         crate::vector_ui::free_transform_point_bounds(&params, &path).or_else(|| path.control_bounds()).ok_or("the path has no points to transform")?;
+    // A straight horizontal or vertical path still gets a box to turn.
+    let rect = [x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)];
+    open_path_box(app, params, path, rect, true)
+}
+
+/// Transform Symmetry (#17381): the Free Transform box over the painting symmetry, framing and
+/// drawing [`box_path`](photocraft_engine::symmetry_cmds::box_path) (a straight symmetry's axes, or
+/// a path symmetry's source path); OK commits one `paint.transformSymmetry` step. A straight
+/// symmetry can't warp, so its box has no Warp.
+pub fn begin_symmetry(app: &mut PhotocraftApp) -> Result<(), String> {
+    let st = app.session.active().ok_or("no document")?;
+    let straight = st.symmetry.as_ref().and_then(|s| s.preset()).is_some();
+    let path = photocraft_engine::symmetry_cmds::box_path(&app.session).ok_or("no painting symmetry on the canvas to transform")?;
+    let (x0, y0, x1, y1) = path.control_bounds().ok_or("no painting symmetry on the canvas to transform")?;
+    // A straight axis gets a box one unit across, centred on it, so the box turns it about its own line.
+    let widen = |lo: f64, hi: f64| if hi - lo < 1.0 { ((lo + hi) / 2.0 - 0.5, (lo + hi) / 2.0 + 0.5) } else { (lo, hi) };
+    let ((x0, x1), (y0, y1)) = (widen(x0, x1), widen(y0, y1));
+    open_path_box(app, json!({ "symmetry": true }), path, [x0, y0, x1, y1], !straight)
+}
+
+/// The Free Transform box over `rect` drawing `path` through it, for Free Transform Path (`params`
+/// is `path.transform`'s target) or Transform Symmetry (`{"symmetry": true}`).
+fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photocraft_doc::vector::Path, rect: [f64; 4], warp_ok: bool) -> Result<(), String> {
     let st = app.session.active().ok_or("no document")?;
     let doc = st.doc.clone();
     let layer = st.active_layer.or_else(|| doc.layers.first().map(|l| l.id)).ok_or("no layer")?;
     crate::type_tool::commit(app);
-    // A straight horizontal or vertical path still gets a box to turn.
-    let rect = [x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)];
     let session = app.ui.alloc_id();
     let textures = PreviewTextures::new(
         &mut app.texture_serials,
@@ -689,7 +710,7 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
         ..OpenPreview::new(session, doc, textures, app.ui.tool)
     });
     app.ui.transform = Some(FreeTransform {
-        session: open_session(app, rect, BoxAllow::default(), true),
+        session: open_session(app, rect, BoxAllow::default(), warp_ok),
         id: session,
         layer: layer.0,
         layers: Vec::new(),
