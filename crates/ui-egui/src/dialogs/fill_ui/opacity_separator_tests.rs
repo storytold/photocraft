@@ -142,3 +142,14 @@ fn the_reading_on_a_comma_and_a_point_region() {
     }
     assert_eq!(opacity_typed("abc", ','), None);
 }
+
+#[test]
+fn a_whole_part_too_large_for_a_number_is_not_read_whichever_way_it_ends() {
+    // More digits than an f64 holds parse to infinity; the row must get the previous value back, as without a second symbol.
+    let huge = "9".repeat(400);
+    let plain = opacity_typed(&huge, ',');
+    let cut_short = opacity_typed(&format!("{huge},5,3"), ',');
+    assert!(plain.is_none_or(f64::is_finite), "{plain:?}");
+    assert_eq!(cut_short.is_some(), plain.is_some(), "a second decimal symbol changes whether the value is read: {cut_short:?}");
+    assert!(cut_short.is_none_or(f64::is_finite), "{cut_short:?}");
+}

@@ -150,7 +150,7 @@ pub(crate) fn opacity_typed(text: &str, decimal: char) -> Option<f64> {
     let whole = parts.next().filter(|w| !w.is_empty()).unwrap_or("0");
     let fraction = parts.next().unwrap_or("");
     if parts.next().is_some() {
-        return whole.parse::<f64>().ok().map(|w| w + CUT_SHORT);
+        return whole.parse::<f64>().ok().filter(|w| w.is_finite()).map(|w| w + CUT_SHORT);
     }
     format!("{whole}.{fraction}").parse::<f64>().ok().filter(|v| v.is_finite())
 }
