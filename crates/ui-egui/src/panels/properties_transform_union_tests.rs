@@ -136,7 +136,7 @@ fn harness(app: Box<PhotocraftApp>) -> H {
     }
     // Combine Shapes precedes Transform. Resize the owning dock group, not a legacy
     // accordion stack, so the field locator still requires genuinely visible controls.
-    let action = craft::ui::docking::Action::resize_group("properties".to_owned(), Some(500.0));
+    let action = craft::behavior::dock::Action::resize_group("properties".to_owned(), Some(500.0));
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "ui.dock", json!({"action": action})).unwrap();
     h.run_steps(8);
