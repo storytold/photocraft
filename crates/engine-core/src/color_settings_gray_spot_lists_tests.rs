@@ -44,7 +44,8 @@ fn existing_gray_ids_defaults_and_saved_numeric_spot_values_stay_compatible() {
             assert_eq!(loaded.spot_dot_gain, spot);
         }
     }
-    let spec = crate::commands::find("edit.colorSettings").unwrap();
+    // This core-only trial does not install the application registry; inspect its owning command table.
+    let spec = specs().into_iter().find(|spec| spec.id == "edit.colorSettings").unwrap();
     assert!(spec.params.contains("\"spotDotGain\":0..49=20"));
     for b in Builtin::GRAY_WORKING_SPACES {
         assert!(spec.params.contains(b.id()));
