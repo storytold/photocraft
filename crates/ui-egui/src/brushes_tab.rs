@@ -98,6 +98,8 @@ mod tests {
 
         assert!(harness.query_by_label("Brush Settings").is_some());
         assert!(harness.query_by_label(&count_label).is_none());
+        assert!(harness.query_by_label("Create new brush preset").is_some(), "the floating Brushes panel retains its footer");
+        assert!(harness.query_by_label("Create new group").is_some(), "the floating Brushes panel retains its footer");
         harness.get_by_label("Brush Settings").click();
         harness.run_steps(2);
         drop(harness);

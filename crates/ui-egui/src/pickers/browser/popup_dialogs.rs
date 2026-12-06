@@ -488,10 +488,12 @@ fn advance_group_rename(ctx: &egui::Context, request_id: egui::Id, name_id: egui
 /// Enter confirms the active picker dialog unless a dialog button owns keyboard focus; in that
 /// case egui's focused button handles Enter itself. Escape always aborts the dialog.
 fn apply_dialog_keyboard(ctx: &egui::Context, decision: &mut Option<bool>, confirm: &egui::Response, cancel: &egui::Response) {
-    let (enter, escape) = ctx.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
+    let escape = ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let enter = !confirm.has_focus() && !cancel.has_focus()
+        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     if escape {
         *decision = Some(false);
-    } else if enter && !confirm.has_focus() && !cancel.has_focus() {
+    } else if enter {
         *decision = Some(true);
     }
 }
@@ -1014,5 +1016,29 @@ mod tests {
         assert!((title_band.top() - card.top()).abs() < 1.0, "title band top {:?} != card top {:?}", title_band, card);
         assert!((title_band.right() - card.right()).abs() < 1.0, "title band right {:?} != card right {:?}", title_band, card);
         assert!(content.top() - title_band.bottom() >= 11.0, "delete dialog content is separated from title bar: title={title_band:?}, content={content:?}");
+    }
+
+    #[test]
+    fn shared_dialog_consumes_enter_and_escape() {
+        for (key, expected) in [(egui::Key::Enter, true), (egui::Key::Escape, false)] {
+            let ctx = egui::Context::default();
+            let mut decision = None;
+            let mut still_pressed = true;
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+                    ..Default::default()
+                },
+                |ui| {
+                    let confirm = ui.button("OK");
+                    let cancel = ui.button("Cancel");
+                    super::apply_dialog_keyboard(ui.ctx(), &mut decision, &confirm, &cancel);
+                    still_pressed = ui.input(|input| input.key_pressed(key));
+                },
+            )
+            .drop_without_applying_deltas();
+            assert_eq!(decision, Some(expected), "{key:?} activates only the dialog decision");
+            assert!(!still_pressed, "{key:?} is consumed by the dialog");
+        }
     }
 }

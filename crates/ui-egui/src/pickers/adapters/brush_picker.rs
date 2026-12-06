@@ -41,9 +41,9 @@ pub enum Pick {
 
 impl Pick {
     /// Does this pick dismiss the picker? A double-click on a preset does (Photoshop), and so does
-    /// anything that opens another panel or dialog.
+    /// choosing a preset; actions that open a dialog leave the picker underneath it.
     pub fn closes(&self) -> bool {
-        matches!(self, Pick::List(Action::Choose(_) | Action::NewPreset { .. } | Action::NewAtSelection { .. } | Action::NewNamed { .. }))
+        matches!(self, Pick::List(Action::Choose(_)))
     }
 }
 
@@ -100,10 +100,11 @@ pub fn apply(app: &mut PhotocraftApp, picks: Vec<Pick>) {
                 });
             }
             // Photoshop asks for the new preset's name and what it captures first, in a dialog that
-            // takes the picker's place.
+            // previews the brush; keep the picker open underneath it.
             Pick::NewPreset => {
-                close(&mut app.ui);
-                crate::brush_preset_dialog::open(app, None);
+                let selection = app.ui.presets_ui.browser_selection_snapshot.get("brushes").cloned()
+                    .or_else(|| crate::pickers::adapters::brush_engine_adapter::active_brush_selection(&app.ui.presets_ui, "brushes"));
+                brushes_tab::apply(app, vec![Action::NewAtSelection { panel: "brushes".into(), selection }]);
             }
         }
     }
@@ -200,16 +201,12 @@ pub fn body(
     // the shell's total budget. The shell subtracts its own header/search/footer; without this
     // outer reservation the picker grows by the height of these brush-specific controls.
     let controls_h = (ui.cursor().min.y - top).max(0.0);
-    let mut footer = |ui: &mut egui::Ui, state: &mut crate::pickers::state::PresetUi| -> Vec<crate::pickers::browser::asset_browser::BrowserAction> {
-        crate::pickers::adapters::brushes::draw_brush_footer_controls(ui, state, presets, "brushes", true)
-    };
     let actions = crate::pickers::adapters::brushes::picker_browser_with_shell(
         ui,
         presets,
         current,
         preset_ui,
         crate::pickers::shell::ShellOptions {
-            custom_footer: Some((&mut footer, 28.0)),
             max_total_height: Some((size.y - controls_h).max(0.0)),
             ..Default::default()
         },
@@ -336,5 +333,27 @@ mod menu_tests {
         assert!(harness.get_by_label("Rename Brush…").accesskit_node().is_disabled());
         assert!(harness.get_by_label("Delete Brush…").accesskit_node().is_disabled());
         assert!(harness.get_by_label("Export Selected Brushes…").accesskit_node().is_disabled());
+        assert!(harness.query_by_label("Create new brush preset").is_none(), "the right-click popup has no floating-panel footer");
+        assert!(harness.query_by_label("Create new group").is_none(), "the right-click popup has no floating-panel footer");
+    }
+
+    #[test]
+    fn dialog_picks_keep_the_popup_open_but_choosing_a_preset_closes_it() {
+        use crate::pickers::adapters::brush_engine_adapter::Action;
+
+        assert!(!super::Pick::NewPreset.closes());
+        assert!(!super::Pick::List(Action::NewAtSelection { panel: "brushes".into(), selection: None }).closes());
+        assert!(!super::Pick::List(Action::NewNamed { panel: "brushes".into(), name: "Copy".into(), selection: None }).closes());
+        assert!(super::Pick::List(Action::Choose("Hard Round".into())).closes());
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.ui.brush_picker = Some([100.0, 100.0]);
+        apply(&mut app, vec![super::Pick::NewPreset]);
+        assert!(app.ui.brush_picker.is_some());
+        assert!(app.ui.dialogs.last().is_some_and(|dialog| {
+            crate::brush_preset_dialog::owns(&dialog.fields)
+                && dialog.fields.get("__insertPanel").and_then(serde_json::Value::as_str) == Some("brushes")
+                && dialog.fields.get("name").and_then(serde_json::Value::as_str).is_some_and(|name| !name.is_empty())
+        }));
     }
 }

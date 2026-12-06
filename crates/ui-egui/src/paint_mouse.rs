@@ -168,7 +168,11 @@ pub fn show_picker(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // end a rename in its rename bar.
     let picker_renaming = app.ui.presets_ui.renaming.as_ref().is_some_and(|(panel, _, _)| panel == "brushes")
         || app.ui.presets_ui.group_renaming.as_ref().is_some_and(|rename| rename.panel == "brushes");
-    let key_close = !picker_renaming && ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter));
+    // Both app dialogs (the brush preset preview) and egui modals (shared rename/group/delete
+    // dialogs) sit above this Area. Their keys and outside clicks belong to the dialog, not the
+    // picker underneath it.
+    let dialog_open = !app.ui.dialogs.is_empty() || ctx.memory(|memory| memory.top_modal_layer().is_some());
+    let key_close = !dialog_open && !picker_renaming && ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter));
     let screen = ctx.content_rect();
     // The picker's content size: the one its grip was dragged to, or the one it last closed with
     // (kept in egui's own memory, which outlives the app's), or the default. The frame's chrome
@@ -217,7 +221,7 @@ pub fn show_picker(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // just being open: a press elsewhere closes the picker in the same click that closes the menu.
     let press = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
     let on_menu = press.is_some_and(|p| ctx.layer_id_at(p).is_some_and(|l| l.order == egui::Order::Foreground));
-    let outside = crate::canvas_popup::outside_pressed(ctx, id, area.response.rect)
+    let outside = !dialog_open && crate::canvas_popup::outside_pressed(ctx, id, area.response.rect)
         && press.is_some_and(|p| !crate::pickers::adapters::brush_picker::on_chip(ctx, p))
         && !on_menu;
     if outside || key_close || area.inner {
@@ -252,6 +256,7 @@ mod tests {
                     return;
                 }
                 egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+                crate::dialogs::show(app, &ctx);
             },
             app,
         );
@@ -545,5 +550,38 @@ mod tests {
         let end = *queued.last().unwrap();
         press(&mut h, end, PointerButton::Primary, false);
         assert_committed_points(&h, &queued);
+    }
+
+    #[test]
+    fn enter_and_escape_in_brush_preset_dialog_leave_the_picker_open() {
+        for key in [egui::Key::Enter, egui::Key::Escape] {
+            let mut h = harness(None);
+            let ctx = h.ctx.clone();
+            crate::pickers::adapters::brush_picker::open(&mut h.state_mut().ui, &ctx, [420.0, 260.0]);
+            crate::brush_preset_dialog::open(h.state_mut(), None);
+            h.run_steps(3);
+
+            h.event(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            h.run_steps(3);
+
+            assert!(h.state().ui.brush_picker.is_some(), "{key:?} belongs to the dialog, not the picker");
+            assert!(h.state().ui.dialogs.is_empty(), "{key:?} is handled by the brush preset dialog");
+        }
+    }
+
+    #[test]
+    fn enter_and_escape_in_shared_picker_modal_leave_the_popup_open() {
+        for key in [egui::Key::Enter, egui::Key::Escape] {
+            let mut h = harness(None);
+            let ctx = h.ctx.clone();
+            crate::pickers::adapters::brush_picker::open(&mut h.state_mut().ui, &ctx, [420.0, 260.0]);
+            crate::pickers::browser::popup_dialogs::request_new_group(&ctx, "brushes");
+            h.run_steps(3);
+
+            h.event(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            h.run_steps(3);
+
+            assert!(h.state().ui.brush_picker.is_some(), "{key:?} belongs to the shared modal, not the picker");
+        }
     }
 }
