@@ -438,7 +438,7 @@ impl DabTool {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| k, sponge_oklab_chroma))
             }
             Self::Sponge { saturate: false, vibrance: true, flow, .. } if fmt.mode == ColorMode::Lab && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 => {
-                Box::new(move |work, fp| lab_chroma_dab(work, fp))
+                Box::new(lab_chroma_dab)
             }
             // Flow is already in the dab's coverage. The reference RGB response applies to integer
             // RGB surfaces, including 16-bit. Float RGB and the other models use the legacy curve.
