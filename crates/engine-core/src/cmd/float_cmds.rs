@@ -312,6 +312,13 @@ pub fn locked_for_float(doc: &Document, l: &photocraft_doc::Layer) -> bool {
     locks.all || (locks.position && !doc.is_background(l.id))
 }
 
+/// Do `l`'s locks stop a Move-tool drag of its selected pixels? Those of [`locked_for_float`], and Lock image pixels
+/// too: dragging selected pixels needs pixel access (#18131). `select.float` itself, and with it the arrow-key nudge
+/// of the selected pixels, keeps [`locked_for_float`]: that case is not measured.
+pub fn locked_for_pixel_drag(doc: &Document, l: &photocraft_doc::Layer) -> bool {
+    locked_for_float(doc, l) || doc.effective_locks(l.id).pixels
+}
+
 fn float(s: &mut Session, p: &Value) -> Result<Value> {
     let (dx, dy) = (int_param(p, "dx"), int_param(p, "dy"));
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
@@ -462,3 +469,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "move_lock_pixels_selection_tests.rs"]
+mod move_lock_pixels_selection_tests;
