@@ -195,6 +195,22 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         }
     };
     let canvas = [pv.doc.size.width, pv.doc.size.height];
+    // The runs of moving layers under an unselected layer, each with the layers over it (#17842).
+    for (n, lower) in pv.lower.iter().enumerate() {
+        let map = PreviewMap::quad(several_quad(t, &lower.several));
+        let mut run = TransformPreview::new(format!("Free Transform preview {n}"), &lower.textures)
+            .map(map)
+            .opacity(pv.opacity)
+            .nearest(t.session.interpolation() == Interpolation::NearestNeighbor)
+            .clip([pv.doc.size.width, pv.doc.size.height]);
+        if let Some(display) = display.as_ref() {
+            run = run.display(display);
+        }
+        run.show_at(ui, rect);
+        if let Some(frame) = lower.between.frame() {
+            RasterDisplay::new("", &lower.between).mapped(frame, 1).show_at(ui, rect);
+        }
+    }
     let mut preview = TransformPreview::new("Free Transform preview", textures)
         .map(map)
         .opacity(pv.opacity)
@@ -294,7 +310,19 @@ pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
         let b = p.frame;
         return [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| m.apply(Point::new(x, y)));
     }
-    let Some(sv) = pv.several.as_ref().filter(|sv| sv.rect != sv.frame) else { return quad };
+    match pv.several.as_ref() {
+        Some(sv) => several_quad(t, sv),
+        None => quad,
+    }
+}
+
+/// Where the box puts the texture of the moving layers `sv`: the box's own quad when they fill it,
+/// else where the frame's transform takes the texture's rect.
+fn several_quad(t: &FreeTransform, sv: &super::Several) -> [Point; 4] {
+    let quad = t.session.quad();
+    if sv.rect == sv.frame {
+        return quad;
+    }
     let Some(h) = t.session.homography() else { return quad };
     let r = sv.rect;
     [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(f64::from(x), f64::from(y))))
