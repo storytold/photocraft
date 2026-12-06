@@ -136,14 +136,23 @@ pub(crate) fn damage(app: &PhotocraftApp, doc: DocId, revision: u64, before: u64
         return None;
     }
     let p = app.type_font_preview.as_ref().filter(|p| p.document == doc && p.revision == revision)?;
-    let area = |key| if key == 0 { Some(p.original_area) } else { p.areas.iter().find(|(k, _)| *k == key).map(|(_, r)| *r) };
+    // Under the Type Mask preview the shown keys carry its tag, and its base key stands for the session document.
+    let mask_base = app.ui.text_edit.as_ref().map(|e| crate::canvas::type_mask_base_key(LayerId(e.layer)));
+    let area = |key: u64| {
+        if key == 0 || Some(key) == mask_base {
+            return Some(p.original_area);
+        }
+        let key = key & !crate::canvas::TYPE_MASK_PREVIEW;
+        p.areas.iter().find(|(k, _)| *k == key).map(|(_, r)| *r)
+    };
     Some(area(before)?.union(&area(after)?))
 }
 
 fn preview_key(revision: u64, layer: LayerId, range: Option<[usize; 2]>, family: &str) -> u64 {
     let range_key = range.map_or(0, |[start, end]| (start as u64).rotate_left(17) ^ end as u64);
     let h = family.bytes().fold(revision.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ layer.0 ^ range_key, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b)));
-    (h & (TAG - 1)) | TAG
+    // Without the Type Mask preview's tag bit, so clearing it in [`damage`] gives this key back.
+    (h & (TAG - 1) & !crate::canvas::TYPE_MASK_PREVIEW) | TAG
 }
 
 #[cfg(test)]

@@ -28,7 +28,7 @@ pub mod task_bar;
 mod values;
 mod vertical_cursor;
 
-pub(crate) use controls::{canvas_controls, mask_tint};
+pub(crate) use controls::{canvas_controls, mask_tint_of};
 #[cfg(test)]
 pub(crate) use craft::text::ui::editor::CharToggle;
 #[cfg(test)]
