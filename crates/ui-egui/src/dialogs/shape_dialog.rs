@@ -33,6 +33,11 @@ pub(crate) fn open(app: &mut PhotocraftApp, kind: ShapeKind, at: Point) -> Optio
     if kind == ShapeKind::Ellipse {
         options = ellipse_prefill(app, options);
     }
+    if kind == ShapeKind::Star {
+        options.star_radii = Some(app.ctx().data(|data| data.get_temp::<(f64, f64)>(star_size_key())).unwrap_or((50.0, 25.0)));
+        options.sides = o.star_points.clamp(3, 20);
+        options = options.recalled();
+    }
     let dialog = CreateShapeDialog::new(options);
     // Create Ellipse's range alert carries the dialog's own title, "Create Ellipse", as the reference's does (#13230).
     // The other kinds' alerts weren't measured and keep the app's name.
@@ -91,6 +96,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
     let Some(DialogResult::Ok(shape)) = app.framework.dialogs.take::<CreateShapeDialog>() else { return };
 
+    if shape.kind == ShapeKind::Star && shape.star_outline.is_some() {
+        if let Err(e) = crate::vector_ui::host::create_dialog_star(app, &shape) {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
+        return;
+    }
+
     if let Err(e) = crate::vector_ui::create_geometry(app, &shape.geometry, shape.kind, crate::vector_ui::tool_history_name(shape.kind)) {
         app.ui.status = e;
         app.ui.status_error = true;
@@ -107,3 +120,14 @@ mod create_ellipse_prefill_tests;
 #[cfg(test)]
 #[path = "shape_dialog/create_ellipse_range_alert_tests.rs"]
 mod create_ellipse_range_alert_tests;
+
+fn star_size_key() -> egui::Id {
+    egui::Id::unique("photocraft.create-star.session-radii")
+}
+
+/// The last successfully drawn Star's radii belong to the session, across documents and tool reset.
+pub(crate) fn remember_star_radii(app: &PhotocraftApp, radii: (f64, f64)) {
+    if radii.0.is_finite() && (1.0..=150_000.0).contains(&radii.0) && radii.1.is_finite() && (0.0..=300_000.0).contains(&radii.1) {
+        app.ctx().data_mut(|data| data.insert_temp(star_size_key(), radii));
+    }
+}

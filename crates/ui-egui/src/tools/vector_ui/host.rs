@@ -178,8 +178,14 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
                 let mods = craft::ui::runtime::pointer::mods(app.ctx());
                 super::shapes::finish_drag_pressed(app, state.shapes.kind(), &after, mods, state.press_mods);
             }
-            ShapeDragEvent::Click { at, kind, .. } => {
+            ShapeDragEvent::Click { at, kind, moved, .. } => {
                 super::shapes::click(app, kind, [at.x, at.y]);
+                if kind == ShapeKind::Star
+                    && moved
+                    && let Some(dialog) = app.framework.dialogs.get_mut::<craft::draw::ui::shape_drag::CreateShapeDialog>()
+                {
+                    dialog.preserve_star_box_placement();
+                }
             }
             _ => {}
         }
@@ -518,3 +524,34 @@ fn resume(app: &mut PhotocraftApp, key: u64, knot: KnotRef) {
 #[cfg(test)]
 #[path = "star_alt_eyedropper_tests.rs"]
 mod star_alt_eyedropper_tests;
+
+/// Create Star uses the existing exact path command, with the same paint and Align Edges options as a shape drag.
+pub(crate) fn create_dialog_star(app: &mut PhotocraftApp, shape: &craft::draw::ui::shape_drag::CreatedShape) -> Result<(), String> {
+    let Some(outline) = shape.star_outline.as_ref() else { return Err(tl!("The star outline is unavailable").into()) };
+    let knots: Vec<_> = outline
+        .elements()
+        .iter()
+        .filter_map(|element| match element {
+            craft::behavior::kurbo::PathEl::MoveTo(at) | craft::behavior::kurbo::PathEl::LineTo(at) => Some([at.x, at.y]),
+            _ => None,
+        })
+        .collect();
+    let points = u32::try_from(knots.len() / 2).unwrap_or(5).clamp(3, 20);
+    let name = app.session.active().map(|st| st.doc.next_layer_name("Star"));
+    let mut params = json!({"kind": "path", "path": {"subpaths": [{"closed": true, "knots": knots}]},
+        "name": name, "fill": super::shapes::fill_param(app), "stroke": super::shapes::stroke_param(app),
+        "useAlignedRendering": app.ui.tool_options.align_edges});
+    if let Some(history) = super::shapes::tool_history_name(ShapeKind::Star) {
+        params["historyName"] = json!(history);
+    }
+    app.run("shape.create", params)?;
+    app.ui.tool_options.star_points = points;
+    if let Some(radii) = shape.star_radii {
+        crate::dialogs::shape_dialog::remember_star_radii(app, radii);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "create_star_dialog_tests.rs"]
+mod create_star_dialog_tests;
