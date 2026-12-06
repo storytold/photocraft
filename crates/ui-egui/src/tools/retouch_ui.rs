@@ -335,6 +335,13 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             app.ui.status_error = false;
             let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
         }
+        // The History Brush's colour-mode and bit-depth refusals are alerts with OK too (#18026),
+        // on a layer's pixels as measured; its other refusals keep the status bar.
+        Err(e) if tool == Tool::HistoryBrush && pixels && history_format_refusal(&e) => {
+            app.ui.status.clear();
+            app.ui.status_error = false;
+            let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
+        }
         Err(e) => {
             use photocraft_engine::retouch_cmds::{HISTORY_BRUSH_MISSING_CHANNEL, HISTORY_BRUSH_MISSING_LAYER};
             if tool == Tool::HistoryBrush && matches!(e.as_str(), HISTORY_BRUSH_MISSING_LAYER | HISTORY_BRUSH_MISSING_CHANNEL) {
@@ -348,6 +355,16 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
         }
     }
     true
+}
+
+/// Whether `e` is the History Brush's refusal of a source state of another colour mode or bit
+/// depth (`photocraft_engine_paint::history_source::refuse_other_format`, #12842, #17841).
+fn history_format_refusal(e: &str) -> bool {
+    matches!(
+        e,
+        "Could not use the history brush because the current color mode does not match that of the history state."
+            | "Could not use the history brush because the current bit depth does not match that of the history state."
+    )
 }
 
 /// `paint.remove` params from the options bar (without the strokes). A Smart Object is never
