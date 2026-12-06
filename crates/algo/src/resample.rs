@@ -76,6 +76,72 @@ fn keys_weight(x: f64, a: f64) -> f64 {
     }
 }
 
+/// Image Size's existing Keys filter, reused by axis-aligned Perspective Crop without
+/// allocating an input-sized tap table. Deep reductions retain its initial box averaging.
+#[derive(Clone, Copy)]
+pub(crate) struct CropKeys {
+    a: f64,
+    stretch: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CropKeySpan {
+    pub start: i32,
+    pub end: i32,
+    pub weight: f64,
+}
+
+impl CropKeys {
+    pub(crate) fn new(method: Resample, scale: f64) -> Self {
+        let Kernel::Keys { a, stretch } = keys(method, scale) else { return Self { a: -0.75, stretch: 1.0 } };
+        Self { a, stretch }
+    }
+
+    pub(crate) fn reach(self, axis_scale: f64) -> f64 {
+        (2.0 * self.stretch + 2.0) / (4.0 * axis_scale).min(1.0)
+    }
+
+    pub(crate) fn spans(self, u: f64, scale: f64, edge: (i32, i32)) -> Result<[CropKeySpan; 24], photocraft_raster::AllocationError> {
+        let error = photocraft_raster::AllocationError::SizeOverflow;
+        if !u.is_finite() || !scale.is_finite() || scale <= 0.0 || edge.0 > edge.1 {
+            return Err(error);
+        }
+        let inner = (4.0 * scale).min(1.0);
+        let inner_edge =
+            if inner < 1.0 { ((f64::from(edge.0) * inner - 1e-9).ceil() as i32, ((f64::from(edge.1) + 1.0) * inner - 1e-9).ceil() as i32 - 1) } else { edge };
+        let u = ((u + 0.5) * inner - 0.5).clamp(f64::from(inner_edge.0), f64::from(inner_edge.1.max(inner_edge.0)));
+        let u = phase_position(u);
+        let lo = (u - 2.0 * self.stretch).floor() as i32;
+        let hi = (u + 2.0 * self.stretch).ceil() as i32;
+        let mut spans = [CropKeySpan::default(); 24];
+        let mut total = 0.0;
+        let mut used = 0;
+        for k in lo..=hi {
+            let weight = keys_weight((u - f64::from(k)) / self.stretch, self.a);
+            let at = k.clamp(inner_edge.0, inner_edge.1.max(inner_edge.0));
+            at.checked_add(1).ok_or(photocraft_raster::AllocationError::SizeOverflow)?;
+            let (start, end) = if inner < 1.0 { cover(at, inner) } else { (at, at + 1) };
+            // Fold repeated clamped boxes before pricing or visiting source samples. This is
+            // the same edge-weight folding as Image Size; a deep whole-image reduction needs
+            // four boxes per axis, not a repeated scan for every off-edge kernel tap.
+            if let Some(slot) = spans.iter_mut().take(used).find(|span| span.start == start && span.end == end) {
+                slot.weight += weight;
+            } else {
+                *spans.get_mut(used).ok_or(photocraft_raster::AllocationError::SizeOverflow)? = CropKeySpan { start, end, weight };
+                used += 1;
+            }
+            total += weight;
+        }
+        if !total.is_finite() || total.abs() < f64::EPSILON {
+            return Err(photocraft_raster::AllocationError::SizeOverflow);
+        }
+        for span in &mut spans {
+            span.weight /= total * (i64::from(span.end) - i64::from(span.start)).max(1) as f64;
+        }
+        Ok(spans)
+    }
+}
+
 fn lanczos_weight(x: f64) -> f64 {
     let x = x.abs();
     if x < 1e-9 {
@@ -150,6 +216,10 @@ fn position(o: i32, scale: f64, edge: Option<(i32, i32)>) -> f64 {
     if let Some((a, b)) = edge {
         u = u.clamp(a as f64, b.max(a) as f64);
     }
+    phase_position(u)
+}
+
+fn phase_position(u: f64) -> f64 {
     let j = u.floor();
     j + ((u - j) * PHASES).round() / PHASES
 }

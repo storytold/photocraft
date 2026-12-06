@@ -20,8 +20,9 @@
 //! notes, slices and guides follow the affine map closest to the homography (exact when the quad
 //! is a parallelogram).
 
+use photocraft_algo::resample::Resample;
 use photocraft_algo::transform::{
-    Homography, Interp, convex_quad_any_winding, quad_free_size, quad_to_rect, warp_surface_clipped_for_crop, warp_surface_clipped_for_crop_in_canvas,
+    Homography, convex_quad_any_winding, quad_free_size, quad_to_rect, warp_surface_clipped_for_crop_method, warp_surface_clipped_for_crop_method_in_canvas,
 };
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId, LiveShape, Size};
@@ -155,12 +156,47 @@ fn resolution(p: &Value, max: f64) -> Result<Option<f32>> {
     }
 }
 
-fn interpolation(p: &Value) -> Result<Interp> {
+fn interpolation(p: &Value, preference: &str) -> Result<Resample> {
+    let parse = |value: &str| match value {
+        "nearest" | "nearestNeighbor" => Some(Resample::Nearest),
+        "bilinear" => Some(Resample::Bilinear),
+        "bicubic" => Some(Resample::Bicubic),
+        "bicubicSmoother" => Some(Resample::BicubicSmoother),
+        "bicubicSharper" => Some(Resample::BicubicSharper),
+        "bicubicAutomatic" => Some(Resample::BicubicAutomatic),
+        _ => None,
+    };
     match p.get("interpolation") {
-        None | Some(Value::Null) => Ok(Interp::Bicubic),
-        Some(Value::String(s)) if ["nearest", "nearestNeighbor", "bilinear", "bicubic"].contains(&s.as_str()) => Ok(Interp::parse(s)),
-        Some(v) => Err(bad(format!("`interpolation` = {v} must be \"bicubic\", \"bilinear\" or \"nearest\""))),
+        // Preserve Details and any future unmeasured preference keep the old Bicubic path.
+        None | Some(Value::Null) => Ok(parse(preference).unwrap_or(Resample::Bicubic)),
+        Some(Value::String(value)) if parse(value).is_some() => Ok(parse(value).unwrap_or(Resample::Bicubic)),
+        Some(value) => Err(bad(format!("`interpolation` = {value} must be nearest, bilinear, bicubic, bicubicSmoother, bicubicSharper or bicubicAutomatic"))),
     }
+}
+
+fn crop_method(method: Resample, q: &[[f64; 2]; 4], w: u32, h: u32, canvas: Size, p: &Value) -> Resample {
+    // A whole-canvas crop with empty size fields is an identity, even with a smoothing filter.
+    let empty = |key| p.get(key).is_none_or(Value::is_null);
+    let full = [[0.0, 0.0], [f64::from(canvas.width), 0.0], [f64::from(canvas.width), f64::from(canvas.height)], [0.0, f64::from(canvas.height)]];
+    if q == &full && w == canvas.width && h == canvas.height && empty("width") && empty("height") {
+        return match method {
+            Resample::BicubicSmoother | Resample::BicubicSharper | Resample::BicubicAutomatic => Resample::Bicubic,
+            _ => method,
+        };
+    }
+    if method != Resample::BicubicAutomatic {
+        return method;
+    }
+    // Translate to the first corner before taking area, avoiding cancellation far from zero.
+    let origin = q[0];
+    let area = q
+        .iter()
+        .zip(q.iter().cycle().skip(1))
+        .map(|(a, b)| (a[0] - origin[0]) * (b[1] - origin[1]) - (b[0] - origin[0]) * (a[1] - origin[1]))
+        .sum::<f64>()
+        .abs()
+        * 0.5;
+    if f64::from(w) * f64::from(h) > area { Resample::BicubicSmoother } else { Resample::BicubicSharper }
 }
 
 /// Whether the quad (TL, TR, BR, BL) is a rectangle, at any angle: its map is then affine, so
@@ -221,7 +257,7 @@ fn nearest_affine(q: &[[f64; 2]; 4], w: f64, h: f64) -> Affine {
 
 /// A one-channel surface (mask, alpha channel, Quick Mask) through `h`, kept inside `clip`; what
 /// the map uncovers takes the surface's default (a mask's reveal or hide).
-fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<Surface> {
+fn warp_gray(s: &Surface, h: &Homography, interp: Resample, clip: Rect) -> Result<Surface> {
     const WHAT: &str = "a perspective crop of a mask or channel";
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
@@ -238,7 +274,7 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<
     }
     let mut tmp = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true));
     tmp.try_write_region(src, &lifted)?;
-    let warped = warp_surface_clipped_for_crop(&tmp, src, h, interp, clip)?;
+    let warped = warp_surface_clipped_for_crop_method(&tmp, src, h, interp, clip)?;
     let b = warped.content_bounds().intersect(&clip);
     if !b.is_empty() {
         let px = crate::allocation::read_region(&warped, b, WHAT)?;
@@ -254,7 +290,7 @@ fn warp_gray(s: &Surface, h: &Homography, interp: Interp, clip: Rect) -> Result<
 /// repeats that edge instead of losing colour and opacity there (#18072); a layer whose pixels reach
 /// past the canvas, masks and channels keep today's behaviour.
 /// `background_id` is the id of the document's Background, if it has one.
-fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect, canvas: Rect, bg: &[f32], background_id: Option<LayerId>) -> Result<()> {
+fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Resample, clip: Rect, canvas: Rect, bg: &[f32], background_id: Option<LayerId>) -> Result<()> {
     for l in layers {
         crate::allocation::checkpoint("a perspective crop")?;
         let background = background_id == Some(l.id);
@@ -263,9 +299,9 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect,
             LayerContent::Raster(surf) => {
                 let bounds = surf.content_bounds();
                 let warped = if canvas.contains_rect(&bounds) {
-                    warp_surface_clipped_for_crop_in_canvas(surf, bounds, h, interp, clip, canvas)?
+                    warp_surface_clipped_for_crop_method_in_canvas(surf, bounds, h, interp, clip, canvas)?
                 } else {
-                    warp_surface_clipped_for_crop(surf, bounds, h, interp, clip)?
+                    warp_surface_clipped_for_crop_method(surf, bounds, h, interp, clip)?
                 };
                 *surf = if background {
                     // The Background stays opaque: the mapped pixels over the background colour.
@@ -289,7 +325,7 @@ fn warp_layers(layers: &mut [Layer], h: &Homography, interp: Interp, clip: Rect,
     Ok(())
 }
 
-fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32), interp: Interp, bg: [f32; 4]) -> Result<()> {
+fn apply(doc: &mut Document, q: &[[f64; 2]; 4], h: &Homography, size: (u32, u32), interp: Resample, bg: [f32; 4]) -> Result<()> {
     let (w, ht) = size;
     let clip = Rect::from_xywh(0, 0, w, ht);
     // The Background stays opaque, whatever the background colour's alpha.
@@ -338,8 +374,16 @@ fn perspective_crop(s: &mut Session, p: &Value) -> Result<Value> {
     let center = crop_center(p, s.active().map(|d| d.doc.as_ref()))?;
     let (w, h) = out_size(p, &q, center)?;
     let res = resolution(p, max_resolution)?;
-    let interp = interpolation(p)?;
+    let interp = interpolation(p, s.prefs().general.image_interpolation.name())?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    let interp = crop_method(interp, &q, w, h, d.doc.size, p);
+    // Auxiliary masks may be Gray8 even in a higher-depth document. Gate the new filters
+    // by the document, so its layers, masks and channels all retain the same legacy policy.
+    let interp = if d.doc.depth != photocraft_color::SampleType::U8 && matches!(interp, Resample::BicubicSmoother | Resample::BicubicSharper) {
+        Resample::Bicubic
+    } else {
+        interp
+    };
     // #11799: what the reference answers with an alert, it answers before it touches anything: no
     // rasterization, no warp, no history step. The tool shows the same text on the press.
     if let Some(msg) = refusal(&d.doc) {
@@ -401,7 +445,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Perspective Crop",
         menu: &[],
         shortcut: None,
-        params: r##"{"corners":[[x,y],[x,y],[x,y],[x,y]] (top-left, top-right, bottom-right, bottom-left; a convex quad, document px),"width":px,"height":px,"resolution":ppi,"interpolation":"bicubic|bilinear|nearest"="bicubic","center":[x,y]? (optical centre in document px for automatic size; default: document centre)} → {width,height,resolution,corners} (the quad is mapped onto an upright width x height canvas, all layers, one undo step; no width/height: the rectangle the quad shows in perspective, one alone keeps its proportions; when the quad is a rectangle at any angle, rectangle shape layers and Color Fill layers are kept, their stroke widths scaled by the mean axis scale, and other shape and fill layers are rasterized; any other quad holding a shape or fill layer rasterizes every layer's vector data, vector masks included, and without one vector masks follow the closest affine map; refused with the tool's alert, and nothing changes: a document holding a type layer or a smart object anywhere, hidden or inside a group included, answers "Could not use the perspective crop tool because the image contains unsupported layers types.", a Bitmap mode document "Could not use the perspective crop tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).")"##,
+        params: r##"{"corners":[[x,y],[x,y],[x,y],[x,y]] (top-left, top-right, bottom-right, bottom-left; a convex quad, document px),"width":px,"height":px,"resolution":ppi,"interpolation":"bicubicAutomatic|bicubicSmoother|bicubicSharper|bicubic|bilinear|nearest"=general.imageInterpolation,"center":[x,y]? (optical centre in document px for automatic size; default: document centre)} → {width,height,resolution,corners} (the quad is mapped onto an upright width x height canvas, all layers, one undo step; no width/height: the rectangle the quad shows in perspective, one alone keeps its proportions; when the quad is a rectangle at any angle, rectangle shape layers and Color Fill layers are kept, their stroke widths scaled by the mean axis scale, and other shape and fill layers are rasterized; any other quad holding a shape or fill layer rasterizes every layer's vector data, vector masks included, and without one vector masks follow the closest affine map; refused with the tool's alert, and nothing changes: a document holding a type layer or a smart object anywhere, hidden or inside a group included, answers "Could not use the perspective crop tool because the image contains unsupported layers types.", a Bitmap mode document "Could not use the perspective crop tool because it does not work with Bitmap images (convert image to Grayscale mode to edit).")"##,
         enabled: has_doc,
         run: perspective_crop,
         journal: true,
@@ -558,3 +602,7 @@ mod tests {
         assert_eq!(s.take_samplers_removed(), 2);
     }
 }
+
+#[cfg(test)]
+#[path = "perspective_crop_interpolation_pref_tests.rs"]
+mod perspective_crop_interpolation_pref_tests;

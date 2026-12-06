@@ -54,9 +54,9 @@ fn grey_layer(mut s: Session) -> Session {
 }
 
 /// Crops the grey document (Background or Paint layer) with `q` to `w` x `h` and hands back the
-/// warped surface.
+/// warped surface using the measured Bicubic method, independent of the preference.
 fn crop(session: &mut Session, q: &[[f64; 2]; 4], w: u32, h: u32) -> (Vec<Layer>, u32, u32) {
-    session.execute(CMD, json!({"corners": q, "width": w, "height": h})).unwrap();
+    session.execute(CMD, json!({"corners": q, "width": w, "height": h, "interpolation": "bicubic"})).unwrap();
     let doc = session.active().unwrap().doc.clone();
     (doc.layers.to_vec(), doc.size.width, doc.size.height)
 }
