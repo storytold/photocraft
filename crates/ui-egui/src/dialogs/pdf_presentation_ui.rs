@@ -16,6 +16,8 @@ use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDi
 use craft::ui::runtime::env::Label;
 use serde_json::{Value, json};
 
+use craft::ui::runtime::drag::OsFile;
+
 use crate::PhotocraftApp;
 use crate::dialogs::params;
 
@@ -87,6 +89,46 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     {
         crate::notices::error(app, error);
     }
+}
+
+/// Files dropped on the window while PDF Presentation is open join its Source Files list
+/// instead of opening or placing, as a drop on the dialog means: the dialog is what the files
+/// are for. Reads the list, appends the paths it does not hold yet and writes it back; folders
+/// are skipped with a status note, as Browse does not take them either. Answers whether the
+/// dialog was open and took the drop.
+pub(crate) fn feed_dropped(app: &mut PhotocraftApp, ctx: &egui::Context, files: &[OsFile]) -> bool {
+    let Some(open) = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(COMMAND)) else {
+        return false;
+    };
+    let mut merged: Vec<String> = open
+        .fields
+        .as_ref()
+        .and_then(|fields| fields.get("files")?.get("files")?.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let mut folders = 0usize;
+    for file in files {
+        let Some(path) = file.path.as_deref().filter(|path| path.is_absolute()) else { continue };
+        if crate::file_open::folder_error(path).is_some() {
+            folders += 1;
+            continue;
+        }
+        let path = path.to_string_lossy().into_owned();
+        if !merged.contains(&path) {
+            merged.push(path);
+        }
+    }
+    if folders > 0 {
+        app.ui.status = tl!("Folders skipped: drop the files inside them instead").to_string();
+        app.ui.status_error = true;
+    }
+    let value = json!({"files": merged, "folder": "", "useFolder": false});
+    if let Err(error) = app.framework.dialogs.set_json_field(ctx, open.id, "files", value) {
+        log::warn!("PDF Presentation: dropped files did not reach the list: {error}");
+    }
+    true
 }
 
 #[cfg(test)]

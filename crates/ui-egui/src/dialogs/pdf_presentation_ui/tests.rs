@@ -85,3 +85,46 @@ fn the_list_keeps_the_user_arranged_order() {
         .collect();
     assert_eq!(listed, arranged, "row order is page order");
 }
+
+/// Files dropped on the window while the dialog is open join the Source Files list, in the
+/// drop's order, without duplicating what is already there.
+#[test]
+fn dropped_files_join_the_source_files_list() {
+    let paths = pngs("drop", &["a.png", "b.png", "c.png"]);
+    let mut h = harness();
+    let id = open(h.state_mut());
+    h.run_steps(3);
+    // One file is already in the list (as Browse would add it); the drop repeats it and adds two more.
+    source(&mut h, id, &paths[..1]);
+    let os_file = |p: &str| {
+        let mut f = craft::ui::runtime::drag::OsFile::default();
+        f.name = p.to_owned();
+        f.path = Some(p.into());
+        f
+    };
+    let drop: Vec<craft::ui::runtime::drag::OsFile> = paths.iter().map(|p| os_file(p)).collect();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    assert!(feed_dropped(app, &ctx, &drop), "the open dialog takes the drop");
+    h.run_steps(3);
+    let listed: Vec<String> = fields(&h, id)
+        .list("files")
+        .expect("the list is set")
+        .iter()
+        .filter_map(|v| if let FieldValue::Text(p) = v { Some(p.clone()) } else { None })
+        .collect();
+    assert_eq!(listed, paths, "the repeat did not duplicate; the new two appended in order");
+}
+
+/// With no PDF Presentation dialog open, a drop is not taken: it opens or places as before.
+#[test]
+fn without_the_dialog_a_drop_is_not_taken() {
+    let mut h = harness();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let mut x = craft::ui::runtime::drag::OsFile::default();
+    x.name = "x.png".into();
+    x.path = Some("/tmp/x.png".into());
+    let drop = vec![x];
+    assert!(!feed_dropped(h.state_mut(), &ctx, &drop));
+}
