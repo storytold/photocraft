@@ -20,16 +20,25 @@ pub(crate) fn show_search_bar(ui: &mut egui::Ui, state: &mut PresetUi, panel: &s
         let hint = if panel == "brush-picker" { tl!("Search Brushes").to_owned() } else { format!("Search {}{}", panel[..1].to_uppercase(), &panel[1..]) };
         ui.horizontal(|ui| {
             ui.add(crate::icons::image("search", 14.0, tokens.text_faint));
-            let response = ui.add(
-                egui::TextEdit::singleline(query)
-                    .desired_width(ui.available_width())
-                    .hint_text(egui::RichText::new(hint).italics().color(tokens.text_faint.linear_multiply(0.65))),
-            );
+            let search_id = egui::Id::new(("picker-search", panel));
+            let focused = ui.memory(|memory| memory.has_focus(search_id));
+            let hint_color = tokens.text_faint.linear_multiply(hint_opacity(focused, query.is_empty()));
+            let original_style = ui.style().clone();
+            let mut style = (**ui.style()).clone();
+            style.visuals.weak_text_color = Some(hint_color);
+            ui.set_style(style);
+            let response =
+                ui.add(egui::TextEdit::singleline(query).id(search_id).desired_width(ui.available_width()).hint_text(egui::RichText::new(hint).italics()));
+            ui.set_style((*original_style).clone());
             if response.has_focus() {
                 ui.painter().rect_stroke(response.rect, tokens.radius_sm, egui::Stroke::new(1.0, tokens.accent_border), egui::StrokeKind::Inside);
             }
         });
     }
+}
+
+fn hint_opacity(focused: bool, empty: bool) -> f32 {
+    if focused && empty { 0.35 } else { 0.65 }
 }
 
 pub(crate) fn group_matches_query(group: &GroupView, query: &str) -> bool {
@@ -71,8 +80,41 @@ pub(crate) fn item_visible_for_query(item: &ItemView, query: &str, group_matches
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::groups_visible_for_query;
+    use super::{groups_visible_for_query, show_search_bar};
     use crate::pickers::browser::projection::{GroupView, ItemView};
+    use crate::pickers::state::PresetUi;
+    use egui::{Color32, Shape, vec2};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn search_placeholder_is_dimmer_only_while_focused_and_empty() {
+        fn placeholder_color(output: &egui::FullOutput) -> Color32 {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.job.text == "Search Gradients" => text.galley.job.sections.first().map(|section| section.format.color),
+                    _ => None,
+                })
+                .expect("search placeholder is painted")
+        }
+
+        let mut harness = Harness::builder()
+            .with_size(vec2(420.0, 100.0))
+            .build_ui_state(|ui, state: &mut PresetUi| show_search_bar(ui, state, "gradients"), PresetUi::default());
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        harness.run_steps(3);
+        let unfocused_alpha = placeholder_color(harness.output()).a();
+
+        harness.get_by_role(egui::accesskit::Role::TextInput).click();
+        harness.run_steps(3);
+        assert!(harness.get_by_role(egui::accesskit::Role::TextInput).is_focused(), "the search field received focus");
+        let focused_alpha = placeholder_color(harness.output()).a();
+
+        assert!(focused_alpha < unfocused_alpha, "focused placeholder alpha {focused_alpha} should be below unfocused alpha {unfocused_alpha}");
+        assert_eq!(super::hint_opacity(false, true), 0.65);
+        assert_eq!(super::hint_opacity(true, false), 0.65);
+    }
 
     #[test]
     fn matching_child_group_keeps_its_complete_parent_hierarchy_visible() {
