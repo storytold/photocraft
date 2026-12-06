@@ -29,6 +29,7 @@ struct BarOpen {
     path_options: bool,
     arrows: bool,
     rect_gear: bool,
+    star_gear: bool,
 }
 
 /// A label from a translated string.
@@ -133,6 +134,10 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
             crate::option_cells::range_alert(app, ui, &alert);
         }
     }
+    if tool == Tool::Star {
+        Divider::vertical().show(ui);
+        star_gear(app, ui, &mut open.star_gear);
+    }
     if tool == Tool::Line {
         Divider::vertical().show(ui);
         let ppi = document_ppi(app);
@@ -165,6 +170,59 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
         super::alignment::shape_tool_option(app, ui);
     }
 }
+
+/// Star's gear is independent of the Rectangle's drag constraints.
+fn star_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) {
+    let o = &app.ui.tool_options;
+    let mut gear = fw::StarGearOptions::default();
+    gear.fixed_size = o.star_fixed_size;
+    gear.outer_radius = o.star_outer_radius;
+    gear.inner_radius = o.star_inner_radius;
+    let out = fw::StarGearPopover::new(Bind::given(gear), Bind::bound(open), document_ppi(app)).show(ui);
+    if let Some(picked) = out.edit.as_ref().and_then(EditEvent::value) {
+        let o = &mut app.ui.tool_options;
+        o.star_fixed_size = picked.fixed_size;
+        o.star_outer_radius = picked.outer_radius;
+        o.star_inner_radius = picked.inner_radius;
+    }
+    if let Some(alert) = out.out_of_range {
+        crate::option_cells::range_alert(app, ui, &alert);
+    }
+}
+
+/// Fixed-size preferences are pixel values. The Star dialog's semantic fields are also pixels,
+/// independent of its ruler unit; the dialog owns their validation and last-session defaults.
+fn star_click_fields(o: &crate::state::ToolOptions) -> Option<[(&'static str, Value); 3]> {
+    if !o.star_fixed_size {
+        return None;
+    }
+    let (outer, inner) = (o.star_outer_radius?, o.star_inner_radius?);
+    if !(outer.is_finite() && inner.is_finite() && outer > 0.0 && inner >= 0.0) {
+        return None;
+    }
+    Some([("outerRadius", json!(outer)), ("innerRadius", json!(inner)), ("points", json!(o.star_points.clamp(3, 20)))])
+}
+
+/// The #16871 Star dialog supplies these semantic fields. Only an actual Star click with a
+/// complete fixed pair overrides its remembered defaults; a drag never passes here.
+pub(super) fn prefill_star_click(app: &mut PhotocraftApp, kind: craft::draw::ui::ShapeKind, id: craft::ui::dialog::DialogId) {
+    if kind != craft::draw::ui::ShapeKind::Star {
+        return;
+    }
+    let Some(fields) = star_click_fields(&app.ui.tool_options) else { return };
+    let ctx = app.ctx().clone();
+    for (field, value) in fields {
+        if let Err(error) = app.framework.dialogs.set_json_field(&ctx, id, field, value) {
+            app.ui.status = error;
+            app.ui.status_error = true;
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "star_gear_tests.rs"]
+mod star_gear_tests;
 
 /// The Pen, Freeform Pen and Curvature Pen bar.
 fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {

@@ -315,6 +315,24 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             rect_ratio_height,
             rect_from_center,
         ),
+        Tool::Star => reset!(
+            shape_mode,
+            shape_path_op,
+            shape_fill,
+            stroke_width,
+            shape_stroke,
+            shape_fill_gradient,
+            shape_stroke_gradient,
+            corner_radius,
+            align_edges,
+            polygon_sides,
+            star_points,
+            polygon_corner_radius,
+            line_weight,
+            star_fixed_size,
+            star_outer_radius,
+            star_inner_radius,
+        ),
         // The Triangle tool's own radius (#13355) resets with that tool only, not with its siblings.
         Tool::Triangle => reset!(
             shape_mode,
@@ -331,7 +349,7 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             triangle_corner_radius,
             line_weight
         ),
-        Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
+        Tool::EllipseShape | Tool::Polygon | Tool::CustomShape => {
             reset!(
                 shape_mode,
                 shape_path_op,
