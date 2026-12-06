@@ -810,6 +810,8 @@ mod menu_automate_groups_tests;
 #[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
+mod panel_layers_missing_font_badge_tests;
+#[cfg(test)]
 mod patch_rasterize_prompt_tests;
 #[cfg(test)]
 mod patch_shift_constrain_tests;
