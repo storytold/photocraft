@@ -620,9 +620,63 @@ pub struct Marks {
     pub bleed: f64,
 }
 
+/// The most copies one print asks for; a larger count becomes this, a smaller one 1.
+pub const MAX_COPIES: u32 = 9999;
+
+/// How the page looks apart from the marks: Photoshop's Functions buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageStyle {
+    /// Functions › Border: the width in points of a black frame centred on the image edge. 0 = none.
+    pub border: f64,
+    /// Functions › Background: the colour of the paper around the image. `None` = white.
+    pub background: Option<[u8; 3]>,
+}
+
+/// `#rrggbb` as its three bytes.
+fn parse_hex_color(s: &str) -> Option<[u8; 3]> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// The widest Border `file.print` takes, in inches (the reference application's 0.150 in; its
+/// 3.50 mm and 10.00 pt limits are both below it).
+pub const MAX_BORDER_INCHES: f64 = 0.15;
+
 /// Gap between the image edge and a crop mark, and the mark's length (pt).
 const MARK_GAP: f64 = 6.0;
 const MARK_LEN: f64 = 18.0;
+/// A star target: its radius and number of black wedges (a little larger than the 5 pt bullseye),
+/// and how far diagonally beyond the image corner its centre is (clear of the corner crop marks).
+const STAR_RADIUS: f64 = 7.0;
+const STAR_WEDGES: usize = 12;
+const STAR_OFFSET: f64 = MARK_GAP + MARK_LEN / 2.0;
+
+/// Centres of the two star targets for the image box `(x, y, w, h)`: the top-left and bottom-right
+/// corners as printed. `y_up` is PDF's bottom-up page; `mirrored` swaps them to the top-right and
+/// bottom-left for a box already mirrored by Emulsion Down (the GDI route mirrors the box itself,
+/// the PDF mirrors the page, so it passes `false`).
+fn star_centres((x, y, w, h): (f64, f64, f64, f64), y_up: bool, mirrored: bool) -> [(f64, f64); 2] {
+    let o = STAR_OFFSET;
+    let (top, bottom) = if y_up { (y + h + o, y - o) } else { (y - o, y + h + o) };
+    if mirrored { [(x + w + o, top), (x - o, bottom)] } else { [(x - o, top), (x + w + o, bottom)] }
+}
+
+/// The black wedges of a star target at `(cx, cy)`: three points on the rim of each, which the
+/// wedge's two spokes and its arc's midpoint make. Alternate sectors stay white.
+fn star_wedges((cx, cy): (f64, f64)) -> Vec<[(f64, f64); 4]> {
+    let sector = std::f64::consts::TAU / (2 * STAR_WEDGES) as f64;
+    let at = |a: f64, r: f64| (cx + r * a.cos(), cy + r * a.sin());
+    (0..STAR_WEDGES)
+        .map(|k| {
+            let a = 2.0 * k as f64 * sector;
+            [(cx, cy), at(a, STAR_RADIUS), at(a + sector / 2.0, STAR_RADIUS / (sector / 2.0).cos()), at(a + sector, STAR_RADIUS)]
+        })
+        .collect()
+}
 
 /// Corner crop marks around `(x, y, w, h)` as eight `(from, to)` segments, a horizontal then a
 /// vertical one per corner. Each starts `MARK_GAP` outside the image (so it never prints on it)
@@ -649,6 +703,8 @@ pub struct PrintPage {
     /// Photoshop's Functions › Emulsion Down: the whole page mirrored left to right, for transfer
     /// printing (sublimation, iron-on, DTF, film read from the back).
     pub emulsion_down: bool,
+    /// Functions: the Border.
+    pub style: PageStyle,
 }
 
 // ISO 32000-1, Annex D.2: the standard Helvetica font below uses WinAnsiEncoding,
@@ -727,6 +783,12 @@ fn marks_ops(m: Marks, (x, y, w, h): (f64, f64, f64, f64)) -> String {
         line(&mut s, mx, y + h + gap, mx, y + h + gap + len);
         line(&mut s, x - gap, my, x - gap - len, my);
         line(&mut s, x + w + gap, my, x + w + gap + len, my);
+        // The cross bar: a line parallel to each side through the middle of the short line.
+        let off = gap + len / 2.0;
+        line(&mut s, mx - len / 2.0, y - off, mx + len / 2.0, y - off);
+        line(&mut s, mx - len / 2.0, y + h + off, mx + len / 2.0, y + h + off);
+        line(&mut s, x - off, my - len / 2.0, x - off, my + len / 2.0);
+        line(&mut s, x + w + off, my - len / 2.0, x + w + off, my + len / 2.0);
     }
     if m.registration {
         let r = 5.0;
@@ -741,9 +803,31 @@ fn marks_ops(m: Marks, (x, y, w, h): (f64, f64, f64, f64)) -> String {
             line(&mut s, cx - r * 1.6, cy, cx + r * 1.6, cy);
             line(&mut s, cx, cy - r * 1.6, cx, cy + r * 1.6);
         }
+        // The two star targets, diagonally beyond the top-left and bottom-right corners.
+        for centre in star_centres((x, y, w, h), true, false) {
+            s.push_str("q 0 g\n");
+            for wedge in star_wedges(centre) {
+                let [a, b, c, d] = wedge;
+                s.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h\n", a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1));
+            }
+            s.push_str("f\nQ\n");
+        }
     }
     s.push_str("Q\n");
     s
+}
+
+/// The Border frame around `(x, y, w, h)` as PDF operators: a black stroke of `border` points
+/// centred on the image edge. Empty for no border, so a page without one is unchanged.
+fn border_ops(border: f64, (x, y, w, h): (f64, f64, f64, f64)) -> String {
+    if border > 0.0 {
+        format!(
+            "q 0 G {border:.3} w {x:.3} {y:.3} {w:.3} {h:.3} re S Q
+"
+        )
+    } else {
+        String::new()
+    }
 }
 
 /// A one-page PDF.
@@ -770,11 +854,18 @@ pub fn print_pdf(page: &PrintPage) -> Vec<u8> {
         .as_bytes(),
     );
     // An explicit white page, so every viewer (and rasteriser) shows paper, not transparency.
-    let mut content = format!("q 1 g 0 0 {pw:.2} {ph:.2} re f Q\n");
+    let mut content = match page.style.background {
+        Some([r, g, b]) => {
+            let c = |v: u8| f64::from(v) / 255.0;
+            format!("q {:.4} {:.4} {:.4} rg 0 0 {pw:.2} {ph:.2} re f Q\n", c(r), c(g), c(b))
+        }
+        None => format!("q 1 g 0 0 {pw:.2} {ph:.2} re f Q\n"),
+    };
     if page.emulsion_down {
         content.push_str(&format!("q -1 0 0 1 {pw:.2} 0 cm\n"));
     }
     content.push_str(&format!("q {w:.3} 0 0 {h:.3} {x:.3} {y:.3} cm /Im0 Do Q\n"));
+    content.push_str(&border_ops(page.style.border, page.rect));
     content.push_str(&marks_ops(page.marks, page.rect));
     let any_marks = page.marks.corner_crop || page.marks.center_crop || page.marks.registration;
     let pad = if any_marks { 30.0 } else { 6.0 };
@@ -927,6 +1018,7 @@ pub struct PrintLayout {
     pub marks: Marks,
     /// Emulsion Down: the page prints mirrored (`rect` is where the image is before mirroring).
     pub emulsion_down: bool,
+    pub style: PageStyle,
 }
 
 /// Symmetric safety bound for manual Top/Left offsets, shared with the dialog (inches).
@@ -957,6 +1049,24 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
         registration: p.get("registrationMarks").and_then(Value::as_bool).unwrap_or(false),
         bleed,
     };
+    // Border in inches, like Bleed; the frame needs it in points.
+    let border = match p.get("border") {
+        None | Some(Value::Null) => 0.0,
+        Some(v) => {
+            v.as_f64()
+                .filter(|b| b.is_finite() && (0.0..=MAX_BORDER_INCHES).contains(b))
+                .ok_or_else(|| bad(cmd, format!("border is a width in inches, 0 to {MAX_BORDER_INCHES}")))?
+                * 72.0
+        }
+    };
+    // Background as `#rrggbb`; white (the default) is the unpainted-paper page.
+    let background = match p.get("backgroundColor") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let c = v.as_str().and_then(parse_hex_color).ok_or_else(|| bad(cmd, "backgroundColor is a colour as #rrggbb"))?;
+            (c != [255; 3]).then_some(c)
+        }
+    };
     let has_marks = marks.corner_crop || marks.center_crop || marks.registration;
     // Scale to Fit Media fits the driver's printable area when it is known (the whole sheet for
     // borderless paper); marks keep their inset inside it. Without one (CUPS, PDF), the paper
@@ -971,7 +1081,8 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
             // Emulsion Down mirrors the page as it prints: fit the mirror of the printable area,
             // so the printed image lands inside the real one.
             let x = if emulsion_down { pw - x - w } else { x };
-            let inset = if has_marks { 36.0 } else { 0.0 };
+            // The frame is centred on the image edge, so half its width falls outside the image.
+            let inset = if has_marks { 36.0 } else { 0.0 } + border / 2.0;
             if !(w > 2.0 * inset && h > 2.0 * inset) {
                 return Err(bad(cmd, "the printable area is too small for crop and registration marks"));
             }
@@ -1018,7 +1129,7 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
     if ![pw, ph, x, y, w, h, scale].into_iter().all(|v| v.is_finite() && v.abs() <= 1.0e9) || w <= 0.0 || h <= 0.0 {
         return Err(bad(cmd, "print layout must have finite geometry within 1000000000 points and positive image dimensions"));
     }
-    Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down })
+    Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down, style: PageStyle { border, background } })
 }
 
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
@@ -1032,6 +1143,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = d.doc.clone();
     let doc_id = doc.id;
+    let label_text = label_text(d, p);
     let params = p.clone();
     let worker_params = params.clone();
     let command = cmd.to_string();
@@ -1045,7 +1157,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             false,
             move |ctx| {
                 ctx.progress(0.0, "Print");
-                render_and_spool(&doc, &worker_params, &command, spooler.as_ref())
+                render_and_spool(&doc, &worker_params, &command, spooler.as_ref(), label_text)
             },
             move |s, result| {
                 remember_print(s, &params);
@@ -1063,7 +1175,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             },
         );
     }
-    let result = render_and_spool(&doc, p, cmd, spooler.as_ref())?;
+    let result = render_and_spool(&doc, p, cmd, spooler.as_ref(), label_text)?;
     remember_print(s, p);
     crate::automate_cmds::fire_event(s, "print");
     Ok(result)
@@ -1109,24 +1221,53 @@ fn driver_printable(p: &Value) -> Option<Value> {
     Some(json!([pg.printable.0, pg.printable.1, pg.printable.2, pg.printable.3]))
 }
 
+/// The document's tab title without a view (#14142): "name (Layer 1, RGB/8)", the name, the active layer unless it
+/// is the Background, and the mode and depth, as the tab shows them for a document at the given zoom.
+fn headless_title(d: &crate::DocState) -> String {
+    use photocraft_doc::ColorMode;
+    let doc = &d.doc;
+    let layer = d.active_layer.and_then(|id| doc.layer(id)).filter(|l| !doc.is_background(l.id)).map(|l| format!("{}, ", l.name)).unwrap_or_default();
+    let bits = doc.depth.bits();
+    let mode = match doc.mode {
+        ColorMode::Rgb => format!("RGB/{bits}"),
+        ColorMode::Grayscale => format!("Gray/{bits}"),
+        ColorMode::Cmyk => format!("CMYK/{bits}"),
+        ColorMode::Lab => format!("Lab/{bits}"),
+        ColorMode::Duotone => format!("Duotone/{bits}"),
+        ColorMode::Multichannel => format!("Multichannel/{bits}"),
+        ColorMode::Indexed => "Index".to_string(),
+        ColorMode::Bitmap => "Bitmap".to_string(),
+    };
+    format!("{} ({layer}{mode})", doc.name)
+}
+
+/// The text of the page label (#14142): the document window's title, then the unsaved mark. A shell that has the
+/// view passes the title as `labelText`; without one the label is [`headless_title`]. `None` with Labels off.
+fn label_text(d: &crate::DocState, p: &Value) -> Option<String> {
+    if !p.get("labels").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let title = p.get("labelText").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| headless_title(d), str::to_string);
+    Some(if d.is_dirty() { format!("{title} *") } else { title })
+}
+
 /// Lays out and renders the print page as a PDF for `cmd` and, when the params ask for it, sends
 /// it to the printer through `spooler`; returns the job summary (paper, image rect, spooler).
-fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spooler>) -> Result<Value> {
+fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spooler>, label: Option<String>) -> Result<Value> {
     let fit = p.get("scaleToFit").and_then(Value::as_bool).unwrap_or(false);
     let driver = (fit && native_route(p, spooler)).then(|| with_driver_printable(p));
     let p = driver.as_ref().unwrap_or(p);
-    let PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down } = layout(doc, p, cmd)?;
+    let PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down, style } = layout(doc, p, cmd)?;
     let (img, color) = print_image(doc, p, cmd)?;
     let description = p
         .get("description")
         .and_then(Value::as_bool)
         .unwrap_or(false)
         .then(|| crate::file_cmds::read_file_info(doc.metadata.xmp.as_deref())["description"].as_str().unwrap_or_default().to_string());
-    let label = p.get("labels").and_then(Value::as_bool).unwrap_or(false).then(|| doc.name.clone());
-    let page = PrintPage { paper: (pw, ph), image: img, rect: (x, y, w, h), marks, description, label, emulsion_down };
+    let page = PrintPage { paper: (pw, ph), image: img, rect: (x, y, w, h), marks, description, label, emulsion_down, style };
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
-    let copies = crate::commands::int(p, "copies").unwrap_or(1).clamp(1, 999) as u32;
+    let copies = crate::commands::int(p, "copies").unwrap_or(1).clamp(1, i64::from(MAX_COPIES)) as u32;
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     // Shared RGB transport handles compatible Windows pages; PDF-only content retains its route.
     // Sending follows the shared command contract; fuzz tests explicitly request dryRun.
@@ -1142,7 +1283,9 @@ fn render_and_spool(doc: &Document, p: &Value, cmd: &str, spooler: Option<&Spool
         }));
     }
     if native && printer_settings(p)?.is_some() {
-        return Err(other("the selected color profile or page text requires PDF printing. Save as PDF, or clear Print Settings to use PDF printing."));
+        return Err(other(
+            "the selected color profile, background or page text requires PDF printing. Save as PDF, or clear Print Settings to use PDF printing.",
+        ));
     }
     let pdf = print_pdf(&page);
     let pdf_len = pdf.len();
@@ -1265,6 +1408,8 @@ fn dll_loads(dll: &std::path::Path) -> bool {
 fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
     matches!(page.image.channels, 1 | 3)
         && (page.image.icc.is_none() || matches!(handling, "photocraftManages" | "photoshopManages" | "noColorManagement"))
+        // The GDI route has no filled shape, so a painted background takes the PDF route.
+        && page.style.background.is_none()
         && page.description.as_deref().is_none_or(str::is_empty)
         && page.label.as_deref().is_none_or(str::is_empty)
 }
@@ -1422,7 +1567,9 @@ fn print_windows(page: &PrintPage, p: &Value, title: &str, copies: u32) -> Resul
     let rgb = page_rgb(page)?;
     let image = craft_print::rgb::RgbImage { width: page.image.width, height: page.image.height, data: &rgb };
     let rect = page_rect_top_left(page);
-    let primitives = windows_marks::primitives(page.marks, rect);
+    let mut primitives = windows_marks::border_primitives(page.style.border, rect);
+    primitives.extend(windows_marks::primitives(page.marks, rect));
+    primitives.extend(windows_marks::cross_and_star_primitives(page.marks, rect, page.emulsion_down));
     let color_policy = match p.get("colorHandling").and_then(Value::as_str) {
         Some("photocraftManages" | "photoshopManages") => craft_print::rgb::ColorPolicy::ApplicationManaged,
         Some("noColorManagement") => craft_print::rgb::ColorPolicy::Unmanaged,
@@ -1433,7 +1580,7 @@ fn print_windows(page: &PrintPage, p: &Value, title: &str, copies: u32) -> Resul
         settings: settings.as_ref(),
         title,
         output_file: None,
-        copies: copies.clamp(1, 999),
+        copies: copies.clamp(1, MAX_COPIES),
         color_policy,
         primitives: &primitives,
     };
@@ -1816,7 +1963,7 @@ pub fn specs() -> Vec<CommandSpec> {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: $sc, params: $params, enabled: $enabled, journal: true, run: $run }
         };
     }
-    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
+    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..9999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool (a line across each short mark),"registrationMarks":bool (bullseyes and two star targets),"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"backgroundColor":"#rrggbb"="#ffffff" (Functions › Background: the colour of the paper around the image; a native Windows print with another colour goes through the PDF route),"border":in=0 (Functions › Border: a black frame this wide, 0 to 0.15, centred on the image edge),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
@@ -1906,3 +2053,23 @@ mod package_layer_rename_tests;
 #[cfg(test)]
 #[path = "print_cmds/package_psd_embedded_tests.rs"]
 mod package_psd_embedded_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/label_text_tests.rs"]
+mod label_text_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/border_tests.rs"]
+mod border_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/background_color_tests.rs"]
+mod background_color_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/registration_marks_tests.rs"]
+mod registration_marks_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/copies_range_tests.rs"]
+mod copies_range_tests;
