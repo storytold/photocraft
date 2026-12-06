@@ -507,10 +507,12 @@ impl Headless {
             crate::budgets::check_preview(rect.width, rect.height, max_side)?;
         }
         let (png, warnings) = files::render_rect_png_with_warnings(doc, rect, max_side, self.renderer.is_some())?;
-        self.pending_diagnostics.extend(warnings);
+        // Queue the warnings only for a render that is returned, so a refused PNG leaves nothing
+        // behind to ride on the next reply.
         if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
             crate::budgets::check_png(png.len())?;
         }
+        self.pending_diagnostics.extend(warnings);
         Ok(png)
     }
 
@@ -760,5 +762,49 @@ mod waited_error_tests {
             headless.job_poll(id),
             JobPoll::Ended(Err(AutomationError::Engine(photocraft_engine::EngineError::PsdHardBudget { required: 9000, limit: 4000, .. })))
         ));
+    }
+}
+
+#[cfg(test)]
+mod refused_region_preview_tests {
+    use super::*;
+    use photocraft_doc::Rect;
+    use photocraft_io::{BandRenderer, CpuRenderer, IoError, RenderBand, RenderError};
+    use serde_json::json;
+
+    /// Composes on the CPU and queues nothing itself.
+    struct QuietRenderer;
+
+    impl BandRenderer for QuietRenderer {
+        fn render_bands(
+            &mut self,
+            doc: &photocraft_doc::Document,
+            rect: Rect,
+            band_rows: i32,
+            ctl: &photocraft_raster::Interrupt<'_>,
+            sink: &mut dyn FnMut(RenderBand) -> Result<(), IoError>,
+        ) -> Result<(), RenderError> {
+            CpuRenderer.render_bands(doc, rect, band_rows, ctl, sink)
+        }
+
+        fn drain_diagnostics(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    // Lives here, not in `tests/it`: the noise document is large and the integration binary's
+    // scratch accounting is process-wide.
+    #[test]
+    fn a_refused_region_preview_leaves_no_warning_for_the_next_render() {
+        let mut h = Headless::new();
+        h.handle("doc.new", json!({"width": 2048, "height": 2048, "background": "white"})).unwrap();
+        // Noise does not compress, so the region's PNG is over the PNG ceiling.
+        h.handle("engine.execute", json!({"command": "filter.noise.addNoise", "params": {"amount": 100}})).unwrap();
+        h.set_renderer(Some(Box::new(QuietRenderer)));
+
+        let rect = json!({"x": 0, "y": 0, "width": 2048, "height": 2048});
+        let refused = h.handle("doc.render", json!({"maxSide": 0, "rect": rect}));
+        assert!(refused.is_err(), "the noisy region must be over the PNG ceiling");
+        assert!(h.drain_diagnostics().is_empty(), "a refused preview must not queue its warning for a later reply");
     }
 }

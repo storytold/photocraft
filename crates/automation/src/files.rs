@@ -416,6 +416,9 @@ pub fn render_part_png(doc: &Document, part: &PreviewPart<'_>, max_side: u32) ->
     photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).map_err(|e| other(&e))
 }
 
+/// Most source rows [`gray_image`] reads at once.
+const GRAY_BAND_ROWS: usize = 256;
+
 /// The first channel of `surface` over `area`, box-averaged down to `side` on the longest side,
 /// as an 8-bit grayscale image. Source rows are read in bands, so a large document never needs
 /// its whole plane in memory at once.
@@ -431,18 +434,28 @@ fn gray_image(surface: &photocraft_raster::Surface, doc: &Document, side: u32) -
     let mut out = Vec::with_capacity(ow * oh);
     for oy in 0..oh {
         let (y0, y1) = (oy * h / oh, ((oy + 1) * h / oh).max(oy * h / oh + 1).min(h));
-        let mut band = area;
-        band.y0 = area.y0 + y0 as i32;
-        band.y1 = area.y0 + y1 as i32;
-        let samples = surface.read_region(band);
-        for ox in 0..ow {
-            let (x0, x1) = (ox * w / ow, ((ox + 1) * w / ow).max(ox * w / ow + 1).min(w));
-            let mut sum = 0.0f64;
-            for row in 0..(y1 - y0) {
-                for x in x0..x1 {
-                    sum += f64::from(samples[(row * w + x) * channels]);
+        let mut sums = vec![0.0f64; ow];
+        // Read the rows of this output row in slices of at most GRAY_BAND_ROWS, so a one-row
+        // output of a tall document still never holds its whole plane.
+        let mut row0 = y0;
+        while row0 < y1 {
+            let row1 = (row0 + GRAY_BAND_ROWS).min(y1);
+            let mut band = area;
+            band.y0 = area.y0 + row0 as i32;
+            band.y1 = area.y0 + row1 as i32;
+            let samples = surface.read_region(band);
+            for (ox, sum) in sums.iter_mut().enumerate() {
+                let (x0, x1) = (ox * w / ow, ((ox + 1) * w / ow).max(ox * w / ow + 1).min(w));
+                for row in 0..(row1 - row0) {
+                    for x in x0..x1 {
+                        *sum += f64::from(samples[(row * w + x) * channels]);
+                    }
                 }
             }
+            row0 = row1;
+        }
+        for (ox, sum) in sums.into_iter().enumerate() {
+            let (x0, x1) = (ox * w / ow, ((ox + 1) * w / ow).max(ox * w / ow + 1).min(w));
             let mean = sum / ((y1 - y0) * (x1 - x0)) as f64;
             out.push((mean.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
         }

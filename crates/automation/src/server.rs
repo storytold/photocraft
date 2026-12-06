@@ -1009,11 +1009,17 @@ impl PhotocraftMcp {
     async fn doc_render_preview(&self, Parameters(p): Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
         let max = p.max_side.unwrap_or(1024);
         let part = p.target.as_deref().filter(|t| *t != "composite").map(str::to_owned);
-        if part.is_none() && (p.layer.is_some() || p.channel.is_some()) {
-            return Ok(fail("`layer` and `channel` need a `target` of layer, mask or channel"));
+        // The references a target needs: `layer` for a layer or mask, `channel` for a channel.
+        // Judged against the target as given, so `composite` and `selection` take neither.
+        let target_name = p.target.as_deref();
+        if p.layer.is_some() && !matches!(target_name, Some("layer" | "mask")) {
+            return Ok(fail("`layer` needs a `target` of layer or mask"));
+        }
+        if p.channel.is_some() && target_name != Some("channel") {
+            return Ok(fail("`channel` needs a `target` of channel"));
         }
         if let Some(rect) = p.rect {
-            if part.is_some() {
+            if p.target.is_some() {
                 return Ok(fail("`rect` previews the flattened composite; it can't be combined with `target`"));
             }
             let index = p.index;
@@ -1021,15 +1027,23 @@ impl PhotocraftMcp {
                 match self
                     .headless_op(move |h| {
                         let res = h.render_rect_png(index, rect, max);
-                        for d in h.drain_diagnostics() {
+                        let warnings = h.drain_diagnostics();
+                        for d in &warnings {
                             // Ignore a failed stderr write: the completed render must still be returned.
                             let _ = writeln!(std::io::stderr(), "warning: {d}");
                         }
-                        res
+                        res.map(|png| (png, warnings))
                     })
                     .await
                 {
-                    Some(Ok(png)) => png_result(&png, format!("region preview {}x{} at {},{} (max side {max})", rect.width, rect.height, rect.x, rect.y)),
+                    Some(Ok((png, warnings))) => {
+                        let mut note = format!("region preview {}x{} at {},{} (max side {max})", rect.width, rect.height, rect.x, rect.y);
+                        for warning in warnings {
+                            note.push_str("\nwarning: ");
+                            note.push_str(&warning);
+                        }
+                        png_result(&png, note)
+                    }
                     Some(Err(e)) => fail(e),
                     None => fail("`rect` is only supported in headless mode; bridge previews capture the app window"),
                 },
@@ -1063,6 +1077,9 @@ impl PhotocraftMcp {
         let Some(b) = self.bridge_client() else {
             return Ok(no_backend());
         };
+        if p.target.is_some() {
+            return Ok(fail("`target` is only supported in headless mode; bridge previews capture the app window"));
+        }
         if p.index.is_some() {
             return Ok(fail("`index` is only supported in headless mode; bridge previews capture the app window"));
         }

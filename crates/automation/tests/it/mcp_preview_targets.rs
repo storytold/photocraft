@@ -133,3 +133,23 @@ async fn channels_render_and_bad_targets_are_errors() {
     }
     client.cancel().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn references_must_match_the_target_and_composite_is_still_a_target_with_rect() {
+    let client = connect().await;
+    let made = call(&client, "doc_new", json!({"width": 16, "height": 16})).await;
+    assert_ne!(made.is_error, Some(true), "{}", text(&made));
+    let cases = [
+        (json!({"target": "composite", "layer": "x"}), "`layer` needs a `target` of layer or mask"),
+        (json!({"target": "selection", "layer": "x"}), "`layer` needs a `target` of layer or mask"),
+        (json!({"target": "layer", "layer": "x", "channel": "x"}), "`channel` needs a `target` of channel"),
+        (json!({"target": "composite", "rect": {"x": 0, "y": 0, "width": 4, "height": 4}}), "can't be combined with `target`"),
+    ];
+    for (args, expected) in cases {
+        let r = call(&client, "doc_render_preview", args.clone()).await;
+        assert_eq!(r.is_error, Some(true), "{args}: {}", text(&r));
+        assert!(text(&r).contains(expected), "{args}: {}", text(&r));
+    }
+    // A composite target on its own still previews headlessly.
+    assert!(preview(&client, json!({"target": "composite"})).await.starts_with(b"\x89PNG"));
+}
