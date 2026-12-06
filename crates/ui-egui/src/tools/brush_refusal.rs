@@ -49,6 +49,9 @@ fn mode_tool_name(tool: Tool) -> Option<&'static str> {
 pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     match tool {
         Tool::Brush => Some(tl!("brush tool")),
+        // #17708 measured only Lock All on a pixel layer's mask. Other Eraser targets
+        // keep their existing refusal path.
+        Tool::Eraser if layer_refusal(app, tool) == Some(LOCKED) => Some(tl!("eraser")),
         // The Magic Eraser's click (#12020).
         Tool::MagicEraser => Some(tl!("magic eraser")),
         Tool::Sharpen => Some(tl!("sharpen tool")),
@@ -183,10 +186,16 @@ fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
-    if crate::canvas::paint_target(app) != json!("pixels") {
+    let target = crate::canvas::paint_target(app);
+    if target != json!("pixels") || tool == Tool::Eraser {
         // Lock All protects the mask; pixel, transparency and position locks do not.
-        let brush_mask = tool == Tool::Brush && crate::canvas::paint_target(app) == json!("mask");
-        (brush_mask && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
+        // The Eraser was measured only on a shown raster layer's mask (#17708).
+        let mask = target == json!("mask");
+        let measured_tool = tool == Tool::Brush
+            || (tool == Tool::Eraser
+                && matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
+                && st.doc.path_of(layer.id).is_some_and(|path| st.doc.shown_at(&path)));
+        (mask && measured_tool && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
     } else if layer.is_group() {
         Some(GROUP)
     } else if locked(st.doc.effective_locks(layer.id), tool) {
@@ -347,6 +356,10 @@ mod clone_stamp_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../paint_bucket_refusal_alerts_tests.rs"]
 mod paint_bucket_refusal_alerts_tests;
+
+#[cfg(test)]
+#[path = "../eraser_locked_mask_alert_tests.rs"]
+mod eraser_locked_mask_alert_tests;
 
 #[cfg(test)]
 mod background_eraser_target_alert_tests {
