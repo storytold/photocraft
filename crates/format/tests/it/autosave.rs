@@ -340,43 +340,38 @@ fn a_listing_during_an_autosave_sees_the_entry_exactly_once() {
     let dir = temp_dir("listing-during-autosave");
     let doc = Document::new("Busy", photocraft_doc::Size { width: 4, height: 4 }, ColorMode::Rgb, SampleType::U8);
     save_once(&dir, "busy", doc.clone());
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let writer = {
-        let (dir, done) = (dir.clone(), done.clone());
-        std::thread::spawn(move || {
-            // Sets `done` however the thread ends, so a failing writer stops the listing loop
-            // and `join` reports its panic instead of the test hanging.
-            struct SetOnDrop(Arc<std::sync::atomic::AtomicBool>);
-            impl Drop for SetOnDrop {
-                fn drop(&mut self) {
-                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-            }
-            let _done = SetOnDrop(done);
-            let saver = Autosaver::new(&dir, "busy");
-            for revision in 2..=200 {
-                saver.request(Arc::new(doc.clone()), revision, None, SaveOptions::default());
-                // Wait for this write, so every revision replaces the sidecar once.
-                let completed = loop {
-                    let completed = saver.take_completed();
-                    if !completed.is_empty() {
-                        break completed;
-                    }
-                    std::thread::yield_now();
-                };
-                assert!(completed.iter().all(|(_, result)| result.is_ok()), "revision {revision}: {completed:?}");
-            }
-            saver.flush()
-        })
-    };
-    let mut listings = 0u32;
-    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+    let doc = Arc::new(doc);
+    let saver = Autosaver::new(&dir, "busy");
+    let listed_revision = || {
         let entries = list_recovery(&dir);
-        let keys: Vec<&str> = entries.iter().map(|e| e.info.key.as_str()).collect();
-        assert_eq!(keys, ["busy"], "listing {listings} during an autosave: {entries:?}");
-        listings += 1;
+        let [entry] = entries.as_slice() else { panic!("expected one entry during autosave: {entries:?}") };
+        assert_eq!(entry.info.key, "busy");
+        entry.info.revision
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5 * 60);
+    // Each replacement is another opportunity to observe a transient missing sidecar.
+    for revision in 2..=200 {
+        saver.request_checked(doc.clone(), revision, None, SaveOptions::default()).unwrap();
+        loop {
+            let completed = saver.take_completed();
+            // List on this thread while the autosave worker writes. The preceding sidecar or
+            // its replacement supplies the revision. A sidecar-less fallback reports zero.
+            let listed = listed_revision();
+            match completed.as_slice() {
+                [] => {
+                    assert!((revision - 1..=revision).contains(&listed), "listed revision {listed} while writing {revision}");
+                    assert!(std::time::Instant::now() < deadline, "autosave did not complete revision {revision}");
+                }
+                [(written, result)] => {
+                    assert_eq!(*written, revision);
+                    result.as_ref().unwrap();
+                    assert_eq!(listed, revision, "the completed replacement is visible");
+                    break;
+                }
+                _ => panic!("expected one completed write: {completed:?}"),
+            }
+        }
     }
-    assert!(writer.join().unwrap().is_some_and(|r| r.is_ok()));
-    assert!(listings > 0);
+    assert!(saver.flush().is_some_and(|r| r.is_ok()));
     std::fs::remove_dir_all(dir).unwrap();
 }

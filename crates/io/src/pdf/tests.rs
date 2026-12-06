@@ -28,7 +28,7 @@ fn doc(mode: ColorMode) -> Document {
     let fmt = PixelFormat::new(mode, SampleType::F32, true);
     let bg = paper(mode);
     let mut d = Document::new("t.pdf", Size { width: 4, height: 2 }, mode, SampleType::F32);
-    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 4, 2, &bg)))];
+    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 4, 2, &bg)))].into();
     d
 }
 
@@ -187,7 +187,7 @@ fn the_page_measures_at_the_document_resolution() {
     let mut d = doc(ColorMode::Rgb);
     d.size = Size { width: 300, height: 150 };
     let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::F32, true);
-    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 300, 150, &[1.0, 1.0, 1.0, 1.0])))];
+    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 300, 150, &[1.0, 1.0, 1.0, 1.0])))].into();
     d.resolution_dpi = 300.0;
     let out = export(&d, true, &Interrupt::NONE).unwrap();
     assert!(has(&out.bytes, "/MediaBox [0 0 72.00 36.00]"), "300 px at 300 dpi is one inch");
@@ -200,6 +200,67 @@ fn an_embedded_profile_travels_as_iccbased() {
     let out = export(&d, true, &Interrupt::NONE).unwrap();
     assert!(has(&out.bytes, "[/ICCBased 7 0 R]"), "the image refers to the profile");
     assert_eq!(stream_after(&out.bytes, "/N 3 /Alternate"), vec![1, 2, 3, 4, 5, 6, 7, 8], "the profile bytes survive");
+}
+
+#[test]
+fn the_export_profile_flag_changes_tagging_without_changing_samples_or_the_document() {
+    use craft_cms::Builtin;
+
+    for (mode, profile, device) in [
+        (ColorMode::Rgb, Builtin::DisplayP3, "DeviceRGB"),
+        (ColorMode::Grayscale, Builtin::SGray, "DeviceGray"),
+        (ColorMode::Cmyk, Builtin::CoatedCmyk, "DeviceCMYK"),
+    ] {
+        let mut d = doc(mode);
+        let profile = profile.profile().to_bytes();
+        d.icc_profile = Some(profile.clone());
+        let rect = Rect::new(0, 0, 4, 2);
+        let before = photocraft_compose::composite_to_surface(&d, rect, d.pixel_format(), None).read_region(rect);
+        let mut off = crate::ExportOptions::default();
+        off.encode.embed_icc = false;
+        let tagged = crate::export(&d, "out.pdf", &crate::ExportOptions::default()).unwrap();
+        let untagged = crate::export(&d, "out.pdf", &off).unwrap();
+
+        assert!(has(&tagged.bytes, "[/ICCBased "), "{mode:?} image uses its profile");
+        let marker = format!("/N {} /Alternate", d.pixel_format().channels() - 1);
+        assert_eq!(stream_after(&tagged.bytes, &marker), *profile, "the document's exact profile");
+        assert!(!has(&untagged.bytes, "/ICCBased"), "OFF writes no profile reference");
+        assert!(!has(&untagged.bytes, "/Alternate"), "OFF writes no profile object");
+        assert!(has(&untagged.bytes, &format!("/ColorSpace /{device}")), "OFF uses the matching device space");
+        assert_eq!(stream_after(&tagged.bytes, "/Subtype /Image"), stream_after(&untagged.bytes, "/Subtype /Image"), "embedding must not convert the samples");
+        assert_eq!(d.icc_profile.as_deref(), Some(profile.as_ref()), "the source profile remains");
+        assert_eq!(photocraft_compose::composite_to_surface(&d, rect, d.pixel_format(), None).read_region(rect), before, "source samples remain");
+        assert_eq!(d.layers.len(), 1);
+        assert_eq!(d.layers[0].name, "Paper");
+    }
+}
+
+#[test]
+fn the_export_profile_flag_applies_to_every_artboard_without_changing_plates() {
+    let mut d = artboard_doc(&["Front", "Back"]);
+    let profile = craft_cms::Builtin::DisplayP3.profile().to_bytes();
+    d.icc_profile = Some(profile.clone());
+    d.channels.push(spot("Varnish", photocraft_color::Color::WHITE, &[0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 1.0, 0.5]));
+    let mut off = crate::ExportOptions::default();
+    off.encode.embed_icc = false;
+    let tagged = crate::export(&d, "out.pdf", &crate::ExportOptions::default()).unwrap();
+    let untagged = crate::export(&d, "out.pdf", &off).unwrap();
+    let on_pdf = lopdf::Document::load_mem(&tagged.bytes).unwrap();
+    let off_pdf = lopdf::Document::load_mem(&untagged.bytes).unwrap();
+    assert_eq!(on_pdf.get_pages().len(), 2);
+    assert_eq!(off_pdf.get_pages().len(), 2);
+    assert_eq!(tagged.bytes.windows(11).filter(|w| *w == b"[/ICCBased ").count(), 2, "every composite is tagged");
+    assert!(!has(&untagged.bytes, "/ICCBased"));
+    assert!(!has(&untagged.bytes, "/Alternate"));
+    assert_eq!(untagged.bytes.windows(22).filter(|w| *w == b"/ColorSpace /DeviceRGB").count(), 2, "every composite uses device RGB");
+    for (on, off) in on_pdf.get_pages().values().zip(off_pdf.get_pages().values()) {
+        assert_eq!(page_image(&on_pdf, *on), page_image(&off_pdf, *off), "the artboard samples remain");
+        assert_eq!(page_xobject(&on_pdf, *on, b"Sp0"), page_xobject(&off_pdf, *off, b"Sp0"), "spot density remains");
+    }
+    assert_eq!(xmp_of(&tagged.bytes), xmp_of(&untagged.bytes), "spot descriptions remain");
+    assert_eq!(d.icc_profile.as_deref(), Some(profile.as_ref()));
+    assert_eq!(d.layers.len(), 2);
+    assert_eq!(d.channels[0].surface.read_region(Rect::new(0, 0, 4, 2)), vec![0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 1.0, 0.5]);
 }
 
 #[test]
@@ -406,7 +467,7 @@ fn the_plates_are_described_in_xmp_with_their_ink_colour_and_solidity() {
     assert!(pos("/Separation /Black#20#28Ink") < pos("/Separation /Underbase#20White"));
     // One packet, well-formed enough for an XML parser.
     assert_eq!(xmp.matches("<?xpacket begin").count(), 1);
-    assert!(crate::xml::parse(&xmp[xmp.find("<x:xmpmeta").unwrap()..xmp.rfind("</x:xmpmeta>").unwrap() + 12], Default::default()).is_ok(), "{xmp}");
+    assert!(craft_xml::parse(&xmp.as_bytes()[xmp.find("<x:xmpmeta").unwrap()..xmp.rfind("</x:xmpmeta>").unwrap() + 12]).is_ok(), "{xmp}");
 }
 
 #[test]
@@ -442,15 +503,24 @@ fn the_plate_description_joins_the_rdf_element_however_the_packet_spells_it() {
     d.channels.push(spot("Varnish", photocraft_color::Color::rgb(0.9, 0.9, 0.6), &[1.0; 8]));
     // The packet must parse as namespaced XML with the plates a description inside its RDF element.
     let plates_in_rdf = |xmp: &str| {
-        let tree = crate::xml::parse(xmp.trim_start_matches('\u{feff}'), roxmltree::ParsingOptions::default()).unwrap_or_else(|e| panic!("{e}: {xmp}"));
-        let plates = tree
-            .descendants()
-            .find(|n| n.tag_name().namespace() == Some(crate::pdf::SPOT_PLATES_NS) && n.tag_name().name() == "plates")
-            .unwrap_or_else(|| panic!("no pcsp:plates: {xmp}"));
-        let description = plates.parent_element().unwrap();
-        assert_eq!((description.tag_name().namespace(), description.tag_name().name()), (Some(RDF), "Description"), "{xmp}");
-        let rdf = description.parent_element().unwrap();
-        assert_eq!((rdf.tag_name().namespace(), rdf.tag_name().name()), (Some(RDF), "RDF"), "{xmp}");
+        let canon = craft_xml::Canonical::new(&[("rdf", RDF), ("pcsp", crate::pdf::SPOT_PLATES_NS)]);
+        let tree = craft_xml::Options::canonical(&canon).parse(xmp.trim_start_matches('\u{feff}').as_bytes()).unwrap_or_else(|e| panic!("{e}: {xmp}"));
+        fn child_els(el: &craft_xml::El) -> impl Iterator<Item = &craft_xml::El> {
+            el.children.iter().filter_map(|n| match n {
+                craft_xml::Node::El(e) => Some(e),
+                _ => None,
+            })
+        }
+        let mut stack = vec![&tree];
+        let mut found = false;
+        while let Some(el) = stack.pop() {
+            if el.name == "rdf:RDF" && child_els(el).any(|d| d.name == "rdf:Description" && child_els(d).any(|p| p.name == "pcsp:plates")) {
+                found = true;
+                break;
+            }
+            stack.extend(child_els(el));
+        }
+        assert!(found, "no rdf:RDF/rdf:Description/pcsp:plates: {xmp}");
         assert_eq!(xmp.matches("<?xpacket begin").count(), 1, "one packet, not two: {xmp}");
     };
     let head = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n";
@@ -486,7 +556,7 @@ fn unicode_text_over_a_photo_extracts_through_a_pdf_reader() {
     d.size = Size { width: 128, height: 48 };
     let fmt = d.pixel_format();
     // Synthetic photo-like backdrop; no personal image or third-party asset.
-    d.layers = vec![Layer::new("Photo", LayerContent::Raster(solid(fmt, 0, 0, 128, 48, &[0.2, 0.4, 0.6, 1.0])))];
+    d.layers = vec![Layer::new("Photo", LayerContent::Raster(solid(fmt, 0, 0, 128, 48, &[0.2, 0.4, 0.6, 1.0])))].into();
     let text = "café Ω 😀";
     d.layers.push(Layer::new(
         "Text",
@@ -590,7 +660,7 @@ fn a_text_layer_refused_at_emission_keeps_the_upper_vectors_and_stays_raster() {
     let mut d = doc(ColorMode::Rgb);
     d.size = Size { width: 128, height: 48 };
     let fmt = d.pixel_format();
-    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 128, 48, &[1.0, 1.0, 1.0, 1.0])))];
+    d.layers = vec![Layer::new("Paper", LayerContent::Raster(solid(fmt, 0, 0, 128, 48, &[1.0, 1.0, 1.0, 1.0])))].into();
     // A box too short for its paragraph: the layout hides the overflow, so `prepare` accepts
     // the layer (its checks only see placed clusters) while emission refuses it, because the
     // hidden, unpainted source text would otherwise show up in the selection plane.
@@ -613,7 +683,7 @@ fn a_text_layer_refused_at_emission_keeps_the_upper_vectors_and_stays_raster() {
     // Pin the fixture to the intended path: accepted by `prepare`, refused by `ops`.
     let LayerContent::Text(lower_text) = &lower.content else { panic!("the fixture is a text layer") };
     let prepared = super::text::prepare(lower_text, ColorMode::Rgb, d.resolution_dpi).expect("prepare accepts the truncated box");
-    let lower_font = super::selection::SelectionFont::new(std::iter::once(lower_text.text.as_str()));
+    let lower_font = super::SelectionFont::new(std::iter::once(lower_text.text.as_str()));
     assert!(super::text::ops(&prepared, ColorMode::Rgb, &lower_font).is_none(), "emission must refuse the unrepresented source text");
     d.layers.push(lower);
     d.layers.push(Layer::new(

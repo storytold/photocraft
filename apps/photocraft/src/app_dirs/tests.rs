@@ -529,3 +529,36 @@ fn a_copied_sidecar_is_no_more_open_than_its_folder_and_stays_readable_to_its_ow
     assert_eq!(mode(&root.join("two")) & 0o600, 0o600);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_copied_sidecar_is_shut_to_classes_a_folder_above_it_did_not_let_search() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("copy-ancestors");
+    let (outer, legacy) = (root.join("outer"), root.join("outer/legacy"));
+    std::fs::create_dir_all(&legacy).unwrap();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let set = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    let from = legacy.join("a.meta");
+    std::fs::write(&from, b"/home/me/doc.psd").unwrap();
+    set(&from, 0o644);
+    // Readable but not searchable by others: they could list the folder but never open the file.
+    set(&legacy, 0o744);
+    copy_file(&from, &root.join("one")).unwrap();
+    assert_eq!(mode(&root.join("one")) & 0o007, 0, "others could not search the folder");
+    // An open folder under a private one: the private ancestor shut out group and other.
+    set(&legacy, 0o755);
+    set(&outer, 0o700);
+    copy_file(&from, &root.join("two")).unwrap();
+    assert_eq!(mode(&root.join("two")) & 0o077, 0, "a private ancestor");
+    // Open all the way up: the group (the same here) keeps its read access. A temp folder under
+    // a private one (macOS's per-user one) shuts the group out above the test.
+    set(&outer, 0o755);
+    set(&root, 0o755);
+    set(&from, 0o640);
+    copy_file(&from, &root.join("three")).unwrap();
+    if root.ancestors().all(|d| mode(d) & 0o010 != 0) {
+        assert_eq!(mode(&root.join("three")) & 0o070, 0o040, "the same group keeps its access");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
