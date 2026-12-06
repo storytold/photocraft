@@ -86,6 +86,13 @@ The PR was brought onto upstream `2355ab461a026d2d35cda4753670837476b2b70d`
 This refresh is an explicit base update; merge conflicts alone were not treated as a reason
 to restart checks while waiting for maintainer review.
 
+During validation upstream merged [#21312](https://github.com/storytold/photocraft/pull/21312).
+The final refresh includes `6e72c64a87fe0fdb25a427615bc512bc5684abca`, still version 0.24.1,
+including the accepted craft-libs `fa00c191` and egui `079906a4` pins, icon-atlas test adaptations,
+Artboard hand-over and crop-layer panel corrections. These upstream changes merge unchanged;
+this feature does not independently move dependency pins or alter CI. The resulting brush
+source is `7feabbc8ed20501eb20439926af77cd77e373d40`.
+
 - Painting commands now live in `crates/engine-paint`; live Mixer Brush and sequential retouch
   paths retain their explicit polyline generators there.
 - Preserve the upstream reference-calibrated smoothing, per-sample pressure-presence handling,
@@ -167,6 +174,47 @@ these timings are smoke-check evidence only, not a before/after speed claim or p
 full-size performance budgets are met. A fresh current-renderer arc/S-curve comparison was also
 rendered and visually checked: the same sparse input follows curves with reconstruction and
 straight chords with the explicit polyline generator, both at 0% smoothing.
+
+Validation on the December 6 final base (`6e72c64a8`, integrated brush source
+`7feabbc8e`), using Rust 1.100 and all 21 verified fonts from craft-fonts
+`cc9269cd8d8258785dac603fba3122e5d2556795`:
+
+| Check | Result |
+|---|---|
+| Paint | 373 passed, 1 ignored |
+| Tablet | 21 unit tests and the native monitor lifecycle regression passed |
+| Engine paint | 1,151 passed, 6 ignored; the unchanged Selection Brush closing-edge regression passes |
+| Interface library | 6,983 passed, 19 failed, 5 ignored; all 18 canvas stroke tests passed |
+| Upstream comparison | The same 18 of the 19 interface failures fail in isolation on both integrated and upstream production sources; the remaining menu-state test passes in isolation on both |
+| Causal canvas regression | `sparse_fast_curve_through_the_canvas_does_not_paint_straight_chords` passes with reconstruction and fails its arc-pixel assertion on upstream production code |
+| Strict Clippy | All targets of paint, tablet, engine-paint and ui-egui passed with `-D warnings`, including dependencies and without lint allowances |
+| Adversarial commands | All eight ignored `panic_hunt` shards passed |
+| Dependency layers and panel commands | 30 crates checked with no layer violations; no direct panel mutations |
+| WebAssembly | 22 crates and optional HEIF support passed |
+| Formatting and feature-diff whitespace | Passed |
+| Native application | Release build with HEIF and bundled fonts; arm64, ad-hoc signature, plist, system-library dependencies and ZIP integrity checked; startup, sparse-arc painting at 0% smoothing and clean quit passed in an isolated profile |
+
+There were 8,529 distinct passing tests in the selected native test command, including the
+native monitor harness. The interface integration binary compiled but was not executed because
+the combined command stopped at the interface unit-test failures. These are not all-green
+workspace results. No tests were newly skipped, ignored or weakened for this refresh.
+
+For the baseline comparison, all changed Rust sources were temporarily restored to exact
+upstream `6e72c64a8`, retaining only the `cfg(test)` canvas regression file from this PR.
+The same font inputs were used. The 18 persistent failures concern menu/input/dialog lifecycle,
+CJK font rendering/loading and Type-tool transform controls. The additional full-suite failure,
+`menus::perspective_crop_menu_states_tests::a_complete_quad_gates_file_and_window_actions_until_cleared`,
+passes alone on both versions. The unchanged sparse-canvas test fails specifically because its
+arc pixel is absent on upstream production code, then passes with the integrated fix. All
+integrated sources were restored byte-for-byte after this comparison.
+
+The local macOS bundle identifies source `7feabbc8e`, version 0.24.1 and build date 2026-12-06.
+It uses local release-profile overrides of 16 codegen units for the three largest app crates
+(ui-egui, engine-core and engine-paint); these overrides are not repository changes. The packaged
+app's sparse arc reached alpha 254/255 at the tested pixel after queued pointer events reached
+the canvas. No new manual side-by-side image, latency benchmark, throughput benchmark or
+Windows/Linux/physical-tablet check was performed for this base. The PR's November 6 image and
+the earlier timing measurements remain historical evidence.
 
 Current regression locations:
 
