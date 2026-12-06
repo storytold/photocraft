@@ -201,7 +201,9 @@ fn group_layers_with(s: &mut Session, p: &Value, ids: &[LayerId], from_layers: b
             // supply their inherited locks, including when the new group is nested below them.
             let insertion_path = doc.insertion_path(top).ok_or(EngineError::NoLayer(top))?;
             let (_, destination) = insertion_path.split_last().ok_or(EngineError::NoLayer(top))?;
-            for id in selected_roots {
+            // Every layer that travels, the ones clipped to a base included: they leave the same
+            // ancestors, so they carry the same departed locks (#18846).
+            for &id in &ids {
                 let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
                 let (_, parents) = path.split_last().ok_or(EngineError::NoLayer(id))?;
                 let shared = parents.iter().zip(destination).take_while(|(old, new)| old == new).count();
