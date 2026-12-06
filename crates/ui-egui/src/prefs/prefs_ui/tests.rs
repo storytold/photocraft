@@ -661,6 +661,38 @@ fn preferences_persist_through_services_and_theme_follows() {
     assert_eq!(stored(&store)["interface"]["lightTheme"], "craft.classic");
 }
 
+#[test]
+fn normal_exit_flushes_tablet_preference_and_document_preset_to_disk() {
+    let folder = tempfile::tempdir().unwrap();
+    let open_app = || {
+        let options = prefs::store_options(Some(folder.path()));
+        let services = crate::Services { settings: Some(SettingsStore::open_with(options)), ..Default::default() };
+        PhotocraftApp::new(photocraft_engine::Session::new(), services)
+    };
+
+    let mut app = open_app();
+    app.run("prefs.set", json!({"path": "tools.tabletInput", "value": "winTab"})).unwrap();
+    app.run(
+        "document.presets.save",
+        json!({
+            "name": "Test Canvas",
+            "settings": {"width": 1152, "height": 864, "resolution": 96}
+        }),
+    )
+    .unwrap();
+    // Quit before another frame can write the pending preference and preset.
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    drop(app);
+
+    assert!(folder.path().join("config.toml").is_file());
+    let mut reopened = open_app();
+    assert_eq!(reopened.run("prefs.get", json!({"path": "tools.tabletInput"})).unwrap(), "winTab");
+    let saved = reopened.run("document.presets.get", json!({"name": "Test Canvas"})).unwrap();
+    assert_eq!(saved["params"]["width"], 1152);
+    assert_eq!(saved["params"]["height"], 864);
+    assert_eq!(saved["params"]["resolution"].as_f64(), Some(96.0));
+}
+
 // --- scale and fonts -----------------------------------------------------------------------------------------------
 
 #[test]
