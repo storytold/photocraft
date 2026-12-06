@@ -847,6 +847,8 @@ pub mod assign_profile_layers_alert;
 #[cfg(test)]
 mod assign_profile_layers_alert_tests;
 #[cfg(test)]
+mod assign_profile_open_state_tests;
+#[cfg(test)]
 mod auto_align_dialog_tests;
 pub(crate) mod auto_align_ui;
 pub(crate) mod bitmap_dialog;
