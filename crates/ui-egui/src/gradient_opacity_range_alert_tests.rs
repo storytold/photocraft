@@ -81,6 +81,16 @@ fn a_value_below_the_range_alerts_once_and_leaves_1() {
     }
 }
 
+/// An empty field keeps the value and still alerts: the reference states the range for a blank
+/// commit, while text without any number is ignored.
+#[test]
+fn an_empty_field_alerts_and_keeps_the_value() {
+    let mut h = bar();
+    type_into(&mut h, "");
+    assert_eq!(h.state().ui.tool_options.fill_opacity, 50.0, "an empty field keeps the value");
+    assert_eq!(alerts(&h), vec![RANGE_ALERT.to_string()], "the reference alerts for an empty field too");
+}
+
 #[test]
 fn text_without_a_number_keeps_the_value_without_an_alert() {
     let mut h = bar();
