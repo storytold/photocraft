@@ -1139,6 +1139,36 @@ fn replace_color_null_records_foreground_and_bad_color_does_not_edit() {
     }
 }
 
+#[test]
+fn replace_color_rejects_unknown_keys_before_editing_pixels_or_smart_filters() {
+    for smart in [false, true] {
+        let mut s = session(8, "rgb");
+        if smart {
+            s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        }
+        let doc = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.past_len();
+        let before = flatten(&s);
+        let id = "image.adjustments.replaceColor";
+
+        let error = s.execute(id, json!({"color": "#4d66cc", "fuzziness": 200, "lighntess": 65})).unwrap_err();
+        assert!(error.to_string().contains("unknown parameter `lighntess`"), "{error}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc));
+        assert_eq!(max_diff(&before, &flatten(&s)), 0.0);
+        assert_eq!(s.active().unwrap().history.past_len(), steps);
+        if smart {
+            assert!(smart_filters_of(&s).is_empty());
+        }
+
+        s.execute(id, json!({"color": "#4d66cc", "fuzziness": 200, "lightness": 65})).unwrap();
+        assert!(max_diff(&before, &flatten(&s)) > 1e-3);
+        assert_eq!(s.active().unwrap().history.past_len(), steps + 1);
+        if smart {
+            assert_eq!(smart_filters_of(&s).len(), 1);
+        }
+    }
+}
+
 /// #6558: a LUT folder lists its LUT files by name, case-insensitively, and nothing else.
 #[test]
 fn folder_luts_lists_lut_files_by_name() {
