@@ -94,9 +94,8 @@ fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, pattern
     if let Some(t) = &b.texture
         && let Some(tile) = patterns.get(&t.id, &t.name)
     {
-        let unit = if b.depth.abs() > 1e-6 { (g.depth / b.depth).abs().max(1e-3) } else { g.width.max(1.0) };
         let place = Placement::anchored(tex.anchor, t.link, t.phase, t.scale, 0.0);
-        let k = t.depth / unit;
+        let k = t.depth * bevel_texture_gain(b, g);
         let (x0, y0) = (tex.rect.x0, tex.rect.y0);
         let w = h.w;
         par_units(
@@ -119,6 +118,27 @@ fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, pattern
         tent(&mut h, b.soften);
     }
     h
+}
+
+/// The factor of the Texture element's depth: the texture adds `depth × gain` × luminance to the
+/// height, which the shading scales by `g.depth`.
+///
+/// #14841: Photoshop 27.11 shades an Inner Smooth bevel's texture at the bevel's own slope scale
+/// and with the light areas lowered (Depth +100 %, Size 7: the light side of a pattern edge goes to
+/// the full Multiply shadow where the dark side faces the light, and gets a 10 % highlight on the
+/// opposite edge; Depth +1000 % tips that highlight into a slight shadow). So a full-contrast step
+/// slopes `depth × width` there, downwards: gain -1. Other styles, techniques, Contour and Soften
+/// with a texture are not measured and keep the older scale (a step sloping like the bevel at its
+/// depth, light areas raised). The GPU builder calls this too.
+pub fn bevel_texture_gain(b: &Bevel, g: &BevelGeom) -> f32 {
+    let measured = g.paint == BevelPaint::Inner && b.technique == BevelTechnique::Smooth && b.contour.is_none() && b.soften < 1.0;
+    if measured {
+        -1.0
+    } else if b.depth.abs() > 1e-6 {
+        1.0 / (g.depth / b.depth).abs().max(1e-3)
+    } else {
+        1.0 / g.width.max(1.0)
+    }
 }
 
 /// Where a bevel texture tiles: the maps' rectangle, the document's patterns and the linked
