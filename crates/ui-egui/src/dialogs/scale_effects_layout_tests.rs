@@ -1,7 +1,10 @@
 //! #14996: Scale Layer Effects is titled as in Photoshop and its one row is a whole-percent field whose arrow opens a
 //! linear slider, instead of the schema dialog's always-shown logarithmic slider for 1..1000.
 
-use egui::accesskit::Role;
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::HostedParamDialog;
+use egui::accesskit::{Role, Toggled};
+use egui::{Event, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
@@ -9,19 +12,30 @@ use serde_json::json;
 use crate::{PhotocraftApp, Services};
 
 const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+const GAUSSIAN_BLUR: &str = "filter.blur.gaussianBlur";
 
-/// The app with a document open and `command`'s dialog shown through `dialogs::run`.
-fn dialog(command: &str) -> Harness<'static, Box<PhotocraftApp>> {
+type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
-    super::filter_dialog::open(&mut app, command).unwrap();
+    app
+}
+
+fn dialog(command: &str) -> AppHarness {
+    open_dialog(app(), command).0
+}
+
+/// Shows the open dialog through the app's dialog runner.
+fn open_dialog(mut app: Box<PhotocraftApp>, command: &str) -> (AppHarness, DialogId) {
+    let id = super::filter_dialog::open(&mut app, command).unwrap();
     let mut h = Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(egui::vec2(900.0, 700.0))
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h.run();
-    h
+    (h, id)
 }
 
 fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> usize {
@@ -30,6 +44,10 @@ fn sliders(h: &Harness<'_, Box<PhotocraftApp>>) -> usize {
 
 fn scale(h: &Harness<'_, Box<PhotocraftApp>>) -> f64 {
     h.get_by_role_and_label(Role::SpinButton, "Scale").accesskit_node().numeric_value().expect("the Scale field has a number")
+}
+
+fn preview(h: &AppHarness) -> Option<Toggled> {
+    h.get_by_role_and_label(Role::CheckBox, "Preview").accesskit_node().toggled()
 }
 
 #[test]
@@ -66,11 +84,8 @@ fn the_popup_slider_runs_linearly_over_1_to_1000_and_sets_the_field() {
 
 #[test]
 fn scale_reopens_at_100_and_keeps_the_last_preview_choice() {
-    use egui::accesskit::Toggled;
-
     let mut h = dialog(SCALE_EFFECTS);
     h.state_mut().run("layer.layerStyle.dropShadow", json!({"distance": 6, "size": 8})).unwrap();
-    let preview = |h: &Harness<'_, Box<PhotocraftApp>>| h.get_by_role_and_label(Role::CheckBox, "Preview").accesskit_node().toggled();
     assert_eq!(preview(&h), Some(Toggled::True));
     h.get_by_role_and_label(Role::CheckBox, "Preview").click();
     h.run();
@@ -110,6 +125,61 @@ fn scale_reopens_at_100_and_keeps_the_last_preview_choice() {
     h.run_steps(3);
     assert_eq!(scale(&h), 100.0);
     assert_eq!(preview(&h), Some(Toggled::False), "cancelling without a frame keeps the final Preview");
+}
+
+#[test]
+fn the_legacy_scale_is_ignored_and_gaussian_blur_still_remembers() {
+    let mut app = app();
+    app.run("edit.fill", json!({"color": "#3366cc"})).unwrap();
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(SCALE_EFFECTS.into(), json!({"scale": 240.0}));
+        prefs.dialogs.insert(GAUSSIAN_BLUR.into(), json!({"radius": 7.0}));
+    });
+    app.framework.move_memories(&mut app.session);
+    let (mut h, id) = open_dialog(app, SCALE_EFFECTS);
+    assert_eq!(scale(&h), 100.0, "a migrated Scale value does not change the opening value");
+    let ctx = h.ctx.clone();
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+
+    let radius = |h: &AppHarness, id| h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("Gaussian Blur is open").fields().number("radius");
+    let id = super::filter_dialog::open(h.state_mut(), GAUSSIAN_BLUR).unwrap();
+    h.run_steps(3);
+    assert_eq!(radius(&h, id), Some(7.0), "Gaussian Blur uses its own remembered value");
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "radius", json!(11.0)).unwrap();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(4);
+    let id = super::filter_dialog::open(h.state_mut(), GAUSSIAN_BLUR).unwrap();
+    h.run_steps(3);
+    assert_eq!(radius(&h, id), Some(11.0), "Gaussian Blur still remembers after OK");
+}
+
+#[test]
+fn scale_effects_alt_reset_preserves_preview_and_a_fresh_app_starts_with_it_on() {
+    let (mut h, id) = open_dialog(app(), SCALE_EFFECTS);
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "scale", json!(150.0)).unwrap();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, "preview", json!(false)).unwrap();
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    h.run_steps(3);
+    assert_eq!(scale(&h), 150.0);
+    assert_eq!(preview(&h), Some(Toggled::False));
+
+    let reset = h.get_by_role_and_label(Role::Button, "Reset").rect().center();
+    h.event(Event::PointerMoved(reset));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: reset, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+    assert_eq!(scale(&h), 100.0);
+    assert_eq!(preview(&h), Some(Toggled::False));
+
+    crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    h.run_steps(3);
+    drop(h);
+    assert_eq!(preview(&dialog(SCALE_EFFECTS)), Some(Toggled::True));
 }
 
 #[test]
