@@ -28,6 +28,8 @@ use crate::{EngineError, Result, Session};
 #[cfg(test)]
 mod convert_profile_fogra39_tests;
 #[cfg(test)]
+mod convert_profile_memory_tests;
+#[cfg(test)]
 mod convert_profile_same_tests;
 mod profile_dither;
 
@@ -1560,6 +1562,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     if doc.mode == ColorMode::Bitmap {
         return Err(EngineError::Other("Convert to Profile is not available for Bitmap documents".into()));
     }
+    let source_mode = doc.mode;
     let dst = s.color().resolve(spec, Some(doc), None)?;
     let intent = intent_or(p, s.color().settings.intent())?;
     let bpc = bool_param(p, "bpc", s.color().settings.bpc);
@@ -1602,8 +1605,37 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
             convert_document_from(doc, &untagged, &dst, intent, bpc)
         }
     })?;
+    remember_profile_conversion(s, source_mode, dst.color_space, intent, bpc, dither, flatten);
     let d = &s.active().ok_or(EngineError::NoDocument)?.doc;
     Ok(json!({ "profile": dst.description, "mode": format!("{:?}", d.mode), "intent": intent.id(), "bpc": bpc, "converted": true }))
+}
+
+/// Engine-owned dialog memory: scripts and actions update it only after a conversion commits.
+pub const CONVERT_PROFILE_MEMORY: &str = "edit.convertToProfile";
+
+fn remember_profile_conversion(s: &mut Session, source: ColorMode, destination: ColorSpace, intent: Intent, bpc: bool, dither: bool, flatten: bool) {
+    let profile = match destination {
+        ColorSpace::Rgb => "working-rgb",
+        ColorSpace::Cmyk => "working-cmyk",
+        ColorSpace::Gray => "working-gray",
+        ColorSpace::Lab => "lab-d50",
+        _ => return,
+    };
+    s.prefs.edit(|prefs| {
+        let mut memory = prefs.dialogs.get(CONVERT_PROFILE_MEMORY).filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
+        // These are global last-conversion options. Leave other form preferences (and legacy fields) alone.
+        for (key, value) in [("intent", json!(intent.id())), ("bpc", json!(bpc)), ("dither", json!(dither)), ("flatten", json!(flatten))] {
+            memory[key] = value;
+        }
+        if matches!(source, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab | ColorMode::Indexed) {
+            if !memory.get("destinations").is_some_and(Value::is_object) {
+                memory["destinations"] = json!({});
+            }
+            // Store the resolved destination model, never an installed profile's filesystem path.
+            memory["destinations"][format!("{source:?}")] = json!(profile);
+        }
+        prefs.dialogs.insert(CONVERT_PROFILE_MEMORY.into(), memory);
+    });
 }
 
 fn profile_info(s: &mut Session, p: &Value) -> Result<Value> {
