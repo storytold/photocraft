@@ -1621,7 +1621,7 @@ fn remember_profile_conversion(s: &mut Session, source: ColorMode, destination: 
         ColorSpace::Lab => "lab-d50",
         _ => return,
     };
-    s.edit_prefs(|prefs| {
+    s.prefs.edit(|prefs| {
         let mut memory = prefs.dialogs.get(CONVERT_PROFILE_MEMORY).filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
         // These are global last-conversion options. Leave other form preferences (and legacy fields) alone.
         for (key, value) in [("intent", json!(intent.id())), ("bpc", json!(bpc)), ("dither", json!(dither)), ("flatten", json!(flatten))] {
