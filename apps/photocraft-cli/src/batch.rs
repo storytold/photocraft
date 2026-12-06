@@ -116,9 +116,20 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             return Err(CliError::BatchOption("--error-log must not replace an input or batch output".into()));
         }
     }
+    // Read before the dry run and before the output folder exists: an unusable GPU setting fails
+    // a dry run as it fails a real one, and neither leaves a folder behind. (The argument parser
+    // already refuses an unusable `PHOTOCRAFT_GPU`; this keeps `batch` from depending on that.)
+    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
+    // `--dry-run` (#18571): every check above ran, as in a real run; report the plan and write nothing.
+    if a.dry_run {
+        for (input, target) in &plan {
+            let _ = writeln!(out, "plan  {input} -> {target}");
+        }
+        let _ = writeln!(out, "{} planned, nothing written (--dry-run)", plan.len());
+        return Ok(());
+    }
     std::fs::create_dir_all(out_dir)?;
     let mut failures = Vec::new();
-    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
     let mut renderer = policy.create_renderer();
     for (input, target) in inputs.iter().zip(targets) {
         let input = Path::new(&input.path);
@@ -477,5 +488,61 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "renderer must have been invoked on the second item");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+/// `batch --dry-run` (#18571): the real naming and destination checks, the plan on stdout, and
+/// nothing on disk.
+#[cfg(test)]
+mod batch_dry_run_tests {
+    use crate::test_support::{Invoke, invoke};
+
+    /// A folder of two images, an action list, and paths into the folder.
+    fn folder() -> (tempfile::TempDir, impl Fn(&str) -> String) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let path = move |name: &str| root.join(name).to_string_lossy().into_owned();
+        std::fs::create_dir_all(dir.path().join("in")).unwrap();
+        for name in ["a", "b"] {
+            let Invoke { code, stderr, .. } = invoke(&["run", "--new", r#"{"width":8,"height":6}"#, "--out", &path(&format!("in/{name}.png"))]);
+            assert_eq!(code, 0, "{stderr}");
+        }
+        std::fs::write(dir.path().join("steps.json"), r#"["image.adjustments.invert"]"#).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn a_dry_run_prints_the_named_results_and_writes_nothing() {
+        let (dir, path) = folder();
+        let (steps, input, out, log) = (path("steps.json"), path("in"), path("out/sub"), path("errors.txt"));
+        let args = ["batch", "--actions", &steps, "--in", &input, "--out", &out, "--naming", "{name}_{serial}.{ext}", "--error-log", &log, "--dry-run"];
+        let Invoke { code, stdout, stderr } = invoke(&args);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        for (from, to) in [("a.png", "a_001.png"), ("b.png", "b_002.png")] {
+            let line = format!("plan  {} -> {}", path(&format!("in/{from}")), path(&format!("out/sub/{to}")));
+            assert!(stdout.lines().any(|l| l == line), "{line:?} in {stdout}");
+        }
+        assert!(!dir.path().join("out").exists(), "no output folder is created");
+        assert!(!dir.path().join("errors.txt").exists(), "no error log is written");
+
+        // The same run without --dry-run writes what the plan listed.
+        let Invoke { code, stdout, stderr } = invoke(&args[..args.len() - 1]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(dir.path().join("out/sub/a_001.png").is_file() && dir.path().join("out/sub/b_002.png").is_file(), "{stdout}{stderr}");
+    }
+
+    #[test]
+    fn a_dry_run_refuses_what_a_real_run_refuses() {
+        let (dir, path) = folder();
+        let (steps, input, out, log) = (path("steps.json"), path("in"), path("out"), path("in/a.png"));
+        // An error log that would replace an input is refused before anything is written.
+        let args = ["batch", "--actions", &steps, "--in", &input, "--out", &out, "--error-log", &log, "--dry-run"];
+        let Invoke { code, stdout, stderr } = invoke(&args);
+        assert_ne!(code, 0, "{stdout}{stderr}");
+        assert!(!stdout.contains("plan  "), "no plan is printed for a refused batch: {stdout}");
+        assert!(!dir.path().join("out").exists(), "no output folder is created");
+        let Invoke { code: real, stderr: real_err, .. } = invoke(&args[..args.len() - 1]);
+        assert_ne!(real, 0);
+        assert_eq!(stderr, real_err, "the dry run reports the problem as the real run does");
     }
 }
