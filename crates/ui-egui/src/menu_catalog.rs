@@ -427,8 +427,6 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Combine Shapes"], "Subtract Front Shape", None, "layer.combineShapes.subtractFrontShape"),
     (&["Layer", "Combine Shapes"], "Unite Shapes at Overlap", None, "layer.combineShapes.intersectShapeAreas"),
     (&["Layer", "Combine Shapes"], "Subtract Shapes at Overlap", None, "layer.combineShapes.excludeOverlappingShapes"),
-    (&["Layer", "Combine Shapes"], "---", None, "---"),
-    (&["Layer", "Combine Shapes"], "Merge Shape Components", None, "layer.combineShapes.mergeShapeComponents"),
     (&["Layer", "Align"], "Top Edges", None, "layer.align.topEdges"),
     (&["Layer", "Align"], "Vertical Centers", None, "layer.align.verticalCenters"),
     (&["Layer", "Align"], "Bottom Edges", None, "layer.align.bottomEdges"),
