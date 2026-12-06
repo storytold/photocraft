@@ -1,16 +1,16 @@
 //! ⌘ (Ctrl on Windows) with a selection tool outside the selection, or with none, hands the press to the temporary
 //! Move tool, so the pointer is the Move tool's cursor; ⌘+Alt the move-duplicate cursor the selection shows inside
-//! (#19882). Inside the selection ⌘ keeps the scissors (the Magnetic Lasso its own cursor: it has no selection cursors
+//! (#19882; the Polygonal Lasso #20372). Inside the selection ⌘ keeps the scissors (the Magnetic Lasso its own cursor: it has no selection cursors
 //! inside yet), and releasing ⌘ brings the tool's cursor back.
 //! Driven through real egui input on the real canvas; the assertions read the cursor the tool asked the tool host for.
 
 use craft::behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
-use egui::Modifiers;
+use egui::{Modifiers, PointerButton};
 use egui_kittest::Harness;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::guide_cursor_tests::{harness, hover};
+use crate::guide_cursor_tests::{harness, hover, screen};
 use crate::state::Tool;
 
 /// The cursor the tool host was asked for at document point (`x`, `y`) with `mods` held. The harness's guide is at
@@ -27,7 +27,7 @@ fn move_tools_cursor() -> Option<Cursor> {
     cursor
 }
 
-const TOOLS: [Tool; 4] = [Tool::Lasso, Tool::MagneticLasso, Tool::RectMarquee, Tool::EllipseMarquee];
+const TOOLS: [Tool; 5] = [Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso, Tool::RectMarquee, Tool::EllipseMarquee];
 
 /// The selection over 50..150 × 50..150; (100, 100) is inside it, (300, 220) outside.
 fn selected(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
@@ -86,4 +86,27 @@ fn command_outside_the_selection_shows_the_move_tools_cursor_and_inside_the_tool
         assert_ne!(cmd_alt, mover, "{tool:?}, ⌘+Alt outside duplicates rather than moves");
         assert_eq!(released, own, "{tool:?}: releasing ⌘ brings the tool's cursor back");
     }
+}
+
+/// A click at document point (`x`, `y`): the Polygonal Lasso's first point, which opens its outline.
+fn click(h: &mut Harness<'static, Box<PhotocraftApp>>, x: f32, y: f32) {
+    let pos = screen(h, x, y);
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(1);
+}
+
+#[test]
+fn command_with_a_polygon_outline_open_keeps_the_lassos_cursor() {
+    let mover = move_tools_cursor();
+    let mut h = harness(Tool::PolygonLasso);
+    click(&mut h, 250.0, 200.0);
+    // With the outline open ⌘ does not hand the press to the Move tool (the close cursor is #20370's item).
+    let cmd = cursor_at(&mut h, 300.0, 220.0, Modifiers::COMMAND);
+    assert!(cmd.is_some(), "the Polygonal Lasso asks for a cursor");
+    assert_ne!(cmd, mover, "⌘ with an outline open: not the Move tool's cursor");
 }
