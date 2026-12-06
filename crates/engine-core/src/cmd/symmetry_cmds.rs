@@ -162,8 +162,8 @@ fn symmetry_step(s: &mut Session, label: &str, before: Option<PaintingSymmetry>,
 /// symmetry the state it merged into started from. The entries of states history no longer holds
 /// are dropped.
 pub(crate) fn remember_step(st: &mut DocState, from: Option<u64>, before: Option<PaintingSymmetry>, after: Option<PaintingSymmetry>) {
-    let history = &st.history;
-    st.state_symmetry.retain(|(id, _)| history.row_of(*id).is_some());
+    let held: std::collections::HashSet<u64> = st.history.row_ids().collect();
+    st.state_symmetry.retain(|(id, _)| held.contains(id));
     let to = st.history.row_id(st.history.past_len());
     for (id, symmetry) in [(from, before), (to, after)] {
         let Some(id) = id else { continue };
@@ -186,17 +186,23 @@ fn set_here(s: &mut Session, symmetry: Option<PaintingSymmetry>) -> Result<()> {
     Ok(())
 }
 
+/// Every history state keeps the symmetry in force when it was made, even one no symmetry step
+/// made: in non-linear history Undo can land on a state the new one was not made from, so Redo
+/// back to the new one must bring its own symmetry back. A step from the state `from`, which kept
+/// `before`, just made the current state (or merged into it, or made none): call right after each
+/// recorded step.
+pub(crate) fn state_made(st: &mut DocState, from: Option<u64>, before: Option<PaintingSymmetry>) {
+    let after = st.symmetry.clone();
+    remember_step(st, from, before, after);
+}
+
 /// Steps folded into one (an action's single history state) put the history back as it was before
-/// them, `kept` its states' symmetry, and then made one step from the state `from`: the states
-/// keep the symmetry they had, and the step records the change from `before` to the one in force.
+/// them, `kept` its states' symmetry, and then made one step from the state `from` (or none, when
+/// the document is as it was): the states keep the symmetry they had, and the current state keeps
+/// the one in force.
 pub(crate) fn fold_steps(st: &mut DocState, kept: Vec<StateSymmetry>, from: Option<u64>, before: Option<PaintingSymmetry>) {
     st.state_symmetry = kept;
-    let history = &st.history;
-    st.state_symmetry.retain(|(id, _)| history.row_of(*id).is_some());
-    if before != st.symmetry {
-        let after = st.symmetry.clone();
-        remember_step(st, from, before, after);
-    }
+    state_made(st, from, before);
 }
 
 /// After an edit moved the symmetry from `before` to the one in force (an artboard that shifted

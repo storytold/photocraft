@@ -330,11 +330,9 @@ impl Session {
             samplers_removed = n - st.color_samplers.len();
         }
         // The painting symmetry stays on its pixels too (Photoshop keeps it as a path).
-        let mut symmetry_before = None;
+        let symmetry_before = st.symmetry.clone();
         if let Some(a) = symmetry_map {
-            let before = st.symmetry.clone();
             st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
-            symmetry_before = Some(before).filter(|before| *before != st.symmetry);
         }
         // The pixels the edit can have changed, as its undo would report them: nothing for a
         // selection, guides or a layer's name (a new lasso selection used to recomposite a large
@@ -366,10 +364,10 @@ impl Session {
             st.history.add_current_visibility(&changes);
             st.coalesce = key;
         }
-        // Undo of the edit puts the symmetry it moved back, and Redo moves it again.
-        if let Some(before) = symmetry_before {
-            let after = st.symmetry.clone();
-            crate::symmetry_cmds::remember_step(st, from, before, after);
+        // The state the edit made keeps the symmetry in force, so Undo puts back one it moved and
+        // Redo moves it again. An unrecorded edit that moved it leaves it on the current state.
+        if record || symmetry_before != st.symmetry {
+            crate::symmetry_cmds::state_made(st, from, symmetry_before);
         }
         st.bump_revision(keep_clean);
         st.last_damage = damage;

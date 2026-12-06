@@ -20,6 +20,9 @@ enum Step {
     CropAction,
     /// Plays an action of these steps (command id, JSON parameters), one history state.
     Play(&'static [(&'static str, &'static str)]),
+    /// A crop of the whole canvas with the frame turned 180°: one compound Crop state that turns
+    /// the symmetry about the canvas centre.
+    TurnedCrop,
     Undo,
     Redo,
     /// History panel: select row `i` (0 = oldest).
@@ -96,6 +99,29 @@ fn every_history_move_brings_back_the_symmetry_of_the_state_it_reaches() {
             "an action that leaves the document as it was keeps the redo states' symmetry",
             &[Vertical, Move(20.0, None), Undo, Play(&[WORK, OFF, DELETE_WORK]), Expect(None), Redo, Expect(Some(("vertical", 70.0)))],
         ),
+        // Non-linear history puts a new state after the kept redo states, so Undo from it lands on
+        // one of those, and Redo has to bring back the symmetry the new state was made with.
+        (
+            "an edit made after non-linear redo states",
+            &[NonLinear, Vertical, Move(20.0, None), Undo, Other, Undo, Expect(Some(("vertical", 70.0))), Redo, Expect(Some(("vertical", 50.0)))],
+        ),
+        (
+            "an action's state made after non-linear redo states",
+            &[NonLinear, Vertical, Move(20.0, None), Undo, Play(&[WORK]), Undo, Expect(Some(("vertical", 70.0))), Redo, Expect(Some(("vertical", 50.0)))],
+        ),
+        (
+            "a compound state that moved the symmetry",
+            &[
+                Vertical,
+                Move(20.0, None),
+                TurnedCrop,
+                Expect(Some(("vertical", 30.0))),
+                Undo,
+                Expect(Some(("vertical", 70.0))),
+                Redo,
+                Expect(Some(("vertical", 30.0))),
+            ],
+        ),
     ];
     let failed: Vec<String> = cases.iter().filter_map(|(name, steps)| run(steps).err().map(|e| format!("{name}: {e}"))).collect();
     assert!(failed.is_empty(), "{failed:#?}");
@@ -137,6 +163,7 @@ fn run(steps: &[Step]) -> std::result::Result<(), String> {
                 let played = s.execute("actions.play", json!({"action": "Play"})).map_err(|e| e.to_string())?;
                 played.get("failed").map_or(Ok(()), |failed| Err(format!("the action failed: {failed}")))
             }
+            TurnedCrop => s.execute("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 80, "angle": 180})).map(drop).map_err(|e| e.to_string()),
             Undo => s.undo().then_some(()).ok_or_else(|| "nothing to undo".to_owned()),
             Redo => s.redo().then_some(()).ok_or_else(|| "nothing to redo".to_owned()),
             Select(row) => s.execute("history.selectState", json!({"state": row})).map(drop).map_err(|e| e.to_string()),
