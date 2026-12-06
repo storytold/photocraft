@@ -634,7 +634,7 @@ fn with_rig<R>(
                 },
                 Family::Selection => dynamic(boxed.insert(selection::tool(&scope, selection, host))),
                 Family::Move => match mover.take() {
-                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, false, None))),
+                    Some(state) => dynamic(boxed.insert(move_tool::tool(&scope, state, host, false, None))),
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::Paint => dynamic(boxed.insert(super::paint_tool::tool(&scope, paint, host))),
@@ -660,7 +660,7 @@ fn with_rig<R>(
             && !dialog_picked
             && let Some(state) = mover.take()
         {
-            command_t = Some(move_tool::tool(&scope, state, rotate_view, move_snap.as_ref()));
+            command_t = Some(move_tool::tool(&scope, state, host, rotate_view, move_snap.as_ref()));
         }
         if alt_wanted
             && !dialog_picked
