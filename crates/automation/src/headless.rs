@@ -495,6 +495,59 @@ impl Headless {
         Ok(png)
     }
 
+    /// Region `rect` of the flattened document `index` as a bounded PNG (#2582). The source
+    /// budget is checked against the region's area, not the document's, so a document over
+    /// [`crate::budgets::MAX_RENDER_SOURCE_PIXELS`] can be previewed part by part.
+    pub fn render_rect_png(&mut self, index: Option<usize>, rect: files::PreviewRect, max_side: u32) -> Result<Vec<u8>, AutomationError> {
+        let i = self.doc_index(index)?;
+        let doc = &self.session.documents()[i].doc;
+        // A region that is empty or off the canvas is reported as such before any budget speaks.
+        rect.within(doc)?;
+        if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
+            crate::budgets::check_preview(rect.width, rect.height, max_side)?;
+        }
+        let (png, warnings) = files::render_rect_png_with_warnings(doc, rect, max_side, self.renderer.is_some())?;
+        // Queue the warnings only for a render that is returned, so a refused PNG leaves nothing
+        // behind to ride on the next reply.
+        if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
+            crate::budgets::check_png(png.len())?;
+        }
+        self.pending_diagnostics.extend(warnings);
+        Ok(png)
+    }
+
+    /// A layer, a layer's mask, a channel or the selection of document `index` as a bounded PNG.
+    /// Nothing is made active, selected or recorded in the history.
+    pub fn render_part_png(
+        &mut self,
+        index: Option<usize>,
+        target: &str,
+        layer: Option<&files::Ref>,
+        channel: Option<&files::Ref>,
+        max_side: u32,
+    ) -> Result<Vec<u8>, AutomationError> {
+        let i = self.doc_index(index)?;
+        let doc = &self.session.documents()[i].doc;
+        if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
+            crate::budgets::check_preview(doc.size.width, doc.size.height, max_side)?;
+        }
+        fn need<'a>(target: &str, what: &str, r: Option<&'a files::Ref>) -> Result<&'a files::Ref, AutomationError> {
+            r.ok_or_else(|| AutomationError::BadRequest(format!("target `{target}` needs `{what}`")))
+        }
+        let part = match target {
+            "layer" => files::PreviewPart::Layer(files::find_layer(doc, need(target, "layer", layer)?)?),
+            "mask" => files::PreviewPart::Mask(files::find_layer(doc, need(target, "layer", layer)?)?),
+            "channel" => files::PreviewPart::Channel(files::find_channel(doc, need(target, "channel", channel)?)?),
+            "selection" => files::PreviewPart::Selection,
+            other => return Err(AutomationError::BadRequest(format!("unknown preview target `{other}`; use composite, layer, mask, channel or selection"))),
+        };
+        let png = files::render_part_png(doc, &part, max_side)?;
+        if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
+            crate::budgets::check_png(png.len())?;
+        }
+        Ok(png)
+    }
+
     pub fn session_list(&self) -> Value {
         photocraft_engine::inspect::session(&self.session)
     }
@@ -709,5 +762,49 @@ mod waited_error_tests {
             headless.job_poll(id),
             JobPoll::Ended(Err(AutomationError::Engine(photocraft_engine::EngineError::PsdHardBudget { required: 9000, limit: 4000, .. })))
         ));
+    }
+}
+
+#[cfg(test)]
+mod refused_region_preview_tests {
+    use super::*;
+    use photocraft_doc::Rect;
+    use photocraft_io::{BandRenderer, CpuRenderer, IoError, RenderBand, RenderError};
+    use serde_json::json;
+
+    /// Composes on the CPU and queues nothing itself.
+    struct QuietRenderer;
+
+    impl BandRenderer for QuietRenderer {
+        fn render_bands(
+            &mut self,
+            doc: &photocraft_doc::Document,
+            rect: Rect,
+            band_rows: i32,
+            ctl: &photocraft_raster::Interrupt<'_>,
+            sink: &mut dyn FnMut(RenderBand) -> Result<(), IoError>,
+        ) -> Result<(), RenderError> {
+            CpuRenderer.render_bands(doc, rect, band_rows, ctl, sink)
+        }
+
+        fn drain_diagnostics(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    // Lives here, not in `tests/it`: the noise document is large and the integration binary's
+    // scratch accounting is process-wide.
+    #[test]
+    fn a_refused_region_preview_leaves_no_warning_for_the_next_render() {
+        let mut h = Headless::new();
+        h.handle("doc.new", json!({"width": 2048, "height": 2048, "background": "white"})).unwrap();
+        // Noise does not compress, so the region's PNG is over the PNG ceiling.
+        h.handle("engine.execute", json!({"command": "filter.noise.addNoise", "params": {"amount": 100}})).unwrap();
+        h.set_renderer(Some(Box::new(QuietRenderer)));
+
+        let rect = json!({"x": 0, "y": 0, "width": 2048, "height": 2048});
+        let refused = h.handle("doc.render", json!({"maxSide": 0, "rect": rect}));
+        assert!(refused.is_err(), "the noisy region must be over the PNG ceiling");
+        assert!(h.drain_diagnostics().is_empty(), "a refused preview must not queue its warning for a later reply");
     }
 }
