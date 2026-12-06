@@ -99,6 +99,7 @@ const TABLES: &[Table] = &[
     ("slice_cmds", crate::slice_cmds::specs),
     ("web_cmds", crate::web_cmds::specs),
     ("automate_cmds", crate::automate_cmds::specs),
+    ("pdf_presentation_cmds", crate::pdf_presentation_cmds::specs),
     ("print_cmds", crate::print_cmds::specs),
     ("installed_profiles", crate::installed_profiles::specs),
     ("layer_nav_cmds", crate::layer_nav_cmds::specs),
