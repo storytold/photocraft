@@ -512,6 +512,8 @@ pub struct Tools {
     pub use_shift_key_for_tool_switch: bool,
     pub zoom_clicked_point_to_center: bool,
     pub enable_flick_panning: bool,
+    /// Left and right arrows rotate the brush tip while a painting tool is active.
+    pub arrow_keys_rotate_brush_tip: bool,
     pub vary_round_brush_hardness_on_hud: bool,
     pub disable_brush_opacity_on_hud: bool,
     /// Round snapped vector and transform coordinates to whole pixels.
@@ -555,6 +557,7 @@ impl Default for Tools {
             use_shift_key_for_tool_switch: true,
             zoom_clicked_point_to_center: false,
             enable_flick_panning: true,
+            arrow_keys_rotate_brush_tip: true,
             vary_round_brush_hardness_on_hud: true,
             disable_brush_opacity_on_hud: false,
             snap_vector_tools_and_transforms_to_pixel_grid: true,
