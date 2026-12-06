@@ -383,6 +383,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     options.retain(|(id, _)| allowed.contains(id));
                 }
             }
+            // This dialog mirrors the native Name field's UTF-16 budget; scripted commands remain unlimited (#18231).
+            if command == "edit.defineBrushPreset" && p.key == "name" {
+                p = p.max_utf16_units(240);
+            }
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -1775,6 +1779,9 @@ mod artboard_from_layers_size_range_tests;
 #[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
+#[cfg(test)]
+#[path = "define_brush_name_length_tests.rs"]
+mod define_brush_name_length_tests;
 #[cfg(test)]
 #[path = "fade_layout_tests.rs"]
 mod fade_layout_tests;
