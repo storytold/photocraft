@@ -152,8 +152,13 @@ fn gpu() -> Option<Gpu> {
 /// document can declare far more than it holds.
 const MAX_BENCH_PIXELS: u64 = 1 << 28;
 
-fn fits(doc: &Document) -> bool {
-    u64::from(doc.size.width) * u64::from(doc.size.height) <= MAX_BENCH_PIXELS
+fn fits(width: u32, height: u32) -> bool {
+    u64::from(width) * u64::from(height) <= MAX_BENCH_PIXELS
+}
+
+fn refuse_canvas(width: u32, height: u32) -> ! {
+    eprintln!("canvas {width}x{height} is over {MAX_BENCH_PIXELS} pixels");
+    std::process::exit(1);
 }
 
 fn gpu_time(g: &mut Gpu, doc: &Document, region: Rect) -> Result<f64, String> {
@@ -181,7 +186,7 @@ fn compare(files: &[String]) {
             continue;
         };
         let doc = r.document;
-        if !fits(&doc) {
+        if !fits(doc.size.width, doc.size.height) {
             println!("{p}: canvas {}x{} is over {MAX_BENCH_PIXELS} pixels, skipped", doc.size.width, doc.size.height);
             continue;
         }
@@ -237,11 +242,14 @@ fn main() {
         photocraft_io::import(&p, &bytes).expect("import").document
     } else {
         let (w, h) = arg(&args, "--size").and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((7360, 4912));
+        // Checked before `synthetic` fills a background that size.
+        if !fits(w, h) {
+            refuse_canvas(w, h);
+        }
         synthetic(w, h)
     };
-    if !fits(&doc) {
-        eprintln!("canvas {}x{} is over {MAX_BENCH_PIXELS} pixels", doc.size.width, doc.size.height);
-        return;
+    if !fits(doc.size.width, doc.size.height) {
+        refuse_canvas(doc.size.width, doc.size.height);
     }
     let full = doc.bounds();
     println!("document {}x{} ({} layers)", doc.size.width, doc.size.height, doc.walk().len());
