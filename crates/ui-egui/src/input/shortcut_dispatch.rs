@@ -692,8 +692,8 @@ pub(crate) fn record_chrome_toggles(ctx: &egui::Context, toggles: &[(egui::Viewp
 /// commands of its own pass only (`shortcuts::handle` takes them from the framework state), so a second pass in
 /// one frame applies no command twice.
 ///
-/// Per command: the held erase key; the opacity and blend keys (their own rules); a tool letter picks its
-/// group's tool on the press and releases the spring on the key-up; every other command runs on its press only.
+/// Erase, opacity, blend and tool letters keep their own phase rules. Brush-tip steps also run on
+/// key repeat while a brush tool is active. Other commands run on the press.
 /// A framework command goes to [`crate::app::framework::run_command`], a PhotoCraft id to [`dispatch_as`].
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[Fired]) {
     // A fired command is a command run, as `menus::invoke` counts one: many of these (the opacity and blend keys, the
@@ -749,11 +749,42 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             }
             continue;
         }
-        if f.phase != FirePhase::Press {
-            continue;
+        let brush_repeat =
+            f.phase == FirePhase::Repeat && f.source == FireSource::Key && brush_tip_step(id) && crate::canvas::paint_mouse::has_brush_picker(app.ui.tool);
+        if f.phase == FirePhase::Press || brush_repeat {
+            run_pressed(app, ctx, f);
         }
-        run_pressed(app, ctx, f);
     }
+}
+
+const BRUSH_TIP_STEPS: [&str; 4] = ["tools.decreaseBrushSize", "tools.increaseBrushSize", "tools.decreaseBrushHardness", "tools.increaseBrushHardness"];
+
+fn brush_tip_step(id: &str) -> bool {
+    BRUSH_TIP_STEPS.contains(&id)
+}
+
+/// The runtime enables repeat for a whole input pass. Offer it only when every key press in
+/// that pass binds to a brush-tip step, so unrelated shortcuts keep their current behavior.
+/// The runtime still decides whether focus, a dialog, or a conflicting binding gets the key.
+pub(crate) fn brush_shortcut_repeats(app: &PhotocraftApp, input: &egui::RawInput) -> bool {
+    if !crate::canvas::paint_mouse::has_brush_picker(app.ui.tool) {
+        return false;
+    }
+    let mut pressed = input.events.iter().filter_map(|event| match event {
+        egui::Event::Key { key, modifiers, pressed: true, .. } => Some((*key, *modifiers)),
+        _ => None,
+    });
+    let Some(first) = pressed.next() else { return false };
+    let mut bindings = Vec::new();
+    for command in BRUSH_TIP_STEPS {
+        let default = crate::shortcuts::default_shortcut(command);
+        let main = crate::shortcuts::effective_shortcut(app, command, default.as_deref());
+        let alternates = app.session.prefs().alternates(command, main.as_deref());
+        bindings.extend(main.into_iter().chain(alternates).filter_map(|text| crate::shortcuts::parse(&text)));
+    }
+    std::iter::once(first)
+        .chain(pressed)
+        .all(|(key, modifiers)| bindings.iter().any(|binding| key == binding.logical_key && modifiers.matches_logically(binding.modifiers)))
 }
 
 /// The step a tool letter takes: with Preferences › Tools › Use Shift Key for Tool Switch the plain letter keeps the
@@ -810,7 +841,7 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     let id = f.command.id.as_str();
     // A held primary stroke takes the brush size and hardness keys without modifying the stored tip.
     if f.source == FireSource::Key
-        && matches!(id, "tools.decreaseBrushSize" | "tools.increaseBrushSize" | "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
+        && brush_tip_step(id)
         && crate::canvas::paint_tool::stroking(app).is_some_and(|stroke| matches!(stroke.tool, Tool::Brush | Tool::Pencil | Tool::Eraser | Tool::MixerBrush))
         && ctx.input(|input| input.pointer.primary_down() && !input.pointer.button_down(egui::PointerButton::Secondary))
     {

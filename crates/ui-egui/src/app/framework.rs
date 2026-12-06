@@ -395,6 +395,7 @@ impl Framework {
         theme: &AppTheme,
         gate: craft::ui::runtime::commands::CommandGate,
         latched: craft::keymap::Mods,
+        shortcuts_repeat: bool,
     ) -> FrameInput {
         self.sections.sync(session);
         let lang = i18n::current().code();
@@ -414,6 +415,7 @@ impl Framework {
             .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
+        root.shortcuts_repeat = shortcuts_repeat;
         // Framework tooltips do not consult the egui style delay used by legacy controls.
         root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
         root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
@@ -747,7 +749,7 @@ impl PhotocraftApp {
     /// input for this one. Of the output, PhotoCraft keeps the fired commands (`shortcuts::handle`
     /// runs them), the commands the canvas ran (`record_view_commands`, in `logic`) and whether a
     /// component refused its input.
-    pub(crate) fn framework_before_input(&mut self, ctx: &egui::Context) {
+    pub(crate) fn framework_before_input_with_repeat(&mut self, ctx: &egui::Context, shortcuts_repeat: bool) {
         // The catalog's rows change only with the action names; the bindings with the rows and the
         // shortcut preferences.
         let list = &self.session.actions().list;
@@ -782,8 +784,13 @@ impl PhotocraftApp {
             self.framework.fired.extend(output.fired);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
-            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched)
+            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched, shortcuts_repeat)
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn framework_before_input(&mut self, ctx: &egui::Context) {
+        self.framework_before_input_with_repeat(ctx, false);
     }
 
     /// Whether a dialog is open, PhotoCraft's own or a framework one: the canvas, shortcuts, menus and tools under it

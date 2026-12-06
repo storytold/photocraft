@@ -100,6 +100,61 @@ fn press(h: &mut Harness<'_, Box<PhotocraftApp>>, sc: &str) {
     h.run_steps(2);
 }
 
+#[test]
+fn brush_bracket_repeats_step_size_and_hardness() {
+    let mut h = harness();
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(2);
+    h.state_mut().run("tools.setBrush", json!({"size": 13.0, "hardness": 0.5})).unwrap();
+    let tip = |h: &Harness<'_, Box<PhotocraftApp>>| {
+        let brush = &h.state().session.tools.brush;
+        (brush.size, brush.hardness)
+    };
+    let send = |h: &mut Harness<'_, Box<PhotocraftApp>>, key, modifiers, pressed, repeat| {
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.event(egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers });
+        h.run_steps(2);
+    };
+    for (key, modifiers, after_press, after_repeat) in [
+        (Key::CloseBracket, Modifiers::NONE, (15.0, 0.5), (20.0, 0.5)),
+        (Key::OpenBracket, Modifiers::NONE, (15.0, 0.5), (10.0, 0.5)),
+        (Key::OpenBracket, Modifiers::SHIFT, (10.0, 0.25), (10.0, 0.0)),
+        (Key::CloseBracket, Modifiers::SHIFT, (10.0, 0.25), (10.0, 0.5)),
+    ] {
+        send(&mut h, key, modifiers, true, false);
+        assert_eq!(tip(&h), after_press, "{key:?}: initial press");
+        send(&mut h, key, modifiers, true, true);
+        assert_eq!(tip(&h), after_repeat, "{key:?}: repeat while held");
+        send(&mut h, key, modifiers, false, false);
+        assert_eq!(tip(&h), after_repeat, "{key:?}: release leaves the tip alone");
+    }
+
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.shortcuts.insert("tools.increaseBrushSize".into(), "Alt+Shift+F8".into());
+    });
+    h.run_steps(2);
+    let remap = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
+    send(&mut h, Key::F8, remap, true, false);
+    assert_eq!(tip(&h), (15.0, 0.5), "the remap starts with the same brush step");
+    send(&mut h, Key::F8, remap, true, true);
+    assert_eq!(tip(&h), (20.0, 0.5), "the remapped shortcut repeats too");
+    send(&mut h, Key::F8, remap, false, false);
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.shortcuts.remove("tools.increaseBrushSize");
+    });
+
+    // The Magnetic Lasso also binds brackets, but steps its width only on the press.
+    h.state_mut().ui.tool = Tool::MagneticLasso;
+    h.run_steps(2);
+    h.state_mut().ui.tool_options.magnetic.width = 10.0;
+    send(&mut h, Key::CloseBracket, Modifiers::NONE, true, false);
+    let width = h.state().ui.tool_options.magnetic.width;
+    assert!(width > 10.0, "the first press steps the Lasso width");
+    send(&mut h, Key::CloseBracket, Modifiers::NONE, true, true);
+    send(&mut h, Key::CloseBracket, Modifiers::NONE, false, false);
+    assert_eq!(h.state().ui.tool_options.magnetic.width, width);
+}
+
 fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {
     h.hover_at(at);
     h.run_steps(1);
