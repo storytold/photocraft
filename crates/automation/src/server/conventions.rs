@@ -13,6 +13,8 @@ use super::{
 };
 
 const DOCUMENT: &str = "photocraft://document";
+const DOCUMENT_INDEX_PREFIX: &str = "photocraft://document/";
+const DOCUMENT_TEMPLATE: &str = "photocraft://document/{index}";
 const COMMANDS: &str = "photocraft://commands";
 const INSTRUCTIONS: &str = "PhotoCraft image editor. Start with doc_new/doc_open. Discover command ids with command_list {\"compact\":true}, then pass the exact id to command_list for parameters and the disabled reason. Edit with command_run or command_batch (one history step per command). Inspect with doc_inspect and render_preview; doc_save writes native .pcraft or exports by extension. File paths are relative to the read/write roots granted at launch; agent_folders tells where they are. ui_* tools and control_call, where listed, need the open app (bridge mode). Read photocraft://document and photocraft://commands for live JSON state.";
 
@@ -119,7 +121,14 @@ impl ServerHandler for PhotocraftMcp {
         let result = match request.uri.as_str() {
             DOCUMENT => self.doc_inspect(Parameters(DocIndex::default())).await?,
             COMMANDS => self.command_list(Parameters(ListParams::default())).await?,
-            uri => return Err(McpError::resource_not_found(format!("unknown resource `{uri}`"), None)),
+            uri => {
+                let index = uri
+                    .strip_prefix(DOCUMENT_INDEX_PREFIX)
+                    .filter(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|index| index.parse().ok())
+                    .ok_or_else(|| McpError::resource_not_found(format!("unknown resource `{uri}`"), None))?;
+                self.doc_inspect(Parameters(DocIndex { index: Some(index) })).await?
+            }
         };
         let text = result.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
         if result.is_error == Some(true) {
@@ -130,5 +139,15 @@ impl ServerHandler for PhotocraftMcp {
         ]}))
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         Ok(result.into())
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourceTemplatesResult, McpError> {
+        serde_json::from_value(json!({"resultType":"complete", "ttlMs":600000, "cacheScope":"private", "resourceTemplates":[
+            {"uriTemplate":DOCUMENT_TEMPLATE, "name":"document-by-index", "title":"Open document", "mimeType":"application/json", "description":"Live doc_inspect state for a zero-based index from session_list."}
+        ]})).map_err(|e| McpError::internal_error(e.to_string(), None))
     }
 }
