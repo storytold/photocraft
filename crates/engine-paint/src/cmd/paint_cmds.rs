@@ -372,17 +372,23 @@ fn gray32_mask_eased_stops(s: &Session, p: &Value, fg: [f32; 4], y_table: &[f32;
         ys.last().map(|s| s.1).unwrap_or(0.0)
     };
     let o0 = opacity.first().map(|o| o.1).unwrap_or(1.0);
-    let o1 = opacity.last().map(|o| o.1).unwrap_or(o0);
     let varying = opacity.iter().any(|o| (o.1 - o0).abs() > 1e-6);
+    // Between two neighbouring opacity stops the fade runs over that segment alone, as `y_at` does for the colour stops;
+    // before the first and after the last stop the opacity holds.
     let a_at = |u: f32| -> f32 {
-        if !varying {
-            return o0.clamp(0.0, 1.0);
+        let first = opacity.first().copied().unwrap_or((0.0, o0));
+        if !varying || opacity.len() < 2 || u <= first.0 {
+            return first.1.clamp(0.0, 1.0);
         }
-        let fade = match opacity_fade {
-            Some(fade) => gray32_table_at(fade, u.clamp(0.0, 1.0)),
-            None => u.clamp(0.0, 1.0),
-        };
-        (o0 + (o1 - o0) * fade).clamp(0.0, 1.0)
+        for w in opacity.windows(2) {
+            let ((t0, a), (t1, b)) = (w[0], w[1]);
+            if u <= t1 {
+                let local = ((u - t0) / (t1 - t0).max(1e-6)).clamp(0.0, 1.0);
+                let fade = opacity_fade.map_or(local, |fade| gray32_table_at(fade, local));
+                return (a + (b - a) * fade).clamp(0.0, 1.0);
+            }
+        }
+        opacity.last().map_or(o0, |o| o.1).clamp(0.0, 1.0)
     };
     const N: usize = 600;
     Ok((0..=N)

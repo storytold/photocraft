@@ -159,3 +159,15 @@ fn explicit_transparency_applies_to_legacy_colours_with_alpha() {
         assert!(row.iter().all(|v| (v - 1.0).abs() <= TOL), "{method}: mask changed under fully transparent stops {row:?}");
     }
 }
+
+/// Opacity stops between the ends count: a black gradient that is transparent in the middle leaves the white mask
+/// untouched there and black at both ends, for Smooth and Perceptual alike.
+#[test]
+fn a_transparent_middle_opacity_stop_is_honoured() {
+    for method in ["smooth", "perceptual"] {
+        let mut s = mask_doc("gray", 32);
+        let p = paint(&mut s, json!({"method": method, "colors": ["#000000", "#000000"], "transparency": [[0, 100], [0.5, 0], [1, 100]]}));
+        let row = sample(&s, &p);
+        assert!(row[10] > row[0] + 0.5 && row[10] > row[20] + 0.5, "{method}: the middle is not transparent {row:?}");
+    }
+}
