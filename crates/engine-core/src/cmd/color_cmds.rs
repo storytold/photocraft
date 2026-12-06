@@ -1783,6 +1783,7 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
         photocraft_compose::psblend::set_text_gamma(next.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(next.spot_dot_gain);
         s.color_mut().settings = next;
+        s.sync_svg_working_rgb();
         // Persisted with the preferences.
         s.prefs.edit(|_| ());
     }
