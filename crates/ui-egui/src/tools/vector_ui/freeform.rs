@@ -429,6 +429,11 @@ impl CanvasTool for FreeformPenTool {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         if pointer.button == PointerButton::Secondary {
             self.draft.retract();
+            if self.draft.kind() == DraftKind::Polygonal {
+                // The same cleanup the Delete key applies: the live end sat on the fastening this
+                // press took back, and Enter would place it again under a pointer that has not moved.
+                self.live_end = None;
+            }
             return ToolAction::Done;
         }
         if !self.draft.is_open() {
@@ -470,6 +475,10 @@ impl CanvasTool for FreeformPenTool {
             // A Magnetic trace begins at the click, unsnapped, and follows the edges from there.
             self.guide = vec![at.at];
             self.last_sample = Some(at.at);
+            self.live_end = None;
+        } else if self.draft.kind() == DraftKind::Polygonal && at.mods.alt && !closing {
+            // ⌥ put the pointer's own point in, so the edge point the walk last found no longer ends
+            // the trace: the next move re-arms it, and Enter ends at the point that was clicked.
             self.live_end = None;
         }
         self.apply(event);

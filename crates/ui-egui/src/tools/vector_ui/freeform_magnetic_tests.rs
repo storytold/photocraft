@@ -283,6 +283,9 @@ fn escape_cancels_a_magnetic_trace_with_no_path_and_no_history_step() {
 fn a_right_click_during_a_magnetic_trace_opens_no_menu_and_the_trace_goes_on() {
     let mut app = app();
     app.ui.tool_options.freeform_magnetic_on = true;
+    // Dense enough that the retract this right-click performs leaves a trace of several points; at the
+    // default spacing this gesture has two, and taking one back leaves nothing to commit.
+    app.ui.tool_options.freeform_magnetic.frequency = 100.0;
     traced_along(&mut app, &[[140.0, 92.0], [200.0, 92.0], [260.0, 92.0]], 1.0);
     assert!(app.canvas_tools.vector.freeform.draft.is_open(), "the trace is in flight");
     crate::canvas::testing::secondary_click(&mut app, [260.0, 92.0], Modifiers::NONE);
@@ -864,6 +867,56 @@ fn a_pointer_jittering_within_one_spacing_does_not_grow_the_guide() {
     assert_eq!(app.canvas_tools.vector.freeform.draft.points().len(), laid, "the jitter lays no fastening of its own");
     let trail = app.canvas_tools.vector.freeform.guide.len();
     assert!(trail <= 32, "the searched trail stays bounded under a jittering pointer, got {trail} samples");
+}
+
+/// The live end belongs to the fastening it sits on, whoever took that point back: Backspace clears
+/// it, and so must the right-click the click-a-vertex draft retracts with. Otherwise Enter puts the
+/// point under a pointer that has not moved back in as the end anchor.
+#[test]
+fn enter_after_a_right_click_retract_leaves_the_taken_back_point_out() {
+    let mut app = app();
+    let o = &mut app.ui.tool_options;
+    o.freeform_magnetic_on = true;
+    o.freeform_magnetic.frequency = 100.0;
+    traced_along(&mut app, &[[140.0, 92.0], [200.0, 92.0], [260.0, 92.0]], 1.0);
+    let laid = app.canvas_tools.vector.freeform.draft.points().len();
+    crate::canvas::testing::secondary_click(&mut app, [260.0, 92.0], Modifiers::NONE);
+    assert_eq!(app.canvas_tools.vector.freeform.draft.points().len(), laid - 1, "the right-click takes the last fastening back");
+    let Some(kept_end) = app.canvas_tools.vector.freeform.draft.points().last().copied() else {
+        panic!("the retract leaves a live trace");
+    };
+    finish(&mut app);
+    let points = anchors(&app);
+    let Some(end) = points.last().copied() else { panic!("the trace commits a path: {points:?}") };
+    assert!(
+        gap(end, [kept_end.x, kept_end.y]) < 2.0,
+        "the path ends where the right-click left the trace, not back under the standing pointer: kept {kept_end:?}, committed end {end:?}"
+    );
+}
+
+/// ⌥-click puts the pointer's own point in and leaves the trace there, so the live end the edge walk
+/// last found is no longer the trace's end: Enter must not fasten it on after the straight segment.
+#[test]
+fn enter_after_an_alt_click_ends_at_the_clicked_point_not_the_old_live_end() {
+    let mut app = app();
+    let o = &mut app.ui.tool_options;
+    o.freeform_magnetic_on = true;
+    o.freeform_magnetic.frequency = 100.0;
+    traced_along(&mut app, &[[140.0, 92.0], [200.0, 92.0]], 1.0);
+    crate::canvas::testing::press(&mut app, [250.0, 92.0], Modifiers::ALT);
+    crate::canvas::testing::release(&mut app, [250.0, 92.0], Modifiers::ALT);
+    let Some(alt) = app.canvas_tools.vector.freeform.draft.points().last().copied() else {
+        panic!("the alt-click leaves a live trace");
+    };
+    assert!((alt.y - 92.0).abs() < 2.0, "the alt-click's point is the pointer's own: {alt:?}");
+    crate::canvas::testing::move_to(&mut app, [250.0, 92.0], Modifiers::ALT);
+    finish(&mut app);
+    let points = anchors(&app);
+    let Some(end) = points.last().copied() else { panic!("the trace commits a path: {points:?}") };
+    assert!(
+        (end[1] - 92.0).abs() < 2.0,
+        "the path ends at the clicked point, not at the edge point the walk found before it: {points:?}"
+    );
 }
 
 /// A retract under a standing pointer, ended by Enter: the trace's live end must go back with the
