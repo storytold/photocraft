@@ -42,7 +42,8 @@ fn find_next_starts_at_the_caret_and_does_not_wrap() {
     // The canvas selects the match; the next search goes on from it.
     let (start, end) = (first["start"].as_u64().unwrap() as usize, first["end"].as_u64().unwrap() as usize);
     let second = run(&mut s, find(start, end))["found"].clone();
-    assert_eq!((second["layer"].as_u64(), second["text"].as_str()), (Some(t1.0), Some("cats")));
+    // The "cat" of "cats".
+    assert_eq!((second["layer"].as_u64(), second["start"].as_u64()), (Some(t1.0), Some(12)));
     let (start, end) = (second["start"].as_u64().unwrap() as usize, second["end"].as_u64().unwrap() as usize);
     // Neither the matches before the caret nor the other layers are reached.
     assert!(run(&mut s, find(start, end))["found"].is_null());

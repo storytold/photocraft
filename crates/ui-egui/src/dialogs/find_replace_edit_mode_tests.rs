@@ -42,7 +42,7 @@ fn find_next_goes_from_the_caret_in_the_edited_layer_and_keeps_the_edit() {
     assert_eq!(command(&mut app, "find").unwrap()["found"]["text"], "CAT");
     assert_eq!(selection(&app), (8, 11));
     assert_eq!(inspect(&app).unwrap()["hasMatch"], true);
-    assert_eq!(command(&mut app, "find").unwrap()["found"]["text"], "cats");
+    assert_eq!(command(&mut app, "find").unwrap()["found"]["start"], 12, "the \"cat\" of \"cats\"");
     assert!(command(&mut app, "find").unwrap()["found"].is_null());
     // The last match stays selected in the same edit session.
     assert_eq!(selection(&app), (12, 15));

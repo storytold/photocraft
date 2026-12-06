@@ -430,14 +430,25 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 None
             };
             if let Some((id, (a, b), text, origin)) = hit {
-                s.edit_state.find_cursor =
-                    Some(FindCursor { layer: id, start: a, end: b, find, case_sensitive: case, whole_word: whole, ignore_accents: accents, forward, all_layers });
+                s.edit_state.find_cursor = Some(FindCursor {
+                    layer: id,
+                    start: a,
+                    end: b,
+                    find,
+                    case_sensitive: case,
+                    whole_word: whole,
+                    ignore_accents: accents,
+                    forward,
+                    all_layers,
+                });
                 s.edit_state.find_start = Some(origin);
                 // In text-edit mode the edited layer is the active one already.
                 if edit.is_none() {
                     let _ = s.select_layer(id);
                 }
-                return Ok(json!({"found": {"layer": id.0, "start": a, "end": b, "text": &text[a..b]}, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b}))}));
+                return Ok(
+                    json!({"found": {"layer": id.0, "start": a, "end": b, "text": &text[a..b]}, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b}))}),
+                );
             }
             s.edit_state.find_cursor = None;
             s.edit_state.find_start = None;
