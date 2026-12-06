@@ -384,14 +384,16 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         .is_some_and(|st| text_layer(&st.doc, session_layer).is_some_and(|t| photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t)));
     let leaves_a_selection = ed.created && !text.trim().is_empty() && converts;
     if leaves_a_selection {
-        if let Err(e) = app.run("type.createSelection", json!({"layer": ed.layer, "removeLayer": true, "operation": "new", "coalesce": ed.session})) {
+        // Fill the image and make the selection through the same undoable commit (#17918).
+        if let Err(e) =
+            app.run("type.createSelection", json!({"layer": ed.layer, "removeLayer": true, "operation": "new", "fillGlyphs": true, "coalesce": ed.session}))
+        {
             // The refused step left the document alone: keep today's type layer, so what was typed
             // is not lost with a selection that was never made.
             app.ui.status = e;
             app.ui.status_error = true;
             return;
         }
-        photocraft_engine::type_cmds::name_selection_commit(&mut app.session);
         return;
     }
     if text.trim().is_empty() && ed.created {
@@ -583,6 +585,7 @@ mod indexed_commit_tests {
     fn committing_in_indexed_color_or_bitmap_leaves_the_glyphs_selected() {
         // The bounds the same text covers where it does become a layer.
         let mut rgb = app("rgb");
+        rgb.ui.tool_options.type_aa = "none".into();
         open(&mut rgb, (80.0, 120.0), (80.0, 120.0));
         type_text(&mut rgb, "Hi");
         commit(&mut rgb);
