@@ -1,0 +1,367 @@
+//! Whole-document plug-ins use the host's existing image and job operations.
+
+use std::{
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+
+use photocraft_algo::resample::{Resample, resize_surface_in_canvas};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_geom::{Affine, Rect, Size};
+use photocraft_plugins::{
+    Plugin,
+    manifest::{ExternalToolSpec, ResizeSpec, ToolProgress, document_scale},
+};
+use photocraft_raster::Interrupt;
+use serde_json::{Map, Value, json};
+
+use super::{RUN_DOCUMENT, bad, err};
+use crate::{
+    EngineError, Result, Session, image_cmds,
+    jobs::{self, JobCtx},
+};
+
+pub(super) fn run(session: &mut Session, plugin: Arc<Plugin>, params: &Value) -> Result<Value> {
+    let manifest = plugin.manifest();
+    let spec = manifest.document.as_ref().ok_or_else(|| bad(RUN_DOCUMENT, "expected a document plug-in"))?;
+    if spec.external_tool.is_some() && session.authorize.is_some() {
+        return Err(bad(RUN_DOCUMENT, "external tools are unavailable in restricted automation sessions"));
+    }
+    let values = manifest.resolve_params(params).map_err(err)?;
+    let scale = spec
+        .scale_parameter
+        .as_ref()
+        .map(|name| values.get(name).and_then(Value::as_str).and_then(document_scale).ok_or_else(|| bad(RUN_DOCUMENT, "invalid scale")))
+        .transpose()?;
+    if let (Some(scale), Some(tool)) = (scale, &spec.external_tool) {
+        for (name, value) in &values {
+            if let Some(scales) = scalar(value).and_then(|label| tool.bindings.get(name)?.get(&label)?.get("scales")).and_then(Value::as_array)
+                && !scales.iter().any(|allowed| allowed.as_f64() == Some(scale))
+            {
+                return Err(bad(RUN_DOCUMENT, format!("{name} {value} is unavailable at {scale}x")));
+            }
+        }
+    }
+    let layer_name = spec.layer_name.as_ref().map(|name| expand(name, &values)).transpose()?.unwrap_or_else(|| manifest.name.clone());
+    if layer_name.trim().is_empty() || layer_name.chars().any(char::is_control) {
+        return Err(bad(RUN_DOCUMENT, "invalid result layer name"));
+    }
+    let doc = session.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let old = doc.size;
+    let target = spec
+        .resize
+        .or_else(|| scale.map(|scale| ResizeSpec { width: scale, height: scale }))
+        .map(|scale| {
+            let w = (f64::from(old.width) * scale.width).round().max(1.0);
+            let h = (f64::from(old.height) * scale.height).round().max(1.0);
+            if w > 300_000.0 || h > 300_000.0 {
+                return Err(bad(RUN_DOCUMENT, "the requested size exceeds the document limit"));
+            }
+            Ok(Size::new(w as u32, h as u32))
+        })
+        .transpose()?;
+    if let Some(size) = target.filter(|size| *size != old) {
+        image_cmds::check_resample_budget(RUN_DOCUMENT, &doc, size.width, size.height, "")?;
+        crate::memory_gate::ensure("resize the image", crate::memory_gate::image_size_need(&doc, size.width, size.height))?;
+    }
+    let label = manifest.name.clone();
+    let history_label = label.clone();
+    jobs::run(
+        session,
+        &label,
+        true,
+        move |ctx| {
+            let mut doc = (*doc).clone();
+            let manifest = plugin.manifest();
+            let spec = manifest.document.as_ref().ok_or_else(|| bad(RUN_DOCUMENT, "expected a document plug-in"))?;
+            let result = spec.external_tool.as_ref().map(|tool| run_tool(&doc, &plugin, tool, &values, ctx)).transpose()?;
+            ctx.check()?;
+            if let Some(size) = target.filter(|size| *size != old) {
+                ctx.progress(0.93, "Resizing document");
+                doc.selection = None;
+                crate::canvas_geom::keeping_count_points(&mut doc, |doc| {
+                    image_cmds::resample_doc(doc, RUN_DOCUMENT, size.width, size.height, Resample::Bicubic)
+                })?;
+            }
+            let layer = result.map(|result| insert_result(&mut doc, result, &layer_name, target)).transpose()?;
+            ctx.check()?;
+            ctx.progress(1.0, "Finished");
+            Ok((doc, layer, manifest.id.clone()))
+        },
+        move |session, (prepared, layer, id)| {
+            let size = prepared.size;
+            if size != old {
+                session.set_sampler_map(Affine {
+                    m: [f64::from(size.width) / f64::from(old.width), 0.0, 0.0, f64::from(size.height) / f64::from(old.height), 0.0, 0.0],
+                });
+            }
+            if size != old || layer.is_some() {
+                session.edit(&history_label, move |doc, active| {
+                    *doc = prepared;
+                    if layer.is_some() {
+                        *active = layer;
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(json!({"plugin": id, "layer": layer.map(|id| id.0), "width": size.width, "height": size.height}))
+        },
+    )
+}
+
+fn insert_result(doc: &mut Document, mut image: Document, label: &str, target: Option<Size>) -> Result<LayerId> {
+    if let Some(size) = target.filter(|size| *size != image.size) {
+        image_cmds::check_resample_budget(RUN_DOCUMENT, &image, size.width, size.height, "")?;
+        let source = image.size;
+        let surface = image.layers.first_mut().and_then(Layer::surface_mut).ok_or_else(|| other("The tool output has no pixels"))?;
+        *surface = resize_surface_in_canvas(
+            surface,
+            f64::from(size.width) / f64::from(source.width),
+            f64::from(size.height) / f64::from(source.height),
+            Resample::Bicubic,
+            Rect::from_size(source),
+        );
+    }
+    let pixels = image.layers.first().and_then(Layer::surface).ok_or_else(|| other("The tool output has no pixels"))?;
+    let format = doc.pixel_format();
+    let profile = crate::color_cmds::document_profile(doc);
+    let source = crate::color_cmds::document_profile(&image);
+    let pixels = if source.to_bytes() == profile.to_bytes()
+        || !matches!(
+            doc.mode,
+            photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale | photocraft_color::ColorMode::Cmyk | photocraft_color::ColorMode::Lab
+        ) {
+        pixels.convert(format)
+    } else {
+        let transform = craft_cms::Transform::new(&source, &profile, craft_cms::Intent::RelativeColorimetric, true).map_err(other)?;
+        crate::color_cmds::convert_surface(pixels, image.pixel_format().mode, format, &transform)
+    };
+    let mut layer = Layer::raster(label, format);
+    layer.content = LayerContent::Raster(pixels);
+    Ok(doc.insert_above(None, layer))
+}
+
+fn other(error: impl std::fmt::Display) -> EngineError {
+    EngineError::Other(error.to_string())
+}
+
+fn plugin_dir(plugin: &Plugin) -> Result<PathBuf> {
+    let root = plugin.source().map(Path::new).and_then(Path::parent).filter(|dir| !dir.as_os_str().is_empty());
+    std::path::absolute(root.unwrap_or(Path::new("."))).map_err(other)
+}
+
+fn program(root: &Path, name: &str) -> Result<(PathBuf, PathBuf)> {
+    let path = Path::new(name);
+    let local = root.join(path);
+    let (program, cwd) = if path.is_absolute() || path.components().count() > 1 || local.is_file() {
+        let cwd = local.parent().unwrap_or(root).to_owned();
+        (local, cwd)
+    } else {
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        let program = std::env::split_paths(&paths)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| {
+                let file = dir.join(path);
+                if cfg!(windows) && file.extension().is_none() { file.with_extension("exe") } else { file }
+            })
+            .find(|file| file.is_file())
+            .ok_or_else(|| other(format!("External tool {name:?} was not found")))?;
+        (program, root.to_owned())
+    };
+    if !program.is_file() || (cfg!(windows) && !program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))) {
+        return Err(other(format!("External tool is missing or is not an executable: {}", program.display())));
+    }
+    Ok((program, cwd))
+}
+
+fn scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(_) | Value::Bool(_) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+fn tool_path(path: &Path) -> Result<Value> {
+    path.to_str().map(|path| Value::String(path.to_owned())).ok_or_else(|| other("Tool argument paths must be valid Unicode"))
+}
+
+fn expand(template: &str, vars: &Map<String, Value>) -> Result<String> {
+    let mut result = String::new();
+    let mut rest = template;
+    while let Some((prefix, placeholder)) = rest.split_once('{') {
+        let (key, tail) = placeholder.split_once('}').ok_or_else(|| other("Unclosed tool argument placeholder"))?;
+        let value = match key.split_once('.') {
+            Some((name, field)) => vars.get(name).and_then(|value| value.get(field)),
+            None => vars.get(key).map(|value| value.get("value").unwrap_or(value)),
+        };
+        let value = value.and_then(scalar).ok_or_else(|| other(format!("Invalid tool argument placeholder {{{key}}}")))?;
+        result.push_str(prefix);
+        result.push_str(&value);
+        rest = tail;
+    }
+    result.push_str(rest);
+    Ok(result)
+}
+
+fn tool_args(tool: &ExternalToolSpec, vars: &Map<String, Value>) -> Result<Vec<String>> {
+    let mut args = Vec::new();
+    for arg in &tool.args {
+        let list = arg.strip_prefix('{').and_then(|s| s.strip_suffix('}')).and_then(|name| vars.get(name)).and_then(Value::as_array);
+        if let Some(list) = list {
+            for arg in list {
+                args.push(scalar(arg).ok_or_else(|| other("Invalid tool argument list"))?);
+            }
+        } else {
+            args.push(expand(arg, vars)?);
+        }
+    }
+    Ok(args)
+}
+
+fn run_tool(doc: &Document, plugin: &Plugin, tool: &ExternalToolSpec, params: &Map<String, Value>, ctx: &JobCtx) -> Result<Document> {
+    let root = plugin_dir(plugin)?;
+    let (program, cwd) = program(&root, &tool.program)?;
+    let tmp = tempfile::tempdir().map_err(other)?;
+    let input = tmp.path().join("input.png");
+    let output = tmp.path().join("output.png");
+    let mut vars: Map<String, Value> = params
+        .iter()
+        .map(|(name, value)| {
+            let mapped = scalar(value).and_then(|label| tool.bindings.get(name)?.get(&label)).unwrap_or(value);
+            (name.clone(), mapped.clone())
+        })
+        .collect();
+    vars.extend([
+        ("input".into(), tool_path(&input)?),
+        ("output".into(), tool_path(&output)?),
+        ("command_dir".into(), tool_path(program.parent().unwrap_or(&cwd))?),
+        ("filter_dir".into(), tool_path(&root)?),
+    ]);
+    for file in &tool.requires {
+        let file = cwd.join(expand(file, &vars)?);
+        if !file.is_file() {
+            return Err(other(format!("Required file missing: {}", file.display())));
+        }
+    }
+    let args = tool_args(tool, &vars)?;
+    ctx.progress(0.01, "Exporting a flattened PNG");
+    ctx.check()?;
+    let png = photocraft_io::export_preview_png_with_renderer(doc, None).map_err(other)?;
+    std::fs::write(&input, png.bytes).map_err(other)?;
+    ctx.check()?;
+    ctx.progress(0.08, "Running external tool");
+    execute(&program, &cwd, &args, tool.progress, tmp.path(), ctx)?;
+    ctx.check()?;
+    ctx.progress(0.89, "Reading the result");
+    let metadata = std::fs::symlink_metadata(&output).map_err(|error| other(format!("Cannot open tool output: {error}")))?;
+    if !metadata.is_file() {
+        return Err(other("External tool output must be a regular PNG file"));
+    }
+    crate::memory_gate::ensure("read the tool output", metadata.len().saturating_mul(2))?;
+    let mut file = std::fs::File::open(&output).map_err(other)?;
+    let mut signature = [0; 8];
+    file.read_exact(&mut signature).map_err(other)?;
+    if signature != *b"\x89PNG\r\n\x1a\n" || !file.metadata().map_err(other)?.is_file() {
+        return Err(other("External tool output must be a PNG file"));
+    }
+    let mut bytes = signature.to_vec();
+    file.take(metadata.len().saturating_sub(8)).read_to_end(&mut bytes).map_err(other)?;
+    crate::memory_gate::ensure("load the tool output", crate::memory_gate::place_need(&bytes, doc.pixel_format().bytes_per_pixel()))?;
+    let cancelled = || ctx.cancelled();
+    let ctl = Interrupt::cancel_only(&cancelled);
+    let imported = photocraft_io::import_with("output.png", &bytes, &ctl).map_err(other)?;
+    Ok(imported.document)
+}
+
+fn progress_fraction(mode: ToolProgress, line: &str) -> Option<f32> {
+    let line = line.trim();
+    match mode {
+        ToolProgress::None => None,
+        ToolProgress::Percent => line.strip_suffix('%')?.split_whitespace().last()?.parse::<f32>().ok().map(|n| n / 100.0),
+        ToolProgress::SdCli => {
+            let (_, tail) = line.rsplit_once('|')?;
+            let (done, total) = tail.split_whitespace().next()?.split_once('/')?;
+            let total = total.parse::<f32>().ok()?;
+            (total > 0.0).then_some(done.parse::<f32>().ok()? / total)
+        }
+    }
+    .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+}
+
+#[cfg(test)]
+#[test]
+fn tool_progress_reads_ai_process_output() {
+    for (mode, output) in [(ToolProgress::Percent, "50.00%\r"), (ToolProgress::SdCli, "|====    | 5/10 - 6.12it/s")] {
+        assert_eq!(progress_fraction(mode, output), Some(0.5));
+        assert_eq!(progress_fraction(mode, "failed to load model"), None);
+    }
+    assert_eq!(progress_fraction(ToolProgress::Percent, "150%"), None);
+    assert_eq!(progress_fraction(ToolProgress::SdCli, "|        | 0/0"), None);
+}
+
+/// Both streams go to a private log. Reading it in bounded chunks keeps progress polling
+/// independent of the tool's output rate and avoids waiting on pipes inherited by its children.
+fn execute(program: &Path, cwd: &Path, args: &[String], progress: ToolProgress, temp: &Path, ctx: &JobCtx) -> Result<()> {
+    let path = temp.join("tool.log");
+    let log = std::fs::File::create(&path).map_err(other)?;
+    let stderr = log.try_clone().map_err(other)?;
+    let mut reader = std::fs::File::open(path).map_err(other)?;
+    let mut command = Command::new(program);
+    command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(log).stderr(stderr);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn().map_err(|error| other(format!("{}: {error}", program.display())))?;
+    let mut line = Vec::new();
+    let mut last = String::new();
+    let result = (|| -> Result<()> {
+        loop {
+            ctx.check()?;
+            let status = child.try_wait().map_err(other)?;
+            let end = reader.metadata().map_err(other)?.len();
+            let offset = reader.stream_position().map_err(other)?;
+            if end.saturating_sub(offset) > 64 * 1024 {
+                reader.seek(SeekFrom::Start(end - 64 * 1024)).map_err(other)?;
+                line.clear();
+            }
+            let mut chunk = Vec::new();
+            (&mut reader).take(64 * 1024).read_to_end(&mut chunk).map_err(other)?;
+            for byte in chunk {
+                match byte {
+                    b'\r' | b'\n' if !line.is_empty() => {
+                        last = String::from_utf8_lossy(&line).into_owned();
+                        if let Some(fraction) = progress_fraction(progress, &last) {
+                            ctx.progress(0.08 + 0.80 * fraction, "");
+                        }
+                        line.clear();
+                    }
+                    b'\r' | b'\n' => {}
+                    _ if line.len() < 1024 => line.push(byte),
+                    _ => {}
+                }
+            }
+            if let Some(status) = status {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    if !line.is_empty() {
+                        last = String::from_utf8_lossy(&line).into_owned();
+                    }
+                    Err(other(format!("External tool exited with {status}: {last}")))
+                };
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}

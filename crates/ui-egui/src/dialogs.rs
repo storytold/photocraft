@@ -122,6 +122,10 @@ pub(crate) mod params {
         ParamFamily { check: Some(fill_ui::check), footer: Some(fill_script_ui::footer), ..ParamFamily::new(fill_script_ui::owns, fill_script_ui::run) },
         ParamFamily { check: Some(stroke_ui::check), ..ParamFamily::new(stroke_ui::owns, stroke_ui::run) },
         ParamFamily {
+            document: Some(crate::plugin_ui::dialog_document),
+            ..ParamFamily::new(crate::plugin_ui::owns_document_dialog, crate::plugin_ui::run_document_dialog)
+        },
+        ParamFamily {
             check: Some(smart_filter_dialog::check),
             cancel: Some(filter_dialog::cancel),
             document: Some(smart_filter_dialog::document),

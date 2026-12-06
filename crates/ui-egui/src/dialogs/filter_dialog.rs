@@ -697,6 +697,7 @@ fn builder(
     params: Vec<Param>,
     reset: DialogFields,
     preview: bool,
+    document_plugin: Option<photocraft_plugins::manifest::DocumentSpec>,
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let key = command.to_owned();
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
@@ -715,7 +716,10 @@ fn builder(
             }
             listed.1.clone()
         };
-        let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
+        let mut params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
+        if let Some(spec) = &document_plugin {
+            limit_document_plugin_choices(spec, &mut params, fields);
+        }
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset.clone())
@@ -878,7 +882,7 @@ fn open_as(app: &mut PhotocraftApp, command: &str, preview: bool) -> Result<Dial
     } else {
         dialog_title(command, spec.label)
     };
-    let build = builder(app, command, title, params, reset, preview);
+    let build = builder(app, command, title, params, reset, preview, None);
     let id = crate::dialogs::params::open_param(app, command, fields, captured, build);
     if command == MATCH_COLOR {
         reconcile_match_color(app);
@@ -898,9 +902,52 @@ pub fn open_with_spec(app: &mut PhotocraftApp, command: &str, label: &str, spec:
         fields.set("target", FieldValue::Json(target));
     }
     let reset = reset_values(&params, &fields);
-    let build = builder(app, command, title_of(label), params, reset, previews(command));
+    let build = builder(app, command, title_of(label), params, reset, previews(command), None);
     // PLAN: assumed `open_param_unsaved(app, key, fields, captured, build) -> DialogId` (dialogs-w19): `open_param` without the remember key.
     crate::dialogs::params::open_param_unsaved(app, command, fields, Value::Null, build)
+}
+
+/// Document plug-ins remember values under their own id and run only on confirmation.
+pub(crate) fn open_document_plugin(app: &mut PhotocraftApp, key: &str, manifest: &photocraft_plugins::Manifest, doc: photocraft_doc::DocId) -> DialogId {
+    let params = params(app, key, &manifest.params_notation());
+    let mut fields = DialogFields::new();
+    for param in &params {
+        if let Some(value) = param.kind.default_value() {
+            fields.set(param.key.clone(), value);
+        }
+    }
+    let build = builder(app, key, title_of(&manifest.name), params, fields.clone(), false, manifest.document.clone());
+    crate::dialogs::params::open_param(app, key, fields, json!(doc.0), build)
+}
+
+/// Keep each choice valid when the scale changes, including a value remembered from another scale.
+pub(crate) fn limit_document_plugin_choices(spec: &photocraft_plugins::manifest::DocumentSpec, params: &mut [Param], fields: &mut DialogFields) {
+    let Some(scale) = spec.scale_parameter.as_deref().and_then(|key| fields.text(key)).and_then(photocraft_plugins::manifest::document_scale) else { return };
+    let Some(tool) = &spec.external_tool else { return };
+    for param in params {
+        let ParamKind::Choice { options, default, .. } = &param.kind else { continue };
+        let Some(bindings) = tool.bindings.get(&param.key) else { continue };
+        let available: Vec<_> = options
+            .iter()
+            .filter(|(id, _)| {
+                bindings
+                    .get(id)
+                    .and_then(|binding| binding.get("scales"))
+                    .and_then(Value::as_array)
+                    .is_none_or(|scales| scales.iter().any(|allowed| allowed.as_f64() == Some(scale)))
+            })
+            .cloned()
+            .collect();
+        if available.is_empty() || available.len() == options.len() {
+            continue;
+        }
+        let contains = |value: &str| available.iter().any(|(id, _)| id == value);
+        let fallback = default.as_deref().filter(|value| contains(value)).unwrap_or(&available[0].0).to_owned();
+        if !fields.text(&param.key).is_some_and(contains) {
+            fields.set(param.key.clone(), FieldValue::Text(fallback.clone()));
+        }
+        param.kind = ParamKind::choice(available, Some(fallback));
+    }
 }
 
 /// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
@@ -923,7 +970,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     };
     overlay(&params, recorded, &mut opening);
     crate::blur_pins::seed_saved_space(&mut opening, command, recorded);
-    let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command));
+    let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), None);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
 }

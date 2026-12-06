@@ -5,9 +5,20 @@ use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
 use craft::menu::Row;
+use craft::ui::patterns::form_dialogs::{Param, ParamResult};
+use photocraft_engine::plugin_cmds::RUN_DOCUMENT;
+use photocraft_plugins::{Kind, Plugin};
 
 /// Menu ids of installed plug-ins: `plugin.filter.<plug-in id>`.
 const PREFIX: &str = "plugin.filter.";
+const DOCUMENT_DIALOG: &str = "plugin.documentOptions.";
+
+fn command(plugin: &Plugin) -> &'static str {
+    match plugin.manifest().kind {
+        Kind::Filter => "plugin.run",
+        Kind::Document => RUN_DOCUMENT,
+    }
+}
 
 /// Held by tests that install a plug-in and by tests that compare two builds of the menus. The
 /// plug-in registry is shared by the whole test process, so an install between two builds adds a
@@ -31,13 +42,12 @@ pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
     // (#2540). Borrow the path of "Install Plug-in…", the item we sit above.
     let path: Vec<String> = rows[at].path.clone();
     let path: Vec<&str> = path.iter().map(String::as_str).collect();
-    let enabled = app.session.is_enabled("plugin.run");
     let mut extra: Vec<Row> = plugins
         .iter()
         .map(|p| {
             let m = p.manifest();
             let dots = if m.params.is_empty() || m.name.ends_with('…') { "" } else { "…" };
-            Row::new(&path, format!("{PREFIX}{}", m.id).as_str(), format!("{}{dots}", m.name)).enabled(enabled)
+            Row::new(&path, format!("{PREFIX}{}", m.id).as_str(), format!("{}{dots}", m.name)).enabled(app.session.is_enabled(command(p)))
         })
         .collect();
     if !extra.is_empty() {
@@ -51,7 +61,7 @@ pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
 /// Enabled state of a plug-in menu item (`None` for other ids).
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
     let pid = id.strip_prefix(PREFIX)?;
-    Some(photocraft_plugins::registry::get(pid).is_some() && app.session.is_enabled("plugin.run"))
+    Some(photocraft_plugins::registry::get(pid).is_some_and(|plugin| app.session.is_enabled(command(&plugin))))
 }
 
 /// Runs a plug-in menu item: straight away when it has no parameters (or params were given),
@@ -64,20 +74,91 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     let pid = id.strip_prefix(PREFIX)?;
     let Some(plugin) = photocraft_plugins::registry::get(pid) else { return Some(Err(format!("no plug-in {pid:?} is installed"))) };
     let m = plugin.manifest();
+    let command = command(&plugin);
     if m.params.is_empty() || given {
         let mut p = params.as_object().cloned().unwrap_or_default();
         p.insert("id".into(), json!(pid));
-        return Some(app.run("plugin.run", Value::Object(p)));
+        return Some(app.run(command, Value::Object(p)));
     }
     let mut fixed = Map::new();
     fixed.insert("id".into(), json!(pid));
-    let d = crate::filter_dialog::open_with_spec(app, "plugin.run", &m.name, &m.params_notation(), fixed);
+    let d = if m.kind == Kind::Document {
+        let doc = match app.active_doc_id() {
+            Ok(doc) => doc,
+            Err(error) => return Some(Err(error)),
+        };
+        let key = format!("{DOCUMENT_DIALOG}{pid}");
+        crate::filter_dialog::open_document_plugin(app, &key, m, doc)
+    } else {
+        crate::filter_dialog::open_with_spec(app, command, &m.name, &m.params_notation(), fixed)
+    };
     Some(Ok(json!({"dialog": d.value().to_string()})))
+}
+
+pub(crate) fn owns_document_dialog(key: &str) -> bool {
+    key.starts_with(DOCUMENT_DIALOG)
+}
+
+pub(crate) fn dialog_document(captured: &Value) -> Option<crate::DocId> {
+    captured.as_u64().map(crate::DocId)
+}
+
+pub(crate) fn run_document_dialog(app: &mut PhotocraftApp, ctx: &egui::Context, mut result: ParamResult) {
+    let Some(id) = result.key.strip_prefix(DOCUMENT_DIALOG) else { return };
+    let captured = crate::dialogs::params::captured(app, &result.key);
+    let Some(doc) = dialog_document(&captured) else { return };
+    if let Some(plugin) = photocraft_plugins::registry::get(id)
+        && let Some(spec) = &plugin.manifest().document
+    {
+        let mut rows = Param::parse_list(&plugin.manifest().params_notation());
+        crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut result.fields);
+    }
+    let params = crate::filter_dialog::command_params(&result.key, &result.fields);
+    match app.with_document(doc, |app| app.run(RUN_DOCUMENT, json!({"id": id, "params": params}))) {
+        Ok(_) => result.remember(ctx),
+        Err(error) => crate::notices::error(app, error),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_scale_filters_models_and_replaces_unavailable_selection() {
+        use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, ParamKind};
+
+        let manifest = photocraft_plugins::Manifest::parse(
+            br#"{
+                "id":"example.upscale","name":"Upscale","kind":"document",
+                "params":{
+                    "scale":{"type":"choice","options":["2x","4x"]},
+                    "model":{"type":"choice","options":["Standard","Pro"]}
+                },
+                "document":{
+                    "scaleParameter":"scale",
+                    "externalTool":{
+                        "program":"upscale","args":["{input}","{output}"],
+                        "bindings":{"model":{"Pro":{"value":"models-pro","scales":[2]}}}
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let spec = manifest.document.as_ref().unwrap();
+        let mut fields = DialogFields::new();
+        fields.set("scale", FieldValue::Text("2x".into()));
+        fields.set("model", FieldValue::Text("Pro".into()));
+        let mut rows = Param::parse_list(&manifest.params_notation());
+        crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut fields);
+        assert_eq!(fields.text("model"), Some("Pro"));
+
+        fields.set("scale", FieldValue::Text("4x".into()));
+        crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut fields);
+        assert_eq!(fields.text("model"), Some("Standard"));
+        let offered = rows.iter().find(|row| row.key == "model").map(|row| &row.kind);
+        assert!(matches!(offered, Some(ParamKind::Choice { options, .. }) if options.iter().all(|(id, _)| id != "Pro")));
+    }
 
     #[test]
     fn installed_plugins_appear_under_filter_plugins_and_run() {

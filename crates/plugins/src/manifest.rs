@@ -12,11 +12,63 @@ pub const MAX_PARAMS: usize = 64;
 /// Largest neighbourhood (`overlap`) a plug-in may ask for, in pixels.
 pub const MAX_OVERLAP: u32 = 256;
 
-/// What a plug-in is. ABI v1 has filters only.
+/// What a plug-in declares. The ABI v1 runtime executes filters only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     Filter,
+    Document,
+}
+
+/// Operations declared by a whole-document plug-in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentSpec {
+    /// Width and height multipliers relative to the source document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resize: Option<ResizeSpec>,
+    /// Choice parameter whose positive numeric label supplies both resize multipliers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_parameter: Option<String>,
+    /// Optional tool that processes a rendered copy of the document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_tool: Option<ExternalToolSpec>,
+    /// Optional result layer name with placeholders for the selected parameter values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResizeSpec {
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalToolSpec {
+    /// Executable or interpreter to launch.
+    pub program: String,
+    /// Argument templates passed as individual arguments.
+    pub args: Vec<String>,
+    /// Paths the tool needs before it can run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    /// A choice label can stand for a scalar, several arguments, or named values.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub bindings: Map<String, Value>,
+    #[serde(default)]
+    pub progress: ToolProgress,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolProgress {
+    #[default]
+    None,
+    Percent,
+    SdCli,
 }
 
 /// Which pixels a filter is given.
@@ -125,6 +177,8 @@ pub struct Manifest {
     pub overlap: u32,
     #[serde(default)]
     pub area: Area,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<DocumentSpec>,
 }
 
 impl Manifest {
@@ -154,6 +208,32 @@ impl Manifest {
         }
         if self.overlap > MAX_OVERLAP {
             return Err(Error::Manifest(format!("`overlap` {} exceeds {MAX_OVERLAP}", self.overlap)));
+        }
+        match (self.kind, &self.document) {
+            (Kind::Document, Some(document)) if document.resize.is_some() || document.scale_parameter.is_some() || document.external_tool.is_some() => {
+                if let Some(parameter) = &document.scale_parameter {
+                    let numeric_choices = self.params.iter().any(|(name, spec)| {
+                        name == parameter && matches!(spec, ParamSpec::Choice { options, .. } if options.iter().all(|option| document_scale(option).is_some()))
+                    });
+                    if document.resize.is_some() || !numeric_choices {
+                        return Err(Error::Manifest("scaleParameter requires a choice of positive multipliers and replaces resize".into()));
+                    }
+                }
+                if document.resize.is_some_and(|size| ![size.width, size.height].into_iter().all(|factor| factor.is_finite() && factor > 0.0)) {
+                    return Err(Error::Manifest("resize factors must be finite and positive".into()));
+                }
+                if let Some(tool) = &document.external_tool
+                    && (tool.program.trim().is_empty()
+                        || tool.program.contains('\0')
+                        || tool.args.iter().any(|arg| arg.contains('\0'))
+                        || !["{input}", "{output}"].iter().all(|placeholder| tool.args.iter().any(|arg| arg.contains(placeholder))))
+                {
+                    return Err(Error::Manifest("externalTool requires a program and arguments containing {input} and {output}".into()));
+                }
+            }
+            (Kind::Document, _) => return Err(Error::Manifest("document plug-ins must declare resize or externalTool".into())),
+            (Kind::Filter, Some(_)) => return Err(Error::Manifest("document operations require kind \"document\"".into())),
+            (Kind::Filter, None) => {}
         }
         for (k, spec) in &self.params {
             if !valid_key(k) {
@@ -302,6 +382,11 @@ impl Manifest {
             params.insert(key.to_string(), if int { json!(x.round().max(min).min(max) as i64) } else { json!(x) });
         }
     }
+}
+
+/// A positive scale from a choice label such as `2` or `2x`.
+pub fn document_scale(label: &str) -> Option<f64> {
+    label.strip_suffix('x').unwrap_or(label).parse::<f64>().ok().filter(|value| value.is_finite() && *value > 0.0)
 }
 
 /// Reads the `params` object keeping its key order (serde_json's `Map` would sort it).
@@ -552,6 +637,43 @@ mod tests {
     }
 
     #[test]
+    fn document_declaration_preserves_resize_and_tool_settings() {
+        let declaration = json!({
+            "id": "org.example.upscale",
+            "name": "Upscale",
+            "kind": "document",
+            "params": {"model": {"type": "choice", "options": ["Standard"], "default": "Standard"}},
+            "document": {
+                "resize": {"width": 2, "height": 3},
+                "externalTool": {
+                    "program": "python",
+                    "args": ["upscale.py", "{input}", "{output}", "{model.path}"],
+                    "bindings": {"model": {"Standard": {"path": "models/standard"}}},
+                    "progress": "percent"
+                }
+            }
+        });
+        let manifest = Manifest::parse(declaration.to_string().as_bytes()).unwrap();
+        assert_eq!(manifest.kind, Kind::Document);
+        assert_eq!(manifest.resolve_params(&Value::Null).unwrap()["model"], "Standard");
+        let serialized = serde_json::to_vec(&manifest).unwrap();
+        assert_eq!(Manifest::parse(&serialized).unwrap(), manifest);
+    }
+
+    #[test]
+    fn document_scale_is_a_positive_choice_parameter() {
+        let data = r#"{
+            "id":"example.scale","name":"Resize","kind":"document",
+            "params":{"scale":{"type":"choice","options":["2x","3x"]}},
+            "document":{"scaleParameter":"scale"}
+        }"#;
+        let manifest = Manifest::parse(data.as_bytes()).unwrap();
+        let selected = manifest.resolve_params(&json!({"scale":"3x"})).unwrap();
+        assert_eq!(selected["scale"].as_str().and_then(document_scale), Some(3.0));
+        assert!(Manifest::parse(data.replace("3x", "0x").as_bytes()).is_err());
+    }
+
+    #[test]
     fn rejects_bad_manifests() {
         for bad in [
             "",
@@ -561,6 +683,9 @@ mod tests {
             r#"{"id":"a b","name":"x","kind":"filter"}"#,
             r#"{"id":"a","name":"","kind":"filter"}"#,
             r#"{"id":"a","name":"x","kind":"panel"}"#,
+            r#"{"id":"a","name":"x","kind":"document"}"#,
+            r#"{"id":"a","name":"x","kind":"document","document":{"resize":{"width":0,"height":2}}}"#,
+            r#"{"id":"a","name":"x","kind":"document","document":{"externalTool":{"program":"tool","args":["{input}"]}}}"#,
             r#"{"id":"a","name":"x"}"#,
             r#"{"id":"a","name":"x","kind":"filter","overlap":100000}"#,
             r#"{"id":"a","name":"x","kind":"filter","params":{"r":{"type":"number","min":5,"max":1,"default":1}}}"#,
