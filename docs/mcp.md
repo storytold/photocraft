@@ -4,10 +4,14 @@
 
 Agents use PhotoCraft through its own CLI alone: `photocraft-cli mcp` is an MCP server on stdio.
 
-1. Install `photocraft-cli` ([below](#install-and-register)), or use the one a release ships
-   ([installed releases](../book/src/automation/mcp.md#from-an-installed-release)).
+1. Install `photocraft-cli` onto `PATH` with `cargo install --path apps/photocraft-cli --locked`
+   ([details below](#install-and-register)), or use the one a release ships
+   ([installed releases](../book/src/automation/mcp.md#from-an-installed-release)). A plain
+   `cargo build` leaves the binary in `target/release`, not on `PATH`.
 2. Register it with your agent tool as a stdio MCP server, with absolute folders (replace
-   `/work/project` with an existing folder):
+   `/work/project` with an existing folder). You don't run this command in a terminal: the agent
+   tool starts it and talks to it over stdin and stdout. If `photocraft-cli` is not on the
+   tool's `PATH`, put the binary's absolute path in `command`.
 
 ```json
 {"mcpServers":{"photocraft":{"command":"photocraft-cli","args":["mcp","--headless","--automation-read-root","/work/project","--automation-write-root","/work/project"]}}}
@@ -44,7 +48,7 @@ to the `PATH` inherited by the MCP client, not just an interactive shell, and re
 the client after changing its environment.
 
 Register the installed command with the configuration in [Set up](#set-up); agent tools with
-a command line for adding servers take the same command and arguments:
+a command line for adding servers take the same command and arguments for the server they start:
 `photocraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project`.
 
 Linux `.deb` and `.rpm` packages already install `/usr/bin/photocraft-cli`; those users
