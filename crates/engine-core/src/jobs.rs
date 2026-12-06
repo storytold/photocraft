@@ -1875,7 +1875,8 @@ impl Session {
                 self.note_command_damage(id, doc, *revision);
             }))
             .is_ok();
-            if !noted && let Some(st) = self.active_mut() {
+            // The document the damage was noted for, which a command can leave inactive.
+            if !noted && let Some(st) = self.docs.iter_mut().find(|st| st.doc.id == doc.id) {
                 st.last_damage = None;
             }
             self.note_pixel_change(doc.id, *revision);
