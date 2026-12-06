@@ -279,7 +279,7 @@ pub(crate) fn effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &C
         return Ok(std::sync::Arc::new(effects::build_maps_prepared(layer, shape, region, &cx.light, &texture_ctx(layer, region, cx), cx.patterns)));
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    cx.layer_keys.identity(layer, cx.doc).hash(&mut h);
+    cx.layer_keys.identity(layer, cx).hash(&mut h);
     // Converting a layer can reuse its exact tiles and ID but change how its stroke reads alpha.
     std::mem::discriminant(&layer.content).hash(&mut h);
     (region.x0, region.y0, region.x1, region.y1).hash(&mut h);
@@ -323,7 +323,7 @@ fn fill_slot(
         pin.push(std::sync::Arc::downgrade(t));
     };
     layer_identity(layer, &mut std::collections::hash_map::DefaultHasher::new(), &mut keep);
-    // The textures' tiles too: [`move_key`] identifies them by address.
+    // Both exact and move identities use texture tile addresses.
     texture_identity(layer, cx, &mut std::collections::hash_map::DefaultHasher::new(), &mut keep);
     if !readable || photocraft_raster::spill::check_since(generation).is_err() {
         // Built from a scratch placeholder: use it for this frame, never cache it.
@@ -415,7 +415,12 @@ fn move_key(layer: &Layer, region: Rect, clipped: bool, cx: &Ctx) -> Option<u64>
 /// [`crate::pattern::PatternSpace`] they are painted in, not only its colour mode: the ordinary
 /// and the profile-aware Grayscale preparation share a mode but sample different greys. The
 /// cached entry pins those tiles, so a redefined pattern can't take their addresses.
-fn texture_identity(layer: &Layer, cx: &Ctx, h: &mut std::collections::hash_map::DefaultHasher, pin: &mut dyn FnMut(&std::sync::Arc<photocraft_raster::Tile>)) {
+pub(super) fn texture_identity(
+    layer: &Layer,
+    cx: &Ctx,
+    h: &mut std::collections::hash_map::DefaultHasher,
+    pin: &mut dyn FnMut(&std::sync::Arc<photocraft_raster::Tile>),
+) {
     use std::hash::Hash;
     let mut any = false;
     for t in bevel_textures(layer) {

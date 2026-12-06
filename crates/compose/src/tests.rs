@@ -4713,21 +4713,22 @@ fn concurrent_effect_identity_misses_compute_once() {
     // Make the existing pure identity hash long enough to expose overlapping misses.
     doc.layers[1].effects.items = vec![Effect::DropShadow(shadow(4.0, 120.0)); 512];
     let layer = &doc.layers[1];
-    let keys = LayerKeys::default();
+    let patterns = pattern::PreparedPatterns::new(&doc.patterns, pattern::PREPARED_PATTERN_BYTES).in_doc(&doc);
+    let cx = Ctx::for_doc(&doc, &patterns);
     let start = std::sync::Barrier::new(8);
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..8)
             .map(|_| {
                 scope.spawn(|| {
                     start.wait();
-                    keys.identity(layer, Some(&doc))
+                    cx.layer_keys.identity(layer, &cx)
                 })
             })
             .collect();
         let ids: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         assert!(ids.iter().all(|id| *id == ids[0]));
     });
-    assert_eq!(keys.built.load(std::sync::atomic::Ordering::Relaxed), 1, "concurrent cache misses must compute one memoized identity");
+    assert_eq!(cx.layer_keys.built.load(std::sync::atomic::Ordering::Relaxed), 1, "concurrent cache misses must compute one memoized identity");
 }
 
 #[test]
