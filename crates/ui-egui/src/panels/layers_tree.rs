@@ -664,6 +664,8 @@ enum MenuKind {
     Layer(LayerId),
     /// A vector mask's thumbnail (#16781).
     VectorMask(LayerId),
+    /// A group's disclosure arrow: open or close this group or the others (#17358).
+    Arrow(LayerId),
     /// No menu.
     None,
 }
@@ -677,6 +679,9 @@ fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
             // The `fx` badge opens the menu of the layer's Effects row (#18488).
             if target.on_effects_badge && !l.effects.items.is_empty() {
                 return MenuKind::Effects(*id);
+            }
+            if target.on_disclosure && l.is_group() {
+                return MenuKind::Arrow(*id);
             }
             // #16777 measured visible, unlocked, unclipped rows and left every other state on today's
             // menu: the short one only where a pixel layer already had it. A Background's own
@@ -706,6 +711,21 @@ fn menu_kind(tree: &PhotoLayers, target: &MenuTarget<LayerId>) -> MenuKind {
     }
 }
 
+/// The arrow menu's two entries for `group` (#17358): the first toggles the group, the second opens the other groups
+/// as soon as one of them, at any depth, is closed and closes them all otherwise.
+fn arrow_entries(doc: &Document, group: LayerId) -> Option<[Entry<String>; 2]> {
+    fn other_closed(layers: &[Layer], skip: LayerId) -> bool {
+        layers.iter().any(|l| match &l.content {
+            LayerContent::Group(g) => (l.id != skip && !g.expanded) || other_closed(&g.children, skip),
+            _ => false,
+        })
+    }
+    let LayerContent::Group(g) = &doc.layer(group)?.content else { return None };
+    let this = if g.expanded { tl!("Close This Group") } else { tl!("Open This Group") };
+    let others = if other_closed(&doc.layers, group) { tl!("Open Other Groups") } else { tl!("Close All Other Groups") };
+    Some([Entry::new(GROUP_THIS.to_string(), this.to_string()), Entry::new(GROUP_OTHERS.to_string(), others.to_string())])
+}
+
 /// The vector mask thumbnail menu's first entry: what a pick does to the mask.
 fn vector_mask_toggle_label(enabled: bool) -> &'static str {
     if enabled { tl!("Disable Vector Mask") } else { tl!("Enable Vector Mask") }
@@ -725,6 +745,10 @@ fn thumbnail_sizes() -> [(ThumbSize, &'static str); 4] {
 pub(crate) const RENAME: &str = "layersPanel:rename";
 /// The group menus' Collapse All Groups: the panel menu's, closing every group.
 pub(crate) const COLLAPSE_ALL: &str = "layersPanel:collapseAll";
+/// The arrow menu's Close (Open) This Group (#17358).
+pub(crate) const GROUP_THIS: &str = "layersPanel:groupThis";
+/// The arrow menu's Close All Other Groups (Open Other Groups) (#17358).
+pub(crate) const GROUP_OTHERS: &str = "layersPanel:groupOthers";
 /// The group menus' Layer Cleanup, always greyed: the reference greys it on every group measured and PhotoCraft
 /// has no such command.
 pub(crate) const LAYER_CLEANUP: &str = "layersPanel:layerCleanup";
@@ -975,6 +999,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             }
             return rows;
         }
+        MenuKind::Arrow(id) => arrow_entries(tree.doc(), id).map(Vec::from).unwrap_or_default(),
         MenuKind::None => Vec::new(),
     };
     entries.into_iter().map(MenuRow::from).collect()
@@ -1326,3 +1351,7 @@ mod layers_row_menu_leave_out_tests;
 #[cfg(test)]
 #[path = "../layers_clipping_base_underline_tests.rs"]
 mod layers_clipping_base_underline_tests;
+
+#[cfg(test)]
+#[path = "layers_group_arrow_menu_tests.rs"]
+mod layers_group_arrow_menu_tests;
