@@ -1265,12 +1265,13 @@ pub(crate) fn batch_check(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
 }
 
 /// Layer Comps to Files' OK (#13953): an empty Destination or one that does not exist shows its alert and keeps the
-/// dialog open with its values; nothing is written.
+/// dialog open with its values; nothing is written. The path is checked as typed, as the engine takes it; only the
+/// whitespace-only check trims.
 pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let dir = result.fields.text("dir").unwrap_or_default();
     let message = if dir.trim().is_empty() {
         tl!("Please specify destination.")
-    } else if cfg!(not(target_arch = "wasm32")) && matches!(std::path::Path::new(dir.trim()).try_exists(), Ok(false)) {
+    } else if cfg!(not(target_arch = "wasm32")) && matches!(std::path::Path::new(&dir).try_exists(), Ok(false)) {
         tl!("Destination does not exist.")
     } else {
         return Ok(());

@@ -74,3 +74,20 @@ fn a_finished_run_says_so() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     assert!(alert_text(&app).contains("Layer Comps To Files was successful."), "{}", alert_text(&app));
 }
+
+/// The folder is checked as typed, as the engine takes it: a folder that exists only without the trailing space the
+/// person typed is refused here too, rather than accepted and then refused after the dialog closes. (Windows ignores
+/// trailing spaces in a path, so this holds on Unix.)
+#[cfg(unix)]
+#[test]
+fn a_destination_is_checked_with_its_trailing_space() {
+    let (mut app, ctx) = app();
+    let parent = tempfile::tempdir().unwrap();
+    let real = parent.path().join("export");
+    std::fs::create_dir(&real).unwrap();
+    let dialog = open(&mut app, &ctx);
+    set(&mut app, &ctx, dialog, "dir", json!(format!("{} ", real.display())));
+    press_ok(&mut app, &ctx, dialog);
+    assert!(is_open(&app, dialog), "the dialog stays open");
+    assert!(alert_text(&app).contains("Destination does not exist."), "{}", alert_text(&app));
+}
