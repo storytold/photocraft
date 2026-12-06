@@ -130,3 +130,31 @@ fn a_transparent_backdrop_takes_the_gradient_colour() {
         assert_eq!(p[3], 1.0, "x {x}");
     }
 }
+
+#[test]
+fn a_locked_transparent_backdrop_keeps_a_finite_hidden_colour() {
+    // Lock Transparent Pixels keeps the alpha at 0 and still writes a colour: Divide by the gradient overflows the huge
+    // hidden one, and the stored colour must stay finite or it becomes NaN once the pixel is flattened.
+    let mut surface = Surface::new(PixelFormat::RGBA32F);
+    surface.fill_rect(Rect::new(0, 0, 800, 1), &[f32::MAX, 1.0, 1.0, 0.0]);
+    let stops = [(0.0, G2[0]), (1.0, G2[1])];
+    paint_gradient(
+        &mut surface,
+        Rect::new(0, 0, 800, 1),
+        (100.0, 0.0),
+        (700.0, 0.0),
+        GradientShape::Linear,
+        &stops,
+        false,
+        1.0,
+        FillMode::Blend(BlendMode::Divide),
+        false,
+        None,
+        true,
+    );
+    for x in [50, 400, 750] {
+        let p = surface.pixel(x, 0);
+        assert!(p.iter().all(|v| v.is_finite()), "x {x}: {p:?}");
+        assert_eq!(p[3], 0.0, "x {x}: the locked alpha stays");
+    }
+}

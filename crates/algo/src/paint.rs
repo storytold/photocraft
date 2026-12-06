@@ -324,6 +324,9 @@ fn composite_blended(b: [f32; 3], backdrop: [f32; 4], source: [f32; 4], coverage
         return backdrop;
     }
     if locked {
+        // As below, a fully transparent backdrop's hidden colour does not reach the blend: it could be huge, and `b`
+        // inf, which would stay stored in a pixel that keeps alpha 0 and turn into NaN when flattened.
+        let b = if ab <= 0.0 { [source[0], source[1], source[2]] } else { b };
         return [0, 1, 2, 3].map(|i| if i == 3 { ab } else { (1.0 - a_s) * backdrop[i] + a_s * b[i] });
     }
     let ao = a_s + ab * (1.0 - a_s);
