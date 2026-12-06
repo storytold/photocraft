@@ -5,6 +5,11 @@
 //! default button, Enter) commits the two lists with `edit.toolbar`, Cancel (Esc, the title bar's ×) leaves the toolbar
 //! as it was.
 //!
+//! Save Preset… and Load Preset… (#14624) write and read `.tbr` toolbar presets through `edit.toolbar`'s `savePreset`
+//! and `loadPreset`. A loaded preset fills both lists and the letters in the dialog only (`apply: false`); Done keeps it
+//! with its letters and Show flags, Cancel drops it. A file that can't be read gives an alert and changes nothing.
+//! Save Preset… writes the letters the dialog shows, edits included.
+//!
 //! The dialog's state is its `toolbar` and `extras` fields (lists of groups of tool names) and `restored` (Restore
 //! Defaults was pressed, so Done also turns every Show flag on), so `ui.inspect` reads it and `ui.dialog.set` changes it. The rail's "…" button and the Edit Toolbar row of its flyout open this dialog too.
 //!
@@ -70,16 +75,24 @@ const LETTER_SLOT: f32 = 30.0;
 const RESTORE_DEFAULTS: usize = 2;
 /// The footer index of Clear Tools.
 const CLEAR_TOOLS: usize = 3;
+/// The footer index of Save Preset….
+const SAVE_PRESET: usize = 4;
+/// The footer index of Load Preset….
+const LOAD_PRESET: usize = 5;
+/// The name the Save Preset… dialog suggests.
+const PRESET_NAME: &str = "Untitled.tbr";
 
 fn label(text: &str) -> Label {
     Label::from(text.to_string())
 }
 
-/// The two lists the dialog edits, each a list of groups of tool names.
+/// The two lists the dialog edits, each a list of groups of tool names, and a preset Load Preset… read (base64), whose
+/// letters and Show flags Done keeps too.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolLists {
     pub toolbar: Vec<Vec<String>>,
     pub extras: Vec<Vec<String>>,
+    pub preset: Option<String>,
     /// Restore Defaults was pressed: Done also turns the toolbar's Show flags back on, as the reference application's
     /// Restore Defaults does.
     pub restored: bool,
@@ -87,11 +100,27 @@ pub struct ToolLists {
 
 impl ToolLists {
     fn of(layout: ToolbarLayout) -> Self {
-        ToolLists { toolbar: layout.toolbar, extras: layout.extras, restored: false }
+        ToolLists { toolbar: layout.toolbar, extras: layout.extras, preset: None, restored: false }
+    }
+
+    /// The `edit.toolbar` params that make these lists (and a loaded preset) the toolbar's. The single-tool `hidden`
+    /// list is cleared, so the lists say everything (a tool it held is already in Extra Tools here). After Restore
+    /// Defaults every Show flag is on.
+    fn params(&self) -> Value {
+        let mut params = json!({"toolbar": self.toolbar, "extras": self.extras, "hidden": []});
+        if let Some(data) = &self.preset {
+            params["loadPreset"] = json!({ "data": data });
+        }
+        if self.restored {
+            for flag in ["showMore", "showColors", "showQuickMask", "showScreenMode"] {
+                params[flag] = json!(true);
+            }
+        }
+        params
     }
 
     /// Restore Defaults: the default groups and no Extra Tools (a tool the defaults leave out stays in Extra Tools, as
-    /// the layout itself places it), and at Done every Show flag on.
+    /// the layout itself places it), and at Done every Show flag on. A loaded preset is dropped with its letters.
     pub(super) fn restore_defaults(&mut self) {
         *self = ToolLists { restored: true, ..ToolLists::of(ToolbarCustomization::default().layout()) };
     }
@@ -153,19 +182,34 @@ fn shown_rows(ctx: &egui::Context, height: f32) -> u16 {
     (height / row).floor().clamp(4.0, f32::from(u16::MAX)) as u16
 }
 
+/// A preset button pressed, for the result pump to answer with a file dialog (the host shows the dialog without the
+/// app).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresetAsk {
+    Save,
+    Load,
+}
+
 /// The open Customize Toolbar dialog.
 pub(crate) struct CustomizeToolbarDialog {
     lists: ToolLists,
     rows: Rows,
     /// Each tool's letter in the dialog: the current one as of the open, then the edits.
     letters: HashMap<Tool, String>,
-    /// The letters as of the open, which Done compares with.
+    /// The letters Done compares with: the stored ones as of the open, or as a loaded preset leaves them.
     opened: HashMap<Tool, String>,
+    /// The stored letters as of the open, which Restore Defaults goes back to after a preset was loaded.
+    stored: HashMap<Tool, String>,
     /// The plain letters that commands other than tools hold, with the command's name.
     taken: HashMap<char, String>,
     editor: Option<Editor>,
-    /// A refused letter's message, which the result pump shows as an alert over the dialog.
+    /// A refused letter's or preset file's message, which the result pump shows as an alert over the dialog.
     alert: Option<String>,
+    ask: Option<PresetAsk>,
+}
+
+fn dialog_key() -> DialogId {
+    dialog_id("photocraft.customizeToolbar")
 }
 
 impl CustomizeToolbarDialog {
@@ -209,6 +253,16 @@ impl CustomizeToolbarDialog {
             let draft = self.letters.get(&tool).cloned().unwrap_or_default();
             self.editor = Some(Editor { tool, draft, focus: true });
         }
+    }
+
+    /// Restore Defaults: the default lists. A loaded preset is dropped with its letters, which go back to the stored
+    /// ones; without one, the letters edited here stay.
+    pub(super) fn restore_defaults(&mut self) {
+        if self.lists.preset.is_some() {
+            self.letters = self.stored.clone();
+            self.opened = self.stored.clone();
+        }
+        self.lists.restore_defaults();
     }
 
     fn customized(&self, lists: ToolLists) -> Customized {
@@ -765,7 +819,7 @@ impl StackDialog for CustomizeToolbarDialog {
     type Result = Customized;
 
     fn id(&self) -> DialogId {
-        dialog_id("photocraft.customizeToolbar")
+        dialog_key()
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Customized>> {
@@ -774,6 +828,8 @@ impl StackDialog for CustomizeToolbarDialog {
         let extras = [
             FooterButton::new(label(tl!("Restore Defaults")), DialogRole::Other).stays_open(true),
             FooterButton::new(label(tl!("Clear Tools")), DialogRole::Other).stays_open(true),
+            FooterButton::new(label(tl!("Save Preset…")), DialogRole::Other).stays_open(true),
+            FooterButton::new(label(tl!("Load Preset…")), DialogRole::Other).stays_open(true),
         ];
         // The lists take what the window has left after the title and help text (about 200 points), up to 440 and at
         // least 120, so the dialog fits a short window.
@@ -820,13 +876,15 @@ impl StackDialog for CustomizeToolbarDialog {
         self.handle(out);
         match shown.picked {
             Some(RESTORE_DEFAULTS) => {
-                self.lists.restore_defaults();
+                self.restore_defaults();
                 ui.ctx().request_repaint();
             }
             Some(CLEAR_TOOLS) => {
                 self.lists.clear_tools();
                 ui.ctx().request_repaint();
             }
+            Some(SAVE_PRESET) => self.ask = Some(PresetAsk::Save),
+            Some(LOAD_PRESET) => self.ask = Some(PresetAsk::Load),
             _ => {}
         }
         match (shown.accepted, shown.closed) {
@@ -887,14 +945,25 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> DialogId {
         .filter_map(|tool| crate::tool_shortcuts::shortcut(app, tool).filter(|letter| !letter.is_empty()).map(|letter| (tool, letter)))
         .collect();
     let taken = taken_letters(app);
-    let dialog = CustomizeToolbarDialog { lists, rows: Arc::new(rows), opened: letters.clone(), letters, taken, editor: None, alert: None };
+    let dialog = CustomizeToolbarDialog {
+        lists,
+        rows: Arc::new(rows),
+        opened: letters.clone(),
+        stored: letters.clone(),
+        letters,
+        taken,
+        editor: None,
+        alert: None,
+        ask: None,
+    };
     app.framework.dialogs.open(dialog)
 }
 
-/// The dialog's result pump (a `TAKERS` row). A refused letter's alert opens over the dialog. Done makes the two lists
-/// the toolbar's layout, and after Restore Defaults turns every Show flag on; the single-tool `hidden` list is cleared,
-/// so the lists say everything (a tool it held is already in Extra Tools here). The changed letters go through
-/// `edit.keyboardShortcuts`; a letter back at the tool's default drops the override, so the tool keeps its group's Shift cycling. No history state.
+/// The dialog's result pump (a `TAKERS` row). A refused letter's alert opens over the dialog, and a preset button asks
+/// for its file. Done makes the two lists (and a loaded preset's letters and Show flags) the toolbar's, and after
+/// Restore Defaults turns every Show flag on; the single-tool `hidden` list is cleared, so the lists say everything (a
+/// tool it held is already in Extra Tools here). The letters changed in the dialog go through `edit.keyboardShortcuts`;
+/// a letter back at the tool's default drops the override, so the tool keeps its group's Shift cycling. No history state.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some(dialog) = app.framework.dialogs.get_mut::<CustomizeToolbarDialog>()
         && let Some(message) = dialog.alert.take()
@@ -902,15 +971,30 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         let parent = dialog.id();
         app.framework.dialogs.open_child(HostedAlert::new(Alert::new(tl!(TITLE), message)), parent);
     }
+    let ask = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()).and_then(|dialog| dialog.ask.take());
+    let asked = match ask {
+        Some(PresetAsk::Save) => app.pick_save(PRESET_NAME, |app, path| save_preset(app, &path)),
+        // The file usually comes after this pump returns, when an error would only reach the status bar: a refused
+        // file waits as the dialog's alert instead.
+        Some(PresetAsk::Load) => app.pick_file_bytes_filtered(&["tbr"], |app, _name, bytes| {
+            load_preset(app, &bytes).or_else(|error| match app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()) {
+                Some(dialog) => {
+                    dialog.alert = Some(error);
+                    Ok(Value::Null)
+                }
+                None => Err(error),
+            })
+        }),
+        None => Ok(Value::Null),
+    };
+    if let Err(error) = asked
+        && error != crate::file_dialog::CANCELLED
+    {
+        crate::dialogs::alerts::alert(app, error);
+    }
     while let Some(result) = app.framework.dialogs.take::<CustomizeToolbarDialog>() {
         let DialogResult::Ok(Customized { lists, letters }) = result else { continue };
-        let mut params = json!({"toolbar": lists.toolbar, "extras": lists.extras, "hidden": []});
-        if lists.restored {
-            for flag in ["showMore", "showColors", "showQuickMask", "showScreenMode"] {
-                params[flag] = json!(true);
-            }
-        }
-        let mut done = app.run("edit.toolbar", params).map(|_| ());
+        let mut done = app.run("edit.toolbar", lists.params()).map(|_| ());
         if done.is_ok() && !letters.is_empty() {
             // A command other than a tool may have taken a letter while the dialog was open (a shortcut set over the
             // control channel): the letter is refused now, with the same alert as at the edit, and the write takes no
@@ -943,9 +1027,60 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
 }
 
+/// Save Preset…: writes what the open dialog shows (its lists, its letters, and a loaded preset's Show flags) to `path`
+/// as a `.tbr`, keeping nothing (`apply: false`). The dialog stays open.
+pub(super) fn save_preset(app: &mut PhotocraftApp, path: &str) -> Result<Value, String> {
+    let dialog = app.framework.dialogs.get_by_id::<CustomizeToolbarDialog>(dialog_key()).ok_or("the Customize Toolbar dialog closed")?;
+    let mut params = dialog.lists.params();
+    params["apply"] = json!(false);
+    params["savePreset"] = json!(true);
+    // A `.tbr` holds only the letters A-Z: a tool on another key (F2) is left out, so it is saved without a letter.
+    let letter = |tool| dialog.letters.get(&tool).map_or("", String::as_str);
+    let letters: serde_json::Map<String, Value> = Tool::ALL
+        .into_iter()
+        .filter(|&tool| matches!(letter(tool).as_bytes(), [] | [b'A'..=b'Z' | b'a'..=b'z']))
+        .map(|tool| (tool.id().to_string(), json!(letter(tool))))
+        .collect();
+    params["letters"] = Value::Object(letters);
+    let reply = app.run("edit.toolbar", params)?;
+    let bytes = reply["preset"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the toolbar command returned no preset")?;
+    let write = app.services.write.as_mut().ok_or("no writer configured")?;
+    write(path, &bytes)?;
+    Ok(json!({ "path": path }))
+}
+
+/// Load Preset…: reads a `.tbr` into the open dialog (both lists and its tools' letters), keeping nothing until Done
+/// (`apply: false`). A file `edit.toolbar` refuses changes nothing in the dialog. An open letter edit ends without
+/// committing; letters edited in the dialog on tools the preset doesn't name stay.
+pub(super) fn load_preset(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value, String> {
+    let data = photocraft_engine::paint::tile::b64_encode(bytes);
+    let reply = app.run("edit.toolbar", json!({"loadPreset": {"data": data}, "apply": false}))?;
+    let groups = |key: &str| serde_json::from_value::<Vec<Vec<String>>>(reply[key].clone()).map_err(|e| e.to_string());
+    let lists = ToolLists { toolbar: groups("toolbar")?, extras: groups("extras")?, preset: Some(data), restored: false };
+    let dialog = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()).ok_or("the Customize Toolbar dialog closed")?;
+    // Done stores the preset's letters with the lists, so they are the letters its own letter edits compare with.
+    for (name, loaded) in reply["letters"].as_object().into_iter().flatten() {
+        let (Some(tool), Some(loaded)) = (Tool::from_name(name), loaded.as_str()) else { continue };
+        for letters in [&mut dialog.letters, &mut dialog.opened] {
+            if loaded.is_empty() {
+                letters.remove(&tool);
+            } else {
+                letters.insert(tool, loaded.to_string());
+            }
+        }
+    }
+    dialog.editor = None;
+    dialog.lists = lists;
+    Ok(Value::Null)
+}
+
 #[cfg(test)]
 #[path = "../../customize_toolbar_dialog_tests.rs"]
 mod customize_toolbar_dialog_tests;
+
+#[cfg(test)]
+#[path = "../../customize_toolbar_presets_tests.rs"]
+mod customize_toolbar_presets_tests;
 
 #[cfg(test)]
 #[path = "../../customize_toolbar_drag_drop_tests.rs"]

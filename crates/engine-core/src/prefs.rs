@@ -594,6 +594,7 @@ pub mod save_formats;
 mod saved;
 mod shortcuts;
 mod store;
+mod toolbar_presets;
 mod validate;
 
 pub use cmds::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, specs};
