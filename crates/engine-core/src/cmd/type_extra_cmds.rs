@@ -1033,8 +1033,9 @@ fn resolve_missing(s: &mut Session, p: &Value) -> Result<Value> {
         Some(m) => replace_fonts(s, &m.clone(), false),
         None => {
             let missing = missing_fonts(&s.active().ok_or(EngineError::NoDocument)?.doc);
-            // Nothing missing answers like the map form does: nothing was replaced (#18323).
-            if missing.is_empty() { Ok(json!({"missing": missing, "replaced": 0})) } else { Ok(json!({"missing": missing})) }
+            // The query form never replaces, so the reply always carries `replaced: 0` and its shape
+            // does not depend on the document contents (#18323).
+            Ok(json!({"missing": missing, "replaced": 0}))
         }
     }
 }

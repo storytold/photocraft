@@ -71,9 +71,26 @@ fn documents_with_text_layers_keep_their_behaviour() {
         assert!(missing.is_enabled(cmd), "{cmd}");
     }
     let states = history(&missing).0;
-    assert_eq!(missing.execute("type.resolveMissingFonts", json!({})).unwrap(), json!({"missing": [MISSING]}));
+    assert_eq!(missing.execute("type.resolveMissingFonts", json!({})).unwrap(), json!({"missing": [MISSING], "replaced": 0}));
     assert_eq!(history(&missing).0, states);
     let out = missing.execute("type.replaceAllMissingFonts", json!({})).unwrap();
     assert_eq!((&out["missing"], &out["replaced"]), (&json!([MISSING]), &json!(1)));
     assert_eq!(history(&missing), (states + 1, Some("Replace All Missing Fonts".into())));
+}
+
+#[test]
+fn resolve_missing_fonts_query_reply_has_one_shape_whatever_the_document() {
+    let keys = |s: &mut Session| {
+        let r = s.execute("type.resolveMissingFonts", json!({})).unwrap();
+        let mut k: Vec<String> = r.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    let mut none_missing = crate::session();
+    none_missing.execute("file.new", json!({"width": 300, "height": 120})).unwrap();
+    let mut some_missing = crate::session();
+    some_missing.execute("file.new", json!({"width": 300, "height": 120})).unwrap();
+    some_missing.execute("type.create", json!({"x": 20, "y": 70, "text": "Ab", "size": 36})).unwrap();
+    some_missing.execute("type.setStyle", json!({"font": MISSING})).unwrap();
+    assert_eq!(keys(&mut none_missing), keys(&mut some_missing));
 }
