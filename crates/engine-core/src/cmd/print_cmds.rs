@@ -1299,6 +1299,16 @@ fn native_rgb_compatible(page: &PrintPage, handling: &str) -> bool {
         && page.label.as_deref().is_none_or(str::is_empty)
 }
 
+/// The `run_params` hook: the journal (recorded actions, Batch) keeps a print without the label text the dialog
+/// passed. That is the title of the document printed then; played on another document, the label is its own.
+pub(crate) fn journal_params(_: &Session, id: &str, p: &mut Value) {
+    if id == "file.print"
+        && let Some(o) = p.as_object_mut()
+    {
+        o.remove("labelText");
+    }
+}
+
 /// Where the settings of the last print are kept in Preferences' remembered dialog settings.
 pub const REMEMBERED: &str = "file.print";
 

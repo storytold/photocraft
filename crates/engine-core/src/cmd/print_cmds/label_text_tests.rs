@@ -72,6 +72,16 @@ fn labels_off_prints_no_label() {
 }
 
 #[test]
+fn the_journal_keeps_the_print_without_the_title_so_another_document_is_labelled_with_its_own() {
+    let mut s = session(true);
+    printed(&mut s, json!({"labels": true, "labelText": "first document title"}));
+    let (id, params) = s.journal.last().unwrap();
+    assert_eq!(id, "file.print");
+    assert!(params.get("labelText").is_none(), "{params}");
+    assert_eq!(params["labels"], json!(true));
+}
+
+#[test]
 fn a_later_print_of_another_document_does_not_reuse_the_earlier_title() {
     let mut s = session(true);
     printed(&mut s, json!({"labels": true, "labelText": "first document title"}));
