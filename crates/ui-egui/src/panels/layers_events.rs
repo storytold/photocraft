@@ -194,14 +194,11 @@ fn map_event(app: &mut PhotocraftApp, ctx: &egui::Context, event: LayersEvent<La
             let Some(id) = single else { return };
             let Some(l) = layer(&id) else { return };
             target_on_click(app, l, active == Some(id), select.part, actions);
-            // A pointer click on an artboard's own row with the Move tool current arms the switch to the
-            // Artboard tool, as in the reference application (#19671). The panel gives a row click its
-            // thumbnail part; a key, a right-click's select and a filter-driven select leave `part` None,
-            // and a sub-row names its `row`, so none of them arm it. run_actions carries the switch out only
-            // once the select has actually landed.
-            let row_click = select.row.is_none() && matches!(select.part, Some(LayerPart::Pixels));
-            if row_click && l.artboard().is_some() && crate::tool_memory::selected(app) == crate::state::Tool::Move {
-                actions.push(("ui.artboardToolFromRowClick".into(), json!({"layer": id.0})));
+            // A row click on an artboard with the Move tool current makes the Artboard tool current, as in the
+            // reference application (#19671). Every other tool, a layer or group row, a multi-row selection and a
+            // `layer.select` run by a command keep the tool.
+            if l.artboard().is_some() && app.ui.tool == crate::state::Tool::Move {
+                crate::tool_memory::select(app, crate::state::Tool::Artboard);
             }
         }
         LayersEvent::Toggle(toggle) => toggle_actions(&doc, toggle, actions),
@@ -693,15 +690,6 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             if let Err(e) = crate::panel_docking::show_panel(app, "properties", Some(true)) {
                 app.ui.status = e;
                 app.ui.status_error = true;
-            }
-            continue;
-        }
-        if id == "ui.artboardToolFromRowClick" {
-            // The row click armed this switch; carry it out only if the select above actually landed on that
-            // layer, and the tool is still Move (a refused Type-session select leaves the board unselected).
-            let landed = p.get("layer").and_then(Value::as_u64).is_some_and(|id| app.session.active().is_some_and(|st| st.active_layer == Some(LayerId(id))));
-            if landed && crate::tool_memory::selected(app) == crate::state::Tool::Move {
-                crate::tool_memory::select(app, crate::state::Tool::Artboard);
             }
             continue;
         }
