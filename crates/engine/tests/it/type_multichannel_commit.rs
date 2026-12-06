@@ -120,6 +120,13 @@ fn an_existing_selection_clips_the_fill_and_is_replaced() {
     assert!(printed.iter().any(|v| *v > 0.0), "inside it the glyphs print");
 }
 
+/// A paragraph type layer in `s`, for the refusal of `fillInks` on it.
+fn paragraph_in(s: &mut Session) -> u64 {
+    let mut boxed = typed();
+    boxed["box"] = json!([20.0, 20.0, 180.0, 80.0]);
+    tool_layer(s, boxed)
+}
+
 #[test]
 fn unmeasured_cases_keep_their_type_layer() {
     // 16-bit Multichannel.
@@ -136,8 +143,18 @@ fn unmeasured_cases_keep_their_type_layer() {
     assert!(!commits_as_ink_fill(s.active().unwrap(), LayerId(paragraph)), "paragraph text keeps its type layer");
     let mut vertical = typed();
     vertical["orientation"] = json!("vertical");
+    // A fresh session: the paragraph layer above would also block the ink fill, hiding the orientation check.
+    let mut s = multichannel(8);
     let v = tool_layer(&mut s, vertical);
     assert!(!commits_as_ink_fill(s.active().unwrap(), LayerId(v)), "vertical text keeps its type layer");
+    // The command itself refuses them too, before anything changes.
+    let before = inks(&s);
+    assert!(s.execute("type.createSelection", json!({"layer": v, "removeLayer": true, "fillInks": true})).is_err());
+    assert_eq!(inks(&s), before, "no ink was printed");
+    assert_eq!(text_layers(&s), 1, "the type layer stays");
+    let mut sp = multichannel(8);
+    let p = paragraph_in(&mut sp);
+    assert!(sp.execute("type.createSelection", json!({"layer": p, "removeLayer": true, "fillInks": true})).is_err());
 
     // A plain RGB document has no inks to print.
     let mut rgb = Session::new();

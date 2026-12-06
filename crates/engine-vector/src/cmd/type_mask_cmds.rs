@@ -7,7 +7,7 @@
 //! layer behind. Scripts can skip the layer and pass `type.create`'s keys directly.
 
 use photocraft_algo::selection::{self as sel, SelectionMode};
-use photocraft_doc::text::AntiAlias;
+use photocraft_doc::text::{AntiAlias, Orientation, TextShape};
 use photocraft_doc::{Document, LayerContent, TextLayer};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
@@ -104,6 +104,11 @@ fn create_selection(s: &mut Session, p: &Value) -> Result<Value> {
         },
         None => crate::type_cmds::new_text_layer(s, p, CMD)?,
     };
+    // Only horizontal point text prints into the inks (the Type tool checks `commits_as_ink_fill`); paragraph and
+    // vertical text keep today's behaviour, so a direct call is refused before anything changes.
+    if fill_inks && !(matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal) {
+        return Err(bad("fillInks needs horizontal point text"));
+    }
     if let Some(aa) = aa {
         t.antialias = aa;
     }
@@ -154,7 +159,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Type Mask",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillInks":bool=false (an 8-bit Multichannel document: also print the glyphs as 100 % ink into the active channels, through the earlier selection),…without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
+        params: r##"{"layer":id|name? (a type layer whose glyphs become the selection),"removeLayer":bool=false (delete that layer in the same step: the Type Mask tools' temporary text),"operation":"new|add|subtract|intersect"="new","antialias":"none|sharp|crisp|strong|smooth"?,"fillInks":bool=false (an 8-bit Multichannel document: also print the glyphs as 100 % ink into the active channels, through the earlier selection; horizontal point text only, else an error),…without "layer", type.create's keys: "text","x","y" or "box","orientation","font","size","align",…}"##,
         enabled: has_doc,
         journal: true,
         run: create_selection,
