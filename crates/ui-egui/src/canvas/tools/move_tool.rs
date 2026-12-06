@@ -623,6 +623,18 @@ impl CanvasTool for MoveRun<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        // A handed-over press released away from where it was pressed moved in the pass that handed it over (the
+        // other tool took that move): it is a drag from the press to here, which the run below ends.
+        let moved_away = self.state.pending_drag.as_ref().is_some_and(|pending| {
+            !pending.resets_rotation
+                && cx.space().is_some_and(|space| {
+                    let at = space.view.to_doc(pointer.pos);
+                    (at.x - pending.at[0]).abs() > 0.0 || (at.y - pending.at[1]).abs() > 0.0
+                })
+        });
+        if moved_away {
+            self.drag(pointer, cx);
+        }
         if let Some(pending) = self.state.pending_drag.take() {
             // Rotate View's double-click still resets the view; a press another tool handed over does not.
             if pending.resets_rotation

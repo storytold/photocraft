@@ -151,3 +151,16 @@ fn a_small_move_after_the_hand_over_moves_the_selected_pixels() {
     let offset = photocraft_engine::float_cmds::floating(app.session.active().unwrap()).map(|f| f.offset);
     assert!(offset.is_some_and(|(dx, _)| dx > 0), "the selected pixels float moved right: {offset:?}");
 }
+
+#[test]
+fn a_visible_fill_layer_is_content_across_the_board() {
+    let (mut app, board) = board();
+    app.session.execute("layer.newFillLayer.solidColor", json!({"color": "#2040c0"})).unwrap();
+    app.session.execute("layer.select", json!({"layer": board.0})).unwrap();
+    let before = rect(&app, board);
+    // Off the square, where only the fill is: still the board's content.
+    drag(&mut app, [330.0, 330.0], [350.0, 340.0], |_| {});
+    assert_eq!(app.ui.tool, Tool::Artboard, "a press on the fill is a press on content, no hand-over");
+    let after = rect(&app, board);
+    assert!(after.x0 > before.x0 && after.y0 > before.y0, "the board moved: {before:?} -> {after:?}");
+}

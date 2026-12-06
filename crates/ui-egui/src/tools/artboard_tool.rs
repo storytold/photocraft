@@ -24,7 +24,7 @@ use craft::ui::canvas::ToolHostResponse;
 use craft::ui::contract::Show as _;
 
 use craft::ui::runtime::commands::CommandState;
-use photocraft_doc::{ArtboardBackground, Layer, LayerId};
+use photocraft_doc::{ArtboardBackground, Layer, LayerContent, LayerId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -149,10 +149,11 @@ pub(crate) fn items(app: &PhotocraftApp) -> Boards {
 }
 
 /// Where board `id` has content: the whole bounds of each visible layer in it, whatever a pixel selection holds of it,
-/// a group by its layers, in document pixels. A press there moves the board; a press on the rest of the board goes to
-/// the Move tool.
+/// a group by its layers, in document pixels; a Fill layer without bounds of its own (no mask) fills the whole board. A
+/// press there moves the board; a press on the rest of the board goes to the Move tool.
 fn content_rects(doc: &photocraft_doc::Document, id: LayerId) -> Vec<DocRect> {
     let mut out = Vec::new();
+    let board = doc.layer(id).and_then(Layer::artboard).map(|a| a.rect);
     let mut stack: Vec<&Layer> = doc.layer(id).and_then(Layer::children).unwrap_or_default().iter().collect();
     while let Some(layer) = stack.pop() {
         if !layer.visible {
@@ -162,6 +163,8 @@ fn content_rects(doc: &photocraft_doc::Document, id: LayerId) -> Vec<DocRect> {
             stack.extend(children);
         } else if let Some([x0, y0, x1, y1]) = photocraft_engine::snap::target_rect_of(doc, layer) {
             out.push(DocRect::new(x0, y0, x1, y1));
+        } else if let (LayerContent::Fill(_), Some(r)) = (&layer.content, board) {
+            out.push(DocRect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)));
         }
     }
     out
