@@ -334,9 +334,9 @@ fn transform_menu_keeps_the_requested_mode_when_a_large_preview_finishes() {
         })
         .unwrap();
 
-    // The bounds trigger the worker. Only two tiles hold pixels, and the preview is small.
+    // The bounds trigger the worker with two painted tiles. Egui's font atlas needs a width of at least 1024.
     let ctx = app.ctx().clone();
-    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(128), ..Default::default() }, |_| {});
+    let mut out = ctx.run_ui(egui::RawInput { max_texture_side: Some(1024), ..Default::default() }, |_| {});
     out.textures_delta.clear();
     app.background_jobs = true;
     crate::menus::invoke(&mut app, &ctx, "edit.transform.skew", json!({})).unwrap();
