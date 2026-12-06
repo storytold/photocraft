@@ -355,6 +355,27 @@ impl Stylus {
         sp
     }
 
+    /// The one point of a Mixer Brush sample (Alt-click) at `at`: the pen's pressure, tilt and
+    /// rotation with the same pressure and tilt provenance the painting path writes, so a mouse
+    /// or a pen without tilt samples the footprint it would paint with.
+    pub(crate) fn sample_point(&self, at: [f64; 2]) -> Vec<f64> {
+        let pen = self.sample();
+        let present = pen.is_some();
+        let tilt_present = present && self.tilt_seen;
+        let pen = pen.unwrap_or_default();
+        let mut v = vec![at[0], at[1], f64::from(self.pressure()), f64::from(pen.tilt_x), f64::from(pen.tilt_y), f64::from(pen.rotation)];
+        let implied = present || pen.tilt_x != 0.0 || pen.tilt_y != 0.0;
+        let tilt_marker = tilt_present != implied;
+        if !present || tilt_marker {
+            // Time 0 and wheel 1, then the markers: pressure at index 8, tilt at index 9.
+            v.extend([0.0, 1.0, if present { 1.0 } else { 0.0 }]);
+            if tilt_marker {
+                v.push(if tilt_present { 1.0 } else { 0.0 });
+            }
+        }
+        v
+    }
+
     /// Stroke points for `paint.stroke`: `[x, y, pressure]`, extended with
     /// `tiltX, tiltY, rotation` when the drag carried any tilt or rotation, and with `timeMs`
     /// (from the drag's first point) when its points carry times. Mouse samples also carry
