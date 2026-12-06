@@ -45,40 +45,37 @@ fn control(h: &mut H, method: &str, params: Value) -> Value {
 }
 
 #[test]
-fn forward_and_reverse_toolbar_entries_wait_and_cancel_preserves_the_previous_mode() {
-    for (initial, mods) in [(ScreenMode::FullScreenWithMenuBar, Modifiers::NONE), (ScreenMode::Standard, Modifiers::SHIFT)] {
-        let mut h = app_harness(app(initial, false));
-        let document = h.state().session.active().unwrap().doc.clone();
-        let steps = h.state().session.active().unwrap().history.past_len();
-        click(&mut h, mods);
-        pending(&h);
-        assert_eq!(h.state().ui.view.screen_mode, initial, "no transient Full Screen mode before confirmation");
-        assert!(h.query_by_label("Enter Full Screen").is_some());
-        assert!(h.query_by_label("Cancel").is_some());
-        h.get_by_label("Cancel").click();
-        h.run_steps(5);
-        assert!(h.state().framework.dialogs.is_empty());
-        assert_eq!(h.state().ui.view.screen_mode, initial);
-        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
-        assert!(Arc::ptr_eq(&document, &h.state().session.active().unwrap().doc));
-    }
+fn forward_toolbar_entry_waits_and_cancel_preserves_the_previous_mode() {
+    let initial = ScreenMode::FullScreenWithMenuBar;
+    let mut h = app_harness(app(initial, false));
+    let document = h.state().session.active().unwrap().doc.clone();
+    let steps = h.state().session.active().unwrap().history.past_len();
+    click(&mut h, Modifiers::NONE);
+    pending(&h);
+    assert_eq!(h.state().ui.view.screen_mode, initial, "no transient Full Screen mode before confirmation");
+    assert!(h.query_by_label("Enter Full Screen").is_some());
+    assert!(h.query_by_label("Cancel").is_some());
+    h.get_by_label("Cancel").click();
+    h.run_steps(5);
+    assert!(h.state().framework.dialogs.is_empty());
+    assert_eq!(h.state().ui.view.screen_mode, initial);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+    assert!(Arc::ptr_eq(&document, &h.state().session.active().unwrap().doc));
 }
 
 #[test]
-fn confirming_either_toolbar_edge_enters_once_without_document_history() {
-    for (initial, mods) in [(ScreenMode::FullScreenWithMenuBar, Modifiers::NONE), (ScreenMode::Standard, Modifiers::SHIFT)] {
-        let mut h = app_harness(app(initial, false));
-        let steps = h.state().session.active().unwrap().history.past_len();
-        click(&mut h, mods);
-        pending(&h);
-        h.get_by_label("Enter Full Screen").click();
-        h.run_steps(6);
-        assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
-        assert!(h.state().framework.dialogs.is_empty());
-        h.run_steps(6);
-        assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen, "the original cycle command was consumed, not replayed");
-        assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
-    }
+fn confirming_the_forward_toolbar_entry_enters_once_without_document_history() {
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
+    let steps = h.state().session.active().unwrap().history.past_len();
+    click(&mut h, Modifiers::NONE);
+    pending(&h);
+    h.get_by_label("Enter Full Screen").click();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    assert!(h.state().framework.dialogs.is_empty());
+    h.run_steps(6);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen, "the original cycle command was consumed, not replayed");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
 }
 
 #[test]
@@ -101,12 +98,11 @@ fn accessibility_activation_and_control_answers_use_the_same_pending_mode() {
 
 #[test]
 fn suppressed_notice_keeps_native_cycles_and_reset_restores_it() {
-    for (initial, mods) in [(ScreenMode::FullScreenWithMenuBar, Modifiers::NONE), (ScreenMode::Standard, Modifiers::SHIFT)] {
-        let mut h = app_harness(app(initial, true));
-        click(&mut h, mods);
-        assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
-        assert!(h.state().framework.dialogs.is_empty());
-    }
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, true));
+    click(&mut h, Modifiers::NONE);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    assert!(h.state().framework.dialogs.is_empty());
+
     let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, true));
     h.state_mut().run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
     click(&mut h, Modifiers::NONE);
@@ -138,15 +134,11 @@ fn only_confirmed_dont_show_again_suppresses_later_toolbar_notices() {
 
 #[test]
 fn other_toolbar_edges_keyboard_and_menu_keep_their_existing_routes() {
-    for (initial, mods, expected) in [
-        (ScreenMode::Standard, Modifiers::NONE, ScreenMode::FullScreenWithMenuBar),
-        (ScreenMode::FullScreenWithMenuBar, Modifiers::SHIFT, ScreenMode::Standard),
-    ] {
-        let mut h = app_harness(app(initial, false));
-        click(&mut h, mods);
-        assert_eq!(h.state().ui.view.screen_mode, expected);
-        assert!(h.state().framework.dialogs.is_empty());
-    }
+    let mut h = app_harness(app(ScreenMode::Standard, false));
+    click(&mut h, Modifiers::NONE);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+    assert!(h.state().framework.dialogs.is_empty());
+
     let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
     tap(&mut h, Key::F, Modifiers::NONE);
     assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);

@@ -15,13 +15,13 @@ pub(crate) struct PendingFullScreen {
 
 /// A taking-only subset: it registers no commands and leaves explicit modes and the other cycle edge in the shell queue.
 #[derive(Clone, Copy)]
-struct EnteringCycle<const BACK: bool>(ScreenModeCommands);
+struct EnteringCycle(ScreenModeCommands);
 
-impl<const BACK: bool> CommandSet for EnteringCycle<BACK> {
+impl CommandSet for EnteringCycle {
     const SCOPE: CommandScope = ScreenModeCommands::SCOPE;
     fn from_ref(command: &CommandRef) -> Option<Self> {
         let command = ScreenModeCommands::from_ref(command)?;
-        (command == if BACK { ScreenModeCommands::CycleBack } else { ScreenModeCommands::Cycle }).then_some(Self(command))
+        (command == ScreenModeCommands::Cycle).then_some(Self(command))
     }
     fn id(self) -> &'static str {
         self.0.id()
@@ -51,8 +51,7 @@ pub(crate) fn after_button(app: &mut PhotocraftApp, ui: &egui::Ui, button: egui:
     }
     let chain = Env::of(ui).view().command_chain().clone();
     let command = match app.ui.view.screen_mode {
-        ScreenMode::Standard => commands::take_around::<EnteringCycle<true>>(ui.ctx(), button, &chain).map(|(_, fired)| fired),
-        ScreenMode::FullScreenWithMenuBar => commands::take_around::<EnteringCycle<false>>(ui.ctx(), button, &chain).map(|(_, fired)| fired),
+        ScreenMode::FullScreenWithMenuBar => commands::take_around::<EnteringCycle>(ui.ctx(), button, &chain).map(|(_, fired)| fired),
         _ => None,
     };
     let Some(fired) = command else { return };
