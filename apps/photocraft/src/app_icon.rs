@@ -205,10 +205,12 @@ mod tests {
         xml.match_indices(&open).map(|(i, _)| &xml[i..i + xml[i..].find('>').unwrap()]).collect()
     }
 
-    /// ICE50 (#248): advertised shortcut icons are cached under their `<Icon Id>`; without the
-    /// target's extension the shell shows a blank page on the Start Menu and the taskbar.
+    /// Icons are cached under their `<Icon Id>`; without an extension the shell shows a blank page
+    /// (#248). Shortcuts are plain links to the exe with its embedded icon: an advertised one, or one
+    /// with an `<Icon>`, lives on `%WINDIR%\Installer\{ProductCode}`, and every update is a major
+    /// upgrade with a new ProductCode, so a desktop or taskbar copy stopped opening after an update.
     #[test]
-    fn msi_shortcut_icons_keep_the_exe_extension() {
+    fn msi_shortcuts_survive_updates_and_icons_keep_their_extension() {
         let icons: Vec<&str> = elements(WXS, "Icon").iter().filter_map(|e| attr(e, "Id")).collect();
         assert!(!icons.is_empty());
         for id in &icons {
@@ -217,12 +219,8 @@ mod tests {
         let shortcuts = elements(WXS, "Shortcut");
         assert!(!shortcuts.is_empty());
         for s in shortcuts {
-            let icon = attr(s, "Icon").expect("shortcuts name their icon");
-            assert!(icons.contains(&icon), "shortcut icon {icon} isn't an <Icon>");
-            if attr(s, "Advertise") == Some("yes") {
-                // Every shortcut in the MSI targets photocraft.exe.
-                assert!(icon.ends_with(".exe"), "advertised shortcut icon {icon} must end in .exe like its target (ICE50)");
-            }
+            assert_ne!(attr(s, "Advertise"), Some("yes"), "an advertised shortcut stops working after an update: {s}");
+            assert_eq!(attr(s, "Icon"), None, "a shortcut uses the exe's embedded icon, not an <Icon>: {s}");
         }
         let arp = WXS.split("Id=\"ARPPRODUCTICON\" Value=\"").nth(1).and_then(|r| r.split('"').next()).expect("ARPPRODUCTICON");
         assert!(icons.contains(&arp), "ARPPRODUCTICON {arp} isn't an <Icon>");
