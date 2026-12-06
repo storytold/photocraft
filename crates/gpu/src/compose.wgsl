@@ -1327,7 +1327,8 @@ fn fs_fxstroke(in: VOut) -> @location(0) vec4<f32> {
         // Pixel layers: the stroke shows beneath only through the part the shape leaves
         // (`effects.rs`): (1 - a) / (1 - layer alpha), none beneath a fully covered pixel.
         if (vector) {
-            k = 0.0;
+            // effects.rs: an unfilled shape's edge pixel lets the stroke through its uncovered part.
+            k = k * outline_share(a, a);
         } else {
             k = k * outline_share(a, lay_a);
         }
