@@ -87,7 +87,7 @@ fn four_and_five_documents_keep_four_up_and_six_up_enabled() {
     for n in [4usize, 5] {
         let (mut app, ctx) = documents(n);
         let rows = menu_rows(&mut app, &ctx);
-        enabled(&rows, &FOUR_AND_SIX_UP, "{n} documents (not measured, kept as today)");
+        enabled(&rows, &FOUR_AND_SIX_UP, &format!("{n} documents (not measured, kept as today)"));
     }
 }
 
@@ -151,11 +151,15 @@ fn only_the_arrange_rows_react_to_the_window_state() {
     let floating = menu_rows(&mut app, &ctx);
     for (id, state) in &floating {
         let Some((_, before)) = tabbed.iter().find(|(row_id, _)| row_id == id) else {
-            panic!("{id} disappears from the menu when the documents float");
+            panic!("{id} appears in the menu only when the documents float");
         };
         if state != before {
             assert!(id.starts_with("window.arrange."), "{id} greys or comes up because the windows changed: {before} -> {state}");
         }
+    }
+    // The other direction: a row the tabbed menu had must not vanish while the documents float.
+    for (id, _) in &tabbed {
+        floating.iter().find(|(row_id, _)| row_id == id).unwrap_or_else(|| panic!("{id} disappears from the menu when the documents float"));
     }
     crate::menus::invoke(&mut app, &ctx, "window.arrange.consolidateAllToTabs", json!({})).unwrap();
     let back = menu_rows(&mut app, &ctx);
