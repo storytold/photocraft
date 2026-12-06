@@ -362,7 +362,8 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     clear_off_on_background(app, tool);
     // Clear mode (`~` held, or chosen in the options bar) erases with the tool's own brush.
     let clear = clears(app, tool);
-    let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || clear;
+    // The engine resolves a stored Pencil Clear against the target. Held Clear is explicit erase.
+    let erase = secondary == SecondaryUse::Erase || tool == Tool::Eraser || (clear && (tool != Tool::Pencil || app.held_erase));
     // A 1 px pencil line depends on the pixels, not where inside the pixel the click landed
     // (#4071). Snap both ends of the stroke to the aliased tip's grid.
     let (x, y) = snap_aliased_tip(app, tool, at[0], at[1]);
