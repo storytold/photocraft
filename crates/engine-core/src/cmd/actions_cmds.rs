@@ -1258,7 +1258,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Record Action",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str? (new action, default "Action N"),"set":name? (the set it goes in, as New Action records into the selected set)} or {"action":name|index} (append) → {action, index}"##,
+            params: r##"{"name":str|null? (new action, default "Action N"),"set":name|null? (set for a new action),"action":name|index? (append by name or zero-based index)} → {action, index}"##,
             enabled: always,
             run: record,
             journal: false,
