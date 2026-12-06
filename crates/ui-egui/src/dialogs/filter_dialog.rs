@@ -383,6 +383,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     options.retain(|(id, _)| allowed.contains(id));
                 }
             }
+            // Find What / Change To stop at 255 characters (#18269).
+            if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
+                p = p.max_chars(255);
+            }
             // Never retain document ids, free-form paths or raw JSON in the remembered values.
             if matches!(p.kind, ParamKind::Text { .. }) {
                 p = p.not_remembered();
@@ -473,6 +477,7 @@ pub(crate) fn custom_shape_preview_row(app: &PhotocraftApp, spec: Option<&str>) 
         let render = || image.as_ref().clone();
         Picture::new(tl!("Shape preview"), key, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
     })
+    .full_width()
     .beside_next()
     .not_remembered()
 }
@@ -696,13 +701,21 @@ fn builder(
 ) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let key = command.to_owned();
     let canvas = app.session.active_index().map(|idx| crate::canvas::document_display::CanvasHost::primary(app, idx).canvas_id());
+    // The rows with the installed profiles listed at open, and the Profiles folder change they list. This runs every
+    // frame, so the folder is scanned again only after Load… (or another import) changed it.
+    let listed = std::sync::Mutex::new((photocraft_engine::installed_profiles::changes(), params));
     move |fields: &mut DialogFields| {
-        let mut params = params.clone();
-        // Assign Profile is filtered for the active document at open. A generic refresh would
-        // restore installed profiles from other colour spaces; reopen it to refresh its list.
-        if key != "edit.assignProfile" {
-            rows::refresh_installed(&key, &mut params);
-        }
+        let params = {
+            let mut listed = listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changes = photocraft_engine::installed_profiles::changes();
+            // Assign Profile is filtered for the active document at open. A generic refresh would
+            // restore installed profiles from other colour spaces; reopen it to refresh its list.
+            if listed.0 != changes && key != "edit.assignProfile" {
+                listed.0 = changes;
+                rows::refresh_installed(&key, &mut listed.1);
+            }
+            listed.1.clone()
+        };
         let params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
@@ -784,6 +797,7 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
         let description = imported.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path.as_str()).to_owned();
         if let Some(key) = imported_profile_field(&cmd, &space, &class)
             && !path.is_empty()
+            && (key != "workingRgb" || usable_working_rgb(app, id, &path))
             && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
         {
             dialog.set_field(key, FieldValue::Text(path));
@@ -797,6 +811,18 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
     {
         crate::dialogs::alerts::report_error(app, e);
     }
+}
+
+/// Whether the imported `path` can be the working RGB space for the rendering intent the Color Settings dialog `id`
+/// holds: an RGB space must work as a source and as a destination, which class and colour space alone don't show.
+/// Otherwise Load… keeps the previous selection, and OK would not refuse the settings.
+fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
+    let fields = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).unwrap_or(Value::Null);
+    let mut settings = ColorSettings { working_rgb: path.to_owned(), ..ColorSettings::default() };
+    if let Some(intent) = fields.get("intent").and_then(Value::as_str) {
+        settings.intent = intent.to_owned();
+    }
+    photocraft_engine::color_cmds::validate_settings(&settings).is_ok()
 }
 
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
