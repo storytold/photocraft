@@ -96,6 +96,20 @@ fn during_the_drag_the_canvas_shows_the_selection_the_release_commits() {
     }
 }
 
+/// A floating piece drops before the stroke commits, moving the selection: the preview starts from
+/// the moved selection too, so the release changes nothing it showed.
+#[test]
+fn the_preview_starts_from_a_floating_pieces_dropped_selection() {
+    let mut app = app(200, 200, 10.0, 1.0, 1.0);
+    app.run("select.rect", json!({"x": 20, "y": 20, "width": 40, "height": 40})).unwrap();
+    app.run("select.float", json!({"dx": 4, "dy": 3})).unwrap();
+    down(&mut app, (150.0, 150.0), Modifiers::NONE);
+    move_to(&mut app, (160.0, 150.0), Modifiers::NONE);
+    let shown = preview_image(&app, 1);
+    up(&mut app, (160.0, 150.0), Modifiers::NONE);
+    assert!(shown == committed_image(&app, 1), "release changes no displayed pixel");
+}
+
 #[test]
 fn a_new_segment_on_a_large_document_redraws_only_near_itself() {
     let mut app = app(6000, 4000, 60.0, 0.5, 1.0);

@@ -163,8 +163,9 @@ pub(crate) fn feed(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool) {
     let stale = app.selection_brush_preview.as_ref().is_none_or(|p| p.doc != doc || p.revision != revision || p.size != size || p.params != params);
     if stale {
         // A new stroke, or the document changed under it: the whole stroke again over today's selection.
-        let selection = app.session.active().and_then(|st| st.doc.selection.as_ref());
-        app.selection_brush_preview = Some(Preview::new(doc, revision, size, selection, params));
+        // The selection the command meets on release: a floating piece drops first, moving it (#20340).
+        let selection = app.session.active().and_then(photocraft_engine::float_cmds::selection_after_drop);
+        app.selection_brush_preview = Some(Preview::new(doc, revision, size, selection.as_deref(), params));
     }
     if let Some(preview) = app.selection_brush_preview.as_mut() {
         preview.feed(points);
