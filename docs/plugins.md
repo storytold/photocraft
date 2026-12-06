@@ -65,13 +65,18 @@ stack, which aborts the process instead of returning an error.
 
 A plug-in is a core WebAssembly module (MVP + the usual post-MVP features: bulk memory, sign
 extension, multi-value, saturating conversions; no SIMD, no memory64) with **no imports** and these
-exports. All integers are `i32` unless noted; pointers are offsets into the module's memory.
+common exports. All integers are `i32` unless noted; pointers are offsets into the module's memory.
 
 | Export | Signature | Meaning |
 |---|---|---|
 | `memory` | memory | The module's linear memory. |
 | `pc_abi_version` | `() -> i32` | Must return `1`. |
 | `pc_manifest` | `() -> i64` | `(len << 32) \| ptr` of the UTF-8 manifest JSON (≤ 64 KiB). |
+
+Pixel filters also require the following exports.
+
+| Export | Signature | Meaning |
+|---|---|---|
 | `pc_alloc` | `(size) -> ptr` | A block of `size` bytes the host may write, or `0` on failure. Never freed: each band gets a fresh instance. |
 | `pc_filter` | `(buf, buf_len, width, height, channels, format, params, params_len) -> i32` | Filters the pixels in place; `0` = success, anything else is an error code. |
 

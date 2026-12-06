@@ -105,6 +105,14 @@ fn document_plugin_exports_runs_and_applies_one_edit() {
     ))
     .unwrap();
     let mut session = doc(8);
+    session
+        .edit("Test composite", |doc, active| {
+            let area = Rect::new(0, 0, 12, 12);
+            doc.layers[0].surface_mut().unwrap().fill_rect(area, &[1.0, 1.0, 1.0, 1.0]);
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(area, &[1.0, 0.0, 0.0, 0.5]);
+            Ok(())
+        })
+        .unwrap();
     let id = "test.document.copy";
     session.execute("plugin.install", json!({"data": b64(&bytes)})).unwrap();
     let before = session.active().unwrap().doc.clone();
@@ -116,6 +124,9 @@ fn document_plugin_exports_runs_and_applies_one_edit() {
     session.authorize = None;
     let start = session.start(RUN_DOCUMENT, json!({"id": id})).unwrap();
     let crate::jobs::Started::Job(job) = start else { panic!("document plug-in must start a job") };
+    let reason = session.disabled_reason(RUN_DOCUMENT).expect("the first job locks its document");
+    let next = session.start(RUN_DOCUMENT, json!({"id": id})).unwrap_err();
+    assert!(matches!(next, EngineError::Disabled(command, message) if command == RUN_DOCUMENT && message == reason));
     let completed = (0..1500)
         .find_map(|_| {
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -126,7 +137,10 @@ fn document_plugin_exports_runs_and_applies_one_edit() {
     let state = session.active().unwrap();
     assert_eq!(state.doc.size, photocraft_geom::Size::new(80, 84));
     assert_eq!(state.doc.layers.len(), before.layers.len() + 1);
-    assert_eq!(state.doc.layers.last().unwrap().name, "Copy composite");
+    let result = state.doc.layers.last().unwrap();
+    assert_eq!(result.name, "Copy composite");
+    let pixel = result.surface().unwrap().pixel(10, 15);
+    assert!(pixel[0] > 0.98 && (0.45..0.85).contains(&pixel[1]) && (pixel[1] - pixel[2]).abs() < 0.01 && pixel[3] > 0.98, "{pixel:?}");
     assert_eq!(state.history.past_len(), steps + 1);
     session.execute("edit.undo", json!({})).unwrap();
     assert_eq!(session.active().unwrap().doc.size, before.size);

@@ -1,10 +1,10 @@
 //! Whole-document plug-ins use the host's existing image and job operations.
 
 use std::{
-    io::{Read, Seek, SeekFrom},
+    io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::Arc,
+    process::Stdio,
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -16,6 +16,7 @@ use photocraft_plugins::{
     manifest::{ExternalToolSpec, ResizeSpec, ToolProgress, document_scale},
 };
 use photocraft_raster::Interrupt;
+use process_wrap::std::CommandWrap;
 use serde_json::{Map, Value, json};
 
 use super::{RUN_DOCUMENT, bad, err};
@@ -82,9 +83,8 @@ pub(super) fn run(session: &mut Session, plugin: Arc<Plugin>, params: &Value) ->
             if let Some(size) = target.filter(|size| *size != old) {
                 ctx.progress(0.93, "Resizing document");
                 doc.selection = None;
-                crate::canvas_geom::keeping_count_points(&mut doc, |doc| {
-                    image_cmds::resample_doc(doc, RUN_DOCUMENT, size.width, size.height, Resample::Bicubic)
-                })?;
+                let filter = if doc.mode == photocraft_color::ColorMode::Indexed { Resample::Nearest } else { Resample::Bicubic };
+                crate::canvas_geom::keeping_count_points(&mut doc, |doc| image_cmds::resample_doc(doc, RUN_DOCUMENT, size.width, size.height, filter))?;
             }
             let layer = result.map(|result| insert_result(&mut doc, result, &layer_name, target)).transpose()?;
             ctx.check()?;
@@ -254,7 +254,7 @@ fn run_tool(doc: &Document, plugin: &Plugin, tool: &ExternalToolSpec, params: &M
     std::fs::write(&input, png.bytes).map_err(other)?;
     ctx.check()?;
     ctx.progress(0.08, "Running external tool");
-    execute(&program, &cwd, &args, tool.progress, tmp.path(), ctx)?;
+    execute(&program, &cwd, &args, tool.progress, ctx)?;
     ctx.check()?;
     ctx.progress(0.89, "Reading the result");
     let metadata = std::fs::symlink_metadata(&output).map_err(|error| other(format!("Cannot open tool output: {error}")))?;
@@ -273,7 +273,10 @@ fn run_tool(doc: &Document, plugin: &Plugin, tool: &ExternalToolSpec, params: &M
     crate::memory_gate::ensure("load the tool output", crate::memory_gate::place_need(&bytes, doc.pixel_format().bytes_per_pixel()))?;
     let cancelled = || ctx.cancelled();
     let ctl = Interrupt::cancel_only(&cancelled);
-    let imported = photocraft_io::import_with("output.png", &bytes, &ctl).map_err(other)?;
+    let imported = photocraft_io::import_with("output.png", &bytes, &ctl).map_err(|error| match error {
+        photocraft_io::IoError::Cancelled => EngineError::Cancelled,
+        error => other(error),
+    })?;
     Ok(imported.document)
 }
 
@@ -303,65 +306,97 @@ fn tool_progress_reads_ai_process_output() {
     assert_eq!(progress_fraction(ToolProgress::SdCli, "|        | 0/0"), None);
 }
 
-/// Both streams go to a private log. Reading it in bounded chunks keeps progress polling
-/// independent of the tool's output rate and avoids waiting on pipes inherited by its children.
-fn execute(program: &Path, cwd: &Path, args: &[String], progress: ToolProgress, temp: &Path, ctx: &JobCtx) -> Result<()> {
-    let path = temp.join("tool.log");
-    let log = std::fs::File::create(&path).map_err(other)?;
-    let stderr = log.try_clone().map_err(other)?;
-    let mut reader = std::fs::File::open(path).map_err(other)?;
-    let mut command = Command::new(program);
-    command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(log).stderr(stderr);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command.spawn().map_err(|error| other(format!("{}: {error}", program.display())))?;
-    let mut line = Vec::new();
+/// Reads an entire pipe while retaining at most one diagnostic line and one partial line.
+fn drain_output(mut pipe: impl Read, progress: ToolProgress, ctx: &JobCtx) -> String {
+    const MAX_LINE: usize = 1024;
+    let mut chunk = [0; 8192];
+    let mut line = Vec::with_capacity(MAX_LINE);
     let mut last = String::new();
-    let result = (|| -> Result<()> {
+    let mut finish_line = |line: &[u8]| {
+        let text = String::from_utf8_lossy(line);
+        if let Some(fraction) = progress_fraction(progress, &text) {
+            ctx.progress(0.08 + 0.80 * fraction, "");
+        } else if !text.trim().is_empty() {
+            text.trim().clone_into(&mut last);
+        }
+    };
+    loop {
+        let count = match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        for &byte in &chunk[..count] {
+            if matches!(byte, b'\r' | b'\n') {
+                finish_line(&line);
+                line.clear();
+            } else if line.len() < MAX_LINE {
+                line.push(byte);
+            }
+        }
+    }
+    finish_line(&line);
+    last
+}
+
+fn read_output(pipe: impl Read + Send + 'static, progress: ToolProgress, ctx: &JobCtx) -> Result<mpsc::Receiver<String>> {
+    let (report, output) = mpsc::sync_channel(1);
+    let ctx = ctx.clone();
+    std::thread::Builder::new()
+        .name("photocraft-tool-output".into())
+        .spawn(move || {
+            let _ = report.send(drain_output(pipe, progress, &ctx));
+        })
+        .map_err(other)?;
+    Ok(output)
+}
+
+#[cfg(test)]
+#[test]
+fn tool_output_drains_long_lines_and_keeps_last_diagnostic() {
+    let mut output = vec![b'x'; 128 * 1024];
+    output.extend_from_slice(b"\r\nignored diagnostic\r\nlast error\r\n25.00%");
+    assert_eq!(drain_output(output.as_slice(), ToolProgress::Percent, &JobCtx::default()), "last error");
+    assert_eq!(drain_output(&output[..128 * 1024], ToolProgress::None, &JobCtx::default()).len(), 1024);
+}
+
+fn execute(program: &Path, cwd: &Path, args: &[String], progress: ToolProgress, ctx: &JobCtx) -> Result<()> {
+    let mut command = CommandWrap::with_new(program, |command| {
+        command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    });
+    #[cfg(windows)]
+    command.wrap(process_wrap::std::CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW)).wrap(process_wrap::std::JobObject);
+    #[cfg(unix)]
+    command.wrap(process_wrap::std::ProcessGroup::leader());
+
+    let mut child = command.spawn().map_err(|error| other(format!("{}: {error}", program.display())))?;
+    let result = (|| {
+        let stdout = read_output(child.stdout().take().ok_or_else(|| other("Missing tool stdout"))?, progress, ctx)?;
+        let stderr = read_output(child.stderr().take().ok_or_else(|| other("Missing tool stderr"))?, progress, ctx)?;
         loop {
             ctx.check()?;
-            let status = child.try_wait().map_err(other)?;
-            let end = reader.metadata().map_err(other)?.len();
-            let offset = reader.stream_position().map_err(other)?;
-            if end.saturating_sub(offset) > 64 * 1024 {
-                reader.seek(SeekFrom::Start(end - 64 * 1024)).map_err(other)?;
-                line.clear();
-            }
-            let mut chunk = Vec::new();
-            (&mut reader).take(64 * 1024).read_to_end(&mut chunk).map_err(other)?;
-            for byte in chunk {
-                match byte {
-                    b'\r' | b'\n' if !line.is_empty() => {
-                        last = String::from_utf8_lossy(&line).into_owned();
-                        if let Some(fraction) = progress_fraction(progress, &last) {
-                            ctx.progress(0.08 + 0.80 * fraction, "");
-                        }
-                        line.clear();
-                    }
-                    b'\r' | b'\n' => {}
-                    _ if line.len() < 1024 => line.push(byte),
-                    _ => {}
+            if let Some(status) = child.try_wait().map_err(other)? {
+                ctx.check()?;
+                if status.success() {
+                    return Ok(());
                 }
-            }
-            if let Some(status) = status {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    if !line.is_empty() {
-                        last = String::from_utf8_lossy(&line).into_owned();
-                    }
-                    Err(other(format!("External tool exited with {status}: {last}")))
-                };
+                // Bound the wait even if a tool allowed a descendant to keep a pipe open.
+                let timeout = Duration::from_millis(150);
+                let mut last = stderr.recv_timeout(timeout).unwrap_or_default();
+                if last.is_empty() {
+                    last = stdout.recv_timeout(timeout).unwrap_or_default();
+                }
+                return Err(other(format!("External tool exited with {status}: {last}")));
             }
             std::thread::sleep(Duration::from_millis(80));
         }
     })();
     if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+        let _ = child.start_kill();
+        // The wrapper signals the entire group. Reap the tool itself without waiting for
+        // another Windows job notification after try_wait may have consumed the last one.
+        let _ = child.inner_mut().wait();
     }
     result
 }

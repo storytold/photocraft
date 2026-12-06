@@ -47,7 +47,11 @@ pub fn rows(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         .map(|p| {
             let m = p.manifest();
             let dots = if m.params.is_empty() || m.name.ends_with('…') { "" } else { "…" };
-            Row::new(&path, format!("{PREFIX}{}", m.id).as_str(), format!("{}{dots}", m.name)).enabled(app.session.is_enabled(command(p)))
+            let row = Row::new(&path, format!("{PREFIX}{}", m.id).as_str(), format!("{}{dots}", m.name));
+            match app.session.disabled_reason(command(p)) {
+                Some(reason) => row.enabled(false).tooltip(reason),
+                None => row,
+            }
         })
         .collect();
     if !extra.is_empty() {
@@ -111,7 +115,11 @@ pub(crate) fn run_document_dialog(app: &mut PhotocraftApp, ctx: &egui::Context, 
         && let Some(spec) = &plugin.manifest().document
     {
         let mut rows = Param::parse_list(&plugin.manifest().params_notation());
-        crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut result.fields);
+        let choices_available = crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut result.fields);
+        if !choices_available {
+            crate::notices::error(app, tl!("No compatible options for this scale.").to_string());
+            return;
+        }
     }
     let params = crate::filter_dialog::command_params(&result.key, &result.fields);
     match app.with_document(doc, |app| app.run(RUN_DOCUMENT, json!({"id": id, "params": params}))) {
@@ -132,14 +140,17 @@ mod tests {
             br#"{
                 "id":"example.upscale","name":"Upscale","kind":"document",
                 "params":{
-                    "scale":{"type":"choice","options":["2x","4x"]},
-                    "model":{"type":"choice","options":["Standard","Pro"]}
+                    "scale":{"type":"choice","options":["2x","4x","8x"]},
+                    "model":{"type":"choice","options":["Standard","Pro","C4"]}
                 },
                 "document":{
                     "scaleParameter":"scale",
                     "externalTool":{
                         "program":"upscale","args":["{input}","{output}"],
-                        "bindings":{"model":{"Pro":{"value":"models-pro","scales":[2]}}}
+                        "bindings":{
+                            "scale":{"2x":{"scales":[2]},"4x":{"scales":[4]},"8x":{"scales":[8]}},
+                            "model":{"Standard":{"scales":[2,4]},"Pro":{"value":"models-pro","scales":[2]},"C4":{"scales":[4]}}
+                        }
                     }
                 }
             }"#,
@@ -150,14 +161,31 @@ mod tests {
         fields.set("scale", FieldValue::Text("2x".into()));
         fields.set("model", FieldValue::Text("Pro".into()));
         let mut rows = Param::parse_list(&manifest.params_notation());
-        crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut fields);
+        assert!(crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut fields));
         assert_eq!(fields.text("model"), Some("Pro"));
+        let scale = rows.iter().find(|row| row.key == "scale").map(|row| &row.kind);
+        assert!(matches!(scale, Some(ParamKind::Choice { options, .. }) if options.iter().any(|(id, _)| id == "4x")));
 
+        let mut rows = Param::parse_list(&manifest.params_notation());
         fields.set("scale", FieldValue::Text("4x".into()));
-        crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut fields);
+        assert!(crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut fields));
         assert_eq!(fields.text("model"), Some("Standard"));
         let offered = rows.iter().find(|row| row.key == "model").map(|row| &row.kind);
         assert!(matches!(offered, Some(ParamKind::Choice { options, .. }) if options.iter().all(|(id, _)| id != "Pro")));
+
+        let mut opening = DialogFields::new();
+        let mut rows = Param::parse_list(&manifest.params_notation());
+        assert!(crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut opening));
+        let offered = rows.iter().find(|row| row.key == "model").map(|row| &row.kind);
+        assert!(matches!(offered, Some(ParamKind::Choice { options, .. }) if options.iter().any(|(id, _)| id == "C4")));
+        opening.set("scale", FieldValue::Text("4x".into()));
+        opening.set("model", FieldValue::Text("C4".into()));
+        assert!(crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut opening));
+        assert_eq!(opening.text("model"), Some("C4"));
+
+        let mut rows = Param::parse_list(&manifest.params_notation());
+        opening.set("scale", FieldValue::Text("8x".into()));
+        assert!(!crate::filter_dialog::limit_document_plugin_choices(spec, &mut rows, &mut opening));
     }
 
     #[test]

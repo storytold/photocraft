@@ -8,6 +8,9 @@ next to them.
 
 ## Bundled in the app
 
+Native external-tool jobs use [process-wrap 10.0.1](https://crates.io/crates/process-wrap/10.0.1)
+by Félix Saparelli, unchanged, under MIT OR Apache-2.0. See [NOTICE](NOTICE).
+
 | Path | Title | Author | Source | License |
 |---|---|---|---|---|
 | Embedded at build time from storytold/craft-i18n `locales/<code>/common.tsv` and `locales/<code>/photocraft.tsv` (revision in [`craft-i18n.rev`](craft-i18n.rev)) | UI translations (all languages) | craft-i18n and PhotoCraft contributors; per-language credits and provenance in [craft-i18n's ATTRIBUTION.md](https://github.com/storytold/craft-i18n/blob/main/ATTRIBUTION.md) | <https://github.com/storytold/craft-i18n> | MIT OR Apache-2.0; Copyright (c) 2026 ArtCraft Team and the craft-i18n contributors; notice in [NOTICE](NOTICE) |

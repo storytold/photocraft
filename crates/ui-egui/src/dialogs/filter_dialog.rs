@@ -717,9 +717,7 @@ fn builder(
             listed.1.clone()
         };
         let mut params = if key == "edit.colorSettings" { color_settings_greying(&params, fields) } else { params };
-        if let Some(spec) = &document_plugin {
-            limit_document_plugin_choices(spec, &mut params, fields);
-        }
+        let choices_available = document_plugin.as_ref().is_none_or(|spec| limit_document_plugin_choices(spec, &mut params, fields));
         let mut dialog = ParamDialog::command(key.clone(), title.clone(), params)
             .values(Bind::bound(fields))
             .reset_to(reset.clone())
@@ -728,6 +726,9 @@ fn builder(
             // Alt keeps Rotate Canvas's and Auto-Align's Cancel a Cancel, as in the reference application (#14462, #14196).
             .alt_resets(key != super::rotate_canvas_ui::COMMAND && key != super::auto_align_ui::COMMAND)
             .alert_title(tl!("PhotoCraft"));
+        if !choices_available {
+            dialog = dialog.ok_enabled(false).ok_reason(Label::from(tl!("No compatible options for this scale.")));
+        }
         if key == "edit.definePattern" {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
@@ -916,31 +917,54 @@ pub(crate) fn open_document_plugin(app: &mut PhotocraftApp, key: &str, manifest:
             fields.set(param.key.clone(), value);
         }
     }
-    let build = builder(app, key, title_of(&manifest.name), params, fields.clone(), false, manifest.document.clone());
-    crate::dialogs::params::open_param(app, key, fields, json!(doc.0), build)
+    let build = builder(app, key, title_of(&manifest.name), params, fields, false, manifest.document.clone());
+    // The first build serves HostedParamDialog's restore step. With no scale set yet it
+    // supplies the complete schema, so saved values can be restored before rows are filtered.
+    crate::dialogs::params::open_param(app, key, DialogFields::new(), json!(doc.0), build)
 }
 
 /// Keep each choice valid when the scale changes, including a value remembered from another scale.
-pub(crate) fn limit_document_plugin_choices(spec: &photocraft_plugins::manifest::DocumentSpec, params: &mut [Param], fields: &mut DialogFields) {
-    let Some(scale) = spec.scale_parameter.as_deref().and_then(|key| fields.text(key)).and_then(photocraft_plugins::manifest::document_scale) else { return };
-    let Some(tool) = &spec.external_tool else { return };
-    for param in params {
-        let ParamKind::Choice { options, default, .. } = &param.kind else { continue };
-        let Some(bindings) = tool.bindings.get(&param.key) else { continue };
-        let available: Vec<_> = options
-            .iter()
-            .filter(|(id, _)| {
-                bindings
-                    .get(id)
-                    .and_then(|binding| binding.get("scales"))
-                    .and_then(Value::as_array)
-                    .is_none_or(|scales| scales.iter().any(|allowed| allowed.as_f64() == Some(scale)))
-            })
-            .cloned()
-            .collect();
-        if available.is_empty() || available.len() == options.len() {
-            continue;
+pub(crate) fn limit_document_plugin_choices(spec: &photocraft_plugins::manifest::DocumentSpec, params: &mut [Param], fields: &mut DialogFields) -> bool {
+    use photocraft_plugins::manifest::document_scale;
+
+    let Some(scale_key) = spec.scale_parameter.as_deref() else { return true };
+    let Some(mut scale) = fields.text(scale_key).and_then(document_scale) else { return true };
+    let Some(tool) = &spec.external_tool else { return true };
+    let mut choices_available = true;
+    // Apply any change to the scale before filtering its dependent rows.
+    for param in params.iter_mut().filter(|param| param.key == scale_key) {
+        choices_available &= filter_plugin_choices(param, fields, tool.bindings.get(scale_key), document_scale);
+        if let Some(selected) = fields.text(scale_key).and_then(document_scale) {
+            scale = selected;
         }
+    }
+    for param in params {
+        if param.key != scale_key {
+            let bindings = tool.bindings.get(&param.key);
+            choices_available &= filter_plugin_choices(param, fields, bindings, |_| Some(scale));
+        }
+    }
+    choices_available
+}
+
+fn filter_plugin_choices(param: &mut Param, fields: &mut DialogFields, bindings: Option<&Value>, factor: impl Fn(&str) -> Option<f64>) -> bool {
+    let (ParamKind::Choice { options, default, .. }, Some(bindings)) = (&param.kind, bindings) else { return true };
+    let available: Vec<_> = options
+        .iter()
+        .filter(|(id, _)| {
+            bindings
+                .get(id)
+                .and_then(|binding| binding.get("scales"))
+                .and_then(Value::as_array)
+                .is_none_or(|scales| scales.iter().any(|allowed| allowed.as_f64().is_some_and(|scale| Some(scale) == factor(id))))
+        })
+        .cloned()
+        .collect();
+    if available.is_empty() {
+        param.kind = ParamKind::choice(available, None);
+        return false;
+    }
+    if available.len() != options.len() {
         let contains = |value: &str| available.iter().any(|(id, _)| id == value);
         let fallback = default.as_deref().filter(|value| contains(value)).unwrap_or(&available[0].0).to_owned();
         if !fields.text(&param.key).is_some_and(contains) {
@@ -948,6 +972,7 @@ pub(crate) fn limit_document_plugin_choices(spec: &photocraft_plugins::manifest:
         }
         param.kind = ParamKind::choice(available, Some(fallback));
     }
+    true
 }
 
 /// Opens `command`'s dialog to edit a smart filter: the schema defaults overlaid by the `recorded`
