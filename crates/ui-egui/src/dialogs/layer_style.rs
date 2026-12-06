@@ -711,12 +711,12 @@ fn pattern_face_key(pattern: &photocraft_doc::Pattern) -> u64 {
 pub(crate) fn pattern_presets(app: &PhotocraftApp, ctx: &egui::Context) -> PatternPresets {
     let patterns = picker_patterns(app);
     let groups = &app.session.presets().pattern_groups;
-    let shown = |pattern: &&photocraft_doc::Pattern| (pattern.id.clone(), pattern.display_name().to_string());
+    let shown = |pattern: &&photocraft_doc::Pattern| (pattern.id.clone(), crate::pattern_names::pattern_label(pattern));
     let folders: Vec<Folder> = groups
         .iter()
-        .map(|group| Folder {
-            name: group.name.clone(),
-            items: group.items.iter().filter_map(|id| patterns.iter().find(|pattern| &pattern.id == id)).map(shown).collect(),
+        .map(|group| {
+            let items = group.items.iter().filter_map(|id| patterns.iter().find(|pattern| &pattern.id == id)).map(shown).collect();
+            Folder::new(group.name.clone(), items).labelled(crate::pattern_names::group_label(&group.name))
         })
         // A folder with none of the picker's patterns would be an empty header.
         .filter(|folder| !folder.items.is_empty())
@@ -749,7 +749,7 @@ fn pattern_rows(inputs: &PatternPresets, _: &Env) -> Vec<PresetRow<String>> {
         if items.is_empty() {
             continue; // every pattern of this folder stands in an earlier one: no empty header
         }
-        rows.push(PresetRow::group(format!("folder/{at}/{}", folder.name), folder.name.clone(), 0));
+        rows.push(PresetRow::group(format!("folder/{at}/{}", folder.name), folder.label.clone(), 0));
         rows.extend(items.into_iter().map(|(id, name)| pattern_row(id, name, 1, inputs)));
     }
     // The loose ones are in no folder at all, so none of them was placed above.

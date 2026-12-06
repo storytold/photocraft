@@ -221,3 +221,22 @@ fn ok_applies_the_pattern_the_field_picked() {
     };
     assert_eq!(shown, &picked, "OK applies the picked pattern");
 }
+
+/// The built-in folders and patterns are drawn translated while the rows still key on the stored folder name and
+/// the pattern's id; (#18473).
+#[test]
+fn built_in_folders_and_patterns_are_drawn_translated_but_keyed_by_their_stored_names() {
+    let mut app = app_with_layer(16);
+    let builtins = photocraft_engine::pattern_cmds::builtin();
+    let dots = builtins.iter().find(|p| p.name == "Dots").expect("the built-in Dots").id.clone();
+    app.session.patterns.items.clear();
+    for pattern in builtins {
+        app.session.patterns.upsert(pattern);
+    }
+    app.session.presets_mut().pattern_groups = photocraft_engine::presets::patterns::builtin_groups();
+    let french = crate::i18n::fixture_lang("fr", "\tGeometric\tGéométrique\n\tDots\tPoints\n");
+    let shown = crate::i18n::with_language(french, || rows(&app));
+    assert!(groups(&shown).contains(&"Géométrique".to_string()));
+    assert!(shown.iter().any(|row| !row.is_group() && row.label == "Points" && row.key == dots));
+    assert!(shown.iter().any(|row| row.is_group() && row.key == "folder/0/Geometric"));
+}
