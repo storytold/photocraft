@@ -22,6 +22,8 @@ fn app(depth: u32) -> Box<PhotocraftApp> {
     app.run("file.new", json!({"width": 64, "height": 64, "depth": depth})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::EllipseMarquee;
+    // The image Contextual Task Bar hangs below the 64×64 document and would take the off-document presses.
+    app.ui.panels.context_task_bar = false;
     app.ui.extras.snap = false;
     app.ui.view.show.smart_guides = false;
     app.ui.views[0].zoom = 1.0;
