@@ -90,6 +90,29 @@ fn every_subcommand_answers_help() {
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "help wrote nothing");
 }
 
+#[test]
+fn scratch_directory_is_a_local_headless_startup_option() {
+    for name in ["info", "convert", "run", "batch", "serve", "mcp"] {
+        let help = ok(bin().args([name, "--help"])).stdout;
+        assert!(help.contains("--scratch-dir <DIR>"), "{name} offers the local scratch option");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let bad = root.path().join("ordinary-file");
+    std::fs::write(&bad, b"unchanged").unwrap();
+    let live = bin().args(["mcp", "--scratch-dir"]).arg(&bad).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(live.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&live.stderr).contains("--headless"));
+
+    for args in [&["serve"][..], &["mcp", "--headless"]] {
+        let failed = bin().args(args).arg("--scratch-dir").arg(&bad).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(failed.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&failed.stderr));
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("--scratch-dir"));
+        assert!(failed.stdout.is_empty(), "startup failed before joining the protocol");
+    }
+    assert_eq!(std::fs::read(bad).unwrap(), b"unchanged");
+}
+
 /// #423: a flag the subcommand doesn't take is a usage error naming it, before any work.
 #[test]
 fn unknown_flags_are_usage_errors() {
