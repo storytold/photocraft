@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 use craft::behavior::geometry::CropBox;
 use craft::behavior::kurbo::{Rect, Size};
 use craft::draw::ui::crop::{CropBarWords, CropCommit, CropDocKey, CropDocument, CropEvent, CropFill, CropInput, CropOutput, CropSettings, CropTool};
-use craft::ui::canvas::ShieldColor;
+use craft::keymap::{Chord, Key};
+use craft::ui::canvas::{CanvasTool, ShieldColor, ToolContext, ToolKey};
 use craft::ui::runtime::env::{Env, Units};
+use craft::ui::runtime::windows::{KeyEquivalent, WindowHost};
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
@@ -163,6 +165,32 @@ pub(crate) fn reset(app: &mut PhotocraftApp) {
     let (settings, units) = (settings(app), units(app));
     let event = app.canvas_tools.crop.tool.reset_frame(&settings, &document, &units);
     handle_event(app, event);
+}
+
+/// The Crop tool's own key that swaps the frame between portrait and landscape: Rotate Crop Box stands for it.
+const ROTATE_KEY: Chord = Chord::plain(Key::X);
+
+/// Rotate Crop Box is the X key: the row hands the canvas a press of X, which reaches the tool in the next pass as the
+/// key's press does, so the tool's own swap runs (W with H in W × H × Resolution, the refit to the swapped ratio, the
+/// Delete Cropped Pixels clamp, the image-mode view). Nothing when X would change nothing ([`rotates_box`]), where the
+/// row is greyed and a press of X would be the app's. Tool-session state.
+pub(crate) fn rotate_box(app: &PhotocraftApp) {
+    if !rotates_box(app) {
+        return;
+    }
+    let host = WindowHost::of(app.ctx());
+    host.key_equivalent(host.current(), KeyEquivalent::Tap(ROTATE_KEY));
+}
+
+/// Whether X would swap anything now: X run on a copy of the tool, as the canvas would take it. False while a drag
+/// runs or no crop is pending (X is the app's then), and for a square frame with no W × H × Resolution to swap.
+pub(crate) fn rotates_box(app: &PhotocraftApp) -> bool {
+    let Some(run) = CropRun::of(app) else { return false };
+    let env = Env::of_root(app.ctx());
+    let mut tool = app.canvas_tools.crop.tool.clone();
+    let mut pass = tool.pass(run.input(app.ctx()), None);
+    let mut cx = ToolContext::new(egui::Rect::NOTHING, None).env(&env);
+    pass.key(&ToolKey::Kept(ROTATE_KEY), &mut cx) && !pass.finish().events.is_empty()
 }
 
 /// Fits the frame to the options after the ratio or W × H × Resolution changed; `editing` while a ratio field is scrubbed.
