@@ -243,8 +243,83 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // The pause that bundles arrow-key nudges means nothing with Bundle Arrow-Key Nudges off.
     tweak(&mut rules, "tools.nudgeBundlePauseMs", |r| r.shown_when("tools.bundleNudges", "true"));
 
+    // The shared preferences hover seam is craft-libs#3936. Until that is merged and pinned,
+    // SettingRule::help still appears below standard rows; this change depends on that integration.
+    // Host-drawn rows attach the same keyed words directly to their actual controls instead.
+    for &(path, word) in TOOLS_TIPS {
+        if !matches!(path, "tools.pressureCurve" | "tools.tabletInput") && !path.starts_with("tools.pressureCurve.") {
+            tweak(&mut rules, path, |r| r.help(word.english));
+        }
+    }
+
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label("Reset All Warning Dialogs").custom_rows());
     rules.into_values().collect()
+}
+
+/// Short, original explanations for the Tools controls that PhotoCraft actually renders. Standard rows translate
+/// under `setting.<path>.help`; the host-drawn controls use the same keyed word in the dialog's scoped language.
+const TOOLS_TIPS: &[(&str, craft::i18n::Word)] = &[
+    ("tools.showTooltips", craft::i18n::Word::keyed("setting.tools.showTooltips.help", "Show brief explanations when you pause over a control.")),
+    (
+        "tools.useShiftKeyForToolSwitch",
+        craft::i18n::Word::keyed("setting.tools.useShiftKeyForToolSwitch.help", "Require Shift to cycle through tools in the same group."),
+    ),
+    (
+        "tools.zoomClickedPointToCenter",
+        craft::i18n::Word::keyed("setting.tools.zoomClickedPointToCenter.help", "Center the view on the point you click when zooming."),
+    ),
+    ("tools.enableFlickPanning", craft::i18n::Word::keyed("setting.tools.enableFlickPanning.help", "Keep panning after a quick Hand-tool drag.")),
+    (
+        "tools.disableBrushOpacityOnHud",
+        craft::i18n::Word::keyed("setting.tools.disableBrushOpacityOnHud.help", "Keep brush opacity unchanged during vertical movement in the brush-size HUD."),
+    ),
+    ("tools.showReferencePoint", craft::i18n::Word::keyed("setting.tools.showReferencePoint.help", "Show the reference point in the transform box.")),
+    (
+        "tools.varyRoundBrushHardnessOnHud",
+        craft::i18n::Word::keyed(
+            "setting.tools.varyRoundBrushHardnessOnHud.help",
+            "Let vertical brush-HUD drags change round-brush hardness instead of opacity.",
+        ),
+    ),
+    (
+        "tools.snapVectorToolsAndTransformsToPixelGrid",
+        craft::i18n::Word::keyed("setting.tools.snapVectorToolsAndTransformsToPixelGrid.help", "Align vector and transform coordinates to whole pixels."),
+    ),
+    (
+        "tools.showTransformationValues",
+        craft::i18n::Word::keyed("setting.tools.showTransformationValues.help", "Show size and angle readouts beside the pointer."),
+    ),
+    (
+        "tools.showHighlightOnRollover",
+        craft::i18n::Word::keyed("setting.tools.showHighlightOnRollover.help", "Outline the layer that Move-tool Auto-Select would pick."),
+    ),
+    ("tools.overscroll", craft::i18n::Word::keyed("setting.tools.overscroll.help", "Pan beyond the edges of the image.")),
+    (
+        "tools.doubleClickLayerMaskLaunchesSelectAndMask",
+        craft::i18n::Word::keyed("setting.tools.doubleClickLayerMaskLaunchesSelectAndMask.help", "Open Select and Mask when you double-click a layer mask."),
+    ),
+    (
+        "tools.rightClickWithPaintingTools",
+        craft::i18n::Word::keyed("setting.tools.rightClickWithPaintingTools.help", "Choose what a right-click opens while a painting tool is active."),
+    ),
+    ("tools.useTabletPressure", craft::i18n::Word::keyed("setting.tools.useTabletPressure.help", "Use pen pressure, tilt and rotation when painting.")),
+    (
+        "tools.tabletInput",
+        craft::i18n::Word::keyed("setting.tools.tabletInput.help", "Choose Windows Ink or WinTab for pen input; restart PhotoCraft to apply."),
+    ),
+    ("tools.pressureCurve", craft::i18n::Word::keyed("setting.tools.pressureCurve.help", "Adjust how pen pressure changes the brush response.")),
+    ("tools.bundleNudges", craft::i18n::Word::keyed("setting.tools.bundleNudges.help", "Combine nearby arrow-key nudges into one History step.")),
+    (
+        "tools.nudgeBundlePauseMs",
+        craft::i18n::Word::keyed("setting.tools.nudgeBundlePauseMs.help", "Set the longest pause between nudges that share a History step."),
+    ),
+    ("tools.pressureCurve.linear", craft::i18n::Word::keyed("setting.tools.pressureCurve.linear.help", "Use a straight pressure response.")),
+    ("tools.pressureCurve.soft", craft::i18n::Word::keyed("setting.tools.pressureCurve.soft.help", "Get a stronger brush response with light pen pressure.")),
+    ("tools.pressureCurve.hard", craft::i18n::Word::keyed("setting.tools.pressureCurve.hard.help", "Require firmer pen pressure for a strong brush response.")),
+];
+
+pub(super) fn tools_tooltip(path: &str) -> Option<craft::ui::contract::TooltipSpec> {
+    TOOLS_TIPS.iter().find(|(key, _)| *key == path).map(|(_, word)| craft::ui::contract::TooltipSpec::new(*word))
 }
 
 /// The Interface group of `key`: Appearance (the mode, its themes and the canvas), Presentation (language, font size,
@@ -380,6 +455,10 @@ mod language_label_tests {
 #[cfg(test)]
 #[path = "../raw_defaults_labels_tests.rs"]
 mod raw_defaults_labels_tests;
+
+#[cfg(test)]
+#[path = "tools_tooltips_tests.rs"]
+mod tools_tooltips_tests;
 
 #[cfg(test)]
 #[path = "../raw_workflow_presets_tests.rs"]

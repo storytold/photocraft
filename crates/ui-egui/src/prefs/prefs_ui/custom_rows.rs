@@ -688,7 +688,8 @@ fn scratch_disks_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 /// The pen's pressure response.
 fn pressure_curve_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let mut points: Vec<[f32; 2]> = draft.get("tools.pressureCurve").unwrap_or_default();
-    let events = crate::pressure_curve_ui::editor(ui, tl!("Pressure Curve"), &mut points);
+    let tips = ["tools.pressureCurve", "tools.pressureCurve.linear", "tools.pressureCurve.soft", "tools.pressureCurve.hard"].map(super::fields::tools_tooltip);
+    let events = crate::pressure_curve_ui::editor_with_tooltips(ui, tl!("Pressure Curve"), &mut points, tips);
     if let Some(next) = events.value() {
         draft.set("tools.pressureCurve", next);
     }
@@ -700,7 +701,16 @@ fn tablet_input_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
         return;
     }
     let current: String = draft.get("tools.tabletInput").unwrap_or_default();
-    if let Some(next) = choose(ui, tl!("Tablet Input"), "tablet-input", current, &choices_of("tools.tabletInput")) {
+    let entries: Vec<Entry<String>> = choices_of("tools.tabletInput").into_iter().map(|(id, name)| Entry::new(id, name)).collect();
+    let mut picked = None;
+    Field::new(tl!("Tablet Input")).id_salt("tablet-input").show(ui, |ui, _| {
+        let mut control = Select::new(tl!("Tablet Input"), Bind::given(current.clone()), &entries).id_salt("tablet-input");
+        if let Some(tip) = super::fields::tools_tooltip("tools.tabletInput") {
+            control = control.tooltip(tip);
+        }
+        picked = control.show(ui).value().cloned();
+    });
+    if let Some(next) = picked {
         draft.set("tools.tabletInput", &next);
     }
     help(
