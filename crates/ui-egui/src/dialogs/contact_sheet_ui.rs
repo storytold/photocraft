@@ -42,7 +42,8 @@ pub(crate) fn rows(app: &PhotocraftApp) -> Vec<Param> {
     build(&app.session.prefs().dialogs.get(COMMAND).cloned().unwrap_or_default())
 }
 
-/// The rows over the folder and font `saved` keeps (`Null`: the defaults).
+/// The rows over the folder and font `saved` keeps (`Null`: the defaults). The defaults are the reference ones (#13685):
+/// 8 x 10 in at 300 ppi, shown in cm and pixels/cm, flattened.
 fn build(saved: &Value) -> Vec<Param> {
     let kept = |key: &str, default: &str| saved.get(key).and_then(Value::as_str).unwrap_or(default).to_owned();
     let resolution = vec![
@@ -59,12 +60,12 @@ fn build(saved: &Value) -> Vec<Param> {
             .enabled_when("includeSubfolders", true)
             .tooltip(tl!("Images in subfolders will start on a new Contact Sheet")),
         Param::section(tl!("Document")),
-        Param::new("units", tl!("Units"), ParamKind::choice(opts(&UNITS), Some("inches".into()))),
+        Param::new("units", tl!("Units"), ParamKind::choice(opts(&UNITS), Some("cm".into()))),
         Param::custom(UNITS_SHOWN, Label::Empty, units_row).full_width(),
-        Param::new("width", tl!("Width"), ParamKind::number(Some(0.0), Some(300_000.0), 8.0, 0.5, 2)),
-        Param::new("height", tl!("Height"), ParamKind::number(Some(0.0), Some(300_000.0), 10.0, 0.5, 2)),
-        Param::number_with_units("resolution", tl!("Resolution"), 300.0, 1.0, 2, resolution).bounds(Some(1.0), Some(10_000.0)),
-        Param::new("flatten", tl!("Flatten All Layers"), ParamKind::bool(false)),
+        Param::new("width", tl!("Width"), ParamKind::number(Some(0.0), Some(300_000.0), 20.32, 0.5, 2)),
+        Param::new("height", tl!("Height"), ParamKind::number(Some(0.0), Some(300_000.0), 25.4, 0.5, 2)),
+        Param::number_with_units("resolution", tl!("Resolution"), 300.0, 1.0, 2, resolution).bounds(Some(1.0), Some(10_000.0)).default_unit("cm"),
+        Param::new("flatten", tl!("Flatten All Layers"), ParamKind::bool(true)),
         Param::new("mode", tl!("Mode"), ParamKind::choice(opts(&MODES), Some("rgb".into()))),
         Param::new("depth", tl!("Bit Depth"), ParamKind::choice(opts(&DEPTHS), Some("8".into()))),
         Param::section(tl!("Thumbnails")),
@@ -316,10 +317,10 @@ pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut 
                 d.set_field(param.key.clone(), value);
             }
             if let Some(unit) = param.unit_key() {
-                d.set_field(unit, FieldValue::Text("in".into()));
+                d.set_field(unit, FieldValue::Text("cm".into()));
             }
         }
-        d.set_field(UNITS_SHOWN, FieldValue::Text("inches".into()));
+        d.set_field(UNITS_SHOWN, FieldValue::Text("cm".into()));
     }
     true
 }
