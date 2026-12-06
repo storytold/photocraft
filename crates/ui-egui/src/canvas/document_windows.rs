@@ -406,6 +406,8 @@ fn dropped_on_main(ui: &egui::Ui, window: u64, bar: Rect, target: Option<Rect>) 
 /// row it was last fitted to, which also follows a row that changes height (Large Tabs).
 fn fit_tab_row(app: &mut PhotocraftApp, ctx: &egui::Context, window: u64, row: f32) {
     let key = egui::Id::unique(("floating document tab row", window));
+    // A window not yet fitted has no row in its rect: every floating window starts with one document (Float in Window,
+    // a tab torn off, Float All, New Window for Document) and gains a tab only through `join_active_window`.
     let fitted = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
     let grow = row - fitted;
     if !grow.is_finite() || grow.abs() < 0.5 {
