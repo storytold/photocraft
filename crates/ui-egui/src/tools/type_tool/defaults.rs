@@ -1,6 +1,7 @@
 use super::editing::edit_home;
 use super::insertion_style;
-use super::{LayerId, PhotocraftApp, TextLayer, hex, json, text_layer};
+use super::{LayerId, PhotocraftApp, TextLayer, json, text_layer};
+use crate::color_picker_ui::document_color;
 
 /// Representative for the displayed properties: the edit layer, else a selected type layer.
 pub(crate) fn target(app: &PhotocraftApp) -> Option<(u64, Option<[usize; 2]>)> {
@@ -89,7 +90,7 @@ pub(super) fn default_style_params(app: &PhotocraftApp, o: &crate::state::ToolOp
     p["size"] = json!(o.type_size);
     p["align"] = json!(o.type_align);
     p["direction"] = json!(o.type_direction);
-    p["color"] = json!(hex(app.session.tools.foreground));
+    p["color"] = document_color(app.session.active().map(|st| &*st.doc), app.session.tools.foreground);
     p
 }
 
@@ -277,6 +278,7 @@ pub fn open_color_picker(app: &mut PhotocraftApp, rgb: [f32; 3]) -> craft::ui::d
 pub fn foreground_changed(app: &mut PhotocraftApp) {
     let Some((layer, Some(range))) = target(app) else { return };
     let Some(ed) = app.ui.text_edit.as_ref() else { return };
-    let p = json!({"layer": layer, "range": range, "color": hex(app.session.tools.foreground), "coalesce": ed.session});
+    let color = document_color(target_doc(app).map(|st| &*st.doc), app.session.tools.foreground);
+    let p = json!({"layer": layer, "range": range, "color": color, "coalesce": ed.session});
     let _ = app.run("type.setStyle", p);
 }

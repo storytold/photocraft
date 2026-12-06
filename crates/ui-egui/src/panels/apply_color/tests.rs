@@ -10,8 +10,12 @@ const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
 /// Two type layers and two shape layers (black, the default colours), all selected.
 fn app(tool: Tool) -> (Box<PhotocraftApp>, Vec<LayerId>, Vec<LayerId>) {
+    app_at(tool, 8)
+}
+
+fn app_at(tool: Tool, depth: u32) -> (Box<PhotocraftApp>, Vec<LayerId>, Vec<LayerId>) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
-    app.run("file.new", json!({"width": 300, "height": 200})).unwrap();
+    app.run("file.new", json!({"width": 300, "height": 200, "depth": depth})).unwrap();
     app.sync_views();
     app.run("tools.setColors", json!({"foreground": "#000000"})).unwrap();
     let mut texts = Vec::new();
@@ -75,6 +79,30 @@ fn a_type_tool_recolours_every_selected_type_layer_in_one_step() {
         assert!(app.session.undo());
         assert!(texts.iter().all(|id| !red(text_rgb(&app, *id))));
     }
+}
+
+#[test]
+fn hdr_foreground_picker_recolours_layers_and_selected_characters_exactly() {
+    let (mut app, texts, shapes) = app_at(Tool::Type, 32);
+    let ctx = app.ctx().clone();
+    let first = [0.12345f32, 2.0, -0.25];
+    let id = crate::color_picker_ui::open(&mut app, "foreground");
+    app.framework.dialogs.set_json_field(&ctx, id, "color", json!(first)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert!(texts.iter().all(|id| text_rgb(&app, *id) == first));
+    assert!(shapes.iter().all(|id| fill_rgb(&app, *id) == Some([0.0; 3])));
+
+    app.run("layer.select", json!({"layer": texts[0].0})).unwrap();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    let edit = app.ui.text_edit.as_mut().unwrap();
+    edit.anchor = 0;
+    edit.caret = 5;
+    let second = [0.54321f32, 3.0, -0.125];
+    let id = crate::color_picker_ui::open(&mut app, "foreground");
+    app.framework.dialogs.set_json_field(&ctx, id, "color", json!(second)).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(text_rgb(&app, texts[0]), second);
+    assert_eq!(text_rgb(&app, texts[1]), first, "the other type layer keeps its colour");
 }
 
 #[test]

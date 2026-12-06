@@ -398,6 +398,9 @@ fn remembered_color(s: &Session, p: &Value, source: &Source) -> Option<Value> {
     let picked = color_param(CMD, p, "color", s.tools.foreground).ok()?;
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut entry = json!({ "color": format!("#{:02x}{:02x}{:02x}", byte(picked[0]), byte(picked[1]), byte(picked[2])) });
+    if s.active().is_some_and(|st| st.doc.depth == SampleType::F32) {
+        entry["exactRgb"] = json!(&picked[..3]);
+    }
     if let Source::Cmyk { cmyk, .. } = source
         && p.get("colorCmyk").is_some_and(|v| !v.is_null())
     {

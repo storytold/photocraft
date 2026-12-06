@@ -2,7 +2,7 @@ use photocraft_doc::{DocId, Fill, LayerContent, LayerId};
 use serde_json::json;
 
 use super::*;
-use crate::color_picker_ui::testing;
+use crate::color_picker_ui::{rgb_hex, testing};
 
 fn fill(app: &PhotocraftApp, id: LayerId) -> Option<Fill> {
     match &app.session.active().unwrap().doc.layer(id).unwrap().content {
@@ -73,6 +73,36 @@ fn stroke_picker_previews_commits_and_rejects_stale_or_bad_targets() {
     assert!(ok(&mut app, dialog).is_err(), "the layer is gone");
 }
 
+#[test]
+fn hdr_shape_fill_preserves_exact_rgb_and_alpha_through_preview_and_confirmation() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width": 64, "height": 48, "depth": 32})).unwrap();
+    let id = LayerId(
+        app.run(
+            "shape.create",
+            json!({
+                "rect": [8, 8, 40, 30],
+                "fill": [1.2, -0.2, 0.33333, 0.45]
+            }),
+        )
+        .unwrap()["layer"]
+            .as_u64()
+            .unwrap(),
+    );
+    let ctx = app.ctx().clone();
+    let before = app.session.active().unwrap().doc.clone();
+    let rgb = [1.25f32, -0.25, 0.33334];
+    let dialog = open(&mut app).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, dialog, "color", json!(rgb)).unwrap();
+    let (shown, _) = display_doc(&mut app, 0).unwrap();
+    let LayerContent::Shape(shape) = &shown.layer(id).unwrap().content else { panic!("expected a shape") };
+    let want = Some(Fill::Solid(Color::rgba(rgb[0], rgb[1], rgb[2], 0.45)));
+    assert_eq!(shape.fill, want);
+    assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
+    ok(&mut app, dialog).unwrap();
+    assert_eq!(fill(&app, id), want);
+}
+
 /// A shape without a stroke, or with a 0 px one, previews the stroke the picker's OK turns on: the picked colour at
 /// the enabled width, even for the colour it opened on.
 #[test]
@@ -129,7 +159,16 @@ fn tool_only_picker_works_without_a_document() {
     let b = app.session.tools.background;
     assert_eq!(color_picker_ui::hex([b[0], b[1], b[2]]), "#ff8800");
     // A picker for a shape layer still needs its document.
-    let target = ShapeTarget { which: Paint::Fill, layer: Some(LayerId(3)), document: Some(DocId(1)), tool: false, thumbnail: false, alpha: 1.0, solid: true };
+    let target = ShapeTarget {
+        which: Paint::Fill,
+        layer: Some(LayerId(3)),
+        document: Some(DocId(1)),
+        domain: PickerDomain::Legacy,
+        tool: false,
+        thumbnail: false,
+        alpha: 1.0,
+        solid: true,
+    };
     let dialog = color_picker_ui::open_for(&mut app, "Color Picker (Fill Color)", Srgba::from_rgb_array([1.0, 0.53, 0.0]), None, PickTarget::Shape(target));
     assert_eq!(ok(&mut app, dialog).unwrap_err(), "no document open");
 }

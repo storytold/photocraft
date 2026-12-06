@@ -52,12 +52,6 @@ fn opening_contents(app: &PhotocraftApp) -> &'static str {
     if has_selection(app) { DEFAULT_CONTENTS } else { NO_SELECTION_CONTENTS }
 }
 
-/// `#rrggbb` of an sRGB colour: the form the engine's colour params take.
-pub(crate) fn hex(c: [f32; 3]) -> String {
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
-}
-
 /// The blend modes Fill greys on the Quick Mask channel (#17488): the colour-only modes, which a channel can't take,
 /// and Behind and Clear.
 const QUICK_MASK_GREYED_MODES: [BlendMode; 6] =
@@ -155,6 +149,7 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let mut held = json!({ "target": target });
     if let Some(st) = app.session.active() {
         held["document"] = json!(st.doc.id.0);
+        held["exactRgb"] = json!(st.doc.depth == photocraft_doc::SampleType::F32);
         if layer_bound {
             held["layer"] = json!(st.active_layer);
         }
@@ -188,7 +183,14 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
 /// colour goes into them; Contents and the other choices stay as remembered.
 fn remembered_color(app: &PhotocraftApp, fields: &mut DialogFields) {
     let Some(entry) = app.session.prefs().dialogs.get(REMEMBERED_COLOR) else { return };
-    let Some(color) = entry.get("color").and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex) else { return };
+    let exact = app
+        .session
+        .active()
+        .filter(|st| st.doc.depth == photocraft_doc::SampleType::F32)
+        .and_then(|_| entry.get("exactRgb"))
+        .and_then(|value| serde_json::from_value::<[f32; 3]>(value.clone()).ok())
+        .filter(|rgb| rgb.iter().all(|value| value.is_finite()));
+    let Some(color) = exact.or_else(|| entry.get("color").and_then(Value::as_str).and_then(crate::color_picker_ui::parse_hex)) else { return };
     // The opener's key, which replaces REMEMBER: the one the dialog reads and OK writes.
     let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
     let mut saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &key).unwrap_or_default();
@@ -210,7 +212,7 @@ pub fn params(f: &DialogFields, held: &Value) -> Value {
     match contents {
         "color" => {
             if let Some(c) = f.color("color") {
-                p.insert("color".into(), json!(hex(c)));
+                p.insert("color".into(), crate::color_picker_ui::PickerDomain::for_form(held).color_value(craft::theme::Srgba::from_rgb_array(c)));
                 if let Some(inks) = crate::color_picker_ui::request_inks(f, "color", craft::theme::Srgba::from_rgb_array(c)) {
                     p.insert("colorCmyk".into(), json!(inks));
                 }
