@@ -709,6 +709,23 @@ fn a_selection_drag_holds_the_camera() {
     assert_ne!(look(&app).yaw, before.yaw, "after the release it turns");
 }
 
+/// Escape during a selection drag drops it: the release selects nothing.
+#[test]
+fn escape_drops_a_selection_drag() {
+    let mut app = app(800, 400, Tool::RectMarquee);
+    let (a, b) = (pos2(150.0, 100.0), pos2(250.0, 200.0));
+    pass(&mut app, vec![Event::PointerMoved(a)]);
+    pass(&mut app, vec![button(a, true)]);
+    pass(&mut app, vec![Event::PointerMoved(a + vec2(30.0, 30.0))]);
+    assert!(crate::canvas::view360_select::holds_camera(app.ctx()), "the drag is under way");
+    pass(&mut app, vec![key(egui::Key::Escape)]);
+    assert!(!crate::canvas::view360_select::holds_camera(app.ctx()), "Escape dropped it");
+    pass(&mut app, vec![Event::PointerMoved(b)]);
+    pass(&mut app, vec![button(b, false)]);
+    pass(&mut app, vec![]);
+    assert!(app.session.documents()[0].doc.selection.is_none(), "nothing was selected");
+}
+
 /// Turning the 360° View off ends a selection drag: it was drawn in a camera the next view won't have.
 #[test]
 fn turning_the_view_off_ends_a_selection_drag() {

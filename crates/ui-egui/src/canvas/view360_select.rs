@@ -242,6 +242,13 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response, 
             return;
         }
     }
+    // Escape drops a drag under way, as it does a stroke, a Move and a Free Transform in the view: the release that
+    // follows selects or patches nothing.
+    if drag.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        cancel(ctx, canvas);
+        app.ui.status = tl!("Selection cancelled").to_string();
+        return;
+    }
     if response.hovered() {
         let inside = tool == Tool::Patch && response.hover_pos().is_some_and(|h| in_selection(app, pass.vp, pass.to_view(h)));
         let moving = matches!(drag, Some(Drag::Patch { .. })) || (inside && drag.is_none());
