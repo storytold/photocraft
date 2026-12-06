@@ -129,7 +129,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 /// pass (open a row for renaming, focus its Name filter, reveal a layer, follow the Move tool's pick), the Info panel the pointer's document pixel, the zoom and the Eyedropper's Sample
 /// Size it samples at and the Crop tool's frame size, the Clone Source panel the pairing at the last hover point, the
 /// Modifier Keys panel the latched keys, which their use releases, the Properties panel the colour its well's open
-/// Color Picker previews and the answer that picker left, the Histogram the adjustment preview it counts and the
+/// Color Picker previews and the answer that picker left and the live transform box, the Histogram the adjustment preview it counts and the
 /// histograms its worker lands (`histogram_panel::update`, with no command). Brush
 /// Settings and Brushes show the brush and its presets; Color, Swatches, Gradients and the Gradient Editor show the
 /// colours, and so do Properties (a shape layer's fill and stroke swatches, a gradient fill's Foreground and
@@ -157,7 +157,13 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "modifierKeys" => version(app, app.ui.shell.latched),
         "properties" => version(
             app,
-            (crate::color_picker_ui::window_picker_state(app, PickWindow::Properties), colours(app), text_target(app), crate::type_tool::families_key()),
+            (
+                crate::color_picker_ui::window_picker_state(app, PickWindow::Properties),
+                colours(app),
+                text_target(app),
+                crate::type_tool::families_key(),
+                crate::transform_tool::bar_key(app),
+            ),
         ),
         "brushSettings" | "brushes" => version(app, brush(app)),
         "histogram" => version(app, (adjustment_preview(app), histograms(app))),
