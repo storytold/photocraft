@@ -83,14 +83,9 @@ fn assert_horizontal_measure(h: &Harness<'static, Box<PhotocraftApp>>, from: Pos
     for end in [from, to] {
         let cap = rules.iter().any(|[a, b]| {
             let (top, bottom) = (a.y.min(b.y), a.y.max(b.y));
-            // Compact density draws a two-point cap centered on the line.
-            let half_minimum = 1.0 - 0.01;
-            near(a.x, end.x)
-                && near(b.x, end.x)
-                && top <= line_y - half_minimum
-                && bottom >= line_y + half_minimum
-                && bottom - top <= 12.0
-                && near((top + bottom) * 0.5, line_y)
+            // Compact caps are two points tall. Pixel alignment can put the line
+            // half a point away from the center of a cap.
+            near(a.x, end.x) && near(b.x, end.x) && (1.99..=12.0).contains(&(bottom - top)) && ((top + bottom) * 0.5 - line_y).abs() <= 0.51
         });
         // The long box outlines must not count as caps, even when they share the same column.
         assert!(cap, "missing end cap at {end:?}: {rules:?}");
