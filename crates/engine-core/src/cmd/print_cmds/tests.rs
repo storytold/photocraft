@@ -1649,6 +1649,26 @@ fn package_applies_the_source_read_gate() {
     assert_eq!(r["links"].as_array().map(Vec::len), Some(1), "an ungated package still copies the link");
 }
 
+/// A gate that approves `file.package` by its `dir` still sees that `dir` when the link is checked:
+/// the link's `path` is added to the package params, not put in their place.
+#[test]
+fn package_source_check_keeps_the_package_params() {
+    fn allow_package_with_dir(id: &str, p: &Value) -> Result<()> {
+        if id == "file.package" && p.get("dir").is_none() { Err(other("file.package needs an approved dir")) } else { Ok(()) }
+    }
+    let dir = tmp("package_keeps_params");
+    let link = format!("{dir}/art.png");
+    let mut src = crate::session();
+    src.execute("file.new", json!({"width": 20, "height": 20, "background": "#ff0000"})).unwrap();
+    crate::file_cmds::save_doc(&src.active().unwrap().doc, &link, None).unwrap();
+    let mut s = session("rgb", 8);
+    s.execute("file.placeLinked", json!({"path": link})).unwrap();
+    s.authorize = Some(allow_package_with_dir);
+    let r = s.execute("file.package", json!({"dir": format!("{dir}/pkg")})).unwrap();
+    assert_eq!(r["missing"], json!([]));
+    assert_eq!(r["links"].as_array().map(Vec::len), Some(1));
+}
+
 #[test]
 fn postscript_comment_text_cannot_end_its_line() {
     assert_eq!(ps_comment_text("a\nshowpage\r%x"), "a showpage %x");
