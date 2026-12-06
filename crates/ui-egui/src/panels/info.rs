@@ -400,6 +400,14 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
 
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
+        crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
+            let hint = if cfg!(target_os = "macos") {
+                tl!("Drag to paint with the foreground color. Shift, Option and Command change the brush options.")
+            } else {
+                tl!("Drag to paint with the foreground color. Shift, Alt and Ctrl change the brush options.")
+            };
+            [Some(hint), None]
+        }
         crate::state::Tool::Gradient => crate::gradient_ui::tool::info_hint(pointer::mods(ui.ctx())),
         crate::state::Tool::MagneticLasso => {
             let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
@@ -433,6 +441,10 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
 #[cfg(test)]
 #[path = "../info_tool_hint_tests.rs"]
 mod info_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_brush_tool_hint_tests.rs"]
+mod info_brush_tool_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_panel_magnetic_lasso_hint_tests.rs"]
