@@ -2,7 +2,7 @@ use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Size;
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarKind, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues};
-use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PaneEdge, Props as _, ShellPane, ShowContainer as _};
+use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PaneEdge, Props as _, ShellPane, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::commands::CommandRef;
