@@ -149,3 +149,6 @@ mod vertical_mask_alt_drag_tests;
 
 #[cfg(test)]
 mod special_modes_overlay_tests;
+
+#[cfg(test)]
+mod mixed_colour_swatch_tests;
