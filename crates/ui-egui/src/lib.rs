@@ -296,6 +296,7 @@ pub use tools::perspective_crop_ui;
 pub use tools::perspective_ui;
 pub use tools::puppet_ui;
 pub use tools::retouch_ui;
+pub use tools::selection_brush_preview;
 pub use tools::shape_controls;
 use tools::shape_gradient_ui;
 use tools::shape_options;
@@ -360,6 +361,8 @@ pub struct PhotocraftApp {
     pub(crate) retouch_from_live: bool,
     /// Footprint trail of a retouching drag (see `stroke_trail`).
     trail: Option<stroke_trail::Trail>,
+    /// The selection a Selection Brush drag will commit, shown while it runs (`selection_brush_preview`).
+    selection_brush_preview: Option<selection_brush_preview::Preview>,
     /// Remove tool strokes waiting to be applied together (Remove after each stroke off), the
     /// document, layer and channel they belong to, and their tint on the canvas (`retouch_ui`).
     /// Each as a `paint.remove` `strokes` entry: its points and the size, hardness and spacing it
