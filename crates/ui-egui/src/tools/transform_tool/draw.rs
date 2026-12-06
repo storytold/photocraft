@@ -265,10 +265,14 @@ pub(super) fn texture_quad(t: &FreeTransform, pv: &OpenPreview) -> [Point; 4] {
         let b = p.frame;
         return [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| m.apply(Point::new(x, y)));
     }
-    let Some(sv) = pv.several.as_ref().filter(|sv| sv.rect != sv.frame) else { return quad };
+    let bounds = pv.texture_frame.or_else(|| {
+        let sv = pv.several.as_ref().filter(|sv| sv.rect != sv.frame)?;
+        let r = sv.rect;
+        Some(Rect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)))
+    });
+    let Some(r) = bounds else { return quad };
     let Some(h) = t.session.homography() else { return quad };
-    let r = sv.rect;
-    [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(f64::from(x), f64::from(y))))
+    [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| h.apply(Point::new(x, y)))
 }
 
 /// The monitor conversion of the preview, or `None` when the display is the identity. Selection

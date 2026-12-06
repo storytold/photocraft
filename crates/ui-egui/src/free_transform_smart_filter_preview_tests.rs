@@ -141,3 +141,53 @@ fn a_filter_that_moves_all_pixels_off_canvas_still_has_a_preview() {
     begin(&mut app, &ctx).unwrap();
     assert_eq!(preview_color(&app, [20, 26]), egui::Color32::RED);
 }
+
+#[test]
+fn a_framed_smart_object_keeps_its_box_when_the_preview_uses_smaller_bounds() {
+    let mut app = app_with_square(80, Rect::new(16, 16, 40, 40));
+    let id = convert_and_blur(&mut app);
+    let frame = photocraft_doc::Frame {
+        path: photocraft_doc::Path::new(vec![photocraft_doc::Subpath::polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])]),
+        transform: photocraft_geom::Affine { m: [48.0, 0.0, 0.0, 48.0, 8.0, 8.0] },
+        stroke: None,
+    };
+    app.session
+        .edit("frame fixture", |doc, _| {
+            doc.layer_mut(id).unwrap().frame = Some(Box::new(frame));
+            Ok(())
+        })
+        .unwrap();
+
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let texture_quad =
+        |app: &PhotocraftApp| super::super::draw::texture_quad(open(app), app.transform_preview.as_ref().unwrap()).map(|p| [p.x.round(), p.y.round()]);
+    assert_eq!(quad_of(open(&app)), [[8.0, 8.0], [56.0, 8.0], [56.0, 56.0], [8.0, 56.0]]);
+    assert_eq!(texture_quad(&app), [[16.0, 16.0], [40.0, 16.0], [40.0, 40.0], [16.0, 40.0]]);
+    move_box(&mut app, 10.0, 5.0);
+    assert_eq!(texture_quad(&app), [[26.0, 21.0], [50.0, 21.0], [50.0, 45.0], [26.0, 45.0]]);
+    cancel(&mut app);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_large_source_with_a_small_filtered_cache_prepares_in_background() {
+    let mut app = app_with_square(80, Rect::new(16, 16, 40, 40));
+    let id = convert_and_blur(&mut app);
+    app.session
+        .edit("small filtered cache fixture", |doc, _| {
+            let LayerContent::Smart(smart) = &mut doc.layer_mut(id).unwrap().content else { panic!("expected a Smart Object") };
+            smart.transform = smart.transform.mul(&photocraft_geom::Affine::scale(192.0));
+            Ok(())
+        })
+        .unwrap();
+    app.background_jobs = true;
+
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    assert!(app.ui.transform.is_none(), "the large preview opens when its worker completes");
+    let job = app.transform_preparing.as_ref().expect("preparing the moving pixels").job;
+    app.session.cancel_job(job);
+    super::land_jobs(&mut app);
+    assert!(app.transform_preparing.is_none());
+}

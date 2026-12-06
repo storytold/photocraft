@@ -65,6 +65,8 @@ pub(crate) struct Preparing {
     /// The layer was made for this box (⌥⌘T's copy, a placed file): the opened session gets the
     /// marker, and a box that never opens takes the layer back, as Esc would.
     made: Option<MadeLayer>,
+    /// The Edit ▸ Transform ▸ Warp entry point should enter Warp as soon as the box opens.
+    warp: bool,
 }
 
 /// The canvas key of an open box's preview document (`display_doc`).
@@ -116,6 +118,8 @@ pub struct OpenPreview {
     pub doc: Arc<Document>,
     pub textures: PreviewTextures,
     pub opacity: f32,
+    /// The moving texture's original document bounds when different from the box's frame.
+    texture_frame: Option<craft::behavior::kurbo::Rect>,
     /// The file policy of the request that opened the preview, including across later frames.
     source_authorize: Option<crate::services::AutomationAuthorizeFn>,
     /// The layers stacked over the moving one, drawn over its pixels ([`Above`]).
@@ -159,6 +163,7 @@ impl OpenPreview {
             doc,
             textures,
             opacity: 1.0,
+            texture_frame: None,
             source_authorize: None,
             above: None,
             styled: None,
