@@ -156,6 +156,25 @@ fn warning_pref(reason: BlockedTextLayer) -> &'static str {
     }
 }
 
+/// The stored "Don't show again" of the end-of-search message (#18264).
+const END_PREF: &str = "findReplaceEnd";
+
+/// The message at the end of a search, open over the window (#14665).
+#[derive(Clone, Debug, PartialEq)]
+struct EndMessage {
+    message: String,
+    dont_show_again: bool,
+}
+
+/// The end-of-search text for the replacements made since the window opened.
+fn end_message(replacements: usize) -> String {
+    match replacements {
+        0 => tl!("None found, no replacements made.").to_owned(),
+        1 => tl!("No more found, one replacement made.").to_owned(),
+        n => crate::i18n::fmt(tl!("No more found, {count} replacements made."), &[("count", &n.to_string())]),
+    }
+}
+
 fn warning_message(warning: &FindReplaceWarning) -> String {
     let message = match warning.reason {
         BlockedTextLayer::Hidden => tl!("The text layer “{name}” is hidden and cannot be searched.  Skip hidden layer and continue searching?"),
@@ -181,6 +200,10 @@ struct Open {
     /// so the focus stays in the window and never lands on the title-bar X (#18267).
     tab_end: Option<TabEnd>,
     pending: Option<PendingSearch>,
+    /// The end-of-search message, until OK.
+    end: Option<EndMessage>,
+    /// Replacements made since the window opened (Change, Change/Find and Change All), for the end message.
+    replacements: usize,
     /// The `coalesce` key of this opening: every replacement of the session is one history state.
     history_key: String,
     /// Find What or Change To had the keyboard focus in the last pass.
@@ -218,6 +241,8 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
             refocus: None,
             tab_end: None,
             pending: None,
+            end: None,
+            replacements: 0,
             history_key: format!("findReplace:{}", app.ui.find_replace.sessions),
             field_focused: false,
         });
@@ -301,6 +326,9 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     if window.pending.is_some() {
         return Err(tl!("Answer the layer warning to continue").into());
     }
+    if window.end.is_some() {
+        return Err(tl!("Close the end-of-search message to continue").into());
+    }
     let fields = &app.ui.find_replace.fields;
     if fields.find.is_empty() {
         return Err(tl!("Enter text to find").into());
@@ -355,7 +383,7 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     let restore = if unchanged { outside_cursor } else { None };
     let cursor = std::mem::replace(&mut app.session.edit_state.find_cursor, restore);
     let start = std::mem::replace(&mut app.session.edit_state.find_start, if unchanged { outside_start } else { None });
-    let reply = result?;
+    let mut reply = result?;
     let mut window = app.ui.find_replace.open.take().ok_or("Find and Replace Text is closed")?;
     if owns_edit(app, &window) {
         crate::type_tool::end_find_match(app);
@@ -374,8 +402,48 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     if window.canvas_match.is_some() && action != Action::NextLayer {
         window.focus = Some(FocusField::Replace);
     }
+    window.replacements += match action {
+        Action::Change | Action::ChangeFind => usize::from(reply["changed"].is_object()),
+        Action::ChangeAll => reply["count"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
+        _ => 0,
+    };
+    // Find Next and Change/Find running past the round's last match, and every Change All, end the search with a
+    // message (#14665). Enter's step to the next layer is not measured and goes on without one.
+    let ended = matches!(action, Action::Find | Action::ChangeFind | Action::ChangeAll) && reply["searchEnded"] == true;
+    let message = ended.then(|| end_message(window.replacements));
+    let replacements = window.replacements;
+    let silenced = super::alerts::dismissed(app, END_PREF);
+    if let Some(message) = &message
+        && !silenced
+    {
+        window.end = Some(EndMessage { message: message.clone(), dont_show_again: false });
+    }
     app.ui.find_replace.open = Some(window);
+    if let Some(message) = message {
+        reply["endMessage"] = json!({"message": message, "replacements": replacements, "shown": !silenced});
+        // Silenced (#18264): the search ends as OK ends it, without the message.
+        if silenced {
+            close(app)?;
+        }
+    }
     Ok(reply)
+}
+
+/// OK on the end-of-search message: closes the message and the window, which makes the opening layer active
+/// again. A ticked "Don't show again" is stored (#18264).
+fn end_ok(app: &mut PhotocraftApp) -> Result<Value, String> {
+    sync(app);
+    let window = app.ui.find_replace.open.as_mut().ok_or("Find and Replace Text is closed")?;
+    let end = window.end.take().ok_or("there is no end-of-search message")?;
+    close(app)?;
+    if end.dont_show_again {
+        super::alerts::remember_skip(app, END_PREF);
+    }
+    Ok(json!({"closed": true}))
+}
+
+fn end_open(app: &PhotocraftApp) -> bool {
+    app.ui.find_replace.open.as_ref().is_some_and(|window| window.end.is_some())
 }
 
 fn answer(app: &mut PhotocraftApp, choice: WarningChoice, from_control: bool) -> Result<Value, String> {
@@ -464,6 +532,7 @@ pub(crate) fn inspect(app: &PhotocraftApp) -> Option<Value> {
         .pending
         .as_ref()
         .map(|pending| json!({"layer": pending.warning.layer.0, "message": warning_message(&pending.warning), "dontShowAgain": pending.dont_show_again}));
+    let end = window.end.as_ref().map(|end| json!({"message": end.message, "dontShowAgain": end.dont_show_again}));
     Some(json!({
         "id": CONTROL_ID,
         "kind": CONTROL_ID,
@@ -471,6 +540,7 @@ pub(crate) fn inspect(app: &PhotocraftApp) -> Option<Value> {
         "fields": app.ui.find_replace.fields,
         "hasMatch": has_match(app, window),
         "warning": warning,
+        "endMessage": end,
         "typeEditMode": type_edit(app, window).is_some(),
     }))
 }
@@ -478,8 +548,13 @@ pub(crate) fn inspect(app: &PhotocraftApp) -> Option<Value> {
 pub(crate) fn set_field(app: &mut PhotocraftApp, key: &str, value: Value) -> Result<Value, String> {
     sync(app);
     if key == "dontShowAgain" {
-        let pending = app.ui.find_replace.open.as_mut().and_then(|window| window.pending.as_mut()).ok_or("there is no layer warning")?;
-        pending.dont_show_again = value.as_bool().ok_or("`dontShowAgain` must be a boolean")?;
+        let value = value.as_bool().ok_or("`dontShowAgain` must be a boolean")?;
+        let window = app.ui.find_replace.open.as_mut().ok_or("Find and Replace Text is closed")?;
+        if let Some(pending) = window.pending.as_mut() {
+            pending.dont_show_again = value;
+        } else {
+            window.end.as_mut().ok_or("there is no layer warning or end-of-search message")?.dont_show_again = value;
+        }
         return Ok(Value::Null);
     }
     let window = inspect(app).ok_or("Find and Replace Text is closed")?;
@@ -499,6 +574,7 @@ pub(crate) fn command(app: &mut PhotocraftApp, action: &str) -> Result<Value, St
         "skip" => return answer(app, WarningChoice::Skip, true),
         "skipAll" => return answer(app, WarningChoice::SkipAll, true),
         "cancelSearch" => return answer(app, WarningChoice::Cancel, true),
+        "ok" => return end_ok(app),
         "find" => Action::Find,
         "nextLayer" => Action::NextLayer,
         "change" => Action::Change,
@@ -545,6 +621,9 @@ pub(crate) fn escape(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
     {
         if warning_open(app) {
             let _ = answer(app, WarningChoice::Cancel, false);
+        } else if end_open(app) {
+            // The message has OK alone: Escape answers it.
+            let _ = end_ok(app);
         } else {
             let _ = close(app);
         }
@@ -557,6 +636,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
     sync(app);
     let window = app.ui.find_replace.open.as_ref()?;
     let warning_was_open = window.pending.is_some();
+    let end_was_open = window.end.is_some();
     let can_change = has_match(app, window);
     let editing = type_edit(app, window).is_some();
     let focus = window.focus;
@@ -683,7 +763,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
         window.refocus = Some(field);
         ctx.request_repaint();
     }
-    show_warning(app, ctx, warning_was_open).or_else(|| response.map(|r| r.response.rect))
+    show_warning(app, ctx, warning_was_open).or_else(|| show_end(app, ctx, end_was_open)).or_else(|| response.map(|r| r.response.rect))
 }
 
 /// Tab on the last stop and Shift+Tab on the first move egui's focus out of the window's stops, onto the title-bar X
@@ -763,6 +843,50 @@ fn show_warning(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bo
     }
     Some(warning.response.rect)
 }
+
+/// The end-of-search message (#14665): an info icon and the text, "Don't show again" at the bottom left, OK.
+fn show_end(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bool) -> Option<egui::Rect> {
+    let end = app.ui.find_replace.open.as_mut()?.end.as_mut()?;
+    let id = egui::Id::unique((CONTROL_ID, "end-message"));
+    let t = Tokens::get(ctx);
+    let mut ok = false;
+    let frame = egui::Frame::popup(&ctx.global_style()).fill(t.card).inner_margin(egui::Margin::same(14));
+    let shown = egui::Modal::new(id).frame(frame).show(ctx, |ui| {
+        ui.set_width((ctx.content_rect().width() - 40.0).clamp(220.0, 255.0));
+        ui.horizontal_top(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+            ui.painter().circle_stroke(rect.center(), 11.0, egui::Stroke::new(2.0, t.accent));
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "i", egui::FontId::proportional(16.0), t.accent);
+            ui.add(egui::Label::new(end.message.as_str()).wrap());
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut end.dont_show_again, tl!("Don't show again"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ok = ui.add_sized([82.0, 24.0], egui::Button::new(tl!("OK"))).clicked();
+            });
+        });
+    });
+    if accepts_submit && !ok && shown.is_top_modal && !shown.any_popup_open {
+        use craft::ui::runtime::keys::{Intent, with_window_intents};
+        let rtl = crate::i18n::current().dir() == crate::i18n::Dir::Rtl;
+        ok = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) || with_window_intents(ctx, rtl, |intents| intents.take(Intent::Submit));
+    }
+    let rect = shown.response.rect;
+    if ok && let Err(error) = end_ok(app) {
+        app.ui.status = error;
+        app.ui.status_error = true;
+    }
+    Some(rect)
+}
+
+#[cfg(test)]
+#[path = "find_replace_end_prompt_tests.rs"]
+mod end_prompt_tests;
+
+#[cfg(test)]
+#[path = "find_replace_dont_show_again_tests.rs"]
+mod dont_show_again_tests;
 
 #[cfg(test)]
 #[path = "find_replace_dialog_tests.rs"]

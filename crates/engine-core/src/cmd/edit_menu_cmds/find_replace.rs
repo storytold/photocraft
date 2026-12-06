@@ -333,7 +333,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
             if count == 0 {
                 s.edit_state.find_cursor = None;
                 s.edit_state.find_start = None;
-                return Ok(json!({"count": 0, "layers": 0}));
+                return Ok(json!({"count": 0, "layers": 0, "searchEnded": true}));
             }
             s.edit(history, |doc, _| {
                 let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
@@ -349,7 +349,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
             })?;
             s.edit_state.find_cursor = None;
             s.edit_state.find_start = None;
-            Ok(json!({"count": count, "layers": plan.len()}))
+            Ok(json!({"count": count, "layers": plan.len(), "searchEnded": true}))
         }
         "find" | "nextLayer" | "change" | "changeFind" => {
             let doc = st.doc.clone();
@@ -480,13 +480,16 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 if edit.is_none() {
                     let _ = s.select_layer(id);
                 }
-                return Ok(
-                    json!({"found": {"layer": id.0, "start": a, "end": b, "text": &text[a..b]}, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b}))}),
-                );
+                return Ok(json!({
+                    "found": {"layer": id.0, "start": a, "end": b, "text": &text[a..b]},
+                    "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b})),
+                    "searchEnded": false,
+                }));
             }
             s.edit_state.find_cursor = None;
             s.edit_state.find_start = None;
-            Ok(json!({"found": null, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b}))}))
+            // The round is over: the window shows its end-of-search message (#14665).
+            Ok(json!({"found": null, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b})), "searchEnded": true}))
         }
         other => Err(bad(cmd, format!("unknown action `{other}` (find|nextLayer|change|changeFind|changeAll)"))),
     }
