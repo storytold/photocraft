@@ -980,7 +980,20 @@ fn pencil(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = parse_points(p, "paint.pencil")?;
     let brush = pencil_brush(s, p)?;
     let label = if brush.erase && !clear_mode(p) { "Eraser" } else { "Pencil" };
+    // The Eraser's Block sits on its own grid; the canvas snaps each point to it before it sends
+    // the stroke, so a point from elsewhere is snapped here: the sweep then ends on the full
+    // square at the segment's end (#17666).
+    let pts = if flag(p, "block", false) { snap_to_block_grid(pts, brush.size) } else { pts };
     stroke_with(s, "paint.pencil", p, label, brush, pts, flag(p, "autoErase", false))
+}
+
+/// `pts` with each point moved to the centre of the Block square (of `size` px) it falls in.
+fn snap_to_block_grid(mut pts: Vec<StrokePoint>, size: f32) -> Vec<StrokePoint> {
+    for q in &mut pts {
+        let (x, y) = photocraft_paint::grid_center(q.x, q.y, size);
+        (q.x, q.y) = (f64::from(x), f64::from(y));
+    }
+    pts
 }
 
 fn pct(p: &Value, k: &str, d: f32) -> f32 {

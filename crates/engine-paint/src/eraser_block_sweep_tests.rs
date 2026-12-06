@@ -82,3 +82,31 @@ fn axis_aligned_bands_stay_sixteen_wide() {
     assert_eq!(row(&s, 300), Some((93, 408)));
     assert_eq!(erased(&s).1, 0);
 }
+
+/// Erases along `pts` exactly as given, with no pointer snapping by the caller.
+fn block_raw(s: &mut Session, pts: &[[f64; 2]]) {
+    s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": 1, "points": pts})).unwrap();
+}
+
+#[test]
+fn a_fractional_end_point_still_erases_its_full_square() {
+    let mut s = doc();
+    block_raw(&mut s, &[[100.0, 100.2], [103.2, 102.6]]);
+    // The point snaps to the square centred (103, 103): x and y 95..=110, every corner and row.
+    for (x, y) in [(95, 95), (110, 95), (95, 110), (110, 110), (103, 110), (110, 103)] {
+        assert_eq!(alpha(&s, x, y), 0.0, "({x}, {y}) of the end square");
+    }
+    assert_eq!(erased(&s).1, 0, "no partly transparent pixels");
+}
+
+#[test]
+fn the_vertical_leg_of_an_l_stays_sixteen_wide() {
+    let mut s = doc();
+    block(&mut s, &[[100, 300]]);
+    block(&mut s, &[[100, 300], [400, 300]]);
+    block(&mut s, &[[400, 300], [400, 350]]);
+    for y in [310, 330, 345] {
+        assert_eq!(row(&s, y), Some((393, 408)), "row {y}");
+    }
+    assert_eq!(erased(&s).1, 0);
+}
