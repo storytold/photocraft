@@ -1,4 +1,5 @@
 use craft::behavior::EditEvent;
+use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::transform::{TransformEdit, TransformPreset, TransformRequest};
 
@@ -557,7 +558,7 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
             }
             let now = app.nudge_bundle.now;
             if let Some(t) = app.ui.transform.as_mut() {
-                let preset = on_screen(preset, t.session.state().angle());
+                let preset = on_screen(preset, t.session.state());
                 t.session.apply(TransformEdit::Preset(preset), now);
             }
             Some(Ok(json!({"transform": app.ui.transform})))
@@ -565,11 +566,22 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
     }
 }
 
-/// A flip mirrors the box as it lies on screen (#19621). With the box's top edge upright (a
-/// quarter turn either way), Flip Vertical mirrors along the box's own X axis and Flip Horizontal
-/// along its Y; other angles flip along the box's own axes as before.
-pub(super) fn on_screen(preset: TransformPreset, angle: f64) -> TransformPreset {
-    let upright = (angle.abs() - 90.0).abs() < 1e-6;
+/// A flip mirrors the box as it lies on screen (#19621). With the box's top and bottom edges
+/// upright and both side edges level (a quarter turn either way), Flip Vertical mirrors along the
+/// box's own X axis and Flip Horizontal along its Y; other angles, and a skewed or distorted box
+/// with any edge off that shape (#20787), flip along the box's own axes as before.
+pub(super) fn on_screen(preset: TransformPreset, b: &BoxState) -> TransformPreset {
+    let q = &b.quad;
+    // The edge's angle off the horizontal, folded into 0..=90 degrees; `None` for a collapsed edge.
+    let tilt = |from: usize, to: usize| {
+        let d = q[to] - q[from];
+        (d.is_finite() && d.hypot() > 1e-9).then(|| {
+            let a = d.atan2().to_degrees().abs();
+            a.min(180.0 - a)
+        })
+    };
+    let is = |from, to, want: f64| tilt(from, to).is_some_and(|a| (a - want).abs() < 1e-6);
+    let upright = is(0, 1, 90.0) && is(3, 2, 90.0) && is(0, 3, 0.0) && is(1, 2, 0.0);
     match preset {
         TransformPreset::FlipVertical if upright => TransformPreset::FlipHorizontal,
         TransformPreset::FlipHorizontal if upright => TransformPreset::FlipVertical,

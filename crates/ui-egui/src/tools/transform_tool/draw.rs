@@ -108,7 +108,7 @@ pub(super) fn apply_edits(t: &mut FreeTransform, edits: &[TransformEdit<SessionW
     let mut need_warp = false;
     for edit in edits.iter().cloned() {
         let edit = match edit {
-            TransformEdit::Preset(preset) => TransformEdit::Preset(commit::on_screen(preset, t.session.state().angle())),
+            TransformEdit::Preset(preset) => TransformEdit::Preset(commit::on_screen(preset, t.session.state())),
             other => other,
         };
         if matches!(t.session.apply(edit, now), Some(TransformRequest::NeedWarp { .. })) {
