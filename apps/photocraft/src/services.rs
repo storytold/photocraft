@@ -266,24 +266,84 @@ fn guarded_clipboard_set(mut write: impl FnMut(u32, u32, &[u8]) -> Result<(), St
 /// The pixels to paste when the clipboard holds copied files rather than an image (Copy in
 /// Files, Finder or Explorer puts paths on the clipboard, #338): the first file that decodes,
 /// upright, as RGBA8. Files that aren't images are skipped after reading only their header.
-fn image_from_files(paths: &[PathBuf]) -> Option<(u32, u32, Vec<u8>)> {
+///
+/// When no file decodes, a file named like an image that couldn't be opened or read is the
+/// paste's error rather than a quiet "nothing to paste" (#17999): in a Flatpak, a file outside
+/// the folders the sandbox shares (such as one on a second drive) can't be opened at all.
+fn image_from_files(paths: &[PathBuf]) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     use std::io::Read;
-    paths.iter().find_map(|path| {
+    let mut unreadable: Option<(PathBuf, std::io::Error)> = None;
+    for path in paths {
         // text/uri-list lines end in CRLF (RFC 2483, and GTK writes them so), but arboard splits
         // on LF only, so a path copied in GNOME Files arrives with a trailing '\r'.
         let path = path.to_str().map_or_else(|| path.clone(), |s| PathBuf::from(s.trim_end_matches('\r')));
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let named_like_image = photocraft_codecs::from_extension(ext).is_some();
+        // A folder named like an image opens but fails to read (EISDIR): it isn't an image, so
+        // it is skipped like other non-images. A path that can't be looked up isn't a folder.
+        let mut note = |error: std::io::Error| {
+            if named_like_image && unreadable.is_none() && !path.is_dir() {
+                unreadable = Some((path.clone(), error));
+            }
+        };
         let mut head = Vec::with_capacity(256);
-        std::fs::File::open(&path).ok()?.take(256).read_to_end(&mut head).ok()?;
+        match std::fs::File::open(&path).and_then(|file| file.take(256).read_to_end(&mut head)) {
+            Ok(_) => {}
+            Err(error) => {
+                note(error);
+                continue;
+            }
+        }
         // TGA has no magic number and is only guessed from the header, so trust the extension
         // too before reading what may be a large non-image file.
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        match photocraft_codecs::detect(&head)? {
-            photocraft_codecs::Format::Tga if photocraft_codecs::from_extension(ext) != Some(photocraft_codecs::Format::Tga) => return None,
-            _ => {}
+        match photocraft_codecs::detect(&head) {
+            None => continue,
+            Some(photocraft_codecs::Format::Tga) if photocraft_codecs::from_extension(ext) != Some(photocraft_codecs::Format::Tga) => continue,
+            Some(_) => {}
         }
-        let img = photocraft_codecs::decode(&std::fs::read(&path).ok()?).ok()?;
-        Some((img.width(), img.height(), img.to_rgba8()))
-    })
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                note(error);
+                continue;
+            }
+        };
+        if let Ok(img) = photocraft_codecs::decode(&bytes) {
+            return Ok(Some((img.width(), img.height(), img.to_rgba8())));
+        }
+    }
+    match unreadable {
+        Some((path, error)) => Err(unreadable_file_message(&path, &error, std::env::var("FLATPAK_ID").ok().as_deref())),
+        None => Ok(None),
+    }
+}
+
+/// The paste's error for a copied image file that couldn't be read. Inside a Flatpak
+/// (`flatpak_id` is `FLATPAK_ID`), a file outside the shared folders reads as missing, so the
+/// message says how to reach it: File › Open goes through the file-chooser portal, and an
+/// override shares the file's folder for good.
+fn unreadable_file_message(path: &std::path::Path, error: &std::io::Error, flatpak_id: Option<&str>) -> String {
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+    let message = format!("Can't read {name}: {error}");
+    let Some(app_id) = flatpak_id.filter(|id| !id.is_empty()) else { return message };
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(path);
+    format!(
+        "{message}. PhotoCraft runs as a Flatpak and can only read files in folders it has access to: open the file with File › Open, or share its folder with `flatpak override --user --filesystem={} {app_id}`, then restart PhotoCraft and paste again.",
+        shell_literal(&flatpak_filesystem_path(&folder.display().to_string()))
+    )
+}
+
+/// `path` as the PATH part of Flatpak's `--filesystem=PATH[:MODE]`: its parser ends the path at
+/// an unescaped `:` (a folder named `photos:ro` would share `photos` read-only) and takes a
+/// backslash as an escape, so both get a backslash.
+fn flatpak_filesystem_path(path: &str) -> String {
+    path.replace('\\', r"\\").replace(':', r"\:")
+}
+
+/// `text` as one literal POSIX shell word: single-quoted, so `$`, backquotes and spaces stay as
+/// they are, with each `'` closed, escaped and reopened.
+fn shell_literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// Whether the X11 clipboard advertises `text/uri-list`, or `None` when arboard uses Wayland,
@@ -449,14 +509,17 @@ fn image_from_svg_text(text: &str) -> Option<(u32, u32, Vec<u8>)> {
 /// image (Finder also puts the file's icon on the clipboard as an image, which would otherwise
 /// paste instead of the file), the clipboard's image, then a drawing copied as SVG markup. Each
 /// read runs only when the ones before it found nothing. A read that fails, such as one of a busy
-/// clipboard, returns its error, and the reads after it don't run.
+/// clipboard or of a copied image file the app can't open, returns its error, and the reads after
+/// it don't run.
 fn clipboard_image<C>(
     clipboard: &mut C,
     files: impl FnOnce(&mut C) -> Result<Option<Vec<PathBuf>>, String>,
     image: impl FnOnce(&mut C) -> Result<Option<(u32, u32, Vec<u8>)>, String>,
     text: impl FnOnce(&mut C) -> Result<Option<String>, String>,
 ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
-    if let Some(img) = files(clipboard)?.and_then(|paths| image_from_files(&paths)) {
+    if let Some(paths) = files(clipboard)?
+        && let Some(img) = image_from_files(&paths)?
+    {
         return Ok(Some(img));
     }
     if let Some(img) = image(clipboard)? {
