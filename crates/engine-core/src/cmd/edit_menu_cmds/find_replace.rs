@@ -361,14 +361,15 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // Given layers (any number), or several selected ones, and no `layer` param: those type layers, from the lowest up.
     let multi = edit.is_none() && !all_layers && p.get("layer").is_none() && (given.is_some() || selected.len() > 1);
-    if let Some(edit) = &edit {
-        layers.retain(|id| *id == edit.layer);
-    } else if multi {
-        layers.retain(|id| selected.contains(id));
-    } else if !all_layers {
-        let active = layer_param(s, p).ok();
-        layers.retain(|id| Some(*id) == active);
-    }
+    let active = layer_param(s, p).ok();
+    // The layers this call covers, locked ones included: a match remembered on a layer locked since keeps
+    // Change's locked-layer error instead of being skipped.
+    let in_scope = |id: LayerId| match &edit {
+        Some(edit) => id == edit.layer,
+        None if multi => selected.contains(&id),
+        None => all_layers || Some(id) == active,
+    };
+    layers.retain(|id| in_scope(*id));
     let text_of = |doc: &Document, id: LayerId| -> Option<String> {
         match &doc.layer(id)?.content {
             LayerContent::Text(t) => Some(t.text.clone()),
@@ -421,7 +422,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
             // (another edited layer, a narrower scope) is not the current one.
             if matches!(action.as_str(), "change" | "changeFind")
                 && let Some((id, a, b)) = cursor
-                && layers.contains(&id)
+                && in_scope(id)
                 && text_of(&doc, id).is_some_and(|t| matches(&t).contains(&(a, b)))
             {
                 crate::type_cmds::check_text_unlocked(&doc, id)?;
