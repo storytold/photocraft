@@ -88,10 +88,10 @@ pub(crate) fn toolbar_footer(app: &PhotocraftApp) -> u64 {
 }
 
 /// The version of the toolbar's group view, which the dock keys the toolbar's column by: the rail's slots (in the
-/// preferences, which [`chrome`] holds with the tool), the tools its groups remember, whether the Edit Toolbar drawer
-/// is open, and what the footer shows ([`toolbar_footer`]).
+/// preferences, which [`chrome`] holds with the tool), the tools its groups remember, and what the
+/// footer shows ([`toolbar_footer`]).
 pub(crate) fn toolbar(app: &PhotocraftApp) -> u64 {
-    chrome(app, (toolbar_footer(app), &app.ui.group_tools, app.ui.toolbar_drawer))
+    chrome(app, (toolbar_footer(app), &app.ui.group_tools))
 }
 
 /// The version of the title bar: the title it shows (the active document's name and its unsaved mark), the language

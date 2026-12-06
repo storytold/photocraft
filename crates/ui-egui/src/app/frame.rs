@@ -229,6 +229,13 @@ impl PhotocraftApp {
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
+        // Read before the shell can leave Standard this pass: a maximized window is restored before it goes full screen.
+        if mode == craft::ui::shell::ScreenMode::Standard {
+            let (full_screen, maximized) = ctx.input(|i| (i.viewport().fullscreen, i.viewport().maximized));
+            if let (Some(false), Some(maximized)) = (full_screen, maximized) {
+                self.standard_maximized = maximized;
+            }
+        }
         // The body is the dock layout whose canvas panel draws the document area, or Home.
         AppShell::new(WindowKey::main())
             .window_title(window_title)
