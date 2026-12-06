@@ -646,6 +646,34 @@ pub const MAX_BORDER_INCHES: f64 = 0.15;
 /// Gap between the image edge and a crop mark, and the mark's length (pt).
 const MARK_GAP: f64 = 6.0;
 const MARK_LEN: f64 = 18.0;
+/// A star target: its radius and number of black wedges (a little larger than the 5 pt bullseye),
+/// and how far diagonally beyond the image corner its centre is (clear of the corner crop marks).
+const STAR_RADIUS: f64 = 7.0;
+const STAR_WEDGES: usize = 12;
+const STAR_OFFSET: f64 = MARK_GAP + MARK_LEN / 2.0;
+
+/// Centres of the two star targets for the image box `(x, y, w, h)`: the top-left and bottom-right
+/// corners as printed. `y_up` is PDF's bottom-up page; `mirrored` swaps them to the top-right and
+/// bottom-left for a box already mirrored by Emulsion Down (the GDI route mirrors the box itself,
+/// the PDF mirrors the page, so it passes `false`).
+fn star_centres((x, y, w, h): (f64, f64, f64, f64), y_up: bool, mirrored: bool) -> [(f64, f64); 2] {
+    let o = STAR_OFFSET;
+    let (top, bottom) = if y_up { (y + h + o, y - o) } else { (y - o, y + h + o) };
+    if mirrored { [(x + w + o, top), (x - o, bottom)] } else { [(x - o, top), (x + w + o, bottom)] }
+}
+
+/// The black wedges of a star target at `(cx, cy)`: three points on the rim of each, which the
+/// wedge's two spokes and its arc's midpoint make. Alternate sectors stay white.
+fn star_wedges((cx, cy): (f64, f64)) -> Vec<[(f64, f64); 4]> {
+    let sector = std::f64::consts::TAU / (2 * STAR_WEDGES) as f64;
+    let at = |a: f64, r: f64| (cx + r * a.cos(), cy + r * a.sin());
+    (0..STAR_WEDGES)
+        .map(|k| {
+            let a = 2.0 * k as f64 * sector;
+            [(cx, cy), at(a, STAR_RADIUS), at(a + sector / 2.0, STAR_RADIUS / (sector / 2.0).cos()), at(a + sector, STAR_RADIUS)]
+        })
+        .collect()
+}
 
 /// Corner crop marks around `(x, y, w, h)` as eight `(from, to)` segments, a horizontal then a
 /// vertical one per corner. Each starts `MARK_GAP` outside the image (so it never prints on it)
@@ -752,6 +780,12 @@ fn marks_ops(m: Marks, (x, y, w, h): (f64, f64, f64, f64)) -> String {
         line(&mut s, mx, y + h + gap, mx, y + h + gap + len);
         line(&mut s, x - gap, my, x - gap - len, my);
         line(&mut s, x + w + gap, my, x + w + gap + len, my);
+        // The cross bar: a line parallel to each side through the middle of the short line.
+        let off = gap + len / 2.0;
+        line(&mut s, mx - len / 2.0, y - off, mx + len / 2.0, y - off);
+        line(&mut s, mx - len / 2.0, y + h + off, mx + len / 2.0, y + h + off);
+        line(&mut s, x - off, my - len / 2.0, x - off, my + len / 2.0);
+        line(&mut s, x + w + off, my - len / 2.0, x + w + off, my + len / 2.0);
     }
     if m.registration {
         let r = 5.0;
@@ -765,6 +799,15 @@ fn marks_ops(m: Marks, (x, y, w, h): (f64, f64, f64, f64)) -> String {
             ));
             line(&mut s, cx - r * 1.6, cy, cx + r * 1.6, cy);
             line(&mut s, cx, cy - r * 1.6, cx, cy + r * 1.6);
+        }
+        // The two star targets, diagonally beyond the top-left and bottom-right corners.
+        for centre in star_centres((x, y, w, h), true, false) {
+            s.push_str("q 0 g\n");
+            for wedge in star_wedges(centre) {
+                let [a, b, c, d] = wedge;
+                s.push_str(&format!("{:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l {:.2} {:.2} l h\n", a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1));
+            }
+            s.push_str("f\nQ\n");
         }
     }
     s.push_str("Q\n");
@@ -1520,6 +1563,7 @@ fn print_windows(page: &PrintPage, p: &Value, title: &str, copies: u32) -> Resul
     let rect = page_rect_top_left(page);
     let mut primitives = windows_marks::border_primitives(page.style.border, rect);
     primitives.extend(windows_marks::primitives(page.marks, rect));
+    primitives.extend(windows_marks::cross_and_star_primitives(page.marks, rect, page.emulsion_down));
     let color_policy = match p.get("colorHandling").and_then(Value::as_str) {
         Some("photocraftManages" | "photoshopManages") => craft_print::rgb::ColorPolicy::ApplicationManaged,
         Some("noColorManagement") => craft_print::rgb::ColorPolicy::Unmanaged,
@@ -1913,7 +1957,7 @@ pub fn specs() -> Vec<CommandSpec> {
             CommandSpec { id: $id, label: $label, menu: $menu, shortcut: $sc, params: $params, enabled: $enabled, journal: true, run: $run }
         };
     }
-    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool,"registrationMarks":bool,"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"backgroundColor":"#rrggbb"="#ffffff" (Functions › Background: the colour of the paper around the image; a native Windows print with another colour goes through the PDF route),"border":in=0 (Functions › Border: a black frame this wide, 0 to 0.15, centred on the image edge),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
+    const PRINT_PARAMS: &str = r##"{"printerSettings":hex? (Windows driver settings),"printer":name? (default printer),"copies":1..999=1,"duplex":"off|longEdge|shortEdge"? (absent keeps the printer's default),"grayscale":bool=false,"paper":"letter|legal|tabloid|a3|a4|a5|4x6|5x7"|[w,h] pt="letter","orientation":"portrait|landscape"="portrait","center":bool=true,"top":in?,"left":in?,"scale":%=100,"scaleToFit":bool=false,"printable":[x,y,w,h] pt? (the driver's printable area from the paper's top-left, as file.print.page reports it; Scale to Fit Media fits it, else the paper minus 18 pt; a native Windows print reads the driver's own instead),"colorHandling":"printerManages|photocraftManages|noColorManagement"="printerManages","printerProfile":profile? (photocraftManages),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"cornerCropMarks":bool,"centerCropMarks":bool (a line across each short mark),"registrationMarks":bool (bullseyes and two star targets),"bleed":in=0 (Functions › Bleed: corner crop marks this far inside the image edge, on the trim line),"description":bool,"labels":bool,"labelText":string? (the label's text, the document's tab title; without it name, active layer and mode/depth; " *" is added when unsaved),"backgroundColor":"#rrggbb"="#ffffff" (Functions › Background: the colour of the paper around the image; a native Windows print with another colour goes through the PDF route),"border":in=0 (Functions › Border: a black frame this wide, 0 to 0.15, centred on the image edge),"emulsionDown":bool=false (mirror the page left to right, for sublimation and other transfer printing),"output":pdf path? (print to PDF; then "send" defaults to false),"send":bool?,"printServer":"host[:port]|socket path"? (default: the system's CUPS; a named server is always printed to over IPP),"dryRun":bool=false (render the PDF, report the backend command, don't spool; write a PDF only at an explicit output path)} → {pdf:path|null (null without explicit output), imageRect, command:diagnostic array|null, sent, spooler:where the job went|null, backend:"lp|windows|ipp|portal"|null}"##;
 
     vec![
         spec!("file.print", "Print…", &["File"], Some("Cmd+P"), PRINT_PARAMS, native_doc, print),
@@ -2015,3 +2059,7 @@ mod border_tests;
 #[cfg(test)]
 #[path = "print_cmds/background_color_tests.rs"]
 mod background_color_tests;
+
+#[cfg(test)]
+#[path = "print_cmds/registration_marks_tests.rs"]
+mod registration_marks_tests;
