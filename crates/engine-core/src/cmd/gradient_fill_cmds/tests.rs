@@ -495,3 +495,22 @@ fn a_shape_burst_fill_is_reported_as_linear_and_can_be_edited() {
     let style = g["style"].clone();
     s.execute(SET, json!({"style": style, "reverse": true})).expect("the reported style is accepted back");
 }
+
+#[test]
+fn new_gradient_fill_layer_defaults_to_foreground_to_transparent() {
+    // #8708: Photoshop's Layer > New Fill Layer > Gradient... starts from Foreground to
+    // Transparent: the foreground at both ends, its opacity 100% to 0%. A `to` colour keeps a
+    // two-colour gradient.
+    let mut s = session(8, "transparent");
+    s.tools.foreground = [0.2, 0.4, 0.6, 1.0];
+    s.tools.background = [1.0, 1.0, 1.0, 1.0];
+    s.execute("layer.newFillLayer.gradient", json!({})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient") };
+    assert_eq!(stops[0].1, stops[1].1, "one colour at both ends");
+    assert_eq!(opacity_stops.first().map(|o| o.1), Some(1.0));
+    assert_eq!(opacity_stops.last().map(|o| o.1), Some(0.0));
+    s.execute("layer.newFillLayer.gradient", json!({"to": "#ff0000"})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient") };
+    assert_ne!(stops[0].1, stops[1].1);
+    assert!(opacity_stops.is_empty());
+}
