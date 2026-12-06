@@ -814,6 +814,14 @@ fn printers_lists_the_spooler_destinations_without_a_document() {
     assert_eq!((r["printers"].clone(), r["default"].clone()), (json!([]), Value::Null));
 }
 
+#[test]
+fn printer_list_rejects_a_misspelled_server_before_querying_the_spooler() {
+    let mut s = crate::session();
+    *s.printer_source_mut() = Some(std::sync::Arc::new(|| panic!("invalid parameters must not query the local spooler")));
+    let err = s.execute("file.printers", json!({"printSever": "office"})).unwrap_err().to_string();
+    assert!(err.contains("unknown parameter `printSever`") && err.contains("printServer"), "{err}");
+}
+
 /// Threads that list printers at the same time enter the spooler one at a time: the stand-in
 /// printer list records how many threads were inside it at once.
 #[test]

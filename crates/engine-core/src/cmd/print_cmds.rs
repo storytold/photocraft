@@ -1845,7 +1845,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Printers",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {printers:[{name, default}], default:name|null} (the system spooler's printers; a name is Print's "printer")"##,
+            params: r##"{"printServer":"host[:port]|socket path"? (omit for the system spooler)} → {printers:[{name, default}], default:name|null} (a name is Print's "printer")"##,
             enabled: crate::commands::always,
             journal: false,
             run: system_printers,
