@@ -61,3 +61,13 @@ fn gamma_reaches_further_than_it_used_to() {
     assert_ne!(eg(5.0), eg(2.0));
     assert_eq!(eg(20.0), eg(9.0), "past 9 the value is clamped");
 }
+
+#[test]
+fn the_documented_mode_is_three_choices_with_a_separate_default() {
+    // `"mode":"32|16|8=16"` would read as choices 32, 16 and `8=16` with no default.
+    let schema = crate::param_schema::of(crate::commands::find("file.automate.mergeToHdrPro").unwrap()).unwrap();
+    let mode = schema.params().find(|p| p.key() == "mode").expect("mode is documented");
+    let [crate::param_schema::Kind::Choice(allowed)] = mode.kinds.as_slice() else { panic!("mode is a choice: {:?}", mode.kinds) };
+    assert_eq!(allowed.as_slice(), ["32", "16", "8"]);
+    assert!(mode.default().is_some(), "the default is declared outside the choices");
+}

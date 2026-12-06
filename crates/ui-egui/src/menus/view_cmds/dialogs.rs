@@ -516,9 +516,15 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             Param::new("gamma", tl!("Gamma"), ParamKind::number(Some(0.01), Some(9.99), 1.0, 0.01, 2)),
             Param::new("exposure", tl!("Exposure"), ParamKind::number(Some(-5.0), Some(5.0), 0.0, 0.1, 2)),
             Param::new("detail", tl!("Detail"), ParamKind::number(Some(-100.0), Some(300.0), 30.0, 1.0, 0)),
-            Param::new("shadow", tl!("Shadow"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0)),
-            Param::new("highlight", tl!("Highlight"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0)),
-            Param::new("vibrance", tl!("Vibrance"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0)),
+            Param::new("shadow", tl!("Shadow"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0))
+                .enabled_when_in("mode", ["16", "8"])
+                .enabled_when("method", "localAdaptation"),
+            Param::new("highlight", tl!("Highlight"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0))
+                .enabled_when_in("mode", ["16", "8"])
+                .enabled_when("method", "localAdaptation"),
+            Param::new("vibrance", tl!("Vibrance"), ParamKind::number(Some(-100.0), Some(100.0), 0.0, 1.0, 0))
+                .enabled_when_in("mode", ["16", "8"])
+                .enabled_when("method", "localAdaptation"),
             Param::new("saturation", tl!("Saturation"), ParamKind::number(Some(-100.0), Some(100.0), 20.0, 1.0, 0)),
         ]),
         crate::dialogs::lens_batch_ui::COMMAND => plain(crate::dialogs::lens_batch_ui::rows(dir.clone())),
@@ -1841,6 +1847,10 @@ mod artboards_to_pdf_mode_tests;
 #[cfg(test)]
 #[path = "../../artboards_to_pdf_selected_tests.rs"]
 mod artboards_to_pdf_selected_tests;
+#[cfg(test)]
+#[path = "merge_hdr_local_controls_tests.rs"]
+mod merge_hdr_local_controls_tests;
+
 #[cfg(test)]
 #[path = "calculations_channel_list_tests.rs"]
 mod calculations_channel_list_tests;
