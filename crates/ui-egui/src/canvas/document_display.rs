@@ -622,6 +622,7 @@ fn canvas_controls(
     reported.transform_picture = session.picture;
     crate::cam_transform::show(app, ui, rect);
     super::transform_controls::show(app, ui, rect, session_box_shown);
+    crate::transform_tool::show_held_notice(app, ui.ctx());
     crate::move_box::show(app, ui, rect);
     crate::move_hover::show(app, ui, rect, pointer);
     crate::move_distance::show(app, ui, rect, pointer);

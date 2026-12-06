@@ -6,8 +6,8 @@ use crate::menus::view_cmds::Show;
 fn slices_starts_off_in_fresh_show_defaults() {
     let show = Show::default();
     assert!(!show.slices, "Slices is off out of the box");
-    // Unrelated defaults stay as today.
+    // Other defaults stay as today (Mesh is on for pin warp, #18535).
     assert!(show.selection_edges);
     assert!(!show.layer_edges);
-    assert!(!show.mesh);
+    assert!(show.mesh);
 }

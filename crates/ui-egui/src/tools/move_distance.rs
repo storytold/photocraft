@@ -2,7 +2,8 @@
 //! › Smart Guides, Extras on) and the Move tool, holding ⌘ (Ctrl off the Mac) with no button down
 //! and hovering another layer shows the distances between the selected layers' bounds and that
 //! layer's, as lines labelled with the value in the ruler unit. Over empty canvas (or the
-//! Background) the distances run to the canvas edges instead; over the selection itself (or a
+//! Background) the distances run to the canvas edges instead, each ending there in an open arrowhead
+//! (#19848); over the selection itself (or a
 //! layer in a selected group) nothing shows (#16861). While an
 //! ⌥-drag duplicates the layers, the distance between the original and the copy shows.
 //!
@@ -17,7 +18,7 @@ use craft::behavior::Axis;
 use craft::behavior::kurbo::{Point, Rect};
 use craft::draw::ui::measure::box_distances;
 use craft::ui::canvas::{CanvasSpace, tool_pass};
-use craft::ui::canvas_controls::SmartGuides;
+use craft::ui::canvas_controls::{Measure, SmartGuides};
 use craft::ui::contract::Show as _;
 use craft::ui::primitives::{RectSide, Rule};
 use craft::ui::runtime::env::Env;
@@ -39,6 +40,8 @@ pub(crate) struct Cache {
     selected: Vec<LayerId>,
     selected_bounds: Option<[f64; 4]>,
     boxes: Option<([f64; 4], [f64; 4])>,
+    /// The second box is the canvas: no other layer is under the pointer.
+    to_canvas: bool,
 }
 
 /// The selected layers' box and the box to measure it to with the pointer at `at` (document px):
@@ -62,13 +65,30 @@ fn boxes(app: &mut PhotocraftApp, at: [f64; 2]) -> Option<([f64; 4], [f64; 4])> 
     let hovered = photocraft_engine::pick_cmds::move_auto_select_target(d, at[0], at[1], group).filter(|id| !d.is_background(*id));
     // The selection itself (or a layer in a selected group) isn't another layer: nothing to measure.
     let on_selection = hovered.is_some_and(|id| selected.iter().any(|s| *s == id || d.path_of(id).zip(d.path_of(*s)).is_some_and(|(p, q)| p.starts_with(&q))));
-    let boxes = a.filter(|_| !on_selection).map(|a| (a, hovered.and_then(|id| crate::snap_ui::tree_rect(d, id)).unwrap_or(canvas)));
-    app.move_distance = Some(Cache { doc, revision, at, group, selected: selected.to_vec(), selected_bounds: a, boxes });
+    let target = hovered.and_then(|id| crate::snap_ui::tree_rect(d, id));
+    let boxes = a.filter(|_| !on_selection).map(|a| (a, target.unwrap_or(canvas)));
+    let to_canvas = target.is_none();
+    app.move_distance = Some(Cache { doc, revision, at, group, selected: selected.to_vec(), selected_bounds: a, boxes, to_canvas });
     boxes
 }
 
 fn rect([x0, y0, x1, y1]: [f64; 4]) -> Rect {
     Rect::new(x0, y0, x1, y1)
+}
+
+/// Whether the measurement `current` gave last runs to the canvas: ⌘ over empty canvas, not an ⌥-drag.
+fn to_canvas(app: &PhotocraftApp) -> bool {
+    duplicate_drag(app).is_none() && app.move_distance.as_ref().is_some_and(|cache| cache.to_canvas)
+}
+
+/// A distance to the canvas `canvas` ends in an open arrowhead where it meets a canvas edge, its tip on the edge
+/// (#19848); its other end keeps the cap.
+fn canvas_edge_heads(measure: Measure, canvas: Rect) -> Measure {
+    let level = measure.a.y == measure.b.y;
+    let on_edge = |p: Point| if level { p.x == canvas.x0 || p.x == canvas.x1 } else { p.y == canvas.y0 || p.y == canvas.y1 };
+    let (start, end) = (on_edge(measure.a), on_edge(measure.b));
+    let measure = if start { measure.with_start_arrowhead() } else { measure };
+    if end { measure.with_end_arrowhead() } else { measure }
 }
 
 /// What to measure now: the ⌥-drag's original and copy while it duplicates, else, with ⌘ held
@@ -198,6 +218,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
     let Some(st) = app.session.active() else { return };
     let (dpi, size) = (f64::from(st.doc.resolution_dpi), st.doc.size);
     let ur = &app.session.prefs().units_and_rulers;
+    let edge_heads = to_canvas(app);
     let (lines, measures) = box_distances(a, b, |len, axis| {
         let extent = (match axis {
             Axis::X => size.width,
@@ -205,6 +226,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rec
         }) as f64;
         format!("{} {}", ur.format(len, dpi, extent), ur.rulers.suffix())
     });
+    let measures: Vec<Measure> = if edge_heads { measures.into_iter().map(|m| canvas_edge_heads(m, b)).collect() } else { measures };
     let guides = SmartGuides::new(&lines, &measures);
     let guides = match color {
         Some(color) => guides.color(color),
@@ -312,3 +334,7 @@ mod move_distance_ctrl_alt_tests;
 #[cfg(test)]
 #[path = "move_distance_outline_tests.rs"]
 mod move_distance_outline_tests;
+
+#[cfg(test)]
+#[path = "smart_guides_canvas_edge_arrowheads_tests.rs"]
+mod smart_guides_canvas_edge_arrowheads_tests;
