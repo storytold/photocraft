@@ -17,6 +17,7 @@ mod perf;
 mod pinned;
 mod pr_test_priority;
 mod scorecard;
+mod script_hosts;
 mod shards;
 mod stats;
 mod test_binaries;
@@ -35,13 +36,14 @@ commands:
   egui-fork       fail unless Cargo.lock takes every egui package from the craft framework's egui fork
   panel-commands  fail on a shell click handler that changes the document or session directly instead of
                   dispatching a command id (allowlist: xtask/src/panel_commands.rs)
+  script-hosts    fail on script host or runtime code markers in production Rust
   test-binaries   fail on a single-file test binary (crates/*/tests/*.rs): integration tests are modules of tests/it/main.rs
                   (allowlist: xtask/src/test_binaries.rs)
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates (one call, plus
                   one per optional web feature)
   test            workspace tests (cargo nextest when installed, else cargo test), then doctests
   ci [lint | archive [--gpu-shard] | build | tests [--from <dir> [--shard <k>]] [--gpu | --no-gpu] | <step>]
-                  the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, scorecard --check,
+                  the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, script-hosts, scorecard --check,
                   tests (nextest --profile ci), panic_hunt, doctests, wasm and the i18n-report, with --locked
                   --features heif (stops at first failure). The gate splits it over its jobs: `lint` runs the
                   steps that need no test build; `archive` builds the tests into the nextest archive at
@@ -91,6 +93,7 @@ fn main() -> ExitCode {
         Some("egui-fork") => cmd_egui_fork(),
         Some("panel-commands") => panel_commands::run(&root()),
         Some("test-binaries") => test_binaries::run(&root()),
+        Some("script-hosts") => script_hosts::run(&root()),
         Some("wasm") => cmd_wasm(),
         Some("test") => cmd_test().and_then(|()| cmd_doctest()),
         Some("ci") => ci_from_args(&rest, ci_exclude()).and_then(|(plan, options)| cmd_ci(&plan, &options)),
@@ -350,12 +353,13 @@ type StepFn = fn(&CiOptions) -> Result<(), String>;
 type CiPlan = Vec<(&'static str, StepFn)>;
 
 /// The CI gate's steps, in the order `cargo xtask ci` runs them.
-const CI_STEPS: [(&str, Part, StepFn); 12] = [
+const CI_STEPS: [(&str, Part, StepFn); 13] = [
     ("fmt", Part::Lint, step_fmt),
     ("egui-fork", Part::Lint, |_| cmd_egui_fork()),
     ("clippy", Part::Lint, step_clippy),
     ("layers", Part::Lint, |_| cmd_layers()),
     ("panel-commands", Part::Lint, |_| panel_commands::run(&root())),
+    ("script-hosts", Part::Lint, |_| script_hosts::run(&root())),
     ("test-binaries", Part::Lint, |_| test_binaries::run(&root())),
     ("scorecard", Part::Lint, |_| scorecard::run(&root(), &["--check"])),
     ("test", Part::Test, |o| step_tests(o, false)),
