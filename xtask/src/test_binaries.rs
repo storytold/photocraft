@@ -23,6 +23,10 @@ pub const ALLOWLIST: &[Allowed] = &[
         reason: "installs a process-wide panic hook and counts every panic in the process, so no other test may share it; `cargo xtask` selects it by binary id",
     },
     Allowed {
+        file: "crates/automation/tests/global_state/main.rs",
+        reason: "reconfigures the process-wide spill budget and deliberately overwrites the scratch file during a save",
+    },
+    Allowed {
         file: "crates/engine/tests/global_state/main.rs",
         reason: "tests that assert on process-wide state other engine tests change; they need a process without the rest of the suite",
     },
