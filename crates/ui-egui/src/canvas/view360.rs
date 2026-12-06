@@ -694,7 +694,7 @@ fn paint(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response
                 "paint.projectedStroke",
                 json!({
                     "erase": tool == Tool::Eraser, "zoom": 1.0, "target": target, "projection": projection,
-                    "size": app.session.tools.brush.size, "color": app.session.tools.foreground,
+                    "size": app.session.tools.brush.size, "color": app.session.tools.foreground, "background": app.session.tools.background,
                 }),
             ),
         };
