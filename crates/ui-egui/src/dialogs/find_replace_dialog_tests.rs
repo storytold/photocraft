@@ -365,3 +365,17 @@ fn a_warning_keeps_the_control_policy_when_answered_in_the_ui() {
     assert_eq!(answer(&mut app, WarningChoice::Skip, false).unwrap_err(), "replacement denied");
     assert_eq!(text(&app, visible), "cat");
 }
+
+#[test]
+fn the_ignore_accents_checkbox_reaches_the_command() {
+    for (ignore, expected) in [(false, "café tea"), (true, "tea tea")] {
+        let mut app = app();
+        let layer = type_layer(&mut app, "café cafe");
+        open(&mut app).unwrap();
+        set_field(&mut app, "find", json!("cafe")).unwrap();
+        set_field(&mut app, "replace", json!("tea")).unwrap();
+        set_field(&mut app, "ignoreAccents", json!(ignore)).unwrap();
+        command(&mut app, "changeAll").unwrap();
+        assert_eq!(text(&app, layer), expected, "ignoreAccents={ignore}");
+    }
+}
