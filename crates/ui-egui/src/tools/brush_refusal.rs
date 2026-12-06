@@ -91,9 +91,11 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         return Some(crate::i18n::fmt(tl!(template), &[("tool", name)]));
     }
     // Classic gradient on pixels in an Indexed Color document (#17536): alert on press, nothing drawn. A mask or
-    // channel target is not measured and keeps today's behaviour.
+    // channel target, and a selected Gradient Fill the tool edits live whatever was stored (#18703), keep today's
+    // behaviour.
     if tool == Tool::Gradient
         && app.ui.tool_options.gradient_classic
+        && !crate::gradient_ui::live_mode(app)
         && pixels_target(&crate::canvas::paint_target(app))
         && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed)
     {
