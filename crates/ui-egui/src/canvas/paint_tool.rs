@@ -22,8 +22,8 @@ use super::document_display::CanvasHost;
 use super::PhotocraftApp;
 use super::paint_mouse::{SecondaryUse, clears, secondary_takes, sync_tool_brush};
 use super::strokes::{
-    HOLD_REPEAT_MS, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, snap_aliased_tip, stroke_params, stroke_wants_time,
-    strokes_live, tap_at_peak_pressure,
+    HOLD_REPEAT_MS, begin_live_stroke, feed_live_stroke, live_stroke, live_stroke_busy, paint_target, rebase_live_stroke, snap_aliased_tip, stroke_params,
+    stroke_wants_time, strokes_live, tap_at_peak_pressure,
 };
 use super::tools::{FamilyTool, ToolScope};
 use crate::state::Tool;
@@ -448,6 +448,7 @@ impl CanvasTool for PaintTool<'_> {
                 drop_stroke(app, state);
                 return;
             }
+            rebase_live_stroke(app, stroke);
             if hold_due(app, now_ms) {
                 let Some(stroke) = state.stroke.as_mut() else { return };
                 let at = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);
