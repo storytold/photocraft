@@ -940,15 +940,21 @@ fn merge_shape_layers(s: &mut Session, ids: &[LayerId], op: Option<PathOp>, labe
     shape_info(s, keep)
 }
 
-/// Layer › Combine Shapes › Unite / Subtract Front Shape / Intersect / Exclude: merges the
-/// selected shape layers with `op` ([`merge_shape_layers`]), or with one layer (or an explicit
-/// `layer`/`subpath`) sets the operation of that layer's components (`shape.edit`'s `op`).
+/// Layer › Combine Shapes › Unite / Subtract Front Shape / Intersect / Exclude: merges an
+/// all-shape selection of at least two layers with `op` ([`merge_shape_layers`]). An explicit
+/// `layer` or `subpath` sets the operation of one layer's components (`shape.edit`'s `op`).
 pub(super) fn combine_shapes(s: &mut Session, p: &Value, op: &str, label: &str) -> Result<Value> {
-    if let Some(ids) = combine_targets(s, p, &["layer", "subpath"])? {
-        let op = op_from(op).ok_or_else(|| EngineError::Other(format!("unknown op `{op}`")))?;
-        return merge_shape_layers(s, &ids, Some(op), label, None);
+    if p.get("layer").is_some() || p.get("subpath").is_some() {
+        return shape_edit(s, &with(p, "op", json!(op)));
     }
-    shape_edit(s, &with(p, "op", json!(op)))
+    // Match the menu gate for implicit targets. A selection is valid only when every layer
+    // in it participates in the merge.
+    let selected = s.active().ok_or(EngineError::NoDocument)?.selected_layers().len();
+    let ids = combine_targets(s, p, &[])?
+        .filter(|ids| ids.len() == selected)
+        .ok_or_else(|| EngineError::Other("Combine Shapes needs two or more selected shape layers and no other layers".into()))?;
+    let op = op_from(op).ok_or_else(|| EngineError::Other(format!("unknown op `{op}`")))?;
+    merge_shape_layers(s, &ids, Some(op), label, None)
 }
 
 pub(super) fn selection_to_shape(s: &mut Session, p: &Value) -> Result<Value> {
