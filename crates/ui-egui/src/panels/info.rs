@@ -199,7 +199,82 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let samplers = sampler_rows(app);
     let readings = readings(app, &samplers);
     InfoPanel::new(tl!("Info"), &readings).show(ui);
+    tool_hint(app, ui, readings.document.is_some());
 }
+
+fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
+    use craft::ui::contract::{Politeness, Show as _, announce};
+    use craft::ui::display::{Divider, Text};
+    use craft::ui::runtime::pointer;
+
+    use crate::state::Tool;
+
+    let mods = pointer::mods(ui.ctx());
+    let [first, second] = match app.ui.tool {
+        _ if !has_document => [None, None],
+        Tool::Gradient => crate::gradient_ui::tool::info_hint(mods),
+        Tool::Eyedropper if mods.cmd && crate::canvas::tools::takes_command_stand_in(Tool::Eyedropper) => temporary_move_hint(mods),
+        Tool::Eyedropper => {
+            let on_sampler = app.hover_doc.and_then(|at| crate::analysis::sampler_at(app, at)).is_some();
+            [Some(crate::eyedropper_ui::info_hint(mods, on_sampler, app.canvas_tools.eyedropper.dragging_sampler())), None]
+        }
+        Tool::Brush if !mods.shift && crate::canvas::cursor_policy::alt_samples(Tool::Brush, mods) && !mods.cmd => [Some(temporary_eyedropper_hint()), None],
+        _ => [None, None],
+    };
+
+    if !ui.is_sizing_pass() {
+        let key = ui.scope_id().with("info-tool-hint");
+        let previous = ui.ctx().data_mut(|data| {
+            let previous = data.get_temp::<Option<&'static str>>(key).flatten();
+            data.insert_temp(key, first);
+            previous
+        });
+        if let Some(first) = first.filter(|hint| Some(*hint) != previous) {
+            let message = second.map_or_else(|| first.to_owned(), |line| format!("{first} {line}"));
+            announce(ui.ctx(), message, Politeness::Polite);
+        }
+    }
+
+    if let Some(first) = first {
+        Divider::horizontal().show(ui);
+        Text::new(first).show(ui);
+        if let Some(second) = second {
+            Text::new(second).show(ui);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../info_tool_hint_tests.rs"]
+mod info_tool_hint_tests;
+
+/// The temporary Move tool's hint while Ctrl is held over the Eyedropper (#17729).
+fn temporary_move_hint(mods: craft::keymap::Mods) -> [Option<&'static str>; 2] {
+    let mac = cfg!(target_os = "macos");
+    match (mods.alt, mods.shift) {
+        (true, false) => [Some(tl!("Drag to move the layer or a copy of the selection.")), Some(tl!("Shift constrains it to 45 degree steps."))],
+        (false, true) => [Some(tl!("Drag to move the layer or selection in 45 degree steps.")), None],
+        _ if mac => [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Option change the move options."))],
+        _ => [Some(tl!("Drag to move the layer or selection.")), Some(tl!("Shift and Alt change the move options."))],
+    }
+}
+
+/// The hint of the Brush tool's Alt eyedropper (#17730): shorter than the Eyedropper's own.
+fn temporary_eyedropper_hint() -> &'static str {
+    tl!("Click to choose a new foreground color")
+}
+
+#[cfg(test)]
+#[path = "../info_eyedropper_tool_hint_tests.rs"]
+mod info_eyedropper_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_temporary_move_hint_tests.rs"]
+mod info_temporary_move_hint_tests;
+
+#[cfg(test)]
+#[path = "../info_temporary_eyedropper_hint_tests.rs"]
+mod info_temporary_eyedropper_hint_tests;
 
 /// The Info panel's Color Sampler readouts and the (document, revision, Sample Size) they were
 /// composited for.

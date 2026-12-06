@@ -75,6 +75,9 @@ pub(crate) struct EyedropperState {
     sampler_added: bool,
     /// The running press is a Ctrl press on a colour sampler, which the Color Sampler tool's pass carries (#11749).
     carrying: bool,
+    /// A Shift press on a colour sampler: the sampler, where the press was and where the pointer is
+    /// now (document points). A release away from the press moves the sampler there.
+    sampler_drag: Option<SamplerDrag>,
     /// The sampling ring the held button shows, with the canvas it shows on. The tool is built anew each pass, so
     /// the next pass's tool takes it back and a pass with no pointer input still paints it (#17931).
     ring: Option<(egui::Id, EyedropperRing)>,
@@ -89,6 +92,21 @@ impl EyedropperState {
     fn end_frame(&mut self) {
         self.frame_slot = None;
         self.frame = None;
+    }
+}
+
+/// A Shift drag that started on a colour sampler.
+#[derive(Debug, Clone, Copy)]
+struct SamplerDrag {
+    index: usize,
+    from: [f64; 2],
+    to: [f64; 2],
+}
+
+impl EyedropperState {
+    /// Whether a Shift drag of a colour sampler is running (for the Info panel's hint, #17728).
+    pub(crate) fn dragging_sampler(&self) -> bool {
+        self.sampler_drag.is_some()
     }
 }
 
@@ -268,12 +286,41 @@ impl<'a> PcEyedropper<'a> {
         !self.stand_in
     }
 
-    /// The Eyedropper tool's Shift press at the pointer (#11748).
+    /// The Eyedropper tool's Shift press at the pointer (#11748). Without Alt, a press on a colour
+    /// sampler waits for the release: dragged, it moves the sampler; clicked, it adds one as before.
     fn shift_press(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
         let Some(space) = cx.space() else { return };
         let p = space.view.to_doc(pointer.pos);
         let alt = pointer.mods.alt;
-        self.scope.with_app(|app| shift_click(app, p.x, p.y, alt));
+        let at = [p.x, p.y];
+        let grabbed = (!alt).then(|| self.scope.with_app(|app| crate::analysis::sampler_at(app, at))).flatten();
+        match grabbed {
+            Some(index) => self.state.sampler_drag = Some(SamplerDrag { index, from: at, to: at }),
+            None => self.scope.with_app(|app| shift_click(app, p.x, p.y, alt)),
+        }
+    }
+
+    /// Ends a Shift press on a colour sampler: moves the sampler to the release point when the
+    /// pointer moved, otherwise adds a sampler at the press as a Shift click does. A release off
+    /// the canvas leaves the sampler where it was.
+    fn finish_sampler_drag(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) {
+        let Some(SamplerDrag { index, from, mut to }) = self.state.sampler_drag.take() else { return };
+        if let Some(space) = cx.space() {
+            let p = space.view.to_doc(pointer.pos);
+            to = [p.x, p.y];
+        }
+        self.scope.with_app(|app| {
+            let inside = app
+                .session
+                .active()
+                .is_some_and(|d| (0.0..f64::from(d.doc.size.width)).contains(&to[0]) && (0.0..f64::from(d.doc.size.height)).contains(&to[1]));
+            if to == from {
+                shift_click(app, from[0], from[1], false);
+            } else if inside && let Err(e) = app.run("view.colorSamplers.move", json!({"index": index, "x": to[0], "y": to[1]})) {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
+        });
     }
 
     /// Shift+Alt: adds a colour sampler at the clicked pixel, as the Color Sampler tool places one.
@@ -348,6 +395,7 @@ fn on_sampler(app: &PhotocraftApp, x: f64, y: f64) -> bool {
 impl CanvasTool for PcEyedropper<'_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.state.sampler_added = false;
+        self.state.sampler_drag = None;
         self.state.ring = None;
         self.state.end_frame();
         self.state.carrying = false;
@@ -383,6 +431,13 @@ impl CanvasTool for PcEyedropper<'_> {
             }
             return;
         }
+        if let Some(drag) = self.state.sampler_drag.as_mut() {
+            if let Some(space) = cx.space() {
+                let p = space.view.to_doc(pointer.pos);
+                drag.to = [p.x, p.y];
+            }
+            return;
+        }
         // The moves of a press that added a sampler sample nothing, Shift held or not; Shift
         // pressed in the middle of a sampling drag keeps the Eyedropper sampling. While Shift+Alt
         // stay held, the painting tools' stand-in samples nothing either.
@@ -408,6 +463,7 @@ impl CanvasTool for PcEyedropper<'_> {
             }
             return;
         }
+        self.finish_sampler_drag(pointer, cx);
         if !std::mem::take(&mut self.state.sampler_added) {
             let window = self.arm_pasteboard(pointer, cx);
             self.native.set(None);
@@ -429,6 +485,7 @@ impl CanvasTool for PcEyedropper<'_> {
         }
         self.state.end_frame();
         self.state.sampler_added = false;
+        self.state.sampler_drag = None;
         self.inner.cancel(reason, cx);
         self.keep_ring();
     }
