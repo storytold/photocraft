@@ -313,7 +313,9 @@ pub fn blend_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option<&
         let mask = sel.map(|m| Mask::of(m, tc));
         if let Some(s) = &solid
             && tr == tc.rect()
-            && mask.as_ref().is_none_or(|m| m.full(tr))
+            // Read the mask tile first so an unreadable scratch copy still invalidates the proof.
+            && (sel.and_then(Surface::known_solid_selection).is_some_and(|rect| rect.contains_rect(&tr))
+                || mask.as_ref().is_none_or(|m| m.full(tr)))
         {
             done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((tc, s.clone()));
             return Ok(());
