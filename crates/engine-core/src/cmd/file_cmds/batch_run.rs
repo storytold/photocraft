@@ -211,8 +211,10 @@ pub(super) fn process_tree(
 /// The format Batch's "Save in the same format" writes for `path`: its own, or PSD for a file
 /// PhotoCraft only opens.
 pub fn same_format(path: &str) -> String {
-    const IMPORT_ONLY: &[&str] =
-        &["pdn", "kra", "krz", "af", "afdesign", "afphoto", "afpub", "heic", "heif", "hif", "svg", "svgz", "cin", "pcx", "xpm", "xcf", "xcfgz", "gz", "psdt"];
+    const IMPORT_ONLY: &[&str] = &[
+        "pdn", "kra", "krz", "af", "afdesign", "afphoto", "afpub", "heic", "heif", "hif", "svg", "svgz", "cin", "pcx", "xpm", "xcf", "xcfgz", "gz", "psdt",
+        "tx",
+    ];
     let ext = extension(path).unwrap_or_else(|| "png".into());
     let no_writer = photocraft_formats::from_extension(&ext).is_some_and(|f| f.capabilities().write != photocraft_formats::Availability::Available);
     if photocraft_io::raw::EXTENSIONS.contains(&ext.as_str()) || IMPORT_ONLY.contains(&ext.as_str()) || no_writer { "psd".into() } else { ext }
@@ -228,7 +230,7 @@ fn same_format_takes_the_file_names_extension() {
     assert_eq!(same_format("/in/logo.svg"), "psd");
     assert_eq!(same_format("/in/scan.cin"), "psd");
     // Formats PhotoCraft opens and does not write are saved as PSD.
-    for name in ["/in/scan.dcm", "/in/scan.DICOM", "/in/scan.dc3", "/in/page.xcf", "/in/page.xcf.gz", "/in/page.xcfgz", "/in/card.psdt"] {
+    for name in ["/in/scan.dcm", "/in/scan.DICOM", "/in/scan.dc3", "/in/page.xcf", "/in/page.xcf.gz", "/in/page.xcfgz", "/in/card.psdt", "/in/wall.tx"] {
         assert_eq!(same_format(name), "psd", "{name}");
     }
     for f in photocraft_formats::Format::ALL.into_iter().filter(|f| {
@@ -283,7 +285,7 @@ fn process_outputs<'a>(
     f: &dyn Fn(&mut Session, &str) -> Result<bool>,
 ) -> Value {
     // The scratch sessions have default preferences; a raw opens at the user's Raw Defaults.
-    let raw_ppi = s.prefs().raw_defaults.resolution;
+    let raw_ppi = f64::from(s.prefs().raw_defaults.resolution);
     let action_prefs = s.prefs().actions.clone();
     let authorize = s.authorize;
     let mut files = Vec::new();
@@ -359,7 +361,7 @@ pub(super) fn process_document_copies(
         let input = InputPolicy { prepare: &prepare, notices: &notices };
         let run = |scratch: &mut Session, out: &str| f(scratch, out).map_err(FileFailure::from);
         let options = ProcessOptions { format: Some(&ext), written: Some(&written), ctx: None, input: Some(&input), unique: false };
-        match process_one(s.prefs().raw_defaults.resolution, &path, &out, save, options, &run) {
+        match process_one(f64::from(s.prefs().raw_defaults.resolution), &path, &out, save, options, &run) {
             Ok(_) => {
                 written.record(&out, &path);
                 files.push(out);

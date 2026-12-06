@@ -26,6 +26,7 @@ use super::{PhotocraftApp, canvas_view};
 /// dock's column around the area replays with that version too: the app work every pass needs ([`each_pass`]) runs
 /// outside both, before the window's body.
 pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    crate::panels::status_bar::document_area_status(app, ui);
     // Files the OS drops on the main window outside the tab strip: the Home screen has no other target (#16588).
     let dropped = super::window_drop::take(ui, ui.max_rect());
     if crate::jobs_ui::batch_preview(app, ui) {
@@ -105,6 +106,22 @@ pub(super) fn arranged_panes(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usi
     )
 }
 
+/// The inactive document whose main canvas owns a context request in a tiled arrangement.
+pub(super) fn inactive_tiled_document(app: &PhotocraftApp, canvas: egui::Id) -> Option<usize> {
+    let windows = &app.ui.document_windows;
+    let tiled = matches!(windows.arrangement, Some(Arrangement::Tile | Arrangement::TileAllVertically | Arrangement::TileAllHorizontally));
+    if !tiled || windows.docked.len() < 2 {
+        return None;
+    }
+    let active = app.session.active_index()?;
+    windows
+        .docked
+        .iter()
+        .filter_map(|group| group.shown.or_else(|| group.documents.first().copied()))
+        .filter_map(|doc| document_index(app, doc))
+        .find(|&idx| idx != active && CanvasHost::main(idx).canvas_id() == canvas)
+}
+
 /// The arranged canvases' display and drop areas, inside any title and status bars.
 pub(crate) fn arranged_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usize, Rect)>> {
     let mut panes = arranged_panes(app, rect)?;
@@ -154,9 +171,11 @@ pub(crate) fn publish_shown(app: &PhotocraftApp) {
     let docs = app.session.documents();
     let mut shown: Vec<usize> = match arranged_panes(app, app.last_canvas_rect) {
         Some(cells) => cells.into_iter().map(|(d, _)| d).collect(),
-        None => main_canvas_document(app).into_iter().collect(),
+        None => single_canvas_document(app).into_iter().collect(),
     };
-    shown.extend(app.ui.document_windows.floating.iter().filter_map(|(group, _)| group.shown).filter_map(|id| document_index(app, id)));
+    if !super::document_windows::full_screen_shows_active(app) {
+        shown.extend(app.ui.document_windows.floating.iter().filter_map(|(group, _)| group.shown).filter_map(|id| document_index(app, id)));
+    }
     let mut shown: Vec<(u64, u64)> = shown.into_iter().filter_map(|d| docs.get(d)).map(|st| (st.doc.id.0, gpu.canvas_bytes(&st.doc))).collect();
     shown.sort_unstable();
     shown.dedup();
@@ -189,10 +208,14 @@ fn documents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     app.dock_drop_rect = Some(Rect::from_min_size(area.min, egui::vec2(area.width(), DOCK_BAND.min(area.height()))));
     // Files opening in the background (#210) have tabs before they have documents.
     let opening = !app.jobs.opens.is_empty();
+    let has_tabs = opening || app.ui.document_windows.docked.iter().any(|group| !group.documents.is_empty());
     // The tabs region and the document run one after the other inside `show`, each with the app to itself.
     let out = {
         let shared = RefCell::new(&mut *app);
-        let panel = CanvasPanel::new().tabs(|ui, cx| tabs::strip(&mut shared.borrow_mut(), ui, cx)).opening(opening);
+        let mut panel = CanvasPanel::new().opening(opening);
+        if has_tabs {
+            panel = panel.tabs(|ui, cx| tabs::strip(&mut shared.borrow_mut(), ui, cx));
+        }
         panel.show(ui, |ui, cx| document(&mut shared.borrow_mut(), ui, cx.rect))
     };
     // Auto Show the Home Screen off: double-clicking the empty workspace shows File › Open, as in Photoshop (#5367).
@@ -201,10 +224,23 @@ fn documents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The document the single canvas of the main window shows: the active document while the full-screen modes show it
+/// in place of the floating windows (#16846), else the active docked document or the first docked one.
+pub(super) fn single_canvas_document(app: &PhotocraftApp) -> Option<usize> {
+    if super::document_windows::full_screen_shows_active(app) {
+        return app.session.active_index();
+    }
+    main_canvas_document(app)
+}
+
 /// The document pane: an opening file's progress, the arranged panes, or the single canvas. With no docked document
 /// it shows nothing over the surround: a floating document belongs to its own window, and drawing it here too would
-/// show the same page twice.
+/// show the same page twice. The full-screen modes are the exception: with every document floating they show the
+/// active one here, without its window ([`single_canvas_document`]).
 fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
+    if !ui.is_sizing_pass() {
+        crate::view_cmds::document_area_laid_out(app, rect);
+    }
     // A tab click switches documents before any canvas is drawn this pass.
     publish_shown(app);
     let n = app.session.documents().len();
@@ -213,7 +249,7 @@ fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
         return;
     }
     let Some(active) = app.session.active_index() else { return };
-    let Some(idx) = main_canvas_document(app) else { return };
+    let Some(idx) = single_canvas_document(app) else { return };
     // The panel's document area (`CanvasPanelOutput::document`).
     app.last_canvas_rect = rect;
     app.last_canvas_layer = ui.layer_id();
@@ -299,11 +335,16 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
         }
     }
     if let Some(d) = selected {
+        // The tiles drew before the press activated another one: run the pass again, so this frame already shows the
+        // contextual task bar on the new active tile and not on the tile that was active.
+        if d != active {
+            ui.ctx().request_discard("a pressed tile became the active document");
+        }
         app.session.set_active(d);
     }
     // A clean document can leave the session immediately, so close only after the pane indices were used.
     for id in closing {
-        tabs::close_document(app, ui.ctx(), id);
+        tabs::close_tab(app, ui.ctx(), id);
     }
     true
 }
@@ -311,3 +352,11 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
 #[cfg(test)]
 #[path = "arrange_keeps_zoom_tests.rs"]
 mod arrange_keeps_zoom_tests;
+
+#[cfg(test)]
+#[path = "status_bar_in_document_area_tests.rs"]
+mod status_bar_in_document_area_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_inactive_right_click_tests.rs"]
+mod eyedropper_inactive_right_click_tests;

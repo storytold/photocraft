@@ -8,6 +8,7 @@ use super::{
 
 mod clipboard;
 mod commands;
+pub(crate) use commands::{refusal_status, translated_refusal};
 #[cfg(not(target_arch = "wasm32"))]
 mod control;
 pub(crate) mod doc_queries;
@@ -75,16 +76,22 @@ impl PhotocraftApp {
             preset_art: Default::default(),
             move_preview: None,
             move_hover: None,
+            move_boundary: None,
             move_distance: None,
             object_finder: None,
+            object_finder_kept: None,
             blend_preview: None,
+            adjust_previous: None,
             reorder_preview: None,
             reorder_preview_hit: false,
             patch_preview: None,
             cam_preview: None,
+            cam_drag: None,
             data_set_preview: Default::default(),
             held_erase: false,
+            standard_maximized: false,
             last_stroke_end: None,
+            pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
             move_pick: None,
             caps_lock: false,
@@ -92,11 +99,15 @@ impl PhotocraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
             live_adjust: None,
+            #[cfg(test)]
+            preview_test_area_multiplier: 1,
             frame: 0,
             notices_live: notices::Live::default(),
             low_memory: crate::memory_warning::Watch::default(),
             last_canvas_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
             last_canvas_layer: egui::LayerId::background(),
+            document_arrange_area: None,
+            pending_float_placement: Vec::new(),
             ppp: 1.0,
             drop_canvas_rect: None,
             dock_drop_rect: None,
@@ -117,6 +128,7 @@ impl PhotocraftApp {
             adjust_session: None,
             properties_hidden: 0,
             dialog_dropper: None,
+            dialog_dropper_tool: None,
             layer_style_child: None,
             color_targets: HashMap::new(),
             color_answers: Vec::new(),
@@ -174,6 +186,8 @@ impl PhotocraftApp {
             transform_preview: None,
             transform_area: None,
             transform_preparing: None,
+            held_notice: None,
+            placed_box_memo: None,
             move_mods: Default::default(),
             nudge_bundle: Default::default(),
             style_preview: None,
@@ -189,6 +203,7 @@ impl PhotocraftApp {
             wide_angle: None,
             color_picker_live: Vec::new(),
             after_transform_commit: None,
+            raw_options_check: None,
             tone_hist: None,
             doc_hist: None,
             doc_hist_preview: None,
@@ -199,6 +214,8 @@ impl PhotocraftApp {
             window_device: None,
             window_lost: false,
             window_recovery_retry: None,
+            gpu_panic_recovery: None,
+            gpu_panic_attempts: 0,
             gpu_render_state: None,
             gpu_fault: None,
             gpu_oom_retries: 0,
@@ -223,6 +240,7 @@ impl PhotocraftApp {
             file_dialog: None,
             tiff_remembered: Default::default(),
             brush_tip: None,
+            ring_backdrop: Default::default(),
             snap_cache: Default::default(),
             doc_queries: Default::default(),
             workspaces: Default::default(),
@@ -271,6 +289,13 @@ impl eframe::App for PhotocraftApp {
         self.close_control();
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();
+        }
+    }
+
+    /// eframe has just put the window's state in `storage`; the desktop app takes full screen out of it (#19901).
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Some(save_window) = self.services.save_window.as_mut() {
+            save_window(storage, self.standard_maximized);
         }
     }
 
@@ -334,6 +359,10 @@ impl eframe::App for PhotocraftApp {
 impl eframe::App for Box<PhotocraftApp> {
     fn on_exit(&mut self) {
         (**self).on_exit();
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        (**self).save(storage);
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {

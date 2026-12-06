@@ -248,9 +248,21 @@ fn quick_selection(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let enhance = b(p, "enhanceEdge", false);
     let all_layers = b(p, "sampleAllLayers", false);
+    // Transparency is an edge for the cut (#12921) on a layer's own pixels only. The composite
+    // (Sample All Layers on, or no pixels to sample) and a group (not measured) are cut as before,
+    // a transparent part of them reading as the mid-grey behind it.
+    // The measured case only: an 8-bit RGB layer whose own pixels are sampled (`sampled_target`; an
+    // adjustment, fill or group layer reads the composite or a flat area).
+    let on_layer = s.active().is_some_and(|d| {
+        d.doc.mode == photocraft_color::ColorMode::Rgb
+            && d.doc.depth == photocraft_color::SampleType::U8
+            && sampled_target(&d.doc, d.active_layer, all_layers).is_some()
+    });
     let region = with_quick_sampler(s, all_layers, |smp, doc| {
         let canvas = doc.bounds();
-        let Some(r) = quick::quick_select(smp, canvas, &pts, size) else { return Ok(None) };
+        // Enhance Edge reads the pixels as before.
+        let cut = if on_layer { quick::quick_select(&quick::CutSampler(smp), canvas, &pts, size) } else { quick::quick_select(smp, canvas, &pts, size) };
+        let Some(r) = cut else { return Ok(None) };
         let surface = matting::region_surface(&r);
         if !enhance {
             return Ok(Some(surface));
@@ -343,6 +355,16 @@ pub fn sampled_target(doc: &Document, layer: Option<LayerId>, all_layers: bool) 
 pub fn find_object(doc: &Document, layer: Option<LayerId>, all_layers: bool, x: f32, y: f32) -> Option<Region> {
     with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_at(smp, doc.bounds(), x, y, grabcut::OBJECT_AT_WORK_PX))
 }
+
+/// Object Selection's rectangle search: the object GrabCut finds inside `rect` (document pixels),
+/// sampling `layer` (or the composite). `select.object` with `"rect"` and the Adjustment Brush's
+/// "Choose an object" drag (#17620) share it, so both find the same object.
+pub fn find_object_in_rect(doc: &Document, layer: Option<LayerId>, all_layers: bool, rect: Rect) -> Option<Region> {
+    with_doc_sampler(doc, layer, all_layers, |smp, doc| grabcut::object_select(smp, doc.bounds(), rect, OBJECT_SELECT_WORK_PX))
+}
+
+/// Working-resolution budget (pixels) of [`find_object_in_rect`].
+const OBJECT_SELECT_WORK_PX: usize = 160_000;
 
 /// Most objects remembered by [`ObjectFinderCache`].
 pub const OBJECT_FINDER_ENTRIES: usize = 12;
@@ -625,7 +647,7 @@ fn object_selection(s: &mut Session, p: &Value) -> Result<Value> {
     }
     check_sampled_pixels(&d.doc, d.active_layer, all_layers, rect)?;
     let canvas = d.doc.bounds();
-    let found = with_sampler(s, all_layers, |smp, doc| grabcut::object_select(smp, doc.bounds(), rect, 160_000))?;
+    let found = find_object_in_rect(&d.doc, d.active_layer, all_layers, rect);
     apply(s, "Object Selection", object_edge(canvas, p, found.as_ref()).as_deref(), mode(p, "replace"))
 }
 
@@ -920,5 +942,7 @@ mod tests;
 #[cfg(test)]
 mod object_mode_refusal_tests;
 
+#[cfg(test)]
+mod quick_composite_cut_tests;
 #[cfg(test)]
 mod quick_mode_refusal_tests;

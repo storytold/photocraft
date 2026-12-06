@@ -1,13 +1,12 @@
-use craft::behavior::EditEvent;
 use craft::behavior::geometry::OutlineDraft;
 use craft::behavior::kurbo::Rect;
+use craft::behavior::{EditEvent, IconId};
 use craft::color_ui::ui::Paint;
 use craft::draw::ui::pen::PathOptionsPopover;
 use craft::draw::ui::shape::{self as fw, Arrowheads, ArrowheadsPopover, ShapePanel, StrokeCells, VectorMode, VectorModeSelect};
 use craft::theme::Srgba;
-use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked, clicked};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, SideLabel, bind_tracked};
 use craft::ui::display::{Divider, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -225,6 +224,10 @@ fn pen_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut Ba
     super::alignment::pen_option(app, ui);
     Divider::vertical().show(ui);
     path_operations_menu(app, ui);
+    // Path alignment and Path arrangement right after Path Operations (#12901). The Pen tools show no component
+    // selection, so every entry stays greyed, as measured with no path or a single component.
+    path_alignment_menu(app, ui);
+    path_arrangement_menu(app, ui);
     if tool == Tool::Pen {
         Divider::vertical().show(ui);
         // The gear's popover replaces the Rubber Band item (tools-03 D3).
@@ -312,9 +315,10 @@ fn make_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let has_mask_path = has_path && !(pending && super::path_ops::targeted_vector_mask(app).is_some());
     // Make: Shape turns the path into a shape layer with the shape fill and stroke.
     let has_shape_path = pending || super::path_ops::shape_source_path(app).is_some();
-    let selection = clicked(&Button::new(label(tl!("Selection…"))).enabled(has_path).show(ui));
-    let mask = clicked(&Button::new(label(tl!("Mask"))).enabled(has_mask_path).show(ui));
-    let shape = clicked(&Button::new(label(tl!("Shape"))).enabled(has_shape_path).show(ui));
+    let compact = app.session.prefs().workspace.narrow_options_bar();
+    let selection = crate::option_cells::action(ui, label(tl!("Selection…")), IconId::new("rect_dashed"), has_path, compact).clicked();
+    let mask = crate::option_cells::action(ui, label(tl!("Mask")), IconId::new("layer_mask"), has_mask_path, compact).clicked();
+    let shape = crate::option_cells::action(ui, label(tl!("Shape")), IconId::new("vector-shape"), has_shape_path, compact).clicked();
     let made = if selection {
         crate::canvas_tool_menu::pen_dialogs::make_selection(app)
     } else if mask {
