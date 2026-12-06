@@ -55,6 +55,10 @@ fn moves_as_move_tool(app: &PhotocraftApp) -> bool {
         // The host latches a stand-in press, even after Command is released.
         return app.canvas_tools.mover.has_active_press() || (mods.cmd && !mods.alt && app.ui.transform.is_none());
     }
+    if app.ui.tool == Tool::PerspectiveCrop {
+        let idle = crate::perspective_crop_ui::hands_command_to_move(&app.canvas_tools.perspective);
+        return app.canvas_tools.mover.has_active_press() || (idle && mods.cmd && !mods.alt && app.ui.transform.is_none());
+    }
     mods.cmd && crate::canvas::tools::takes_command_stand_in(app.ui.tool)
 }
 
