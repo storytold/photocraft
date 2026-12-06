@@ -716,11 +716,12 @@ fn land_at(
                 }
             }
             for (i, _) in band.iter().enumerate().filter(|(_, b)| **b) {
-                let m = 1.0 - BAND_CONTENT_SHARE * depth[i] as f32;
+                // Content that is transparent has no colour to keep, whatever its stored RGB.
+                let content_alpha = alpha.map_or(1.0, |a| content.data[i * n + a]);
                 for (c, &(g, b)) in gb.iter().enumerate() {
                     if Some(c) != alpha {
                         let kept = g * content.data[i * n + c] + b;
-                        buf.data[i * n + c] = kept + m * (filled[i * n + c] - kept);
+                        buf.data[i * n + c] = blend_band(kept, filled[i * n + c], depth[i], content_alpha);
                     } else {
                         buf.data[i * n + c] = filled[i * n + c];
                     }
@@ -737,6 +738,13 @@ fn land_at(
 /// How much of the fill each pixel of depth in the edge band gives up to the content: the fill's
 /// share is `1 - 0.08 * depth`, so 0.6 at the band's inner pixel (5 px in).
 const BAND_CONTENT_SHARE: f32 = 0.08;
+
+/// One colour sample of the edge band at `depth` px in from the selection's edge: the fill, with
+/// the kept content's share of it ([`BAND_CONTENT_SHARE`]) weighted by the content's alpha.
+fn blend_band(kept: f32, filled: f32, depth: usize, content_alpha: f32) -> f32 {
+    let share = (BAND_CONTENT_SHARE * depth as f32).min(1.0) * content_alpha.clamp(0.0, 1.0);
+    filled + share * (kept - filled)
+}
 
 /// The new target surface, the rectangle it changed and (Transform On Drop) the transformed
 /// selection: the content pasted at the offset, then (`move`) its old place filled. Works on `doc`,

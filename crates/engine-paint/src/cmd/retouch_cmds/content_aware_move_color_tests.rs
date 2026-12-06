@@ -249,3 +249,15 @@ fn color_zero_on_green_blends_the_edge_band_as_measured() {
     assert_near(levels(&kept, 585, 420), [58, 78, 61], 20, "x 585");
     assert_near(levels(&kept, 615, 420), [143, 182, 149], 20, "x 615");
 }
+
+#[test]
+fn the_band_takes_no_colour_from_transparent_content() {
+    // The hidden RGB of a pixel with alpha 0 does not show through the blend (#20993 review).
+    for depth in 0..=5 {
+        assert_eq!(blend_band(0.9, 0.2, depth, 0.0), 0.2, "transparent content at depth {depth}");
+    }
+    // Opaque content keeps its share, growing with the depth; half-transparent content half of it.
+    assert!(blend_band(0.9, 0.2, 5, 1.0) > blend_band(0.9, 0.2, 2, 1.0));
+    let (half, full) = (blend_band(0.9, 0.2, 5, 0.5) - 0.2, blend_band(0.9, 0.2, 5, 1.0) - 0.2);
+    assert!((half * 2.0 - full).abs() < 1e-6);
+}
