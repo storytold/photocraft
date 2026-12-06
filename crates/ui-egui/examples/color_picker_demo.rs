@@ -6,6 +6,7 @@ use craft::theme::Srgba;
 use egui_kittest::{Harness, kittest::Queryable};
 use photocraft_ui_egui::{PhotocraftApp, Services, screen_picker};
 use serde_json::json;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// An 800 × 600 monitor at the desktop's origin with a red-green ramp, so the loupe shows a
@@ -22,10 +23,10 @@ fn ramp() -> ScreenImage {
 
 fn main() {
     // Default to a private, unpredictable directory: `save` follows symlinks in a shared one.
-    let output = std::env::args().nth(1).unwrap_or_else(|| {
+    let output = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| {
         let dir = tempfile::Builder::new().prefix("photocraft-color-picker-").tempdir().expect("output directory").keep();
         eprintln!("writing to {}", dir.display());
-        dir.to_string_lossy().into_owned()
+        dir
     });
     std::fs::create_dir_all(&output).expect("output directory");
     let mut session = photocraft_engine::Session::new();
@@ -44,7 +45,7 @@ fn main() {
     text.run_steps(8);
     text.get_all_by_role_and_label(egui::accesskit::Role::ColorWell, "Text color").next().expect("the text swatch").click();
     text.run_steps(6);
-    text.render().unwrap().save(format!("{output}/text-color-picker.png")).unwrap();
+    text.render().unwrap().save(output.join("text-color-picker.png")).unwrap();
 
     // PLAN: the loupe renders through the app's own frame, which calls `screen_picker::tick` and
     // `show` once per pass (frame.rs, hub-w1); calling them again here would run the pick twice a pass.
@@ -65,7 +66,7 @@ fn main() {
     loupe.run_steps(3);
     loupe.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(360.0, 220.0)));
     loupe.run_steps(2);
-    loupe.render().unwrap().save(format!("{output}/screen-color-loupe.png")).unwrap();
+    loupe.render().unwrap().save(output.join("screen-color-loupe.png")).unwrap();
     screen_picker::cancel(loupe.state_mut());
     loupe.run_steps(1);
 }
