@@ -22,24 +22,20 @@ const H: i32 = 500;
 const PREVIEW_AREA_MULTIPLIER: u64 = 13;
 
 fn harness() -> Option<Harness> {
-    let built = std::panic::catch_unwind(|| {
-        egui_kittest::Harness::builder().with_size(egui::vec2(1100.0, 760.0)).with_pixels_per_point(1.0).with_max_steps(64).wgpu().build_eframe(|cc| {
+    // A renderer can be unavailable on a test host. App and harness setup must still fail the test if they panic.
+    let Ok(renderer) = std::panic::catch_unwind(egui_kittest::wgpu::WgpuTestRenderer::new) else {
+        eprintln!("skipping: could not initialize the GPU test renderer");
+        return None;
+    };
+    Some(egui_kittest::Harness::builder().with_size(egui::vec2(1100.0, 760.0)).with_pixels_per_point(1.0).with_max_steps(64).renderer(renderer).build_eframe(
+        |cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
             app.preview_test_area_multiplier = PREVIEW_AREA_MULTIPLIER;
-            if let Some(rs) = cc.wgpu_render_state.as_ref() {
-                app.set_wgpu(rs.clone());
-            }
+            app.set_wgpu(cc.wgpu_render_state.clone().expect("the test renderer supplies its wgpu state"));
             app
-        })
-    });
-    match built {
-        Ok(h) => Some(h),
-        Err(_) => {
-            eprintln!("skipping: no GPU adapter");
-            None
-        }
-    }
+        },
+    ))
 }
 
 fn control(h: &mut Harness, method: &str, params: Value) {
