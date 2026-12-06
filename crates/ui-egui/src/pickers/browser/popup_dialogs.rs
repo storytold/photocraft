@@ -733,6 +733,38 @@ mod tests {
     }
 
     #[test]
+    fn floating_and_right_click_brush_deletion_text_names_one_brush_and_pluralizes_many() {
+        let groups = [GroupView {
+            label: "General".into(),
+            name: "General".into(),
+            root_only: false,
+            items: vec![
+                ItemView { key: "Hard Round".into(), name: "Hard Round".into(), group_path: Vec::new() },
+                ItemView { key: "Soft Round".into(), name: "Soft Round".into(), group_path: Vec::new() },
+            ],
+        }];
+
+        // Both the floating Brushes panel menu and the canvas right-click popup use this same
+        // shared confirmation path and the same persisted browser panel key.
+        for surface in ["floating panel", "right-click popup"] {
+            let one = vec![BrowserAction::DeleteItem { group: "General".into(), group_path: Vec::new(), key: "Hard Round".into() }];
+            let (kind, name) = describe(&one, &groups, "brushes");
+            assert_eq!(kind, "brush", "{surface}");
+            assert_eq!(name, "Hard Round", "{surface}");
+            let (singular, _) = delete_confirmation_messages(&kind, false);
+            assert_eq!(crate::i18n::fmt(&singular, &[("name", &name)]), "Delete the brush \"Hard Round\"?", "{surface}");
+
+            let many = vec![
+                BrowserAction::DeleteItem { group: "General".into(), group_path: Vec::new(), key: "Hard Round".into() },
+                BrowserAction::DeleteItem { group: "General".into(), group_path: Vec::new(), key: "Soft Round".into() },
+            ];
+            let (kind, _) = describe(&many, &groups, "brushes");
+            let (_, plural) = delete_confirmation_messages(&kind, false);
+            assert_eq!(plural, "Delete the selected brushes?", "{surface}");
+        }
+    }
+
+    #[test]
     fn new_group_name_increments_the_highest_exact_group_number() {
         let groups = [
             GroupView {
