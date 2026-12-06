@@ -133,15 +133,15 @@ fn full_screen_reveals_the_dock_and_the_toolbar_over_the_canvas() {
     reveal_keeps_the_canvas(&mut h, "the tool strip", left_edge(), tools_shown);
 }
 
-/// The revealed dock lies over the canvas, below the menu bar, and takes the pointer there.
+/// The revealed dock lies over the canvas as it is while revealed, below the menu bar.
 #[test]
 fn the_revealed_dock_is_drawn_over_the_canvas_below_the_menu_bar() {
     let mut h = hidden("view.screenMode.standard", false);
+    let menu_bottom = h.query_by_label("File").expect("the menu bar stays").rect().bottom();
+    rest(&mut h, right_edge(), REVEAL);
     let (canvas, _) = canvas_and_views(&mut h);
     let canvas = canvas.as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect::<Vec<_>>();
     let canvas = egui::Rect::from_min_max(pos2(canvas[0], canvas[1]), pos2(canvas[2], canvas[3]));
-    let menu_bottom = h.query_by_label("File").expect("the menu bar stays").rect().bottom();
-    rest(&mut h, right_edge(), REVEAL);
     let button = h.query_all_by_label_contains("Create a new layer").next().expect("the dock is revealed").rect();
     assert!(canvas.intersects(button), "the revealed dock lies over the canvas, not beside it");
     assert!(button.top() >= menu_bottom, "the revealed dock starts below the menu bar");
