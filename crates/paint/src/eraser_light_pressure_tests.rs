@@ -97,6 +97,7 @@ fn soft_reduced_flow_pencil_block_sampled_and_smoothed_paths_keep_coverage_bits(
         assert_legacy_coverage(&stroke(brush, 0.01));
     }
     let mut fade = b;
+    fade.pressure_size = false;
     fade.shape_dynamics.enabled = true;
     fade.shape_dynamics.size = Dynamic { control: Control::Fade, ..Dynamic::default() };
     assert_legacy_coverage(&stroke(fade, 0.01));
@@ -139,5 +140,36 @@ fn incremental_painting_matches_replay_at_each_measured_pressure() {
         renderer.finish();
         renderer.composite(&pre, &mut live, None, false, true);
         assert_eq!(live.read_region(rect), expected.read_region(rect));
+    }
+}
+
+#[test]
+fn toolbar_pressure_size_overrides_preset_controls_for_the_eraser_ceiling() {
+    let reference = stroke(eraser(13.0), 0.01);
+    let expected_dabs = dabs(&reference);
+    for control in [Control::Fade, Control::PenTilt, Control::StylusWheel] {
+        let mut brush = reference.brush.clone();
+        brush.shape_dynamics.enabled = true;
+        brush.shape_dynamics.size = Dynamic { control, minimum: 0.9, ..Dynamic::default() };
+        let actual = stroke(brush, 0.01);
+        let generated = dabs(&actual);
+        assert_eq!(
+            generated.iter().map(|dab| dab.radius.to_bits()).collect::<Vec<_>>(),
+            expected_dabs.iter().map(|dab| dab.radius.to_bits()).collect::<Vec<_>>(),
+            "{control:?}: toolbar pressure size already overrides the preset diameter and minimum"
+        );
+        assert_eq!(
+            generated.iter().map(|dab| dab.opacity.to_bits()).collect::<Vec<_>>(),
+            expected_dabs.iter().map(|dab| dab.opacity.to_bits()).collect::<Vec<_>>(),
+            "{control:?}: the ceiling must follow the same effective pressure size"
+        );
+        for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+            let rect = Rect::new(96, 96, 305, 104);
+            assert_eq!(
+                paint(&actual, format).read_region(rect),
+                paint(&reference, format).read_region(rect),
+                "{control:?}/{format:?}: preset size control cannot change this pressure-sized Eraser's pixels"
+            );
+        }
     }
 }

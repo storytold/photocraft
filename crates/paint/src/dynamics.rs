@@ -962,7 +962,8 @@ impl DualBuilder {
 /// as do tips whose set size is itself below sqrt(2): pressure did not shrink those below the floor.
 fn eraser_small_dab_ceiling(b: &BrushSettings, s: &StepInput, diameter: f32) -> f32 {
     let sd = &b.shape_dynamics;
-    let pressure_size = if sd.enabled && sd.size.control != Control::Off { sd.size.control == Control::PenPressure } else { b.pressure_size };
+    // Match base_diameter: the toolbar's Pressure for Size overrides a preset's control.
+    let pressure_size = b.pressure_size || (sd.enabled && sd.size.control == Control::PenPressure);
     if pressure_size
         && s.point.pressure < 1.0
         && b.size >= std::f32::consts::SQRT_2
