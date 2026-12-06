@@ -564,7 +564,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
             let text = match reason {
                 GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
                 LAYER_LOCKED => tl!("the layer is locked"),
-                CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill can only output to a new layer"),
+                CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),
                 CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
                 GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
                 _ => tl!(reason),
