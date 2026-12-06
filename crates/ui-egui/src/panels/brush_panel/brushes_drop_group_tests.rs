@@ -144,6 +144,10 @@ fn a_dropped_preset_lands_where_the_row_before_the_drop_says() {
     // One "My Brushes" header over U0, saved without a group, and M1, saved in "My Brushes".
     let mixed = || vec![kit("U0", ""), kit("M1", "My Brushes"), kit("B2", "Beta")];
     let mixed_rows = || vec![f("", &[]), p("U0"), p("M1"), f("Beta", &[]), p("B2")];
+    // The same header with folder F, saved without a group, around M1 in the engine's order: the panel shows F where
+    // F1 is, so M1 is the last row of the top level although F2 is stored after it.
+    let mixed_folder = || vec![kit("U0", ""), nested("F1", "", &["F"]), kit("M1", "My Brushes"), nested("F2", "", &["F"]), kit("B2", "Beta")];
+    let mixed_folder_rows = || vec![f("", &[]), p("U0"), f("", &["F"]), p("F1"), p("F2"), p("M1"), f("Beta", &[]), p("B2")];
     // (case, its view first, presets, rows, moved, the row the drop is before (None: the end), the list's parent,
     //  closed groups, the folder it lands in and the preset after it in panel order (None: no move))
     type Case = (
@@ -232,6 +236,26 @@ fn a_dropped_preset_lands_where_the_row_before_the_drop_says() {
             Some(f("", &[])),
             vec![],
             Some((f("My Brushes", &[]), None)),
+        ),
+        (
+            "grid: after the top level's last row, with a folder stored around it",
+            mixed_folder(),
+            mixed_folder_rows(),
+            "F1",
+            Some(f("Beta", &[])),
+            None,
+            vec![],
+            Some((f("", &[]), Some("B2"))),
+        ),
+        (
+            "list: after the top level's last row, with a folder stored around it",
+            mixed_folder(),
+            mixed_folder_rows(),
+            "F1",
+            Some(f("Beta", &[])),
+            Some(f("", &[])),
+            vec![],
+            Some((f("", &[]), Some("B2"))),
         ),
     ];
     let mut wrong = Vec::new();

@@ -415,14 +415,12 @@ pub(super) fn drop_place(
     });
     // One header can show two stored groups (presets saved without a group and in "My Brushes"), and the engine counts
     // the index in one of them: the anchor's, which the moved preset joins. An append joins the group of the folder's
-    // last preset, so it lands after that one.
+    // last preset in the engine's order, subfolders included (the panel can show a subfolder above a preset stored after
+    // its first one), so it lands after that one.
     let stored = |n: &str| presets.iter().find(|p| p.name == n).map(|p| &p.group);
     let BrushKey::Folder { group: header_group, folder } = &dest else { return None };
     let Some(anchor) = anchor else {
-        let last = remaining.iter().rev().filter(|k| inside(presets, k, &dest)).find_map(|k| match k {
-            BrushKey::Preset(n) => stored(n),
-            BrushKey::Folder { .. } => None,
-        });
+        let last = presets.iter().rev().find(|p| p.name != name && inside(presets, &BrushKey::Preset(p.name.clone()), &dest)).map(|p| &p.group);
         return Some((BrushKey::Folder { group: last.unwrap_or(header_group).clone(), folder: folder.clone() }, None));
     };
     let group = stored(anchor)?;
