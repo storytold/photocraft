@@ -812,7 +812,7 @@ impl PhotocraftMcp {
     }
 
     #[tool(
-        description = "Open an image or document file and make it active. Returns index, size and import warnings. A file that is already open is not read again: its document, unsaved edits included, is made active and returned with alreadyOpen: true. The only open option, approve_high_memory, has nothing left to approve for such a file and is ignored. After Save As to a layered file, the document counts as that new file and the original path opens afresh."
+        description = "Open an image or document file and make it active. Returns index, size and import warnings. A file that is already open is not read again: its document, unsaved edits included, is made active and returned with alreadyOpen: true. The only open option, approve_high_memory, has nothing left to approve for such a file and is ignored. After Save As to a layered file, the document counts as that new file and the original path opens afresh. This reuse is the headless server's; with a bridge to the desktop app, the app opens the file as its own Open does."
     )]
     async fn doc_open(&self, Parameters(p): Parameters<OpenParams>) -> Result<CallToolResult, McpError> {
         let path = PathBuf::from(&p.path);

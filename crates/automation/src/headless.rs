@@ -270,6 +270,16 @@ impl Headless {
         Some(std::fs::canonicalize(&location).unwrap_or(location))
     }
 
+    /// [`Self::source_of`] for a file just written to `requested`: located by the write authority.
+    fn saved_source_of(&self, requested: &str) -> Option<PathBuf> {
+        let location = match &self.filesystem {
+            Filesystem::Denied => return None,
+            Filesystem::TrustedLocal => PathBuf::from(requested),
+            Filesystem::Workspace(workspace) => workspace.write_location(requested)?,
+        };
+        Some(std::fs::canonicalize(&location).unwrap_or(location))
+    }
+
     /// The index of the open document read from `source`, if one is open.
     fn open_index_of(&self, source: &Path) -> Option<usize> {
         self.session.documents().iter().position(|d| self.sources.get(&d.doc.id.0).is_some_and(|s| s == source))
@@ -498,10 +508,13 @@ impl Headless {
                 // The document is now the file it was written to, not the one it was read from:
                 // opening the original again reads it afresh, and opening the new file returns
                 // this document (#19193).
-                match this.source_of(target_text) {
-                    Some(source) => this.sources.insert(doc.id.0, source),
-                    None => this.sources.remove(&doc.id.0),
-                };
+                // The write target names it, not the read roots (a write-only root has none), and
+                // a document that was read from the file just replaced no longer is that file.
+                this.sources.remove(&doc.id.0);
+                if let Some(source) = this.saved_source_of(target_text) {
+                    this.sources.retain(|_, other| *other != source);
+                    this.sources.insert(doc.id.0, source);
+                }
                 // History Options › Automatically Create New Snapshot When Saving (#2966).
                 photocraft_engine::history_options_cmds::snapshot_on_save(&mut this.session);
                 Ok(())

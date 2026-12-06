@@ -298,3 +298,38 @@ fn multiple_roots_do_not_grant_ambient_commands_or_nested_action_file_access() {
     assert_eq!(std::fs::read(roots.library.join("same.pcraft")).unwrap(), library);
     assert_eq!(std::fs::read(roots.work.join("same.pcraft")).unwrap(), work);
 }
+
+/// #19193: a saved document is the file the write authority wrote, not a same-named file that
+/// an earlier read root holds. Opening that name reads the read root's file afresh.
+#[test]
+fn save_as_names_the_written_file_not_a_same_named_file_in_a_read_root() {
+    let roots = Roots::new("save-names-written-file");
+    let _ = roots.seed();
+    let mut headless = roots.headless();
+    headless.command_run("file.new", json!({"width": 5, "height": 5})).unwrap();
+    headless.command_run("layer.new.layer", json!({"name": "Saved layer"})).unwrap();
+    headless.save(None, Some(Path::new("same.pcraft")), None, &Default::default()).unwrap();
+    assert!(roots.work.join("same.pcraft").exists());
+
+    let opened = headless.open(Path::new("same.pcraft")).unwrap();
+    assert_ne!(opened["alreadyOpen"], true, "{opened}: the library's file is not the document that was saved");
+    assert_eq!(headless.session.documents().len(), 2);
+}
+
+/// #19193: saving over the file another open document was read from leaves one document linked
+/// to it, the one that was saved.
+#[test]
+fn save_as_over_another_documents_source_relinks_the_file() {
+    let roots = Roots::new("save-over-source");
+    let _ = roots.seed();
+    let workspace = AuthorizedWorkspace::with_read_roots([roots.work.as_path()], Some(roots.work.as_path())).unwrap();
+    let mut headless = Headless::with_workspace(workspace);
+    headless.open(Path::new("same.pcraft")).unwrap();
+    headless.command_run("file.new", json!({"width": 5, "height": 5})).unwrap();
+    let saved = headless.session.active().unwrap().doc.id;
+    headless.save(None, Some(Path::new("same.pcraft")), None, &Default::default()).unwrap();
+
+    let again = headless.open(Path::new("same.pcraft")).unwrap();
+    assert_eq!(again["alreadyOpen"], true, "{again}");
+    assert_eq!(headless.session.active().unwrap().doc.id, saved, "the file is the document that was saved over it");
+}
