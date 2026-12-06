@@ -209,6 +209,11 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     if let Some(k) = id.strip_prefix("type.orientation.") {
         return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
     }
+    // Proportional Metrics reads checked in every state measured, with no document open too: the
+    // text is always set proportionally, and the row is greyed (#18312).
+    if id == photocraft_engine::type_extra_cmds::PROPORTIONAL_METRICS_COMMAND {
+        return Some(true);
+    }
     let t = t?;
     // The style where the menu reads: the selection start while editing a range (as the Character
     // panel shows it), else the layer's first run.
@@ -228,6 +233,8 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "ornaments" => "ornm",
         "ordinals" => "ordn",
         "fractions" => "frac",
+        "kana" => photocraft_engine::type_extra_cmds::KANA_FEATURE_TAG,
+        "romanItalics" => photocraft_engine::type_extra_cmds::ROMAN_ITALIC_FEATURE_TAG,
         set => stylistic_set_tag(set.strip_prefix("stylisticSets.set")?)?,
     };
     Some(photocraft_engine::type_extra_cmds::feature_on_at(t, start, tag))

@@ -834,6 +834,50 @@ fn toggle_opentype(s: &mut Session, p: &Value, tag: &'static str) -> Result<Valu
     Ok(json!({"feature": tag, "on": on}))
 }
 
+/// The tag of the Kana row: the font's horizontal kana alternates (#18312).
+pub const KANA_FEATURE_TAG: &str = "hkna";
+
+/// The tag of the Roman Italics row: the font's own italic forms for the Latin letters (#18312).
+pub const ROMAN_ITALIC_FEATURE_TAG: &str = "ital";
+
+/// The Proportional Metrics row: shown greyed and checked, as measured (#18312).
+pub const PROPORTIONAL_METRICS_COMMAND: &str = "type.openType.proportionalMetrics";
+
+/// Does a run's text language read as Japanese? The Character panel's language tags are BCP 47, so
+/// plain `ja` and every region subtag (`ja-JP`) count; other languages, and a run with no language
+/// set, do not.
+pub fn language_is_japanese(language: Option<&str>) -> bool {
+    language.is_some_and(|tag| tag.split(['-', '_']).next().is_some_and(|primary| primary.eq_ignore_ascii_case("ja")))
+}
+
+/// Kana and Roman Italics need a Japanese run, like the Japanese form rows of the reference
+/// application (#18312). `enabled` gets no parameters, so this reads the layer the toggle direction
+/// follows (the active layer, else the first target) at its first character: the style the menu
+/// shows when nothing is being edited.
+fn has_japanese_format_target(s: &Session) -> std::result::Result<(), String> {
+    let ids = format_targets(s, &Value::Null).map_err(|e| e.to_string())?;
+    let st = s.active().ok_or("no document open".to_string())?;
+    let run = st.active_layer.filter(|id| ids.contains(id)).or_else(|| ids.first().copied()).and_then(|id| st.doc.layer(id)).and_then(|l| match &l.content {
+        LayerContent::Text(t) => style_at(t, 0),
+        _ => None,
+    });
+    match run {
+        Some(style) if language_is_japanese(style.language.as_deref()) => Ok(()),
+        _ => Err("the text language is not Japanese".into()),
+    }
+}
+
+/// Proportional Metrics is greyed in every state the issue measured, including a Japanese OpenType
+/// font that has `palt`; when it ever becomes enabled was not measured, so it never is (#18312).
+/// The text itself is always set proportionally, which is why the row also reads checked.
+fn proportional_metrics_enabled(_s: &Session) -> std::result::Result<(), String> {
+    Err("proportional metrics is always on".into())
+}
+
+fn proportional_metrics(_s: &mut Session, _p: &Value) -> Result<Value> {
+    Err(EngineError::Other("proportional metrics is always on: the row is greyed".into()))
+}
+
 // ---------- lorem ipsum / update / fonts / defaults ----------
 
 fn paste_lorem(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1171,6 +1215,13 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("type.openType.ornaments", "Ornaments", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ornm")),
         spec!("type.openType.ordinals", "Ordinals", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "ordn")),
         spec!("type.openType.fractions", "Fractions", &["Type", "OpenType"], OT, has_format_target, |s, p| toggle_opentype(s, p, "frac")),
+        spec!("type.openType.proportionalMetrics", "Proportional Metrics", &["Type", "OpenType"], OT, proportional_metrics_enabled, proportional_metrics),
+        spec!("type.openType.kana", "Kana", &["Type", "OpenType"], OT, has_japanese_format_target, |s, p| toggle_opentype(s, p, KANA_FEATURE_TAG)),
+        spec!("type.openType.romanItalics", "Roman Italics", &["Type", "OpenType"], OT, has_japanese_format_target, |s, p| toggle_opentype(
+            s,
+            p,
+            ROMAN_ITALIC_FEATURE_TAG
+        )),
         spec!("type.openType.numerals.default", "Default", &["Type", "OpenType", "Numerals"], NP, has_format_target, |s, p| set_numerals(
             s,
             p,
@@ -1311,3 +1362,7 @@ mod missing_fonts_history_tests;
 #[cfg(test)]
 #[path = "type_paste_lorem_selection_tests.rs"]
 mod type_paste_lorem_selection_tests;
+
+#[cfg(test)]
+#[path = "type_opentype_kana_italics_tests.rs"]
+mod type_opentype_kana_italics_tests;
