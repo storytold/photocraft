@@ -104,6 +104,7 @@ fn undo_steps_back_through_the_transform_not_the_document() {
     let mut h = harness();
     h.state_mut().run("actions.reset", json!({"confirm":true,"mode":"append"})).unwrap();
     let steps = history(&h);
+    let sets = h.state().session.actions().list.sets().len();
     begin(&mut h);
     let q0 = quad(&h);
     assert!(close(q0, [[100.0, 100.0], [200.0, 100.0], [200.0, 160.0], [100.0, 160.0]]), "{q0:?}");
@@ -139,7 +140,7 @@ fn undo_steps_back_through_the_transform_not_the_document() {
     // Outside the transform, ⌘Z is the document's Undo again.
     key(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(width(&h), 100, "the committed transform is undone");
-    assert_eq!(h.state().session.actions().list.sets().len(), 1);
+    assert_eq!(h.state().session.actions().list.sets().len(), sets);
     key(&mut h, Modifiers::COMMAND, Key::Z);
     assert!(h.state().session.actions().list.sets().is_empty(), "the preceding library edit is next");
 }
