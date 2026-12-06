@@ -996,14 +996,16 @@ pub fn try_layers_with_missing_fonts(doc: &Document) -> Option<Vec<LayerId>> {
 /// The character ranges (`start`, `end`, in characters) of the runs of `t` whose font the font database cannot supply.
 pub fn missing_font_ranges(t: &TextLayer) -> Vec<(usize, usize)> {
     let mut engine = photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner());
-    let chars = |bytes: usize| t.text.get(..bytes).map_or(0, |head| head.chars().count());
-    let mut at = 0;
+    // One pass: the character offset of a run's start is the previous run's end plus its characters.
+    let (mut at, mut chars_before) = (0, 0);
     let mut out = Vec::new();
     for r in t.char_runs() {
+        let len = t.text.get(at..at + r.len).map_or(0, |run| run.chars().count());
         if style_font_missing(&mut engine.fonts, &r.style) {
-            out.push((chars(at), chars(at + r.len)));
+            out.push((chars_before, chars_before + len));
         }
         at += r.len;
+        chars_before += len;
     }
     out
 }
