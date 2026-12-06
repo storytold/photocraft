@@ -247,6 +247,7 @@ pub use source::vector_scale;
 pub use source::{SourceImage, purge_source_cache, source_bytes, source_cache_bytes, source_decode_count, source_image, svg_source_image};
 use source::{authorize_source, authorized_source_bytes};
 pub(crate) use source::{restore_unrendered, take_caches};
+pub use unpack::asks_to_retain_transforms;
 
 const SO: &[&str] = &["Layer", "Smart Objects"];
 const SF: &[&str] = &["Layer", "Smart Filter"];
@@ -322,7 +323,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.convertToLayers",
             "Convert to Layers",
             SO,
-            r##"{"layer":id?} (contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded)"##,
+            r##"{"layer":id?,"retainTransforms":bool?} (contents unpacked at the placement: one layer, or a group named after the smart object; smart filters are discarded. retainTransforms false, on a scaled, rotated, skewed or distorted smart object, unpacks the contents at their own size, unrotated, centred where the object sits; default true keeps the transform)"##,
             has_smart,
             unpack::convert_to_layers
         ),
