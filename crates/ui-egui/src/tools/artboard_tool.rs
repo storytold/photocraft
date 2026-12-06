@@ -149,8 +149,8 @@ pub(crate) fn items(app: &PhotocraftApp) -> Boards {
 }
 
 /// Where board `id` has content: the whole bounds of each visible layer in it, whatever a pixel selection holds of it,
-/// a group by its layers, in document pixels; a Fill layer without bounds of its own (no mask) fills the whole board. A
-/// press there moves the board; a press on the rest of the board goes to the Move tool.
+/// a group by its layers, in document pixels. A Fill layer without bounds of its own fills the whole board, unless a
+/// Hide All mask hides it. A press there moves the board; a press on the rest of the board goes to the Move tool.
 fn content_rects(doc: &photocraft_doc::Document, id: LayerId) -> Vec<DocRect> {
     let mut out = Vec::new();
     let board = doc.layer(id).and_then(Layer::artboard).map(|a| a.rect);
@@ -163,11 +163,19 @@ fn content_rects(doc: &photocraft_doc::Document, id: LayerId) -> Vec<DocRect> {
             stack.extend(children);
         } else if let Some([x0, y0, x1, y1]) = photocraft_engine::snap::target_rect_of(doc, layer) {
             out.push(DocRect::new(x0, y0, x1, y1));
-        } else if let (LayerContent::Fill(_), Some(r)) = (&layer.content, board) {
+        } else if !hidden_by_mask(layer)
+            && let (LayerContent::Fill(_), Some(r)) = (&layer.content, board)
+        {
             out.push(DocRect::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)));
         }
     }
     out
+}
+
+/// An enabled layer mask hides `layer` wherever nothing is painted on it (Hide All): with nothing painted, the layer
+/// shows nowhere. A Reveal All mask shows it everywhere.
+fn hidden_by_mask(layer: &Layer) -> bool {
+    layer.mask.as_ref().is_some_and(|m| m.enabled && m.surface.default_pixel().first().copied().unwrap_or(0.0) <= 0.0)
 }
 
 /// The size a click places while Add New Artboard's mode is on.
