@@ -103,6 +103,7 @@ jobs:
       windows_gpu: ${{ steps.pick.outputs.windows_gpu }}
       windows_skip: ${{ steps.pick.outputs.windows_skip }}
       linux_skip: ${{ steps.pick.outputs.linux_skip }}
+      without_heif: ${{ steps.pick.outputs.without_heif }}
       web: ${{ steps.pick.outputs.web }}
     steps:
       - name: Harden runner
@@ -111,53 +112,18 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
       - id: pick
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-        run: |
-          if [ "$EVENT" != pull_request ] || [ "$FULL" = true ]; then
-            {
-              echo "windows=true"
-              echo "windows_gpu=true"
-              echo "windows_skip="
-              echo "linux_skip="
-              echo "web=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # The browser build (a fat-LTO wasm build) runs only when something it compiles or
-          # packages changed: the web app and its packaging, crate sources and manifests (the web
-          # build compiles nearly every crate), the workspace manifests, the craft-i18n pin and this
-          # workflow.
-          if git diff --name-only "$BASE" HEAD | grep -Eq '^(apps/photocraft-web(-boot)?/|packaging/web/|packaging/env\.sh$|crates/[^/]+/(src/|Cargo\.toml$|build\.rs$)|Cargo\.(toml|lock)$|craft-i18n\.rev$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yml$)'; then
-            echo "web=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "web=false" >> "$GITHUB_OUTPUT"
-          fi
-          if git diff --name-only "$BASE" HEAD | grep -Eq '^(apps/|crates/(ui-egui|text|gpu|tablet|heif|format)/|Cargo\.lock$|craft-i18n\.rev$|(.*/)?build\.rs$|\.cargo/config\.toml$|\.config/nextest\.toml$|\.config/ci-test-times\.tsv$|xtask/|scripts/ci-test-shard\.sh$|\.github/workflows/ci\.yml$)'; then
-            echo "windows=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "windows=false" >> "$GITHUB_OUTPUT"
-          fi
-          gpu=$(python3 scripts/ci-windows-gpu-tests.py "$BASE")
-          echo "windows_gpu=$gpu" >> "$GITHUB_OUTPUT"
-          if [ "$gpu" = false ]; then
-            echo "::notice::photocraft-gpu's tests are skipped on Windows: this pull request changes nothing they are built from (the Linux gate still runs them)."
-          fi
-          linux_skip=$(python3 scripts/ci-windows-gpu-tests.py --skip-linux "$BASE")
-          echo "linux_skip=$linux_skip" >> "$GITHUB_OUTPUT"
-          if [ -n "$linux_skip" ]; then
-            echo "::notice::Tests of packages the pull request does not reach are skipped on Linux (main runs them all): $linux_skip"
-          fi
-          skip=$(python3 scripts/ci-windows-gpu-tests.py --skip-neutral "$BASE")
-          echo "windows_skip=$skip" >> "$GITHUB_OUTPUT"
-          if [ -n "$skip" ]; then
-            echo "::notice::Tests of platform-neutral packages the pull request does not reach are skipped on Windows (the Linux gate still runs them): $skip"
-          fi
+        # Which legs the pull request needs (scripts/ci-select-pr-legs.py; its module docstring has
+        # the rules). The web leg keeps every crate's sources so the browser bundle's 24 MiB size
+        # gate stays covered before merge, and the step fails open to every leg when the diff base
+        # is unavailable in the shallow checkout.
+        run: python3 scripts/ci-select-pr-legs.py "$BASE" "$EVENT" "$FULL"
 
   # The Linux gate (craft-common-actions gate.yml). Its `lint` leg runs the checks that need no test
   # build. The `build` job builds the tests once and writes one nextest archive per shard
@@ -214,7 +180,7 @@ jobs:
       # fmt, egui-fork, clippy, layers, panel-commands, scorecard, the wasm32 check and the
       # missing-translations report (`cargo xtask ci lint`, xtask/src/main.rs), and the CI scripts'
       # own tests.
-      lint-command: python3 scripts/test-ci-gpu-lavapipe.py && python3 scripts/test-ci-windows-gpu-tests.py && python3 scripts/test-ci-test-times.py && python3 scripts/test-ci-toolchain-bump.py && python3 scripts/test-ci-clear-rolling-cache.py && cargo xtask ci lint
+      lint-command: python3 scripts/test-ci-gpu-lavapipe.py && python3 scripts/test-ci-windows-gpu-tests.py && python3 scripts/test-ci-select-pr-legs.py && python3 scripts/test-ci-test-times.py && python3 scripts/test-ci-toolchain-bump.py && python3 scripts/test-ci-clear-rolling-cache.py && cargo xtask ci lint
       archive-command: cargo xtask-gate archive --gpu-shard
       after-archive-command: cargo xtask-gate doctest
       test-shards: 4
@@ -343,8 +309,8 @@ jobs:
   # tight (#2688). Its sources keep their checkout mtimes, so the workspace crates it builds are
   # rebuilt.
   test-without-heif:
-    needs: turn
-    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') }}
+    needs: [platforms, turn]
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && needs.platforms.outputs.without_heif == 'true' }}
     timeout-minutes: 60
     name: test (without heif)
     # The gate's runner: its cache entry is keyed on the OS.

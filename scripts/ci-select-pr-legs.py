@@ -1,0 +1,136 @@
+"""Which CI legs a pull request runs (.github/workflows/ci.yml's `select platforms` job).
+
+Usage:
+    ci-select-pr-legs.py BASE EVENT FULL
+
+Writes `key=value` lines to `$GITHUB_OUTPUT` (or stdout when unset): `windows`, `windows_gpu`,
+`windows_skip`, `linux_skip`, `without_heif` and `web`.
+
+An event other than `pull_request`, or the `full-ci` label, selects every leg. Otherwise the legs
+follow the files changed between `base` and HEAD:
+
+- `web` (the browser release build with its 24 MiB size gate) runs when the web app, its packaging,
+  any crate's sources or manifests, a build script, or a workspace pin changes: an ordinary source
+  edit can move the optimized bundle across the size limit, so crate sources keep pre-merge
+  coverage of the gate. `gate / lint` still checks `wasm32-unknown-unknown` for every
+  `crates/*/src/` edit, and `main` and `full-ci` always run the full size gate.
+- `windows` follows the paths the Windows legs are built from (the same rule as before, in this
+  file's regexes).
+- `windows_gpu`, `windows_skip` and `linux_skip` come from ci-windows-gpu-tests.py.
+- `without_heif` runs unless the pull request changes nothing photocraft-io depends on (main runs
+  it anyway).
+
+When the diff cannot be computed (a shallow checkout where neither `HEAD^1` nor `base` exists),
+every leg runs: a wrongly skipped leg hides a break until merge, while a redundant one only costs
+minutes.
+"""
+
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+# The browser release build (wasm-release + wasm-opt + 24 MiB size gate): the web app and its
+# packaging, any crate's sources or manifests, build scripts, and the workspace pins.
+WEB = re.compile(r'^(apps/photocraft-web(-boot)?/|packaging/web/|packaging/env\.sh$'
+                 r'|crates/[^/]+/(src/|Cargo\.toml$|build\.rs$)'
+                 r'|Cargo\.(toml|lock)$|craft-i18n\.rev$|rust-toolchain(\.toml)?$'
+                 r'|\.github/workflows/ci\.yml$)')
+# The paths the Windows legs are built from: the apps, the crates with platform-specific code,
+# the shared build inputs, and the shard wiring.
+WINDOWS = re.compile(r'^(apps/|crates/(ui-egui|text|gpu|tablet|heif|format)/|Cargo\.lock$'
+                     r'|craft-i18n\.rev$|(.*/)?build\.rs$|\.cargo/config\.toml$|\.config/nextest\.toml$'
+                     r'|\.config/ci-test-times\.tsv$|xtask/|scripts/ci-test-shard\.sh$'
+                     r'|\.github/workflows/ci\.yml$)')
+
+IO = 'photocraft-io'
+
+
+def _load_gpu_select():
+    spec = importlib.util.spec_from_file_location(
+        'gpu_select', Path(__file__).with_name('ci-windows-gpu-tests.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def select_legs(changed, linux_skip):
+    """The `web`, `windows` and `without_heif` outputs for the changed files and Linux skips."""
+    return {
+        'web': any(WEB.match(f) for f in changed),
+        'windows': any(WINDOWS.match(f) for f in changed),
+        'without_heif': IO not in linux_skip,
+    }
+
+
+def all_legs():
+    """Every leg selected, for a non-PR event, `full-ci`, or an unreadable diff base."""
+    return {'web': 'true', 'windows': 'true', 'windows_gpu': 'true',
+            'windows_skip': '', 'linux_skip': '', 'without_heif': 'true'}
+
+
+def emit(outputs):
+    """Write `key=value` lines to `$GITHUB_OUTPUT`, or stdout when it is unset."""
+    lines = ''.join(f'{k}={v}\n' for k, v in outputs.items())
+    out_path = os.environ.get('GITHUB_OUTPUT')
+    if out_path:
+        with open(out_path, 'a', encoding='utf-8') as out:
+            out.write(lines)
+    else:
+        sys.stdout.write(lines)
+
+
+def _gpu_cli(flag, base):
+    cmd = [sys.executable, str(Path(__file__).with_name('ci-windows-gpu-tests.py'))]
+    if flag:
+        cmd.append(flag)
+    cmd.append(base)
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def main(argv):
+    if len(argv) != 4:
+        print(__doc__, file=sys.stderr)
+        return 2
+    base, event, full = argv[1], argv[2], argv[3]
+    if event != 'pull_request' or full == 'true':
+        emit(all_legs())
+        return 0
+    gpu_select = _load_gpu_select()
+    try:
+        changed = gpu_select.changed_files(base)
+    except (subprocess.CalledProcessError, ValueError):
+        print(f"::notice::cannot diff against {base} (shallow checkout without it); "
+              f"running every job (main runs them all anyway)")
+        emit(all_legs())
+        return 0
+    windows_gpu = _gpu_cli('', base)
+    linux_skip = _gpu_cli('--skip-linux', base).split()
+    windows_skip = _gpu_cli('--skip-neutral', base)
+    legs = select_legs(changed, linux_skip)
+    outputs = {'windows': str(legs['windows']).lower(),
+               'windows_gpu': windows_gpu,
+               'windows_skip': windows_skip,
+               'linux_skip': ' '.join(linux_skip),
+               'without_heif': str(legs['without_heif']).lower(),
+               'web': str(legs['web']).lower()}
+    if windows_gpu == 'false':
+        print("::notice::photocraft-gpu's tests are skipped on Windows: this pull request changes "
+              "nothing they are built from (the Linux gate still runs them).")
+    if linux_skip:
+        print(f"::notice::Tests of packages the pull request does not reach are skipped on Linux "
+              f"(main runs them all): {' '.join(linux_skip)}")
+    if not legs['without_heif']:
+        print("::notice::test (without heif) is skipped: this pull request changes nothing "
+              "photocraft-io depends on (main runs it).")
+    if windows_skip:
+        print(f"::notice::Tests of platform-neutral packages the pull request does not reach are "
+              f"skipped on Windows (the Linux gate still runs them): {windows_skip}")
+    emit(outputs)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv))
