@@ -11,6 +11,7 @@ use craft::ui::contract::{Bind, Show as _};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
 use egui::Color32;
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_engine::prefs::{GuidesGridAndSlices, LineStyle, Unit};
 use serde_json::json;
 
@@ -44,6 +45,30 @@ fn guide_line(style: LineStyle) -> GuideLine {
         LineStyle::Lines => GuideLine::Solid,
         LineStyle::Dashed => GuideLine::Dashed,
         LineStyle::Dots => GuideLine::Dots,
+    }
+}
+
+/// Pixel-aligned grid styles are measured in RGB/8. Other documents keep the theme's grid.
+fn grid_line(style: LineStyle, mode: ColorMode, depth: SampleType) -> GridLine {
+    if (mode, depth) != (ColorMode::Rgb, SampleType::U8) {
+        return GridLine::from(guide_line(style));
+    }
+    match style {
+        LineStyle::Lines => GridLine::SolidWithPixelDashes,
+        LineStyle::Dashed => GridLine::PixelDashes,
+        LineStyle::Dots => GridLine::PixelCrossings,
+    }
+}
+
+/// The measured #828282 style has separate subdivision and leading-edge inks.
+fn grid_inks(line: GridLine, rgb: [u8; 3]) -> (Option<Color32>, Option<Color32>) {
+    if rgb != [130; 3] {
+        return (None, None);
+    }
+    match line {
+        GridLine::SolidWithPixelDashes => (Some(Color32::from_gray(195)), Some(Color32::from_gray(86))),
+        GridLine::PixelDashes => (Some(Color32::from_gray(195)), None),
+        _ => (None, None),
     }
 }
 
@@ -121,14 +146,22 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         let grid = preview.as_ref().unwrap_or(&g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
         let [r, gr, b] = pref_rgb(&grid.grid_color, [140, 140, 140]);
-        CanvasGrid::new("Grid")
+        let line = grid_line(grid.grid_style, doc.mode, doc.depth);
+        let (minor, leading_edge) = grid_inks(line, [r, gr, b]);
+        let mut control = CanvasGrid::new("Grid")
             .spacing(Vec2::new(major[0], major[1]))
             .subdivisions(grid.subdivisions.max(1))
             .origin(zero)
             .bounds(page)
             .color(DataColor::new(Color32::from_rgb(r, gr, b)))
-            .line(GridLine::from(guide_line(grid.grid_style)))
-            .show_at(ui, content);
+            .line(line);
+        if let Some(color) = minor {
+            control = control.minor_color(DataColor::new(color));
+        }
+        if let Some(color) = leading_edge {
+            control = control.leading_edge_color(DataColor::new(color));
+        }
+        control.show_at(ui, content);
     }
 
     // New Guide's edit preview, else Guide Layout's, else the document's guides. Guides show while a preview is open
@@ -280,6 +313,9 @@ fn select_position(app: &mut PhotocraftApp, vertical: bool, position: f64) {
         guide_select::select(app, vertical, index);
     }
 }
+
+#[cfg(test)]
+mod grid_styles_tests;
 
 #[cfg(test)]
 mod tests;
