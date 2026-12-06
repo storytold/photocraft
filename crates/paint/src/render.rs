@@ -427,11 +427,14 @@ impl BrushContext {
         let hardness = if dual { self.brush.dual_brush.hardness } else { self.brush.hardness };
         // A computed soft tip paints past its nominal radius (see `tip_shape`).
         let aliased = self.brush.aliased && !dual;
+        if aliased && self.brush.square {
+            // The Block fills its square whatever the tip is, so a sampled tip's extent must not
+            // trim it (#17667).
+            let [x0, y0, x1, y1] = block_square(d.center.x, d.center.y, 2.0 * d.radius).map(|v| v as i32);
+            return Rect::new(x0, y0, x1, y1);
+        }
         let reach = if sampled {
             d.radius * std::f32::consts::SQRT_2
-        } else if aliased && self.brush.square {
-            // The Block square reaches 9/16 of its edge past the pointer, plus rounding.
-            d.radius * 9.0 / 8.0 + 1.0
         } else if aliased {
             d.radius
         } else {
@@ -1991,3 +1994,7 @@ mod sampled_tip_hot_spot_tests;
 #[cfg(test)]
 #[path = "pencil_32bit_tip_tests.rs"]
 mod pencil_32bit_tip_tests;
+
+#[cfg(test)]
+#[path = "block_square_tests.rs"]
+mod block_square_tests;
