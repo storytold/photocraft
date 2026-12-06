@@ -223,3 +223,22 @@ fn iris_profile_baseline_stages() {
         println!("blur {blur}: candidate whole kernel {:?}", start.elapsed());
     }
 }
+
+#[test]
+fn four_channel_path_blur_matches_generic_sampling_at_edges() {
+    let bounds = Rect::new(-17, 4, 52, 39);
+    let mut src = image(bounds, 4);
+    for px in src.data.as_chunks_mut::<4>().0.iter_mut().step_by(5) {
+        px[3] = 0.0;
+    }
+    let paths = [BlurPath { points: vec![[0.0, 0.1], [0.4, 0.7], [1.0, 0.3]], speed: 120.0, taper: 75.0 }, BlurPath::default()];
+    for (mode, alpha) in [(ColorMode::Rgb, true), (ColorMode::Cmyk, false)] {
+        let ctx = Ctx { bounds, mode, alpha };
+        let actual = path(&src, bounds, &ctx, &paths);
+        let expected = path_impl::<0>(&src, bounds, &ctx, &paths);
+        assert_eq!(actual.len(), expected.len());
+        for (a, b) in actual.iter().zip(&expected) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+    }
+}

@@ -8,6 +8,7 @@
 
 use photocraft_geom::Rect;
 
+mod sample;
 mod spin_plan;
 
 use crate::fxutil::{MAXC, add_sample_premul, gauss_blur_n, gauss_box_radii, premul_window, smoothstep, unpremul_px, xy};
@@ -317,7 +318,7 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
                 if N == 0 {
                     add_sample_premul(src, sx, sy, clip, ctx.alpha, &mut acc[..n]);
                 } else {
-                    spin_plan::sample::<N>(src, sx, sy, clip, ctx.alpha, &mut acc);
+                    sample::accumulate::<N>(src, sx, sy, clip, ctx.alpha, &mut acc);
                 }
             }
             for v in acc.iter_mut().take(n) {
@@ -338,7 +339,11 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
 /// (inverse-distance weighted tangents) and whose length is the path speed,
 /// optionally tapering toward each path's end.
 pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec<f32> {
-    let n = src.ch;
+    if src.ch == 4 { path_impl::<4>(src, out, ctx, paths) } else { path_impl::<0>(src, out, ctx, paths) }
+}
+
+fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec<f32> {
+    let n = if N == 0 { src.ch } else { N };
     let b = ctx.bounds;
     let (bw, bh) = (b.width() as f32, b.height() as f32);
     // Segments in document space: (ax, ay, bx, by, path index, t0, t1 along path).
@@ -388,7 +393,12 @@ pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec
         acc[..n].fill(0.0);
         for j in 0..steps {
             let o = len * (j as f32 / (steps - 1) as f32 - 0.5);
-            add_sample_premul(src, fx + ux * o, fy + uy * o, clip, ctx.alpha, &mut acc[..n]);
+            let (sx, sy) = (fx + ux * o, fy + uy * o);
+            if N == 0 {
+                add_sample_premul(src, sx, sy, clip, ctx.alpha, &mut acc[..n]);
+            } else {
+                sample::accumulate::<N>(src, sx, sy, clip, ctx.alpha, &mut acc);
+            }
         }
         for v in acc.iter_mut().take(n) {
             *v /= steps as f32;
