@@ -19,9 +19,9 @@ pub fn unsupported_key(l: &Layer) -> Option<&str> {
     }
 }
 
-/// The Crop Preview row's id: no layer of a document takes it, ids count up from 1.
+/// The Crop Preview row's id when the layer list has no first row: no layer of a document takes it, ids count up from 1.
 pub(crate) const CROP_PREVIEW: LayerId = LayerId(u64::MAX);
-/// The id of the Background row a pending crop shows.
+/// The id of the Background row a pending crop shows when the layer list has no second row.
 pub(crate) const CROP_BACKGROUND: LayerId = LayerId(u64::MAX - 1);
 
 /// The rows the Layers panel lists while a crop is pending in the Crop tool's default mode, in place of the layers
@@ -32,6 +32,10 @@ pub(crate) const CROP_BACKGROUND: LayerId = LayerId(u64::MAX - 1);
 pub(crate) struct CropRows {
     /// The Background row is listed.
     pub(crate) background: bool,
+    /// The rows' keys: the layers listed first and second once the crop is committed. A press that commits the crop
+    /// stays with the key of the row it fell on, so it acts on the row in that place in the cropped document's list
+    /// (#17660).
+    pub(crate) keys: [LayerId; 2],
 }
 
 impl CropRows {
@@ -42,9 +46,40 @@ impl CropRows {
             return None;
         }
         let st = app.session.active()?;
+        let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
+        let layers = super::layers_tree::PhotoLayers::new(app, st, &app.ui.layer_filter, false, picked);
+        let mut shown = first_rows(&layers, &app.ui.layer_filter, None, 2).into_iter();
+        let keys = [shown.next().unwrap_or(CROP_PREVIEW), shown.next().unwrap_or(CROP_BACKGROUND)];
         // The options the tool crops with: Indexed, Bitmap and Multichannel force Delete Cropped Pixels on.
-        Some(Self { background: crate::crop_ui::settings(app).delete_pixels && st.doc.background().is_some() })
+        Some(Self { background: crate::crop_ui::settings(app).delete_pixels && st.doc.background().is_some(), keys })
     }
+
+    /// The Crop Preview row's key.
+    pub(crate) fn preview(&self) -> LayerId {
+        self.keys[0]
+    }
+
+    /// The Background row's key.
+    pub(crate) fn background_row(&self) -> LayerId {
+        self.keys[1]
+    }
+}
+
+/// The first `count` rows `tree` lists under `parent`, in panel order: a listed layer, then the rows of an open group.
+fn first_rows(tree: &impl LayerTree<Id = LayerId>, filter: &LayerFilter, parent: Option<&LayerId>, count: usize) -> Vec<LayerId> {
+    let mut rows = Vec::new();
+    for id in tree.children(parent) {
+        if rows.len() == count {
+            break;
+        }
+        if tree.listed(&id, filter) {
+            rows.push(id);
+        }
+        if tree.is_open(&id) {
+            rows.extend(first_rows(tree, filter, Some(&id), count - rows.len()));
+        }
+    }
+    rows
 }
 
 impl LayerTree for CropRows {
@@ -52,8 +87,8 @@ impl LayerTree for CropRows {
 
     fn children(&self, parent: Option<&LayerId>) -> Vec<LayerId> {
         match parent {
-            None if self.background => vec![CROP_PREVIEW, CROP_BACKGROUND],
-            None => vec![CROP_PREVIEW],
+            None if self.background => self.keys.to_vec(),
+            None => vec![self.preview()],
             Some(_) => Vec::new(),
         }
     }
@@ -72,7 +107,7 @@ impl LayerTree for CropRows {
 
     /// Both rows are visible pixel rows in upright type; the Background row has no lock, unlike the real one.
     fn info(&self, id: &LayerId) -> LayerInfo {
-        let name = if *id == CROP_PREVIEW { tl!("Crop Preview") } else { tl!("Background") };
+        let name = if *id == self.preview() { tl!("Crop Preview") } else { tl!("Background") };
         let mut info = LayerInfo::new(name.to_string(), LayerKind::Pixel);
         info.visible = true;
         info.renamable = false;
@@ -85,7 +120,7 @@ impl LayerTree for CropRows {
     }
 
     fn selection(&self) -> LayerSelection<LayerId> {
-        LayerSelection::new(vec![CROP_PREVIEW], Some(CROP_PREVIEW), LayerPart::Pixels)
+        LayerSelection::new(vec![self.preview()], Some(self.preview()), LayerPart::Pixels)
     }
 
     fn sub_rows(&self, _id: &LayerId, _group: SubRowGroup) -> Option<SubRows> {
@@ -106,14 +141,16 @@ impl LayerTree for CropRows {
 /// swatch of the current background colour (not the Background's pixels).
 pub(crate) struct CropThumbs<'a> {
     doc: &'a Document,
+    /// The rows' keys, as [`CropRows::keys`].
+    keys: [LayerId; 2],
     /// The tracked document's revision, which moves with every change to it.
     revision: craft::tracked::Revision,
     background: [f32; 4],
 }
 
 impl<'a> CropThumbs<'a> {
-    pub(crate) fn new(doc: &'a Document, revision: craft::tracked::Revision, background: [f32; 4]) -> Self {
-        Self { doc, revision, background }
+    pub(crate) fn new(doc: &'a Document, keys: [LayerId; 2], revision: craft::tracked::Revision, background: [f32; 4]) -> Self {
+        Self { doc, keys, revision, background }
     }
 
     fn swatch(&self) -> [u8; 4] {
@@ -125,8 +162,8 @@ impl<'a> CropThumbs<'a> {
 impl ThumbSource<LayerThumb<LayerId>> for CropThumbs<'_> {
     fn revision(&self, key: &LayerThumb<LayerId>, _request: &ThumbRequest) -> Revision {
         match key.layer {
-            CROP_PREVIEW => Revision::of(&(self.revision, self.doc.size.width, self.doc.size.height)),
-            CROP_BACKGROUND => Revision::of(&self.swatch()),
+            id if id == self.keys[0] => Revision::of(&(self.revision, self.doc.size.width, self.doc.size.height)),
+            id if id == self.keys[1] => Revision::of(&self.swatch()),
             _ => Revision::new(0),
         }
     }
@@ -137,7 +174,7 @@ impl ThumbSource<LayerThumb<LayerId>> for CropThumbs<'_> {
         }
         let canvas = self.doc.bounds();
         match key.layer {
-            CROP_PREVIEW => {
+            id if id == self.keys[0] => {
                 // The composite at about the thumbnail's size: hidden layers draw nothing in it.
                 let side = request.side.max(1);
                 let k = canvas.width().max(canvas.height()).div_ceil(side).max(1);
@@ -149,7 +186,7 @@ impl ThumbSource<LayerThumb<LayerId>> for CropThumbs<'_> {
                     px.get(y as usize * width as usize + x as usize).copied().unwrap_or([0; 4])
                 }))
             }
-            CROP_BACKGROUND => {
+            id if id == self.keys[1] => {
                 let swatch = self.swatch();
                 let size = craft::behavior::PixelSize::new(canvas.width().max(1), canvas.height().max(1));
                 ThumbRender::Ready(thumb_image(size, request.side, |_, _| swatch))
