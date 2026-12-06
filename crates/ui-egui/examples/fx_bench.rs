@@ -148,6 +148,19 @@ fn gpu() -> Option<Gpu> {
     Some(Gpu { device, queue, comp, adapter: adapter.get_info().name })
 }
 
+/// Most canvas pixels the benchmark renders in one piece (4 GiB of RGBA32F per buffer): a sparse
+/// document can declare far more than it holds.
+const MAX_BENCH_PIXELS: u64 = 1 << 28;
+
+fn fits(width: u32, height: u32) -> bool {
+    u64::from(width) * u64::from(height) <= MAX_BENCH_PIXELS
+}
+
+fn refuse_canvas(width: u32, height: u32) -> ! {
+    eprintln!("canvas {width}x{height} is over {MAX_BENCH_PIXELS} pixels");
+    std::process::exit(1);
+}
+
 fn gpu_time(g: &mut Gpu, doc: &Document, region: Rect) -> Result<f64, String> {
     let t = Instant::now();
     g.comp.render(&g.device, &g.queue, doc, region, |_, _| {}).map_err(|e| e.to_string())?;
@@ -166,6 +179,7 @@ fn cpu_time(doc: &Document, region: Rect) -> f64 {
 fn compare(files: &[String]) {
     let Some(mut g) = gpu() else { return };
     let mut worst_all = 0.0f32;
+    let mut compared = 0usize;
     for p in files {
         let Ok(bytes) = std::fs::read(p) else { continue };
         let Ok(r) = photocraft_io::import(p, &bytes) else {
@@ -173,6 +187,10 @@ fn compare(files: &[String]) {
             continue;
         };
         let doc = r.document;
+        if !fits(doc.size.width, doc.size.height) {
+            println!("{p}: canvas {}x{} is over {MAX_BENCH_PIXELS} pixels, skipped", doc.size.width, doc.size.height);
+            continue;
+        }
         let fx = doc.walk().iter().filter(|(_, _, l)| photocraft_compose::effects::has_effects(l)).count();
         let cpu = photocraft_compose::flatten(&doc);
         match photocraft_gpu::render_to_vec(&mut g.comp, &g.device, &g.queue, &doc, doc.bounds()) {
@@ -189,6 +207,7 @@ fn compare(files: &[String]) {
                 }
                 let w = doc.size.width as usize;
                 worst_all = worst_all.max(worst.0);
+                compared += 1;
                 println!("{:<70} {fx:>2} fx layers  max diff {:6.2}/255 at ({},{})", p, worst.0 * 255.0, worst.1 % w, worst.1 / w);
                 if std::env::var_os("FX_DUMP").is_some() && worst.0 > 1.0 / 255.0 {
                     println!("    cpu {:?} gpu {:?}", cpu.px[worst.1], out[worst.1]);
@@ -210,7 +229,11 @@ fn compare(files: &[String]) {
             Err(e) => println!("{p:<70} {fx:>2} fx layers  CPU fallback: {e}"),
         }
     }
-    println!("worst over all files: {:.2}/255", worst_all * 255.0);
+    if compared == 0 {
+        println!("no file was compared");
+    } else {
+        println!("worst over all {compared} compared files: {:.2}/255", worst_all * 255.0);
+    }
 }
 
 fn main() {
@@ -225,8 +248,15 @@ fn main() {
         photocraft_io::import(&p, &bytes).expect("import").document
     } else {
         let (w, h) = arg(&args, "--size").and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((7360, 4912));
+        // Checked before `synthetic` fills a background that size.
+        if !fits(w, h) {
+            refuse_canvas(w, h);
+        }
         synthetic(w, h)
     };
+    if !fits(doc.size.width, doc.size.height) {
+        refuse_canvas(doc.size.width, doc.size.height);
+    }
     let full = doc.bounds();
     println!("document {}x{} ({} layers)", doc.size.width, doc.size.height, doc.walk().len());
     let mut g = gpu();
