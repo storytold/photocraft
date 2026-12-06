@@ -82,9 +82,15 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        // A command that took the selection away puts the Selection Brush's bar back on Add at once, so a later
+        // step of the same action that selects again doesn't find Subtract left on (#16848).
+        if selected && !crate::tool_feedback::has_selection(self) {
+            crate::retouch_ui::settle_selection_brush_mode(self);
+        }
         r
     }
 
@@ -247,9 +253,6 @@ impl PhotocraftApp {
                     self.ui.status_error = false;
                 }
                 self.sync_views();
-                // A step that removed the selection puts the Selection Brush's bar back on Add at once, so a
-                // later step of the same action that selects again doesn't find Subtract left on (#16848).
-                crate::retouch_ui::settle_selection_brush_mode(self);
                 let removed = self.session.take_samplers_removed();
                 if removed > 0 && !self.ui.status_error {
                     // A canvas-size change (crop, Canvas Size, Image Size, rotation) dropped Color
