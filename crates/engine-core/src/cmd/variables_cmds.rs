@@ -381,6 +381,14 @@ pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<V
         return Err(bad("file.import.variableDataSets", "empty CSV"));
     }
     let named = header[0].trim().is_empty() || header[0].eq_ignore_ascii_case("dataset");
+    // A variable names one column: a repeated name would leave the same variable with two values.
+    let columns = header.get(usize::from(named)..).unwrap_or_default();
+    if let Some((_, dup)) = columns.iter().enumerate().find(|(i, name)| columns[..*i].contains(name)) {
+        return Err(bad(
+            "file.import.variableDataSets",
+            format!("Could not parse the file contents as a data set. The column `{dup}` appears more than once in the header line."),
+        ));
+    }
     let mut sets = Vec::new();
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
