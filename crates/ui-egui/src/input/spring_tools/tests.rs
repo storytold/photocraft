@@ -13,10 +13,14 @@ const DT: f32 = 1.0 / 60.0;
 /// The whole app with a 400×300 document at 100 %: the runtime takes the keys of a frame and reports the fired
 /// commands to the app in the next one, so every key event runs two frames (`key_event`).
 fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
+    harness_sized(tool, 400, 300)
+}
+
+fn harness_sized(tool: Tool, width: u32, height: u32) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(DT).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
-        app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+        app.run("file.new", json!({"width": width, "height": height})).unwrap();
         app.sync_views();
         app.ui.extras.rulers = false;
         app.ui.tool = tool;
@@ -25,7 +29,7 @@ fn harness(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     h.run_steps(6);
     let v = &mut h.state_mut().ui.views[0];
     v.zoom = 1.0;
-    v.center = [200.0, 150.0];
+    v.center = [width as f32 / 2.0, height as f32 / 2.0];
     v.clear_pending();
     h.run_steps(2);
     h
@@ -187,4 +191,35 @@ fn a_tool_picked_while_a_letter_is_held_stands() {
     up(&mut h, Key::E);
     assert_eq!(h.state().ui.tool, Tool::Lasso);
     assert_eq!(h.state().ui.spring, None);
+}
+
+#[test]
+fn birds_eye_h_hold_from_brush_or_hand_keeps_old_display_zoom_and_restores_after_mouse() {
+    for tool in [Tool::Brush, Tool::Hand] {
+        let mut h = harness_sized(tool, 3000, 2000);
+        let original = h.state().ui.views[0].clone();
+        let at = screen(&mut h, 1500.0, 1000.0);
+        down(&mut h, Key::H);
+        assert!(h.state().ui.spring.is_some(), "H tracks a hold even with Hand selected");
+        button(&mut h, at, true, Modifiers::NONE);
+        h.run_steps(2);
+        let overview = crate::canvas::tools::birds_eye_view(h.state(), 0).expect("H then mouse enters overview");
+        assert!(h.state().ui.views[0].zoom < original.zoom);
+        assert_eq!(crate::canvas::tools::display_zoom(h.state(), 0), Some(original.zoom));
+        let title = crate::canvas::tabs::tab_title_at(h.state(), 0, h.state().ui.views[0].zoom * 100.0);
+        assert!(title.contains("100%"), "captured zoom stays in title: {title}");
+        let state = crate::control::inspect(h.state(), h.state().ctx());
+        assert_eq!(state["birdsEyeView"]["active"], true);
+        assert_eq!(state["birdsEyeView"]["frame"].as_array().unwrap().len(), 4);
+        up(&mut h, Key::H);
+        assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_some());
+        assert_eq!(h.state().ui.tool, Tool::Hand);
+        button(&mut h, at, false, Modifiers::NONE);
+        h.run_steps(3);
+        assert!(crate::canvas::tools::birds_eye_view(h.state(), 0).is_none());
+        assert_eq!(h.state().ui.views[0].zoom, original.zoom);
+        assert_eq!(h.state().ui.tool, tool);
+        assert!(!h.state().session.active().unwrap().history.can_undo());
+        assert!(overview.fitted().zoom < overview.original().zoom);
+    }
 }

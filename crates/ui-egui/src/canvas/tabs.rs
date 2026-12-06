@@ -239,6 +239,7 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, has_path
 /// unsaved changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     use photocraft_engine::channel_cmds::{self, ChannelTarget};
+    let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
     let Some(st) = app.session.documents().get(i) else { return String::new() };
     // Quick Mask mode targets the mask, not the layer (see `paint_target`): painting and Free
     // Transform change the red overlay, so the tab names it after the layer, as Photoshop's does.

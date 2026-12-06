@@ -194,6 +194,15 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "statusInfo": app.ui.chrome.status_info,
         "view": app.ui.view,
         "views": app.ui.views,
+        // Read-only transient view state: the document itself and its history are unchanged.
+        "birdsEyeView": app.session.active_index().and_then(|idx| crate::canvas::tools::birds_eye_view(app, idx)).map(|overview| {
+            let original = overview.original();
+            let fitted = overview.fitted();
+            json!({ "active": true, "originalZoom": original.zoom, "fitZoom": fitted.zoom,
+                "rotation": original.rotation,
+                "frame": overview.frame().map(|point| [point.x, point.y]),
+                "center": [overview.center().x, overview.center().y] })
+        }),
         "dialogs": dialogs,
         "rects": rects(app, ctx),
         "windows": app.ui.windows,
