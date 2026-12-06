@@ -254,9 +254,20 @@ fn stroke_target(s: &Session, p: &Value, brush: BrushSettings) -> Result<(Option
 
     let target = target_of(p);
     let channel = matches!(target, Target::Alpha(_) | Target::QuickMask);
-    let gray = is_mask_target(p) || channel || crate::color_channels::target(s, p)?.is_some();
+    let colors = crate::color_channels::target(s, p)?;
+    let gray = is_mask_target(p) || channel || colors.is_some();
     let id = if channel { None } else { Some(layer_id(s, p)?) };
-    let brush = if gray && brush.erase { target.erase_with_background(s, brush, flag(p, "erase", false) && !clear_mode(p)) } else { brush };
+    let eraser_tool = flag(p, "erase", false) && !clear_mode(p);
+    let mut brush = if gray && brush.erase { target.erase_with_background(s, brush, eraser_tool) } else { brush };
+    // Only the measured single RGB8 component takes the Eraser background's flat mask gray.
+    // Channel writeback still restores the unselected samples and original transparency.
+    if eraser_tool
+        && target == Target::Pixels
+        && colors.is_some_and(|colors| colors.len() == 1)
+        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Rgb && st.doc.depth == photocraft_color::SampleType::U8)
+    {
+        brush.color = mask_rgb_gray(brush.color);
+    }
     Ok((id, brush, num(p, "zoom").unwrap_or(1.0)))
 }
 
@@ -1943,6 +1954,10 @@ mod define_brush_size_limit_tests;
 
 #[cfg(test)]
 mod define_brush_mask_target_tests;
+
+#[cfg(test)]
+#[path = "../eraser_color_channel_tests.rs"]
+mod eraser_color_channel_tests;
 
 #[cfg(test)]
 mod preset_tool_options_tests {
