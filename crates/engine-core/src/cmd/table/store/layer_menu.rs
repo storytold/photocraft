@@ -7,7 +7,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Gradient…",
         ["Layer", "New Fill Layer"],
         None,
-        r##"{"from":"#rrggbb"=foreground,"to":"#rrggbb"? (none: Foreground to Transparent),"angle":deg=90,"style":"linear|radial|angle|reflected|diamond","reverse":bool,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask),"stops"?,"transparency"?,"midpoints"?,"scale"?,"offset"?,"dither"?,"align"? (as gradient.fill.set; stops replace from/to)}"##,
+        r##"{"from":"#rrggbb"=foreground,"to":"#rrggbb"? (none, with no `stops` or `transparency` either: Foreground to Transparent),"angle":deg=90,"style":"linear|radial|angle|reflected|diamond","reverse":bool,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask),"stops"?,"transparency"?,"midpoints"?,"scale"?,"offset"?,"dither"?,"align"? (as gradient.fill.set; stops replace from/to)}"##,
         has_doc,
         |s, p| {
             let a = color_param("layer.newFillLayer.gradient", p, "from", s.tools.foreground)?;
@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             // `gradient.fill.set` would, in the same step.
             let rest: serde_json::Map<String, Value> = ["stops", "transparency", "midpoints", "scale", "offset", "dither", "align"]
                 .iter()
-                .filter_map(|k| p.get(*k).map(|v| ((*k).to_string(), v.clone())))
+                .filter_map(|k| p.get(*k).filter(|v| !v.is_null()).map(|v| ((*k).to_string(), v.clone())))
                 .collect();
             let (fg, bg) = (s.tools.foreground, s.tools.background);
             let id = s.edit("New Gradient Fill Layer", |doc, active| {

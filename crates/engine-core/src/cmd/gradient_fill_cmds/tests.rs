@@ -514,3 +514,14 @@ fn new_gradient_fill_layer_defaults_to_foreground_to_transparent() {
     assert_ne!(stops[0].1, stops[1].1);
     assert!(opacity_stops.is_empty());
 }
+
+#[test]
+fn new_gradient_fill_layer_treats_null_extras_as_absent() {
+    // A recorded or generated call may spell "not set" as null; `stops: null` must not turn the
+    // default Foreground to Transparent into an error.
+    let mut s = session(8, "transparent");
+    s.execute("layer.newFillLayer.gradient", json!({"stops": null, "transparency": null, "midpoints": null})).unwrap();
+    let Fill::Gradient { stops, opacity_stops, .. } = active_fill(&s) else { panic!("not a gradient") };
+    assert_eq!(stops[0].1, stops[1].1, "one colour at both ends");
+    assert!(!opacity_stops.is_empty(), "it still fades out");
+}
