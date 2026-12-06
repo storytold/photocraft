@@ -967,6 +967,8 @@ mod edit_paste_no_document_tests;
 mod transform_controls_pointer_tests;
 #[cfg(test)]
 mod transform_fx_tests;
+#[cfg(test)]
+mod type_missing_font_edit_alert_tests;
 
 #[cfg(test)]
 mod transform_commit_click_tests;
