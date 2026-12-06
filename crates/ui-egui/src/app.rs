@@ -259,6 +259,7 @@ impl PhotocraftApp {
         photocraft_raster::spill::use_test_volume_space();
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
         prefs_ui::load(&mut app);
+        paint_mouse::initialize_new_brush(&mut app);
         // The workspace set reads the loaded preferences (and moves the earlier saves into it).
         crate::workspace_ui::load(&mut app);
         layers_panel_ui::restore_options(&mut app);
