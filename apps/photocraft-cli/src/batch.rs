@@ -116,6 +116,10 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             return Err(CliError::BatchOption("--error-log must not replace an input or batch output".into()));
         }
     }
+    // Read before the dry run and before the output folder exists: an unusable GPU setting fails
+    // a dry run as it fails a real one, and neither leaves a folder behind. (The argument parser
+    // already refuses an unusable `PHOTOCRAFT_GPU`; this keeps `batch` from depending on that.)
+    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
     // `--dry-run` (#18571): every check above ran, as in a real run; report the plan and write nothing.
     if a.dry_run {
         for (input, target) in &plan {
@@ -126,7 +130,6 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
     }
     std::fs::create_dir_all(out_dir)?;
     let mut failures = Vec::new();
-    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
     let mut renderer = policy.create_renderer();
     for (input, target) in inputs.iter().zip(targets) {
         let input = Path::new(&input.path);
