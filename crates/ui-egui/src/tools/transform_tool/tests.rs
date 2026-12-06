@@ -2405,7 +2405,7 @@ mod warp_type_defaults_tests;
 #[test]
 fn transform_options_actions_follow_the_fields_and_keep_working_at_narrow_widths() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
     for (width, accept) in [(2400.0, false), (1000.0, true)] {
