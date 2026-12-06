@@ -406,6 +406,7 @@ fn selected_layers_changed(st: &photocraft_engine::DocState, t: &FreeTransform, 
 /// rebuilt from the current one. The moving pixels keep the session's. Called before the canvas
 /// reads the preview, so it never caches a revision with the old preview.
 pub fn follow_edits(app: &mut PhotocraftApp) {
+    let authorize = super::preview_authorization(app);
     let (Some(t), Some(pv)) = (&app.ui.transform, app.transform_preview.as_mut()) else { return };
     let Some(follow) = pv.follow.as_mut() else { return };
     let Some(st) = app.session.active().filter(|st| st.doc.id == pv.doc.id && st.revision != follow.revision) else { return };
@@ -425,7 +426,8 @@ pub fn follow_edits(app: &mut PhotocraftApp) {
     // Several layers' opacity, fill, visibility and styles are in their composite: composite them
     // again when an edit changed how they look.
     if let Some(sv) = pv.several.as_mut() {
-        let now = Several::shown(&st.doc, &sv.ids, &sv.lifted);
+        let authorize = pv.source_authorize.or(authorize);
+        let now = photocraft_engine::smart_cmds::with_source_context(st.path.as_deref(), authorize, || Several::shown(&st.doc, &sv.ids, &sv.lifted));
         if now.layers != sv.moving.layers {
             sv.moving = now;
             pv.textures = sv.render(&mut app.texture_serials);

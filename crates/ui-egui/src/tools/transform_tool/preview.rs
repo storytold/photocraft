@@ -120,6 +120,26 @@ pub(crate) fn read_mask(surface: &photocraft_raster::Surface, b: photocraft_geom
     PreviewMask::new(values, density)
 }
 
+pub(super) fn has_rendered_smart_filters(smart: &photocraft_doc::SmartObject) -> bool {
+    smart.filters_enabled && smart.smart_filters.iter().any(|filter| filter.visible)
+}
+
+/// Replace the smart-filter result only in the temporary layer drawn by Free Transform.
+pub(super) fn use_unfiltered_smart_pixels(doc: &Document, layer: &mut photocraft_doc::Layer) -> Option<photocraft_geom::Rect> {
+    let LayerContent::Smart(smart) = &mut layer.content else { return None };
+    if !has_rendered_smart_filters(smart) {
+        return None;
+    }
+    // A missing linked source can still have a usable cached image. Keep that cache if there
+    // are no source pixels to preview, without changing the live document or its filter stack.
+    let surface = photocraft_engine::smart_cmds::render_below_filter(doc, smart, 0).ok()??;
+    let bounds = surface.content_bounds();
+    smart.cache = Some(surface);
+    smart.filters_enabled = false;
+    smart.filter_mask = None;
+    Some(bounds)
+}
+
 /// Texels of the moving pixels over `b`: full resolution unless the long side exceeds the GPU's
 /// `max_side` (#91: this used to be capped at 2048 px, so big layers previewed blurry), plus the
 /// uv extent covering `b`. `bare` leaves the layer's own style, opacity and fill out of a
@@ -132,6 +152,19 @@ pub(super) fn preview_image(
     max_side: usize,
     bare: bool,
 ) -> (egui::ColorImage, [f32; 2]) {
+    moving_preview_image(doc, id, lifted, b, max_side, bare, false).0
+}
+
+/// A placed object can keep its transform box while its preview texture covers a different area.
+pub(super) fn moving_preview_image(
+    doc: &Document,
+    id: LayerId,
+    lifted: Option<&photocraft_raster::Surface>,
+    mut b: photocraft_geom::Rect,
+    max_side: usize,
+    bare: bool,
+    fit_unfiltered_pixels: bool,
+) -> ((egui::ColorImage, [f32; 2]), photocraft_geom::Rect) {
     let layer = doc.layer(id);
     // Groups and type/fill layers preview from a flattened render of just that layer.
     let rendered;
@@ -149,10 +182,15 @@ pub(super) fn preview_image(
                     l.clipped = false;
                 }
             }
-            if let Some(l) = solo.layer_mut(id).filter(|_| bare) {
-                l.effects.enabled = false;
-                l.opacity = 1.0;
-                l.fill_opacity = 1.0;
+            if let Some(l) = solo.layer_mut(id) {
+                if let Some(bounds) = use_unfiltered_smart_pixels(doc, l).filter(|r| fit_unfiltered_pixels && !r.is_empty()) {
+                    b = bounds;
+                }
+                if bare {
+                    l.effects.enabled = false;
+                    l.opacity = 1.0;
+                    l.fill_opacity = 1.0;
+                }
             }
             let buf = photocraft_compose::render(&solo, b);
             let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
@@ -162,7 +200,7 @@ pub(super) fn preview_image(
             Some(&rendered)
         }
     };
-    let Some(surf) = surf else { return (egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]) };
+    let Some(surf) = surf else { return ((egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]), b) };
     let pixels = read_surface(surf, b, max_side);
     // A flattened render already has the masks applied; linked masks move with the pixels of a
     // raster layer, so its moving texels carry them (#205).
@@ -171,7 +209,7 @@ pub(super) fn preview_image(
         Some(mask) => pixels.masked(&mask),
         None => pixels,
     };
-    (pixels.image, pixels.base_uv)
+    ((pixels.image, pixels.base_uv), b)
 }
 
 /// The layer's masks as the moving texels carry them: the enabled masks when all of them are linked
