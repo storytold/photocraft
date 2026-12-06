@@ -366,15 +366,19 @@ impl Headless {
                 opts.insert("path".into(), json!(path));
                 return this.command_run("file.import.variableDataSets", Value::Object(opts));
             }
-            let text = match &this.filesystem {
+            let (text, folder) = match &this.filesystem {
                 Filesystem::Workspace(workspace) => {
                     let bytes = workspace.read(path)?;
-                    String::from_utf8(bytes).map_err(|e| AutomationError::BadRequest(format!("automation read `{path}` is not valid UTF-8: {e}")))?
+                    let text =
+                        String::from_utf8(bytes).map_err(|e| AutomationError::BadRequest(format!("automation read `{path}` is not valid UTF-8: {e}")))?;
+                    // The file's folder lies below the read root that served it, so the paths made
+                    // from it name places the read root already covers (#13934).
+                    (text, workspace.location(path).and_then(|file| file.parent().map(Path::to_path_buf)))
                 }
                 _ => return Err(AutomationError::BadRequest("automation filesystem access is not granted: read authority is absent".into())),
             };
             this.sync_jobs();
-            Ok(photocraft_engine::import_data_sets_text(&mut this.session, &text, params)?)
+            Ok(photocraft_engine::import_data_sets_text_in(&mut this.session, &text, folder.as_deref(), params)?)
         })
     }
 
