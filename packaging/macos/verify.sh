@@ -100,13 +100,12 @@ if [[ ! -x "$CLI" ]]; then
   exit 1
 fi
 
-archs="$(lipo -archs "$CLI")"
-for a in $WANT_ARCHS; do
-  case " $archs " in
-    *" $a "*) ;;
-    *) echo "error: photocraft-cli lacks $a (has: $archs)" >&2; exit 1 ;;
-  esac
-done
+have_archs="$(lipo -archs "$CLI" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+want_archs="$(printf '%s\n' "$WANT_ARCHS" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+if [[ "$have_archs" != "$want_archs" ]]; then
+  echo "error: photocraft-cli architectures mismatch (want: $want_archs, has: $have_archs)" >&2
+  exit 1
+fi
 
 # Integrity first: this must hold even for ad-hoc builds.
 codesign --verify --strict --verbose=2 "$CLI"
@@ -131,7 +130,12 @@ else
   printf '%s\n' "$gk"
   fail "Gatekeeper rejects photocraft-cli (not notarized?)"
 fi
-"$CLI" --version
+HOST_ARCH="$(uname -m)"
+if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && "$HOST_ARCH" = arm64 ) || ( "$ARCH" = x86_64 && "$HOST_ARCH" = x86_64 ) ]]; then
+  "$CLI" --version
+else
+  echo "==> skipping photocraft-cli --version (cannot execute $ARCH binary on $HOST_ARCH host)"
+fi
 
 # ---- DMG ---------------------------------------------------------------------------------------
 echo "==> $(basename "$DMG")"
