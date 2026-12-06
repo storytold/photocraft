@@ -8,8 +8,9 @@
 //!   `egui::Event::Touch { force }` alongside the emulated pointer. The runtime's pen source reads
 //!   it and gives each pointer move its [`PointerSample`]. winit drops the pen's tilt and
 //!   rotation, so those stay 0, and reports pressure 0 (a tap lighter than the pen's first
-//!   pressure level) as no force, which the pen source reads as pressure 0 once it knows a pen is
-//!   in use. The desktop app's pointer message hook
+//!   pressure level, a stroke's last moves as the pen lifts) as no force, which the runtime reads
+//!   as pressure 0 at a pen's press and as the contact's last force after it (#21432), never as a
+//!   mouse's full pressure. The desktop app's pointer message hook
 //!   (`photocraft-tablet`) reports which end of the pen is in use through `Services::pen_end`.
 //! - **Web**: eframe forwards touch force but not pen pointer events, so the web runner listens
 //!   to `pointerdown`/`pointermove` itself and writes `pressure`, `tiltX`, `tiltY`, `twist` and
