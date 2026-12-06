@@ -314,12 +314,16 @@ fn test_item_end(toks: &[Token], mut start: usize) -> Option<usize> {
         }
     }
     let keyword = toks.get(start)?.ident();
-    let semicolon = matches!(keyword, Some("static" | "type" | "use"))
+    let semicolon = matches!(keyword, Some("let" | "static" | "type" | "use"))
         || (keyword == Some("const") && !toks.get(start + 1).is_some_and(|t| matches!(t.ident(), Some("fn" | "unsafe" | "extern"))));
     loop {
         let edge = if semicolon { next_block_or_semi(toks, start)? } else { test_body_edge(toks, start)? };
         if toks[edge].is_punct(';') {
             return Some(edge + 1);
+        }
+        // A field or enum variant ends at its separator or the enclosing brace.
+        if matches!(toks[edge].kind, Kind::Punct(',' | '}')) {
+            return Some(edge);
         }
         start = matching(toks, edge) + 1;
         if !semicolon {
@@ -328,15 +332,15 @@ fn test_item_end(toks: &[Token], mut start: usize) -> Option<usize> {
     }
 }
 
-/// Find the body after any brace groups in the type header, such as a const generic.
+/// Find a body or item boundary outside the type header, including its const generics.
 fn test_body_edge(toks: &[Token], mut i: usize) -> Option<usize> {
     let mut angles = 0usize;
     while let Some(token) = toks.get(i) {
         match token.kind {
             Kind::Punct('<') => angles += 1,
             Kind::Punct('>') if i > 0 && !toks[i - 1].is_punct('-') => angles = angles.saturating_sub(1),
-            Kind::Punct('{' | ';') if angles == 0 => return Some(i),
-            Kind::Punct('}') => return None,
+            Kind::Punct('{' | ';' | ',') if angles == 0 => return Some(i),
+            Kind::Punct('}') => return (angles == 0).then_some(i),
             Kind::Punct('{' | '(' | '[') => i = matching(toks, i),
             _ => {}
         }
@@ -365,16 +369,16 @@ fn attribute(toks: &[Token], i: usize) -> Option<(&[Token], usize)> {
     Some((toks.get(open + 1..close)?, close + 1))
 }
 
-/// The first token after leading inner attributes, or None if they guard a test-only body.
-fn after_inner_attributes(toks: &[Token], mut start: usize) -> Option<usize> {
+/// Whether leading inner attributes guard this file or block as test-only.
+fn has_test_inner_attribute(toks: &[Token], mut start: usize) -> bool {
     while toks.get(start + 1).is_some_and(|t| t.is_punct('!')) {
         let Some((attrs, end)) = attribute(toks, start) else { break };
         if is_test_cfg(attrs) {
-            return None;
+            return true;
         }
         start = end;
     }
-    Some(start)
+    false
 }
 
 fn is_test_cfg(attrs: &[Token]) -> bool {
@@ -423,12 +427,14 @@ fn cfg_without_test(toks: &[Token]) -> Option<bool> {
 /// Identifiers and string bodies in production Rust, with their source lines.
 pub(crate) fn production_text(src: &str) -> impl Iterator<Item = (usize, String)> {
     let toks = lex(src, true);
-    let Some(start) = after_inner_attributes(&toks, 0) else { return Vec::new().into_iter() };
-    let toks = strip_cfg_test(toks.into_iter().skip(start).collect());
+    if has_test_inner_attribute(&toks, 0) {
+        return Vec::new().into_iter();
+    }
+    let toks = strip_cfg_test(toks);
     let mut words = Vec::new();
     let mut i = 0;
     while let Some(t) = toks.get(i) {
-        if t.is_punct('{') && after_inner_attributes(&toks, i + 1).is_none() {
+        if t.is_punct('{') && has_test_inner_attribute(&toks, i + 1) {
             i = matching(&toks, i) + 1;
             continue;
         }

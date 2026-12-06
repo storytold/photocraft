@@ -179,6 +179,30 @@ mod production {
     }
 
     #[test]
+    fn preserves_production_variants_and_attributes_near_test_only_code() {
+        let source = r#"
+#![doc = "Mentions powershell."]
+#![cfg_attr(feature = "pwsh", allow(dead_code))]
+
+fn compare() {
+    #[cfg(test)]
+    let _ = "mshta" < "z";
+}
+
+#[repr(usize)]
+enum Mode {
+    #[cfg(test)]
+    Fixture,
+    Production = { let _ = "cscript"; 1 },
+}
+"#;
+        let errors = scan("crates/tool/src/lib.rs", source, &mut [0]);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].contains(":3: pwsh"));
+        assert!(errors[1].contains(":14: cscript"));
+    }
+
+    #[test]
     fn permits_only_the_one_known_launch_and_detects_stale_or_duplicate_entries() {
         let path = ALLOWLIST[0].path;
         let source = "fn detect() { launch(\"/usr/bin/osascript\"); }\nfn extra() { launch(\"osascript\"); }";
