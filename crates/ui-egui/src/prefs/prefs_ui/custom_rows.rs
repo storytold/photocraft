@@ -11,11 +11,12 @@ use craft::theme_store::{SelectionChange, SuiteView};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Picture, PictureSize, Text};
+use craft::ui::display::{Icon, Picture, PictureSize, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::PathSetting;
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::painted_image;
 use craft::ui::runtime::cursor::CursorBitmap;
 use craft::ui::runtime::env::{Env, Label, Word, system_appearance};
@@ -27,7 +28,7 @@ use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use super::fields::{PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
+use super::fields::{NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
 use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
@@ -126,6 +127,16 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             "fileHandling.recentFiles" | "type.favoriteFonts" => self.clear_row(ui, key, draft),
             "tools.pressureCurve" => pressure_curve_row(ui, draft),
             "tools.tabletInput" => tablet_input_row(ui, draft),
+            // The Notifications page's intro line (#17388): one caption, no control and no second
+            // label, and the same translate-then-draw path as every other line in this file, so a
+            // non-English interface shows its own words instead of the English literal.
+            NOTIFICATIONS_INTRO => help(ui, tl!("Set your notification preferences.")),
+            // The System alerts row has no control, but the ticket asks for the info glyph beside its
+            // static label. A labelled `Icon` is an image in the accessibility tree and takes no focus,
+            // so it never becomes a tab stop.
+            NOTIFICATIONS_SYSTEM_ALERTS => {
+                Icon::new(IconSpec::svg(IconId::new("info"))).label(tl!("System alerts (always active)")).show(ui);
+            }
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),

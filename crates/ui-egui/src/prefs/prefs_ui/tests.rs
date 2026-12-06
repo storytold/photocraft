@@ -1913,7 +1913,7 @@ fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_co
     let h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
     let texts = painted_texts(&h);
     let at = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
-    let order = ["Appearance", "Appearance Mode", "Canvas color", "Presentation", "Language", "UI font size", "UI scale", "Options", "Show tooltips"];
+    let order = ["Appearance", "Appearance Mode", "Canvas color", "Presentation", "Language", "UI font size", "UI scale", "Options"];
     let tops: Vec<f32> = order.iter().map(|name| at(name).top()).collect();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "top to bottom {order:?}: {tops:?}");
     let ends: Vec<f32> = ["Appearance Mode", "Language", "Notification Duration (seconds)"].iter().map(|name| at(name).right()).collect();

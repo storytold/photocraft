@@ -414,8 +414,9 @@ impl Framework {
             .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
-        // Framework tooltips do not consult the egui style delay used by legacy controls.
-        root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
+        // Framework tooltips do not consult the egui style delay used by legacy controls. The one
+        // Notifications page switch (#17388) is the merged value, not either older key.
+        root.tooltips = session.prefs().tooltips_on();
         root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
         // Length fields read the Point/Pica size from the root; each passes its document's pixels
         // per inch in its own `LengthUnits`.

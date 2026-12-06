@@ -644,6 +644,7 @@ prefs.resetWarningDialogs
 edit.preferences.general
 edit.preferences.interface
 edit.preferences.workspace
+edit.preferences.notifications
 edit.preferences.tools
 edit.preferences.historyLog
 edit.preferences.fileHandling

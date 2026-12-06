@@ -230,6 +230,12 @@ impl StackDialog for PrefsDialog {
         if let Some(general) = values.get_mut("general").and_then(Value::as_object_mut) {
             general.remove("resetWarningDialogs");
         }
+        // The Notifications page's two lines have no setting behind them (#17388); keep them out of what
+        // a control client reads and might write back.
+        if let Some(notifications) = values.get_mut("notifications").and_then(Value::as_object_mut) {
+            notifications.remove("intro");
+            notifications.remove("systemAlerts");
+        }
         Some(json!({"values": values, "page": self.state.selected}))
     }
 
@@ -292,7 +298,11 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
             return;
         }
     };
-    let pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
+    // The reference application's page order, with Notifications between Workspace and Tools (#17388); the
+    // framework has no such standard page, so the app adds it to its list.
+    let mut pages: Vec<PageInfo> = StandardPage::ALL.into_iter().map(StandardPage::info).collect();
+    let after = pages.iter().position(|page| page.id == "workspace");
+    pages.insert(after.map_or(pages.len(), |i| i + 1), PageInfo::new("notifications", "Notifications"));
     let doc = doc.pages(pages).rules(rules(app.ctx())).custom_page("cursors");
     // Agents reach the desktop app only; the web build shows the settings it had before as rows.
     #[cfg(not(target_arch = "wasm32"))]
@@ -476,3 +486,7 @@ mod find_replace_empty_tests {
 #[cfg(test)]
 #[path = "grid_live_preview_tests.rs"]
 mod grid_live_preview_tests;
+
+#[cfg(test)]
+#[path = "notifications_page_tests.rs"]
+mod notifications_page_tests;
