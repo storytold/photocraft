@@ -29,6 +29,53 @@ fn named_face_metadata_replaces_old_postscript_identity() {
     assert_eq!(style.postscript_name.as_deref(), Some("ExplicitFace"));
 }
 
+#[test]
+fn a_family_choice_discards_stale_labels_and_preserves_compatible_styles() {
+    let mut style = CharStyle { font_family: "Old Family".into(), font_style: "Outline".into(), weight: 400, italic: false, ..Default::default() };
+    apply_char_props(&mut style, &json!({"weight": 400, "italic": false}));
+    assert_eq!(style.font_style, "Outline");
+    assert!(style.postscript_name.is_none());
+
+    apply_char_props(&mut style, &json!({"font": "Inter"}));
+    assert_eq!(style.font_family, "Inter");
+    assert!(style.font_style.is_empty());
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-Regular"));
+
+    apply_char_props(&mut style, &json!({"family": "Inter", "fontStyle": "SemiBold"}));
+    assert_eq!(style.font_style, "SemiBold");
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-SemiBold"));
+
+    apply_char_props(&mut style, &json!({"family": "Inter"}));
+    assert_eq!(style.font_style, "SemiBold", "the new family's chosen face has the same label");
+    assert_eq!(style.postscript_name.as_deref(), Some("Inter-SemiBold"));
+
+    apply_char_props(&mut style, &json!({"fontStyle": "Bold Italic"}));
+    apply_char_props(&mut style, &json!({"font": "Uninstalled Font for Family Change"}));
+    assert_eq!((style.weight, style.italic), (700, true));
+    assert_eq!(style.font_style, "Bold Italic", "keep the requested weight and slant label without an exact face");
+    assert!(style.postscript_name.is_none());
+}
+
+#[test]
+fn the_default_family_face_keeps_its_subfamily_without_a_postscript_name() {
+    let mut style = CharStyle { font_family: "New Family".into(), font_style: "Old Outline".into(), weight: 400, ..Default::default() };
+    let face = photocraft_text::fonts::FaceInfo {
+        family: "New Family".into(),
+        style: "Regular".into(),
+        postscript_name: None,
+        weight: 400.0,
+        italic: false,
+        axes: Vec::new(),
+        font_axes: Vec::new(),
+        instances: Vec::new(),
+    };
+
+    keep_family_face(&mut style, Some(face));
+
+    assert_eq!(style.font_style, "Regular");
+    assert!(style.postscript_name.is_none());
+}
+
 /// #3556: a font named by family stores the installed face's PostScript name, so PSD export
 /// names a real font instead of inventing "<Family>-Regular" that Photoshop calls missing.
 #[test]
