@@ -72,3 +72,17 @@ fn a_canvas_wide_fill_keeps_the_pasteboard_over_canvas_wide_pixels() {
     doc.layers.last_mut().unwrap().visible = false;
     assert!(!in_pasteboard(&doc, around), "a hidden fill leaves the raster visible");
 }
+
+#[test]
+fn an_adjustment_layer_leaves_the_view_as_it_is() {
+    let mut session = Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+    session.execute("layer.new.artboard", json!({"rect": [200, 100, 300, 200]})).unwrap();
+    let mut doc = (*session.active().unwrap().doc).clone();
+    doc.layers.push(Layer::new("Invert", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)));
+    let around = Point::new(100.0, 100.0);
+    assert!(!in_pasteboard(&doc, around), "the Background stays open under the adjustment");
+
+    doc.background_mut().unwrap().visible = false;
+    assert!(in_pasteboard(&doc, around), "the adjustment alone does not open the canvas");
+}
