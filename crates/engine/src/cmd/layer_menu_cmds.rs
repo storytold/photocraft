@@ -1002,7 +1002,10 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
 /// exported bounds outside every box were never painted by anything, and are stored white with a zero
 /// alpha (#14990, #14816 review). The exported group itself follows the same rule (#14968 review):
 /// a root without paint of its own adds nothing, and one with a style grows the reach like any
-/// other group.
+/// other group. The boxes are rasterised into one bit per exported pixel before the pixels are
+/// visited (#14968 review), so a clear pixel costs one bit read instead of a scan of every box: a
+/// 4096 × 4096 group with 1000 children would otherwise ask whether ~16 million clear pixels lie in
+/// each box.
 fn never_painted_to_white(px: &mut [[f32; 4]], w: usize, area: Rect, b: Rect, group: &Layer) {
     let mut reach: Vec<Rect> = Vec::new();
     let mut stack: Vec<&Layer> = vec![group];
@@ -1022,10 +1025,35 @@ fn never_painted_to_white(px: &mut [[f32; 4]], w: usize, area: Rect, b: Rect, gr
         let margin = if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l) } else { 0 };
         reach.push(own.inflate(margin));
     }
-    for y in b.y0..b.y1 {
-        for x in b.x0..b.x1 {
+    // One bit per pixel of the exported bounds `b`, set where any reach box covers it. `b` is a
+    // subset of `area`, whose pixels `px` already holds, so `bw * bh` stays within that buffer.
+    let (bw, bh) = (b.width() as usize, b.height() as usize);
+    let mut covered = vec![0u8; bw.saturating_mul(bh) / 8 + 1];
+    for r in &reach {
+        let r = r.intersect(&b);
+        if r.is_empty() {
+            continue;
+        }
+        let (x0, y0) = ((r.x0 - b.x0) as usize, (r.y0 - b.y0) as usize);
+        let (x1, y1) = ((r.x1 - b.x0) as usize, (r.y1 - b.y0) as usize);
+        for y in y0..y1 {
+            let row = y * bw;
+            for x in x0..x1 {
+                let i = row + x;
+                covered[i / 8] |= 1u8 << (i % 8);
+            }
+        }
+    }
+    for y in 0..bh {
+        let row = y * bw;
+        for x in 0..bw {
+            let i = row + x;
+            if covered[i / 8] & (1u8 << (i % 8)) != 0 {
+                continue;
+            }
+            let (x, y) = (b.x0 + x as i32, b.y0 + y as i32);
             let Some(q) = px.get_mut((y - area.y0) as usize * w + (x - area.x0) as usize) else { continue };
-            if q[3] > 0.0 || reach.iter().any(|r| r.contains(x, y)) {
+            if q[3] > 0.0 {
                 continue;
             }
             *q = [1.0, 1.0, 1.0, 0.0];

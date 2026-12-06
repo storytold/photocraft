@@ -947,6 +947,80 @@ fn decontamination_alpha_shares_solid_source_tiles() {
     assert_eq!(alpha.sample_channel(20, 20, 0), source.sample_channel(20, 20, 3));
 }
 
+/// #14968 review: a group export with many children must not scan every reach rectangle for every
+/// clear pixel. 1995 children reach over a 1024 × 1024 export, their boxes overlapping, touching the
+/// export edge, reaching past it and leaving gaps: every clear pixel inside a box keeps its colour,
+/// every clear pixel in a gap turns white, and the whole whitening stays inside the budget a
+/// per-pixel scan of 1995 boxes cannot meet.
+#[test]
+fn group_whitening_masks_the_reach_boxes_once() {
+    const W: usize = 1024;
+    const WASH: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+    let fmt = photocraft_color::PixelFormat::RGBA8;
+    let leaf = |name: String, r: Rect, q: [f32; 4]| {
+        let mut l = Layer::raster(&name, fmt);
+        l.surface_mut().unwrap().fill_rect(r, &q);
+        l
+    };
+    let mut kids = vec![
+        leaf("a".to_string(), Rect::new(2, 2, 10, 10), [1.0, 0.0, 0.0, 1.0]),
+        leaf("b".to_string(), Rect::new(6, 6, 14, 14), [0.0, 1.0, 0.0, 1.0]),
+        leaf("c".to_string(), Rect::new(0, 18, 8, 20), [0.0, 0.0, 1.0, 1.0]),
+        // Painted with clear ink: its pixels reach, but the composite there is transparent.
+        leaf("d".to_string(), Rect::new(20, 2, 26, 6), [0.2, 0.3, 0.4, 0.0]),
+    ];
+    for i in 0..1990i32 {
+        let (x, y) = ((i % 64) * 16, 64 + (i / 64) * 16);
+        kids.push(leaf(format!("f{i}"), Rect::new(x, y, x + 8, y + 4), [0.2, 0.3, 0.4, 0.0]));
+    }
+    // A nested board that reaches past the exported bounds: the reach is cut off at the edge.
+    let board = photocraft_doc::Group {
+        children: Vec::new(),
+        expanded: true,
+        artboard: Some(photocraft_doc::Artboard::new(Rect::new(1016, 1016, 1030, 1030))),
+        frame_stroke: None,
+    };
+    kids.push(Layer::new("board", LayerContent::Group(board)));
+    let group = Layer::new("g", LayerContent::Group(photocraft_doc::Group { children: kids, expanded: true, artboard: None, frame_stroke: None }));
+    let mut px = vec![[0.0f32; 4]; W * W];
+    let at = |x: i32, y: i32| (y as usize) * W + (x as usize);
+    for (x, y, q) in [
+        (3, 3, [1.0, 0.0, 0.0, 1.0]),       // opaque, inside a
+        (7, 7, [0.0, 0.0, 1.0, 0.0]),       // clear, inside a AND b
+        (13, 13, [0.5, 0.0, 0.5, 0.0]),     // clear, inside b only
+        (0, 18, [0.25, 0.75, 0.25, 0.0]),   // clear, inside c, against the left export edge
+        (25, 5, [0.2, 0.3, 0.4, 0.0]),      // clear, inside d
+        (7, 67, [0.6, 0.2, 0.1, 0.0]),      // clear, inside the first 8 × 4 box
+        (1023, 1023, [0.4, 0.6, 0.8, 0.0]), // clear, inside the board, against the far edge
+    ] {
+        px[at(x, y)] = q;
+    }
+    let started = std::time::Instant::now();
+    never_painted_to_white(&mut px, W, Rect::from_xywh(0, 0, W as u32, W as u32), Rect::from_xywh(0, 0, W as u32, W as u32), &group);
+    let took = started.elapsed();
+    for (x, y, want) in [
+        (3, 3, [1.0, 0.0, 0.0, 1.0]),
+        (7, 7, [0.0, 0.0, 1.0, 0.0]),
+        (13, 13, [0.5, 0.0, 0.5, 0.0]),
+        (0, 18, [0.25, 0.75, 0.25, 0.0]),
+        (25, 5, [0.2, 0.3, 0.4, 0.0]),
+        (7, 67, [0.6, 0.2, 0.1, 0.0]),
+        (1023, 1023, [0.4, 0.6, 0.8, 0.0]),
+        (16, 16, WASH),     // gap between a, b and d
+        (26, 5, WASH),      // one pixel past d's right edge
+        (0, 21, WASH),      // two rows below c, still on the export edge
+        (8, 67, WASH),      // one pixel past the first box
+        (1015, 1015, WASH), // one pixel left of the board
+        (1023, 1015, WASH), // one row above the board, at the far edge
+        (511, 511, WASH),
+    ] {
+        assert_eq!(px[at(x, y)], want, "pixel {x},{y}");
+    }
+    // 1995 boxes: 1990 × 32 px, a ∪ b = 112, c = 16, d = 24, the board cut to 8 × 8 = 64.
+    assert_eq!(px.iter().filter(|q| **q == WASH).count(), W * W - (1990 * 32 + 112 + 16 + 24 + 64));
+    assert!(took.as_millis() < 250, "whitening 1 048 576 pixels against 1995 boxes took {took:?}: every clear pixel scans the whole box list");
+}
+
 #[test]
 fn decontamination_alpha_keeps_missing_source_alpha_only_inside_bounds() {
     let mut source = Surface::with_default(photocraft_color::PixelFormat::RGBA8, &[1.0, 0.0, 0.0, 1.0]);
