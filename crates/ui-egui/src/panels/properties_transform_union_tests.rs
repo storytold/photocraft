@@ -119,10 +119,26 @@ fn app() -> (Box<PhotocraftApp>, [u64; 2]) {
 fn harness(app: Box<PhotocraftApp>) -> H {
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |_cc| app);
     crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
-    // The default stack is short and scrolls. Combine Shapes now precedes Transform, so give
-    // this field-editing fixture enough visible room instead of clicking below the panel.
+    // Opening can be queued by the dock pass. Wait for the actual visible group before
+    // inspecting ownership or requesting geometry; a frame count alone is not evidence.
+    for _ in 0..16 {
+        h.run_steps(1);
+        if crate::panel_docking::is_front(h.state(), "properties") && crate::panel_docking::probe::group_rect(&h, "properties").is_some() {
+            break;
+        }
+    }
+    assert!(crate::panel_docking::is_front(h.state(), "properties"), "Properties is mounted and frontmost");
+    assert!(crate::panel_docking::probe::group_rect(&h, "properties").is_some(), "the mounted Properties group has visible geometry");
+    {
+        let layout = h.state().ui.docking.layout();
+        let place = layout.place(&"properties".to_owned()).expect("Properties is in the mounted layout");
+        assert!(layout.group(&place).is_some(), "Properties belongs to a dock group, not an accordion stack");
+    }
+    // Combine Shapes precedes Transform. Resize the owning dock group, not a legacy
+    // accordion stack, so the field locator still requires genuinely visible controls.
+    let action = craft::ui::docking::Action::resize_group("properties".to_owned(), Some(500.0));
     let ctx = h.ctx.clone();
-    crate::menus::invoke(h.state_mut(), &ctx, "ui.dock", json!({"operation": "resizeStack", "panel": "properties", "height": 500})).unwrap();
+    crate::menus::invoke(h.state_mut(), &ctx, "ui.dock", json!({"action": action})).unwrap();
     h.run_steps(8);
     let panel = crate::panel_docking::probe::group_rect(&h, "properties").expect("the Properties panel");
     assert!(panel.height() >= 400.0, "the resized field-editing fixture has enough visible room: {panel:?}");
