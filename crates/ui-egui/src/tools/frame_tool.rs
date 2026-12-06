@@ -311,11 +311,10 @@ fn shape_params(app: &PhotocraftApp, r: [i64; 4]) -> Value {
     if let Some(percent) = star_percent(&app.ui.frame_tool) {
         p["starRatio"] = json!(percent);
     }
-    if shape == "custom" {
-        let name = app.ui.presets_ui.shape();
-        if let Some(sh) = photocraft_engine::presets::shapes::all_groups(&app.session).iter().flat_map(|g| &g.items).find(|s| s.name == name) {
-            p["path"] = photocraft_engine::vector_cmds::path_json(&sh.path);
-        }
+    if shape == "custom"
+        && let Some(sh) = crate::panels::preset_browser::chosen_shape(app)
+    {
+        p["path"] = photocraft_engine::vector_cmds::path_json(&sh.path);
     }
     if let Some(s) = &app.ui.frame_tool.stroke {
         p["stroke"] = stroke::json(s);
