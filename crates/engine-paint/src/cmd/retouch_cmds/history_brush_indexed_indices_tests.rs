@@ -2,8 +2,8 @@
 //! document into RGB and into Indexed Color again, and paints the source pixel's palette index in
 //! the current colour table.
 
-use photocraft_color::{Color, ColorMode, SampleType};
-use photocraft_doc::{ColorTable, Document, Size};
+use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{ColorIndices, ColorTable, Document, Layer, Size};
 use serde_json::json;
 
 use crate::Session;
@@ -24,16 +24,26 @@ fn unit(c: [u8; 3]) -> Color {
 /// An 80 x 80 Indexed document (open state): grey (index 0) left, green (index 1) in the middle,
 /// blue (index 2) right. It is then filled red, turned into RGB and into Indexed Color with `convert`.
 fn converted_session(convert: serde_json::Value) -> Session {
-    let mut s = crate::session();
-    let mut doc = Document::with_background("idx", Size::new(80, 80), ColorMode::Indexed, SampleType::U8, unit(GREY));
-    doc.color_table = Some(ColorTable { colors: vec![GREY, GREEN, BLUE], transparent: None });
+    converted_session_of(source_document(&[GREY, GREEN, BLUE]), convert)
+}
+
+/// The source document: the left third in the first table entry, the middle in the second, the
+/// right in the third.
+fn source_document(table: &[[u8; 3]; 3]) -> Document {
+    let mut doc = Document::with_background("idx", Size::new(80, 80), ColorMode::Indexed, SampleType::U8, unit(table[0]));
+    doc.color_table = Some(ColorTable { colors: table.to_vec(), transparent: None });
     {
         let surf = doc.layers[0].surface_mut().unwrap();
-        for (from, color) in [(27, GREEN), (54, BLUE)] {
+        for (from, color) in [(27, table[1]), (54, table[2])] {
             let px = photocraft_raster::from_rgba(&surf.format(), [unit(color).c[0], unit(color).c[1], unit(color).c[2], 1.0]);
             (0..80).for_each(|y| (from..80).for_each(|x| surf.write_pixel(x, y, &px)));
         }
     }
+    doc
+}
+
+fn converted_session_of(doc: Document, convert: serde_json::Value) -> Session {
+    let mut s = crate::session();
     s.add_document(doc, None);
     s.execute("select.all", json!({})).unwrap();
     s.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
@@ -66,4 +76,43 @@ fn index_past_the_end_of_the_current_table_shows_black() {
     assert_eq!(table.colors.len(), 1, "the red image has one colour");
     click(&mut s, 70).unwrap();
     assert_eq!(rgb8(&s, 70, 40), [0, 0, 0], "index 2 is past the end of the table");
+}
+
+#[test]
+fn recorded_indices_tell_apart_entries_of_one_colour() {
+    // Entries 0 and 1 are the same grey, so the colour alone can't say which index a pixel has:
+    // only the recorded indices do.
+    let mut doc = source_document(&[GREY, GREY, BLUE]);
+    let layer = doc.layers[0].id;
+    let bounds = doc.bounds();
+    let indices: Vec<u8> = (0..80 * 80)
+        .map(|i| {
+            if i % 80 < 27 {
+                0
+            } else if i % 80 < 54 {
+                1
+            } else {
+                2
+            }
+        })
+        .collect();
+    doc.color_indices = ColorIndices::new(layer, doc.layers[0].surface().unwrap(), bounds, &indices);
+    assert!(doc.color_indices.is_some());
+    let mut s = converted_session_of(doc, json!({"palette": "uniform", "colors": 8, "dither": "none"}));
+    let table = s.active().unwrap().doc.color_table.clone().unwrap();
+    assert_ne!(table.colors[0], table.colors[1], "the new table tells the two entries apart");
+    click(&mut s, 10).unwrap();
+    click(&mut s, 40).unwrap();
+    assert_eq!(rgb8(&s, 10, 40), table.colors[0]);
+    assert_eq!(rgb8(&s, 40, 40), table.colors[1], "the recorded index 1 wins over the nearest entry, 0");
+}
+
+#[test]
+fn a_layer_without_colour_channels_gives_no_source() {
+    let mut doc = Document::with_background("idx", Size::new(8, 8), ColorMode::Indexed, SampleType::U8, unit(GREY));
+    doc.color_table = Some(ColorTable { colors: vec![GREY], transparent: None });
+    for format in [PixelFormat::GRAY8, PixelFormat::new(ColorMode::Grayscale, SampleType::U8, true)] {
+        let layer = Layer::raster("odd", format);
+        assert!(crate::history_source::indexed_with_current_table(&doc, &layer, doc.color_table.as_ref().unwrap(), None).is_none());
+    }
 }

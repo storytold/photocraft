@@ -95,12 +95,17 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
 /// keeps its palette index and takes that index's colour in `to`: the recorded index where it holds,
 /// else the nearest entry of the source's own table. An index past the end of `to` reads as black,
 /// and the flag says one was written. Pixels that were transparent stay as they are. `None` if
-/// either document has no colour table.
-pub fn indexed_with_current_table(source: &Document, layer: &Layer, to: &ColorTable) -> Option<(Surface, bool)> {
+/// either document has no colour table, or the layer's pixels are not RGB(A) (a damaged file can
+/// say so). With `within`, only the tiles that touch it are mapped: a stroke reads only its own
+/// region, so the work follows the brush, not the layer.
+pub fn indexed_with_current_table(source: &Document, layer: &Layer, to: &ColorTable, within: Option<photocraft_geom::Rect>) -> Option<(Surface, bool)> {
     let from = source.color_table.as_ref()?;
     let surface = layer.surface()?;
     let fmt = surface.format();
     let n = fmt.channels();
+    if n < 3 {
+        return None;
+    }
     let alpha = fmt.alpha.then_some(n - 1);
     let known = source.color_indices.as_ref().filter(|c| c.holds(layer.id, surface));
     let mut cache = std::collections::HashMap::<[u8; 3], usize>::new();
@@ -108,7 +113,7 @@ pub fn indexed_with_current_table(source: &Document, layer: &Layer, to: &ColorTa
     let mut out = surface.clone();
     for tc in source.bounds().tiles() {
         let r = tc.rect().intersect(&source.bounds());
-        if r.is_empty() || !surface.has_tiles_in(r) {
+        if r.is_empty() || !surface.has_tiles_in(r) || within.is_some_and(|w| w.intersect(&r).is_empty()) {
             continue;
         }
         let mut data = surface.read_region(r);

@@ -142,12 +142,12 @@ pub const HISTORY_BRUSH_MISSING_CHANNEL: &str = "The selected history state has 
 /// or bit depth (Image › Mode › Indexed Color flattens into a new layer), wasn't measured and is
 /// refused as before.
 pub(super) fn history_source(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<Surface> {
-    history_source_indexed(s, id, p, cmd).map(|(surface, _)| surface)
+    history_source_indexed(s, id, p, cmd, None).map(|(surface, _)| surface)
 }
 
 /// [`history_source`], and whether an Indexed source was repainted with an index past the end of
 /// the current colour table (#17840).
-fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str) -> Result<(Surface, bool)> {
+fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str, within: Option<Rect>) -> Result<(Surface, bool)> {
     use crate::channel_cmds::{Target, target_of};
 
     let st = s.active().ok_or(EngineError::NoDocument)?;
@@ -181,7 +181,7 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
                 && source_doc.color_table.is_some() =>
         {
             let (layer, to) = source_doc.background().zip(st.doc.color_table.as_ref()).ok_or_else(missing)?;
-            crate::history_source::indexed_with_current_table(&source_doc, layer, to).ok_or_else(missing)
+            crate::history_source::indexed_with_current_table(&source_doc, layer, to, within).ok_or_else(missing)
         }
         Err(_)
             if cmd == "paint.historyBrush"
@@ -281,7 +281,11 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // instead of committing the previewed pixels.
     let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
     let from_live = live.is_some();
-    let (src_surface, past_end) = history_source_indexed(s, id, p, CMD)?;
+    // A stroke reads only its own region of the source, so an Indexed source is repainted there only.
+    let within = (doc_mode == Some(photocraft_color::ColorMode::Indexed))
+        .then(|| photocraft_paint::retouch::history_brush_coverage_within(&stroke, MAX_STROKE_PIXELS).map(|(bounds, _)| bounds.inflate(2)))
+        .flatten();
+    let (src_surface, past_end) = history_source_indexed(s, id, p, CMD, within)?;
     let label = if erase { "History Eraser" } else { "History Brush" };
     let dmg = run_stroke(s, label, id, p, |pre, surf, sel, lock| {
         if let Some(l) = live {
