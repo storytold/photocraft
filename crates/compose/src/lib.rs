@@ -66,7 +66,7 @@ use content::render_fill;
 pub use content::{RENDER_TILE, channel_weights, fill_frame, layer_shape, render_fill_content, render_fill_content_in, stroke_frame, surface_to_buffer};
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]
-use ctx::{LayerKeys, PREPARE_DEPTH, effect_layers, prepare_tones};
+use ctx::{PREPARE_DEPTH, effect_layers, prepare_tones};
 use extents::mask_vals;
 pub use extents::{
     Ancestors, Placement, adjustment_reach, change_bounds, change_bounds_in, composite_bounds, effect_outline, effect_source_bounds, effects_frame,
