@@ -72,6 +72,12 @@ impl PhotocraftApp {
         self.last_frame_time = now;
         self.sync_views();
         crate::brush_picker::note_recent(self);
+        // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
+        crate::retouch_ui::settle_selection_brush_mode(self);
+        // An Enter that asked for the Selection Brush's Opacity field lapses with the tool (#20341).
+        if self.ui.tool != crate::state::Tool::SelectionBrush {
+            self.ui.focus_selection_brush_opacity = false;
+        }
         crate::memory_warning::tick(self, now);
         self.check_gpu(ctx);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
@@ -223,6 +229,7 @@ impl PhotocraftApp {
         let home = self.home_screen_up();
         let panels_on = &self.ui.panels;
         let (menu_bar, options_bar, status_bar) = (panels_on.menu_bar, panels_on.options_bar, panels_on.status_bar);
+        let shell_status = status_bar && !home && panels::status_bar::uses_shell_slot(self);
         let window_title = panels::title_bar::window_title(self);
         let auto_show_hidden_panels = self.session.prefs().workspace.auto_show_hidden_panels;
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
@@ -245,7 +252,7 @@ impl PhotocraftApp {
             .delay_side_reveal(true)
             .title_bar_if(menu_bar, |app| Some(panels::region_versions::title_bar(app)), |ui, _cx, app| panels::title_bar(app, ui))
             .options_bar(options_bar && !home, |app| Some(panels::region_versions::options_bar(app)), |ui, _cx, app| panels::options_bar(app, ui))
-            .status(status_bar && !home, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
+            .status(shell_status, |app| Some(panels::region_versions::status_bar(app)), |ui, _cx, app| panels::status_bar(app, ui))
             .body(|ui, cx, app| {
                 // The body runs every pass; the dock's columns and the document area replay while their versions hold.
                 canvas::document_area::each_pass(app, ui.ctx());
