@@ -542,13 +542,8 @@ impl CosKernel {
     }
 }
 
-/// Select › Modify › Feather: Gaussian blur of the mask with `σ = radius`, the kernel truncated
-/// at `⌈3σ⌉` and normalized, zero beyond the canvas. Photoshop's feather radius is the Gaussian's
-/// σ (measured on Photoshop 27.11; the same mapping the mask feather uses, fitted on the
-/// psd-tools corpus in `photocraft_compose::masks::feather_sigma`). It was `radius / 2`: half
-/// as wide as Photoshop's.
-pub(crate) fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
-    let n = w.saturating_mul(h);
+/// The feather's Gaussian σ, capped at [`MAX_SIGMA`]. Below 0.1 the feather leaves the mask as it is.
+fn feather_sigma(radius: f32) -> f32 {
     let sigma = if radius.is_finite() {
         radius.max(0.0)
     } else if radius > 0.0 {
@@ -556,11 +551,31 @@ pub(crate) fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
     } else {
         0.0
     };
+    if (0.1..1.0).contains(&sigma) {
+        // Fit the sampled Gaussian's edge coverage to the 0.2 and 0.5 px measurements
+        // (#18108). The mapping increases smoothly to the existing 1 px endpoint.
+        sigma.powf(0.57)
+    } else {
+        sigma.min(MAX_SIGMA)
+    }
+}
+
+/// How far [`feather`] spreads, in pixels: its kernel's truncation radius `⌈3σ⌉`, or 0 when it
+/// leaves the mask as it is. Samples farther than this from every nonzero sample stay 0.
+pub(crate) fn feather_reach(radius: f32) -> usize {
+    let sigma = feather_sigma(radius);
+    if sigma < 0.1 { 0 } else { (sigma * 3.0).ceil() as usize }
+}
+
+/// Select › Modify › Feather: Gaussian blur of the mask, normalized and truncated at `⌈3σ⌉`,
+/// with zero coverage beyond the canvas. Use the requested radius as σ from 1 px onward.
+pub(crate) fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
+    let n = w.saturating_mul(h);
+    let sigma = feather_sigma(radius);
     if sigma < 0.1 || m.len() != n || n == 0 {
         return m.to_vec();
     }
-    let sigma = sigma.min(MAX_SIGMA);
-    let r = (sigma * 3.0).ceil() as usize;
+    let r = feather_reach(radius);
     let Some(b) = nonzero_bounds(m, w, h) else {
         return m.to_vec();
     };
@@ -581,11 +596,31 @@ pub(crate) fn feather(m: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
     });
     // Columns, a strip of columns at a time.
     let rows = Rows { tmp: &tmp, gw, bh: b.h(), off: b.y0 - win.y0, gh };
-    let res = strips(gw, |c0, sw| kv.strip(&rows, c0, sw));
+    let res = strips(gw, |c0, sw| {
+        let mut strip = kv.strip(&rows, c0, sw);
+        if (2.0..=20.0).contains(&radius) {
+            // Remove only the newly spread fringe below roughly one stored selection level.
+            // Keep existing faint input coverage and leave the convolution and its reach intact.
+            const FRINGE: f32 = 0.96 / 255.0;
+            for (y, row) in strip.chunks_exact_mut(sw).enumerate() {
+                let start = (win.y0 + y) * w + win.x0 + c0;
+                for (v, &before) in row.iter_mut().zip(&m[start..start + sw]) {
+                    if before == 0.0 && *v < FRINGE {
+                        *v = 0.0;
+                    }
+                }
+            }
+        }
+        strip
+    });
     drop(tmp);
     // Rounding residue of the sliding sums is not coverage.
     assemble(&res, win, w, h, 0.0, |v| if v.abs() < 1e-7 { 0.0 } else { v })
 }
+
+#[cfg(test)]
+#[path = "selection/feather_bounds_tests.rs"]
+mod feather_bounds_tests;
 
 #[cfg(test)]
 mod tests {
@@ -715,7 +750,7 @@ mod tests {
         for (w, h, seed) in [(97, 61, 1), (40, 150, 2), (13, 7, 3)] {
             for (kind, m) in masks(w, h, seed) {
                 for radius in [0.1, 0.3, 1.0, 2.5, 8.0, 9.0, 17.0, 25.0, 50.0, 120.0, 1000.0] {
-                    let d = max_diff(&feather(&m, w, h, radius), &oracle::feather(&m, w, h, radius));
+                    let d = max_diff(&feather(&m, w, h, radius), &oracle::feather(&m, w, h, feather_sigma(radius)));
                     assert!(d <= 1.0 / 255.0, "{kind} {w}x{h} r {radius}: {d}");
                 }
             }
