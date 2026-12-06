@@ -146,14 +146,11 @@ fn color_ten_on_green_leaves_the_middle_and_blends_the_edge() {
     for (x, v) in GREEN_MIDDLE {
         assert_near(levels(&fitted, x, 420), [v, v, v], 5, "color 10 middle");
     }
-    // Edge band at Color 10. x 585 matches 55,86,60. x 610 is kept core (200), within ±20 of
-    // 188,197,189. x 615's reference is 134,181,142; the existing fill already misses it at
-    // Color 0 (about 178,190,180 against 143,182,149) and Color 10 lands near 101,160,111.
-    // The range covers that blend and the reference, and rejects the old tint 77,197,97.
+    // Edge band at Color 10: x 585, 610 and 615 match the reference's 55,86,60, 188,197,189 and
+    // 134,181,142 (#12592; x 610 is kept core).
     assert_near(levels(&fitted, 585, 420), [55, 86, 60], 20, "x 585");
     assert_near(levels(&fitted, 610, 420), [188, 197, 189], 20, "x 610");
-    let edge = levels(&fitted, 615, 420);
-    assert!((90..=150).contains(&edge[0]) && (150..=195).contains(&edge[1]) && (100..=155).contains(&edge[2]), "x 615 blends into the green: {edge:?}");
+    assert_near(levels(&fitted, 615, 420), [134, 181, 142], 20, "x 615");
 }
 
 #[test]
@@ -243,4 +240,43 @@ fn a_flat_patch_matches_the_new_surroundings_at_color_ten() {
             assert_eq!(levels(&moved, x, y), levels(&extended, x, y), "move and extend agree at {x},{y}");
         }
     }
+}
+
+#[test]
+fn color_zero_on_green_blends_the_edge_band_as_measured() {
+    // Reference at Color 0: x 585 = 58,78,61 and x 615 = 143,182,149 (#12592).
+    let kept = green_moved(0, "extend");
+    assert_near(levels(&kept, 585, 420), [58, 78, 61], 20, "x 585");
+    assert_near(levels(&kept, 615, 420), [143, 182, 149], 20, "x 615");
+}
+
+#[test]
+fn the_band_takes_no_colour_from_transparent_content() {
+    // The hidden RGB of a pixel with alpha 0 does not show through the blend (#20993 review).
+    for depth in 0..=5 {
+        assert_eq!(blend_band(0.9, 0.2, depth, 0.0), 0.2, "transparent content at depth {depth}");
+    }
+    // Opaque content keeps its share, growing with the depth; half-transparent content half of it.
+    assert!(blend_band(0.9, 0.2, 5, 1.0) > blend_band(0.9, 0.2, 2, 1.0));
+    let (half, full) = (blend_band(0.9, 0.2, 5, 0.5) - 0.2, blend_band(0.9, 0.2, 5, 1.0) - 0.2);
+    assert!((half * 2.0 - full).abs() < 1e-6);
+}
+
+#[test]
+fn the_band_colour_of_a_resampled_edge_ignores_the_hidden_rgb_of_transparent_neighbours() {
+    // Two pixels side by side: dark and opaque, bright and fully transparent. Sampled halfway between them.
+    let rect = Rect::new(0, 0, 2, 1);
+    let src = |alpha: f32| Region { rect, ch: 4, data: vec![0.2, 0.2, 0.2, 1.0, 1.0, 1.0, 1.0, alpha] };
+    let halfway = shift(0.5, 0.0);
+    let one = Rect::new(0, 0, 1, 1);
+    let plain = resample(&src(0.0), &halfway, one);
+    let band = resample_straight(&src(0.0), &halfway, one, Some(3));
+    assert!(plain.data[0] > 0.5, "the plain resample mixes the transparent pixel's bright RGB in: {:?}", plain.data);
+    assert!(band.data[0] < plain.data[0], "the band colour takes less of it: {:?}", band.data);
+    assert!((band.data[0] - 0.2).abs() < 1e-5, "all of the colour comes from the opaque pixel: {:?}", band.data);
+    assert!((band.data[3] - plain.data[3]).abs() < 1e-6, "the alpha is the same mix");
+    // Opaque content is unchanged.
+    let opaque = resample_straight(&src(1.0), &halfway, one, Some(3));
+    let same = resample(&src(1.0), &halfway, one);
+    assert!(opaque.data.iter().zip(&same.data).all(|(a, b)| (a - b).abs() < 1e-5), "{:?} vs {:?}", opaque.data, same.data);
 }
