@@ -6,8 +6,8 @@ Agents use PhotoCraft through its own CLI alone: `photocraft-cli mcp` is an MCP 
 
 1. Install `photocraft-cli` onto `PATH` with `cargo install --path apps/photocraft-cli --locked`
    ([details below](#install-and-register)), or use the one a release ships
-   ([installed releases](../book/src/automation/mcp.md#from-an-installed-release)). A plain
-   `cargo build` leaves the binary in `target/release`, not on `PATH`.
+   ([installed releases](../book/src/automation/mcp.md#from-an-installed-release)). A
+   `cargo build --release -p photocraft-cli` leaves the binary in `target/release`, not on `PATH`.
 2. Register it with your agent tool as a stdio MCP server, with absolute folders (replace
    `/work/project` with an existing folder). You don't run this command in a terminal: the agent
    tool starts it and talks to it over stdin and stdout. If `photocraft-cli` is not on the
@@ -19,8 +19,8 @@ Agents use PhotoCraft through its own CLI alone: `photocraft-cli mcp` is an MCP 
 
 3. Restart the agent tool so it starts the server.
 
-The agent can open files only below the read root and save only below the write root; leaving a
-root out denies that direction of file access. See [Start a session](#start-a-session) for more
+With `--headless`, as above, the agent can open files only below the read root and save only
+below the write root; leaving a root out denies that direction of file access. See [Start a session](#start-a-session) for more
 read roots and what a write root allows. `--headless` runs an in-process engine session without
 a window; without it, a build with the suite's experimental `AI-MCP` flag may reach the open
 PhotoCraft window instead. To drive a running PhotoCraft from scripts or tests, start it with
