@@ -2139,9 +2139,9 @@ fn kerning_modes_split_pairs() {
     assert!((adv(&mixed, 2) - adv(&plain, 2)).abs() < 1e-3, "AV out of it");
 }
 
-/// Metrics kerning sets Japanese characters on their proportional widths (`palt`), as Photoshop
-/// does, but leaves CJK punctuation on its full-width cell; "0" and vertical type keep every
-/// character full-width.
+/// Metrics kerning sets Japanese characters and full-width punctuation on their proportional
+/// widths (`palt`), as Photoshop does; "0" keeps every character full-width. Vertical type doesn't
+/// take `vpal` yet, so it stays full-width too.
 #[test]
 fn metrics_kerning_sets_japanese_proportionally() {
     use photocraft_doc::text::Kerning;
@@ -2158,7 +2158,7 @@ fn metrics_kerning_sets_japanese_proportionally() {
     let metrics = advances(&mut e, &styled(text, s.clone()));
     let off = advances(&mut e, &styled(text, CharStyle { kerning: Kerning::Off, ..s.clone() }));
     assert!(off.iter().all(|a| (a - 100.0).abs() < 1e-3), "{off:?}");
-    for (got, want) in metrics.iter().zip([86.9, 89.2, 100.0, 100.0, 92.6]) {
+    for (got, want) in metrics.iter().zip([86.9, 89.2, 50.0, 67.1, 92.6]) {
         assert!((got - want).abs() < 1e-3, "{metrics:?}");
     }
     let l = e.layout(&styled(text, s.clone()), 72.0);
@@ -2166,7 +2166,7 @@ fn metrics_kerning_sets_japanese_proportionally() {
     // A manual kern on a character keeps it full-width.
     let manual = advances(&mut e, &runs_of(text, &[(3, CharStyle { kern: 10.0, ..s.clone() }), (text.len() - 3, s.clone())]));
     assert!((manual[0] - 101.0).abs() < 1e-3 && (manual[1] - 89.2).abs() < 1e-3, "{manual:?}");
-    // Vertical type isn't set proportionally.
+    // Vertical type doesn't take `vpal` yet.
     let mut vertical = |k: Kerning| {
         let t = TextLayer { orientation: photocraft_doc::text::Orientation::Vertical, ..styled(text, CharStyle { kerning: k, ..s.clone() }) };
         e.layout(&t, 72.0).glyphs.iter().map(|g| (g.x, g.y)).collect::<Vec<_>>()
