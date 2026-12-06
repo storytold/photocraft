@@ -173,6 +173,7 @@ fn no_pixels_above_half(mask: &Surface, canvas: Rect) -> bool {
     }
     nonempty
 }
+
 #[cfg(test)]
 #[path = "../../../select_inverse_history_name_tests.rs"]
 mod select_inverse_history_name_tests;
