@@ -74,7 +74,7 @@ fn proximity_match_on_a_flat_area_still_heals_to_the_flat_colour() {
     for y in [192, 200] {
         for x in 176..224 {
             let p = surf.pixel(x, y);
-            assert!(p.iter().zip(&flat).take(3).all(|(v, f)| (v - f).abs() < 1.5 / 255.0), "({x},{y}) is {p:?}, the flat area is {flat:?}");
+            assert_eq!(p[..3], flat[..3], "({x},{y}) is {p:?}, the flat area is {flat:?}");
         }
     }
 }
