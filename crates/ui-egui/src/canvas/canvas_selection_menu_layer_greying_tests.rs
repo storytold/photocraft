@@ -148,3 +148,22 @@ fn several_layers_or_none_grey_the_rows_that_need_one_target() {
         app.run("select.deselectLayers", json!({})).unwrap();
     });
 }
+
+#[test]
+fn combined_states_grey_every_row_any_of_their_states_greys() {
+    const HIDDEN: [&str; 6] = ["select.selectAndMask", "edit.freeTransform", "edit.fill", "edit.stroke", "edit.contentAwareFill", "filter.lastFilter"];
+    check("hidden type", &with(&HIDDEN, true), |app, _| {
+        app.run("type.create", json!({"text": "Hello", "size": 14, "x": 1, "y": 22})).unwrap();
+        let text = app.session.active().unwrap().active_layer.unwrap();
+        app.run("layer.hideLayers", json!({"layer": text.0})).unwrap();
+    });
+    check("locked smart object", &with(&["edit.freeTransform", "filter.lastFilter"], true), |app, _| {
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    });
+    check("hidden pixels with the mask targeted", &with(&HIDDEN, true), |app, pixels| {
+        app.run("layer.layerMask.revealAll", json!({})).unwrap();
+        app.run("channel.target", json!({"channel": "mask"})).unwrap();
+        app.run("layer.hideLayers", json!({"layer": pixels.0})).unwrap();
+    });
+}

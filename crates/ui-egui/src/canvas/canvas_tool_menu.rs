@@ -894,19 +894,22 @@ fn selection_rows_greyed_by_layer(app: &PhotocraftApp, command: &str) -> bool {
         return matches!(command, "select.selectAndMask" | LAST_FILTER) || FILLS.contains(&command);
     }
     let locks = st.doc.effective_locks(layer.id);
-    match &layer.content {
+    let mask_targeted = app.layer_mask_targeted();
+    // Each state greys its own measured rows; a row is greyed when any state that applies greys it.
+    let by_content = match &layer.content {
         // A targeted mask takes Fill (the engine fills it); the other fills and Free Transform refuse these layers.
-        LayerContent::Text(_) | LayerContent::Smart(_) if command == "edit.fill" && app.layer_mask_targeted() => false,
-        LayerContent::Text(_) | LayerContent::Smart(_) => command == "edit.freeTransform" || FILLS.contains(&command),
+        LayerContent::Text(_) | LayerContent::Smart(_) => {
+            command == "edit.freeTransform" || (FILLS.contains(&command) && !(command == "edit.fill" && mask_targeted))
+        }
         LayerContent::Group(_) => command == LAST_FILTER || FILLS.contains(&command),
         LayerContent::Adjustment(_) => matches!(command, "layer.new.layerViaCut" | "edit.contentAwareFill" | "edit.deleteAndFillSelection"),
-        _ if app.layer_mask_targeted() => matches!(command, "layer.new.layerViaCut" | "edit.deleteAndFillSelection"),
-        _ if !layer.visible => {
-            matches!(command, "select.selectAndMask" | "edit.freeTransform" | "edit.fill" | "edit.stroke" | "edit.contentAwareFill" | LAST_FILTER)
-        }
-        _ if locks.all || locks.pixels => matches!(command, "edit.freeTransform" | "edit.deleteAndFillSelection" | LAST_FILTER),
         _ => false,
-    }
+    };
+    let by_mask = mask_targeted && matches!(command, "layer.new.layerViaCut" | "edit.deleteAndFillSelection");
+    let by_hidden = !layer.visible
+        && matches!(command, "select.selectAndMask" | "edit.freeTransform" | "edit.fill" | "edit.stroke" | "edit.contentAwareFill" | LAST_FILTER);
+    let by_lock = (locks.all || locks.pixels) && matches!(command, "edit.freeTransform" | "edit.deleteAndFillSelection" | LAST_FILTER);
+    by_content || by_mask || by_hidden || by_lock
 }
 
 /// Is a path with at least two points being drawn with the Pen?
