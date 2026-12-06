@@ -586,6 +586,9 @@ pub struct PhotocraftApp {
     transform_area: Option<crate::transform_tool::OpenArea>,
     /// A large layer's Free Transform box being prepared in the background.
     transform_preparing: Option<crate::transform_tool::Preparing>,
+    /// The smart-filter notice of a Free Transform that a held press opened (the Move tool's transform controls, the
+    /// Frame tool): shown once the button is let go, so the modal does not open in the middle of the drag (#17909).
+    held_notice: Option<&'static str>,
     /// The smart object box the Move tool's transform controls last showed, with what it was read at
     /// (`canvas::transform_controls`): reading the source's bounds can decode it, so it is kept per frame.
     pub(crate) placed_box_memo: Option<canvas::PlacedBoxMemo>,
@@ -986,6 +989,8 @@ mod transform_drag_start_tests;
 mod artboard_from_group_label_tests;
 #[cfg(test)]
 mod free_transform_points_one_anchor_tests;
+#[cfg(test)]
+mod free_transform_smart_filter_warning_tests;
 #[cfg(test)]
 mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
