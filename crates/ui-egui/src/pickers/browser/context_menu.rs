@@ -185,7 +185,7 @@ fn picker_creation_actions_menu(
     events: &mut Vec<BrowserAction>,
 ) {
     let enabled = !matches!(panel, "patterns" | "cloneSource");
-    if crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), enabled).clicked() {
+    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), enabled).clicked() {
         if panel == "swatches" {
             crate::pickers::browser::popup_dialogs::request_new_preset(ui.ctx(), panel, asset);
         } else {
@@ -492,15 +492,18 @@ mod tests {
                 format!("Export Selected {plural}…"),
                 format!("Rename {plural}…"),
                 format!("Delete {plural}…"),
-                format!("New {singular} Preset…"),
                 format!("New {singular} Group…"),
             ] {
                 assert!(harness.query_by_label(&label).is_some(), "missing {panel} context-menu entry: {label}");
             }
+            if panel == "shapes" {
+                assert!(harness.query_by_label("New Shape Preset…").is_none(), "Shapes does not offer preset creation in its context menu");
+            } else {
+                assert!(harness.query_by_label("New Style Preset…").is_some());
+            }
             assert!(!harness.get_by_label(&format!("Append Default {plural}…")).accesskit_node().is_disabled());
             assert!(harness.get_by_label(&format!("Import {plural}…")).accesskit_node().is_disabled());
             assert!(harness.get_by_label(&format!("Export Selected {plural}…")).accesskit_node().is_disabled());
-            assert!(!harness.get_by_label(&format!("New {singular} Preset…")).accesskit_node().is_disabled());
         }
     }
 

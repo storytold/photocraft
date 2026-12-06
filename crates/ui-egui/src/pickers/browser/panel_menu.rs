@@ -22,7 +22,7 @@ fn browser_actions_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut 
     let menu = SelectionMenuModel::new(&asset, &selection_summary);
 
     let new_preset_enabled = !matches!(panel, "patterns" | "cloneSource");
-    if crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), new_preset_enabled).clicked() {
+    if panel != "shapes" && crate::menu_keys::menu_item_button(ui, &format!("New {asset} Preset…"), new_preset_enabled).clicked() {
         if panel == "gradients" {
             crate::pickers::browser::popup_dialogs::request_new_gradient_preset(ui.ctx());
         } else if panel == "swatches" {
@@ -69,10 +69,12 @@ fn browser_actions_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, state: &mut 
 }
 
 /// Keep unsupported import/export entries visible while their formats are not implemented.
-fn unavailable_asset_actions_menu(ui: &mut egui::Ui, plural: &str) {
+fn unavailable_asset_actions_menu(ui: &mut egui::Ui, plural: &str, include_export_all: bool) {
     let _ = crate::menu_keys::menu_item_button(ui, &format!("Import {plural}…"), false);
     let _ = crate::menu_keys::menu_item_button(ui, &format!("Export Selected {plural}…"), false);
-    let _ = crate::menu_keys::menu_item_button(ui, &format!("Export {plural}…"), false);
+    if include_export_all {
+        let _ = crate::menu_keys::menu_item_button(ui, &format!("Export {plural}…"), false);
+    }
 }
 
 /// Render the shared asset picker's menu points and its domain-specific extension.
@@ -100,14 +102,14 @@ pub(crate) fn shared_picker_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, pan
                     let _ = crate::pickers::browser::browser_actions::run(&mut app, "style.presets.reset", serde_json::json!({"append": true}));
                     ui.close();
                 }
-                unavailable_asset_actions_menu(ui, "Styles");
+                unavailable_asset_actions_menu(ui, "Styles", true);
             }
             "shapes" => {
                 if crate::menu_keys::menu_item_button(ui, tl!("Append Default Shapes…"), true).clicked() {
                     let _ = crate::pickers::browser::browser_actions::run(&mut app, "shape.presets.reset", serde_json::json!({"append": true}));
                     ui.close();
                 }
-                unavailable_asset_actions_menu(ui, "Shapes");
+                unavailable_asset_actions_menu(ui, "Shapes", false);
             }
             _ => {}
         }
@@ -309,8 +311,15 @@ mod tests {
             let append_label = format!("Append Default {plural}…");
             let append = harness.get_by_label(&append_label);
             assert!(!append.accesskit_node().is_disabled());
-            for action in [format!("Import {plural}…"), format!("Export Selected {plural}…"), format!("Export {plural}…")] {
+            for action in [format!("Import {plural}…"), format!("Export Selected {plural}…")] {
                 assert!(harness.get_by_label(&action).accesskit_node().is_disabled(), "{panel} keeps unsupported action {action} visible but disabled");
+            }
+            if panel == "shapes" {
+                assert!(harness.query_by_label("New Shape Preset…").is_none(), "Shapes does not offer preset creation in its panel menu");
+                assert!(harness.query_by_label("Export Shapes…").is_none(), "Shapes does not offer export-all in its panel menu");
+            } else {
+                assert!(harness.query_by_label("New Style Preset…").is_some());
+                assert!(harness.query_by_label("Export Styles…").is_some());
             }
         }
     }
