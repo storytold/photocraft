@@ -21,7 +21,7 @@ use craft::ui::value_drag::AngleDial;
 use photocraft_doc::Layer;
 use serde_json::json;
 
-use super::live_overlay::{set_shared_selection, shared_selection};
+use super::live_overlay::{bind_document, set_shared_selection, shared_selection};
 use super::{cmds, edit_stop_color, edited_fill, fill_of, stops};
 use crate::PhotocraftApp;
 
@@ -68,6 +68,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let mut events: Vec<EditEvent<GradientFill>> = Vec::new();
     let mut requested = None;
     let mut pick = None;
+    bind_document(document);
     let mut selection = shared_selection(layer.id);
     with_env(
         ui,

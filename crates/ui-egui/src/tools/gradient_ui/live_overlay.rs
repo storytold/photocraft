@@ -14,7 +14,7 @@ use craft::color_ui::ui::gradient::StopRef;
 use craft::draw::ui::gradient::{GradientLine, GradientOverlay, GradientStyle as OverlayStyle, LineGradient, LinePart};
 use craft::ui::contract::{Bind, Show as _};
 use egui::{Rect, Ui};
-use photocraft_doc::{Fill, GradientStyle, Layer, LayerContent, LayerId};
+use photocraft_doc::{DocId, Fill, GradientStyle, Layer, LayerContent, LayerId};
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::{Value, json};
 
@@ -25,6 +25,19 @@ use crate::state::Tool;
 thread_local! {
     // The stop the canvas overlay and the Properties ramp share for the active Gradient Fill layer.
     static SHARED_SELECTION: RefCell<(Option<LayerId>, Option<StopRef>)> = const { RefCell::new((None, None)) };
+    // The document that slot belongs to: layer ids repeat across open documents.
+    static SHARED_DOCUMENT: RefCell<Option<DocId>> = const { RefCell::new(None) };
+}
+
+/// Names the document the shared selection is read for: another document drops the slot.
+pub(super) fn bind_document(document: Option<DocId>) {
+    SHARED_DOCUMENT.with(|cell| {
+        let mut bound = cell.borrow_mut();
+        if *bound != document {
+            *bound = document;
+            SHARED_SELECTION.with(|slot| *slot.borrow_mut() = (None, None));
+        }
+    });
 }
 
 /// The stop selected for `layer` on the canvas and in Properties, if any.
@@ -137,6 +150,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     let Fill::Gradient { style, reverse, .. } = &fill else { return None };
     let value = LineGradient::new(GradientLine::new(point(start), point(end)), stops::of_fill(&fill));
     let sampler = stops::sampler(app.session.tools.foreground, app.session.tools.background);
+    bind_document(app.session.active().map(|s| s.doc.id));
     let mut selection = shared_selection(layer.id);
     let mut overlay = GradientOverlay::new("Gradient", Bind::given(value))
         .style(style_of(*style))

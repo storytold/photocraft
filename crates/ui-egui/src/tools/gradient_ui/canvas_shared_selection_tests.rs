@@ -12,7 +12,7 @@ use photocraft_doc::LayerId;
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::json;
 
-use super::{set_shared_selection, shared_selection};
+use super::{bind_document, set_shared_selection, shared_selection};
 use crate::PhotocraftApp;
 use crate::canvas::testing::{click, frame, move_to, press, release};
 use crate::state::Tool;
@@ -161,4 +161,15 @@ fn deleting_and_undo_keep_both_on_the_same_stop_or_none() {
     let h = props(app);
     assert_eq!(shared_selection(layer), after_undo, "Properties stays in step with the canvas after undo");
     assert!(past(h.state()) >= before);
+}
+
+/// Two open documents can hold the same layer id: a stop selected in one is not selected in the other.
+#[test]
+fn a_selection_does_not_cross_to_another_document_with_the_same_layer_id() {
+    let layer = LayerId(7);
+    bind_document(Some(photocraft_doc::DocId(1)));
+    set_shared_selection(layer, Some(StopRef::Color(1)));
+    assert_eq!(shared_selection(layer), Some(StopRef::Color(1)));
+    bind_document(Some(photocraft_doc::DocId(2)));
+    assert_eq!(shared_selection(layer), None, "the other document starts with no stop selected");
 }
