@@ -1853,6 +1853,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-haptics"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=3f5202e71b2e2645b241fe488f7227b0bd1ac7db#3f5202e71b2e2645b241fe488f7227b0bd1ac7db"
+dependencies = [
+ "hidapi",
+ "log",
+ "winreg",
+]
+
+[[package]]
 name = "craft-heif"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=f099efe383c95da5733d13fe06602f09fc2b1595#f099efe383c95da5733d13fe06602f09fc2b1595"
@@ -4323,6 +4333,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hidapi"
+version = "2.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "818c0e1d27887aaf76fe737042e27a66b796a7b099e6d2e1a72d106c2dff3fa6"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "pkg-config",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "hmac"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6618,6 +6641,7 @@ dependencies = [
  "core-graphics2",
  "craft",
  "craft-cms",
+ "craft-haptics",
  "craft-image-codecs",
  "craft-nightly",
  "craft-svg",
@@ -7157,6 +7181,7 @@ dependencies = [
  "core-graphics",
  "craft",
  "craft-file-formats",
+ "craft-haptics",
  "craft-i18n",
  "craft-image-codecs",
  "craft-print",

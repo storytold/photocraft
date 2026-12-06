@@ -720,7 +720,10 @@ pub fn finish_content_aware_move(app: &mut PhotocraftApp, start: [f64; 2], end: 
         return;
     }
     let p = content_aware_move_params(app, [i64::from(off[0]), i64::from(off[1])]);
-    if let Err(e) = app.run("paint.contentAwareMove", p) {
+    let moved = app.run("paint.contentAwareMove", p);
+    // A pulse on a haptic mouse as the move lands.
+    crate::haptics::on_move(app, &moved);
+    if let Err(e) = moved {
         app.ui.status = e;
         app.ui.status_error = true;
     }
@@ -871,7 +874,8 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
             .active()
             .is_some_and(|st| photocraft_engine::smartselect_cmds::empty_sampled_area(&st.doc, st.active_layer, sample_all, here).is_some());
         if !empty {
-            let _ = app.run("select.object", json!({"point": [end[0], end[1]], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge}));
+            let r = app.run("select.object", json!({"point": [end[0], end[1]], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge}));
+            crate::haptics::on_selection(app, &r);
         }
         crate::object_finder::clear(app);
         return;
@@ -884,6 +888,8 @@ pub fn finish_object_selection(app: &mut PhotocraftApp, start: [f64; 2], end: [f
         "select.object",
         json!({"rect": [x.round(), y.round(), w.round(), h.round()], "mode": mode, "sampleAllLayers": sample_all, "hardEdge": hard_edge, "recordEmptyArea": true}),
     );
+    // A pulse on a haptic mouse when Object Selection selects something.
+    crate::haptics::on_selection(app, &r);
     if matches!(r, Ok(ref v) if v.get("changed").and_then(Value::as_bool) == Some(false)) {
         let why = tl!("Couldn't find an object to select. There might not be enough edge contrast, or the object might be too small.");
         let _ = crate::dialogs::alerts::alert_once(app, why, OBJECT_NOT_FOUND_PREF);

@@ -29,6 +29,8 @@ photocraft-automation = { workspace = true }
 photocraft-ui-egui = { workspace = true }
 # Pen tablet pressure/tilt on macOS and X11 (the workspace's one isolated unsafe helper crate).
 photocraft-tablet = { workspace = true }
+# Haptic mouse pulses (Windows; a no-op elsewhere).
+craft-haptics = { workspace = true }
 # The framework facade: `craft::host` (Wake, window services), `craft::menu` (the macOS menu bar)
 # and `craft::automation` (the control server, the agent link and the launcher's agents switch).
 craft = { workspace = true, features = ["ui", "menu", "automation-agents", "control-agents"] }

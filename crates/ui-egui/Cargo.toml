@@ -20,6 +20,8 @@ craft-xml = { workspace = true }
 craft = { workspace = true, features = ["ui", "layers", "color-ui", "draw", "imaging", "window", "keymap", "automation", "theme-store", "print", "menu", "timeline", "text", "text-font-picker", "font-catalog", "font-manager", "quit", "cms", "tracked-serde"] }
 # Interface translations over the embedded craft-i18n catalogs (`build.rs`, `src/i18n.rs`).
 craft-i18n = { workspace = true }
+# Pulses on a haptic mouse (snapping, a selection closing, Content-Aware Move); played by the desktop app.
+craft-haptics = { workspace = true }
 photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 photocraft-raster = { workspace = true }

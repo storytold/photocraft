@@ -705,14 +705,17 @@ impl CanvasTool for WandPass<'_> {
 
 /// Runs an engine command; an error goes to the status line.
 fn run(app: &mut PhotocraftApp, command: &str, params: Value) -> bool {
-    match app.run(command, params) {
-        Ok(_) => true,
-        Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
-            false
-        }
+    run_result(app, command, params).is_ok()
+}
+
+/// [`run`] that keeps the command's result.
+fn run_result(app: &mut PhotocraftApp, command: &str, params: Value) -> Result<Value, String> {
+    let result = app.run(command, params);
+    if let Err(e) = &result {
+        app.ui.status = e.clone();
+        app.ui.status_error = true;
     }
+    result
 }
 
 fn deselect(app: &mut PhotocraftApp) {
@@ -768,7 +771,12 @@ pub(crate) fn run_commit(app: &mut PhotocraftApp, tool: Tool, shape: SelectionSh
             if let Some(name) = tool_step {
                 params["historyName"] = json!(name);
             }
-            run(app, "select.lasso", params);
+            let made = run_result(app, "select.lasso", params);
+            // A pulse on a haptic mouse as a lasso closes into a selection. The Patch and Content-Aware Move lassos
+            // only outline what is dragged next.
+            if matches!(tool, Tool::Lasso | Tool::PolygonLasso) {
+                crate::haptics::on_selection(app, &made);
+            }
         }
         // `SelectionShape` is `#[non_exhaustive]`: a shape the app has no engine command for commits nothing.
         _ => {}

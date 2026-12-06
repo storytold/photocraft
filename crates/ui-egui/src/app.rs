@@ -298,6 +298,7 @@ impl eframe::App for PhotocraftApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::haptics::apply_preference(self);
         self.logic_frame(ctx, frame);
     }
 

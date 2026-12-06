@@ -375,3 +375,8 @@ display_name = "mexicann"
 
 [people.webglobepl]
 real_name = "Maciej Malinowski"
+
+[people.TheConfax]
+real_name = "Carlo Confalonieri"
+display_name = "TheConfax"
+sync_github_name = false

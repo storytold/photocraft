@@ -82,7 +82,10 @@ pub(crate) fn commit(app: &mut PhotocraftApp, points: &[Point], mode: &str) {
     let path: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
     let o = &app.ui.tool_options;
     let params = json!({"points": path, "trace": false, "mode": mode, "antiAlias": o.anti_alias, "feather": o.feather});
-    if let Err(e) = app.run("select.magneticLasso", params) {
+    let made = app.run("select.magneticLasso", params);
+    // A pulse on a haptic mouse as the border closes into a selection.
+    crate::haptics::on_selection(app, &made);
+    if let Err(e) = made {
         app.ui.status = e;
         app.ui.status_error = true;
     }

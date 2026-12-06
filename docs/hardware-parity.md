@@ -1,6 +1,6 @@
 # Hardware parity
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-11-08 · **Change:** minor (Graphics Adapter choice on Linux, #1885; Camera Raw's preview develops its per-pixel stages on the GPU; GPU, Wayland (tilt and eraser end via Xwayland) and monitor-profile rows refreshed against main; Windows: flipping the pen to its eraser end selects the Eraser with Windows Ink on, #2285, not yet confirmed on a pen with an eraser end; previously minor: optional WinTab backend on Windows: pressure and the eraser end; tilt on devices with orientation axes; rotation only with a pen and driver that report twist, with Windows Ink off) · **Target:** Adobe Photoshop 2026
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-06 · **Change:** minor (haptic mice on Windows: pulses on snapping, lassos closing, Object Selection and Content-Aware Move through the mouse's standard HID haptics; previously minor: Graphics Adapter choice on Linux, #1885; Camera Raw's preview develops its per-pixel stages on the GPU; GPU, Wayland (tilt and eraser end via Xwayland) and monitor-profile rows refreshed against main; Windows: flipping the pen to its eraser end selects the Eraser with Windows Ink on, #2285, not yet confirmed on a pen with an eraser end; previously minor: optional WinTab backend on Windows: pressure and the eraser end; tilt on devices with orientation axes; rotation only with a pen and driver that report twist, with Windows Ink off) · **Target:** Adobe Photoshop 2026
 
 Each hardware feature Photoshop 2026 (27.11.0) uses, per platform, against PhotoCraft. Photoshop
 side: its bundle (Metal and OpenCL paths, "Precise Color Management for HDR Display" and EDR
@@ -66,11 +66,13 @@ rotation; its eraser end comes from the pointer hooks (#2285).
 | Touch screens (Windows) | yes | basic pointer only | partial |
 | 3D mouse, MIDI, Surface Dial | Surface Dial on Windows | no | missing (low value) |
 | Scanners (WIA / TWAIN) | WIA menu (Windows) | menu item live; no driver integration | partial |
+| Haptic mice (e.g. MX Master 4) | through the mouse maker's plug-in: snap to a guide, slider limit, lasso closed, object selected, Content-Aware Move, Generative Fill done | Windows: `craft-haptics` drives the mouse's standard HID Simple Haptic Controller directly (no plug-in), honoring Settings › Mouse › Haptic signals and Preferences › Enhanced Controls › Haptic feedback. Pulses on a new snap alignment (Step), a lasso or Magnetic Lasso closing, Object Selection selecting and a Content-Aware Move landing (Success); background jobs pulse when their result lands. Missing: the slider limit (sliders are craft-libs widgets) and Generative Fill (not in PhotoCraft). Confirmed on an MX Master 4 with an MX Keys on a Bolt receiver; not tried on Bluetooth or another make | partial |
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-06 | minor | Haptic mice on Windows through `craft-haptics`: pulses on snapping, lassos closing, Object Selection and Content-Aware Move; Haptic feedback preference |
 | 2026-11-12 | minor | GPU filters: RAW Develop's preview, Detail (#6916 step 4) |
 | 2026-11-06 | minor | Windows eraser end: the pointer hooks read `PEN_FLAG_INVERTED` and the Eraser switch follows it (Windows Ink on; #2285) |
 | 2026-11-05 | minor | Optional WinTab driver mode on Windows: pressure and eraser; tilt with orientation axes; rotation with a twist-reporting pen, with Windows Ink off |
