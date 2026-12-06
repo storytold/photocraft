@@ -3,7 +3,7 @@
 use craft::behavior::IconId;
 use craft::behavior::geometry::SelectionOperation;
 use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
-use craft::ui::buttons::{Button, IconButton, ToggleButton};
+use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::choice::{Radio, RadioGroup, Segmented};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger, bind_tracked, clicked};
 use craft::ui::display::Divider;
@@ -15,7 +15,6 @@ use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::env::Env;
 use craft::ui::text::RangeAlert;
 use egui::Color32;
-use serde_json::json;
 
 use super::heal::check;
 use crate::PhotocraftApp;
