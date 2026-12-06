@@ -524,9 +524,15 @@ fn ok_json(v: &Value) -> CallToolResult {
 /// against the response budget. A value that is not an object (the protocol allows only objects
 /// there) goes out as text alone.
 fn ok_structured(v: &Value) -> CallToolResult {
-    let mut result = ok_json(v);
-    if result.is_error != Some(true) && v.is_object() {
-        result.structured_content = Some(v.clone());
+    ok_structured_as(v, v.clone())
+}
+
+/// [`ok_structured`] where the structured copy is `structured` and the text block keeps `text`
+/// as it always was.
+fn ok_structured_as(text: &Value, structured: Value) -> CallToolResult {
+    let mut result = ok_json(text);
+    if result.is_error != Some(true) && structured.is_object() {
+        result.structured_content = Some(structured);
         return bounded_tool_result(result);
     }
     result
@@ -536,6 +542,15 @@ fn ok_structured(v: &Value) -> CallToolResult {
 fn to_structured_result(r: Result<Value, AutomationError>) -> Result<CallToolResult, McpError> {
     match r {
         Ok(v) => Ok(ok_structured(&v)),
+        Err(e) => to_result(Err(e)),
+    }
+}
+
+/// The bridge `session_list` reply: the text block is the app's `ui.inspect` reply as ever, and
+/// `structuredContent` is the session summary the schema describes.
+fn bridge_session_result(r: Result<Value, AutomationError>) -> Result<CallToolResult, McpError> {
+    match r {
+        Ok(reply) => Ok(ok_structured_as(&reply, session_summary(reply.clone()))),
         Err(e) => to_result(Err(e)),
     }
 }
@@ -902,7 +917,7 @@ impl PhotocraftMcp {
         let Some(b) = self.bridge_client() else {
             return Ok(no_backend());
         };
-        to_structured_result(b.call_read("ui.inspect", json!({})).await.map(session_summary))
+        bridge_session_result(b.call_read("ui.inspect", json!({})).await)
     }
 
     #[tool(
@@ -1508,6 +1523,17 @@ pub fn render_document_png(doc: &photocraft_doc::Document, max_side: u32) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #18356: a desktop `ui.inspect` reply nests the summary under `session`. The structured copy is the summary the
+    /// schema describes; the text block stays the reply older clients parsed, nesting and all.
+    #[test]
+    fn bridge_session_list_keeps_its_text_and_unwraps_only_the_structured_copy() {
+        let reply = json!({"session": {"active": 0, "documents": [{"index": 0, "name": "a"}]}, "dialogs": []});
+        let result = bridge_session_result(Ok(reply.clone())).unwrap();
+        let text: Value = serde_json::from_str(result.content[0].as_text().map(|t| t.text.as_str()).unwrap()).unwrap();
+        assert_eq!(text, reply, "the text block is not reshaped");
+        assert_eq!(result.structured_content, Some(reply["session"].clone()));
+    }
 
     #[test]
     fn command_rows_keep_bare_and_wrapped_replies_compatible() {

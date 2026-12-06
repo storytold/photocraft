@@ -457,7 +457,7 @@ How each MCP tool maps onto control methods in bridge mode:
 | `doc_place`, `doc_replace_smart_object`, `doc_import_data_sets`, `doc_export_layers`, `doc_export_data_sets` | Headless only. Bridge calls return a tool error. |
 | `doc_save {path?, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` / `doc_export {path, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` | `app.save {path?, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` |
 | `doc_render_preview {max_side?}` | `ui.screenshot`, returned directly as PNG image content |
-| `session_list`, `ui_inspect` | `ui.inspect`; `session_list` returns the reply's `session` summary when the app nests it there (see [Structured results](#structured-results)) |
+| `session_list`, `ui_inspect` | `ui.inspect`; `session_list` keeps the whole reply as its text block and puts the reply's `session` summary in `structuredContent` when the app nests it there (see [Structured results](#structured-results)) |
 | `ui_screenshot {max_side?}` | `ui.screenshot`, returned as PNG image content |
 | `ui_pointer {events, modifiers?, button?}` | `ui.pointer` (other arguments are an error) |
 | `ui_menu_invoke {id}` | `ui.menu.invoke` |
@@ -466,7 +466,7 @@ How each MCP tool maps onto control methods in bridge mode:
 
 ### Structured results
 
-`session_list` and `jobs_list` publish an `outputSchema` in `tools/list` and answer with the same JSON object twice: as `structuredContent` and as one text block holding that JSON, which older clients keep reading. The two always agree, and the response budget counts both copies, so a reply near the limit fails as a tool error ("response budget exceeded") instead of being cut short. Headless and bridge modes use one shape: `session_list` is `{active, documents: [{index, name, path, width, height, dirty, revision}], foreground, background, historyOptions}` and `jobs_list` is `{jobs: [{id, command, label, document, state, progress, message, elapsedMs, result?, error?}]}`. Errors stay tool errors with a text block only. Both tools are plain extensions of the result, so clients on any protocol version that ignore `structuredContent` see the text they always saw. Other tools still reply with text only.
+`session_list` and `jobs_list` publish an `outputSchema` in `tools/list` and answer with the same JSON object twice: as `structuredContent` and as one text block holding that JSON, which older clients keep reading. Apart from the bridge `session_list` case described next, the two agree, and the response budget counts both copies, so a reply near the limit fails as a tool error ("response budget exceeded") instead of being cut short. In bridge mode the text block of `session_list` stays the app's whole `ui.inspect` reply, and only `structuredContent` is the session summary; for `jobs_list` the two are identical. Headless and bridge modes use one structured shape: `session_list` is `{active, documents: [{index, name, path, width, height, dirty, revision}], foreground, background, historyOptions}` and `jobs_list` is `{jobs: [{id, command, label, document, state, progress, message, elapsedMs, result?, error?}]}`. Errors stay tool errors with a text block only. Both tools are plain extensions of the result, so clients on any protocol version that ignore `structuredContent` see the text they always saw. Other tools still reply with text only.
 
 Bridge previews capture the app window; passing `index` is an error. Headless `doc_render_preview` supports `index` without changing the active document.
 
