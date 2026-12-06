@@ -8,6 +8,7 @@
 
 use photocraft_doc::comps::{capture_states, layer_position, next_comp_id};
 use photocraft_doc::{CompAppearance, CompLayerState, Document, LayerComp, LayerId};
+use photocraft_engine_core::artboard_cmds;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
@@ -468,14 +469,23 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.layerCompsToFiles";
     let dir = str_param(p, "dir", cmd).or_else(|_| str_param(p, "output", cmd))?.to_string();
     let format = p.get("format").and_then(Value::as_str).unwrap_or("png").trim_start_matches('.').to_ascii_lowercase();
-    let ext = match format.as_str() {
-        "tiff" => "tif",
-        "jpeg" => "jpg",
-        other => other,
+    // The dialog's File Type list (#13947): `png8` and `png24` are PNG files written as indexed or truecolour.
+    let (ext, png_kind) = match format.as_str() {
+        "tiff" => ("tif", PngKind::Plain),
+        "jpeg" => ("jpg", PngKind::Plain),
+        "targa" => ("tga", PngKind::Plain),
+        "png8" | "png-8" => ("png", PngKind::Indexed),
+        "png24" | "png-24" => ("png", PngKind::Truecolour),
+        other if !other.is_empty() && other.bytes().all(|b| b.is_ascii_alphanumeric()) => (other, PngKind::Plain),
+        other => return Err(bad(cmd, format!("unknown file type `{other}`"))),
     };
     // PNG file names use dashes for spaces (measured); the other formats keep them.
     let part = |text: &str| if ext == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
-    let save = SaveOpts::from_params(s, p, cmd)?;
+    let mut save = SaveOpts::from_params(s, p, cmd)?;
+    // A TIFF keeps the layers and layer comps, as the PSD does, unless the caller passes `"tiffLayers": false` (#13948).
+    if p.get("tiffLayers").is_none() {
+        save.tiff_layers = true;
+    }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let prefix = p.get("prefix").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| stem(&d.doc.name));
     let doc = d.doc.clone();
@@ -495,7 +505,13 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         one.last_applied_comp = Some(c.id);
         let comment = if c.comment.trim().is_empty() { String::new() } else { part(&c.comment) };
         let path = join(&dir, &comp_file_name(&sanitize(&prefix), i, &part(&c.name), &comment, ext));
-        save_doc(&one, &path, save)?;
+        match png_kind {
+            PngKind::Plain => {
+                save_doc(&one, &path, save)?;
+            }
+            PngKind::Indexed => artboard_cmds::write_png8(&one, &path, cmd)?,
+            PngKind::Truecolour => artboard_cmds::write_png24(&one, &path, save)?,
+        }
         files.push(path);
     }
     // Like the reference application, leave the document on the last exported comp, one "Apply Layer Comp" state each.
@@ -505,6 +521,17 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         apply(s, id, "Apply Layer Comp")?;
     }
     Ok(json!({"files": files}))
+}
+
+/// How a PNG file of Layer Comps to Files is written.
+#[derive(Clone, Copy)]
+enum PngKind {
+    /// Not a PNG-8 or PNG-24 type: the format's own encoder.
+    Plain,
+    /// PNG-8: an indexed (palette) PNG, transparent areas kept as alpha 0.
+    Indexed,
+    /// PNG-24: a truecolour PNG.
+    Truecolour,
 }
 
 /// The longest file name most file systems take: 255 bytes (and a name of at most 255 UTF-8 bytes
@@ -608,7 +635,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder,"format":"png|jpg|psd|tiff|…"="png","prefix":str=document name,"selectedOnly":bool=false (only the last applied comp),"comps":[id]?,"quality":0..12?} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder,"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"selectedOnly":bool=false (only the last applied comp),"comps":[id]?,"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),
@@ -626,3 +653,11 @@ mod layer_comps_to_files_history_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_names_tests.rs"]
 mod layer_comps_to_files_names_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_tiff_tests.rs"]
+mod layer_comps_to_files_tiff_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_types_tests.rs"]
+mod layer_comps_to_files_types_tests;
