@@ -10,6 +10,8 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("layer.selectUnderCursor", "Select Layer Under Cursor", &[], None),
     ("ui.symmetryTransform", "Transform Symmetry", &[], None),
     // Right-click the options bar's tool icon (#2825); `tool.resetAll` asks first.
+    // The update check's outcome, for CLI and MCP clients that start a check with `help.checkForUpdates` (#15469).
+    ("updates.status", "Update Status", &[], None),
     ("tool.reset", "Reset Tool", &[], None),
     ("tool.resetAll", "Reset All Tools", &[], None),
     ("window.panel.group", "Change Panel Group", &[], None),
