@@ -332,6 +332,7 @@ fn a_run_of_arrow_nudges_is_one_history_step_zoomed_out() {
 #[test]
 fn a_pause_ends_the_run() {
     let mut app = app_with_layer();
+    app.session.edit_prefs(|p| p.tools.nudge_bundle_pause_ms = 1000);
     let id = app.session.active().unwrap().active_layer.unwrap();
     let h0 = history(&app);
     press_at(&mut app, egui::Key::ArrowRight, egui::Modifiers::NONE, 1.0);

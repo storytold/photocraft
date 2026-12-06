@@ -63,7 +63,10 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
         }
     }
     if id == "image.adjustments.hdrToning" {
-        return Some("HDR Toning requires the composite channel".into());
+        return s
+            .active()
+            .and_then(|state| crate::adjust_cmds::hdr_toning_mode_refusal(state.doc.mode))
+            .or_else(|| Some("HDR Toning requires the composite channel".into()));
     }
     if crate::channel_cmds::routed(id) && p.get("newLayer").and_then(Value::as_bool) == Some(true) {
         return Some("Creating a new layer requires the composite channel".into());
