@@ -383,3 +383,6 @@ fn drawn_filled_and_empty_frames_keep_their_target_and_current_main_hover_cursor
         }
     }
 }
+
+#[path = "channel_merge_tests.rs"]
+mod channel_merge_tests;

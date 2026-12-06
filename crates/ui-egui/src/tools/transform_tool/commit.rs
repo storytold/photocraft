@@ -25,6 +25,7 @@ pub fn commit(app: &mut PhotocraftApp) {
     if committing(app).is_some() {
         return;
     }
+    let background = app.transform_preview.as_ref().and_then(|pv| pv.channel.as_ref()).map(|pv| pv.background());
     let document = app.transform_preview.as_ref().map(|pv| pv.doc.id);
     if document.is_some_and(|id| app.session.active().is_none_or(|st| st.doc.id != id)) {
         cancel(app);
@@ -32,6 +33,7 @@ pub fn commit(app: &mut PhotocraftApp) {
     }
     let Some(mut t) = app.ui.transform.take() else { return };
     let mut preview = app.transform_preview.take();
+    app.session.clear_channel_transforms();
     // Read before the session's commit. A smart object's box opens away from its frame's
     // corners, so compare against the opened placement and preserve the identity step (#17911).
     let smart_step = untouched_smart_step(app, &t);
@@ -124,9 +126,16 @@ pub fn commit(app: &mut PhotocraftApp) {
         return;
     }
     let made = t.made;
+    let live_background = app.session.tools.background;
+    if let Some(background) = background {
+        app.session.tools.background = background;
+    }
     let r = if let Some(w) = &warp {
         // The warp's bounds are the frame it was built over (a stored smart warp's, or Warp Text's).
         let mut p = json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation});
+        if let Some(target) = &t.target {
+            p["target"] = target.clone();
+        }
         // Free Transform's warp toggle on a pixel layer is a Free Transform step (#17579).
         let pixels = app.session.active().and_then(|st| st.doc.layer(LayerId(t.layer))).is_some_and(|l| matches!(l.content, LayerContent::Raster(_)));
         if t.free_transform_warp && pixels {
@@ -145,6 +154,7 @@ pub fn commit(app: &mut PhotocraftApp) {
         }
         app.run("edit.transform", p)
     };
+    app.session.tools.background = live_background;
     // A large layer's warp runs in the background: the session stays until the job ends.
     if let Ok(v) = &r
         && let Some(job) = v.get("pending").and_then(serde_json::Value::as_bool).filter(|p| *p).and(v.get("job")).and_then(serde_json::Value::as_u64)
@@ -284,7 +294,7 @@ fn finish(app: &mut PhotocraftApp, document: Option<DocId>, layer: LayerId, made
     if landed {
         fold_made(app, document, layer, made);
     } else {
-        take_back_made(app, document, layer);
+        take_back_made(app, document, layer, made == MadeLayer::Copy);
     }
 }
 
@@ -330,6 +340,19 @@ pub fn on_job_event(app: &mut PhotocraftApp, e: &JobEvent) {
 /// was, with the reason in the status bar, so the transform can be changed or cancelled. A copy or
 /// a placed layer it made goes only when it is cancelled.
 fn keep_open(app: &mut PhotocraftApp, t: FreeTransform, preview: Option<OpenPreview>, e: String) {
+    if let Some(pv) = preview.as_ref().filter(|pv| pv.channel.is_some()) {
+        if let Some(st) = app.session.active_mut().filter(|st| st.doc.id == pv.doc.id) {
+            if let (Some(channel), Some(target)) = (&pv.channel, &t.target) {
+                st.channel_transform = Some(channel.guard(target.clone()));
+            }
+        } else {
+            app.session.clear_channel_transforms();
+            finish(app, Some(pv.doc.id), LayerId(t.layer), t.made, false);
+            app.ui.status = e;
+            return;
+        }
+    }
+
     app.ui.transform = Some(t);
     app.transform_preview = preview;
     app.ui.status = e;
@@ -360,7 +383,10 @@ pub fn end_if_left(app: &mut PhotocraftApp) {
     if editing_placed_smart_object {
         app.ui.transform = None;
         app.transform_preview = None;
-    } else if switched_document || moving_layers(t).iter().any(|id| st.doc.layer(*id).is_none()) || st.doc.layer(layer).is_none() {
+    } else if switched_document
+        || (t.layers.iter().any(|id| st.doc.layer(LayerId(*id)).is_none()))
+        || (st.doc.layer(layer).is_none() && t.target.as_ref().is_none_or(|p| p != "quickMask" && p.get("channel").is_none()))
+    {
         cancel(app);
     } else if switched_away(app) {
         commit(app);
@@ -451,6 +477,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
         crate::jobs_ui::cancel(app, job);
         return;
     }
+    app.session.clear_channel_transforms();
     let transform = app.ui.transform.take().map(|mut t| {
         let _ = t.session.discard();
         t
@@ -459,7 +486,7 @@ pub fn cancel(app: &mut PhotocraftApp) {
     if let (Some(t), Some(pv)) = (transform, preview)
         && t.made.is_some()
     {
-        take_back_made(app, pv.doc.id, LayerId(t.layer));
+        take_back_made(app, pv.doc.id, LayerId(t.layer), t.made == Some(MadeLayer::Copy));
     }
 }
 
@@ -477,10 +504,7 @@ const SHARE: &str = "file.export.share";
 /// While transforming, Undo and Redo apply to the box: `Some(enabled)` for those commands (and
 /// Toggle Last State, which would change the document under the box), `None` for the rest.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    if (matches!(id, "edit.freeTransform" | "edit.freeTransformCopy") || id.starts_with("edit.transform."))
-        && crate::vector_ui::free_transform_path(app).is_none()
-        && crate::canvas::multiple_color_target(app)
-    {
+    if id == "edit.freeTransformCopy" && crate::canvas::multiple_color_target(app) && crate::vector_ui::free_transform_path(app).is_none() {
         return Some(false);
     }
     let t = app.ui.transform.as_ref()?;
@@ -505,8 +529,8 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         // Content-Aware Scale's box only scales: no switching it to another transform or Warp.
         "edit.freeTransform" | "edit.freeTransformCopy" if t.content_aware.is_some() => Some(false),
         i if i.starts_with("edit.transform.") && t.content_aware.is_some() => Some(false),
-        "edit.undo" => Some(t.session.can_undo()),
-        "edit.redo" => Some(t.session.can_redo()),
+        "edit.undo" | "history.undo" => Some(t.session.can_undo()),
+        "edit.redo" | "history.redo" => Some(t.session.can_redo()),
         // No Toggle Last State or history jump under the box, and one box at a time.
         "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" => Some(false),
         // Save for Web exports the committed document and would ignore the pending box (#6737).
@@ -514,6 +538,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
         SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => Some(false),
         // Rotate and Flip turn the box (not while warping, where the mesh is the box).
         _ if preset_for_command(id).is_some() => Some(t.session.warp().is_none()),
+        "edit.transform.warp" => Some(t.session.allows().warp && t.session.warp().is_none()),
         // Editable type can't be distorted (#2630, as #2701 rules for the menus outside a box).
         "edit.transform.distort" | "edit.transform.perspective" if moves_type(app, t) => Some(false),
         _ => None,
@@ -545,8 +570,8 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<serde_json:
         return box_command(id).then(|| Err(if warping { STILL_WARPING } else { STILL_APPLYING }.into()));
     }
     match id {
-        "edit.undo" => Some(Ok(step(app, false))),
-        "edit.redo" => Some(Ok(step(app, true))),
+        "edit.undo" | "history.undo" => Some(Ok(step(app, false))),
+        "edit.redo" | "history.redo" => Some(Ok(step(app, true))),
         "edit.toggleLastState" | "history.selectState" | "edit.contentAwareScale" | "edit.puppetWarp" | SAVE_FOR_WEB | COPY_CSS | SHARE_MENU | SHARE => {
             Some(Err("Commit or cancel the transform first".into()))
         }

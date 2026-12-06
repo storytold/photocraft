@@ -125,3 +125,18 @@ fn the_drag_start_position_is_no_neighbour_for_equal_spacing() {
     drag(&mut app, [400.0, 150.0], [256.0, 0.0]);
     assert_eq!(bounds_of(&app, "B").x0, 606);
 }
+
+#[test]
+fn moving_colour_components_keeps_their_offset_near_equal_layer_gaps() {
+    for colors in [&[2][..], &[0, 2][..]] {
+        let mut app = row();
+        app.run("channel.target", json!({"colors": colors})).unwrap();
+        app.run("tools.setColors", json!({"background": "#000000"})).unwrap();
+        // A whole-layer drag from here would snap the moving edge from x=608 to x=600.
+        drag(&mut app, [675.0, 660.0], [8.0, -480.0]);
+        let st = app.session.active().unwrap();
+        let surface = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        assert_eq!(surface.sample_channel(607, 150, 2), 0.0, "{colors:?}: no pull to the equal gap");
+        assert_eq!(surface.sample_channel(608, 150, 2), 1.0, "{colors:?}: moved to the requested offset");
+    }
+}

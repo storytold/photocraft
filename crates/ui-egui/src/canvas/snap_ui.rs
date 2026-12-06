@@ -49,7 +49,10 @@ pub(crate) struct SnapCache {
 
 /// Whether the Move tool owns the drag or would accept a press at the current modifiers.
 fn moves_as_move_tool(app: &PhotocraftApp) -> bool {
-    if app.ui.tool == Tool::Move {
+    if app.ui.tool == Tool::Move
+        || app.canvas_tools.mover.dragging()
+        || (crate::move_ui::color_target(app).is_some() && app.canvas_tools.selection.pixel_drag_offset().is_some())
+    {
         return true;
     }
     let mods = craft::ui::runtime::pointer::mods(app.ctx());
@@ -90,17 +93,20 @@ fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<Layer
     if let Some(moving_pixels) = moving_pixels
         && let Some(st) = app.session.active()
     {
-        let moving = app.doc_queries.moving(&app.session, st, || {
-            let selected = st.selected_layers();
-            let whole = crate::move_ui::with_descendants(&st.doc, &move_targets(&st.doc, selected));
-            MovingLayers { selected: selected.into(), whole: whole.into() }
-        });
-        // Selected pixels float off the selected layers alone (a floating piece never snaps to its own layer), so
-        // the layers linked to them stay put and stay targets.
-        if !moving_pixels {
-            set.extend_from_slice(&moving.whole);
+        if crate::move_ui::color_target(app).is_some() {
+            set.extend(st.active_layer);
+        } else {
+            let moving = app.doc_queries.moving(&app.session, st, || {
+                let selected = st.selected_layers();
+                let whole = crate::move_ui::with_descendants(&st.doc, &move_targets(&st.doc, selected));
+                MovingLayers { selected: selected.into(), whole: whole.into() }
+            });
+            // A floating piece never snaps to the layers it came from. Their linked partners stay put.
+            if !moving_pixels {
+                set.extend_from_slice(&moving.whole);
+            }
+            set.extend_from_slice(&moving.selected);
         }
-        set.extend_from_slice(&moving.selected);
     }
     if let Some(edit) = app.ui.text_edit.as_ref() {
         set.push(LayerId(edit.layer));
@@ -144,7 +150,7 @@ fn start_target(app: &PhotocraftApp, rect: [f64; 4]) -> Option<[f64; 4]> {
 /// layers with Smart Guides on, as measured. A floating selection, an open Free Transform and the other tools keep
 /// today's snapping, and with Snap To › Layers off there is no layer to space from.
 fn pulls_to_equal_gaps(app: &PhotocraftApp, options: &SnapOptions, moving_pixels: Option<bool>) -> bool {
-    options.smart_guides && moving_pixels == Some(false) && app.ui.transform.is_none()
+    options.smart_guides && moving_pixels == Some(false) && app.ui.transform.is_none() && !crate::move_ui::moves_isolated_samples(app)
 }
 
 /// View › Snap To and View › Show › Smart Guides.

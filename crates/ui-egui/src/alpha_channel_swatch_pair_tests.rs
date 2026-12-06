@@ -70,3 +70,25 @@ fn deleting_the_targeted_alpha_channel_restores_the_pixel_pair_in_the_engine() {
     session.execute("channel.delete", json!({"channel": "Alpha 1"})).unwrap();
     assert_eq!(pair(&session), PIXELS);
 }
+
+#[test]
+fn free_transform_keeps_alpha_and_spot_swatches() {
+    let mut app = PhotocraftApp::new(Session::new(), Default::default());
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("tools.setColors", json!({"foreground": PIXELS[0], "background": PIXELS[1]})).unwrap();
+    app.run("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    app.run("channel.new", json!({"name": "Alpha 1", "fill": "selection"})).unwrap();
+    app.run("tools.setColors", json!({"foreground": MASK[0], "background": MASK[1]})).unwrap();
+    app.run("channel.newSpot", json!({"name": "Ink"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+
+    for (name, expected) in [("Alpha 1", MASK), ("Ink", PIXELS)] {
+        app.run("channel.target", json!({"channel": name})).unwrap();
+        crate::transform_tool::begin(&mut app, &egui::Context::default()).unwrap();
+        app.sync_views();
+        assert_eq!(pair(&app.session), expected, "swatches during transform of {name}");
+        assert!(!app.session.tools.mask_targeted, "{name} remains a channel target");
+        crate::transform_tool::cancel(&mut app);
+        assert_eq!(pair(&app.session), expected, "swatches after cancelling transform of {name}");
+    }
+}

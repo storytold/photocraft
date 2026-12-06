@@ -149,6 +149,27 @@ fn rotate_view_move_excludes_the_selection_while_dragging_its_pixels() {
     tool_event(&mut app, ToolEvent::Up { x: 70.0, y: 90.0 }, egui::Modifiers::NONE);
 }
 
+#[test]
+fn rotate_view_channel_drag_excludes_its_selection_from_the_first_snap_sample() {
+    let mut app = app_with_box();
+    app.ui.tool = Tool::RotateView;
+    app.ui.extras.snap = true;
+    app.ui.view.snap_to.layers = false;
+    app.ui.view.snap_to.document_bounds = false;
+    app.run("channel.target", json!({"channel": "blue"})).unwrap();
+    app.run("select.rect", json!({"x": 40, "y": 40, "width": 40, "height": 40})).unwrap();
+    tool_event(&mut app, ToolEvent::Down { x: 60.0, y: 60.0, pressure: 1.0 }, egui::Modifiers::COMMAND);
+    for (x, dx) in [(63.0, 3), (64.0, 4)] {
+        tool_event(&mut app, ToolEvent::Move { x, y: 100.0, pressure: 1.0 }, egui::Modifiers::NONE);
+        assert_eq!(app.canvas_tools.mover.offset(), Some((dx, 40)));
+        assert!(!snap(&app, 0).options().selection, "the native drag carries the selection");
+    }
+    tool_event(&mut app, ToolEvent::Up { x: 64.0, y: 100.0 }, egui::Modifiers::NONE);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), photocraft_geom::Rect::new(44, 80, 84, 120));
+    assert_eq!(app.ui.tool, Tool::RotateView);
+}
+
 /// The auto-selected layer is the moving set; an empty layer gives no box and no snap.
 #[test]
 fn move_tool_box_and_snapping_follow_the_auto_selected_layer() {
@@ -365,3 +386,6 @@ fn moving_selected_pixels_snaps_to_a_linked_layer() {
     assert_eq!(sel, Some(80), "snapped to the linked layer's top");
     assert_eq!(child_bounds(&app, "linked").y0, 120, "the linked layer stayed put");
 }
+
+#[path = "channel_merge_tests.rs"]
+mod channel_merge_tests;
