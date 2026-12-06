@@ -162,7 +162,7 @@ fn sequential_effects_keep_their_immediate_path_and_match_their_commit() {
     live.finish();
     let mut captured = Vec::new();
     let mut surface = Surface::new(PixelFormat::RGBA32F);
-    crate::retouch::apply_dab_stroke(&mut surface, &Stroke { brush: b, points: pts }, None, false, 0, |_, fp| captured.push(fp.dab));
+    crate::retouch::apply_dab_stroke(&mut surface, &Stroke { brush: b, points: pts }, None, false, 0, |_, fp| captured.push(fp.dab)).unwrap();
     assert_eq!(live.dabs(), captured);
 }
 

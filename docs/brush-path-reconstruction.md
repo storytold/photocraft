@@ -1,6 +1,6 @@
 # Sparse brush path reconstruction
 
-> Integration notes updated 2026-11-06. Original investigation and implementation: 2026-10-25–26.
+> Integration notes updated 2026-12-06. Original investigation and implementation: 2026-10-25–26.
 
 Fast freehand curves could become a chain of straight chords in PhotoCraft. The investigation
 recorded in “Compare Krita and Photocraft brushes” found that position smoothing and dense dab
@@ -18,7 +18,7 @@ sample-rate or latency improvement. Position and sensor timing were still separa
 
 [PR #9587](https://github.com/storytold/photocraft/pull/9587) contains the original implementation
 (`3ccc7a5d4`) and Mixer Brush compatibility follow-up (`f1b5abbe3`). It was still open when checked
-on 2026-11-06. The original branch is `fatjester:codex/smooth-fast-brush-curves`.
+on 2026-12-06. The original branch is `fatjester:codex/smooth-fast-brush-curves`.
 
 The [issue-comment index](https://github.com/storytold/photocraft/pull/9587#issuecomment-6419323016)
 records the reporter follow-ups posted on October 26:
@@ -79,6 +79,39 @@ was retained. Integration adjustments preserve upstream changes:
   was reproduced with a native regression, then addressed with shared coalescing ownership.
   The regression checks both drop orders, both original settings and continued event delivery.
 
+## December 6 integration
+
+The PR was brought onto upstream `2355ab461a026d2d35cda4753670837476b2b70d`
+(PhotoCraft 0.24.1) at the contributor's request. The published PR history is retained.
+This refresh is an explicit base update; merge conflicts alone were not treated as a reason
+to restart checks while waiting for maintainer review.
+
+- Painting commands now live in `crates/engine-paint`; live Mixer Brush and sequential retouch
+  paths retain their explicit polyline generators there.
+- Preserve the upstream reference-calibrated smoothing, per-sample pressure-presence handling,
+  indexed streaming dab generation, History Brush accumulation, Pencil grid bridging and Block
+  endpoints. Reconstruction still follows the smoother and precedes the walker.
+- Preserve per-format sampled-tip anchors in `StrokeRenderer` and the sequential-stroke
+  working-region budget and `Result` error propagation.
+- Keep the canvas harness's boxed application and shared-context setup.
+- The buffered-walker oracle now walks reconstructed geometry before comparing every dab
+  with streaming generation. The sampled-tip Direction regression has an extra collinear point
+  so it still exercises both exactly axis-aligned and turned dabs, with its pixel assertions
+  unchanged. The sequential regression now checks the working-region budget's `Result`.
+
+The [monitor review](https://github.com/storytold/photocraft/pull/9587#discussion_r4497767688)
+was confirmed addressed and resolved by CodeRabbit on November 6. There were no new actionable
+review comments when checked on December 6. The older SonarCloud, CI and documentation runs
+expired while awaiting maintainer approval; that is not a completed analysis of the brush code.
+
+Other open approaches were checked: [#6131](https://github.com/storytold/photocraft/pull/6131)
+fits curves before smoothing when Smoothing is enabled, and
+[#16462](https://github.com/storytold/photocraft/pull/16462) adds an opt-in Smooth Curves setting.
+This PR reconstructs after smoothing by default, including with smoothing disabled or at 0%,
+preserves sharp corners and Pencil geometry, previews the newest segment provisionally, and
+keeps stateful sequential effects immediate. These are alternatives for maintainer review;
+none is claimed merged or closed by this refresh.
+
 ## Validation and remaining work
 
 The original October 25 comparison used the same seven samples on a radius-140 px arc at 0%
@@ -111,8 +144,9 @@ There were 9,288 distinct passing tests across those test runs. The interface fa
 cache-interval assertion. The three font-selection mismatches and thumbnail assertion repeat
 when run in isolation. These failures are in unchanged components; they are not claimed fixed.
 The combined test command stopped after the failing interface unit binary, so interface
-integration binaries were not run in that command. Native Windows/Linux testing and a new
-packaged desktop application are outside this source refresh.
+integration binaries were not run in that command. Native Windows/Linux testing was outside that source refresh. A macOS application was
+subsequently packaged from the November 6 source, with its startup, sparse-arc painting and
+clean quit checked; the historical manual comparison in the PR uses that build.
 
 Unrestricted strict Clippy stops on `psd/src/codepage.rs:243` (`nonminimal_bool`). Checking the
 selected packages with `--no-deps` also exposes existing `collapsible_match` warnings in
@@ -134,8 +168,8 @@ Current regression locations:
 - [`interpolation_tests.rs`](../crates/paint/src/interpolation_tests.rs): sparse arcs, corners,
   sensors, batching, dual brushes, all three depths, dense tail holes and sequential paths.
 - [`monitor_macos.rs`](../crates/tablet/tests/monitor_macos.rs): native events and monitor lifecycle.
-- [`mixer_live_tests.rs`](../crates/engine/src/cmd/brush_cmds/mixer_live_tests.rs) and
-  [`retouch_cmds/tests.rs`](../crates/engine/src/cmd/retouch_cmds/tests.rs): live/reference/replay.
+- [`mixer_live_tests.rs`](../crates/engine-paint/src/cmd/brush_cmds/mixer_live_tests.rs) and
+  [`retouch_cmds/tests.rs`](../crates/engine-paint/src/cmd/retouch_cmds/tests.rs): live/reference/replay.
 - [`stroke_timing_tests.rs`](../crates/ui-egui/src/stroke_timing_tests.rs): actual canvas input,
   sparse curves and preview/commit behavior.
 
