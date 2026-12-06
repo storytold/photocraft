@@ -65,7 +65,8 @@ fn every_effect_command_stores_colours_in_the_document_mode() {
         for depth in [8, 16, 32] {
             for kind in KINDS {
                 let mut s = session(mode, depth);
-                s.execute(&format!("layer.layerStyle.{kind}"), json!({"color": "#ff3300"})).unwrap();
+                let params = if kind == "gradientOverlay" { json!({"from": "#ff3300", "to": "#3366ff"}) } else { json!({"color": "#ff3300"}) };
+                s.execute(&format!("layer.layerStyle.{kind}"), params).unwrap();
                 assert_in_mode(&s, mode, &format!("{mode}/{depth} {kind}"));
             }
         }
