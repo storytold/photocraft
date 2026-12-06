@@ -577,7 +577,7 @@ fn block_brush(b: BrushSettings, p: &Value) -> Result<BrushSettings> {
         pressure_opacity: false,
         // One dab per pixel along the segment (the Pencil's pixel-grid walk, which needs `size * spacing <= 1`)
         // sweeps the square with straight edges and the full square at its end (#17666); a 4 px step stops
-        // short of the end and steps the edges. Squares over 100 px (zoomed far out) step by distance instead.
+        // short of the end and steps the edges. Squares over 100 px (zoomed far out) step by distance instead; `block_spacing` fits that step to the stroke.
         spacing: (1.0 / size).max(0.01),
         color: b.color,
         color_cmyk: b.color_cmyk,
@@ -983,8 +983,26 @@ fn pencil(s: &mut Session, p: &Value) -> Result<Value> {
     // The Eraser's Block sits on its own grid; the canvas snaps each point to it before it sends
     // the stroke, so a point from elsewhere is snapped here: the sweep then ends on the full
     // square at the segment's end (#17666).
-    let pts = if flag(p, "block", false) { snap_to_block_grid(pts, brush.size) } else { pts };
+    let (pts, brush) = if flag(p, "block", false) {
+        let pts = snap_to_block_grid(pts, brush.size);
+        let brush = BrushSettings { spacing: block_spacing(&brush, &pts), ..brush };
+        (pts, brush)
+    } else {
+        (pts, brush)
+    };
     stroke_with(s, "paint.pencil", p, label, brush, pts, flag(p, "autoErase", false))
+}
+
+/// The spacing of a Block stroke over `pts`. A square over 100 px (zoomed far out) steps by distance, at 1 % of its
+/// size, so the last dab could stop up to a step short of the end and leave the end square's far edge unerased
+/// (#17666). The step is widened a little, to a whole number of steps along the path, so the last dab is at its end.
+fn block_spacing(brush: &BrushSettings, pts: &[StrokePoint]) -> f32 {
+    if brush.size * brush.spacing <= 1.0 {
+        return brush.spacing;
+    }
+    let length: f64 = pts.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y)).sum();
+    let steps = (length / f64::from(brush.size * brush.spacing)).floor();
+    if steps < 1.0 { brush.spacing } else { (length / steps / f64::from(brush.size)) as f32 }
 }
 
 /// `pts` with each point moved to the centre of the Block square (of `size` px) it falls in.

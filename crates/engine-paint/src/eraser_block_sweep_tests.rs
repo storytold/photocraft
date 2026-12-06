@@ -110,3 +110,62 @@ fn the_vertical_leg_of_an_l_stays_sixteen_wide() {
     }
     assert_eq!(erased(&s).1, 0);
 }
+
+/// The rows that hold an erased pixel, first to last.
+fn erased_rows(s: &Session) -> Vec<i32> {
+    (0..400).filter(|&y| row(s, y).is_some()).collect()
+}
+
+/// Erased pixels inside the spans of their rows that are not erased: gaps in a band.
+fn gaps(s: &Session) -> usize {
+    (0..400).filter_map(|y| row(s, y).map(|(a, b)| (a..=b).filter(|&x| alpha(s, x, y) > 0.0).count())).sum()
+}
+
+#[test]
+fn a_horizontal_band_is_one_square_tall_and_has_no_gaps() {
+    let mut s = doc();
+    block(&mut s, &[[100, 300]]);
+    block(&mut s, &[[100, 300], [400, 300]]);
+    let rows = erased_rows(&s);
+    assert_eq!(rows.len(), 16, "the band is one square tall: {rows:?}");
+    assert!(rows.windows(2).all(|pair| pair[1] == pair[0] + 1), "the rows are consecutive");
+    for y in rows {
+        assert_eq!(row(&s, y), Some((93, 408)), "row {y} spans the band");
+    }
+    assert_eq!(gaps(&s), 0, "every pixel between a row's ends is erased");
+}
+
+#[test]
+fn a_vertical_band_is_one_square_wide_and_has_no_gaps() {
+    let mut s = doc();
+    block(&mut s, &[[300, 50]]);
+    block(&mut s, &[[300, 50], [300, 350]]);
+    let rows = erased_rows(&s);
+    assert!(rows.windows(2).all(|pair| pair[1] == pair[0] + 1), "no row is skipped");
+    assert_eq!(rows.len(), 300 + 16, "the band runs from the first square to the last");
+    for y in rows {
+        let (first, last) = row(&s, y).unwrap();
+        assert_eq!(last - first + 1, 16, "row {y} is one square wide");
+    }
+    assert_eq!(gaps(&s), 0);
+}
+
+/// Far zoomed out, the Block square is more than 100 px: its segment still ends on the full square.
+#[test]
+fn a_zoomed_out_square_over_a_hundred_pixels_still_ends_on_its_full_square() {
+    let zoom = 0.08;
+    let size = crate::brush_cmds::block_size(zoom);
+    assert!(size > 100.0, "the square is the case under test: {size}");
+    for end in [[701.0, 523.0], [655.0, 640.0], [300.0, 777.0]] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 1400, "height": 1000, "background": "transparent"})).unwrap();
+        s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        s.execute("paint.pencil", json!({"erase": true, "block": true, "zoom": zoom, "points": [[300.0, 300.0], end]})).unwrap();
+        let (cx, cy) = photocraft_paint::grid_center(end[0], end[1], size);
+        let half = (size / 2.0) as i32;
+        for (dx, dy) in [(-half, -half), (half - 1, -half), (-half, half - 1), (half - 1, half - 1)] {
+            let (x, y) = (cx as i32 + dx, cy as i32 + dy);
+            assert_eq!(alpha(&s, x, y), 0.0, "end {end:?}: corner ({dx},{dy}) of the end square at ({x},{y})");
+        }
+    }
+}
