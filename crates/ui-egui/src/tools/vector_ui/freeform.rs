@@ -189,7 +189,11 @@ impl FreeformPenTool {
         }
         self.live_end = Some((target, at.zoom));
         let from = self.draft.points().last().copied().unwrap_or(at.at);
-        self.guide.push(at.at);
+        // A sample the tracer would drop itself carries nothing: `Tracer::trace` simplifies the guide
+        // within half a pixel, so a trail of sub-pixel jitter costs the search and changes it never.
+        if !self.guide.last().is_some_and(|last| last.distance(at.at) < 0.5) {
+            self.guide.push(at.at);
+        }
         // `PcEdges` reads its own snapshot: the guide is handed over while it is searched.
         let mut border = {
             let guide = std::mem::take(&mut self.guide);
@@ -202,6 +206,7 @@ impl FreeformPenTool {
             border = vec![from, target];
         }
         let mut event = None;
+        let mut fastened = false;
         // The border is searched from the point the trace last placed, so the pace is measured along
         // this call's border alone: one fastening point every `spacing` of edge, as the Lasso counts it.
         let mut along = 0.0;
@@ -217,6 +222,7 @@ impl FreeformPenTool {
             // retract stay the machinery they are.
             if self.fasten(placed, at.mods, at.zoom).is_some() {
                 event = Some(DraftEvent::Changed);
+                fastened = true;
             }
             along = 0.0;
             // Edges are looked for along the pointer's path ahead of the new point, the same rule the
@@ -225,6 +231,23 @@ impl FreeformPenTool {
             let ahead = self.guide.iter().enumerate().min_by(|a, b| a.1.distance(placed).total_cmp(&b.1.distance(placed))).map_or(0, |(at, _)| at);
             let rest: Vec<Point> = self.guide.iter().skip(ahead + 1).copied().collect();
             self.guide = std::iter::once(placed).chain(rest).collect();
+        }
+        if !fastened {
+            // Nothing was placed, so nothing cut the trail above. A pointer that jitters or walks
+            // back and forth within one spacing never reaches it, and every later search would run
+            // over the whole trail it left. Keep the spacing of path the next search can still use,
+            // counted from the pointer back, and the point the trace last placed ahead of it.
+            let mut walked = 0.0;
+            let mut keep = self.guide.len();
+            while keep > 2 {
+                let (Some(next), Some(before)) = (self.guide.get(keep - 1), self.guide.get(keep - 2)) else { break };
+                walked += next.distance(*before);
+                keep -= 1;
+                if walked >= spacing {
+                    break;
+                }
+            }
+            self.guide.drain(1..keep);
         }
         event
     }

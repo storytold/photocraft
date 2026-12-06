@@ -846,6 +846,26 @@ fn the_right_click_menu_gate_follows_the_trace_and_not_the_magnetic_box() {
     assert_eq!(opened, Some(Tool::FreeformPen), "the box turning on under a freehand trace does not hide its path menu: {opened:?}");
 }
 
+/// The trail the border is searched along is cut at every fastening point. A pointer that jitters
+/// within one spacing of the last fastening places nothing, so nothing cuts it: the trail would grow
+/// with every move and each later search would run over all of it.
+#[test]
+fn a_pointer_jittering_within_one_spacing_does_not_grow_the_guide() {
+    let mut app = app();
+    let o = &mut app.ui.tool_options;
+    o.freeform_magnetic_on = true;
+    o.freeform_magnetic.frequency = 0.0;
+    traced_along(&mut app, &[[140.0, 92.0], [200.0, 92.0]], 1.0);
+    let laid = app.canvas_tools.vector.freeform.draft.points().len();
+    for step in 0..400 {
+        let x = 200.0 + f64::from(step % 3) * 0.25;
+        crate::canvas::testing::move_to(&mut app, [x, 92.0], Modifiers::NONE);
+    }
+    assert_eq!(app.canvas_tools.vector.freeform.draft.points().len(), laid, "the jitter lays no fastening of its own");
+    let trail = app.canvas_tools.vector.freeform.guide.len();
+    assert!(trail <= 32, "the searched trail stays bounded under a jittering pointer, got {trail} samples");
+}
+
 /// A retract under a standing pointer, ended by Enter: the trace's live end must go back with the
 /// fastening it sits on, or Enter puts the point the user deleted in again as the end anchor while
 /// the pointer has not moved.
