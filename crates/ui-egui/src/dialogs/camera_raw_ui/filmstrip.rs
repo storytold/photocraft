@@ -224,6 +224,11 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
 pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw) -> Value {
     use super::sidecar::Stored;
     let Some(raw) = app.raw.as_ref().and_then(|s| s.raw_open.clone()) else { return Value::Null };
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+        app.ui.status = tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits.").to_string();
+        app.ui.status_error = true;
+        return json!({"done": false, "saved": []});
+    }
     let mut raws = vec![(raw.clone(), settings.clone())];
     for held in app.raw_shelf.iter().filter(|h| h.raw.document != raw.document) {
         let mut held_raw = held.raw.clone();
