@@ -799,7 +799,10 @@ mod cmyk_same_rgb_diagnostic_tests {
     #[test]
     fn a_mask_target_change_in_quick_mask_keeps_the_current_pairs_model() {
         let mut s = crate::session();
-        assert!(s.tools.quick_mask(true));
+        // Each command syncs Quick Mask with the active document, so it is entered on one.
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        assert!(s.tools.quick_mask_on);
         s.execute("tools.setColors", json!({"foreground": "#000000", "foregroundHsb": [220.0, 100.0, 0.0]})).unwrap();
         let before = s.tools.picked_role_model(0);
         assert!(before.is_some());
