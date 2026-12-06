@@ -284,10 +284,13 @@ fn pull_toward_blend(fmt: &photocraft_color::PixelFormat, layer: &mut [f32], alp
     if factor.iter().all(|f| (f - 1.0).abs() < 1e-4) {
         return false;
     }
+    let top = if fmt.sample == photocraft_color::SampleType::F32 { f32::MAX } else { 1.0 };
     for (i, a) in alpha.iter().enumerate() {
         if *a > 0.0 {
             let c = to_rgba(fmt, &layer[i * n..(i + 1) * n]);
-            let scaled = [(c[0] * factor[0]).clamp(0.0, 1.0), (c[1] * factor[1]).clamp(0.0, 1.0), (c[2] * factor[2]).clamp(0.0, 1.0), c[3]];
+            // Integer samples end at 1; a 32-bit sample above 1 is a highlight the layer holds and keeps.
+            let scale = |k: usize| (c[k] * factor[k]).clamp(0.0, top);
+            let scaled = [scale(0), scale(1), scale(2), c[3]];
             photocraft_raster::from_rgba_into(fmt, scaled, &mut layer[i * n..(i + 1) * n]);
         }
     }
@@ -366,6 +369,11 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
             area.height()
         )));
     }
+    // Fill Transparent Areas loads the merged layer's transparency over the whole canvas (an RGBA f32 read and its alpha
+    // plane, 20 bytes a pixel) after the blend has changed the document: refuse a canvas that cannot hold it up front.
+    if fill_transparent {
+        crate::allocation::check_dense(canvas, 20, "Auto-Blend's Fill Transparent Areas")?;
+    }
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut imgs: Vec<Vec<f32>> = Vec::new();
     let mut luma: Vec<Vec<f32>> = Vec::new();
@@ -413,10 +421,25 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         (weights, blended)
     };
     // Seamless Tones and Colors changes the layers' own pixels (#14210), toward the merged picture.
+    // A pixel-locked layer keeps its pixels: it still takes part in the blend and gets its mask, but
+    // its tones are left as they were, and the reply says so.
+    let locked: Vec<bool> = ids.iter().map(|id| doc.effective_locks(*id)).map(|l| l.all || l.pixels).collect();
     let toned: Vec<bool> = match &blended {
-        Some(merged) => imgs.iter_mut().zip(&alpha).zip(&weights).map(|((img, a), w)| pull_toward_blend(&fmt, img, a, w, merged)).collect(),
+        Some(merged) => imgs
+            .iter_mut()
+            .zip(&alpha)
+            .zip(&weights)
+            .zip(&locked)
+            .map(|(((img, a), w), locked)| !locked && pull_toward_blend(&fmt, img, a, w, merged))
+            .collect(),
         None => vec![false; ids.len()],
     };
+    let warnings: Vec<String> = ids
+        .iter()
+        .zip(&locked)
+        .filter(|(_, locked)| **locked && blended.is_some())
+        .map(|(id, _)| format!("Seamless Tones left the pixel-locked layer \"{}\" as it was", doc.layer(*id).map_or("", |l| l.name.as_str())))
+        .collect();
     // The depth map: the layer each pixel is sharpest in, from the focus volume guided by the
     // merged picture (or, without one, by the per-pixel pick), as a hidden gray layer, black =
     // the bottom layer, white = the top, ready for Lens Blur's depth map once on a mask.
@@ -515,6 +538,7 @@ fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
         "layers": ids.iter().map(|i| i.0).collect::<Vec<_>>(),
         "depth": depth_layer.map(|l| l.0),
         "merged": merged.map(|l| l.0),
+        "warnings": warnings,
     }))
 }
 
