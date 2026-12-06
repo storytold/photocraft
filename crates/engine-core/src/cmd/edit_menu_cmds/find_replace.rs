@@ -55,15 +55,27 @@ fn start_index(doc: &Document, layers: &[LayerId], active: Option<LayerId>) -> u
     walk.iter().skip(active_walk + 1).find_map(|(_, _, l)| layers.iter().position(|id| *id == l.id)).unwrap_or(0)
 }
 
-pub(super) fn has_type_layer(s: &Session) -> std::result::Result<(), String> {
+pub(super) fn can_find_replace(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
-    if type_layers(&d.doc).is_empty() { Err("the document has no type layers".into()) } else { Ok(()) }
+    // A document without type keeps the menu available. Documents with only locked type
+    // retain their existing refusal.
+    if type_layers(&d.doc).is_empty() && d.doc.walk().iter().any(|(_, _, layer)| matches!(layer.content, LayerContent::Text(_))) {
+        Err("the document has no type layers".into())
+    } else {
+        Ok(())
+    }
 }
 
 pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.findAndReplaceText";
     let find = p.get("find").and_then(Value::as_str).filter(|f| !f.is_empty()).ok_or_else(|| bad(cmd, "missing `find`"))?.to_string();
+    if find.chars().count() > 255 {
+        return Err(bad(cmd, "`find` is longer than 255 characters"));
+    }
     let replace = str_or(p, "replace", "").to_string();
+    if replace.chars().count() > 255 {
+        return Err(bad(cmd, "`replace` is longer than 255 characters"));
+    }
     let (case, whole, forward, all_layers) =
         (bool_or(p, "caseSensitive", false), bool_or(p, "wholeWord", false), bool_or(p, "forward", true), bool_or(p, "allLayers", true));
     let action = str_or(p, "action", "changeAll").to_string();
@@ -198,3 +210,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
         other => Err(bad(cmd, format!("unknown action `{other}` (find|change|changeFind|changeAll)"))),
     }
 }
+
+#[cfg(test)]
+#[path = "find_replace_enabled_tests.rs"]
+mod enabled_tests;

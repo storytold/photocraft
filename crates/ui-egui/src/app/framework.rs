@@ -30,9 +30,15 @@ use craft::ui::runtime::install::WheelModifiers;
 use craft::ui::runtime::{InstallError, InstallSpec};
 use craft::ui::shell::embed;
 use craft::window::policy::Decision;
-use craft::window::system::SystemWindows;
+// Tests run headless: the desktop pointer and mouse buttons Windows tells are those of the machine running them, not
+// the test's, so tests see no desktop services on any platform, as on Linux.
+#[cfg(test)]
+use craft::window::system::NoWindows as Desktop;
+#[cfg(not(test))]
+use craft::window::system::SystemWindows as Desktop;
+use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences};
+use photocraft_engine::prefs::{AppearanceMode, Preferences, UiDensity};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -40,20 +46,45 @@ use crate::i18n;
 use crate::state::Tool;
 use crate::theme::AppTheme;
 
-/// Installs the runtime on `ctx` with `fonts` and the root window's decided `frame` (`None` where
-/// the platform decides none), unless it is there already (`setup_window` again for the same
-/// context). Only `theme::install_runtime` calls it.
-pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>) {
+/// The store the dialogs that open their own window (RAW Develop, Vanishing Point) keep their size and place in:
+/// `window.json` in the settings folder `settings`. Without a settings folder (tests, the web) there is none, and those
+/// windows open at their default size each time.
+pub(crate) fn placement_store(settings: Option<&std::path::Path>) -> Option<Arc<Mutex<craft::window::restore::Store>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        settings.map(|dir| Arc::new(Mutex::new(craft::window::restore::Store::at(&dir.join(craft::window::restore::FILE_NAME)))))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = settings;
+        None
+    }
+}
+
+/// Installs the runtime on `ctx` with `fonts`, the root window's decided `frame` (`None` where
+/// the platform decides none) and the window placement store of the settings folder `settings`
+/// ([`placement_store`]), unless it is there already (`setup_window` again for the same context).
+/// Only `theme::install_runtime` calls it.
+pub(crate) fn install(ctx: &egui::Context, fonts: &UiFonts<'_>, frame: Option<Decision>, settings: Option<&std::path::Path>) {
     // The wheel zooms with the canvas's own keys and scrolls sideways with Shift or Command, as
     // PhotoCraft's input always has.
     let wheel = WheelModifiers::new(egui::Modifiers::NONE, egui::Modifiers::SHIFT | egui::Modifiers::COMMAND);
     let wake = ctx.clone();
-    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(SystemWindows))
-        .wheel(wheel)
-        .app_id(crate::os_window::APP_ID)
-        .system(SystemReader::start(move || wake.request_repaint()));
+    // Only a window the platform decided a frame for has a desktop behind it. A headless context (integration tests,
+    // benches, the web) gets none: otherwise the held buttons Windows reports (no real button is down) end every
+    // scripted press as a lost release.
+    let desktop: Arc<dyn WindowSystem> = if frame.is_some() { Arc::new(Desktop) } else { Arc::new(NoWindows) };
+    // The same goes for the OS's appearance: a headless context starts no desktop watcher. Each watcher has a worker
+    // thread, and a test binary that runs every test in one process (plain `cargo test` on FreeBSD and Windows) would
+    // otherwise keep one per context until it can spawn no more threads.
+    let system = if frame.is_some() { SystemReader::start(move || wake.request_repaint()) } else { SystemReader::unwatched() };
+    let mut spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), desktop).wheel(wheel).app_id(crate::os_window::app_id()).system(system);
     if let Some(decision) = frame {
         spec = spec.frame(decision);
+    }
+    // Without it a dialog's own window saves its size and place nowhere and opens at its default each time (#17012).
+    if let Some(store) = placement_store(settings) {
+        spec = spec.placement(store);
     }
     // The platform's pen readings: the app writes them into this feed, the runtime pairs them with the pointer moves.
     let pen = crate::stylus::StylusFeed::default();
@@ -90,8 +121,9 @@ pub struct Framework {
     /// The runtime's keymap overrides. The runtime rebuilds its keymap when the `Arc` changes, so
     /// it is replaced only when the bindings it carries change.
     overrides: Arc<Overrides>,
-    /// What `overrides` was built from: the preferences' catalog revision and the catalog's generation.
-    overrides_key: Option<(u64, u64)>,
+    /// What `overrides` was built from: the preferences' catalog revision, the catalog's generation and whether the
+    /// legacy channel keys applied ([`legacy_channel_keys_on`](crate::shortcut_dispatch::legacy_channel_keys_on)).
+    overrides_key: Option<(u64, u64, bool)>,
     /// Advances each time `overrides` is replaced.
     overrides_generation: u64,
     /// The app's command catalog, built from `catalog_rows`.
@@ -157,25 +189,31 @@ impl ThemeUnavailable {
     }
 }
 
-/// The preferences that choose the theme: the appearance mode and the theme id of each slot.
+/// The preferences that choose the theme: the appearance mode, the theme id of each slot and the size.
 #[derive(Clone, Debug, PartialEq)]
 struct ThemePrefs {
     mode: AppearanceMode,
     dark: String,
     light: String,
+    size: UiDensity,
 }
 
 impl ThemePrefs {
     fn of(prefs: &Preferences) -> Self {
         let i = &prefs.interface;
-        ThemePrefs { mode: i.appearance_mode, dark: i.dark_theme.clone(), light: i.light_theme.clone() }
+        ThemePrefs { mode: i.appearance_mode, dark: i.dark_theme.clone(), light: i.light_theme.clone(), size: i.density }
     }
 
     /// What the suite shows: its chosen fields, else PhotoCraft's defaults.
     fn of_suite(choice: &SuiteChoice) -> Self {
         let defaults = defaults();
         let shown = choice.with_defaults(&defaults);
-        ThemePrefs { mode: app_mode(shown.mode), dark: shown.theme.dark.as_str().to_owned(), light: shown.theme.light.as_str().to_owned() }
+        ThemePrefs {
+            mode: app_mode(shown.mode),
+            dark: shown.theme.dark.as_str().to_owned(),
+            light: shown.theme.light.as_str().to_owned(),
+            size: app_density(shown.size),
+        }
     }
 
     /// The suite fields that differ between `self` and `before`.
@@ -185,6 +223,7 @@ impl ThemePrefs {
             theme_dark: (self.dark != before.dark).then(|| id(&self.dark)).flatten(),
             theme_light: (self.light != before.light).then(|| id(&self.light)).flatten(),
             mode: (self.mode != before.mode).then(|| mode_choice(self.mode)),
+            size: (self.size != before.size).then(|| suite_size(self.size)),
             ..SelectionChange::default()
         }
     }
@@ -206,6 +245,21 @@ fn mode_choice(mode: AppearanceMode) -> ModeChoice {
     }
 }
 
+fn app_density(size: Size) -> UiDensity {
+    match size {
+        Size::Comfortable => UiDensity::Comfortable,
+        _ => UiDensity::Compact,
+    }
+}
+
+/// The suite's size for PhotoCraft's density preference; the root resolves its tokens under it.
+fn suite_size(density: UiDensity) -> Size {
+    match density {
+        UiDensity::Compact => Size::Compact,
+        UiDensity::Comfortable => Size::Comfortable,
+    }
+}
+
 /// PhotoCraft's theme in the dark mode when nobody chose one: Pro (Medium Gray).
 const DEFAULT_DARK: &str = "craft.artcraft";
 /// PhotoCraft's theme in the light mode when nobody chose one: Pro (Light).
@@ -224,7 +278,8 @@ fn defaults() -> AppDefaults {
     }
 }
 
-/// PhotoCraft's size overrides: Photoshop's panel dock width, and 12-point Label and Mono text in the compact density.
+/// PhotoCraft's size overrides: Photoshop's panel dock width, a roomier dialog margin (twice the panel padding, so
+/// short questions such as "Unsaved changes" do not look cramped), and 12-point Label and Mono text in the compact density.
 const SIZES: &[u8] = include_bytes!("sizes.json");
 
 /// The size overrides, parsed once: the root keeps one `Arc` so the runtime's token and hit-size caches, which key on
@@ -241,8 +296,13 @@ fn base_root() -> RootEnv {
     root.sizes = Arc::clone(app_sizes());
     // Photoshop's Tab hides the panels, Shift+Tab all but the tools, over the canvas.
     root.tab_toggles_chrome = true;
-    // Tab in a dialog moves between its fields, as in Photoshop.
-    root.dialog_tab = TabReach::Fields;
+    // Tab in a dialog reaches its controls in order and wraps inside the dialog.
+    root.dialog_tab = TabReach::Root;
+    // The title bar keeps the arrow, also over the menu titles on it, as an OS title bar does: the default open hand
+    // shows as Windows' four-way Move cursor (#16993).
+    root.values.set(craft::ui::contract::MoveBandCursor::Arrow);
+    // File > New's preset cards: line-art sheets on flat cards, a clipboard on the Clipboard card (#18413).
+    root.values.set(craft::ui::patterns::form_dialogs::PresetCardLook::Glyph);
     root
 }
 
@@ -350,9 +410,12 @@ impl Framework {
         let mut root = root
             .mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
             .scale(Scale::new(crate::prefs_ui::interface_zoom(session.prefs().interface.ui_scale, ctx)))
-            .direction(if rtl { Direction::Rtl } else { Direction::Ltr });
+            .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
+            .density(suite_size(session.prefs().interface.density));
         // Read each frame, so a preference change shows at once.
         root.canvas_pattern = session.prefs().interface.show_canvas_dots;
+        // Framework tooltips do not consult the egui style delay used by legacy controls.
+        root.tooltips = session.prefs().interface.show_tooltips && session.prefs().tools.show_tooltips;
         root.values.set(craft::ui::canvas::ShowReadouts(session.prefs().tools.show_transformation_values));
         // Length fields read the Point/Pica size from the root; each passes its document's pixels
         // per inch in its own `LengthUnits`.
@@ -372,6 +435,10 @@ impl Framework {
     /// in-memory suite the app starts with.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_suite(&mut self, ctx: &egui::Context) {
+        // A nightly keeps its in-memory suite; never open the stable shared theme store.
+        if !crate::os_window::stable_services_allowed() {
+            return;
+        }
         use craft::theme_store::{StoreOptions, SuiteDir, SuiteWatch};
         let ctx = ctx.clone();
         let options = StoreOptions::new(concat!("photocraft ", env!("CARGO_PKG_VERSION")));
@@ -418,6 +485,11 @@ impl Framework {
                     None if mine.mode != blank.mode => change.mode = Some(mode_choice(mine.mode)),
                     None => {}
                 }
+                match chosen.size {
+                    Some(size) => start.size = app_density(size),
+                    None if mine.size != blank.size => change.size = Some(suite_size(mine.size)),
+                    None => {}
+                }
                 self.suite.change(change);
                 start
             }
@@ -436,6 +508,7 @@ impl Framework {
                 p.interface.appearance_mode = agreed.mode;
                 p.interface.dark_theme = agreed.dark.clone();
                 p.interface.light_theme = agreed.light.clone();
+                p.interface.density = agreed.size;
             });
         }
         let changed = moved || previous.as_ref() != Some(&agreed);
@@ -530,7 +603,7 @@ impl Framework {
     /// (Window › Color, Select › Modify › Feather) until those are a framework `CommandSet`. The
     /// held `Arc` is replaced only when the bindings differ, so the runtime rebuilds its keymap
     /// only on a change.
-    fn set_overrides(&mut self, key: (u64, u64), mut overrides: Overrides) {
+    fn set_overrides(&mut self, key: (u64, u64, bool), mut overrides: Overrides) {
         self.overrides_key = Some(key);
         for command in [NavCommand::NextPane, NavCommand::PreviousPane] {
             overrides.insert(CommandRef::from(command).key(), Vec::new());
@@ -690,7 +763,7 @@ impl PhotocraftApp {
                 self.framework.set_catalog(actions_rev, actions, rows);
             }
         }
-        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation);
+        let overrides_key = (self.session.prefs.catalog_rev(), self.framework.catalog_generation, crate::shortcut_dispatch::legacy_channel_keys_on(self));
         if self.framework.overrides_key != Some(overrides_key) {
             let overrides = crate::shortcut_dispatch::overrides(self, &self.framework.catalog_rows);
             self.framework.set_overrides(overrides_key, overrides);
@@ -703,6 +776,7 @@ impl PhotocraftApp {
         self.framework.held_states = held;
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
+        crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
@@ -760,8 +834,11 @@ impl PrefSections {
                 .filter_map(|key| Some((key.clone(), serde_json::to_value(t.tables.get(key)?).ok()?)))
                 .filter(|(key, value)| session.prefs().sections.get(key) != Some(value))
                 .collect();
+            // Remembered, not a settings edit: no view reads the sections back from the preferences (the components
+            // read them here), so the panels keep their versions and the engine applies nothing. A dialog that
+            // remembers its place writes on every frame of a drag.
             if !changed.is_empty() {
-                session.edit_prefs(|p| p.sections.extend(changed));
+                session.prefs.remember(|p| p.sections.extend(changed));
             }
             for key in written {
                 let rev = session.section_rev(&key);
@@ -806,7 +883,7 @@ impl SectionStore for PrefSections {
 #[cfg(test)]
 pub(crate) fn close_path_frame(app: &mut PhotocraftApp, input: egui::RawInput) -> egui::FullOutput {
     let ctx = app.ctx().clone();
-    install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None);
+    install(&ctx, &UiFonts::new(&craft::ui::fonts::I18nScripts), None, None);
     ctx.run_ui(input, |ui| embed::logic(ui.ctx(), || crate::discard_ui::close_decision(app)))
 }
 
@@ -849,8 +926,32 @@ pub(crate) fn keys_pass(app: &mut PhotocraftApp, ctx: &egui::Context, input: egu
 }
 
 #[cfg(test)]
+#[path = "../dialogs/dialog_tab_order_tests.rs"]
+mod dialog_tab_order_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dialogs' own windows keep their place in the settings folder's `window.json` and find it there on the next
+    /// launch; without a settings folder nothing is kept (#17012).
+    #[test]
+    fn dialog_windows_keep_their_placement_in_the_settings_folder() {
+        use craft::window::restore::FILE_NAME;
+        let dir = tempfile::tempdir().unwrap();
+        let key = "craft_imaging.raw_develop.window";
+        let placement = craft::behavior::placement::Placement::new([1400.0, 900.0], 1.25);
+        let store = placement_store(Some(dir.path())).expect("a settings folder has a placement store");
+        {
+            let mut store = store.lock().unwrap();
+            store.set(key, &placement);
+            store.save().unwrap();
+        }
+        assert!(dir.path().join(FILE_NAME).is_file());
+        let reopened = placement_store(Some(dir.path())).unwrap();
+        assert_eq!(reopened.lock().unwrap().get(key).map(|p| p.normal.size), Some([1400.0, 900.0]), "the next launch reads it");
+        assert!(placement_store(None).is_none());
+    }
 
     fn table(n: i64) -> toml::Table {
         let mut t = toml::Table::new();
@@ -893,6 +994,19 @@ mod tests {
         });
         store.sync(&mut session);
         assert_eq!(store.read("one"), None);
+    }
+
+    /// A component's section write is saved, but is no settings edit: the panels' versions hold the settings revision,
+    /// so an edit would rebuild every panel on each frame a dialog that remembers its place is dragged.
+    #[test]
+    fn a_section_write_is_saved_without_a_settings_edit() {
+        let store = PrefSections::default();
+        let mut session = Session::new();
+        let (saved, settings) = (session.prefs.rev(), session.prefs.settings_rev());
+        store.write("one", table(1));
+        store.sync(&mut session);
+        assert_ne!(session.prefs.rev(), saved, "the write reaches the saved preferences");
+        assert_eq!(session.prefs.settings_rev(), settings, "the panels keep their versions");
     }
 
     /// Every theme PhotoCraft has a palette for names a framework built-in.

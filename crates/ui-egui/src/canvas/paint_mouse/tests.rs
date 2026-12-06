@@ -8,6 +8,8 @@ use crate::canvas::{ToolEvent, tool_event};
 
 mod right_click;
 
+mod gradient_fill_layer_shift_right_click;
+
 pub(super) fn harness(prefs: Option<&str>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
@@ -25,7 +27,7 @@ pub(super) fn harness(prefs: Option<&str>) -> Harness<'static, Box<PhotocraftApp
             if !ctx.fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
-            egui::CentralPanel::default().show(ui, |ui| crate::canvas::document_area(app, ui));
+            egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
         },
         app,
     );
@@ -484,7 +486,7 @@ fn open_tool_menu(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool) -> V
     h.state_mut().ui.tool = tool;
     h.run_steps(1);
     mode_right_click(h, Modifiers::SHIFT);
-    if mode_menu_at(h).is_none() { Vec::new() } else { crate::brush_mode_menu::labels(tool) }
+    if mode_menu_at(h).is_none() { Vec::new() } else { crate::brush_mode_menu::labels(h.state(), tool) }
 }
 
 #[test]
@@ -509,7 +511,7 @@ fn shift_right_menu_lists_each_tools_own_rows_in_order() {
         (Tool::Sponge, edit(vec!["Desaturate", "Saturate"])),
         (Tool::PaintBucket, with(&["Clear"])),
         (Tool::MixerBrush, vec!["Edit Brush…"]),
-        (Tool::Healing, vec!["Normal", "Multiply", "Screen", "Darken", "Lighten", "Color", "Luminosity"]),
+        (Tool::Healing, vec!["Normal", "Replace", "Multiply", "Screen", "Darken", "Lighten", "Color", "Luminosity"]),
         (Tool::SpotHealing, vec![]),
         (Tool::MagicEraser, vec![]),
     ] {

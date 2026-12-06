@@ -898,11 +898,22 @@ pub fn edit_job<R: Send + 'static>(
     f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
     finish: impl FnOnce(R) -> Value + Send + 'static,
 ) -> Result<Value> {
+    edit_job_then(s, label, f, move |_, r| Ok(finish(r)))
+}
+
+/// [`edit_job`] whose `finish` also gets the session, once the edit is in history (inline or when
+/// the background job is applied): for view state that follows the edit, like the edit target.
+pub fn edit_job_then<R: Send + 'static>(
+    s: &mut Session,
+    label: &str,
+    f: impl FnOnce(&mut Document, &mut Option<LayerId>, &JobCtx) -> Result<R> + Send + 'static,
+    finish: impl FnOnce(&mut Session, R) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
     if !s.jobs.threaded() {
         // Inline: exactly `Session::edit`, as before jobs existed.
         let ctx = s.jobs.inline.clone().unwrap_or_default();
         let r = s.edit(label, |doc, active| f(doc, active, &ctx))?;
-        return Ok(finish(r));
+        return finish(s, r);
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (base, active) = (st.doc.clone(), st.active_layer);
@@ -923,7 +934,7 @@ pub fn edit_job<R: Send + 'static>(
                 *active = new_active;
                 Ok(())
             })?;
-            Ok(finish(r))
+            finish(s, r)
         },
     )
 }
@@ -1762,7 +1773,7 @@ impl Session {
         result
     }
 
-    fn dispatch_with_commit(&mut self, id: &str, params: Value, background: bool, live_commit: Option<crate::brush_cmds::LiveCommit>) -> Result<Started> {
+    fn dispatch_with_commit(&mut self, id: &str, params: Value, background: bool, live_commit: Option<crate::state::LiveCommit>) -> Result<Started> {
         let spec = crate::registry::spec(id)?;
         let hooks = crate::registry::hooks();
         // Params are named fields: anything but an object (or null, meaning none) is a caller
@@ -1790,6 +1801,12 @@ impl Session {
             if let Some(v) = before(self, id, spec, &params)? {
                 return Ok(Started::Done(v));
             }
+        }
+        let mut params = params;
+        if id == "image.adjustments.gradientMap" {
+            // Capture once for both execution and its journal entry, including jobs that finish later.
+            use crate::adjust_params::{gradient_map_default_source, gradient_map_swatches, supply_gradient_map_source};
+            supply_gradient_map_source(&mut params, || gradient_map_default_source(gradient_map_swatches(&self.tools)));
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
         let run_params = self.admit(id, spec, &params)?;
@@ -1863,7 +1880,6 @@ impl Session {
             }
             self.note_pixel_change(doc.id, *revision);
         }
-        let mut params = params;
         if r.is_ok() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 #[cfg(test)]
@@ -2024,6 +2040,13 @@ impl Session {
             panic_at("after_command");
             for after in &hooks.after_command {
                 after(self, id, &params);
+            }
+            // A command that left the document as it was (Content-Aware Fill with the whole canvas
+            // selected, #14253) made no step for Edit › Fade to fade.
+            if !before.kept(self) {
+                for after in &hooks.after_edit {
+                    after(self, id, &params);
+                }
             }
         }));
         if !journal {

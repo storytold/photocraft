@@ -2,7 +2,8 @@
 //! menu catalog; the panel greys unavailable ones with the main menus' enablement and runs them as
 //! menu invocations, so dialogs open like in the menu bar.
 
-use photocraft_doc::{LabelColor, Layer, LayerContent};
+use photocraft_doc::text::TextShape;
+use photocraft_doc::{ColorMode, LabelColor, Layer, LayerContent};
 
 /// One entry: label, command id. `None` = separator.
 pub type Entry = Option<(&'static str, &'static str)>;
@@ -48,12 +49,68 @@ pub fn single_layer_only(id: &str) -> bool {
     matches!(id, "layer.layerStyle.blendingOptions" | "layer.layerStyle.copyLayerStyle") || (id.starts_with("layer.layerMask.") && !adds_mask)
 }
 
+/// The untranslated label of a layer row that names one layer or several: Duplicate, Delete and
+/// Rasterize act on every selected layer, so with several selected (`multi`) they read in the
+/// plural, as in Photoshop. `None` for other commands. Shared by this menu and the canvas tools'
+/// layer menu (#12358).
+pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static str> {
+    let (one, several) = match command {
+        "layer.duplicate" => ("Duplicate Layer…", "Duplicate Layers…"),
+        "layer.delete" => ("Delete Layer", "Delete Layers"),
+        "layer.rasterize.layer" => ("Rasterize Layer", "Rasterize Layers"),
+        _ => return None,
+    };
+    Some(if multi { several } else { one })
+}
+
+/// The context menu entries for a layer's row: [`entries`], led on the Background's row
+/// (`background`, [`photocraft_doc::Document::is_background`]) by Layer from Background… and a
+/// separator, the Layer › New entry (#16764), except for Bitmap and Multichannel's short menus
+/// (#18165). A multi-selection keeps the plain entries. The base of a clip group
+/// (`clip_base`, [`photocraft_engine::layer_multi_cmds::merges_clipping_mask`]) reads Merge Clipping Mask in place of
+/// Merge Down (#18481).
+pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, mode: ColorMode) -> Vec<Entry> {
+    // #18165 measured these single Background rows only; other rows and multi-selections
+    // retain the ordinary menu, including the existing command routing.
+    if short_background_menu(mode, background, multi) {
+        let mut v = Vec::new();
+        if mode == ColorMode::Bitmap {
+            v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
+            v.push(Some((tl!("Export As…"), "layer.exportAs")));
+            v.push(None);
+        }
+        v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
+        return v;
+    }
+    let mut v: Vec<Entry> = Vec::new();
+    if background && !multi {
+        v.push(Some((tl!("Layer from Background…"), "layer.new.layerFromBackground")));
+        v.push(None);
+    }
+    v.extend(entries(l, multi, has_selection));
+    if clip_base
+        && !multi
+        && let Some(merge) = v.iter_mut().flatten().find(|e| e.1 == "layer.mergeDown")
+    {
+        *merge = (tl!("Merge Clipping Mask"), "layer.mergeLayers");
+    }
+    v
+}
+
+/// The measured short row menu excludes the host's Rename and Label Color additions too.
+pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bool) -> bool {
+    background && !multi && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel)
+}
+
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
 pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     let mut v: Vec<Entry> = vec![Some((tl!("Blending Options…"), "layer.layerStyle.blendingOptions"))];
     v.push(None);
-    v.push(Some((if multi { tl!("Duplicate Layers…") } else { tl!("Duplicate Layer…") }, "layer.duplicate")));
-    v.push(Some((if multi { tl!("Delete Layers") } else { tl!("Delete Layer") }, "layer.delete")));
+    for id in ["layer.duplicate", "layer.delete"] {
+        if let Some(label) = layer_count_label(id, multi) {
+            v.push(Some((tl!(label), id)));
+        }
+    }
     // Groups the clicked layer, or the whole selection when several layers are selected, after
     // Photoshop's New Group dialog.
     v.push(Some((tl!("Group from Layers…"), "layer.new.groupFromLayers")));
@@ -61,10 +118,21 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
     v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
     v.push(Some((tl!("Export As…"), "layer.exportAs")));
     v.push(None);
+    // A group's row leads the artboard block with New Artboard and Artboard from Group (#14566); the
+    // right-click selected the row, so both act on the clicked group. Artboards, frames and a
+    // multi-selection keep the block as it was.
+    if !multi && l.is_group() && l.artboard().is_none() && l.frame.is_none() {
+        v.push(Some((tl!("New Artboard"), "layer.new.artboard")));
+        v.push(Some((tl!("Artboard from Group"), "layer.new.artboardFromGroup")));
+    }
     v.push(Some((tl!("Artboard from Layers…"), "layer.new.artboardFromLayers")));
-    v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
+    // One frame entry, as in the reference (#17327): type and shape rows convert to a frame,
+    // other rows make one from the layers.
     if !multi && matches!(l.content, LayerContent::Shape(_) | LayerContent::Text(_)) {
-        v.push(Some((tl!("Convert to Frame…"), "layer.frame.convert")));
+        // No dialog from the row, so no ellipsis; the catalogs have the "…" form only.
+        v.push(Some((tl!("Convert to Frame…").trim_end_matches('…'), "layer.frame.convert")));
+    } else {
+        v.push(Some((tl!("Frame from Layers…"), "layer.new.frameFromLayers")));
     }
     v.push(None);
     v.push(Some((tl!("Convert to Smart Object"), "layer.smartObjects.convertToSmartObject")));
@@ -72,14 +140,13 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
         // One item for the whole selection, whatever the clicked layer is: Rasterize acts on every
         // selected layer. Edit Contents and Convert to Layers work on one layer, so they are not
         // offered here.
-        v.push(Some(("Rasterize Layers", "layer.rasterize.layer")));
+        let id = "layer.rasterize.layer";
+        if let Some(label) = layer_count_label(id, multi) {
+            v.push(Some((label, id)));
+        }
     } else {
         match &l.content {
-            LayerContent::Text(_) => {
-                v.push(Some(("Rasterize Type", "layer.rasterize.type")));
-                v.push(Some((tl!("Create Work Path"), "type.createWorkPath")));
-                v.push(Some((tl!("Convert to Shape"), "type.convertToShape")));
-            }
+            LayerContent::Text(_) => {}
             LayerContent::Shape(_) => v.push(Some(("Rasterize Layer", "layer.rasterize.shape"))),
             LayerContent::Smart(_) => {
                 v.push(Some((tl!("Edit Contents"), "layer.smartObjects.editContents")));
@@ -94,7 +161,7 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
         }
     }
     // Photoshop offers it under Rasterize Layer for a layer with a style (it bakes the effects).
-    if multi || !l.effects.items.is_empty() {
+    if multi || (!matches!(l.content, LayerContent::Text(_)) && !l.effects.items.is_empty()) {
         v.push(Some(("Rasterize Layer Style", "layer.rasterize.layerStyle")));
     }
     v.push(None);
@@ -110,6 +177,23 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
         if l.clipped { tl!("Release Clipping Mask") } else { tl!("Create Clipping Mask") },
         if l.clipped { "layer.releaseClippingMask" } else { "layer.createClippingMask" },
     )));
+    if !multi && let LayerContent::Text(text) = &l.content {
+        v.push(None);
+        match text.shape {
+            TextShape::Point => v.push(Some(("Convert to Paragraph Text", "type.convertToParagraphText"))),
+            TextShape::Box { .. } => v.push(Some(("Convert to Point Text", "type.convertToPointText"))),
+            TextShape::Path { .. } | TextShape::Area { .. } => {}
+        }
+        v.push(Some(("Warp Text…", "type.warpText")));
+        v.push(None);
+        v.push(Some((tl!("Create Work Path"), "type.createWorkPath")));
+        v.push(Some((tl!("Convert to Shape"), "type.convertToShape")));
+        v.push(None);
+        v.push(Some(("Rasterize Type", "layer.rasterize.type")));
+        if !l.effects.items.is_empty() {
+            v.push(Some(("Rasterize Layer Style", "layer.rasterize.layerStyle")));
+        }
+    }
     v.push(None);
     v.push(Some((tl!("Link Layers"), "layer.linkLayers")));
     v.push(Some((tl!("Select Linked Layers"), "layer.selectLinkedLayers")));
@@ -154,3 +238,19 @@ pub(crate) fn color_name(color: LabelColor) -> &'static str {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "layer_menu_artboard_group_tests.rs"]
+mod layer_menu_artboard_group_tests;
+
+#[cfg(test)]
+#[path = "layer_menu_frame_entry_tests.rs"]
+mod layer_menu_frame_entry_tests;
+
+#[cfg(test)]
+#[path = "background_row_menu_tests.rs"]
+mod background_row_menu_tests;
+
+#[cfg(test)]
+#[path = "background_row_menu_special_modes_tests.rs"]
+mod background_row_menu_special_modes_tests;

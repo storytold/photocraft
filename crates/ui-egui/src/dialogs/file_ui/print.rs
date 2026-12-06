@@ -1,9 +1,11 @@
 use craft::behavior::EditEvent;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _};
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
-use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
-use craft_print::ui::{Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State};
+use craft_print::ui::{Destination, Duplex, HostedPrint, PrintAnswer, PrintFinish, PrintMarks, PrintSection, PrintSheet, Printer, Settings, State};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -55,7 +57,7 @@ fn field_value(key: &str, v: &Value) -> Option<FieldValue> {
 fn last_settings(m: &Map<String, Value>) -> Settings {
     let mut settings = Settings::default();
     if let Some(printer) = m.get("printer").and_then(Value::as_str) {
-        settings.printer = printer.to_string();
+        settings.destination = Destination::Printer(printer.to_string());
     }
     if let Some(copies) = m.get("copies").and_then(Value::as_u64) {
         settings.copies = copies.clamp(1, 999) as u32;
@@ -72,7 +74,12 @@ fn last_settings(m: &Map<String, Value>) -> Settings {
 
 /// Writes the panel's settings into the `file.print` fields that carry them.
 fn write_settings(fields: &mut DialogFields, settings: &Settings) {
-    fields.set("printer", FieldValue::Text(settings.printer.clone()));
+    // The image layout lists printers only: Save as PDF is the dialog's own `output` row, not a destination.
+    let printer = match &settings.destination {
+        Destination::Printer(name) => name.clone(),
+        _ => String::new(),
+    };
+    fields.set("printer", FieldValue::Text(printer));
     fields.set("copies", FieldValue::Int(i64::from(settings.copies)));
     match settings.duplex {
         Some(Duplex::Off) => fields.set("duplex", FieldValue::Text("off".into())),
@@ -140,7 +147,18 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
             fields.set(k, v);
         }
     }
-    let sections = sections(&fields);
+    write_settings(&mut fields, &state.settings);
+    let document_profile = app.session.active().map(|state| {
+        let doc = &state.doc;
+        if doc.icc_profile.is_some() {
+            Label::from(crate::panels::chrome_ui::profile_name(doc))
+        } else if doc.mode == photocraft_doc::ColorMode::Lab {
+            Label::from(tl!("Lab Color"))
+        } else {
+            Label::from(tl!(crate::canvas::mode_label(doc)))
+        }
+    });
+    let sections = sections(&fields, document_profile);
     app.framework.dialogs.open(HostedPrint::new(state, fields, sections).json_form(|fields, listing| {
         if fields.text("paper") == Some("custom") {
             listing.insert("paper".into(), print_params(fields)["paper"].clone());
@@ -151,7 +169,7 @@ pub fn open_print(app: &mut PhotocraftApp) -> DialogId {
 /// The dialog's sections under the printer panel, as rows over today's `file.print` keys.
 /// Lengths are shown in the unit `file.print` keeps them in: positions in inches, the custom paper
 /// in points.
-pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
+fn sections(fields: &DialogFields, document_profile: Option<Label>) -> Vec<PrintSection> {
     let choice = |options: &[(&str, &'static str)], default: &str| {
         ParamKind::choice(options.iter().map(|(k, l)| ((*k).to_string(), (*l).into())).collect(), Some(default.to_string()))
     };
@@ -186,11 +204,14 @@ pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
 
     // The rows are shown in the section's Units menu; stored values keep their units (paper in points, position in
     // inches). A typed zero reaches the value, and the engine refuses a paper that small.
+    // Points are 1/72 in and picas 12 points, as the reference application's Units menu takes them (#14136).
     let lengths = |per_unit: f64| {
         vec![
+            NumberUnit::new("in", UnitKind::Inches, tl!("Inches"), per_unit),
             NumberUnit::new("cm", UnitKind::Centimetres, tl!("Centimeters"), per_unit / 2.54),
             NumberUnit::new("mm", UnitKind::Millimetres, tl!("Millimeters"), per_unit / 25.4),
-            NumberUnit::new("in", UnitKind::Inches, tl!("Inches"), per_unit),
+            NumberUnit::new("pt", UnitKind::Points, tl!("Points"), per_unit / 72.0),
+            NumberUnit::new("pica", UnitKind::Picas, tl!("Picas"), per_unit / 6.0),
         ]
     };
     let pt = |key: &str, label: &'static str| {
@@ -201,49 +222,82 @@ pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
     let position = |key: &str, label: &'static str| {
         Param::number_in_units(key, label, 0.0, 0.1, 2, "units", lengths(1.0)).bounds(Some(-limit), Some(limit)).enabled_when("center", FieldValue::Bool(false))
     };
-    let on = |key: &str| (key.to_string(), FieldValue::Text("photocraftManages".into()));
-    let (on_key, on_value) = on("colorHandling");
+    let printer_manages = "printerManages";
+    let photocraft_manages = "photocraftManages";
+    let managed = |row: Param| row.visible_when_in("colorHandling", [printer_manages, photocraft_manages]);
+    let warning = |key, text: Label, handling| Param::read_only_text(key, text.clone(), text).full_width().visible_when("colorHandling", handling);
+    let has_document = document_profile.is_some();
     let mark = |key: &str, label: &'static str| Param::new(key, label, ParamKind::bool(false));
 
     vec![
         PrintSection::new(
             tl!("Color Management"),
             vec![
+                warning(
+                    "enablePrinterColorManagement",
+                    tl!("Remember to enable the printer's color management in the print settings dialog box.").into(),
+                    printer_manages,
+                ),
+                warning(
+                    "disablePrinterColorManagement",
+                    tl!("Remember to disable the printer's color management in the print settings dialog box.").into(),
+                    photocraft_manages,
+                ),
+                managed(Param::read_only_text("documentProfile", tl!("Document Profile"), document_profile.unwrap_or_default()).shown(has_document)),
                 Param::new(
                     "colorHandling",
-                    tl!("Color Management"),
+                    tl!("Color Handling"),
                     choice(
                         &[
-                            ("printerManages", tl!("Printer Manages Colors")),
-                            ("photocraftManages", tl!("PhotoCraft Manages Colors")),
+                            (printer_manages, tl!("Printer Manages Colors")),
+                            (photocraft_manages, tl!("PhotoCraft Manages Colors")),
                             ("noColorManagement", tl!("No Color Management")),
                         ],
-                        "printerManages",
+                        printer_manages,
                     ),
                 ),
-                Param::new("printerProfile", tl!("Profile"), ParamKind::choice(profiles, Some("coated-cmyk".into())))
-                    .visible_when(on_key.clone(), on_value.clone()),
-                Param::new(
-                    "intent",
-                    tl!("Mode"),
-                    choice(
-                        &[
-                            ("perceptual", tl!("Perceptual")),
-                            ("relative", tl!("Relative Colorimetric")),
-                            ("saturation", tl!("Saturation")),
-                            ("absolute", tl!("Absolute Colorimetric")),
-                        ],
-                        "relative",
-                    ),
-                )
-                .visible_when(on_key.clone(), on_value.clone()),
-                Param::new("bpc", tl!("Black Point Compensation"), ParamKind::bool(true)).visible_when(on_key, on_value),
+                managed(
+                    Param::new("printerProfile", tl!("Printer Profile"), ParamKind::choice(profiles, Some("coated-cmyk".into())))
+                        .enabled_when("colorHandling", photocraft_manages),
+                ),
+                managed(
+                    Param::new(
+                        "intent",
+                        tl!("Rendering Intent"),
+                        choice(
+                            &[
+                                ("perceptual", tl!("Perceptual")),
+                                ("relative", tl!("Relative Colorimetric")),
+                                ("saturation", tl!("Saturation")),
+                                ("absolute", tl!("Absolute Colorimetric")),
+                            ],
+                            "relative",
+                        ),
+                    )
+                    .enabled_when("colorHandling", photocraft_manages),
+                ),
+                // Printer-managed color always displays an unchecked box without touching the stored setting.
+                Param::custom("printerManagedBpc", Label::Empty, |ui, _, _| {
+                    Checkbox::new(Bind::given(false)).label(tl!("Black Point Compensation")).enabled(false).show(ui).response().clone()
+                })
+                .full_width()
+                .disabled()
+                .visible_when("colorHandling", printer_manages),
+                Param::new("bpc", tl!("Black Point Compensation"), ParamKind::bool(true)).visible_when("colorHandling", photocraft_manages),
             ],
         ),
         PrintSection::new(
             tl!("Position and Size"),
             vec![
-                Param::new("units", tl!("Units"), choice(&[("cm", tl!("Centimeters")), ("mm", tl!("Millimeters")), ("in", tl!("Inches"))], "cm")),
+                // The reference application's order (#14136); Centimeters stays the default.
+                Param::new(
+                    "units",
+                    tl!("Units"),
+                    choice(
+                        &[("in", tl!("Inches")), ("cm", tl!("Centimeters")), ("mm", tl!("Millimeters")), ("pt", tl!("Points")), ("pica", tl!("Picas"))],
+                        "cm",
+                    ),
+                ),
                 Param::new("paper", tl!("Paper"), ParamKind::choice(papers, Some("letter".into()))),
                 pt("paperWidth", tl!("Paper Width")),
                 pt("paperHeight", tl!("Paper Height")),
@@ -253,7 +307,7 @@ pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
                 position("top", tl!("Top")),
                 position("left", tl!("Left")),
                 Param::new("scaleToFit", tl!("Scale to Fit Media"), ParamKind::bool(false)),
-                Param::new("scale", tl!("Scale (%)"), ParamKind::number(Some(1.0), Some(1000.0), 100.0, 1.0, 2))
+                Param::new("scale", tl!("Scale (%)"), ParamKind::number(Some(0.01), Some(1500.0), 100.0, 1.0, 2))
                     .enabled_when("scaleToFit", FieldValue::Bool(false)),
             ],
         ),
@@ -274,6 +328,10 @@ pub(super) fn sections(fields: &DialogFields) -> Vec<PrintSection> {
         ),
     ]
 }
+
+#[cfg(test)]
+#[path = "../../../tests/it/print_color_section_layout.rs"]
+mod print_color_section_layout;
 
 /// The system's printers, as the engine lists them without waiting: the driver list where the
 /// driver API answers (Windows), else the spooler's.
@@ -537,6 +595,8 @@ pub(super) fn print_params(f: &DialogFields) -> Value {
             p.insert(k.to_string(), v);
         }
     }
+    // The ruler unit is the dialog's own display setting; `file.print` takes no `units`.
+    p.remove("units");
     // The driver's printable area belongs to a print to the printer, not to a file or a dry run.
     if f.text("output").is_some_and(|output| !output.is_empty()) || f.bool("dryRun") == Some(true) {
         p.remove("printable");

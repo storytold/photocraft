@@ -3,6 +3,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
@@ -22,6 +23,8 @@ use crate::live::{Live, LiveConfig, Target};
 use crate::security::MAX_BATCH_STEPS;
 use crate::{AuthorizedWorkspace, AutomationError, files};
 
+const HEADLESS_FILE_TOOL_ERROR: &str = "This tool is only available in headless mode. Start MCP with --headless to use it.";
+
 /// Where tools are executed.
 pub enum Backend {
     /// In-process engine session.
@@ -37,6 +40,7 @@ pub enum Backend {
 pub struct PhotocraftMcp {
     backend: Arc<Backend>,
     tool_router: ToolRouter<Self>,
+    last_headless_catalog: Arc<AtomicBool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -133,9 +137,12 @@ pub struct ExportDataSetsParams {
     /// Document index from `session_list` (default: the active document).
     #[serde(default)]
     pub index: Option<usize>,
-    /// Export format (default png).
+    /// Format name (default `psd`, a layered PSD); another bare name such as `png`, `jpg` or `psb` writes each data set in that format, as Save As writes it.
     #[serde(default)]
     pub format: Option<String>,
+    /// File extension of the written PSDs: `.psd` (default) or `.PSD`.
+    #[serde(default)]
+    pub extension: Option<String>,
     /// Only these data sets, by name; default every one of them.
     #[serde(default, rename = "data_sets")]
     pub data_sets: Option<Vec<String>>,
@@ -392,7 +399,8 @@ pub struct UiSetParams {
     /// combine, subtract, intersect or exclude: how the next Pen path joins the selected shape
     /// layer or path), shapeStroke (an object patching width, align, cap, join, miterLimit,
     /// dashes, dashOffset and opacity; null disables the stroke). Shape stroke fields use
-    /// `shape.edit` names and units; colour comes from `tools.setColors`. frameShape (rectangle,
+    /// `shape.edit` names and units; colour comes from `tools.setColors`. useAlignedRendering
+    /// (boolean, the shape and Pen tools' Align Edges preference). frameShape (rectangle,
     /// ellipse, triangle, polygon or custom: the Frame tool's shape), frameSides (3..100, the
     /// polygon's sides), frameTarget (frame, content or both: what the selected frame's handles
     /// edit). camTransformOnDrop (bool,
@@ -603,14 +611,6 @@ fn place_options(p: &PlaceParams) -> Value {
     Value::Object(opts)
 }
 
-fn bridge_only(name: &str) -> Result<CallToolResult, McpError> {
-    Ok(fail(format!(
-        "`{name}` drives the live GUI and needs bridge mode: start the app with \
-         `photocraft --control <port> --control-token-file <path>`, then run \
-         `photocraft-cli mcp --bridge 127.0.0.1:<port> --control-token-file <path>`"
-    )))
-}
-
 impl PhotocraftMcp {
     pub fn headless() -> Self {
         Self::with_backend(Backend::Headless(Arc::new(Mutex::new(Headless::new()))))
@@ -636,12 +636,15 @@ impl PhotocraftMcp {
 
     pub fn with_backend(backend: Backend) -> Self {
         let mut tool_router = Self::tool_router();
+        if matches!(&backend, Backend::Headless(_)) {
+            tool_router.map.retain(|name, _| !name.starts_with("ui_") && name != "control_call");
+        }
         for route in tool_router.map.values_mut() {
             let mut schema = (*route.attr.input_schema).clone();
             strict_schema(&mut schema);
             route.attr.input_schema = Arc::new(schema);
         }
-        PhotocraftMcp { backend: Arc::new(backend), tool_router }
+        PhotocraftMcp { backend: Arc::new(backend), tool_router, last_headless_catalog: Arc::default() }
     }
 
     /// Serve MCP over stdin/stdout until the client disconnects.
@@ -690,6 +693,23 @@ impl PhotocraftMcp {
             },
             Backend::Headless(_) => None,
         }
+    }
+
+    fn gui_unavailable(&self, name: &str) -> Result<CallToolResult, McpError> {
+        let message = if matches!(&*self.backend, Backend::Live(_)) {
+            format!(
+                "`{name}` needs the PhotoCraft desktop app, and this MCP session is running headless. \
+                 Save any headless work you want to keep before restarting. \
+                 Open PhotoCraft with agent connections allowed, then restart this MCP session."
+            )
+        } else {
+            format!(
+                "`{name}` drives the live GUI and needs bridge mode: start the app with \
+                 `photocraft --control <port> --control-token-file <path>`, then run \
+                 `photocraft-cli mcp --bridge 127.0.0.1:<port> --control-token-file <path>`"
+            )
+        };
+        Ok(fail(message))
     }
 
     /// Where calls go now: the backend's session or app, or the live mode's last resolve.
@@ -829,16 +849,8 @@ impl PhotocraftMcp {
     )]
     async fn doc_place(&self, Parameters(p): Parameters<PlaceParams>) -> Result<CallToolResult, McpError> {
         let opts = place_options(&p);
-        // Bridge mode runs the app on this machine, which reads the path itself like any command.
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("path".into(), Value::String(p.path.clone()));
-        }
         let (path, index) = (p.path, p.index);
-        if let Some(r) = self.headless_op(move |h| h.place(index, &path, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.placeEmbedded".into(), bridge_params, true).await
+        self.headless_op(move |h| h.place(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(
@@ -850,25 +862,12 @@ impl PhotocraftMcp {
             opts.insert("layer".into(), v);
         }
         let opts = Value::Object(opts);
-        // Bridge mode runs the app on this machine, which reads the path itself like any command.
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("path".into(), Value::String(p.path.clone()));
-        }
         let (path, index) = (p.path, p.index);
-        if let Some(r) = self.headless_op(move |h| h.replace_smart_object(index, &path, &opts)).await {
-            return to_result(r);
-        }
-        // The app's command runs on its active document: an `index` it cannot honour is refused
-        // rather than dropped, or another document's contents would be replaced.
-        if index.is_some() {
-            return Ok(fail("`index` is only supported in headless mode; in bridge mode select the document in the app first"));
-        }
-        self.run_command("layer.smartObjects.replaceContents".into(), bridge_params, true).await
+        self.headless_op(move |h| h.replace_smart_object(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(
-        description = "Export top-level layers as files (groups merged). Returns files and skipped: [{layer, name, reason}] for hidden layers (visible_only) and adjustments with no pixels of their own. Workspace exports resolve beneath the write root, also return count of written files, and reject existing files instead of overwriting them. Trusted-local/bridge exports use the engine command's file access policy."
+        description = "Export each layer as a file; groups are walked (a group gets no file, each layer in it does, named <prefix>_<group index>s_<index>_<name>). Returns files and skipped: [{layer, name, reason}] for hidden layers (visible_only, including the layers of a hidden group) and adjustments with no pixels of their own. Workspace exports resolve beneath the write root, also return count of written files, and reject existing files instead of overwriting them. Trusted-local exports use the engine command's file access policy."
     )]
     async fn doc_export_layers(&self, Parameters(p): Parameters<ExportLayersParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();
@@ -888,23 +887,18 @@ impl PhotocraftMcp {
             opts.insert("maximizeCompatibility".into(), json!(v));
         }
         let opts = Value::Object(opts);
-        // Bridge mode runs the app on this machine, which writes its own paths like any command.
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("dir".into(), Value::String(p.dir.clone()));
-        }
         let (dir, index) = (p.dir, p.index);
-        if let Some(r) = self.headless_op(move |h| h.export_layers(index, &dir, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.export.layersToFiles".into(), bridge_params, true).await
+        self.headless_op(move |h| h.export_layers(index, &dir, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(
-        description = "Export every data set of the document as its own flattened file beneath the write root (the capability-scoped Export Data Sets). The batch is planned first, so colliding filenames are refused before any file is written."
+        description = "Export every data set of the document as its own file (a layered PSD unless `format` names another) beneath the write root (the capability-scoped Export Data Sets). The batch is planned first, so colliding filenames are refused before any file is written."
     )]
     async fn doc_export_data_sets(&self, Parameters(p): Parameters<ExportDataSetsParams>) -> Result<CallToolResult, McpError> {
         let mut opts = serde_json::Map::new();
+        if let Some(v) = p.extension {
+            opts.insert("extension".into(), json!(v));
+        }
         if let Some(v) = p.format {
             opts.insert("format".into(), json!(v));
         }
@@ -915,15 +909,8 @@ impl PhotocraftMcp {
             opts.insert("naming".into(), json!(v));
         }
         let opts = Value::Object(opts);
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("dir".into(), Value::String(p.dir.clone()));
-        }
         let (dir, index) = (p.dir, p.index);
-        if let Some(r) = self.headless_op(move |h| h.export_data_sets(index, &dir, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.export.dataSetsAsFiles".into(), bridge_params, true).await
+        self.headless_op(move |h| h.export_data_sets(index, &dir, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(description = "Import a data set CSV from the read root into the document (the capability-scoped Import Variable Data Sets).")]
@@ -933,15 +920,8 @@ impl PhotocraftMcp {
             opts.insert("delimiter".into(), json!(v));
         }
         let opts = Value::Object(opts);
-        let mut bridge_params = opts.clone();
-        if let Some(o) = bridge_params.as_object_mut() {
-            o.insert("path".into(), Value::String(p.path.clone()));
-        }
         let (path, index) = (p.path, p.index);
-        if let Some(r) = self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await {
-            return to_result(r);
-        }
-        self.run_command("file.import.variableDataSets".into(), bridge_params, true).await
+        self.headless_op(move |h| h.import_data_sets(index, &path, &opts)).await.map_or_else(|| Ok(fail(HEADLESS_FILE_TOOL_ERROR)), to_result)
     }
 
     #[tool(description = "Create a new document (defaults: 1920x1080 RGB 8-bit white).")]
@@ -1057,13 +1037,13 @@ impl PhotocraftMcp {
         `disabledReason` says why a command is off (null when enabled); `needsDocument` is true when it is off because no \
         document is open: create or open one first (doc_new, doc_open).")]
     async fn command_list(&self, Parameters(p): Parameters<ListParams>) -> Result<CallToolResult, McpError> {
-        let all = if let Some(r) = self.headless_op(|h| Ok(h.command_list())).await {
-            r
+        let (all, headless) = if let Some(r) = self.headless_op(|h| Ok(h.command_list())).await {
+            (r, true)
         } else {
             let Some(b) = self.bridge_client() else {
                 return Ok(no_backend());
             };
-            b.call_read("engine.commands", json!({})).await
+            (b.call_read("engine.commands", json!({})).await, false)
         };
         let all = match all {
             Ok(v) => v,
@@ -1071,10 +1051,19 @@ impl PhotocraftMcp {
         };
         let needle = p.filter.map(|f| f.to_lowercase());
         let enabled_only = p.enabled_only.unwrap_or(false);
+        let params = json!({});
         let items: Vec<Value> = into_command_rows(all)
             .into_iter()
             .filter(|c| {
-                needle.as_ref().is_none_or(|n| photocraft_engine::commands::list_entry_matches(c, n))
+                let allowed = c.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    if headless {
+                        id == "file.export.renderVideo" || crate::workspace::authorize_engine_command(id, &params).is_ok()
+                    } else {
+                        crate::workspace::authorize_desktop_engine_command(id, &params).is_ok()
+                    }
+                });
+                allowed
+                    && needle.as_ref().is_none_or(|n| photocraft_engine::commands::list_entry_matches(c, n))
                     && (!enabled_only || c.get("enabled").and_then(Value::as_bool).unwrap_or(true))
             })
             .collect();
@@ -1117,7 +1106,7 @@ impl PhotocraftMcp {
     async fn ui_inspect(&self) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call_read("ui.inspect", json!({})).await),
-            None => bridge_only("ui_inspect"),
+            None => self.gui_unavailable("ui_inspect"),
         }
     }
 
@@ -1125,7 +1114,7 @@ impl PhotocraftMcp {
     async fn ui_screenshot(&self, Parameters(p): Parameters<ScreenshotParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => self.screenshot(&b, p.max_side).await,
-            None => bridge_only("ui_screenshot"),
+            None => self.gui_unavailable("ui_screenshot"),
         }
     }
 
@@ -1144,7 +1133,7 @@ impl PhotocraftMcp {
                 }
                 to_result(b.call("ui.pointer", params).await)
             }
-            None => bridge_only("ui_pointer"),
+            None => self.gui_unavailable("ui_pointer"),
         }
     }
 
@@ -1152,7 +1141,7 @@ impl PhotocraftMcp {
     async fn ui_menu_invoke(&self, Parameters(p): Parameters<MenuParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call("ui.menu.invoke", json!({"id": p.id})).await),
-            None => bridge_only("ui_menu_invoke"),
+            None => self.gui_unavailable("ui_menu_invoke"),
         }
     }
 
@@ -1162,7 +1151,7 @@ impl PhotocraftMcp {
     async fn ui_set(&self, Parameters(p): Parameters<UiSetParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call("ui.set", p.fields).await),
-            None => bridge_only("ui_set"),
+            None => self.gui_unavailable("ui_set"),
         }
     }
 
@@ -1170,7 +1159,7 @@ impl PhotocraftMcp {
     async fn control_call(&self, Parameters(p): Parameters<ControlParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call(&p.method, p.params.unwrap_or_else(|| json!({}))).await),
-            None => bridge_only("control_call"),
+            None => self.gui_unavailable("control_call"),
         }
     }
 }
@@ -1580,14 +1569,29 @@ mod tests {
         let before = mcp.headless_op(|h| h.inspect(None)).await.unwrap().unwrap();
         let Backend::Headless(session) = &*mcp.backend else { panic!("headless") };
         let session = session.clone();
+        // A call holds clones of the session until it returns. A waited start holds exactly three
+        // once its blocking closure is queued on `spawn_blocking` (from where it can only wait for
+        // the lock): `step`'s, `headless_wait`'s target, and `headless_op`'s, taken last, right
+        // before the closure is queued. The wait below matches that count exactly, so a call path
+        // that takes one more clone times out here instead of letting the test go on with only
+        // one start queued.
+        let idle = Arc::strong_count(&session);
+        let held = session.clone();
         let (locked, acquired) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            let _held = session.lock().unwrap();
+            let _held = held.lock().unwrap();
             locked.send(()).unwrap();
             released.recv().unwrap();
         });
         acquired.recv().unwrap();
+        async fn until(what: &str, done: impl Fn() -> bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "timed out waiting until {what}");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
 
         let (mut input, server_in) = tokio::io::duplex(65536);
         let (server_out, output) = tokio::io::duplex(65536);
@@ -1606,7 +1610,8 @@ mod tests {
             )
             .await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // The holder's clone, and three for each start.
+        until("both starts are queued", || Arc::strong_count(&session) == idle + 1 + 2 * 3).await;
         for id in [2, 3] {
             send(&mut input, json!({"jsonrpc":"2.0", "method":"notifications/cancelled", "params":{"requestId":id}})).await;
         }
@@ -1619,8 +1624,9 @@ mod tests {
         }
         release.send(()).unwrap();
         holder.join().unwrap();
-        // Let both blocked starts acquire the mutex before inspecting their effects.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // Both blocked starts took the lock and returned (their replies are dropped, as cancelled)
+        // before their effects are inspected.
+        until("both starts returned", || Arc::strong_count(&session) == idle).await;
         let (after, jobs) = mcp.headless_op(|h| Ok((h.inspect(None)?, h.session.jobs_with_recent()))).await.unwrap().unwrap();
         assert_eq!(after, before);
         assert!(jobs.is_empty(), "cancelled queued job started: {jobs:?}");
