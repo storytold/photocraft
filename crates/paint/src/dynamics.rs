@@ -343,6 +343,9 @@ pub struct PathWalker {
     step: u64,
     /// Length of the polyline up to `last`, in px.
     walked: f64,
+    /// How far along its segment (from `last`) the last pixel-grid step was, in px: 0 once the
+    /// segment has just begun, since the step then belongs to the segment before.
+    cell_along: f64,
     /// Airbrush interval in ms (None = off).
     interval: Option<f64>,
     time_acc: f64,
@@ -367,6 +370,7 @@ impl PathWalker {
             dir: 0.0,
             step: 0,
             walked: 0.0,
+            cell_along: 0.0,
             interval: build_up_interval_ms,
             time_acc: 0.0,
             speed: None,
@@ -404,6 +408,8 @@ impl PathWalker {
             return false;
         }
         let dir = (m1 - m0).signum();
+        let len = (p.x - a.x).hypot(p.y - a.y);
+        self.cell_along = 0.0;
         for i in 1..=n as u64 {
             let c = m0 + dir * i as f64;
             // The last column's centre can sit up to half a pixel past `p`: the line goes on to
@@ -412,9 +418,13 @@ impl PathWalker {
             let mut q = lerp_pt(a, p, t.clamp(0.0, 1.0));
             let cn = grid_cell(an + dn * t, offset);
             (q.x, q.y) = if steep { (cn, c) } else { (c, cn) };
-            self.bridge(&q, out);
-            self.emit(q, out);
+            // Progress along the segment itself: the step's centre is snapped to the grid, which can
+            // put it off the segment and make the path depend on how the pointer's input is cut up.
+            let along = t.clamp(0.0, 1.0) * len;
+            self.bridge(&q, along, out);
+            self.emit_along(q, along, out);
             self.cell = Some(q);
+            self.cell_along = along;
         }
         true
     }
@@ -422,7 +432,7 @@ impl PathWalker {
     /// Fills the pixels between the last grid step and `q` when they don't touch. Each segment
     /// samples its own line, so where a freehand stroke turns, the last pixel of one segment and
     /// the first of the next can sit two pixels apart, and the 1 px Pencil line breaks (#8040).
-    fn bridge(&mut self, q: &StrokePoint, out: &mut impl FnMut(StepInput)) {
+    fn bridge(&mut self, q: &StrokePoint, q_along: f64, out: &mut impl FnMut(StepInput)) {
         let Some(last) = self.cell else { return };
         let (mut x, mut y) = (last.x, last.y);
         let n = (q.x - x).abs().max((q.y - y).abs()).round();
@@ -440,7 +450,8 @@ impl PathWalker {
             }
             // Pressure, tilt and time run on across the filled-in cells too.
             i += 1.0;
-            self.emit(StrokePoint { x, y, ..lerp_pt(&last, q, i / n) }, out);
+            let along = self.cell_along + (q_along - self.cell_along) * (i / n).min(1.0);
+            self.emit_along(StrokePoint { x, y, ..lerp_pt(&last, q, i / n) }, along, out);
         }
     }
 
@@ -460,12 +471,18 @@ impl PathWalker {
         }
     }
 
+    /// A step on the segment that starts at `last`.
     fn emit(&mut self, point: StrokePoint, out: &mut impl FnMut(StepInput)) {
+        let along = self.last.map_or(0.0, |a| (point.x - a.x).hypot(point.y - a.y));
+        self.emit_along(point, along, out);
+    }
+
+    /// A step `along` px from `last` on its segment, wherever `point` itself lies.
+    fn emit_along(&mut self, point: StrokePoint, along: f64, out: &mut impl FnMut(StepInput)) {
         if self.step >= MAX_STEPS_PER_STROKE {
             return;
         }
-        // Every step lies on the segment that starts at `last`.
-        let path = self.walked + self.last.map_or(0.0, |a| (point.x - a.x).hypot(point.y - a.y));
+        let path = self.walked + along;
         let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step, path };
         self.step += 1;
         out(s);

@@ -128,3 +128,25 @@ fn the_supply_counts_the_walked_path_when_the_pointer_doubles_back() {
     assert!(doubled_back < 0.5, "the walked path ran the load down: {doubled_back}");
     assert!((doubled_back - straight).abs() < 0.05, "the same path length drains the same: {doubled_back} against {straight}");
 }
+
+/// The path length of the last pixel-grid step of a stroke through `points`.
+fn last_step_path(points: &[(f64, f64)]) -> f64 {
+    use crate::dynamics::{PathWalker, StepInput};
+    let mut walker = PathWalker::new(None).pixel_grid(0.5);
+    let mut last = 0.0;
+    let mut out = |s: StepInput| last = s.path;
+    for &(x, y) in points {
+        walker.push(StrokePoint::new(x, y, 1.0), &|_| 1.0, &mut out);
+    }
+    walker.finish(&mut out);
+    last
+}
+
+#[test]
+fn the_path_does_not_depend_on_how_the_input_is_cut_into_points() {
+    // A collinear point added to a straight pixel-grid stroke walks the same length, so its supply
+    // is the same.
+    let whole = last_step_path(&[(0.6, 0.1), (390.01, 0.1)]);
+    let cut = last_step_path(&[(0.6, 0.1), (389.99, 0.1), (390.01, 0.1)]);
+    assert!((whole - cut).abs() < 0.05, "{whole} against {cut}");
+}
