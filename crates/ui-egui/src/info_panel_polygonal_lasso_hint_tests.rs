@@ -18,7 +18,7 @@ const HINT: &str = if cfg!(target_os = "macos") {
 
 /// The Info panel's line `label`, not the status node, which keeps the line's announcement for a moment after it
 /// (craft-libs e272db5).
-fn line<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, label: &str) -> Option<egui_kittest::Node<'h>> {
+fn line<'h>(h: &'h Harness<'static, Box<PhotocraftApp>>, label: &'h str) -> Option<egui_kittest::Node<'h>> {
     h.query_all_by_label(label).find(|node| node.accesskit_node().role() != egui::accesskit::Role::Status)
 }
 
