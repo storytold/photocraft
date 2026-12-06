@@ -179,24 +179,57 @@ fn unpacked(so: &Layer, mut layers: Vec<Layer>) -> Layer {
 }
 
 pub(super) fn convert_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let explicit = p.get("layer").is_some_and(|v| !v.is_null());
     let (intent, bpc) = (s.color().settings.intent(), s.color().settings.bpc);
+    let ids = if explicit {
+        vec![layer_param(s, p)?]
+    } else {
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        let selected = st.selected_layers();
+        let smart_ids: Vec<LayerId> = st
+            .doc
+            .walk()
+            .into_iter()
+            .filter(|(_, _, l)| selected.contains(&l.id) && matches!(l.content, LayerContent::Smart(_)))
+            .map(|(_, _, l)| l.id)
+            .collect();
+        if smart_ids.is_empty() { vec![layer_param(s, p)?] } else { smart_ids }
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
-    let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    let sm = smart(doc, id)?;
-    let mut layers = contents(s, doc, sm, intent, bpc)?;
-    place(s, doc, sm, &mut layers)?;
-    let discarded = sm.smart_filters.len();
-    let out = unpacked(so, layers);
-    let (new_id, group) = (out.id, out.is_group());
+    let mut unpacked_layers = Vec::with_capacity(ids.len());
+    let mut discarded = 0usize;
+    // Contents keep their stored layer ids, and copies of one smart object hold the same contents: an unpacked
+    // layer whose id the document or an earlier result already uses gets a new one.
+    let mut used: std::collections::HashSet<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
+    for &id in &ids {
+        let so = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        let sm = smart(doc, id)?;
+        let mut layers = contents(s, doc, sm, intent, bpc)?;
+        place(s, doc, sm, &mut layers)?;
+        discarded += sm.smart_filters.len();
+        let mut out = unpacked(so, layers);
+        crate::image_cmds::for_each_layer(std::slice::from_mut(&mut out), &mut |l| {
+            while !used.insert(l.id) {
+                l.id = LayerId::fresh();
+            }
+        });
+        unpacked_layers.push((id, out));
+    }
+    let Some((_, last)) = unpacked_layers.last() else {
+        return Err(other("no smart object selected"));
+    };
+    let (last_id, last_group) = (last.id, last.is_group());
+    let converted: Vec<u64> = unpacked_layers.iter().map(|(_, out)| out.id.0).collect();
     s.edit("Convert Smart Object to Layers", |doc, active| {
-        let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
-        *doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))? = out;
-        *active = Some(new_id);
+        for (id, out) in unpacked_layers {
+            let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+            *doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))? = out;
+        }
+        *active = Some(last_id);
         Ok(())
     })?;
-    Ok(json!({"layer": new_id.0, "group": group, "discardedSmartFilters": discarded}))
+    Ok(json!({"layer": last_id.0, "layers": converted, "group": last_group, "discardedSmartFilters": discarded}))
 }
 
 /// Preflight transformed SVG shape caches before an operation refreshes their raster caches:
@@ -231,3 +264,7 @@ fn check_destination_shapes(
 #[cfg(test)]
 #[path = "contents_unpack_history_names_tests.rs"]
 mod contents_unpack_history_names_tests;
+
+#[cfg(test)]
+#[path = "convert_to_layers_multi_tests.rs"]
+mod convert_to_layers_multi_tests;
