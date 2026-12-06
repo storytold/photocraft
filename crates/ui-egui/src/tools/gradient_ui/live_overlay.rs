@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use craft::behavior::kurbo::Point;
 use craft::behavior::{EditEvent, Mixed};
 use craft::color_ui::gradient::{StopRows, StopRules};
-use craft::color_ui::ui::gradient::StopRef;
+use craft::color_ui::ui::gradient::{GradientStops, StopRef, StopRow};
 use craft::draw::ui::gradient::{GradientLine, GradientOverlay, GradientStyle as OverlayStyle, LineGradient, LinePart};
 use craft::ui::contract::{Bind, Show as _};
 use egui::{Rect, Ui};
@@ -45,6 +45,20 @@ pub(super) fn shared_selection(layer: LayerId) -> Option<StopRef> {
     SHARED_SELECTION.with(|cell| {
         let (id, sel) = *cell.borrow();
         (id == Some(layer)).then_some(sel).flatten()
+    })
+}
+
+/// The shared stop for `layer` as long as it is still one of `stops`: undo, redo or another edit of the fill can
+/// remove the stop the index named, and the editors would then show or edit nothing, or a stop that took its place.
+pub(super) fn held_selection(layer: LayerId, stops: &GradientStops) -> Option<StopRef> {
+    let colours = stops.color.len();
+    // An empty opacity row is drawn as its two end stops.
+    let opacities = stops.opacity.len().max(2);
+    shared_selection(layer).filter(|sel| match *sel {
+        StopRef::Color(i) => i < colours,
+        StopRef::Opacity(i) => i < opacities,
+        StopRef::Midpoint(row, i) => i + 1 < if row == StopRow::Opacity { opacities } else { colours },
+        _ => true,
     })
 }
 
@@ -151,7 +165,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     let value = LineGradient::new(GradientLine::new(point(start), point(end)), stops::of_fill(&fill));
     let sampler = stops::sampler(app.session.tools.foreground, app.session.tools.background);
     bind_document(app.session.active().map(|s| s.doc.id));
-    let mut selection = shared_selection(layer.id);
+    let mut selection = held_selection(layer.id, &value.stops);
     let mut overlay = GradientOverlay::new("Gradient", Bind::given(value))
         .style(style_of(*style))
         .midpoints(true)

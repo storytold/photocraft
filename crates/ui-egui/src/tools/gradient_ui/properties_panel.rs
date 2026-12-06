@@ -21,7 +21,7 @@ use craft::ui::value_drag::AngleDial;
 use photocraft_doc::Layer;
 use serde_json::json;
 
-use super::live_overlay::{bind_document, set_shared_selection, shared_selection};
+use super::live_overlay::{bind_document, held_selection, set_shared_selection};
 use super::{cmds, edit_stop_color, edited_fill, fill_of, stops};
 use crate::PhotocraftApp;
 
@@ -69,7 +69,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
     let mut requested = None;
     let mut pick = None;
     bind_document(document);
-    let mut selection = shared_selection(layer.id);
+    let mut selection = held_selection(layer.id, &value.stops);
     with_env(
         ui,
         |set| set.id_salt = Some(egui::Id::unique(("gradient-properties", document, layer.id.0))),

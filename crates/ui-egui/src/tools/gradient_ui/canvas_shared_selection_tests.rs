@@ -12,7 +12,7 @@ use photocraft_doc::LayerId;
 use photocraft_engine::gradient_fill_cmds as cmds;
 use serde_json::json;
 
-use super::{bind_document, set_shared_selection, shared_selection};
+use super::{bind_document, held_selection, set_shared_selection, shared_selection};
 use crate::PhotocraftApp;
 use crate::canvas::testing::{click, frame, move_to, press, release};
 use crate::state::Tool;
@@ -172,4 +172,21 @@ fn a_selection_does_not_cross_to_another_document_with_the_same_layer_id() {
     assert_eq!(shared_selection(layer), Some(StopRef::Color(1)));
     bind_document(Some(photocraft_doc::DocId(2)));
     assert_eq!(shared_selection(layer), None, "the other document starts with no stop selected");
+}
+
+/// A stop that is gone (undo of an added stop, another edit of the fill) is not held: neither editor then
+/// highlights or edits a stop that is not there, or the one that took its index.
+#[test]
+fn a_selection_past_the_stops_the_fill_now_has_is_dropped() {
+    use craft::color_ui::ui::gradient::{ColorStop, GradientStops};
+    use craft::theme::Srgba;
+    let layer = LayerId(8);
+    let colour = |n: usize| GradientStops::new((0..n).map(|i| ColorStop::new(i as f32 / n as f32, Srgba::new(0.0, 0.0, 0.0, 1.0))).collect());
+    bind_document(Some(photocraft_doc::DocId(3)));
+    set_shared_selection(layer, Some(StopRef::Color(2)));
+    assert_eq!(held_selection(layer, &colour(3)), Some(StopRef::Color(2)), "still a stop of the fill");
+    assert_eq!(held_selection(layer, &colour(2)), None, "the third stop is gone");
+    set_shared_selection(layer, Some(StopRef::Midpoint(craft::color_ui::ui::gradient::StopRow::Color, 1)));
+    assert_eq!(held_selection(layer, &colour(2)), None, "the midpoint after the last stop is gone with it");
+    bind_document(None);
 }
