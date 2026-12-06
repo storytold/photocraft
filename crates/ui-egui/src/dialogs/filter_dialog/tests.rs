@@ -561,6 +561,35 @@ fn new_filters_have_dialogs_or_run_directly() {
 }
 
 #[test]
+fn unsharp_mask_keeps_the_typed_fractional_radius_through_apply() {
+    use egui::accesskit::Role;
+    use egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::NodeT;
+
+    let mut app = new_app();
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let command = "filter.sharpen.unsharpMask";
+    let id = open(&mut app, command).unwrap();
+    let mut h = harness(app, egui::vec2(1000.0, 760.0));
+    h.run_steps(4);
+    h.query_all_by_role(Role::SpinButton)
+        .find(|node| node.accesskit_node().label().as_deref().is_some_and(|label| label.trim_end_matches(':') == "Radius"))
+        .expect("the Radius field")
+        .click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("1.5".into()));
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(4);
+    assert_eq!(command_params(command, &fields_of(h.state(), id))["radius"], json!(1.5), "the preview receives the typed radius");
+    assert!(ok(h.state_mut(), id), "OK applies the filter");
+    let (_, applied) = h.state().session.journal.iter().rev().find(|(name, _)| name == command).expect("the applied filter command");
+    assert_eq!(applied["radius"], json!(1.5), "the applied command keeps the fraction");
+}
+
+#[test]
 fn preview_runs_engine_command_on_proxy() {
     let mut app = new_app();
     app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
