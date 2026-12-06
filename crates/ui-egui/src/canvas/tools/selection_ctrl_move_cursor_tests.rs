@@ -106,7 +106,9 @@ fn command_with_a_polygon_outline_open_keeps_the_lassos_cursor() {
     let mut h = harness(Tool::PolygonLasso);
     click(&mut h, 250.0, 200.0);
     // With the outline open ⌘ does not hand the press to the Move tool (the close cursor is #20370's item).
+    let own = cursor_at(&mut h, 300.0, 220.0, Modifiers::NONE);
     let cmd = cursor_at(&mut h, 300.0, 220.0, Modifiers::COMMAND);
     assert!(cmd.is_some(), "the Polygonal Lasso asks for a cursor");
     assert_ne!(cmd, mover, "⌘ with an outline open: not the Move tool's cursor");
+    assert_eq!(cmd, own, "⌘ with an outline open: the Polygonal Lasso's own cursor");
 }
