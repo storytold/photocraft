@@ -683,7 +683,7 @@ fn with_rig<R>(
             && !dialog_picked
             && let Some(state) = eyedropper.take()
         {
-            alt_t = Some(super::eyedropper_tool::stand_in_tool(&scope, state, host));
+            alt_t = Some(crate::gradient_ui::tool::alt_stop_tool(&scope, host).unwrap_or_else(|| super::eyedropper_tool::stand_in_tool(&scope, state, host)));
         } else if source_wanted
             && !dialog_picked
             && let Some(state) = retouch.take()

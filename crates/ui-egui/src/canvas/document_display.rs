@@ -628,7 +628,7 @@ fn canvas_controls(
     crate::artboard_tool::show_overlay(app, ui, rect);
     crate::frame_tool::show(app, ui, rect);
     crate::shape_controls::show(app, ui);
-    let live = crate::gradient_ui::live_overlay::show(app, ui, rect);
+    let live = crate::gradient_ui::live_overlay::show(app, ui, rect, host);
     crate::slice_ui::canvas_controls(ui, app, rect);
     crate::symmetry_ui::canvas_controls(ui, app, rect);
     if primary && app.session.active_index() == Some(host.idx) {

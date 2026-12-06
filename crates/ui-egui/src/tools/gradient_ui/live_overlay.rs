@@ -5,6 +5,7 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::{EditEvent, Mixed};
 use craft::color_ui::gradient::{StopRows, StopRules};
+use craft::color_ui::ui::gradient::StopRef;
 use craft::draw::ui::gradient::{GradientLine, GradientOverlay, GradientStyle as OverlayStyle, LineGradient, LinePart};
 use craft::ui::contract::{Bind, Show as _};
 use egui::{Rect, Ui};
@@ -14,7 +15,53 @@ use serde_json::{Value, json};
 
 use super::{active_gradient, edit_canvas_stop_color, edited_fill, live_mode, stops};
 use crate::PhotocraftApp;
+use crate::canvas::document_display::CanvasHost;
 use crate::state::Tool;
+
+/// Canvas selection belongs to one exact fill, not an index carried into another layer or an externally edited ramp.
+#[derive(Clone)]
+struct Selection {
+    fill: Fill,
+    stop: Option<StopRef>,
+}
+
+#[derive(Clone)]
+pub(super) struct SampleTarget {
+    pub document: u64,
+    pub layer: LayerId,
+    pub fill: Fill,
+    pub index: usize,
+}
+
+fn selection_key(document: u64, layer: LayerId) -> egui::Id {
+    egui::Id::unique(("pc-gradient-canvas-stop", document, layer.0))
+}
+
+/// A selected colour stop in the live canvas, validated against the current document and fill.
+pub(super) fn sample_target(app: &PhotocraftApp) -> Option<SampleTarget> {
+    if !live_mode(app) || app.dialog_open() || app.ui.transform.is_some() {
+        return None;
+    }
+    let document = app.session.active()?.doc.id.0;
+    let (layer, ..) = active_gradient(app)?;
+    let fill = fill_of(&layer)?;
+    let selected = app.ctx().data(|data| data.get_temp::<Selection>(selection_key(document, layer.id)))?;
+    if selected.fill != *fill {
+        return None;
+    }
+    let StopRef::Color(index) = selected.stop? else { return None };
+    stops::of_fill(fill).color.get(index)?;
+    Some(SampleTarget { document, layer: layer.id, fill: fill.clone(), index })
+}
+
+/// Keep the selected stop after this gesture's own colour command, without accepting unrelated fill changes.
+pub(super) fn sampled(app: &PhotocraftApp, target: &SampleTarget) {
+    let Some(state) = app.session.active().filter(|state| state.doc.id.0 == target.document) else { return };
+    let Some(fill) = state.doc.layer(target.layer).and_then(fill_of) else { return };
+    app.ctx().data_mut(|data| {
+        data.insert_temp(selection_key(target.document, target.layer), Selection { fill: fill.clone(), stop: Some(StopRef::Color(target.index)) })
+    });
+}
 
 /// The overlay's style for a document fill style: Radial and Angle share the circle the overlay draws.
 fn style_of(style: GradientStyle) -> OverlayStyle {
@@ -99,8 +146,8 @@ fn fill_of(layer: &Layer) -> Option<&Fill> {
 /// committed (the document then holds the value). `at` is the canvas body rect, as the canvas's other controls take
 /// it. A pass applies only its own events, so a second pass in one frame,
 /// which carries none of the first pass's input, runs no command twice.
-pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(LayerId, Fill)> {
-    if !live_mode(app) {
+pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasHost) -> Option<(LayerId, Fill)> {
+    if !live_mode(app) || !host.is_primary(app) || app.session.active_index() != Some(host.idx) {
         return None;
     }
     // ⌘ is the Move tool (`hold_keys::cmd_moves`): the overlay steps aside while it is held.
@@ -109,6 +156,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
     }
     let (layer, frame, canvas) = active_gradient(app)?;
     let fill = fill_of(&layer)?.clone();
+    let document = app.session.active()?.doc.id.0;
+    let key = selection_key(document, layer.id);
+    let mut selected = ui.ctx().data(|data| data.get_temp::<Selection>(key)).filter(|selection| selection.fill == fill).and_then(|selection| selection.stop);
     let (start, end) = photocraft_compose::gradient_fill::fill_handles(&fill, frame)?;
     let Fill::Gradient { style, reverse, .. } = &fill else { return None };
     let value = LineGradient::new(GradientLine::new(point(start), point(end)), stops::of_fill(&fill));
@@ -117,12 +167,19 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
         .style(style_of(*style))
         .midpoints(true)
         .rules(StopRules::new(StopRows::Split))
-        .sampler(&sampler);
+        .sampler(&sampler)
+        .shared_selection(Bind::bound(&mut selected));
     if *reverse {
         overlay = overlay.reverse();
     }
     let clicked = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
     let out = overlay.show_at(ui, at);
+    // Shared selection survives a sampling pass, whose press the tool's region keeps from the overlay.
+    let current = app.session.active().and_then(|state| state.doc.layer(layer.id)).and_then(fill_of).cloned().unwrap_or_else(|| fill.clone());
+    ui.ctx().data_mut(|data| data.insert_temp(key, Selection { fill: current, stop: out.selected }));
+    if sample_target(app).is_some() {
+        crate::canvas::cursor_policy::gradient_stop_hover_cursor(ui, canvas);
+    }
     if let Some(requested) = &out.color_requested {
         edit_canvas_stop_color(app, layer.id, requested.index);
     }
@@ -132,6 +189,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
             if let Err(error) = app.run(cmds::SET, set_params(layer.id, after, gesture(event, out.picked, clicked))) {
                 app.ui.status = error;
                 app.ui.status_error = true;
+            } else if let Some(current) = app.session.active().and_then(|state| state.doc.layer(layer.id)).and_then(fill_of) {
+                ui.ctx().data_mut(|data| data.insert_temp(key, Selection { fill: current.clone(), stop: out.selected }));
             }
             None
         }
@@ -149,3 +208,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect) -> Option<(La
         }
     }
 }
+
+#[cfg(test)]
+#[path = "canvas_alt_stop_color_tests.rs"]
+mod canvas_alt_stop_color_tests;

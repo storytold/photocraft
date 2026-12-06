@@ -6,7 +6,7 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, Cursor, CursorIcon, GesturePhase, PointerButton};
 use craft::keymap::Mods;
-use craft::ui::canvas::{CanvasTool, ContextSource, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer};
+use craft::ui::canvas::{CanvasTool, ContextSource, ToolAccess, ToolAction, ToolContext, ToolHostResponse, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::primitives::{DataWidth, Draw, PaintShape};
 use craft::ui::style::DataColor;
 use egui::{Color32, Pos2};
@@ -58,8 +58,8 @@ impl GradientDraw {
 }
 
 /// The Gradient tool for one pass.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut GradientDraw, _host: CanvasHost) -> FamilyTool<'a> {
-    Box::new(GradientTool { scope, state })
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut GradientDraw, host: CanvasHost) -> FamilyTool<'a> {
+    Box::new(GradientTool { scope, state, host })
 }
 
 /// Ends the drag when the host reports its end. The tool clears it at release and cancel itself; this covers a gesture
@@ -94,6 +94,99 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut GradientDraw, response:
 struct GradientTool<'a> {
     scope: &'a ToolScope<'a>,
     state: &'a mut GradientDraw,
+    host: CanvasHost,
+}
+
+/// The stop sampling gesture is kept by canvas identity across the host's per-pass tool instances.
+fn sample_key(host: CanvasHost) -> egui::Id {
+    host.canvas_id().with("gradient-stop-sample")
+}
+
+fn pending(scope: &ToolScope<'_>, host: CanvasHost) -> bool {
+    scope.ctx().data(|data| data.get_temp::<super::live_overlay::SampleTarget>(sample_key(host)).is_some())
+}
+
+/// Uses the ordinary Alt stand-in registration, but gives a selected colour stop its own release-time edit.
+/// Shift+Alt and other modifier combinations retain the foreground/sampler route.
+pub(crate) fn alt_stop_tool<'a>(scope: &'a ToolScope<'a>, host: CanvasHost) -> Option<FamilyTool<'a>> {
+    let held = pending(scope, host);
+    let eligible = craft::ui::runtime::pointer::mods(scope.ctx()) == Mods::ALT
+        && scope.with_app(|app| app.session.active_index() == Some(host.idx) && super::live_overlay::sample_target(app).is_some());
+    (held || eligible).then(|| Box::new(StopSampler { scope, host }) as FamilyTool<'a>)
+}
+
+struct StopSampler<'a> {
+    scope: &'a ToolScope<'a>,
+    host: CanvasHost,
+}
+
+impl CanvasTool for StopSampler<'_> {
+    fn press(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) -> ToolAction {
+        let Some(target) =
+            self.scope.with_app(|app| (app.session.active_index() == Some(self.host.idx)).then(|| super::live_overlay::sample_target(app)).flatten())
+        else {
+            return ToolAction::Ignored;
+        };
+        self.scope.ctx().data_mut(|data| data.insert_temp(sample_key(self.host), target));
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let target = self.scope.ctx().data_mut(|data| {
+            let target = data.get_temp::<super::live_overlay::SampleTarget>(sample_key(self.host));
+            data.remove::<super::live_overlay::SampleTarget>(sample_key(self.host));
+            target
+        });
+        let (Some(target), Some(at)) = (target, doc_at(cx, pointer.pos)) else { return };
+        self.scope.with_app(|app| {
+            // Do not reinterpret a saved stop index after a layer, document or ramp change during the gesture.
+            let valid = super::live_overlay::sample_target(app).is_some_and(|current| {
+                current.document == target.document && current.layer == target.layer && current.fill == target.fill && current.index == target.index
+            });
+            if !valid {
+                return;
+            }
+            let Some(rgb) = crate::canvas::sampling::composite_color(app, f64::from(at[0]), f64::from(at[1])) else { return };
+            let Some(alpha) = super::stops::of_fill(&target.fill).color.get(target.index).map(|stop| stop.color.a) else { return };
+            // Evicting the oldest row at the history limit keeps its length, but a new step has a new id.
+            let before = app.session.active().and_then(|state| state.history.row_id(state.history.past_len()));
+            let result =
+                app.run(cmds::STOP, json!({"layer": target.layer.0, "action": "color", "index": target.index, "color": [rgb[0], rgb[1], rgb[2], alpha]}));
+            if result.is_ok() {
+                if let Some(state) = app.session.active_mut().filter(|state| state.doc.id.0 == target.document)
+                    && before.is_some_and(|before| state.history.row_id(state.history.past_len()) != Some(before))
+                {
+                    state.history.set_current_label("Change gradient stop color");
+                }
+                super::live_overlay::sampled(app, &target);
+            }
+            report(app, result);
+        });
+    }
+
+    fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        self.scope.ctx().data_mut(|data| data.remove::<super::live_overlay::SampleTarget>(sample_key(self.host)));
+    }
+
+    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        crate::canvas::cursor_policy::gradient_stop_cursor(cx.precise())
+    }
+
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        button == PointerButton::Primary && mods == Mods::ALT
+    }
+
+    fn autoscrolls(&self) -> bool {
+        false
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the gradient.fill.stop command")
+    }
 }
 
 /// The document point under screen position `pos`.
@@ -235,6 +328,25 @@ impl CanvasTool for GradientTool<'_> {
         for end in [a, b] {
             draw.data_fill(&PaintShape::Circle(end, 3.0), DataColor::new(Color32::WHITE));
         }
+    }
+
+    fn regions(&self) -> Vec<ToolRegion> {
+        let sampling = pending(self.scope, self.host)
+            || (craft::ui::runtime::pointer::mods(self.scope.ctx()) == Mods::ALT
+                && self.scope.with_app(|app| app.session.active_index() == Some(self.host.idx) && super::live_overlay::sample_target(app).is_some()));
+        if !sampling {
+            return Vec::new();
+        }
+        self.scope.with_app(|app| {
+            app.session
+                .active()
+                .map(|state| {
+                    let (w, h) = (f64::from(state.doc.size.width), f64::from(state.doc.size.height));
+                    // The host's established tool-region routing keeps even a stop/handle press on the image from moving it.
+                    vec![ToolRegion::polygon(vec![Point::ZERO, Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)])]
+                })
+                .unwrap_or_default()
+        })
     }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {

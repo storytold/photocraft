@@ -129,6 +129,48 @@ pub(crate) fn path_selection_cursor(app: &PhotocraftApp, mods: Mods, at: Option<
     Cursor::Painted(PaintedCursor::arrow(!over))
 }
 
+/// The selected live gradient stop's Alt sampler uses the standard pipette hotspot, with the normal precise override.
+pub(crate) fn gradient_stop_cursor(precise: bool) -> Cursor {
+    if precise {
+        return PaintedCursor::Crosshair.into();
+    }
+    PaintedCursor::tool(craft::behavior::IconId::new("eyedropper"), egui::vec2(2.0, 22.0), None).into()
+}
+
+/// A selected stop's Alt cursor also covers its overlay part, which otherwise wins over the tool cursor.
+/// The caller has positively identified the active document's primary live-gradient canvas.
+pub(crate) fn gradient_stop_hover_cursor(ui: &egui::Ui, bounds: photocraft_geom::Rect) {
+    use craft::behavior::CursorPriority;
+    use craft::ui::canvas::canvas_space;
+    use craft::ui::runtime::{cursor, env::Env, pointer};
+
+    if pointer::mods(ui.ctx()) != Mods::ALT {
+        return;
+    }
+    let env = Env::of(ui);
+    let Some(space) = canvas_space(&env.view()) else { return };
+    // Space keeps the normal momentary Hand/Zoom cursor, even over a stop.
+    if space.space_held() {
+        return;
+    }
+    let Some(at) = ui
+        .input(|input| input.pointer.hover_pos())
+        .filter(|at| space.view.rect.contains(*at) && ui.ctx().layer_id_at(*at).is_none_or(|layer| layer == ui.layer_id()))
+    else {
+        return;
+    };
+    let doc = space.view.to_doc(at);
+    if (f64::from(bounds.x0)..f64::from(bounds.x1)).contains(&doc.x) && (f64::from(bounds.y0)..f64::from(bounds.y1)).contains(&doc.y) {
+        // Same part priority, requested after the overlay: a live drag still has its higher Drag priority.
+        cursor::request_within(
+            ui.ctx(),
+            gradient_stop_cursor(space.precise()),
+            CursorPriority::Part,
+            cursor::CursorRegion::new(ui.layer_id(), space.view.rect),
+        );
+    }
+}
+
 /// Tools on which holding ⌥ (Alt) switches to the Eyedropper: a click or drag sets the
 /// foreground colour, as with the Eyedropper itself (#417, the Background Eraser #11906, the Color
 /// Replacement tool #11914).
