@@ -1,5 +1,5 @@
 //! Styled Copy/Cut while editing type keeps character runs for a later paste (#18251).
-use craft::text::ui::editor::{EditKind, TextEditorHost};
+use craft::text::ui::editor::{EditKind, TextEditorHost, TextSelection};
 use photocraft_doc::{LayerContent, LayerId};
 use serde_json::json;
 
@@ -121,44 +121,74 @@ fn copy_renames_the_open_type_edit_history_step() {
     assert_eq!(app.ui.styled_text_clipboard.clone().expect("stored").text, "Ab");
 }
 
-/// Plain text that does not match the stored copy takes the caret's style, as today.
+/// Plain text that does not match the stored copy takes the caret's style, not the copy's. The copy (blue, 24 pt) and
+/// the layer pasted into (red, 48 pt) differ, and the texts have the same length, so only the mismatch check can tell
+/// the two styles apart.
 #[test]
 fn paste_of_other_text_uses_caret_style() {
     let mut app = app();
-    let id = app
-        .run(
-            "type.create",
-            json!({
-                "text": "World",
-                "font": "Inter",
-                "size": 24,
-                "color": "#0000ff",
-                "x": 20,
-                "y": 80,
-            }),
-        )
-        .unwrap()["layer"]
-        .as_u64()
-        .unwrap();
-    begin_edit(&mut app, LayerId(id));
+    let source =
+        app.run("type.create", json!({"text": "World", "font": "Inter", "size": 24, "color": "#0000ff", "x": 20, "y": 80})).unwrap()["layer"].as_u64().unwrap();
+    let target =
+        app.run("type.create", json!({"text": "Base", "font": "Inter", "size": 48, "color": "#ff0000", "x": 20, "y": 140})).unwrap()["layer"].as_u64().unwrap();
+    begin_edit(&mut app, LayerId(source));
     if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (0, 5);
     }
     super::remember_current_selection(&mut app);
+    assert!(app.ui.styled_text_clipboard.is_some(), "the copy is stored");
+
+    begin_edit(&mut app, LayerId(target));
     if let Some(ed) = app.ui.text_edit.as_mut() {
-        (ed.anchor, ed.caret) = (5, 5);
+        (ed.anchor, ed.caret) = (4, 4);
     }
-    assert!(LayerHost::new(&mut app, LayerId(id)).replace(5..5, "Other", EditKind::Pasted).is_some());
-    let t = text_of(&app, LayerId(id));
-    assert_eq!(t.text, "WorldOther");
+    assert!(LayerHost::new(&mut app, LayerId(target)).replace(4..4, "Other", EditKind::Pasted).is_some());
+    let t = text_of(&app, LayerId(target));
+    assert_eq!(t.text, "BaseOther");
     let styles: Vec<_> = t.char_runs().into_iter().map(|r| (r.len, r.style.size_pt, r.style.color.to_rgba8())).collect();
-    assert!(styles.iter().all(|(_, size, color)| *size == 24.0 && color[..3] == [0, 0, 255]), "one caret style: {styles:?}");
+    assert!(styles.iter().all(|(_, size, color)| *size == 48.0 && color[..3] == [255, 0, 0]), "one caret style, none of the copy's: {styles:?}");
     assert_eq!(undo_label(&app).as_deref(), Some("Paste Text"));
 }
 
-/// Cut stores the same styled runs as Copy.
+/// Cut goes through the editor's own path (the host's copy, then deleting the selection) and the pasted text still
+/// takes the cut text's runs: the deletion must not drop or overwrite what the copy stored.
 #[test]
-fn cut_stores_character_runs_for_paste() {
+fn cut_removes_the_text_and_keeps_its_character_runs_for_paste() {
+    let mut app = app();
+    let source = app
+        .run("type.create", json!({"text": "Hi there", "font": "Inter", "size": 36, "color": "#00ff00", "underline": true, "x": 20, "y": 80}))
+        .unwrap()["layer"]
+        .as_u64()
+        .unwrap();
+    let target =
+        app.run("type.create", json!({"text": "Base", "font": "Inter", "size": 24, "color": "#0000ff", "x": 20, "y": 140})).unwrap()["layer"].as_u64().unwrap();
+
+    begin_edit(&mut app, LayerId(source));
+    {
+        let mut host = LayerHost::new(&mut app, LayerId(source));
+        assert!(host.copy_html(TextSelection::new(0, 2)).is_none(), "no HTML flavour, only the side channel");
+        assert!(host.replace(0..2, "", EditKind::Deleted).is_some());
+    }
+    assert_eq!(text_of(&app, LayerId(source)).text, " there", "the cut text is gone from its layer");
+    let clip = app.ui.styled_text_clipboard.clone().expect("the cut keeps the styled copy");
+    assert_eq!(clip.text, "Hi");
+
+    begin_edit(&mut app, LayerId(target));
+    if let Some(ed) = app.ui.text_edit.as_mut() {
+        (ed.anchor, ed.caret) = (4, 4);
+    }
+    assert!(LayerHost::new(&mut app, LayerId(target)).replace(4..4, "Hi", EditKind::Pasted).is_some());
+    let t = text_of(&app, LayerId(target));
+    assert_eq!(t.text, "BaseHi");
+    let pasted = t.char_runs().into_iter().map(|r| r.style).find(|s| s.size_pt == 36.0).expect("the pasted text keeps the cut text's size");
+    assert_eq!(pasted.color.to_rgba8()[..3], [0, 255, 0]);
+    assert!(pasted.underline);
+}
+
+/// Copy stores the underline, size and colour of a whole-layer selection (what the first cut test checked; the cut
+/// itself is in the next test).
+#[test]
+fn copy_stores_character_runs_of_a_whole_layer() {
     let mut app = app();
     let id = app
         .run(
@@ -181,7 +211,7 @@ fn cut_stores_character_runs_for_paste() {
         (ed.anchor, ed.caret) = (0, 2);
     }
     super::remember_current_selection(&mut app);
-    let clip = app.ui.styled_text_clipboard.clone().expect("styled cut stored");
+    let clip = app.ui.styled_text_clipboard.clone().expect("styled copy stored");
     assert_eq!(clip.text, "Hi");
     assert_eq!(clip.runs[0].1.size_pt, 36.0);
     assert!(clip.runs[0].1.underline);
