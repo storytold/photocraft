@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
 use serde_json::{Value, json};
 
@@ -91,6 +91,13 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     }
 }
 
+/// Whether the dialog is open: the window's drop target asks every pass, as a drop while it is
+/// belongs in the Source Files list — and only a target that knows opts into taking files under
+/// the dialog's modal layer.
+pub(crate) fn is_open(app: &PhotocraftApp) -> bool {
+    app.framework.dialogs.open_dialogs().iter().any(|d| d.key.as_deref() == Some(COMMAND))
+}
+
 /// Files dropped on the window while PDF Presentation is open join its Source Files list
 /// instead of opening or placing, as a drop on the dialog means: the dialog is what the files
 /// are for. Reads the list, appends the paths it does not hold yet and writes it back; folders
@@ -100,14 +107,24 @@ pub(crate) fn feed_dropped(app: &mut PhotocraftApp, ctx: &egui::Context, files: 
     let Some(open) = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(COMMAND)) else {
         return false;
     };
-    let mut merged: Vec<String> = open
-        .fields
-        .as_ref()
-        .and_then(|fields| fields.get("files")?.get("files")?.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect();
+    // The list reads through the dialog's typed fields: `json_fields` serializes a files row as the
+    // bare array it holds, not the (files, folder, useFolder) shape the picker's write takes.
+    let mut merged: Vec<String> = app
+        .framework
+        .dialogs
+        .get_by_id::<HostedParamDialog>(open.id)
+        .and_then(|dialog| {
+            dialog.fields().list("files").map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| match v {
+                        FieldValue::Text(path) => Some(path.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
     let mut folders = 0usize;
     for file in files {
         let Some(path) = file.path.as_deref().filter(|path| path.is_absolute()) else { continue };
