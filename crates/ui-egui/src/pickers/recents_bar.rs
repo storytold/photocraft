@@ -15,8 +15,11 @@ pub(crate) struct Options {
 }
 
 impl Options {
-    pub(crate) fn for_panel(panel: &str) -> Self {
-        Self { allow_arranging: panel != "swatches" }
+    pub(crate) fn for_panel(_panel: &str) -> Self {
+        // Recent picks are history, not a second ordering surface. Keep their drag gesture
+        // available for applying assets outside the strip, but never show an insertion marker
+        // or persist a reordered history from an in-strip drag.
+        Self { allow_arranging: false }
     }
 }
 
@@ -250,9 +253,10 @@ mod tests {
     }
 
     #[test]
-    fn swatches_disable_drag_snapping_and_insertion_indicator() {
-        assert_eq!(super::Options::for_panel("swatches"), super::Options { allow_arranging: false });
-        assert_eq!(super::Options::for_panel("gradients"), super::Options { allow_arranging: true });
+    fn every_picker_uses_non_arrangeable_recent_history() {
+        for panel in ["styles", "gradients", "swatches", "patterns", "shapes", "brushes", "brush-picker"] {
+            assert_eq!(super::Options::for_panel(panel), super::Options { allow_arranging: false }, "{panel}");
+        }
     }
 
     #[test]
