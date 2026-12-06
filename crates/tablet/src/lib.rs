@@ -54,13 +54,15 @@ pub struct Sample {
     pub tilt_x: f32,
     pub tilt_y: f32,
     pub rotation: f32,
+    /// Confirmed rotation reading, known absence, or unknown producer availability.
+    pub rotation_available: Option<bool>,
     /// The eraser end of the pen is in use.
     pub eraser: bool,
 }
 
 impl Default for Sample {
     fn default() -> Self {
-        Self { pressure: 1.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, eraser: false }
+        Self { pressure: 1.0, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, rotation_available: None, eraser: false }
     }
 }
 
@@ -76,6 +78,7 @@ impl Sample {
             tilt_y: f(self.tilt_y, -90.0, 90.0, 0.0),
             // `rem_euclid` can round up to exactly 360 for tiny negative inputs.
             rotation: if rotation >= 360.0 { 0.0 } else { rotation },
+            rotation_available: if self.rotation.is_finite() { self.rotation_available } else { Some(false) },
             eraser: self.eraser,
         }
     }
@@ -125,10 +128,12 @@ mod tests {
 
     #[test]
     fn sanitized_clamps_and_replaces_non_finite() {
-        let s = Sample { pressure: 1.7, tilt_x: -120.0, tilt_y: f32::NAN, rotation: -90.0, eraser: true }.sanitized();
-        assert_eq!(s, Sample { pressure: 1.0, tilt_x: -90.0, tilt_y: 0.0, rotation: 270.0, eraser: true });
-        let s = Sample { pressure: f32::NAN, tilt_x: f32::INFINITY, tilt_y: f32::NEG_INFINITY, rotation: f32::INFINITY, eraser: false }.sanitized();
-        assert_eq!(s, Sample::default());
+        let s = Sample { rotation_available: None, pressure: 1.7, tilt_x: -120.0, tilt_y: f32::NAN, rotation: -90.0, eraser: true }.sanitized();
+        assert_eq!(s, Sample { rotation_available: None, pressure: 1.0, tilt_x: -90.0, tilt_y: 0.0, rotation: 270.0, eraser: true });
+        let s =
+            Sample { rotation_available: None, pressure: f32::NAN, tilt_x: f32::INFINITY, tilt_y: f32::NEG_INFINITY, rotation: f32::INFINITY, eraser: false }
+                .sanitized();
+        assert_eq!(s, Sample { rotation_available: Some(false), ..Sample::default() });
         let s = Sample { pressure: -0.5, rotation: -1e-9, ..Default::default() }.sanitized();
         assert_eq!((s.pressure, s.rotation), (0.0, 0.0));
         assert!(Sample { rotation: 725.0, ..Default::default() }.sanitized().rotation == 5.0);

@@ -90,6 +90,9 @@ fn lerp_pt(a: &StrokePoint, b: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: a.tilt_x + (b.tilt_x - a.tilt_x) * ff,
         tilt_y: a.tilt_y + (b.tilt_y - a.tilt_y) * ff,
         rotation: a.rotation + (b.rotation - a.rotation) * ff,
+        // Resolve legacy presence from the original endpoint, before numeric interpolation
+        // can turn an unknown zero into a nonzero residue.
+        rotation_present: Some(if f <= 0.0 { a.rotation_present.unwrap_or(a.rotation != 0.0) } else { b.rotation_present.unwrap_or(b.rotation != 0.0) }),
         wheel: a.wheel + (b.wheel - a.wheel) * ff,
         time: a.time + (b.time - a.time) * f,
     }
@@ -116,6 +119,8 @@ fn pull(brush: &StrokePoint, p: &StrokePoint, f: f64) -> StrokePoint {
         tilt_x: brush.tilt_x + (p.tilt_x - brush.tilt_x) * ff,
         tilt_y: brush.tilt_y + (p.tilt_y - brush.tilt_y) * ff,
         rotation: (brush.rotation + dr * ff).rem_euclid(360.0),
+        // Availability belongs to this pointer, not the smoother's retained brush state.
+        rotation_present: Some(p.rotation_present.unwrap_or(p.rotation != 0.0)),
         wheel: brush.wheel + (p.wheel - brush.wheel) * ff,
         time: p.time,
     }
@@ -644,6 +649,16 @@ fn scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
     v.max(min)
 }
 
+/// Mixer Wetness and Mix keep the configured amount when no rotation sample exists. Keep this
+/// fallback at those two controls: opacity, flow and other dynamics have independent rules.
+fn mixer_scalar(d: &Dynamic, s: &StepInput, r: f32) -> f32 {
+    if d.control == Control::Rotation && !s.point.rotation_present.unwrap_or(s.point.rotation != 0.0) {
+        scalar(&Dynamic { control: Control::Off, ..*d }, s, r)
+    } else {
+        scalar(d, s, r)
+    }
+}
+
 fn rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
     let mx = c[0].max(c[1]).max(c[2]);
     let mn = c[0].min(c[1]).min(c[2]);
@@ -847,7 +862,7 @@ impl DabBuilder {
                 };
                 flow *= scalar(&tr.flow, s, r(stream::FLOW));
             }
-            let (wet, mix) = if tr.enabled { (scalar(&tr.wetness, s, r(stream::WET)), scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
+            let (wet, mix) = if tr.enabled { (mixer_scalar(&tr.wetness, s, r(stream::WET)), mixer_scalar(&tr.mix, s, r(stream::MIX))) } else { (1.0, 1.0) };
             if b.pressure_opacity {
                 opacity *= s.point.pressure.clamp(0.0, 1.0);
             }
@@ -986,6 +1001,7 @@ pub fn apply_pose(b: &BrushSettings, mut p: StrokePoint) -> StrokePoint {
         }
         if pose.override_rotation {
             p.rotation = pose.rotation;
+            p.rotation_present = Some(true);
         }
         if pose.override_pressure || !p.pressure_present {
             p.pressure = pose.pressure;
@@ -1373,3 +1389,25 @@ mod smoothing_long_stroke_lag_tests;
 #[cfg(test)]
 #[path = "pen_tilt_angle_tests.rs"]
 mod pen_tilt_angle_tests;
+
+#[cfg(test)]
+mod rotation_presence_interpolation_tests {
+    use super::*;
+
+    #[test]
+    fn incoming_rotation_presence_is_resolved_before_interpolation() {
+        let previous = StrokePoint { rotation: 90.0, rotation_present: Some(true), ..Default::default() };
+        for (rotation, rotation_present, expected) in [(0.0, None, false), (90.0, None, true), (90.0, Some(false), false), (0.0, Some(true), true)] {
+            let input = StrokePoint { rotation, rotation_present, ..Default::default() };
+            for point in [pull(&previous, &input, 0.5), lerp_pt(&previous, &input, 0.5)] {
+                assert_eq!(point.rotation, (90.0 + rotation) * 0.5, "numeric rotation is unchanged for other controls");
+                assert_eq!(point.rotation_present.unwrap_or(point.rotation != 0.0), expected, "presence belongs to the original input");
+            }
+        }
+        let unknown_zero = StrokePoint { rotation: 0.0, rotation_present: None, ..Default::default() };
+        for (f, expected) in [(0.0, false), (1.0, true)] {
+            let point = lerp_pt(&unknown_zero, &previous, f);
+            assert_eq!(point.rotation_present.unwrap_or(point.rotation != 0.0), expected, "interpolation endpoints keep their own presence");
+        }
+    }
+}

@@ -88,7 +88,8 @@ fn read(e: &NSEvent) -> RawEvent {
         (0.0, (0.0, 0.0), 0.0)
     };
     let (device, entering) = if proximity { (e.pointingDeviceType().0, e.isEnteringProximity()) } else { (0, false) };
-    RawEvent { kind, subtype, pressure, tilt, rotation, device, entering }
+    let device_id = if point || proximity { e.deviceID() } else { 0 };
+    RawEvent { kind, subtype, pressure, tilt, rotation, device_id, device, entering }
 }
 
 fn is_mouse(kind: usize) -> bool {

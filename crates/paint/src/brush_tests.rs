@@ -1126,7 +1126,18 @@ fn catch_up_on_stroke_end_finishes_the_pose_of_a_still_pen() {
 
 #[test]
 fn pose_axes_override_only_the_selected_stylus_components() {
-    let input = StrokePoint { x: 20.0, y: 30.0, pressure: 0.71, pressure_present: true, tilt_x: 13.0, tilt_y: -27.0, rotation: 67.0, wheel: 0.24, time: 73.0 };
+    let input = StrokePoint {
+        x: 20.0,
+        y: 30.0,
+        pressure: 0.71,
+        pressure_present: true,
+        tilt_x: 13.0,
+        tilt_y: -27.0,
+        rotation: 67.0,
+        rotation_present: Some(true),
+        wheel: 0.24,
+        time: 73.0,
+    };
     for enabled in [false, true] {
         for (x, y) in [(false, false), (true, false), (false, true), (true, true)] {
             let b: BrushSettings = serde_json::from_value(serde_json::json!({"pose": {
@@ -1201,6 +1212,7 @@ fn pose_axes_legacy_combined_override_and_existing_rotation_pressure_are_preserv
                 tilt_y: if enabled && legacy { -18.0 } else { input.tilt_y },
                 pressure: if enabled { 0.4 } else { input.pressure },
                 rotation: if enabled { 120.0 } else { input.rotation },
+                rotation_present: if enabled { Some(true) } else { input.rotation_present },
                 ..input
             };
             assert_eq!(crate::dynamics::apply_pose(&b, input), expected);

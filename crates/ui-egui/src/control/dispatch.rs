@@ -1245,7 +1245,7 @@ struct PointerStep {
     y: f64,
     pressure: f32,
     tilt: [f32; 2],
-    rotation: f32,
+    rotation: Option<f32>,
 }
 
 struct ParsedPointer {
@@ -1355,9 +1355,8 @@ fn tool_mods(m: egui::Modifiers) -> Mods {
 /// The tool host's input for one step: the document point on the canvas's screen, with the pen's reading.
 fn tool_input(view: &CanvasView, step: &PointerStep, button: PointerButton, mods: Mods) -> ToolInput {
     let at = view.to_screen(Point::new(step.x, step.y));
-    let mut sample = PointerSample::new(step.pressure);
+    let mut sample = PointerSample::new(step.pressure).with_rotation(step.rotation.map(f32::to_radians));
     sample.tilt = step.tilt.map(f32::to_radians);
-    sample.rotation = step.rotation.to_radians();
     match step.kind {
         PointerKind::Down => ToolInput::down(button, at).mods(mods).sample(sample),
         PointerKind::Move => ToolInput::moved(at).mods(mods).sample(sample),
@@ -1394,8 +1393,27 @@ fn parse_pointer_event(i: usize, e: &Value) -> std::result::Result<PointerStep, 
     };
     let degrees = |k: &str, range| num(k, Some(range)).map(|v| v.map_or(0.0, |v| v as f32));
     let tilt = [degrees("tiltX", (-90.0, 90.0))?, degrees("tiltY", (-90.0, 90.0))?];
-    let rotation = degrees("rotation", (0.0, 360.0))?;
+    let rotation = num("rotation", Some((0.0, 360.0)))?.map(|value| value as f32);
     Ok(PointerStep { kind, x, y, pressure, tilt, rotation })
+}
+
+#[cfg(test)]
+mod pointer_rotation_tests {
+    use super::*;
+
+    #[test]
+    fn simulated_pointer_distinguishes_omitted_rotation_from_explicit_zero() {
+        let view = CanvasView::new(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0)), Point::ZERO, 1.0);
+        for (event, expected) in [(json!({"pressure": 0.6}), Some(false)), (json!({"pressure": 0.6, "rotation": 0}), Some(true))] {
+            let step = parse_pointer_event(0, &event).unwrap();
+            let ToolInput::Move { sample: Some(sample), .. } = tool_input(&view, &step, PointerButton::Primary, Mods::NONE) else {
+                panic!("expected a simulated pointer move");
+            };
+            assert_eq!(sample.rotation, 0.0);
+            assert_eq!(sample.rotation_available, expected);
+            assert_eq!(sample.pressure, 0.6);
+        }
+    }
 }
 
 // ---- the application: open, save, quit ----

@@ -222,6 +222,7 @@ fn sample(packet: &PenPacket, pressure: &wintab::Axis, orientation: &[wintab::Ax
     let in_plane_y = -(elevation.cos() * azimuth.cos());
     let height = elevation.sin();
     Sample {
+        rotation_available: Some(true),
         pressure: pressure.normalize(packet.normal_pressure as i32),
         tilt_x: in_plane_x.atan2(height).to_degrees(),
         tilt_y: in_plane_y.atan2(height).to_degrees(),
@@ -233,8 +234,15 @@ fn sample(packet: &PenPacket, pressure: &wintab::Axis, orientation: &[wintab::Ax
 
 /// One packet from a device without orientation axes: pressure and the eraser end, neutral tilt.
 fn sample_pressure(packet: &PressurePacket, pressure: &wintab::Axis) -> Sample {
-    Sample { pressure: pressure.normalize(packet.normal_pressure as i32), tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, eraser: packet.status.inverted() }
-        .sanitized()
+    Sample {
+        rotation_available: Some(false),
+        pressure: pressure.normalize(packet.normal_pressure as i32),
+        tilt_x: 0.0,
+        tilt_y: 0.0,
+        rotation: 0.0,
+        eraser: packet.status.inverted(),
+    }
+    .sanitized()
 }
 
 #[cfg(test)]
@@ -270,6 +278,7 @@ mod tests {
         assert!((s.pressure - 0.5).abs() < 0.01, "{}", s.pressure);
         let s = sample(&packet(0), &pressure_axis(), &axes);
         assert_eq!(s.pressure, 0.0);
+        assert_eq!(s.rotation_available, Some(true));
     }
 
     /// The inverted status bit is the eraser end.
@@ -298,6 +307,7 @@ mod tests {
         let s = sample_pressure(&pressure_packet(16384), &pressure_axis());
         assert!((s.pressure - 0.5).abs() < 0.01, "{}", s.pressure);
         assert_eq!((s.tilt_x, s.tilt_y, s.rotation), (0.0, 0.0, 0.0));
+        assert_eq!(s.rotation_available, Some(false));
         let inverted = PressurePacket { status: wintab::Status(wintab::sys::TPS_INVERT), ..pressure_packet(0) };
         assert!(sample_pressure(&inverted, &pressure_axis()).eraser);
     }

@@ -157,21 +157,38 @@ pub fn start() {
 fn listen_pen(target: &web_sys::HtmlCanvasElement, feed: photocraft_ui_egui::stylus::StylusFeed) {
     use photocraft_ui_egui::stylus::PenSample;
     use wasm_bindgen::closure::Closure;
+    let rotation_state = Rc::new(Cell::new(crate::pen_rotation::RotationTracker::default()));
     for kind in ["pointerdown", "pointermove", "pointerup", "pointercancel", "pointerleave"] {
         let feed = feed.clone();
+        let rotation_state = rotation_state.clone();
         let cb = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
             let ty = e.type_();
             if ty == "pointerup" && e.pointer_type() == "pen" {
+                let mut tracker = rotation_state.get();
+                tracker.clear();
+                rotation_state.set(tracker);
                 return;
             }
             let pen = e.pointer_type() == "pen" && e.buttons() != 0 && ty != "pointercancel" && ty != "pointerleave";
+            // The spec requires unsupported twist to be zero. Only a valid nonzero report
+            // establishes the current pointer; retain later zero readings until it leaves/ends.
+            let rotation = e.twist() as f32;
+            let mut tracker = rotation_state.get();
+            let rotation_available = if e.pointer_type() == "pen" && ty != "pointercancel" && ty != "pointerleave" {
+                tracker.observe(e.pointer_id(), e.twist())
+            } else {
+                tracker.clear();
+                None
+            };
+            rotation_state.set(tracker);
             // W3C Pointer Events: `buttons` bit 5 (32) is the pen's eraser.
             let eraser = e.buttons() & 32 != 0;
             feed.set(pen.then(|| PenSample {
+                rotation_available,
                 pressure: e.pressure(),
                 tilt_x: e.tilt_x() as f32,
                 tilt_y: e.tilt_y() as f32,
-                rotation: e.twist() as f32,
+                rotation,
                 eraser,
             }));
         });

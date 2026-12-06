@@ -295,6 +295,7 @@ impl LiveMixer {
                             tilt_x: start.tilt_x + (point.tilt_x - start.tilt_x) * ff,
                             tilt_y: start.tilt_y + (point.tilt_y - start.tilt_y) * ff,
                             rotation: start.rotation + (point.rotation - start.rotation) * ff,
+                            rotation_present: point.rotation_present,
                             wheel: start.wheel + (point.wheel - start.wheel) * ff,
                             time: start.time + (point.time - start.time) * f,
                         }

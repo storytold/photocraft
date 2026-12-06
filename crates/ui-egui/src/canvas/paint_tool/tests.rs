@@ -383,7 +383,7 @@ fn live_stroke_uses_pen_tilt_and_redraws_partially() {
     app.run("tools.setBrush", json!({ "brush": tilt })).unwrap();
     app.ui.tool = Tool::Brush;
     let mut seen = composite_revision(&mut app, &ctx, 0, None);
-    app.stylus.feed.set(Some(crate::stylus::PenSample { pressure: 1.0, tilt_x: 60.0, tilt_y: 0.0, rotation: 0.0, eraser: false }));
+    app.stylus.feed.set(Some(crate::stylus::PenSample { rotation_available: None, pressure: 1.0, tilt_x: 60.0, tilt_y: 0.0, rotation: 0.0, eraser: false }));
     tool_event(&mut app, ToolEvent::Down { x: 100.0, y: 45.0, pressure: 1.0 }, M);
     for x in [300.0, 600.0, 900.0] {
         tool_event(&mut app, ToolEvent::Move { x, y: 45.0, pressure: 1.0 }, M);

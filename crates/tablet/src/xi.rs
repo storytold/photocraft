@@ -180,13 +180,14 @@ impl State {
                     AxisKind::Rotation => 3,
                 };
                 if let Some(s) = last.get_mut(slot) {
-                    *s = Some(a.map(v));
+                    *s = if a.kind == AxisKind::Rotation && !v.is_finite() { None } else { Some(a.map(v)) };
                 }
             }
         }
         let [pressure, tilt_x, tilt_y, rotation] = *last;
         Update::Set(Some(
             Sample {
+                rotation_available: Some(rotation.is_some()),
                 pressure: pressure.unwrap_or(0.0),
                 tilt_x: tilt_x.unwrap_or(0.0),
                 tilt_y: tilt_y.unwrap_or(0.0),
@@ -407,5 +408,28 @@ mod tests {
     fn fixed_point() {
         assert_eq!(fp3232(3, 1 << 31), 3.5);
         assert_eq!(fp3232(-2, 0), -2.0);
+    }
+}
+
+#[cfg(test)]
+mod rotation_availability_tests {
+    use super::*;
+    fn sample(update: Update) -> Sample {
+        let Update::Set(Some(sample)) = update else { panic!("pen") };
+        sample
+    }
+    #[test]
+    fn rotation_requires_a_reported_axis_and_keeps_a_valid_zero_between_packets() {
+        let pressure = (2, "Abs Pressure".into(), 0.0, 1.0);
+        let mut st = State::default();
+        st.set_devices([Device::new(1, "Pen", [pressure.clone()])]);
+        assert_eq!(sample(st.handle(1, [(2, 0.5)])).rotation_available, Some(false));
+        st.set_devices([Device::new(1, "Pen", [pressure.clone(), (3, "Abs Rotary Z".into(), 0.0, 360.0)])]);
+        assert_eq!(sample(st.handle(1, [(3, 0.0)])).rotation_available, Some(true));
+        let unchanged = sample(st.handle(1, [(2, 0.8)]));
+        assert_eq!((unchanged.rotation, unchanged.rotation_available), (0.0, Some(true)));
+        assert_eq!(sample(st.handle(1, [(3, f64::NAN)])).rotation_available, Some(false));
+        st.set_devices([Device::new(1, "Pen", [pressure])]);
+        assert_eq!(sample(st.handle(1, [])).rotation_available, Some(false));
     }
 }
