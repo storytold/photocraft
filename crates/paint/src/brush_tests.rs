@@ -498,16 +498,20 @@ fn tilt_direction_and_rotation_drive_angle() {
     q.rotation = 30.0;
     let d = dabs_of(&mk(Control::Rotation), &[q, StrokePoint { x: 20.0, ..q }]);
     assert!((d[0].angle.to_degrees() - 30.0).abs() < 1e-3);
-    // Pen tilt on size: upright pen full size, flat pen minimum.
+}
+
+#[test]
+fn pen_tilt_on_size_grows_the_dab_as_the_pen_leans() {
+    // A pencil shades with its side: the upright pen is thin, a flat one broad (#16714).
     let b = BrushSettings {
-        shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenTilt), ..Default::default() },
+        shape_dynamics: ShapeDynamics { enabled: true, size: Dynamic { control: Control::PenTilt, minimum: 0.1, ..Default::default() }, ..Default::default() },
         size: 20.0,
         ..brush()
     };
-    let mut flat = StrokePoint::new(0.0, 0.0, 1.0);
-    flat.tilt_x = 90.0;
-    let d = dabs_of(&b, &[flat]);
-    assert!(d[0].radius <= 0.5 + 1e-6);
+    let radius = |tilt: f32| dabs_of(&b, &[StrokePoint { tilt_x: tilt, ..StrokePoint::new(0.0, 0.0, 1.0) }])[0].radius;
+    let (upright, leaning, flat) = (radius(0.0), radius(45.0), radius(90.0));
+    assert!(upright < leaning && leaning < flat, "{upright} < {leaning} < {flat}");
+    assert!((flat - 10.0).abs() < 1e-3, "a flat pen paints the full size, got radius {flat}");
 }
 
 #[test]
