@@ -113,8 +113,9 @@ pub fn refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
         return None;
     }
     let layer = crate::commands::layer_param(s, &params).ok()?;
-    // The Art History Brush's text was measured on a layer's pixels only.
-    let why = if id == "paint.artHistoryBrush" && target == Target::Pixels { ART_HISTORY_HIDDEN } else { HIDDEN };
+    // The Art History Brush's text covers a layer's pixels and its layer mask (#18337); alpha
+    // channels and the Quick Mask keep the shared text (not measured).
+    let why = if id == "paint.artHistoryBrush" && matches!(target, Target::Pixels | Target::Mask) { ART_HISTORY_HIDDEN } else { HIDDEN };
     (st.doc.layer(layer).is_some() && !shown(&st.doc, layer)).then_some(why)
 }
 

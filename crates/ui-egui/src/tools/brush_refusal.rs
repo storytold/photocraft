@@ -122,9 +122,13 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         return Some(tl!(why).to_owned());
     }
     let name = tool_name(app, tool)?;
-    // The Art History Brush's (#12638) and the Color Replacement tool's (#11924) hidden alerts were measured on a
-    // layer's pixels only: a hidden mask or channel target keeps the status bar.
-    if hidden && matches!(tool, Tool::ArtHistoryBrush | Tool::ColorReplacement) && !pixels_target(&crate::canvas::paint_target(app)) {
+    // The Color Replacement tool's hidden alert was measured on pixels only (#11924). The Art
+    // History Brush also alerts for a hidden layer's mask (#18337); alpha / Quick Mask stay status-bar.
+    let target = crate::canvas::paint_target(app);
+    if hidden && tool == Tool::ColorReplacement && !pixels_target(&target) {
+        return None;
+    }
+    if hidden && tool == Tool::ArtHistoryBrush && !pixels_target(&target) && !mask_target(&target) {
         return None;
     }
     // A group is the Healing Brush's no-source alert (#12109), hidden or not: it keeps today's
@@ -164,6 +168,11 @@ pub(crate) fn pixels_target(target: &serde_json::Value) -> bool {
     }
 }
 
+/// Whether `target` is the active layer's mask thumbnail (`"mask"`), not a filter mask or channel.
+pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
+    target.as_str() == Some("mask")
+}
+
 /// Whether the active layer is an adjustment layer whose content, not its mask, is the target:
 /// nothing names the mask (the Layers panel's mask thumbnail, ⌘\, mask view), and no alpha
 /// channel, Quick Mask or filter mask takes the paint instead.
@@ -179,14 +188,17 @@ fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
     matches!(crate::canvas::paint_target(app).as_str(), Some("mask" | "pixels"))
 }
 
-/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush on a locked layer mask.
+/// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush on a locked layer mask and the Art
+/// History Brush on a layer mask with Lock All (#18337).
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
     let layer = st.active_layer.and_then(|id| st.doc.layer(id))?;
-    if crate::canvas::paint_target(app) != json!("pixels") {
-        // Lock All protects the mask; pixel, transparency and position locks do not.
-        let brush_mask = tool == Tool::Brush && crate::canvas::paint_target(app) == json!("mask");
-        (brush_mask && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
+    let target = crate::canvas::paint_target(app);
+    if target != json!("pixels") {
+        // Lock All protects the mask; pixel, transparency and position locks do not (Lock Image Pixels with the Art
+        // History Brush's mask targeted was not measured).
+        let mask_tool = (tool == Tool::Brush && target == json!("mask")) || (tool == Tool::ArtHistoryBrush && mask_target(&target));
+        (mask_tool && st.doc.effective_locks(layer.id).all).then_some(LOCKED)
     } else if layer.is_group() {
         Some(GROUP)
     } else if locked(st.doc.effective_locks(layer.id), tool) {
