@@ -1,0 +1,109 @@
+//! #18338: the Type menu has one convert slot below Rasterize Type Layer whose label follows the
+//! active type layer; both engine convert ids stay for automation.
+
+use serde_json::json;
+
+use super::*;
+
+fn app(doc: bool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    if doc {
+        app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+        app.sync_views();
+    }
+    app
+}
+
+/// The Type menu rows around Rasterize / convert / Warp as (id, label, enabled).
+fn type_rows(app: &PhotocraftApp) -> Vec<(String, String, bool)> {
+    menu_rows(app).into_iter().filter(|r| r.path == ["Type"]).map(|r| (r.command.id, r.label, r.enabled)).collect()
+}
+
+fn convert_slot(app: &PhotocraftApp) -> (String, String, bool) {
+    type_rows(app).into_iter().find(|(id, _, _)| id == "type.convertTextShape").expect("Type convert slot")
+}
+
+#[test]
+fn one_slot_sits_directly_below_rasterize_with_no_separator() {
+    let a = app(true);
+    let rows = type_rows(&a);
+    let raster = rows.iter().position(|(id, _, _)| id == "type.rasterizeTypeLayer").expect("Rasterize");
+    let convert = rows.iter().position(|(id, _, _)| id == "type.convertTextShape").expect("convert slot");
+    assert_eq!(convert, raster + 1, "no separator between Rasterize and convert: {rows:?}");
+    assert!(!rows.iter().any(|(id, _, _)| id == "type.convertToParagraphText" || id == "type.convertToPointText"), "{rows:?}");
+}
+
+#[test]
+fn point_type_reads_convert_to_paragraph_and_runs_it() {
+    let mut a = app(true);
+    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+    let (id, label, enabled) = convert_slot(&a);
+    assert_eq!((id.as_str(), label.as_str(), enabled), ("type.convertTextShape", "Convert to Paragraph Text", true));
+    let ctx = a.ctx().clone();
+    invoke(&mut a, &ctx, "type.convertTextShape", json!({})).unwrap();
+    let st = a.session.active().unwrap();
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Text(ref t) if matches!(t.shape, photocraft_doc::text::TextShape::Box { .. })));
+}
+
+#[test]
+fn paragraph_type_reads_convert_to_point_and_runs_it() {
+    let mut a = app(true);
+    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+    a.run("type.convertToParagraphText", json!({})).unwrap();
+    let (id, label, enabled) = convert_slot(&a);
+    assert_eq!((id.as_str(), label.as_str(), enabled), ("type.convertTextShape", "Convert to Point Text", true));
+    let ctx = a.ctx().clone();
+    invoke(&mut a, &ctx, "type.convertTextShape", json!({})).unwrap();
+    let st = a.session.active().unwrap();
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Text(ref t) if matches!(t.shape, photocraft_doc::text::TextShape::Point)));
+}
+
+#[test]
+fn non_text_keeps_the_last_type_layers_label_greyed() {
+    let mut a = app(true);
+    a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+    a.run("type.convertToParagraphText", json!({})).unwrap();
+    assert_eq!(convert_slot(&a).1, "Convert to Point Text");
+    a.run("layer.new.layer", json!({})).unwrap();
+    let (id, label, enabled) = convert_slot(&a);
+    assert_eq!((id.as_str(), label.as_str(), enabled), ("type.convertTextShape", "Convert to Point Text", false));
+}
+
+#[test]
+fn no_document_reads_convert_to_paragraph_greyed() {
+    let a = app(false);
+    let (id, label, enabled) = convert_slot(&a);
+    assert_eq!((id.as_str(), label.as_str(), enabled), ("type.convertTextShape", "Convert to Paragraph Text", false));
+}
+
+#[test]
+fn the_keyboard_shortcuts_catalog_has_one_toggle_entry() {
+    let catalog: Vec<_> = crate::menu_catalog::CATALOG
+        .iter()
+        .filter(|c| matches!(c.3, "type.convertTextShape" | "type.convertToParagraphText" | "type.convertToPointText"))
+        .collect();
+    assert_eq!(catalog.len(), 1, "{catalog:?}");
+    assert_eq!(catalog[0].1, "Convert Point and Paragraph Text");
+    assert_eq!(catalog[0].3, "type.convertTextShape");
+    assert!(catalog[0].2.is_none());
+}
+
+/// The slot must re-enter the shared dispatch with the engine id, so a guard on that id (such as the Point Text
+/// overflow warning) applies to the menu row too; a direct `app.run` would skip it.
+#[test]
+fn the_slot_dispatches_the_engine_id_through_the_shared_path() {
+    for (setup_paragraph, engine) in [(false, "type.convertToParagraphText"), (true, "type.convertToPointText")] {
+        let mut a = app(true);
+        a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+        if setup_paragraph {
+            a.run("type.convertToParagraphText", json!({})).unwrap();
+        }
+        let ctx = a.ctx().clone();
+        super::invoke::DISPATCHED.with(|log| log.borrow_mut().clear());
+        invoke(&mut a, &ctx, "type.convertTextShape", json!({})).unwrap();
+        let log = super::invoke::DISPATCHED.with(|log| log.borrow().clone());
+        assert_eq!(log, ["type.convertTextShape", engine], "the slot did not re-enter the shared dispatch: {log:?}");
+    }
+}

@@ -43,9 +43,59 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     }
 }
 
+// Remembers whether the Type convert slot last offered "Convert to Paragraph Text" (point →
+// paragraph). Default true when no type layer has been active yet (#18338).
+thread_local! {
+    static TYPE_CONVERT_TO_PARAGRAPH: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// The Type menu convert slot's (label, enabled) and the engine command it should run.
+pub(crate) fn type_convert_slot(app: &PhotocraftApp) -> (String, bool) {
+    let (label, enabled) = type_convert_slot_state(app);
+    (label.to_string(), enabled)
+}
+
+/// Which convert command the Type menu slot runs now (`type.convertToParagraphText` or
+/// `type.convertToPointText`).
+pub(crate) fn type_convert_command(app: &PhotocraftApp) -> &'static str {
+    if type_convert_slot_state(app).0 == "Convert to Point Text" { "type.convertToPointText" } else { "type.convertToParagraphText" }
+}
+
+fn type_convert_slot_state(app: &PhotocraftApp) -> (&'static str, bool) {
+    use photocraft_doc::LayerContent;
+    use photocraft_doc::text::TextShape;
+    let Some(st) = app.session.active() else {
+        return ("Convert to Paragraph Text", false);
+    };
+    match st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content) {
+        Some(LayerContent::Text(t)) => match &t.shape {
+            TextShape::Point => {
+                TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.set(true));
+                ("Convert to Paragraph Text", true)
+            }
+            TextShape::Box { .. } => {
+                TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.set(false));
+                ("Convert to Point Text", true)
+            }
+            // Path / area type: greyed; keep the last label (not measured beyond that).
+            TextShape::Path { .. } | TextShape::Area { .. } => {
+                let to_paragraph = TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.get());
+                (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, false)
+            }
+        },
+        _ => {
+            let to_paragraph = TYPE_CONVERT_TO_PARAGRAPH.with(|c| c.get());
+            (if to_paragraph { "Convert to Paragraph Text" } else { "Convert to Point Text" }, false)
+        }
+    }
+}
+
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
     if crate::perspective_crop_ui::blocks_menu(app, id) {
         return false;
+    }
+    if id == "type.convertTextShape" {
+        return type_convert_slot_state(app).1;
     }
     // Shortcut-only: the tool host owns presses during a gesture.
     if id == "layer.selectUnderCursor" {
