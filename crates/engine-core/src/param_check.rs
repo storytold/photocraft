@@ -40,7 +40,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "image.adjustments.colorLookup",
     "image.adjustments.curves",
     "image.adjustments.equalize",
-    "image.adjustments.hdrToning",
     "image.adjustments.levels",
     "image.adjustments.replaceColor",
     "image.adjustments.selectiveColor",
