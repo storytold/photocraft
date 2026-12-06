@@ -107,11 +107,17 @@ fn sanitize(key: &str) -> String {
 impl Autosaver {
     /// `key` identifies the document across autosaves (e.g. its DocId).
     pub fn new(recovery_dir: impl Into<PathBuf>, key: &str) -> Self {
-        let mut writer = PcraftWriter::new();
-        Self::with_writer(recovery_dir, key, Box::new(move |job, bundle| writer.save_dir(&job.snapshot, bundle, &job.opts)))
+        Self::after(recovery_dir, key, None)
     }
 
-    fn with_writer(recovery_dir: impl Into<PathBuf>, key: &str, write: WriteFn) -> Self {
+    /// [`new`](Self::new) whose worker first waits for `earlier`, a discard of the same entry that
+    /// is still running: the wait is on the worker thread, so the caller never blocks on it.
+    fn after(recovery_dir: impl Into<PathBuf>, key: &str, earlier: Option<Cleanup>) -> Self {
+        let mut writer = PcraftWriter::new();
+        Self::with_writer(recovery_dir, key, earlier, Box::new(move |job, bundle| writer.save_dir(&job.snapshot, bundle, &job.opts)))
+    }
+
+    fn with_writer(recovery_dir: impl Into<PathBuf>, key: &str, earlier: Option<Cleanup>, write: WriteFn) -> Self {
         let dir = recovery_dir.into();
         let key = sanitize(key);
         let (tx, rx) = mpsc::channel::<Job>();
@@ -125,7 +131,8 @@ impl Autosaver {
         let stop2 = stop.clone();
         // A thread that never started must not look like a working autosave: record the
         // failure where `last_result`/`flush` report it, so recovery health checks see it.
-        let spawned = std::thread::Builder::new().name(format!("autosave-{key}")).spawn(move || worker(rx, bundle, sidecar, last2, completed2, stop2, write));
+        let spawned =
+            std::thread::Builder::new().name(format!("autosave-{key}")).spawn(move || worker(rx, (bundle, sidecar), last2, completed2, stop2, earlier, write));
         let handle = match spawned {
             Ok(h) => Some(h),
             Err(e) => {
@@ -229,13 +236,18 @@ fn finish_discard(worker: &Mutex<Option<JoinHandle<()>>>, dir: &Path, key: &str)
 
 fn worker(
     rx: Receiver<Job>,
-    bundle: PathBuf,
-    sidecar: PathBuf,
+    (bundle, sidecar): (PathBuf, PathBuf),
     last: Arc<Mutex<Option<Result<SaveStats>>>>,
     completed: CompletedWrites,
     stop: Arc<AtomicBool>,
+    earlier: Option<Cleanup>,
     mut write: WriteFn,
 ) {
+    // The earlier discard of this entry removes it after its last write; wait, so that removal
+    // cannot delete what this worker writes. Its failure is not this saver's.
+    if let Some(earlier) = earlier {
+        let _ = earlier.join();
+    }
     while let Ok(mut job) = rx.recv() {
         // Coalesce: skip to the newest queued snapshot.
         while let Ok(newer) = rx.try_recv() {
@@ -473,12 +485,11 @@ impl RecoveryStore {
         let id = doc.id.0;
         if !self.savers.contains_key(&id) {
             let key = self.adopted.get(&id).cloned().unwrap_or_else(|| format!("doc-{}-{id}", self.session));
-            // An earlier document's removal of this very entry is still running: let it finish, or
-            // it would delete what this saver writes.
-            if let Some(cleanup) = self.cleaning.remove(&key) {
-                let _ = cleanup.join();
-            }
-            self.savers.insert(id, Autosaver::new(&self.dir, &key));
+            // An earlier document's removal of this very entry may still be running: the new
+            // saver's worker waits for it (not this thread), or it would delete what the saver
+            // writes. `flush` and dropping the store wait for the saver, hence for the removal.
+            let earlier = self.cleaning.remove(&key);
+            self.savers.insert(id, Autosaver::after(&self.dir, &key, earlier));
         }
         let saver = self.savers.get(&id).ok_or_else(|| "autosave worker is unavailable".to_string())?;
         saver.request_checked(doc.clone(), revision, original_path, SaveOptions::default())
@@ -537,6 +548,9 @@ impl RecoveryStore {
         let adopted = match (&adopted_key, &own_key) {
             // The writer's own cleanup removes it, after its last write.
             (Some(key), Some((own, _))) if key == own => Ok(()),
+            // A removal of this entry is already running and ends with removing it, after the
+            // last write of its writer; removing here could race that writer's recreation of it.
+            (Some(key), _) if self.cleaning.contains_key(key) => Ok(()),
             (Some(key), _) => remove_entry(&self.dir, key),
             (None, _) => Ok(()),
         };
@@ -828,12 +842,19 @@ mod tests {
         changed: std::sync::Condvar,
         started: Mutex<u32>,
         started_changed: std::sync::Condvar,
+        finished: Mutex<u32>,
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     impl Gate {
         fn new() -> Arc<Self> {
-            Arc::new(Gate { open: Mutex::new(false), changed: std::sync::Condvar::new(), started: Mutex::new(0), started_changed: std::sync::Condvar::new() })
+            Arc::new(Gate {
+                open: Mutex::new(false),
+                changed: std::sync::Condvar::new(),
+                started: Mutex::new(0),
+                started_changed: std::sync::Condvar::new(),
+                finished: Mutex::new(0),
+            })
         }
 
         fn release(&self) {
@@ -860,9 +881,22 @@ mod tests {
                     open = gate.changed.wait(open).unwrap();
                 }
                 std::fs::write(bundle.join(crate::store::MANIFEST), b"{}")?;
+                *gate.finished.lock().unwrap() += 1;
                 Ok(SaveStats::default())
             })
         }
+    }
+
+    /// Runs `f` on a thread of its own and returns what it sent, or `None` if it was still going
+    /// after the wait: a call that regresses to blocking on a gate fails its test instead of
+    /// hanging it. The caller releases the gate afterwards so the thread can end.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> impl FnOnce() -> Option<T> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        move || rx.recv_timeout(std::time::Duration::from_secs(20)).ok()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -890,7 +924,7 @@ mod tests {
         let dir = scratch_dir("slow");
         let gate = Gate::new();
         let mut store = RecoveryStore::new(&dir);
-        let saver = Autosaver::with_writer(&dir, "doc-slow", gate.writer());
+        let saver = Autosaver::with_writer(&dir, "doc-slow", None, gate.writer());
         saver.request(snapshot(), 1, None, SaveOptions::default());
         store.savers.insert(7, saver);
         gate.wait_started(1);
@@ -921,52 +955,83 @@ mod tests {
     fn snapshots_queued_behind_a_discarded_write_are_dropped() {
         let dir = scratch_dir("queued");
         let gate = Gate::new();
-        let saver = Autosaver::with_writer(&dir, "doc-queued", gate.writer());
+        let saver = Autosaver::with_writer(&dir, "doc-queued", None, gate.writer());
         saver.request(snapshot(), 1, None, SaveOptions::default());
         gate.wait_started(1);
         saver.request(snapshot(), 2, None, SaveOptions::default());
-        let cleanup = saver.discard_deferred();
+        let discarded = off_thread(move || saver.discard_deferred());
+        let cleanup = discarded();
         gate.release();
-        cleanup.join().unwrap();
+        cleanup.expect("discarding waited for the writer").join().unwrap();
         assert_eq!(*gate.started.lock().unwrap(), 1, "the queued snapshot was not written");
         assert!(list_recovery(&dir).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A newer autosave of the same entry (a recovered document adopting it again) is not removed
-    /// by the closing document's cleanup.
+    /// by the closing document's cleanup, and queueing it does not wait for the stuck write.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_newer_autosave_of_the_same_entry_survives_the_cleanup() {
         let dir = scratch_dir("newer");
         let gate = Gate::new();
         let mut store = RecoveryStore::new(&dir);
-        let saver = Autosaver::with_writer(&dir, "doc-same", gate.writer());
+        let saver = Autosaver::with_writer(&dir, "doc-same", None, gate.writer());
         saver.request(snapshot(), 1, None, SaveOptions::default());
         store.savers.insert(1, saver);
         gate.wait_started(1);
-        store.discard_deferred(1).unwrap();
+        let closed = off_thread(move || {
+            store.discard_deferred(1).unwrap();
+            store
+        });
+        let Some(mut store) = closed() else {
+            gate.release();
+            panic!("closing waited for the writer");
+        };
 
         // Another document now owns the entry and autosaves it while the old write is stuck.
         store.adopt(2, "doc-same");
-        let newer = std::thread::spawn(move || {
+        let queued = off_thread(move || {
             let r = store.autosave_checked(&snapshot_with_id(2), 5, None);
             (store, r)
         });
-        // If nothing orders the two, the new write lands first and the cleanup then deletes it.
-        for _ in 0..30 {
-            if !list_recovery(&dir).is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        let queued = queued();
         gate.release();
-        let (mut store, queued) = newer.join().unwrap();
+        let (mut store, queued) = queued.expect("autosaving waited for the previous document's writer");
         queued.unwrap();
         store.flush();
         let entries = list_recovery(&dir);
         assert_eq!(entries.len(), 1, "the newer autosave is still there");
         assert_eq!(entries[0].info.revision, 5);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Discarding an adopted entry whose writer is still being cleaned up must leave the removal to
+    /// that cleanup: removing it now would pull the bundle out from under the write.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn discarding_an_entry_that_is_being_cleaned_up_does_not_race_its_writer() {
+        let dir = scratch_dir("adopted");
+        let gate = Gate::new();
+        let mut store = RecoveryStore::new(&dir);
+        let saver = Autosaver::with_writer(&dir, "doc-adopted", None, gate.writer());
+        saver.request(snapshot(), 1, None, SaveOptions::default());
+        store.savers.insert(1, saver);
+        gate.wait_started(1);
+        store.discard_deferred(1).unwrap();
+
+        store.adopt(2, "doc-adopted");
+        let discarded = off_thread(move || {
+            store.discard_deferred(2).unwrap();
+            store
+        });
+        let discarded = discarded();
+        gate.release();
+        let mut store = discarded.expect("discarding waited for the writer");
+        store.wait_for_cleanups().unwrap();
+        assert_eq!(*gate.finished.lock().unwrap(), 1, "the write under way lost its bundle");
+        assert!(list_recovery(&dir).is_empty());
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
