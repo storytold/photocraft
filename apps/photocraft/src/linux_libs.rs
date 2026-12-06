@@ -39,6 +39,39 @@ pub fn session_from_env(var: impl Fn(&str) -> Option<String>) -> DisplaySession 
     }
 }
 
+/// What Preferences › Performance › Linux display server = X11 does with this launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum X11Choice {
+    /// Open on the session's own display server: X11 wasn't chosen, the session isn't Wayland, or
+    /// the X11 libraries are missing.
+    Session,
+    /// Open on Wayland's X server, Xwayland, where native file drops work (winit 0.30 has none on
+    /// Wayland, #386).
+    Xwayland,
+    /// X11 was chosen on Wayland, but there is no X server to open on (`DISPLAY` unset), so the
+    /// window opens on Wayland (#17998). A Flatpak is always like this while Wayland runs: its
+    /// `--socket=fallback-x11` gives it X11 only without Wayland. `flatpak_override` is the
+    /// command that makes every launch of that Flatpak use X11 instead.
+    NoXServer { flatpak_override: Option<String> },
+}
+
+/// Decide [`X11Choice`] from the preference (`x11_chosen`), the session winit would pick and the
+/// environment (`DISPLAY`, `FLATPAK_ID`). `x11_libs` is asked only when Xwayland could run the window.
+pub fn x11_choice(x11_chosen: bool, session: DisplaySession, var: impl Fn(&str) -> Option<String>, x11_libs: impl FnOnce() -> bool) -> X11Choice {
+    if !x11_chosen || session != DisplaySession::Wayland {
+        return X11Choice::Session;
+    }
+    if var("DISPLAY").is_none_or(|d| d.is_empty()) {
+        // Flatpak application ids are letters, digits, `.`, `_` and `-`; anything else would need
+        // quoting, so it gets no command rather than one that could be pasted wrong.
+        let flatpak_override = var("FLATPAK_ID")
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+            .map(|id| format!("flatpak override --user --nosocket=wayland --socket=x11 {id}"));
+        return X11Choice::NoXServer { flatpak_override };
+    }
+    if x11_libs() { X11Choice::Xwayland } else { X11Choice::Session }
+}
+
 /// A runtime-loaded library and the package that provides it on each distro family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lib {
@@ -318,6 +351,42 @@ mod tests {
         assert_eq!(session_from_env(env(&[("WAYLAND_DISPLAY", ""), ("DISPLAY", ":99")])), DisplaySession::X11);
         assert_eq!(session_from_env(env(&[("DISPLAY", "")])), DisplaySession::None);
         assert_eq!(session_from_env(env(&[])), DisplaySession::None);
+    }
+
+    #[test]
+    fn x11_preference_opens_on_xwayland_only_with_an_x_server() {
+        let wayland = [("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")];
+        assert_eq!(x11_choice(true, DisplaySession::Wayland, env(&wayland), || true), X11Choice::Xwayland);
+        // Missing X11 libraries: the session's own, as before.
+        assert_eq!(x11_choice(true, DisplaySession::Wayland, env(&wayland), || false), X11Choice::Session);
+        // Auto, or a session that isn't Wayland: nothing to decide, and no library probe.
+        assert_eq!(x11_choice(false, DisplaySession::Wayland, env(&wayland), || panic!("probed")), X11Choice::Session);
+        assert_eq!(x11_choice(true, DisplaySession::X11, env(&[("DISPLAY", ":0")]), || panic!("probed")), X11Choice::Session);
+        assert_eq!(x11_choice(true, DisplaySession::None, env(&[]), || panic!("probed")), X11Choice::Session);
+        assert_eq!(x11_choice(false, DisplaySession::Wayland, env(&[("WAYLAND_DISPLAY", "wayland-0")]), || panic!("probed")), X11Choice::Session);
+    }
+
+    #[test]
+    fn x11_preference_without_an_x_server_says_so() {
+        // A Flatpak with `--socket=fallback-x11` on a Wayland session: no DISPLAY (#17998).
+        let flatpak = [("WAYLAND_DISPLAY", "wayland-0"), ("FLATPAK_ID", "ai.storyteller.photocraft")];
+        assert_eq!(
+            x11_choice(true, DisplaySession::Wayland, env(&flatpak), || panic!("probed")),
+            X11Choice::NoXServer { flatpak_override: Some("flatpak override --user --nosocket=wayland --socket=x11 ai.storyteller.photocraft".into()) }
+        );
+        let empty_display = [("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ""), ("FLATPAK_ID", "ai.storyteller.photocraft")];
+        assert!(matches!(x11_choice(true, DisplaySession::Wayland, env(&empty_display), || true), X11Choice::NoXServer { flatpak_override: Some(_) }));
+        // Outside Flatpak (a Wayland session without Xwayland): the notice has no command.
+        assert_eq!(
+            x11_choice(true, DisplaySession::Wayland, env(&[("WAYLAND_DISPLAY", "wayland-0")]), || true),
+            X11Choice::NoXServer { flatpak_override: None }
+        );
+        for id in ["", "id; rm -rf ~", "a b"] {
+            let vars = [("WAYLAND_DISPLAY", "wayland-0"), ("FLATPAK_ID", id)];
+            assert_eq!(x11_choice(true, DisplaySession::Wayland, env(&vars), || true), X11Choice::NoXServer { flatpak_override: None }, "{id:?}");
+        }
+        // Auto in the same sandbox: no notice.
+        assert_eq!(x11_choice(false, DisplaySession::Wayland, env(&flatpak), || true), X11Choice::Session);
     }
 
     const CACHE: &str = "1234 libs found in cache `/etc/ld.so.cache'\n\

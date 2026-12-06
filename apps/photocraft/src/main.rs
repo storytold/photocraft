@@ -293,23 +293,52 @@ fn claim_single_instance(
     }
 }
 
+/// The notice for Linux display server = X11 when there is no X server to open on (#17998): its
+/// title and lines, translated, with `flatpak_override` (the command that gives a Flatpak X11) when
+/// this is a Flatpak.
+#[cfg(any(target_os = "linux", test))]
+fn x11_unavailable_notice(flatpak_override: Option<&str>) -> (&'static str, Vec<String>) {
+    use photocraft_ui_egui::i18n;
+    let why = i18n::t(
+        "Preferences › Performance › Linux display server is set to X11, but this session has no X server (DISPLAY is not set), so PhotoCraft opened on Wayland.",
+    );
+    let fix = match flatpak_override {
+        Some(command) => i18n::fmt(
+            i18n::t("A Flatpak gets an X server only without its Wayland socket. To open PhotoCraft on X11 from the next launch on, run: `{command}`"),
+            &[("command", command)],
+        ),
+        None => i18n::t("Install or enable Xwayland, or set the preference back to Auto.").to_owned(),
+    };
+    (i18n::t("X11 isn't available"), vec![why.to_owned(), fix])
+}
+
 /// The display server to open the window on: Xwayland for a pen on Wayland, which gives this app
-/// no pen input (#639). Exits with the package to install when its libraries are missing.
+/// no pen input (#639). Exits with the package to install when its libraries are missing. The
+/// second value is set when Linux display server = X11 couldn't take effect for want of an X
+/// server (#17998): the Flatpak command that fixes it, if this is a Flatpak.
 #[cfg(target_os = "linux")]
-fn linux_display_session(display_server: photocraft_engine::prefs::LinuxDisplayServer) -> linux_libs::DisplaySession {
+fn linux_display_session(display_server: photocraft_engine::prefs::LinuxDisplayServer) -> (linux_libs::DisplaySession, Option<Option<String>>) {
     let session = tablet::display_session();
     // Preferences › Performance › Linux display server = X11: Xwayland on a Wayland session too,
     // where native file drops work (winit 0.30 has none on Wayland, #386). Only when Xwayland can
     // run the window ($DISPLAY set, X11 libraries installed); otherwise the session's own.
-    let session = if session == linux_libs::DisplaySession::Wayland
-        && display_server == photocraft_engine::prefs::LinuxDisplayServer::X11
-        && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
-        && linux_libs::available(linux_libs::DisplaySession::X11)
-    {
-        eprintln!("photocraft: opening the window through Xwayland (Preferences › Performance › Linux display server)");
-        linux_libs::DisplaySession::X11
-    } else {
-        session
+    let choice = linux_libs::x11_choice(
+        display_server == photocraft_engine::prefs::LinuxDisplayServer::X11,
+        session,
+        |name| std::env::var(name).ok(),
+        || linux_libs::available(linux_libs::DisplaySession::X11),
+    );
+    let (session, no_x_server) = match choice {
+        linux_libs::X11Choice::Xwayland => {
+            eprintln!("photocraft: opening the window through Xwayland (Preferences › Performance › Linux display server)");
+            (linux_libs::DisplaySession::X11, None)
+        }
+        linux_libs::X11Choice::NoXServer { flatpak_override } => {
+            let hint = flatpak_override.as_deref().map(|command| format!("; to use X11 in this Flatpak, run `{command}`")).unwrap_or_default();
+            log::warn!("Preferences › Performance › Linux display server is X11, but DISPLAY is not set: opening on Wayland{hint}");
+            (session, Some(flatpak_override))
+        }
+        linux_libs::X11Choice::Session => (session, None),
     };
     // winit and wgpu dlopen the windowing and GPU libraries, and some of those crates panic when
     // one is missing (issue #201). Name the package to install and exit instead.
@@ -317,7 +346,7 @@ fn linux_display_session(display_server: photocraft_engine::prefs::LinuxDisplayS
         eprint!("{message}");
         std::process::exit(1);
     }
-    session
+    (session, no_x_server)
 }
 
 /// The control server: its listener, token and workspace.
@@ -587,7 +616,7 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "linux")]
     let native_session = linux_libs::session_from_env(|name| std::env::var(name).ok());
     #[cfg(target_os = "linux")]
-    let session = linux_display_session(prefs.performance.linux_display_server);
+    let (session, x11_unavailable) = linux_display_session(prefs.performance.linux_display_server);
 
     // Finder / Dock / Open With deliver files as Apple events, not arguments; catch the one that
     // launched us as well as later ones. Lives until the event loop returns.
@@ -947,6 +976,13 @@ fn main() -> eframe::Result {
             if let Some(w) = &app_dirs::current().warning {
                 photocraft_ui_egui::notices::post(&mut app, "Portable mode is off", vec![w.clone()], craft::theme::variant::Tone::Neutral, None);
             }
+            // Linux display server = X11 with no X server to open on, as in a Flatpak on Wayland
+            // (#17998): say why the window is on Wayland all the same, and how to get X11.
+            #[cfg(target_os = "linux")]
+            if let Some(flatpak_override) = x11_unavailable {
+                let (title, lines) = x11_unavailable_notice(flatpak_override.as_deref());
+                photocraft_ui_egui::notices::post(&mut app, title, lines, craft::theme::variant::Tone::Neutral, None);
+            }
             // A preference's automation folder that couldn't be opened, or a token file it couldn't
             // write: a Dock launch has no console.
             if let Some(ControlNotice { title, lines }) = control_warning {
@@ -1031,6 +1067,21 @@ pub(crate) fn no_child_spawns() -> std::sync::RwLockWriteGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use photocraft_engine::prefs::SavedPrefsExt;
+
+    /// Linux display server = X11 without an X server (#17998): the notice says why the window is
+    /// on Wayland, and gives a Flatpak the `flatpak override` command.
+    #[test]
+    fn the_x11_unavailable_notice_names_the_flatpak_override() {
+        let command = "flatpak override --user --nosocket=wayland --socket=x11 ai.storyteller.photocraft";
+        let (title, lines) = super::x11_unavailable_notice(Some(command));
+        assert_eq!(title, "X11 isn't available");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("DISPLAY is not set") && lines[0].contains("opened on Wayland"), "{lines:?}");
+        assert!(lines[1].ends_with(&format!("`{command}`")), "{lines:?}");
+        let (_, lines) = super::x11_unavailable_notice(None);
+        assert!(!lines.iter().any(|line| line.contains("flatpak")), "{lines:?}");
+        assert!(lines[1].contains("back to Auto"), "{lines:?}");
+    }
 
     /// Schema-probe `ui.ron` shapes *reconstructed* from the documented 0.14/0.15/0.37 layouts,
     /// not recorded machine saves: 0.14 and 0.15 both store the flat window entry, which the
