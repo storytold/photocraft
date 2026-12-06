@@ -859,15 +859,7 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 && l.frame.is_none()
                 && l.children().is_some_and(|layers| !layers.is_empty())
                 && tree.doc().path_of(id).is_some_and(|path| tree.doc().shown_at(&path));
-            let entries = crate::layer_menu_ui::row_entries(
-                l,
-                target.on_selection,
-                has_selection,
-                background,
-                clip_base,
-                tree.doc().mode,
-                group_copy_css,
-            );
+            let entries = crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, tree.doc().mode, group_copy_css);
             let mut out = commands(entries, target.on_selection);
             if !short_background {
                 out.push(Entry::separator());
