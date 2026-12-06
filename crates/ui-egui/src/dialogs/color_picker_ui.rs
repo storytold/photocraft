@@ -42,6 +42,8 @@ pub(crate) enum PickTarget {
     Request { parent: DialogId, key: String },
     /// The Crop shield's custom colour.
     CropShield,
+    /// Star tool's live preview line, separate from the shape's fill and stroke.
+    StarPathPreview,
     /// The Artboard tool's custom background.
     ArtboardBackground,
     /// The Note tool's colour for new notes.
@@ -81,6 +83,7 @@ impl PickTarget {
             PickTarget::NewSolidFill { .. } => "newSolidFill".into(),
             PickTarget::Request { key, .. } | PickTarget::Window { key, .. } => key.clone(),
             PickTarget::CropShield => "cropShield".into(),
+            PickTarget::StarPathPreview => "starPathPreview".into(),
             PickTarget::ArtboardBackground => "artboardBackground".into(),
             PickTarget::NoteColor => "noteColor".into(),
             PickTarget::Pasteboard => "pasteboard".into(),
@@ -107,6 +110,7 @@ impl PickTarget {
             PickTarget::Foreground => Identity::Plain("foreground"),
             PickTarget::Background => Identity::Plain("background"),
             PickTarget::CropShield => Identity::Plain("cropShield"),
+            PickTarget::StarPathPreview => Identity::Plain("starPathPreview"),
             PickTarget::ArtboardBackground => Identity::Plain("artboardBackground"),
             PickTarget::NoteColor => Identity::Plain("noteColor"),
             PickTarget::Pasteboard => Identity::Plain("pasteboard"),
@@ -219,11 +223,12 @@ pub(crate) fn open_for_command(app: &mut PhotocraftApp, label: &str, rgb: [f32; 
 }
 
 /// Opens the picker on `rgb` for a colour the shell keeps itself: `cropShield`, `artboardBackground`,
-/// `noteColor` or `pasteboard` (or `foreground`/`background`). Any other name is refused.
+/// `noteColor`, `starPathPreview` or `pasteboard` (or `foreground`/`background`). Any other name is refused.
 pub(crate) fn open_for_target(app: &mut PhotocraftApp, target: &str, label: &str, rgb: [f32; 3]) -> Result<DialogId, String> {
     let which = match target {
         "foreground" | "background" => return Ok(open(app, target)),
         "cropShield" => PickTarget::CropShield,
+        "starPathPreview" => PickTarget::StarPathPreview,
         "artboardBackground" => PickTarget::ArtboardBackground,
         "noteColor" => PickTarget::NoteColor,
         "pasteboard" => PickTarget::Pasteboard,
@@ -442,6 +447,10 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
         }
         PickTarget::Window { window, key } => {
             app.color_answers.push((window.answers(), key.clone(), picked.color));
+            Ok(json!({ "color": color }))
+        }
+        PickTarget::StarPathPreview => {
+            app.ui.tool_options.star_path_options.color = Some(picked.color.to_rgb_array().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
             Ok(json!({ "color": color }))
         }
         PickTarget::CropShield => {

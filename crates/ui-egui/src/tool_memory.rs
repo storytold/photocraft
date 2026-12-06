@@ -662,6 +662,10 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     // The framework's `LINE_WEIGHT_RANGE` is the one source of the weight bounds.
     fit(&mut o.line_weight, *LINE_WEIGHT_RANGE.start() as f32, *LINE_WEIGHT_RANGE.end() as f32, d.line_weight);
     fit(&mut o.curve_fit, 0.5, 10.0, d.curve_fit);
+    if let Some(width) = &mut o.star_path_options.thickness {
+        let range = craft::draw::ui::PathOptionsSettings::THICKNESS_RANGE;
+        fit(width, *range.start(), *range.end(), d.star_path_options.thickness.unwrap_or(1.0));
+    }
     // The marquee's and the Slice tool's Width and Height are a ratio or a size in px, as their
     // Style says.
     let (lo, hi) = style_range(&o.marquee_style).into_inner();
