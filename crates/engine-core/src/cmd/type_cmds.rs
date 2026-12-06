@@ -1318,10 +1318,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
             },
         },
-        size_key("type.increaseSize", "Increase Type Size", "Cmd+Shift+.", |s, p| step_size(s, p, true, 2.0)),
-        size_key("type.decreaseSize", "Decrease Type Size", "Cmd+Shift+,", |s, p| step_size(s, p, false, 2.0)),
-        size_key("type.increaseSizeMore", "Increase Type Size by 10", "Cmd+Alt+Shift+.", |s, p| step_size(s, p, true, 10.0)),
-        size_key("type.decreaseSizeMore", "Decrease Type Size by 10", "Cmd+Alt+Shift+,", |s, p| step_size(s, p, false, 10.0)),
+        size_key("type.increaseSize", "Increase Type Size", "Cmd+Shift+.", |s, p| step_size(s, p, true, SizeStep::One)),
+        size_key("type.decreaseSize", "Decrease Type Size", "Cmd+Shift+,", |s, p| step_size(s, p, false, SizeStep::One)),
+        size_key("type.increaseSizeMore", "Increase Type Size by 5", "Cmd+Alt+Shift+.", |s, p| step_size(s, p, true, SizeStep::Five)),
+        size_key("type.decreaseSizeMore", "Decrease Type Size by 5", "Cmd+Alt+Shift+,", |s, p| step_size(s, p, false, SizeStep::Five)),
     ]
 }
 
@@ -1347,18 +1347,46 @@ fn size_key(id: &'static str, label: &'static str, shortcut: &'static str, run: 
     }
 }
 
+/// The default step of a size key: ⇧⌘> / ⇧⌘< alone, or with ⌥.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SizeStep {
+    One,
+    Five,
+}
+
+/// The smallest size the keys' own steps reach, as in the reference (the size field goes lower).
+const SIZE_KEY_MIN_PT: f32 = 1.0;
+
 /// Grows or shrinks every character in the range by `by` points as the layer appears, so mixed
 /// sizes keep their differences and a scaled layer steps in the points its size field shows.
-fn step_size(s: &mut Session, p: &Value, up: bool, default_by: f32) -> Result<Value> {
+/// Without `by` the keys step as the reference's: 1 pt stops at 1 and 1296 pt, and a 5 pt step
+/// that would pass them leaves that size as it is. An explicit `by`, and a size already below
+/// 1 pt, clamp to the whole type size range.
+fn step_size(s: &mut Session, p: &Value, up: bool, step: SizeStep) -> Result<Value> {
     let id = layer_id(s, p)?;
-    let by = f32p(p, "by").filter(|v| v.is_finite()).unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
+    let explicit = f32p(p, "by").filter(|v| v.is_finite());
+    let default_by = match step {
+        SizeStep::One => 1.0,
+        SizeStep::Five => 5.0,
+    };
+    let by = explicit.unwrap_or(default_by).abs().min(TYPE_SIZE_MAX_PT as f32);
+    let (min, max) = (TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32);
     with_text_layer(s, p, "Change Type Size", |t, _, _| {
         let m = t.transform.m;
         let scale = (m[0] * m[3] - m[1] * m[2]).abs().sqrt() as f32;
         let scale = if scale.is_finite() && scale > 1e-3 { scale } else { 1.0 };
         let delta = if up { by } else { -by } / scale;
         let (a, b) = range_param(&t.text, p);
-        style_range(t, a, b, &|st| st.size_pt = (st.size_pt + delta).clamp(TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32));
+        style_range(t, a, b, &|st| {
+            let next = st.size_pt + delta;
+            st.size_pt = if explicit.is_some() || st.size_pt < SIZE_KEY_MIN_PT {
+                next.clamp(min, max)
+            } else if step == SizeStep::Five && !(SIZE_KEY_MIN_PT..=max).contains(&next) {
+                st.size_pt
+            } else {
+                next.clamp(SIZE_KEY_MIN_PT, max)
+            };
+        });
         Ok(())
     })?;
     info(s, &json!({ "layer": id.0 }))
