@@ -42,9 +42,11 @@ pub(crate) fn batch_result(app: &mut PhotocraftApp, result: &Value) {
     } else if result.get("errorLog").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())
         && result.get("errors").and_then(Value::as_array).is_some_and(|errors| !errors.is_empty())
     {
+        // One authored message is translated once and shared by the alert and status.
+        let message = tl!("Batch completed with errors. See the error log for details.");
         app.ui.status_error = true;
-        app.ui.status = tl!("Batch finished with errors. Check the error log.").into();
-        alerts::show(app, Alert::new(tl!("PhotoCraft"), tl!("Batch finished with errors.")).tone(Tone::Bad, tl!("Check the error log for details.")));
+        app.ui.status = message.into();
+        alerts::show(app, Alert::new(tl!("PhotoCraft"), message).tone(Tone::Bad, ""));
     }
 }
 

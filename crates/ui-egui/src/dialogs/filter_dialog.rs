@@ -1480,7 +1480,17 @@ fn report_file_errors(app: &mut PhotocraftApp, command: &str, r: &Value) {
         .collect();
     let label = photocraft_engine::commands::find(command).map_or("Command", |c| c.label);
     let what = crate::i18n::t(label).trim_end_matches('…').to_string();
+    // app.run already dispatched Batch completion. Retain its summary (or log-write error) while
+    // keeping the per-file detail notice; dispatching completion again would duplicate error notices.
+    let completion_status = (command == "file.automate.batch"
+        && r.get("pending").and_then(Value::as_bool) != Some(true)
+        && r.get("cancelled").and_then(Value::as_bool) != Some(true)
+        && (r.get("errorLogError").and_then(Value::as_str).is_some() || r.get("errorLog").and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty())))
+    .then(|| app.ui.status.clone());
     crate::notices::file_failures(app, &what, &lines);
+    if let Some(status) = completion_status {
+        app.ui.status = status;
+    }
 }
 
 /// Filter › Distort › Displace confirmed with no map: no open document picked and no path typed
