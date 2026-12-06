@@ -50,6 +50,11 @@ impl PhotocraftApp {
         if library_change && result.is_ok() {
             actions::library_changed(self);
         }
+        if id == "layer.smartObjects.convertToEmbedded"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Embedded the linked Smart Object"));
+        }
         // An explicit channel target (⌘2, ⌘\, ⌘3…) decides what the Layers panel targets too:
         // ⌘2 after the mask was targeted goes back to the layer's pixels.
         if result.is_ok() && id.starts_with("channel.target") {
