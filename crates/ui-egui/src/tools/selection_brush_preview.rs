@@ -46,6 +46,8 @@ pub struct Preview {
     /// rotation in the middle of the drag rebuilds it over the new selection.
     revision: u64,
     size: [u32; 2],
+    /// The floating piece's offset the base was taken at: moving the piece moves the base too.
+    floating: Option<(i32, i32)>,
     /// The stroke's tip, opacity and mode, as the command will get them.
     params: Params,
     stroke: LiveStroke,
@@ -87,6 +89,7 @@ impl Preview {
             doc,
             revision,
             size,
+            floating: None,
             params,
             stroke: LiveStroke::new(params.size, params.hardness, canvas),
             fed: 0,
@@ -159,13 +162,20 @@ pub(crate) fn feed(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool) {
         return;
     }
     let (doc, revision, size) = (st.doc.id, st.revision, [st.doc.size.width, st.doc.size.height]);
+    // A floating piece moved during the drag moves no revision but moves the selection it drops to.
+    let floating = photocraft_engine::float_cmds::floating(st).map(|f| f.offset);
     let params = Params::of(app, alt);
-    let stale = app.selection_brush_preview.as_ref().is_none_or(|p| p.doc != doc || p.revision != revision || p.size != size || p.params != params);
+    let stale = app
+        .selection_brush_preview
+        .as_ref()
+        .is_none_or(|p| p.doc != doc || p.revision != revision || p.size != size || p.floating != floating || p.params != params);
     if stale {
         // A new stroke, or the document changed under it: the whole stroke again over today's selection.
         // The selection the command meets on release: a floating piece drops first, moving it (#20340).
         let selection = app.session.active().and_then(photocraft_engine::float_cmds::selection_after_drop);
-        app.selection_brush_preview = Some(Preview::new(doc, revision, size, selection.as_deref(), params));
+        let mut preview = Preview::new(doc, revision, size, selection.as_deref(), params);
+        preview.floating = floating;
+        app.selection_brush_preview = Some(preview);
     }
     if let Some(preview) = app.selection_brush_preview.as_mut() {
         preview.feed(points);
