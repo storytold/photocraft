@@ -280,6 +280,30 @@ fn the_eraser_end_ends_the_artboard_placing_mode() {
 }
 
 #[test]
+fn a_pen_that_reports_no_tilt_sends_none_and_one_that_does_sends_it() {
+    let leaning = PenSample { tilt_x: 30.0, ..pen(0.7) };
+    let points = [[10.0, 20.0, 0.7], [50.0, 20.0, 0.7]];
+    let commit = |s: &Stylus| photocraft_engine::brush_cmds::parse_points(&serde_json::json!({"points": s.stroke_points(&points)}), "paint.stroke").unwrap();
+    // Windows Ink: pressure arrives, tilt stays 0,0.
+    let mut s = Stylus::default();
+    s.record_pointer(16.0, Some(reading(pen(0.7))));
+    s.begin_stroke();
+    s.record_point();
+    assert!(points.iter().enumerate().all(|(i, p)| !s.stroke_point(i, p).tilt_present));
+    let parsed = commit(&s);
+    assert!(parsed.iter().all(|p| !p.tilt_present && p.pressure_present), "the commit agrees with the preview");
+    // Once the pen has leaned, its readings count as tilt, upright ones included.
+    s.record_pointer(32.0, Some(reading(leaning)));
+    s.begin_stroke();
+    s.record_pointer(48.0, Some(reading(pen(0.7))));
+    s.record_point();
+    s.record_point();
+    assert!(points.iter().enumerate().all(|(i, p)| s.stroke_point(i, p).tilt_present));
+    let live: Vec<_> = points.iter().enumerate().map(|(i, p)| s.stroke_point(i, p)).collect();
+    assert_eq!(live, commit(&s));
+}
+
+#[test]
 fn native_mouse_and_full_pressure_pen_keep_distinct_live_and_command_samples() {
     let mut s = Stylus::default();
     s.record_pointer(0.0, None);

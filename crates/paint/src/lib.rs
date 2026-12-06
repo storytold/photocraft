@@ -59,6 +59,10 @@ pub struct StrokePoint {
     /// Degrees -90..90 (W3C Pointer Events `tiltX`/`tiltY`).
     pub tilt_x: f32,
     pub tilt_y: f32,
+    /// Whether the input reported tilt, rather than leaving `tilt_x`/`tilt_y` at their 0 fallback
+    /// (a mouse, or a pen whose platform drops tilt, like Windows Ink). The Pen Tilt control
+    /// keeps its full value without it (#16714).
+    pub tilt_present: bool,
     /// Barrel rotation in degrees 0..360.
     pub rotation: f32,
     /// Airbrush stylus wheel 0..1.
@@ -69,7 +73,7 @@ pub struct StrokePoint {
 
 impl Default for StrokePoint {
     fn default() -> Self {
-        Self { x: 0.0, y: 0.0, pressure: 1.0, pressure_present: true, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, wheel: 1.0, time: 0.0 }
+        Self { x: 0.0, y: 0.0, pressure: 1.0, pressure_present: true, tilt_x: 0.0, tilt_y: 0.0, tilt_present: true, rotation: 0.0, wheel: 1.0, time: 0.0 }
     }
 }
 
@@ -81,7 +85,7 @@ impl StrokePoint {
 
     /// A sample without pen pressure. Brush Pose can supply its pressure when enabled.
     pub fn without_pressure(x: f64, y: f64) -> Self {
-        Self { x, y, pressure_present: false, ..Default::default() }
+        Self { x, y, pressure_present: false, tilt_present: false, ..Default::default() }
     }
 }
 
@@ -99,6 +103,9 @@ struct StrokePointData {
     pressure_present: Option<bool>,
     tilt_x: f32,
     tilt_y: f32,
+    /// Only written when it differs from what the other fields imply (see `infer_tilt_present`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tilt_present: Option<bool>,
     rotation: f32,
     wheel: f32,
     time: f64,
@@ -111,19 +118,26 @@ fn present_pressure<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32
 impl Default for StrokePointData {
     fn default() -> Self {
         // Neutral provenance infers from pressure; missing stylus wheel retains its legacy 1.
-        Self { x: 0.0, y: 0.0, pressure: None, pressure_present: None, tilt_x: 0.0, tilt_y: 0.0, rotation: 0.0, wheel: 1.0, time: 0.0 }
+        Self { x: 0.0, y: 0.0, pressure: None, pressure_present: None, tilt_x: 0.0, tilt_y: 0.0, tilt_present: None, rotation: 0.0, wheel: 1.0, time: 0.0 }
     }
+}
+
+/// Tilt counts as reported when the point has pen data or a nonzero tilt, unless it says otherwise.
+fn infer_tilt_present(pressure_present: bool, tilt_x: f32, tilt_y: f32) -> bool {
+    pressure_present || tilt_x != 0.0 || tilt_y != 0.0
 }
 
 impl From<StrokePointData> for StrokePoint {
     fn from(p: StrokePointData) -> Self {
+        let pressure_present = p.pressure_present.unwrap_or(p.pressure.is_some());
         Self {
             x: p.x,
             y: p.y,
             pressure: p.pressure.unwrap_or(1.0),
-            pressure_present: p.pressure_present.unwrap_or(p.pressure.is_some()),
+            pressure_present,
             tilt_x: p.tilt_x,
             tilt_y: p.tilt_y,
+            tilt_present: p.tilt_present.unwrap_or_else(|| infer_tilt_present(pressure_present, p.tilt_x, p.tilt_y)),
             rotation: p.rotation,
             wheel: p.wheel,
             time: p.time,
@@ -140,6 +154,7 @@ impl From<StrokePoint> for StrokePointData {
             pressure_present: (!p.pressure_present).then_some(false),
             tilt_x: p.tilt_x,
             tilt_y: p.tilt_y,
+            tilt_present: (p.tilt_present != infer_tilt_present(p.pressure_present, p.tilt_x, p.tilt_y)).then_some(p.tilt_present),
             rotation: p.rotation,
             wheel: p.wheel,
             time: p.time,

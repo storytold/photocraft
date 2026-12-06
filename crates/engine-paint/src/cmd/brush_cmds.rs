@@ -85,6 +85,9 @@ pub fn parse_points(p: &Value, cmd: &str) -> Result<Vec<StrokePoint>> {
                 }
                 sp.tilt_x = g(3).unwrap_or(0.0) as f32;
                 sp.tilt_y = g(4).unwrap_or(0.0) as f32;
+                // Tilt counts as reported with pen pressure or a nonzero tilt, unless the tenth value
+                // says otherwise (1 or 0).
+                sp.tilt_present = g(9).map_or(sp.pressure_present || sp.tilt_x != 0.0 || sp.tilt_y != 0.0, |v| v == 1.0);
                 sp.rotation = g(5).unwrap_or(0.0) as f32;
                 sp.time = g(6).unwrap_or(0.0);
                 sp.wheel = g(7).unwrap_or(1.0) as f32;
