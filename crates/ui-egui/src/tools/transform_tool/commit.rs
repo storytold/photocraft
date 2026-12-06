@@ -120,6 +120,12 @@ pub fn commit(app: &mut PhotocraftApp) {
                 }
             },
         }
+        // The preview showed the components captured when the box opened: transform nothing else.
+        if let Some(captured) = preview.as_ref().and_then(|pv| pv.path.as_ref())
+            && !crate::vector_ui::free_transform_selection_unchanged(app, target, captured)
+        {
+            return keep_open(app, t, preview, "The path changed while Free Transform was open; cancel it and start again.".into());
+        }
         if let Err(e) = app.run(if symmetry { "paint.transformSymmetry" } else { "path.transform" }, p) {
             keep_open(app, t, preview, e);
         }

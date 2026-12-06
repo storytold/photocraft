@@ -135,3 +135,25 @@ fn two_selected_subpaths_keep_the_whole_path_transform() {
     open_box(&mut app);
     assert_eq!(box_rect(&app), [100.0, 300.0, 750.0, 500.0], "the box frames the whole path");
 }
+
+/// The box transforms the component it showed: a `path.set` while it is open that joins the triangle into the
+/// square's component would otherwise make the commit transform it as well, which the preview never drew. The commit
+/// is refused, the box stays open, and nothing is written.
+#[test]
+fn a_commit_refuses_when_the_path_changed_under_the_selected_component() {
+    let mut app = square_selected();
+    open_box(&mut app);
+    let (before, n) = (path_1(&app), steps(&app));
+    let joined = json!({"subpaths": [
+        {"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
+        {"closed": true, "op": "join", "knots": [[400, 300], [600, 300], [500, 500]]}
+    ]});
+    app.run("path.set", json!({"name": "Path 1", "path": joined})).unwrap();
+    let after_set = (path_1(&app), steps(&app));
+    scale_box(&mut app, 0.5);
+    crate::tools::transform_tool::commit(&mut app);
+    assert!(app.ui.transform.is_some(), "the box stays open");
+    assert_eq!((path_1(&app), steps(&app)), after_set, "nothing was transformed");
+    assert_ne!(after_set.0, before, "the edit itself changed the path");
+    assert!(after_set.1 > n);
+}

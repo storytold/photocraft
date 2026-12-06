@@ -464,6 +464,20 @@ pub(crate) fn free_transform_point_anchors(params: &Value, path: &Path) -> Optio
     (!out.is_empty()).then_some(out)
 }
 
+/// Whether the components the Free Transform box named (`params`' `subpaths` or `anchors`) are, in the path as the
+/// targeted path stands now, the ones the box captured (`captured`): the engine resolves the named indices against the
+/// current path, so an edit that moved other points under them (a `path.set` joining another component in) would
+/// transform what the preview never showed. A whole-path transform names none and is always unchanged.
+pub(crate) fn free_transform_selection_unchanged(app: &PhotocraftApp, params: &Value, captured: &Path) -> bool {
+    if params.get("subpaths").is_none() && params.get("anchors").is_none() {
+        return true;
+    }
+    let Some((_, now)) = target_path(app) else { return false };
+    let subpaths = |path: &Path| free_transform_point_anchors(params, path).map(|a| a.into_iter().map(|[s, _]| s).collect::<std::collections::BTreeSet<_>>());
+    let (Some(then), Some(current)) = (subpaths(captured), subpaths(&now)) else { return false };
+    then == current && then.iter().all(|&s| captured.subpaths.get(s) == now.subpaths.get(s))
+}
+
 /// The frame the Free Transform box opens over: the bounds of the anchors and their own handles the
 /// params name (Free Transform Points, #13209), so the options bar reads the selection's X, Y, W and
 /// H. When the anchors span no area (one straight anchor, or anchors on one line), the box frames the
