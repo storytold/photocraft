@@ -169,3 +169,29 @@ fn single_channel_targets_refuse_the_blend_modes() {
         assert_eq!(s.active().unwrap().history.past_len(), steps, "{mode}: no history state");
     }
 }
+
+/// One selected colour component, by the target or by the Channels panel, is a single channel too: the four modes
+/// refuse there, and leave the document as it was.
+#[test]
+fn one_selected_colour_component_refuses_the_blend_modes() {
+    for mode in ["lab", "cmyk"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 48, "height": 32, "depth": 8, "mode": mode, "background": "white"})).unwrap();
+        s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let steps = s.active().unwrap().history.past_len();
+        for blend in ["hue", "saturation", "color", "luminosity"] {
+            let p = json!({"points": [[24, 16]], "size": 12, "hardness": 100, "area": 0, "tolerance": 0, "style": "dab", "state": 1, "mode": blend, "target": {"color": 0}});
+            let e = s.execute(CMD, p).unwrap_err().to_string();
+            assert!(e.contains("single channel or a mask"), "{mode} target colour 0 {blend}: {e}");
+        }
+        s.execute("channel.target", json!({"colors": [0]})).unwrap();
+        for blend in ["hue", "saturation", "color", "luminosity"] {
+            let p = json!({"points": [[24, 16]], "size": 12, "hardness": 100, "area": 0, "tolerance": 0, "style": "dab", "state": 1, "mode": blend});
+            let e = s.execute(CMD, p).unwrap_err().to_string();
+            assert!(e.contains("single channel or a mask"), "{mode} panel colour 0 {blend}: {e}");
+        }
+        assert!(s.active().unwrap().doc == before, "{mode}: nothing painted");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{mode}: no history state");
+    }
+}
