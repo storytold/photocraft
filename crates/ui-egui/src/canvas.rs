@@ -852,3 +852,7 @@ mod path_selection_cursor_tests;
 
 #[cfg(test)]
 mod define_brush_preset_eraser_block_tests;
+
+#[cfg(test)]
+#[path = "canvas/delete_anchor_cursor_tests.rs"]
+mod delete_anchor_cursor_tests;
