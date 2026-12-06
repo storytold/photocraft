@@ -405,7 +405,7 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
 
     let mods = pointer::mods(ctx);
     let command = mods.cmd || mods.ctrl;
-    let space = keys::held(ctx).contains(&egui::Key::Space);
+    let space = keys::held(ctx).contains(&craft::keymap::Key::Space);
     let zoom_in = app.ui.tool_options.zoom_in || crate::spring_tools::holds(app, crate::state::Tool::Zoom);
     let temporary_move = command && (!space || mods.alt);
     let temporary_hand = space && !command && !mods.alt;
