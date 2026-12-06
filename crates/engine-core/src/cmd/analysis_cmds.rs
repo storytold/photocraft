@@ -1255,7 +1255,8 @@ fn nice_length(d: &Document) -> f64 {
     [5.0, 2.0, 1.0].into_iter().map(|m| m * e).find(|v| *v <= target).unwrap_or(e)
 }
 
-/// The shortest image a scale bar fits: four times its 2 px minimum height (#932).
+/// The shortest image a scale bar fits: four times a 2 px bar (#932). The bar is at least 4 px tall
+/// from 16 px of image height; below that the quarter-height cap wins (#16547).
 const MIN_SCALE_MARKER_HEIGHT: f64 = 8.0;
 
 fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1271,8 +1272,8 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     if px < 1.0 || px > w {
         return Err(bad(CMD, format!("a {length} {} bar is {px:.1} px; it must fit the {w} px wide image", sc.units)));
     }
-    // The bar is at least 2 px tall and at most a quarter of the image, so a shorter image has no
-    // room for it (and would invert the height clamp below, which panics) (#932).
+    // The bar is at most a quarter of the image, so an image under `MIN_SCALE_MARKER_HEIGHT` has no
+    // room for even a 2 px bar (and would invert the height clamp below, which panics) (#932).
     if h < MIN_SCALE_MARKER_HEIGHT {
         return Err(bad(CMD, format!("the image is {h} px tall; a scale marker needs at least {MIN_SCALE_MARKER_HEIGHT} px")));
     }
@@ -1296,7 +1297,8 @@ fn place_scale_marker(s: &mut Session, p: &Value) -> Result<Value> {
     // the bar and label in those pixels (at 300 ppi, 12 pt is 50 px) (#5754).
     let dpi = f64::from(d.resolution_dpi);
     let font_px = font_size * if dpi.is_finite() && dpi > 0.0 { dpi / 72.0 } else { 1.0 };
-    // At least 4 px tall (as the reference draws it for a 4 pt caption), at most a quarter of the image (#16547).
+    // At least 4 px tall (as the reference draws it for a 4 pt caption), at most a quarter of the
+    // image: in an image under 16 px tall the cap wins over the 4 px floor (#16547).
     let bar_h = (font_px / 4.0).round().max(4.0).min(h / 4.0);
     // The block under the bar: the reference leaves 9 px below the bar of a 4 px caption (#16547).
     let text_h = if show_text { font_px * 2.25 } else { 0.0 };
