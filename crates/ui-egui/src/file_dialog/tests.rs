@@ -1769,3 +1769,34 @@ fn psb_is_its_own_open_type_after_the_layered_format() {
     assert!(!types[1].extensions.iter().any(|e| e == "psb"), "{:?}", types[1]);
     assert!(types[0].extensions.iter().any(|e| e == "psb"), "All Formats lost .psb");
 }
+
+/// #20435: a system dialog that never shows never answers. Asking again right away is refused, but
+/// once the pick has waited long enough the next ask replaces it, so one dead dialog does not block
+/// Save, Quit and every other dialog until the app restarts.
+#[test]
+fn a_file_dialog_nobody_answers_is_replaced_by_the_next_ask() {
+    let ctx = egui::Context::default();
+    let (mut app, files, _) = app();
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(files.open(), 1);
+
+    assert!(menus::invoke(&mut app, &ctx, "file.save", json!({})).is_err(), "a fresh dialog is still refused a twin");
+    assert_eq!(files.open(), 1);
+
+    let abandoned = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = abandoned.clone();
+    assert!(app.after_file_dialog(move |_, r| {
+        seen.set(r == Err(CANCELLED.to_string()));
+        r
+    }));
+    let pending = app.file_dialog.as_mut().expect("the dialog is pending");
+    pending.since = pending.since.checked_sub(STALE_AFTER * 2).expect("an earlier instant");
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).expect("the stale dialog is replaced");
+    assert!(abandoned.get(), "the replaced request ended as a cancel, so its observers could clean up");
+    assert_eq!(files.requests().len(), 2, "the new request reached the file service");
+    assert_eq!(files.open(), 1, "the old pick was forgotten, so only the new one is open");
+
+    cancel(&files);
+    app.poll_file_dialog();
+    assert!(!app.file_dialog_open());
+}
