@@ -87,7 +87,7 @@ impl LayerTree for CropRows {
 
     fn children(&self, parent: Option<&LayerId>) -> Vec<LayerId> {
         match parent {
-            None if self.background => self.keys.to_vec(),
+            None if self.background => vec![self.preview(), self.background_row()],
             None => vec![self.preview()],
             Some(_) => Vec::new(),
         }
