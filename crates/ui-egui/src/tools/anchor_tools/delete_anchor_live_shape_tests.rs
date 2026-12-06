@@ -3,6 +3,8 @@
 //! changes nothing, and "Don't show again" skips the question later.
 
 use craft::ui::dialog::{DialogId, StackDialog as _, StandardPrompt};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
 use super::delete_anchor_targeted_path_tests::{click, select_layer, select_saved_path, setup_asking, shape_path, steps};
@@ -61,6 +63,22 @@ fn a_click_on_a_live_shape_anchor_asks_with_yes_no_and_an_unticked_box() {
     let app = h.state_mut();
     assert!(question(app).is_none());
     assert_eq!(info(app, shape)["live"], Value::Null);
+}
+
+/// #13175: the question shows an info icon beside its text.
+#[test]
+fn the_question_shows_an_info_icon_beside_its_text() {
+    let (mut app, _shape) = live(Tool::DeleteAnchorPoint);
+    click(&mut app, CORNER);
+    assert!(question(&app).is_some(), "the question");
+    let ctx = app.ctx().clone();
+    let mut h =
+        egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_context(ctx).build_ui_state(|ui, app| crate::dialogs::run(app, ui), app);
+    h.run_steps(5);
+    let title = h.get_by_role_and_label(Role::Heading, "Delete Anchor Point").rect();
+    let message = h.get_by_label_contains("This operation will turn a live shape").rect();
+    // The prompt draws the icon unnamed, so it shows in the layout: the message starts after the icon on its row.
+    assert!(message.left() > title.left() + 8.0, "the message starts after the icon: {message:?} vs title {title:?}");
 }
 
 #[test]

@@ -5,6 +5,7 @@
 //! tool asks it before `path.deleteAnchor`; Direct Selection's anchor, handle and segment drags
 //! and nudges ask the same question before their command, sharing its answer preference (`PREF`).
 
+use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use serde_json::Value;
 
@@ -59,6 +60,7 @@ fn open(app: &mut PhotocraftApp, r: PathRef, title: &str, command: &'static str,
     }
     let prompt = StandardPrompt::custom(tl!(QUESTION).to_owned())
         .title(tl!(title).to_owned())
+        .icon(IconId::new("info"))
         .button(PromptChoice::Proceed, tl!("Yes").to_owned())
         .button(PromptChoice::Cancel, tl!("No").to_owned())
         .dont_show_again()
