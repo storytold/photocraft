@@ -145,3 +145,50 @@ fn unmeasured_adjustment_kinds_and_missing_masks_get_no_new_eraser_content_alert
     app.run("channel.target.composite", json!({})).unwrap();
     assert!(alert(&app, Tool::Eraser, false).is_none());
 }
+
+#[test]
+fn composite_channel_aliases_clear_mask_ownership_before_the_content_refusal() {
+    use photocraft_engine::channel_cmds::ChannelTarget;
+    for (command, params) in [("channel.target.composite", json!({})), ("channel.target", json!({"channel": "composite"}))] {
+        let mut app = levels(false);
+        thumbnail(&mut app, LayerPart::LayerMask);
+        app.run("channel.target", json!({"channel": "mask"})).unwrap();
+        assert!(app.ui.mask_target, "a valid mask target retains ownership");
+        assert_eq!(app.session.active().unwrap().channel_view.target, ChannelTarget::LayerMask);
+        assert!(app.run("channel.target", json!({"channel": "not-a-channel"})).is_err());
+        assert!(app.ui.mask_target, "a failed target command retains mask ownership");
+        app.run(command, params).unwrap();
+        assert!(!app.ui.mask_target, "{command}: composite targets the content");
+        assert_eq!(app.session.active().unwrap().channel_view.target, ChannelTarget::Composite);
+        let before = Arc::clone(&app.session.active().unwrap().doc);
+        let before_mask = mask(&app);
+        let history = steps(&app);
+        tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, Modifiers::NONE);
+        assert_eq!(alerts(&app), [CONTENT_ALERT], "{command}");
+        assert!(app.live_stroke.is_none());
+        tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 32.0 }, Modifiers::NONE);
+        assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+        assert_eq!(mask(&app), before_mask);
+        assert_eq!(steps(&app), history);
+    }
+}
+
+#[test]
+fn history_option_and_alt_keep_the_eraser_content_refusal_before_stroke_conversion() {
+    for (history_option, alt) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut app = levels(false);
+        thumbnail(&mut app, LayerPart::Pixels);
+        app.ui.tool_options.erase_to_history = history_option;
+        let before = Arc::clone(&app.session.active().unwrap().doc);
+        let before_mask = mask(&app);
+        let history = steps(&app);
+        let mods = Modifiers { alt, ..Modifiers::NONE };
+        tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, mods);
+        assert_eq!(alerts(&app), [CONTENT_ALERT], "option={history_option}, alt={alt}");
+        assert!(app.live_stroke.is_none(), "the content refusal precedes history-stroke conversion");
+        tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 32.0 }, mods);
+        assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc));
+        assert_eq!(mask(&app), before_mask);
+        assert_eq!(steps(&app), history);
+    }
+}

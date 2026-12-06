@@ -350,6 +350,11 @@ pub struct PathWalker {
     /// The last pixel-grid step, on its grid cell, so the next segment joins it (#8040). Only pixel
     /// steps set it: speed spacing and airbrush build-up leave their gaps on purpose.
     cell: Option<StrokePoint>,
+    /// Step on the stroke's last point too, where spacing left it (see [`PathWalker::end_step`]).
+    end_step: bool,
+    /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
+    /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
+    stepped: Option<(f64, f64)>,
 }
 
 impl PathWalker {
@@ -367,7 +372,17 @@ impl PathWalker {
             speed_acc: 0.0,
             grid: None,
             cell: None,
+            end_step: false,
+            stepped: None,
         }
+    }
+
+    /// Also step on the stroke's last point when spacing did not land on it, so the stroke ends
+    /// where the pointer did: the Eraser's Block, whose square follows the pointer's sub-pixel
+    /// position (#17667).
+    pub fn end_step(mut self) -> Self {
+        self.end_step = true;
+        self
     }
 
     /// Step pixel by pixel instead of by distance: one step per pixel along the segment's major
@@ -460,6 +475,7 @@ impl PathWalker {
         }
         let s = StepInput { point, direction: self.dir, initial_direction: self.initial_dir.unwrap_or(self.dir), step: self.step };
         self.step += 1;
+        self.stepped = Some((point.x, point.y));
         out(s);
     }
 
@@ -542,7 +558,13 @@ impl PathWalker {
                 while self.time_acc >= iv && n < MAX_AIRBRUSH_DABS_PER_SEGMENT {
                     self.time_acc -= iv;
                     let f = ((dt - self.time_acc) / dt).clamp(0.0, 1.0);
-                    self.emit(lerp_pt(&a, &p, f), out);
+                    let q = lerp_pt(&a, &p, f);
+                    // A dab inside the segment leaves the end as covered as spacing left it.
+                    let stepped = self.stepped;
+                    self.emit(q, out);
+                    if (q.x, q.y) != (p.x, p.y) {
+                        self.stepped = stepped;
+                    }
                     n += 1;
                 }
             }
@@ -553,6 +575,9 @@ impl PathWalker {
     pub fn finish(&mut self, out: &mut impl FnMut(StepInput)) {
         if let Some(f) = self.pending_first.take() {
             self.emit_first(f, out);
+        }
+        if let Some(l) = self.last.filter(|l| self.end_step && self.stepped != Some((l.x, l.y))) {
+            self.emit(l, out);
         }
     }
 }
@@ -1007,7 +1032,11 @@ impl DabGenerator {
         let dual_on = brush.dual_brush.enabled;
         let mut walker = if brush.spacing_enabled { PathWalker::new(interval) } else { PathWalker::new(interval).speed_spacing(SPEED_SPACING_MS) };
         // A small aliased tip whose dabs are at most a pixel apart steps pixel by pixel (#2139).
-        if brush.aliased && brush.size * brush.spacing.max(0.01) <= 1.0 {
+        // The Block's square follows the pointer's sub-pixel position, so it steps on the line
+        // itself and ends on its last point (#17667).
+        if brush.aliased && brush.square {
+            walker = walker.end_step();
+        } else if brush.aliased && brush.size * brush.spacing.max(0.01) <= 1.0 {
             walker = walker.pixel_grid(f64::from(crate::render::grid_center(0.0, 0.0, brush.size).0));
         }
         Self {
