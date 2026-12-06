@@ -2279,6 +2279,28 @@ fn shift_right_menu_choose_rejects_bad_choices_and_sets_the_tool() {
     assert!(inspect(&app, &ctx)["brushModeMenu"].is_null());
 }
 
+/// #13167: in an Indexed Color document the Brush's Shift+right-click menu shows its first row as Threshold, and
+/// `ui.inspect` and `ui.context.choose` use that same label rather than Normal.
+#[test]
+fn shift_right_menu_names_normal_threshold_in_indexed_color() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+    app.run("image.mode.indexedColor", json!({})).unwrap();
+    shift_right(&mut app, "brush");
+    let menu = inspect(&app, &ctx)["brushModeMenu"].clone();
+    let choices = menu["choices"].as_array().unwrap();
+    assert!(choices.contains(&json!("Threshold")) && !choices.contains(&json!("Normal")), "{choices:?}");
+    assert_eq!(menu["mode"], json!("Threshold"));
+    let items = menu["items"].as_array().unwrap();
+    let row = items.iter().find(|i| i["label"] == json!("Threshold")).expect("a Threshold row");
+    assert_eq!(row["id"], row["label"]);
+    assert_eq!(row["checked"], json!(true));
+    assert!(!items.iter().any(|i| i["id"] == json!("Normal")));
+    assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id": "Threshold"}))["ok"], true);
+    assert_eq!(app.session.tools.brush.mode, photocraft_doc::BlendMode::Normal);
+}
+
 #[test]
 fn ui_set_align_edges_uses_scripted_tool_option_name() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

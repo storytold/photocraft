@@ -143,7 +143,7 @@ fn context_items(tool: Tool, gradient_pixels: bool) -> Vec<Item> {
 
 /// The rows' labels for the active target, separators left out (what `ui.inspect` reports as `choices`).
 pub(crate) fn labels(app: &PhotocraftApp, tool: Tool) -> Vec<&'static str> {
-    context_items(tool, gradient_context_layer(app, tool).is_some()).into_iter().filter_map(Item::label).collect()
+    context_items(tool, gradient_context_layer(app, tool).is_some()).into_iter().filter_map(|i| shown_label(app, i)).collect()
 }
 
 /// Whether this Brush target uses the single-channel layer-mask mode list.
@@ -288,7 +288,7 @@ pub(crate) fn threshold_label(app: &PhotocraftApp) -> bool {
 
 /// A row's label as the menu shows it: Normal reads Threshold for the Brush and Pencil in an
 /// Indexed or Bitmap document.
-fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
+pub(crate) fn shown_label(app: &PhotocraftApp, item: Item) -> Option<&'static str> {
     if item == Item::Blend(BlendMode::Normal) && matches!(app.ui.tool, Tool::Brush | Tool::Pencil) && threshold_label(app) {
         return Some("Threshold");
     }
@@ -379,7 +379,9 @@ pub(crate) fn engine_call(app: &PhotocraftApp, tool: Tool, item: Item) -> Option
     Some(("tools.setBrush", json!({ "brush": brush })))
 }
 
-/// The row of the open menu whose English label is `label`, if it can be chosen now.
+/// The row of the open menu whose English label is `label`, if it can be chosen now. The label is the one the
+/// menu shows, so Threshold names the Normal row of the Brush and Pencil in an Indexed or Bitmap document (#13167);
+/// Normal still picks it.
 pub(crate) fn find(app: &PhotocraftApp, label: &str) -> Result<Item, String> {
     if !app.ui.canvas_tool_menu.as_ref().is_some_and(|m| matches!(m.kind, MenuKind::BrushMode { .. }) && m.tool == app.ui.tool) {
         return Err("no Shift+right-click menu is open".into());
@@ -387,7 +389,7 @@ pub(crate) fn find(app: &PhotocraftApp, label: &str) -> Result<Item, String> {
     let tool = app.ui.tool;
     let item = context_items(tool, gradient_context_layer(app, tool).is_some())
         .into_iter()
-        .find(|i| i.label() == Some(label))
+        .find(|i| shown_label(app, *i) == Some(label) || i.label() == Some(label))
         .ok_or_else(|| format!("the menu has no row `{label}`"))?;
     if !context_enabled(app, item) {
         return Err(format!("`{label}` is unavailable"));
@@ -460,10 +462,10 @@ pub(crate) fn entries(app: &PhotocraftApp, tool: Tool, plain: bool) -> Vec<Entry
         .into_iter()
         .map(|item| match item.label() {
             Some(label) => {
-                // The id stays the English label; the Brush and Pencil show Normal as Threshold in
-                // an Indexed or Bitmap document (#11815).
+                // The id is the English label as shown, so `ui.context.choose` takes what the menu reads: the
+                // Brush and Pencil show Normal as Threshold in an Indexed or Bitmap document (#11815, #13167).
                 let shown = shown_label(app, item).unwrap_or(label);
-                Entry::new(label.to_string(), tl!(shown).to_string()).enabled(context_enabled(app, item)).checked(Some(item) == current)
+                Entry::new(shown.to_string(), tl!(shown).to_string()).enabled(context_enabled(app, item)).checked(Some(item) == current)
             }
             None => Entry::separator(),
         })

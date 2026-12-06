@@ -41,7 +41,7 @@ fn brush_mode_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Value {
     json!({
         "pos": menu.pos,
         "tool": tool,
-        "mode": current.and_then(m::Item::label),
+        "mode": current.and_then(|item| m::shown_label(app, item)),
         "choices": m::labels(app, tool),
         "items": m::entries(app, tool, plain).iter().map(entry_json).collect::<Vec<_>>(),
     })
