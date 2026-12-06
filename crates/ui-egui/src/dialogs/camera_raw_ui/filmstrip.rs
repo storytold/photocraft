@@ -141,6 +141,8 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
     let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == document) else { return };
     held.kept = Some((settings.clone(), original));
     held.raw.demosaic = demosaic;
+    held.raw.crop = raw.crop;
+    held.raw.original_from_sidecar = raw.original_from_sidecar;
     if !thumbnail {
         return;
     }
@@ -158,19 +160,24 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
 pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
     if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
         raw.crop = report.crop;
+        raw.original_from_sidecar = true;
         return (loaded.clone(), Some(loaded));
     }
+    (without_sidecar_defaults(app, raw.document), None)
+}
+
+fn without_sidecar_defaults(app: &PhotocraftApp, document: photocraft_doc::DocId) -> CameraRaw {
     let mut p = CameraRaw::default();
     // From the proxy the dialog would use, so showing a raw doesn't change what Auto gives it.
     if app.session.prefs().raw_defaults.apply_auto_tone
-        && let Some(st) = super::open::document_index(app, raw.document).and_then(|i| app.session.documents().get(i))
+        && let Some(st) = super::open::document_index(app, document).and_then(|i| app.session.documents().get(i))
         && let Some(surf) = st.doc.layers.iter().find_map(|l| l.surface())
         && let Ok((area, w, h)) = super::convert::preview_area(st.doc.bounds(), surf)
     {
         let (proxy, ..) = super::convert::box_proxy(surf, area, w, h);
         photocraft_algo::camera_raw::auto_tone(&proxy, &mut p);
     }
-    (p, None)
+    p
 }
 
 /// Open with raws in the filmstrip: the shown one as the dialog has it, then every other with
@@ -179,9 +186,8 @@ pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraR
 /// comes back there with its settings, so the dialog returns for it (or Cancel still closes it).
 pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, original: &CameraRaw) -> Result<Value, String> {
     let others: Vec<photocraft_doc::DocId> = app.raw_shelf.iter().map(|h| h.raw.document).filter(|id| *id != raw.document).collect();
-    let first = commit_open_raw(app, params, raw, Some(original));
-    if let Ok(v) = &first {
-        return_on_failure(app, v, original);
+    let first = open_entry(app, raw.clone(), Some((params.clone(), original.clone())));
+    if first.is_ok() {
         app.raw_shelf.retain(|h| h.raw.document != raw.document);
     }
     if others.is_empty() {
@@ -195,18 +201,13 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
     }
     for id in others {
         let Some(held) = app.raw_shelf.iter().find(|h| h.raw.document == id) else { continue };
-        let (mut held_raw, kept) = (held.raw.clone(), held.kept.clone());
-        let (p, loaded) = match kept {
-            Some((p, original)) => (p, Some(original)),
-            None => first_settings(app, &mut held_raw),
-        };
-        match commit_open_raw(app, &p, &held_raw, loaded.as_ref()) {
+        let name = held.raw.name.clone();
+        match open_entry(app, held.raw.clone(), held.kept.clone()) {
             Ok(v) => {
-                return_on_failure(app, &v, loaded.as_ref().unwrap_or(&CameraRaw::default()));
                 opened.push(v);
                 app.raw_shelf.retain(|h| h.raw.document != id);
             }
-            Err(e) => failed.push(format!("{}: {e}", held_raw.name)),
+            Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
     if !failed.is_empty() {
@@ -217,6 +218,57 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         crate::notices::error(app, e);
     }
     Ok(json!({"opened": opened}))
+}
+
+fn open_entry(app: &mut PhotocraftApp, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<Value, String> {
+    let (params, original) = match kept {
+        Some(kept) => {
+            let (params, original) = resume_settings(app, &mut raw, kept)?;
+            (params, Some(original))
+        }
+        None => first_settings(app, &mut raw),
+    };
+    let reply = commit_open_raw(app, &params, &raw, original.as_ref())?;
+    return_on_failure(app, &reply, original.as_ref().unwrap_or(&CameraRaw::default()));
+    Ok(reply)
+}
+
+/// Under Ignore, move edits from a sidecar baseline onto the defaults for this raw.
+pub(super) fn resume_settings(app: &PhotocraftApp, raw: &mut RawOpen, kept: (CameraRaw, CameraRaw)) -> Result<(CameraRaw, CameraRaw), String> {
+    if !raw.original_from_sidecar || !app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+        return Ok(kept);
+    }
+    let baseline = without_sidecar_defaults(app, raw.document);
+    let value = |settings: &CameraRaw| serde_json::to_value(settings).map_err(|e| e.to_string());
+    let mut settings = value(&baseline)?;
+    carry_edits(&mut settings, &value(&kept.1)?, &value(&kept.0)?);
+    let settings = serde_json::from_value(settings).map_err(|e| e.to_string())?;
+    raw.original_from_sidecar = false;
+    raw.crop = None;
+    Ok((settings, baseline))
+}
+
+/// Keep individual control edits, including channels within an HSL array or grading wheel.
+/// A curve whose length differs from the default is carried as one value.
+fn carry_edits(default: &mut Value, original: &Value, edited: &Value) {
+    if original == edited {
+        return;
+    }
+    match (default, original, edited) {
+        (Value::Object(base), Value::Object(original), Value::Object(edited)) => {
+            for (key, base) in base {
+                if let (Some(original), Some(edited)) = (original.get(key), edited.get(key)) {
+                    carry_edits(base, original, edited);
+                }
+            }
+        }
+        (Value::Array(base), Value::Array(original), Value::Array(edited)) if base.len() == original.len() && base.len() == edited.len() => {
+            for ((base, original), edited) in base.iter_mut().zip(original).zip(edited) {
+                carry_edits(base, original, edited);
+            }
+        }
+        (base, _, edited) => base.clone_from(edited),
+    }
 }
 
 /// Done: saves each raw's settings to its sidecar, as Camera Raw's Done does, and opens none of
