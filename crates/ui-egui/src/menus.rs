@@ -149,6 +149,9 @@ mod arrange_menu_order_tests;
 mod view_show_guides_master_tests;
 
 #[cfg(test)]
+mod view_show_mesh_edit_pins_tests;
+
+#[cfg(test)]
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
@@ -360,3 +363,6 @@ mod window_document_numbers_tests;
 
 #[cfg(test)]
 mod perspective_crop_menu_states_tests;
+
+#[cfg(test)]
+mod view_snap_per_document_tests;
