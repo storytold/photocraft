@@ -100,9 +100,19 @@ fn surface(seed: u32, n: i32) -> Surface {
     s
 }
 
+struct QueryTestGuard;
+
+impl Drop for QueryTestGuard {
+    fn drop(&mut self) {
+        spill::set_query_hook_for_tests(None);
+        spill::set_query_wait_for_tests(None);
+    }
+}
+
 #[test]
 fn a_folder_that_stops_answering_never_freezes_the_app() {
     let _scratch = crate::lock(&crate::SCRATCH);
+    let _query_guard = QueryTestGuard;
     let root = std::env::temp_dir().join(format!("photocraft-scratch-slow-{}", std::process::id()));
     let good = root.join("good");
     let good2 = root.join("good2");
@@ -145,8 +155,11 @@ fn a_folder_that_stops_answering_never_freezes_the_app() {
     assert_eq!(ENTERED.load(Ordering::SeqCst), 1, "a retry started a second query");
     assert!(spill::paused());
 
-    // D. Leaving the dead folder works while its query is stuck.
+    // D. Leaving the dead folder works while its query is stuck; exercise the production wait
+    //    here so retiring the previous scratch file keeps its real-world timeout budget.
+    spill::set_query_wait_for_tests(None);
     prompt("configure away from a hung folder", || spill::configure(Some(&good2), 1 << 20)).unwrap();
+    spill::set_query_wait_for_tests(Some(Duration::from_millis(120)));
     assert!(spill::enabled() && !spill::paused());
 
     // E. The stuck query's late answer is about a folder that is no longer current: discarded.
