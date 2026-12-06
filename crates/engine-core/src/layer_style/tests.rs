@@ -61,6 +61,24 @@ fn stroke_emboss_shades_the_stroke_band_only() {
 }
 
 #[test]
+fn bevel_emboss_rejects_an_unknown_key_before_editing() {
+    let mut s = session();
+    let active = s.active().unwrap();
+    let target = active.active_layer.unwrap().0;
+    let before = active.doc.clone();
+    let command = "layer.layerStyle.bevelEmboss";
+    let err = s.execute(command, json!({"layer": target, "size": 7, "deph": 200})).unwrap_err();
+    assert!(err.to_string().contains("unknown parameter `deph`"), "{err}");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+
+    s.execute(command, json!({"layer": target, "size": 7, "depth": 200, "enabled": false, "useGlobalLight": false})).unwrap();
+    let list = effects(&s);
+    let Effect::BevelEmboss(bevel) = &list[0] else { panic!("{list:?}") };
+    assert_eq!((bevel.size, bevel.depth), (7.0, 2.0));
+    assert!(!bevel.enabled && !bevel.use_global_light);
+}
+
+#[test]
 fn bevel_command_sets_technique_contour_and_texture() {
     let mut s = session();
     s.execute("layer.layerStyle.bevelEmboss", json!({"style": "pillow", "technique": "chiselHard", "contour": true, "contourRange": 70, "texture": "Bubbles", "textureDepth": -200, "textureInvert": true})).unwrap();

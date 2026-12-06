@@ -48,7 +48,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "image.applyImage",
     "layer.artboard.set",
     "layer.groupLayers",
-    "layer.layerStyle.bevelEmboss",
     "layer.layerStyle.colorOverlay",
     "layer.layerStyle.dropShadow",
     "layer.layerStyle.gradientOverlay",
