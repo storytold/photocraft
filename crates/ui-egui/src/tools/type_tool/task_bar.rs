@@ -179,7 +179,11 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
         .unwrap_or(app.session.tools.foreground);
     let swatch = Swatch::new(label(tl!("Set text color")), Srgba::from_rgb_array([c[0], c[1], c[2]])).tooltip(tl!("Set text color")).show(ui);
     if swatch.clicked {
-        super::defaults::open_color_picker(app, [c[0], c[1], c[2]]);
+        // The picker follows the options bar's well (#19548): the request carries no colour when the target's
+        // characters differ, and `pick_color` then opens Color Picker (Text Color) at white. The well still shows
+        // the style at the target.
+        let color = super::values::character_values(app).color.map(|v| v.to_rgb_array());
+        super::values::pick_color(app, color);
     }
 
     Divider::vertical().show(ui);

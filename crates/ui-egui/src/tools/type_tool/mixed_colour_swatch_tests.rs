@@ -113,6 +113,9 @@ fn one_color_in_the_layer_keeps_the_picker_start() {
     assert_eq!(opening(&h), "#00ff00", "one colour in the target keeps its picker start");
 }
 
+/// An extension of the measured case, not a kept neighbour: two single-colour layers are mixed across the target, so
+/// the well has no colour and the picker starts at white. Before this change that pair opened the picker at the
+/// black foreground.
 #[test]
 fn mixed_colors_across_selected_layers_start_the_picker_at_white() {
     let mut app = new_app();
@@ -184,16 +187,113 @@ fn mixed_well_cancel_changes_nothing() {
     assert_eq!(history_len(&h), steps, "Cancel wrote no history step");
 }
 
-/// A target with no type layer is untouched: the well holds the tool's one colour and the picker still opens on
-/// the foreground, which is what `open_color_picker` does without a type target.
+/// The Character panel (Window ▸ Character) over `app`: the production panel, so its colour well takes the same
+/// routing as the options bar.
+fn panel_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
+    let _ = photocraft_text::shared();
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(760.0, 900.0)).with_max_steps(64).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            ui.set_width(340.0);
+            super::character_panel(app, ui, false);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h
+}
+
+/// The Type tool's contextual task bar, drawn by the real canvas pass under the app's own context.
+fn task_bar_harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
+    let _ = photocraft_text::shared();
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(1200.0, 800.0))
+        .with_max_steps(64)
+        .build_app(
+            |ui, app: &mut PhotocraftApp| {
+                egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
+            },
+            app,
+        );
+    h.run_steps(4);
+    h
+}
+
+/// An open text-edit session on layer `id` with the caret at `caret` and the selection end at `anchor`, as the
+/// editor holds it; the contextual task bar shows while such a session is live.
+fn session(app: &mut PhotocraftApp, id: LayerId, caret: usize, anchor: usize) {
+    app.ui.text_edit = Some(crate::state::TextEdit {
+        layer: id.0,
+        document: None,
+        caret,
+        anchor,
+        session: "mixed-task-bar".into(),
+        created: false,
+        mask: false,
+    });
+    app.ui.panels.context_task_bar = true;
+    app.sync_views();
+}
+
+/// Clicks a colour well labelled `label`.
+fn click(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
+    h.get_by_label(label).click();
+    h.run();
+    assert!(h.state().framework.dialogs.stack().top().is_some(), "the colour picker opened for {label}");
+}
+
+#[test]
+fn mixed_colors_in_the_character_panel_well_start_the_picker_at_white() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    recolour(&mut app, id, 2, 5, "#0000ff");
+    select(&mut app, &[id]);
+    let mut h = panel_harness(app);
+    click(&mut h, "Text color");
+    assert_eq!(opening(&h), "#ffffff", "the Character panel's mixed well opens the picker at white");
+}
+
+#[test]
+fn one_color_in_the_character_panel_well_keeps_the_picker_start() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    select(&mut app, &[id]);
+    let mut h = panel_harness(app);
+    click(&mut h, "Text color");
+    assert_eq!(opening(&h), "#00ff00", "the Character panel's single colour well keeps its picker start");
+}
+
+#[test]
+fn mixed_colors_in_the_task_bar_swatch_start_the_picker_at_white() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    recolour(&mut app, id, 2, 5, "#0000ff");
+    session(&mut app, id, 4, 1);
+    let mut h = task_bar_harness(app);
+    click(&mut h, "Set text color");
+    assert_eq!(opening(&h), "#ffffff", "the task bar's swatch opens the picker at white, not at the first run's colour");
+}
+
+#[test]
+fn one_color_in_the_task_bar_swatch_keeps_the_picker_start() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    session(&mut app, id, 0, 0);
+    let mut h = task_bar_harness(app);
+    click(&mut h, "Set text color");
+    assert_eq!(opening(&h), "#00ff00", "one colour in the target keeps its picker start on the task bar");
+}
+
+/// A target with no type layer is untouched: the well still opens the picker and the type layer keeps its colour.
+/// The colour the host hands `open_color_picker` is dropped there (no type target means the foreground picker), so
+/// this pins only that nothing recolours and no white rule reaches a non-type target.
 #[test]
 fn a_non_type_layer_target_is_untouched() {
     let mut app = new_app();
     let id = create(&mut app, "#00ff00");
     let new = app.run("layer.new.layer", json!({})).unwrap();
     let pixel = LayerId(new["layer"].as_u64().unwrap());
-    let f = app.session.tools.foreground;
-    let foreground = crate::color_picker_ui::hex([f[0], f[1], f[2]]);
     select(&mut app, &[id]);
     let mut h = bar_harness(app);
     click_well(&mut h);
@@ -201,7 +301,14 @@ fn a_non_type_layer_target_is_untouched() {
     let dialog = picker(&h);
     crate::dialogs::testing::cancel(h.state_mut(), dialog).expect("Cancel is enabled");
     select(h.state_mut(), &[pixel]);
+    let steps = history_len(&h);
+    let before = h.state().session.tools.foreground;
     click_well(&mut h);
-    assert_eq!(opening(&h), foreground, "with no type target the picker keeps starting at the foreground");
+    let dialog = picker(&h);
+    pick(&mut h, "#ff0000");
+    crate::dialogs::testing::confirm(h.state_mut(), dialog).expect("OK is enabled");
     assert_eq!(run_colors(h.state(), id), vec![[0x00, 0xff, 0x00, 0xff]], "the type layer keeps its colour");
+    assert_eq!(h.state().session.tools.foreground, [1.0, 0.0, 0.0, 1.0], "the answer still goes to the tool foreground, as today");
+    assert_ne!(h.state().session.tools.foreground, before, "the non-type target answers through the foreground picker");
+    assert_eq!(history_len(&h), steps, "the answer wrote no type history step");
 }
