@@ -547,13 +547,19 @@ impl CanvasTool for PaintTool<'_> {
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         let Self { scope, state } = self;
         scope.with_app(|app| {
-            // Escape during a Brush stroke keeps it (#17608): commit as if the button were released there.
-            // Mixer Brush and other tools keep today's discard; other cancel reasons still drop.
-            let keep_brush = reason == CancelReason::Escape && state.stroke.as_ref().is_some_and(|s| s.tool == Tool::Brush);
+            // Escape during a mouse Brush stroke keeps it (#17608): commit as if the button were released there. Pen
+            // strokes and Airbrush (Build-up) were not measured and Mixer Brush keeps its discard, as do the other
+            // cancel reasons.
+            let keep_brush = reason == CancelReason::Escape
+                && app.stylus.feed.get().is_none()
+                && !app.session.tools.brush.build_up
+                && state.stroke.as_ref().is_some_and(|s| s.tool == Tool::Brush);
             if keep_brush {
+                // As `release` ends it. A Brush ⇧-click already holds its connecting point in the stroke's points
+                // (`background_connection` is only the Background Eraser's), and the live stroke stays for `finish`,
+                // whose commit reads its seed.
+                state.background_connection = None;
                 if let Some(stroke) = state.stroke.take() {
-                    app.live_stroke = None;
-                    app.session.clear_live_stroke();
                     super::strokes::finish(app, stroke);
                     app.trail = None;
                 }

@@ -4,7 +4,7 @@ use egui::Modifiers;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::testing::{key, move_to, press, release};
+use crate::canvas::testing::{click, key, move_to, press, release};
 use crate::state::Tool;
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -71,4 +71,147 @@ fn mixer_escape_still_discards() {
     key(&mut app, egui::Key::Escape, NONE);
     release(&mut app, [120.0, 70.0], NONE);
     assert_eq!(steps(&app), before, "Mixer Escape keeps today's discard");
+}
+
+/// The painted alpha along row `y` of the active layer, for comparing two ways of ending the same stroke.
+fn row(app: &PhotocraftApp, y: i32) -> Vec<f32> {
+    (0..200).map(|x| alpha(app, x, y)).collect()
+}
+
+/// The (left, top, right, bottom) of the painted pixels, as the issue measures a stroke by its layer bounds.
+fn painted_bounds(app: &PhotocraftApp) -> (i32, i32, i32, i32) {
+    let mut b = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for y in 0..150 {
+        for x in 0..200 {
+            if alpha(app, x, y) > 0.0 {
+                b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+            }
+        }
+    }
+    b
+}
+
+/// A first stroke ending at (50, 70), then a Shift-press at (150, 70): the Shift-click line's second end.
+fn shift_click(app: &mut PhotocraftApp) {
+    press(app, [20.0, 70.0], NONE);
+    move_to(app, [50.0, 70.0], NONE);
+    release(app, [50.0, 70.0], NONE);
+    press(app, [150.0, 70.0], Modifiers::SHIFT);
+}
+
+#[test]
+fn escape_after_a_shift_click_keeps_the_connecting_line() {
+    let mut escaped = app();
+    shift_click(&mut escaped);
+    let before = steps(&escaped);
+    key(&mut escaped, egui::Key::Escape, Modifiers::SHIFT);
+    assert_eq!(steps(&escaped), before + 1, "Escape commits the line as one state");
+    assert!(alpha(&escaped, 100, 70) > 0.5, "the line between the two clicks stays");
+
+    let mut released = app();
+    shift_click(&mut released);
+    release(&mut released, [150.0, 70.0], Modifiers::SHIFT);
+    assert_eq!(row(&escaped, 70), row(&released, 70), "Escape ends the Shift-click as a release at the same point does");
+}
+
+#[test]
+fn a_press_after_an_escaped_shift_click_starts_a_new_stroke_without_the_stale_line() {
+    let mut app = app();
+    shift_click(&mut app);
+    key(&mut app, egui::Key::Escape, Modifiers::SHIFT);
+    let before = steps(&app);
+    press(&mut app, [60.0, 20.0], NONE);
+    release(&mut app, [60.0, 20.0], NONE);
+    assert_eq!(steps(&app), before + 1, "the next press paints one new stroke");
+    assert!(alpha(&app, 60, 20) > 0.5);
+    assert!(alpha(&app, 100, 45) < 0.1, "no line is drawn from the old end to the new press");
+}
+
+#[test]
+fn escape_keeps_the_selection_and_clips_the_kept_stroke_to_it() {
+    let mut app = app();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 150})).unwrap();
+    let selection = app.session.active().unwrap().doc.selection.clone();
+    assert!(selection.is_some());
+    press(&mut app, [20.0, 70.0], NONE);
+    move_to(&mut app, [160.0, 70.0], NONE);
+    key(&mut app, egui::Key::Escape, NONE);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.selection.as_ref().map(|s| s.content_bounds()), selection.as_ref().map(|s| s.content_bounds()), "Escape leaves the selection");
+    assert!(alpha(&app, 60, 70) > 0.5, "painted inside");
+    assert!(alpha(&app, 140, 70) < 0.1, "clipped outside the selection");
+}
+
+#[test]
+fn escape_with_smoothing_matches_a_release_at_the_same_point_with_catch_up_on_and_off() {
+    for catch_up in [false, true] {
+        let stroke = |end: fn(&mut PhotocraftApp)| {
+            let mut app = app();
+            let smoothing = json!({"amount": 10.0, "catchUpOnEnd": catch_up});
+            app.run("tools.setBrush", json!({"brush": {"size": 30.0, "hardness": 1.0, "opacity": 1.0, "smoothing": smoothing}})).unwrap();
+            press(&mut app, [30.0, 40.0], NONE);
+            for x in (40..=160).step_by(10) {
+                move_to(&mut app, [f64::from(x), 40.0 + f64::from(x - 30) / 3.0], NONE);
+            }
+            end(&mut app);
+            painted_bounds(&app)
+        };
+        // `release` first moves to the release point; the Escape run does the same so both see the same frames.
+        let escaped = stroke(|app| {
+            move_to(app, [160.0, 40.0 + 130.0 / 3.0], NONE);
+            key(app, egui::Key::Escape, NONE);
+        });
+        let released = stroke(|app| release(app, [160.0, 40.0 + 130.0 / 3.0], NONE));
+        assert_eq!(escaped, released, "catch-up {catch_up}: Escape and a release at the same point give the same layer bounds");
+    }
+}
+
+/// #17608: a Shift+click after an Escaped stroke draws from where Escape ended it, not where the button came up.
+#[test]
+fn shift_click_after_an_escaped_stroke_starts_where_escape_ended_it() {
+    let mut app = app();
+    press(&mut app, [50.0, 30.0], NONE);
+    move_to(&mut app, [90.0, 30.0], NONE);
+    key(&mut app, egui::Key::Escape, NONE);
+    move_to(&mut app, [170.0, 30.0], NONE);
+    release(&mut app, [170.0, 30.0], NONE);
+    assert!(alpha(&app, 140, 30) < 0.1, "moves after Escape paint nothing");
+    click(&mut app, [90.0, 120.0], Modifiers::SHIFT);
+    assert!(alpha(&app, 90, 75) > 0.5, "the line runs up to where Escape ended the stroke");
+    assert!(alpha(&app, 170, 75) < 0.1 && alpha(&app, 130, 75) < 0.1, "nothing is drawn from the release point");
+}
+
+/// #17608 "not measured": Airbrush keeps today's behaviour (the stroke is dropped).
+#[test]
+fn escape_with_airbrush_still_discards() {
+    let mut app = app();
+    app.session.tools.brush.build_up = true;
+    let before = steps(&app);
+    press(&mut app, [50.0, 70.0], NONE);
+    move_to(&mut app, [150.0, 70.0], NONE);
+    key(&mut app, egui::Key::Escape, NONE);
+    release(&mut app, [150.0, 70.0], NONE);
+    assert_eq!(steps(&app), before, "Airbrush Escape keeps today's discard");
+    assert!(alpha(&app, 100, 70) < 0.1);
+}
+
+/// The kept stroke commits with the live stroke's seed, as a release does: a textured stroke ended by Escape and one
+/// ended by a release at the same point leave the same pixels.
+#[test]
+fn escape_commits_with_the_live_strokes_seed_like_a_release() {
+    let stroke = |end: fn(&mut PhotocraftApp)| {
+        let mut app = app();
+        app.run(
+            "tools.setBrush",
+            json!({"brush": {"size": 30.0, "hardness": 0.3, "opacity": 1.0, "scattering": {"enabled": true}, "smoothing": {"amount": 0.0}}}),
+        )
+        .unwrap();
+        press(&mut app, [30.0, 70.0], NONE);
+        move_to(&mut app, [150.0, 70.0], NONE);
+        end(&mut app);
+        (0..150).flat_map(|y| row(&app, y)).collect::<Vec<_>>()
+    };
+    let escaped = stroke(|app| key(app, egui::Key::Escape, NONE));
+    let released = stroke(|app| release(app, [150.0, 70.0], NONE));
+    assert_eq!(escaped, released, "Escape and a release at the same point commit the same stroke");
 }
