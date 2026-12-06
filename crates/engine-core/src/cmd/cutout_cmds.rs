@@ -113,9 +113,13 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         check(&d.doc, layer).map_err(EngineError::Other)?;
         if matches!(&layer.content, LayerContent::Smart(sm) if sm.cache.is_none()) {
+            let mut refreshed = layer.clone();
             let doc = std::sync::Arc::make_mut(d.doc_mut());
-            if !crate::smart_cmds::refresh(doc, id)? {
+            if !crate::smart_cmds::refresh_layer(doc, &mut refreshed)? {
                 return Err(EngineError::Other("the smart object's pixels are unavailable".into()));
+            }
+            if let Some(dst) = doc.layer_mut(id) {
+                dst.content = refreshed.content;
             }
         }
         let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
