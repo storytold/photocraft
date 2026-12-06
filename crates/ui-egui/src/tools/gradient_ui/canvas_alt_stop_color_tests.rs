@@ -73,6 +73,64 @@ fn selected_stop_alt_click_commits_composite_once_and_undo_redo_preserve_foregro
 }
 
 #[test]
+fn alt_sample_at_the_history_limit_labels_the_new_row_and_undoes_only_the_stop_edit() {
+    let mut app = setup(true);
+    let limit = app.session.active().unwrap().history.max_states;
+    for i in 0..limit {
+        app.run("layer.renameLayer", json!({"name": format!("Gradient {i}")})).unwrap();
+    }
+    frame(&mut app);
+    let before = app.session.active().unwrap().history.clone();
+    assert_eq!(past(&app), limit, "the actual commands filled History to its limit");
+    let (old, fg, original) = (get(&mut app), app.session.tools.foreground, stop_rgb(&app));
+    let rgb = expected(&mut app, PICK);
+    assert_ne!(rgb, original);
+    press(&mut app, PICK, ALT);
+    release(&mut app, PICK, ALT);
+    let history = &app.session.active().unwrap().history;
+    assert_eq!(history.past_len(), limit, "the new row evicts an older row");
+    assert_ne!(history.row_id(limit), before.row_id(limit), "a new state has its own identity");
+    assert_eq!(history.undo_label(), Some("Change gradient stop color"));
+    same_rgb(stop_rgb(&app), rgb);
+    assert_eq!(geometry(&get(&mut app)), geometry(&old));
+    assert_eq!(app.session.tools.foreground, fg);
+    app.run("edit.undo", json!({})).unwrap();
+    same_rgb(stop_rgb(&app), original);
+    assert_eq!(get(&mut app), old, "Undo changes only the sampled stop");
+    assert_eq!(app.session.active().unwrap().history.undo_label(), before.undo_label());
+    app.run("edit.redo", json!({})).unwrap();
+    same_rgb(stop_rgb(&app), rgb);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Change gradient stop color"));
+    assert_eq!(app.session.tools.foreground, fg);
+}
+
+#[test]
+fn sampling_the_same_color_keeps_the_previous_history_row_and_label() {
+    let mut app = setup(false);
+    app.run(cmds::STOP, json!({"action": "color", "index": 1, "color": "#000000"})).unwrap();
+    frame(&mut app);
+    press(&mut app, STOP, Modifiers::NONE);
+    release(&mut app, STOP, Modifiers::NONE);
+    for _ in 0..60 {
+        frame(&mut app);
+    }
+    app.run("layer.renameLayer", json!({"name": "Before no-op sample"})).unwrap();
+    let (before, old, fg) = (app.session.active().unwrap().history.clone(), get(&mut app), app.session.tools.foreground);
+    let at = [50.0, 200.0]; // Before the gradient's start: the selected stop and the composite are both black.
+    assert_eq!(expected(&mut app, at), stop_rgb(&app));
+    assert!(super::sample_target(&app).is_some(), "the selected stop takes the sampler route");
+    press(&mut app, at, ALT);
+    release(&mut app, at, ALT);
+    assert!(!app.ui.status_error, "the no-op command succeeds: {}", app.ui.status);
+    let history = &app.session.active().unwrap().history;
+    assert_eq!(history.past_len(), before.past_len());
+    assert_eq!(history.row_id(history.past_len()), before.row_id(before.past_len()));
+    assert_eq!(history.undo_label(), before.undo_label(), "a successful no-op must not rename the preceding edit");
+    assert_eq!(get(&mut app), old);
+    assert_eq!(app.session.tools.foreground, fg);
+}
+
+#[test]
 fn alt_drag_from_the_selected_stop_samples_release_without_moving_the_stop() {
     let mut app = setup(true);
     let (before, old, fg) = (past(&app), get(&mut app), app.session.tools.foreground);

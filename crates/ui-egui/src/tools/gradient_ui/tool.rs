@@ -150,12 +150,13 @@ impl CanvasTool for StopSampler<'_> {
             }
             let Some(rgb) = crate::canvas::sampling::composite_color(app, f64::from(at[0]), f64::from(at[1])) else { return };
             let Some(alpha) = super::stops::of_fill(&target.fill).color.get(target.index).map(|stop| stop.color.a) else { return };
-            let before = app.session.active().map(|state| state.history.past_len());
+            // Evicting the oldest row at the history limit keeps its length, but a new step has a new id.
+            let before = app.session.active().and_then(|state| state.history.row_id(state.history.past_len()));
             let result =
                 app.run(cmds::STOP, json!({"layer": target.layer.0, "action": "color", "index": target.index, "color": [rgb[0], rgb[1], rgb[2], alpha]}));
             if result.is_ok() {
                 if let Some(state) = app.session.active_mut().filter(|state| state.doc.id.0 == target.document)
-                    && before.is_some_and(|before| state.history.past_len() == before + 1)
+                    && before.is_some_and(|before| state.history.row_id(state.history.past_len()) != Some(before))
                 {
                     state.history.set_current_label("Change gradient stop color");
                 }
