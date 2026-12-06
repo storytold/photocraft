@@ -1723,6 +1723,133 @@ fn blur_gallery_pins_move_with_the_smart_object() {
     assert!(roughness(&after, moved(weak)) > roughness(&after, moved(strong)) * 1.5, "and after it, at the object's new place");
 }
 
+/// Flipping the object should carry the two differently blurred regions with its pixels.
+#[test]
+fn blur_gallery_pins_follow_a_horizontal_flip() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 12.0}, {"x": 0.75, "y": 0.75, "blur": 0.0}]})).unwrap();
+    let before = flat(&s);
+    let (strong, weak) = (Rect::new(6, 9, 15, 18), Rect::new(26, 25, 35, 34));
+    assert!(roughness(&before, weak) > roughness(&before, strong) * 1.5);
+    s.execute("edit.transform", json!({"layer": id, "matrix": [-1, 0, 0, 1, 40, 0], "interpolation": "nearest"})).unwrap();
+    let after = flat(&s);
+    let mirror = |r: Rect| Rect::new(40 - r.x1, r.y0, 40 - r.x0, r.y1);
+    assert!(roughness(&after, mirror(weak)) > roughness(&after, mirror(strong)) * 1.5, "the sharp and blurred areas should move with the image");
+}
+
+/// A half-turn moves the sharp and blurred regions to opposite corners of the object.
+#[test]
+fn blur_gallery_pins_follow_a_half_turn() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 12.0}, {"x": 0.75, "y": 0.75, "blur": 0.0}]})).unwrap();
+    let before = flat(&s);
+    let (strong, weak) = (Rect::new(6, 9, 15, 18), Rect::new(26, 25, 35, 34));
+    assert!(roughness(&before, weak) > roughness(&before, strong) * 1.5);
+    s.execute("edit.transform", json!({"layer": id, "matrix": [-1, 0, 0, -1, 40, 43], "interpolation": "nearest"})).unwrap();
+    let after = flat(&s);
+    let turn = |r: Rect| Rect::new(40 - r.x1, 43 - r.y1, 40 - r.x0, 43 - r.y0);
+    assert!(roughness(&after, turn(weak)) > roughness(&after, turn(strong)) * 1.5, "the sharp and blurred areas should turn with the image");
+}
+
+#[test]
+fn blur_gallery_transform_keeps_canvas_pins_and_undo_restores_object_pins() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    let pins = json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 4.0}]});
+    s.execute("filter.blurGallery.fieldBlur", pins.clone()).unwrap();
+    s.execute("filter.blurGallery.fieldBlur", json!({"pinSpace": "canvas", "pins": [{"x": 0.25, "y": 0.25, "blur": 4.0}]})).unwrap();
+    s.execute("filter.blurGallery.fieldBlur", pins).unwrap();
+    s.edit("older filter", |doc, _| {
+        smart_mut(doc, LayerId(id))?.smart_filters[2].params.as_object_mut().unwrap().remove(PIN_SPACE);
+        Ok(())
+    })
+    .unwrap();
+    let before = active_smart(&s).smart_filters;
+    s.execute("edit.transform", json!({"layer": id, "matrix": [-1, 0, 0, 1, 40, 0], "interpolation": "nearest"})).unwrap();
+    let after = active_smart(&s).smart_filters;
+    assert!((after[0].params["pins"][0]["x"].as_f64().unwrap() - 0.75).abs() < 1e-6);
+    assert_eq!(after[1].params, before[1].params, "canvas-space pins stay in the canvas");
+    assert_eq!(after[2].params, before[2].params, "a legacy record without a space stays canvas-relative");
+    assert!(s.undo());
+    assert_eq!(active_smart(&s).smart_filters, before, "undo restores the original pins");
+    assert!(s.redo());
+    assert_eq!(active_smart(&s).smart_filters, after, "redo restores the moved pins");
+}
+
+#[test]
+fn blur_gallery_pins_follow_a_transformed_parent_group() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 0.0}]})).unwrap();
+    let group = s.execute("layer.groupLayers", json!({"layer": id})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("edit.transform", json!({"layer": group, "matrix": [-1, 0, 0, 1, 40, 0], "interpolation": "nearest"})).unwrap();
+    let layer = s.active().unwrap().doc.layer(LayerId(id)).unwrap();
+    let LayerContent::Smart(sm) = &layer.content else { panic!("a smart object") };
+    assert!((sm.smart_filters[0].params["pins"][0]["x"].as_f64().unwrap() - 0.75).abs() < 1e-6);
+}
+
+#[test]
+fn blur_gallery_pins_follow_reset_transform() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 0.0}]})).unwrap();
+    s.execute("edit.transform", json!({"layer": id, "matrix": [-1, 0, 0, 1, 40, 0], "interpolation": "nearest"})).unwrap();
+    assert!((active_smart(&s).smart_filters[0].params["pins"][0]["x"].as_f64().unwrap() - 0.75).abs() < 1e-6);
+    s.execute("layer.smartObjects.resetTransform", json!({"layer": id})).unwrap();
+    assert!((active_smart(&s).smart_filters[0].params["pins"][0]["x"].as_f64().unwrap() - 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn blur_gallery_flip_moves_centres_and_paths_for_each_filter_kind() {
+    let mut s = session(8);
+    paint(&mut s);
+    let id = convert(&mut s);
+    for command in ["filter.blurGallery.irisBlur", "filter.blurGallery.spinBlur"] {
+        s.execute(command, json!({"pins": [{"x": 0.25, "y": 0.25, "blur": 0.0, "blurAngle": 0.0}]})).unwrap();
+    }
+    s.execute("filter.blurGallery.tiltShift", json!({"centerX": 0.25, "centerY": 0.25, "blur": 0.0})).unwrap();
+    s.execute("filter.blurGallery.pathBlur", json!({"paths": [{"points": [[0.25, 0.25], [0.75, 0.75]], "speed": 0.0}]})).unwrap();
+    s.execute("edit.transform", json!({"layer": id, "matrix": [-1, 0, 0, 1, 40, 0], "interpolation": "nearest"})).unwrap();
+    let filters = active_smart(&s).smart_filters;
+    for filter in &filters[..2] {
+        assert!((filter.params["pins"][0]["x"].as_f64().unwrap() - 0.75).abs() < 1e-6, "{}", filter.command);
+    }
+    assert!((filters[2].params["centerX"].as_f64().unwrap() - 0.75).abs() < 1e-6);
+    assert!((filters[3].params["paths"][0]["points"][0][0].as_f64().unwrap() - 0.75).abs() < 1e-6);
+    assert!((filters[3].params["paths"][0]["points"][1][0].as_f64().unwrap() - 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn blur_gallery_pins_follow_skew_and_perspective() {
+    for quad in [[[4.0, 5.0], [44.0, 5.0], [50.0, 38.0], [10.0, 38.0]], [[4.0, 7.0], [50.0, 5.0], [44.0, 39.0], [9.0, 35.0]]] {
+        let mut s = session(8);
+        paint(&mut s);
+        let id = convert(&mut s);
+        s.execute("filter.blurGallery.fieldBlur", json!({"pins": [{"x": 0.25, "y": 0.75, "blur": 0.0}]})).unwrap();
+        let old = object_bounds(&s.active().unwrap().doc, LayerId(id)).unwrap();
+        let frame = [0.0, 5.0, 40.0, 38.0];
+        let h = Homography::rect_to_quad(frame, quad).unwrap();
+        let pin = (f64::from(old.x0) + f64::from(old.width()) * 0.25, f64::from(old.y0) + f64::from(old.height()) * 0.75);
+        let expected = h.apply(pin.0, pin.1);
+        s.execute("edit.transform", json!({"layer": id, "rect": frame, "quad": quad, "interpolation": "nearest"})).unwrap();
+        let bounds = object_bounds(&s.active().unwrap().doc, LayerId(id)).unwrap();
+        let filter = active_smart(&s).smart_filters.remove(0);
+        let stored = &filter.params["pins"][0];
+        let shown = (
+            f64::from(bounds.x0) + stored["x"].as_f64().unwrap() * f64::from(bounds.width()),
+            f64::from(bounds.y0) + stored["y"].as_f64().unwrap() * f64::from(bounds.height()),
+        );
+        assert!((shown.0 - expected.0).abs() < 1e-6 && (shown.1 - expected.1).abs() < 1e-6, "{quad:?}: {shown:?} != {expected:?}");
+    }
+}
+
 /// A Blur Gallery filter records the space its pins are fractions of: the object for a new one (unless the caller said
 /// otherwise), so a later reading doesn't depend on a default that could change.
 #[test]
