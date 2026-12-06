@@ -27,6 +27,7 @@ use super::{sampling, tools};
 /// dock's column around the area replays with that version too: the app work every pass needs ([`each_pass`]) runs
 /// outside both, before the window's body.
 pub fn document_area(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    crate::panels::status_bar::document_area_status(app, ui);
     // Files the OS drops on the main window outside the tab strip: the Home screen has no other target (#16588).
     let dropped = super::window_drop::take(ui, ui.max_rect());
     if crate::jobs_ui::batch_preview(app, ui) {
@@ -375,6 +376,10 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
 #[cfg(test)]
 #[path = "arrange_keeps_zoom_tests.rs"]
 mod arrange_keeps_zoom_tests;
+
+#[cfg(test)]
+#[path = "status_bar_in_document_area_tests.rs"]
+mod status_bar_in_document_area_tests;
 
 #[cfg(test)]
 #[path = "eyedropper_inactive_right_click_tests.rs"]
