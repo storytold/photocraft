@@ -108,6 +108,11 @@ fn parse(d: &str, out: &mut Vec<Subpath>) {
                 break;
             }
             let at = |value: f32, current: f32| if relative { current + value } else { value };
+            // A drawing command after `Z` starts a new subpath at the pen, which `Z` left on the
+            // closed subpath's start; without that vertex the segment's far end would stand alone.
+            if upper != 'M' && path.vertices.is_empty() {
+                path.vertices.push((x, y));
+            }
             match upper {
                 'M' => {
                     let (px, py) = (at(values[0], x), at(values[1], y));
@@ -285,6 +290,13 @@ fn the_path_helper_closes_a_subpath_on_z() {
     assert_eq!(out.len(), 2, "the close ends the subpath");
     assert_eq!(out[0].vertices, vec![(2.0, 2.0), (6.0, 2.0), (6.0, 6.0), (2.0, 2.0)], "the close adds the segment back to the start");
     assert_eq!(out[1].vertices, vec![(7.0, 7.0), (8.0, 7.0)], "a relative move after Z starts from the subpath's start");
+
+    // A drawing command after `Z` starts at that start too, so its first vertex is not lost.
+    let mut out = Vec::new();
+    parse("M2 2h4v4Zl100 0", &mut out);
+    assert_eq!(out.len(), 2, "the line drawn after the close is a subpath of its own");
+    assert_eq!(out[1].vertices, vec![(2.0, 2.0), (102.0, 2.0)], "the line starts at the pen the close left behind");
+    assert_eq!(ink_bounds(&out).2, 102.0, "the line drawn after Z counts towards the drawing's bounds");
 }
 
 /// The drawing's bounds on the grid: left, top, right and bottom.
@@ -315,12 +327,24 @@ fn the_vertical_glyph_draws_the_type_and_a_downward_arrow() {
         .expect("the glyph draws the T's foot as one straight segment");
     assert!(stem.vertices[0].0 > 12.0, "the T is narrowed and moved right to leave room for the arrow");
     assert!(foot.vertices.iter().all(|&(x, _)| x > 12.0), "the foot sits under the stem, clear of the arrow");
+    let bar_bottom = bar.ink().map(|p| p.1).fold(f32::MIN, f32::max);
+    let stem_top = stem.vertices.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+    let stem_bottom = stem.vertices.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+    assert!(stem_top <= bar_bottom, "the stem meets the crossbar instead of stopping short of it");
+    assert_eq!(stem_bottom, foot.vertices[0].1, "the stem reaches the foot");
 
     // The arrow: a shaft down the left, ending in a chevron of two straight edges whose middle
     // vertex is the tip.
     let head = paths
         .iter()
-        .find(|p| !p.curved && p.vertices.len() == 3 && p.vertices[1].1 > p.vertices[0].1 && p.vertices[1].1 > p.vertices[2].1)
+        .find(|p| {
+            !p.curved
+                && p.vertices.len() == 3
+                && p.vertices[1].1 > p.vertices[0].1
+                && p.vertices[1].1 > p.vertices[2].1
+                // The two wings end on opposite sides of the apex; a retraced diagonal ends on one.
+                && (p.vertices[0].0 - p.vertices[1].0) * (p.vertices[2].0 - p.vertices[1].0) < 0.0
+        })
         .expect("the glyph draws a downward chevron as the arrow's head");
     let apex = head.vertices[1];
     let shaft = paths
