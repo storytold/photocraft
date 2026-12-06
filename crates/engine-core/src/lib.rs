@@ -368,3 +368,6 @@ mod tests;
 mod dense_budget_tests;
 
 pub mod command_hints;
+
+#[cfg(test)]
+mod guide_color_at_creation_tests;

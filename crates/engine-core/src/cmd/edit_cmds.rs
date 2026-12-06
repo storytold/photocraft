@@ -1078,9 +1078,8 @@ pub const GUIDE_COLORS: [(&str, [u8; 3]); 9] = [
     ("black", [0x00, 0x00, 0x00]),
 ];
 
-/// A guide `color`: one of [`GUIDE_COLORS`]' names or `"#rrggbb"`. `None` when there is no `color`
-/// (the guide uses Preferences › Guides, Grid & Slices › Guide colour).
-fn guide_color(p: &Value) -> Result<Option<[u8; 3]>> {
+/// A guide `color`: one of [`GUIDE_COLORS`]' names or `"#rrggbb"`. `None` if omitted.
+pub(crate) fn guide_color(p: &Value) -> Result<Option<[u8; 3]>> {
     let Some(v) = p.get("color") else { return Ok(None) };
     let text = v.as_str().ok_or(EngineError::Other("`color` must be a colour name or \"#rrggbb\"".into()))?;
     GUIDE_COLORS.iter().find(|(name, ..)| name.eq_ignore_ascii_case(text)).map(|(.., rgb)| *rgb).or_else(|| crate::prefs::parse_hex(text)).map(Some).ok_or_else(
@@ -1142,6 +1141,7 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // A % position is of the axis the guide ends up on.
     let pos = guide_position(s, p, to_vertical)?;
     let color = if op == "new" { guide_color(p)? } else { None };
+    let preference = crate::guide_layout::preference_color(s);
     let index = p.get("index").and_then(Value::as_u64).map(|v| v as usize);
     let label = match op {
         "new" => "New Guide",
@@ -1155,6 +1155,9 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         match op {
             "new" => {
                 let at = pos.ok_or(EngineError::Other("missing `position`".into()))?;
+                // Coincident guides share a colour entry; another guide at this position
+                // keeps it unless the caller explicitly asks for a colour.
+                let color = color.or_else(|| (!g.contains(&at)).then_some(preference));
                 g.push(at);
                 if color.is_some() {
                     guides.set_color(vertical, at, color);
