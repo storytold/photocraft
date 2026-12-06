@@ -553,9 +553,13 @@ fn image_size_and_rotate_carry_channels_and_quick_mask() {
 fn apply_image_rejects_an_unknown_key_and_preserves_both_source_forms() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 20, "background": "white"})).unwrap();
-    rect(&mut s, 0, 0, 20, 20, "replace");
-    s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    s.edit("Paint source", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let red = photocraft_raster::from_rgba(&surface.format(), [1.0, 0.0, 0.0, 1.0]);
+        surface.fill_rect(photocraft_geom::Rect::new(0, 0, 20, 20), &red);
+        Ok(())
+    })
+    .unwrap();
     s.execute("file.new", json!({"width": 40, "height": 20, "background": "black"})).unwrap();
 
     let cmd = "image.applyImage";
