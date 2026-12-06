@@ -1571,7 +1571,7 @@ impl Walk {
         for p in &parts {
             p.fits()?;
         }
-        let key = stream.cache_key();
+        let key = image_key(stream);
         if !self.placed.contains(&key) {
             self.budget.charge(&parts)?;
         }
@@ -1934,6 +1934,24 @@ impl Marks {
 
 /// Interprets `page` through a [`Marks`] device, in PDF points (y up); `decode` picks the raster
 /// image (by drawing order) whose pixels are wanted.
+/// The key the interpreter gives the image `stream` holds ([`Image::cache_key`]), which the
+/// content walk matches what it reaches against what the content placed by. An image XObject's is
+/// its stream's. An inline image has no object or `/Length` of its own, so craft-pdf's interpreter
+/// mixes its samples into its key (inline images of one size and encoding would otherwise share
+/// one): keyed by its dictionary alone, an inline image the content draws would be charged twice,
+/// and an inline stencil (a Type 3 font's bitmap glyph) would find no stream to be sized by.
+fn image_key(stream: &Stream<'_>) -> u128 {
+    use siphasher::sip128::{Hasher128, SipHasher13};
+    use std::hash::Hash;
+    let dict = stream.cache_key();
+    if stream.dict().obj_id().is_some() {
+        return dict;
+    }
+    let mut state = SipHasher13::new();
+    (dict, stream.raw_data().as_ref()).hash(&mut state);
+    state.finish128().as_u128()
+}
+
 fn marks(page: &Page, decode: Option<usize>) -> Result<Marks, IoError> {
     let mut device = Marks { clips: Vec::new(), bounds: None, paths: 0, glyphs: 0, stencils: 0, decode, images: Vec::new(), placements: Vec::new() };
     let cache = InterpreterCache::new();

@@ -704,6 +704,16 @@ fn a_jpx_image_within_its_dictionary_opens() {
     assert_eq!((r.document.size.width, r.document.size.height), (2, 2));
 }
 
+/// An inline stencil, such as a Type 3 font's bitmap glyph, is sized by the inline stream the walk
+/// finds for it, so the page opens.
+#[test]
+fn an_inline_stencil_is_sized_by_its_own_stream() {
+    let stencil = "q 8 0 0 8 0 0 cm BI /W 8 /H 8 /IM true /BPC 1 /F /AHx ID FF00FF00FF00FF00> EI Q
+";
+    let bytes = declared_pdf(&[], 0, stencil);
+    assert!(passes(&bytes), "{:?}", preflight(page_of(&load(&bytes, None).unwrap(), 1).unwrap()));
+}
+
 #[test]
 fn inline_images_count_toward_the_page_total() {
     let one = |w: u32| format!("q 10 0 0 10 0 0 cm BI /W {w} /H 8000 /CS /G /BPC 8 /F /Fl ID x EI Q\n");
