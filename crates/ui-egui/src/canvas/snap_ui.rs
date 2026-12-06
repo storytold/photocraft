@@ -198,6 +198,7 @@ fn grid(app: &PhotocraftApp, st: &photocraft_engine::DocState) -> (Point, Vec2) 
 
 fn add_point_type_targets(targets: &mut SnapTargets, geometry: PointTypeGuides, previous: [f64; 4]) {
     let [x0, y0, x1, y1] = geometry.glyphs.map(f64::round);
+    targets.add_object(Rect::new(x0, y0, x1, y1));
     let [x, y] = geometry.origin;
     let [left, top, right, bottom] = previous;
     let edge = SnapKind::LayerEdge;
