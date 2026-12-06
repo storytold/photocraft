@@ -33,6 +33,8 @@ pub(crate) use rows::{REPLACE_COLOR, replace_color_sample};
 
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
 const SCALE_EFFECTS: &str = "layer.layerStyle.scaleEffects";
+/// Find and Replace Text: the one command form that keeps its text rows (#18271).
+const FIND_REPLACE: &str = "edit.findAndReplaceText";
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -388,8 +390,14 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = p.max_chars(255);
             }
             // Never retain document ids, free-form paths or raw JSON in the remembered values.
-            if matches!(p.kind, ParamKind::Text { .. }) {
+            // Find and Replace Text keeps Find / Change To across openings (#18271). The framework's remembered
+            // values skip text rows, so `remember_find_replace_texts` keeps the two texts as well.
+            let remember_find_replace = command == FIND_REPLACE && matches!(p.key.as_str(), "find" | "replace");
+            if matches!(p.kind, ParamKind::Text { .. }) && !remember_find_replace {
                 p = p.not_remembered();
+            }
+            if remember_find_replace && p.key == "find" {
+                p = p.select_on_focus();
             }
             if document_derived(command, &p.key) {
                 p = p.not_remembered();
@@ -558,9 +566,39 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     fields
 }
 
+/// Where Find and Replace Text keeps its two search texts. The framework's remembered values never hold a text row,
+/// so the texts have a scope of their own next to the dialog's.
+fn find_replace_scope() -> String {
+    format!("{}.text", crate::dialogs::params::memory_scope(FIND_REPLACE))
+}
+
+/// The Find and Change To texts of the last OK, as the dialog's open values.
+fn find_replace_texts(app: &PhotocraftApp, map: &mut Map<String, Value>) {
+    let Some(kept) = craft::settings::Remembered::<toml::Table>::new(find_replace_scope()).recall(app.framework.host()) else { return };
+    for key in ["find", "replace"] {
+        if let Some(text) = kept.get(key).and_then(toml::Value::as_str) {
+            map.insert(key.into(), json!(text));
+        }
+    }
+}
+
+/// Keeps what an OK of Find and Replace Text searched and changed to, for the next opening.
+fn remember_find_replace_texts(app: &PhotocraftApp, params: &Value) {
+    let mut kept = toml::Table::new();
+    for key in ["find", "replace"] {
+        if let Some(text) = params.get(key).and_then(Value::as_str) {
+            kept.insert(key.into(), toml::Value::String(text.to_owned()));
+        }
+    }
+    craft::settings::Remembered::<toml::Table>::new(find_replace_scope()).store(app.framework.host(), &kept);
+}
+
 /// Command-specific open defaults (ruler straighten, warp from layer, …), as JSON by parameter key.
 fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map<String, Value> {
     let mut map = Map::new();
+    if command == FIND_REPLACE {
+        find_replace_texts(app, &mut map);
+    }
     if command == "image.rotation.arbitrary" {
         straighten_defaults(app, &mut map);
         // #14465: the reference dialog offers no interpolation choice, and the dialog has no row
@@ -1382,6 +1420,7 @@ fn finish(
             return Err(error);
         }
     };
+    let params_sent = params.clone();
     // Calculations keeps its values for the document it ran on, which a New Document result is not (#14531).
     let opened_on = app.session.active().map(|st| st.doc.id);
     let previous_brush = if cmd == "edit.defineBrushPreset" && token.is_none() { crate::paint_mouse::brush_before_define(app) } else { None };
@@ -1434,6 +1473,9 @@ fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         result.remember(ctx);
+        if command == FIND_REPLACE {
+            remember_find_replace_texts(app, &params_sent);
+        }
         // A step dialog of a playing action: the action continues after it.
         if let Some(token) = token {
             crate::actions::resume(app, token)?;
@@ -1778,6 +1820,9 @@ mod convert_profile_options_tests;
 #[cfg(test)]
 #[path = "fade_layout_tests.rs"]
 mod fade_layout_tests;
+#[cfg(test)]
+#[path = "find_replace_remember_tests.rs"]
+mod find_replace_remember_tests;
 #[cfg(test)]
 mod global_light_angle_range_tests;
 #[cfg(test)]
