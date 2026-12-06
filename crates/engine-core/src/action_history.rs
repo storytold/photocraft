@@ -15,8 +15,10 @@ struct BeforeDocument {
     coalesce: Option<String>,
     saved_revision: u64,
     clean: bool,
-    /// The painting symmetry in force before the action, which Undo of its one state brings back.
+    /// The painting symmetry in force before the action, which Undo of its one state brings back,
+    /// and the symmetry `history`'s states keep, which come back with them.
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    state_symmetry: Vec<crate::symmetry_cmds::StateSymmetry>,
 }
 
 impl BeforeDocument {
@@ -31,6 +33,7 @@ impl BeforeDocument {
             saved_revision: st.saved_revision,
             clean: !st.is_dirty(),
             symmetry: st.symmetry.clone(),
+            state_symmetry: st.state_symmetry.clone(),
         }
     }
 }
@@ -175,13 +178,10 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         }
         st.history = history;
         st.trim_history();
-        // The action's steps are gone: its one state keeps the symmetry they left, and the state
-        // it started from the one before them.
-        if before.symmetry != st.symmetry {
-            let from = before.history.row_id(before.history.past_len());
-            let after = st.symmetry.clone();
-            crate::symmetry_cmds::remember_step(st, from, before.symmetry.clone(), after);
-        }
+        // The action's steps are gone: its one state keeps the symmetry they left, the state it
+        // started from the one before them, and the states the history kept their own.
+        let from = before.history.row_id(before.history.past_len());
+        crate::symmetry_cmds::fold_steps(st, before.state_symmetry.clone(), from, before.symmetry.clone());
     }
 }
 

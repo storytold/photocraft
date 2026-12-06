@@ -18,6 +18,8 @@ enum Step {
     Artboard,
     /// Plays an action holding the crop, which Create a Single History State makes one state.
     CropAction,
+    /// Plays an action of these steps (command id, JSON parameters), one history state.
+    Play(&'static [(&'static str, &'static str)]),
     Undo,
     Redo,
     /// History panel: select row `i` (0 = oldest).
@@ -27,6 +29,11 @@ enum Step {
     Expect(Option<(&'static str, f64)>),
 }
 use Step::*;
+
+const OFF: (&str, &str) = ("paint.symmetryDisable", "{}");
+const CROP: (&str, &str) = ("image.crop", r#"{"x": 20, "y": 0, "width": 60, "height": 80}"#);
+const WORK: (&str, &str) = ("path.set", r#"{"name": "work", "path": {"subpaths": [{"knots": [[1, 1], [9, 9]]}]}}"#);
+const DELETE_WORK: (&str, &str) = ("path.delete", r#"{"name": "work"}"#);
 
 fn now(s: &Session) -> Option<(String, f64)> {
     let preset = s.active()?.symmetry.as_ref()?.preset()?;
@@ -81,6 +88,14 @@ fn every_history_move_brings_back_the_symmetry_of_the_state_it_reaches() {
             "an action's crop, one history state",
             &[Vertical, CropAction, Expect(Some(("vertical", 30.0))), Undo, Expect(Some(("vertical", 50.0))), Redo, Expect(Some(("vertical", 30.0)))],
         ),
+        (
+            "an action that turns symmetry off before its first edit",
+            &[Vertical, Other, Play(&[OFF, CROP]), Expect(None), Undo, Expect(Some(("vertical", 50.0))), Redo, Expect(None)],
+        ),
+        (
+            "an action that leaves the document as it was keeps the redo states' symmetry",
+            &[Vertical, Move(20.0, None), Undo, Play(&[WORK, OFF, DELETE_WORK]), Expect(None), Redo, Expect(Some(("vertical", 70.0)))],
+        ),
     ];
     let failed: Vec<String> = cases.iter().filter_map(|(name, steps)| run(steps).err().map(|e| format!("{name}: {e}"))).collect();
     assert!(failed.is_empty(), "{failed:#?}");
@@ -112,6 +127,14 @@ fn run(steps: &[Step]) -> std::result::Result<(), String> {
                 let crop = ActionStep::new("image.crop", json!({"x": 20, "y": 0, "width": 60, "height": 80}));
                 s.actions_mut().list.push(Action::new("Crop", vec![crop])).map_err(|e| format!("{e:?}"))?;
                 let played = s.execute("actions.play", json!({"action": "Crop"})).map_err(|e| e.to_string())?;
+                played.get("failed").map_or(Ok(()), |failed| Err(format!("the action failed: {failed}")))
+            }
+            Play(steps) => {
+                use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+                let steps = steps.iter().map(|&(id, p)| serde_json::from_str(p).map(|p| ActionStep::new(id, p))).collect::<std::result::Result<_, _>>();
+                let action = Action::new("Play", steps.map_err(|e| e.to_string())?);
+                s.actions_mut().list.push(action).map_err(|e| format!("{e:?}"))?;
+                let played = s.execute("actions.play", json!({"action": "Play"})).map_err(|e| e.to_string())?;
                 played.get("failed").map_or(Ok(()), |failed| Err(format!("the action failed: {failed}")))
             }
             Undo => s.undo().then_some(()).ok_or_else(|| "nothing to undo".to_owned()),

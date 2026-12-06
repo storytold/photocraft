@@ -131,7 +131,7 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
         let before = s.active().and_then(|st| st.symmetry.clone());
         symmetry_step(s, NEW_SYMMETRY_PATH, before, Some(symmetry))?;
     } else {
-        set_here(s.active_mut().ok_or(EngineError::NoDocument)?, Some(symmetry));
+        set_here(s, Some(symmetry))?;
     }
     Ok(result)
 }
@@ -176,10 +176,27 @@ pub(crate) fn remember_step(st: &mut DocState, from: Option<u64>, before: Option
 
 /// Sets the symmetry without a history step (a tool setting, not an edit): the current state
 /// keeps it, so stepping back to that state doesn't bring an older one back and stepping forward
-/// to it again brings this one back.
-pub(crate) fn set_here(st: &mut DocState, symmetry: Option<PaintingSymmetry>) {
+/// to it again brings this one back. A playing action captures the document's history and
+/// symmetry first, as before an edit, so its single state starts from the symmetry before it.
+fn set_here(s: &mut Session, symmetry: Option<PaintingSymmetry>) -> Result<()> {
+    crate::actions_cmds::before_action_edit(s);
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     remember_step(st, None, None, symmetry.clone());
     st.symmetry = symmetry;
+    Ok(())
+}
+
+/// Steps folded into one (an action's single history state) put the history back as it was before
+/// them, `kept` its states' symmetry, and then made one step from the state `from`: the states
+/// keep the symmetry they had, and the step records the change from `before` to the one in force.
+pub(crate) fn fold_steps(st: &mut DocState, kept: Vec<StateSymmetry>, from: Option<u64>, before: Option<PaintingSymmetry>) {
+    st.state_symmetry = kept;
+    let history = &st.history;
+    st.state_symmetry.retain(|(id, _)| history.row_of(*id).is_some());
+    if before != st.symmetry {
+        let after = st.symmetry.clone();
+        remember_step(st, from, before, after);
+    }
 }
 
 /// After an edit moved the symmetry from `before` to the one in force (an artboard that shifted
@@ -420,12 +437,12 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     let layer = if name == "layer" { Some(source_layer(s, None)?) } else { None };
     let axis = SymmetryAxis { layer, ..SymmetryAxis::from_path(name.to_owned(), &source_path(s, name, layer)?)? };
     let count = axis.segments.len();
-    set_here(s.active_mut().ok_or(EngineError::NoDocument)?, Some(PaintingSymmetry::Path(axis)));
+    set_here(s, Some(PaintingSymmetry::Path(axis)))?;
     Ok(json!({"enabled": true, "source": name, "segments": count}))
 }
 
 fn disable(s: &mut Session) -> Result<Value> {
-    set_here(s.active_mut().ok_or(EngineError::NoDocument)?, None);
+    set_here(s, None)?;
     Ok(json!({"enabled": false}))
 }
 
