@@ -51,6 +51,9 @@ pub(crate) fn blend_mode(fields: &DialogFields, key: &str) -> BlendMode {
 /// `threshold` names Normal Threshold in Indexed Color and Bitmap documents, for Fill, whose Normal snaps there; Stroke
 /// blends Normal by its opacity and keeps the name.
 pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold: bool) -> Vec<Param> {
+    let reader = craft::ui::runtime::env::Env::of_root(app.ctx()).units().reader(None);
+    let decimal = reader.decimal_separator();
+    let opacity_codec = craft::behavior::NumberCodec::new(reader, 0).parse_with(move |text| opacity_typed(text, decimal));
     let mut preserve = Param::new(PRESERVE, tl!("Preserve Transparency"), ParamKind::bool(forced.unwrap_or(false)));
     if forced.is_some() {
         // No value enables it, so neither the user nor automation can change the target's state.
@@ -61,7 +64,11 @@ pub(crate) fn blending_rows(app: &PhotocraftApp, forced: Option<bool>, threshold
         document_mode_param(app, tl!("Mode:"), threshold),
         // Whole percents from 1 (New Layer's row starts at 0): a typed 0 is clamped to 1 with the range alert (#14649),
         // and a typed fraction is rounded half up with the same alert, its Enter leaving the dialog open (#17483).
-        Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0)).unit(UnitKind::Percent).whole_only(),
+        // The other separator is dropped and a second decimal symbol ends the number (#17484).
+        Param::new("opacity", tl!("Opacity:"), ParamKind::number(Some(1.0), Some(100.0), 100.0, 1.0, 0))
+            .unit(UnitKind::Percent)
+            .whole_only()
+            .codec(opacity_codec),
         preserve,
     ]
 }
@@ -126,3 +133,24 @@ pub(crate) fn blending_params(fields: &DialogFields) -> Map<String, Value> {
 
 #[cfg(test)]
 mod document_modes_tests;
+
+/// The Opacity row's reading of typed text (#17484): every character that is neither an ASCII digit nor the region's
+/// decimal symbol `decimal` is dropped first, so the other separator is ignored ("12.3" on a comma region is 123). A
+/// second decimal symbol ends the number and drops the fraction read so far: the whole part is then returned with a
+/// fraction under one half, which the row's whole-number rule rounds back to it with the integer alert, as measured
+/// ("1,5,3" is 1). `None` for text without a digit, which brings the previous value back without an alert.
+pub(crate) fn opacity_typed(text: &str, decimal: char) -> Option<f64> {
+    /// What a number cut short by a second decimal symbol carries, so it is a fraction that rounds down.
+    const CUT_SHORT: f64 = 0.25;
+    let kept: String = text.chars().filter(|&c| c.is_ascii_digit() || c == decimal).collect();
+    if !kept.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut parts = kept.split(decimal);
+    let whole = parts.next().filter(|w| !w.is_empty()).unwrap_or("0");
+    let fraction = parts.next().unwrap_or("");
+    if parts.next().is_some() {
+        return whole.parse::<f64>().ok().filter(|w| w.is_finite()).map(|w| w + CUT_SHORT);
+    }
+    format!("{whole}.{fraction}").parse::<f64>().ok().filter(|v| v.is_finite())
+}
