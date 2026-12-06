@@ -1344,6 +1344,35 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         }
         return outcome;
     }
+    // A native TIFF package asks the ordinary TIFF Options dialog before creating its folder. The
+    // engine remains usable headlessly: callers that provide any TIFF option skip this UI prompt.
+    let native_tiff_package = if command == "file.package" && params.get("format").is_none() {
+        match crate::tiff_options_ui::choice_param(&params, command) {
+            Ok(choice) => choice.is_none(),
+            Err(error) => {
+                abandon(app, token);
+                return Err(error);
+            }
+        }
+    } else {
+        false
+    };
+    if native_tiff_package
+        && app
+            .session
+            .active()
+            .and_then(|d| d.path.as_deref())
+            .and_then(photocraft_engine::file_cmds::extension)
+            .is_some_and(|ext| matches!(ext.as_str(), "tif" | "tiff"))
+    {
+        let dialog = params
+            .get("dir")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "file.package: missing `dir`".to_owned())
+            .and_then(|dir| crate::tiff_options_ui::park_package(app, dir.to_owned(), token))
+            .inspect_err(|_| abandon(app, token))?;
+        return Ok(json!({"dialog": dialog.value().to_string()}));
+    }
     finish(app, ctx, command, params, &captured, &result, token)
 }
 

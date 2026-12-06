@@ -43,7 +43,7 @@ pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'
     let doc = app.active_doc_id()?;
     let bits = app.session.active().map_or(TgaBits::Bits24, |st| photocraft_io::tga_default_bits(&st.doc));
     let dialog = HostedFormatOptions::new(app.ctx(), ExportOptionsKind::Targa).initial(FormatOptions::Targa(TargaOptions::new(bits.bits())));
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Targa }, dialog)
+    format_prompts::park(app, ParkedSave { doc, path, copy, record, action_token: None, format: ParkedFormat::Targa }, dialog)
 }
 
 /// OK: writes the parked save at the dialog's bits per pixel, and journals it.
