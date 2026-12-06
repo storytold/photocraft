@@ -415,7 +415,7 @@ fn copy_tree(from: &Path, to: &Path, depth: u32) -> std::io::Result<()> {
     if depth > MAX_COPY_DEPTH {
         return Err(std::io::Error::other(format!("{} is nested too deep", from.display())));
     }
-    std::fs::create_dir(to)?;
+    create_dir_like(from, to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
@@ -435,9 +435,59 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
         return Err(std::io::Error::other(format!("{} is not a plain file", from.display())));
     }
     let mut src = std::fs::File::open(from)?;
-    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    let (mode, gid) = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = src.metadata()?;
+        let mut mode = meta.mode() & 0o777;
+        // A file was only as open as the folders above it: group and other reached it only if
+        // every one of them let that class search it (x), so a class any folder shut out is shut
+        // out of the copy too.
+        for dir in std::path::absolute(from)?.ancestors().skip(1) {
+            let dir_mode = std::fs::metadata(dir)?.mode();
+            for class in [0o070, 0o007] {
+                if dir_mode & class & 0o111 == 0 {
+                    mode &= !class;
+                }
+            }
+        }
+        // The new owner can always read and write its own copy (a 0044 source, say).
+        mode |= 0o600;
+        // The copy takes the destination's group, which may not be the source's: it is created
+        // without group access, given back below only when the groups match.
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode & !0o070);
+        (mode, meta.gid())
+    };
+    let mut dst = options.open(to)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if mode & 0o070 != 0 && dst.metadata()?.gid() == gid {
+            // Only the group bits the umask lets a new file have: std can't read the umask (and
+            // unsafe is forbidden), so a throwaway file created with every bit shows them. If the
+            // probe fails, the group stays out.
+            let allowed = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o777))
+                .tempfile()
+                .and_then(|probe| probe.as_file().metadata())
+                .map_or(0, |m| m.mode());
+            // The rest as `open` left it, under the umask.
+            dst.set_permissions(std::fs::Permissions::from_mode((dst.metadata()?.mode() & 0o777) | (mode & allowed & 0o070)))?;
+        }
+    }
     std::io::copy(&mut src, &mut dst)?;
     dst.sync_all()
+}
+
+/// Create the new folder `to` with the permissions of `from` (a private recovery folder stays
+/// private under a permissive umask), always keeping the owner able to fill it.
+fn create_dir_like(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, (std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(from)?.permissions()) & 0o777) | 0o700);
+    builder.create(to)
 }
 
 #[cfg(test)]
