@@ -25,14 +25,13 @@ fn doc(s: &Session) -> &photocraft_doc::Document {
 fn converted_name(others: &[&str]) -> String {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
-    let bg = doc(&s).layers[0].id;
     for n in others {
         let id = LayerId(s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap());
         s.execute("layer.setProps", json!({"layer": id.0, "name": n})).unwrap();
     }
     assert_eq!(doc(&s).layers.iter().skip(1).map(|l| l.name.as_str()).collect::<Vec<_>>(), others, "the other layers are named as the issue's test document");
-    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
-    doc(&s).layer(bg).unwrap().name.clone()
+    let converted = LayerId(s.execute("layer.new.layerFromBackground", json!({})).unwrap()["layer"].as_u64().unwrap());
+    doc(&s).layer(converted).unwrap().name.clone()
 }
 
 #[test]
@@ -60,8 +59,8 @@ fn undo_restores_the_background_with_its_old_name() {
     s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
     let bg = doc(&s).layers[0].id;
     s.execute("layer.new.layer", json!({"name": "Layer 0"})).unwrap();
-    s.execute("layer.new.layerFromBackground", json!({})).unwrap();
-    assert_eq!(doc(&s).layer(bg).unwrap().name, "Layer 1", "the taken name is skipped");
+    let converted = LayerId(s.execute("layer.new.layerFromBackground", json!({})).unwrap()["layer"].as_u64().unwrap());
+    assert_eq!(doc(&s).layer(converted).unwrap().name, "Layer 1", "the taken name is skipped");
     assert!(s.undo(), "one history step");
     let l = doc(&s).layer(bg).unwrap();
     assert!(doc(&s).is_background(bg) && l.name == "Background", "the Background is back, named as before");

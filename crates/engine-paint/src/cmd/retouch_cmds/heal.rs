@@ -503,5 +503,9 @@ mod history_brush_single_layer_source_tests;
 mod history_brush_indexed_threshold_tests;
 
 #[cfg(test)]
+#[path = "history_brush_background_layer_tests.rs"]
+mod history_brush_background_layer_tests;
+
+#[cfg(test)]
 #[path = "history_brush_mask_channel_refusal_tests.rs"]
 mod history_brush_mask_channel_refusal_tests;

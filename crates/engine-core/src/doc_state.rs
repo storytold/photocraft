@@ -94,6 +94,10 @@ pub struct DocState {
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
     pub(crate) typed_names: std::collections::HashMap<LayerId, String>,
+    /// The id the Background had when Layer > New > Layer from Background turned it into a layer with a new id
+    /// (#12621). The next Layer > New > Background from Layer gives the new Background that id, so a History Brush
+    /// source from before both steps finds the Background again (#17804). Kept for the session only.
+    pub(crate) former_background: Option<LayerId>,
     /// The count of steps whose damage was not empty: pixel thumbnails (the Channels panel's composite and colour
     /// rows) change only when it moves, so a selection-only or view-only step keeps them. Written only by
     /// `Session::dispatch` and the job apply path.
@@ -195,6 +199,7 @@ impl DocState {
             // `add_document` clears it when Automatically Create First Snapshot is off.
             open_snapshot: Some(0),
             typed_names: Default::default(),
+            former_background: None,
             pixel_revision: 0,
         }
     }
