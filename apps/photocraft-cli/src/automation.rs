@@ -56,6 +56,12 @@ pub(crate) fn serve(a: &ServeArgs, err: &mut dyn Write) -> Result {
     for d in h.drain_diagnostics() {
         let _ = writeln!(err, "warning: {d}");
     }
+    // The operator's caps on the smart-object caches (a render server places each design once).
+    // They hold for the process, whatever Memory Usage gives, a client's `prefs.set` included.
+    if a.smart_source_cache_mb.is_some() || a.smart_stage_cache_mb.is_some() {
+        let bytes = |mb: Option<u32>| mb.map(|mb| usize::try_from(u64::from(mb) << 20).unwrap_or(usize::MAX));
+        photocraft_engine::smart_cmds::cap_smart_cache_budgets(bytes(a.smart_source_cache_mb), bytes(a.smart_stage_cache_mb));
+    }
     let h = Arc::new(Mutex::new(h));
     match a.port {
         Some(port) => {

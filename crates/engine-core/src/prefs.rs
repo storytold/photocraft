@@ -774,6 +774,15 @@ fn honoured_memory_usage_mb(stored: u32, web: bool) -> u32 {
     if web { stored.min(WASM_MEMORY_USAGE_CAP_MB) } else { stored }
 }
 
+/// [`Performance::smart_cache_budget_bytes`] for a Memory Usage of `memory_mb` where the default
+/// is `default_mb`. Separate so tests check both kinds of build.
+fn smart_cache_budget_bytes_for(memory_mb: u32, default_mb: u32) -> (usize, usize) {
+    let part = |full: usize| {
+        if memory_mb >= default_mb { full } else { usize::try_from(full as u128 * u128::from(memory_mb) / u128::from(default_mb.max(1))).unwrap_or(full) }
+    };
+    (part(crate::smart_cmds::SOURCE_CACHE_BYTES), part(crate::smart_cmds::STAGE_CACHE_BYTES))
+}
+
 /// The smallest Effect Cache the Preferences dialog and `prefs.set` accept, in MB.
 const EFFECT_CACHE_MIN_MB: u32 = 16;
 
@@ -890,6 +899,13 @@ impl Performance {
     /// capped at 1536 MB on 32-bit builds (the web and 32-bit Windows).
     pub fn effect_cache_budget_bytes(&self) -> usize {
         usize::try_from(effect_cache_budget_bytes_for(self.effect_cache_mb, SMALL_ADDRESS_SPACE)).unwrap_or(usize::MAX)
+    }
+
+    /// The smart-object source and stage cache budgets Memory Usage gives, in bytes: the caches'
+    /// own at the default Memory Usage, shrunk in proportion when it is set lower, never grown.
+    pub fn smart_cache_budget_bytes(&self) -> (usize, usize) {
+        let web = cfg!(target_arch = "wasm32");
+        smart_cache_budget_bytes_for(self.effective_memory_usage_mb(), honoured_memory_usage_mb(DEFAULT_MEMORY_USAGE_MB, web))
     }
 }
 
@@ -2112,6 +2128,8 @@ impl Session {
             }
         }
         photocraft_compose::set_effect_cache_budget(budget);
+        let (source, stage) = self.prefs().performance.smart_cache_budget_bytes();
+        crate::smart_cmds::set_smart_cache_budgets(source, stage);
         // Without waiting for the system font scan: this runs on the UI thread at launch.
         photocraft_text::set_shared_missing_glyph_protection(self.prefs().type_.missing_glyph_protection());
         for applied in &crate::registry::hooks().prefs_applied {

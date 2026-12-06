@@ -1250,3 +1250,29 @@ fn a_saved_control_port_turns_the_agent_connection_on() {
     assert!(!load(r#"{"integrations":{"controlPort":7878,"connectAgents":false}}"#).connect_agents, "an explicit choice wins");
     assert!(!load("{}").connect_agents, "off by default");
 }
+
+/// The smart-object caches follow Memory Usage rather than preferences of their own (the
+/// reference application has none): at the default Memory Usage they keep their own budgets, set
+/// lower they shrink in proportion, set higher they don't grow. Both kinds of build: the web
+/// build's default is the Memory Usage it honours.
+#[test]
+fn the_smart_object_cache_budgets_follow_memory_usage() {
+    use crate::smart_cmds::{SOURCE_CACHE_BYTES, STAGE_CACHE_BYTES};
+    let full = (SOURCE_CACHE_BYTES, STAGE_CACHE_BYTES);
+    for web in [false, true] {
+        let default = honoured_memory_usage_mb(DEFAULT_MEMORY_USAGE_MB, web);
+        assert_eq!(smart_cache_budget_bytes_for(default, default), full, "web {web}: the default");
+        assert_eq!(smart_cache_budget_bytes_for(default.saturating_mul(4), default), full, "web {web}: never grown");
+        assert_eq!(smart_cache_budget_bytes_for(default / 4, default), (full.0 / 4, full.1 / 4), "web {web}: a quarter");
+        assert_eq!(
+            smart_cache_budget_bytes_for(256, default),
+            (full.0 / (default as usize / 256), full.1 / (default as usize / 256)),
+            "web {web}: the minimum"
+        );
+    }
+    assert_eq!(Performance::default().smart_cache_budget_bytes(), full);
+    let lower = Performance { memory_usage_mb: 256, ..Performance::default() };
+    let default = honoured_memory_usage_mb(DEFAULT_MEMORY_USAGE_MB, cfg!(target_arch = "wasm32"));
+    assert_eq!(lower.smart_cache_budget_bytes(), smart_cache_budget_bytes_for(256, default));
+    assert!(lower.smart_cache_budget_bytes().1 < full.1);
+}

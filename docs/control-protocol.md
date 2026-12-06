@@ -554,6 +554,12 @@ variable, not the flag, turns on TCP, `serve` says so on standard error; an empt
 stdio, and a value that is not a port is a usage error naming the variable. Implementation:
 `crates/automation/src/rpc.rs`.
 
+The smart-object caches (decoded contents, and rendered placements and smart filter results)
+follow Memory Usage, as in the app. A render server that places each design once can cap them
+for the process with `--smart-source-cache-mb <MB>` and `--smart-stage-cache-mb <MB>`; 0 keeps
+nothing between requests, while one request still decodes a file once for all the instances it
+re-renders. A cap holds whatever Memory Usage gives, a client's `prefs.set` included.
+
 | Method | Params |
 |---|---|
 | `engine.execute` | `{command, params?, wait?}`: any engine command (`wait: false` starts a long one as a background job: `{job, pending}`) |
