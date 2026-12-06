@@ -67,3 +67,41 @@ fn stack_mode_on_a_linked_file_outside_the_roots_is_refused() {
     drop(h);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// A refusal is decided before a floating selection drops, so it leaves the piece floating and
+/// adds no History step (not a Move step followed by the refusal).
+#[test]
+fn a_refused_stack_mode_leaves_a_pending_float_floating() {
+    use photocraft_engine::doc::{LayerContent, SmartSource};
+
+    let base = std::env::temp_dir().join(format!("pc-stack-mode-float-{}", std::process::id()));
+    let root = base.join("workspace");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&root).unwrap();
+
+    let mut h = crate::Headless::with_workspace(crate::AuthorizedWorkspace::new(Some(&root), Some(&root)).unwrap());
+    h.handle("engine.execute", serde_json::json!({"command": "file.new", "params": {"width": 8, "height": 8, "background": "white"}})).unwrap();
+    h.handle("engine.execute", serde_json::json!({"command": "layer.smartObjects.convertToSmartObject", "params": {}})).unwrap();
+    let state = h.session.active_mut().unwrap();
+    let LayerContent::Smart(smart) = &mut std::sync::Arc::make_mut(state.doc_mut()).layers[0].content else { panic!("smart object") };
+    smart.source = SmartSource::Linked { path: base.join("outside.png").to_string_lossy().into_owned() };
+    let smart_id = state_layer_id(&h);
+    h.handle("engine.execute", serde_json::json!({"command": "layer.new.layer", "params": {}})).unwrap();
+    h.handle("engine.execute", serde_json::json!({"command": "select.rect", "params": {"x": 1, "y": 1, "width": 4, "height": 4}})).unwrap();
+    h.handle("engine.execute", serde_json::json!({"command": "edit.fill", "params": {"color": "#ff0000"}})).unwrap();
+    h.handle("engine.execute", serde_json::json!({"command": "select.float", "params": {"dx": 2, "dy": 0}})).unwrap();
+    let entries = h.session.active().unwrap().history.entries();
+    assert!(h.session.active().unwrap().floating.is_some(), "the piece floats before the command");
+
+    let refused = h.handle("engine.execute", serde_json::json!({"command": STACK_MODES[1], "params": {"layer": smart_id}}));
+    assert!(refused.is_err(), "the linked file is outside the roots");
+    let state = h.session.active().unwrap();
+    assert!(state.floating.is_some(), "the refusal left the piece floating");
+    assert_eq!(state.history.entries(), entries, "no Move step was recorded");
+    drop(h);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+fn state_layer_id(h: &crate::Headless) -> u64 {
+    h.session.active().unwrap().doc.layers[0].id.0
+}
