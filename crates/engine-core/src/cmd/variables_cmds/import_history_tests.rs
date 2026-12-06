@@ -112,11 +112,14 @@ fn failed_import_preserves_existing_sets_and_redo() {
 
 #[test]
 fn repeated_header_name_is_refused_and_leaves_the_document_unchanged() {
-    for text in ["Headline,Headline,Badge
+    for text in [
+        "Headline,Headline,Badge
 A,B,true
-", "DataSet,Headline,Badge,Headline
+",
+        "DataSet,Headline,Badge,Headline
 S,A,true,B
-"] {
+",
+    ] {
         let mut session = template();
         let state = session.active().unwrap();
         let before = state.doc.clone();
