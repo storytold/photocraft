@@ -366,7 +366,9 @@ fn resolve_set(s: &Session, p: &Value, cmd: &str) -> Result<(DataSet, usize)> {
 fn import_data_sets(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p.get("path").and_then(Value::as_str).ok_or_else(|| bad("file.import.variableDataSets", "need `path`"))?;
     let text = std::fs::read_to_string(path).map_err(|e| EngineError::Other(format!("read `{path}`: {e}")))?;
-    import_data_sets_text(s, &text, p)
+    // Relative image names are the file's neighbours, wherever the app runs (#13934).
+    let folder = std::path::absolute(path).ok().and_then(|file| file.parent().map(std::path::Path::to_path_buf));
+    import_data_sets_text_in(s, &text, folder.as_deref(), p)
 }
 
 /// A boolean parameter that is `default` when absent; any other type is an error (#13927).
@@ -387,9 +389,17 @@ fn bool_param(p: &Value, key: &str, default: bool) -> Result<bool> {
 /// (default false) names each set after its first column, which still feeds its variable; a name
 /// the document already has falls back to "Data Set N" (#13928).
 pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<Value> {
+    import_data_sets_text_in(s, text, None, p)
+}
+
+/// [`import_data_sets_text`] for a file that lies in `folder`: a relative Pixel Replacement value
+/// is stored as a path in that folder, so it names the same image wherever the app runs; an
+/// absolute one is stored as written. Without a folder (text with no file behind it) a relative
+/// value stays as written (#13934).
+pub fn import_data_sets_text_in(s: &mut Session, text: &str, folder: Option<&std::path::Path>, p: &Value) -> Result<Value> {
     let replace = bool_param(p, "replace", true)?;
     let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
-    let sets = read_data_sets(&vars, text, p)?;
+    let sets = read_data_sets(&vars, text, folder, p)?;
     let n = sets.len();
     // Appending nothing changes nothing, so it adds no history state.
     if replace || n > 0 {
@@ -409,7 +419,7 @@ pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<V
 /// [`import_data_sets_text`] makes, without importing. The menu uses it to word its alert (#13923).
 pub fn data_sets_problem(s: &Session, text: &str, p: &Value) -> Option<ImportProblem> {
     let vars = &s.active()?.doc.variables;
-    match read_data_sets(vars, text, p) {
+    match read_data_sets(vars, text, None, p) {
         Err(ReadError::Problem(problem)) => Some(problem),
         _ => None,
     }
@@ -451,7 +461,7 @@ fn labels_name_column(cell: &str) -> bool {
 
 /// The data sets `text` holds, checked against `vars` as a whole before anything is built on
 /// them: a file that does not fit is refused and nothing of it is used (#13923).
-fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Result<Vec<DataSet>, ReadError> {
+fn read_data_sets(vars: &Variables, text: &str, folder: Option<&std::path::Path>, p: &Value) -> std::result::Result<Vec<DataSet>, ReadError> {
     let replace = bool_param(p, "replace", true)?;
     let first_column_names = bool_param(p, "useFirstColumnForNames", false)?;
     // Excel's "CSV UTF-8" starts with a byte order mark that is not part of the first header cell.
@@ -506,7 +516,7 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
             let Some(def) = vars.def(var) else { continue };
             let value = match def.kind {
                 VarKind::Visibility => VarValue::Visibility(cell.trim().eq_ignore_ascii_case("true")),
-                VarKind::PixelReplacement { .. } => VarValue::Pixels(cell.clone()),
+                VarKind::PixelReplacement { .. } => VarValue::Pixels(beside_file(cell, folder)),
                 VarKind::TextReplacement => VarValue::Text(cell.clone()),
             };
             values.push(DataValue { variable: var.clone(), value });
@@ -562,6 +572,15 @@ impl std::fmt::Display for ImportProblem {
             text = text.replace(&format!("{{{key}}}"), &value);
         }
         f.write_str(&text)
+    }
+}
+
+/// A Pixel Replacement value of a data file in `folder`: a relative path is joined onto the
+/// folder; an absolute one, an empty one or one with no folder to join is kept as written.
+fn beside_file(value: &str, folder: Option<&std::path::Path>) -> String {
+    match folder {
+        Some(folder) if !value.is_empty() && !std::path::Path::new(value).is_absolute() => folder.join(value).to_string_lossy().into_owned(),
+        _ => value.to_owned(),
     }
 }
 
@@ -927,6 +946,9 @@ mod import_enabled_tests;
 
 #[cfg(test)]
 mod import_validation_tests;
+
+#[cfg(test)]
+mod import_relative_path_tests;
 
 #[cfg(test)]
 mod import_tab_tests;

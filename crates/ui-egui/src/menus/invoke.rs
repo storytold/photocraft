@@ -382,7 +382,7 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
         "file.import.variableDataSets" if params.get("path").and_then(Value::as_str).is_none() => {
             let doc = app.active_doc_id()?;
             let params = params.clone();
-            app.pick_file_bytes_filtered(&["csv", "txt"], move |app, _name, bytes| {
+            app.pick_file_bytes_filtered(&["csv", "txt"], move |app, name, bytes| {
                 app.refocus(doc)?;
                 let text = data_sets_text(bytes)?;
                 // A file that does not fit the document's variables is refused with an alert
@@ -393,7 +393,11 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                     crate::dialogs::alerts::alert(app, message.clone());
                     return Err(message);
                 }
-                let r = photocraft_engine::import_data_sets_text(&mut app.session, &text, &params).map_err(|e| e.to_string());
+                // The desktop picker names the file by its path: relative image names in it are
+                // that folder's neighbours. The web gives a bare name and no folder (#13934).
+                let file = std::path::Path::new(&name);
+                let folder = file.is_absolute().then(|| file.parent()).flatten();
+                let r = photocraft_engine::import_data_sets_text_in(&mut app.session, &text, folder, &params).map_err(|e| e.to_string());
                 app.sync_views();
                 r
             })
