@@ -2426,7 +2426,7 @@ fn transform_options_actions_follow_the_fields_and_keep_working_at_narrow_widths
         if accept {
             commit.click();
         } else {
-            let last_field = h.get_by_role_and_label(Role::CheckBox, "Show Reference Point").rect();
+            let last_field = h.get_by_role_and_label(Role::Label, "Show Reference Point").rect();
             let gap = cancel.rect().left() - last_field.right();
             assert!(gap >= 0.0 && gap < 2.0 * cancel.rect().width(), "gap after the transform fields: {gap}");
             cancel.click();
