@@ -359,39 +359,58 @@ fn resolve_set(s: &Session, p: &Value, cmd: &str) -> Result<(DataSet, usize)> {
     }
 }
 
-/// Import data sets from a CSV: the header row holds variable names, each later row is a data set.
-/// A value is a boolean (true/false) for a Visibility variable, a path for a Pixel Replacement
-/// variable, else text. The first column may be a data-set name (header empty or `DataSet`).
+/// Import data sets from a CSV or tab-separated file: the header row holds variable names, each
+/// later row is a data set. A value is a boolean (true/false) for a Visibility variable, a path for
+/// a Pixel Replacement variable, else text. Sets are named "Data Set N" (N = the set's place in the
+/// document's list after the import), or after their first column with `useFirstColumnForNames`.
 fn import_data_sets(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p.get("path").and_then(Value::as_str).ok_or_else(|| bad("file.import.variableDataSets", "need `path`"))?;
     let text = std::fs::read_to_string(path).map_err(|e| EngineError::Other(format!("read `{path}`: {e}")))?;
     import_data_sets_text(s, &text, p)
 }
 
+/// A boolean parameter that is `default` when absent; any other type is an error (#13927).
+fn bool_param(p: &Value, key: &str, default: bool) -> Result<bool> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(bad("file.import.variableDataSets", format!("`{key}` must be a boolean"))),
+    }
+}
+
 /// The body of `file.import.variableDataSets` over CSV text already read: automation reads the
 /// file beneath its read root and hands the text over (#3216).
+///
+/// The delimiter is the `delimiter` parameter; without it a tab in the header line means
+/// tab-separated and anything else comma-separated (#13932). `replace` (default true) swaps the
+/// document's data sets for the file's, false appends them (#13927). `useFirstColumnForNames`
+/// (default false) names each set after its first column, which still feeds its variable; a name
+/// the document already has falls back to "Data Set N" (#13928).
 pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<Value> {
-    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(b',');
+    let replace = bool_param(p, "replace", true)?;
+    let first_column_names = bool_param(p, "useFirstColumnForNames", false)?;
     // Excel's "CSV UTF-8" starts with a byte order mark that is not part of the first header cell.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
     let mut records = csv_records(text).filter(|r| !r.trim().is_empty());
-    let header: Vec<String> = records.next().map(|h| split_csv(h, delim)).unwrap_or_default();
-    if header.is_empty() {
+    let Some(header_line) = records.next() else {
         return Err(bad("file.import.variableDataSets", "empty CSV"));
-    }
-    let named = header[0].trim().is_empty() || header[0].eq_ignore_ascii_case("dataset");
+    };
+    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
+    let header = split_csv(header_line, delim);
+    let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
     let mut sets = Vec::new();
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
-        let name = if named {
-            cells.first().cloned().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| format!("Data Set {}", row + 1))
+        // "Data Set N" counts places in the list after the import, so appended sets continue it.
+        let numbered = || format!("Data Set {}", kept.len() + row + 1);
+        let name = if first_column_names {
+            cells.first().filter(|c| !c.trim().is_empty() && !kept.iter().any(|d| d.name == **c)).cloned().unwrap_or_else(numbered)
         } else {
-            format!("Data Set {}", row + 1)
+            numbered()
         };
-        let start = if named { 1 } else { 0 };
         let mut values = Vec::new();
-        for (ci, var) in header.iter().enumerate().skip(start) {
+        for (ci, var) in header.iter().enumerate() {
             let Some(cell) = cells.get(ci) else { continue };
             let Some(def) = vars.def(var) else { continue };
             let value = match def.kind {
@@ -404,10 +423,17 @@ pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<V
         sets.push(DataSet { name, values });
     }
     let n = sets.len();
-    s.edit("Import Data Sets", |doc, _| {
-        doc.variables.data_sets = sets;
-        Ok(())
-    })?;
+    // Appending nothing changes nothing, so it adds no history state.
+    if replace || n > 0 {
+        s.edit("Import Data Sets", |doc, _| {
+            if replace {
+                doc.variables.data_sets = sets;
+            } else {
+                doc.variables.data_sets.extend(sets);
+            }
+            Ok(())
+        })?;
+    }
     Ok(json!({"imported": n}))
 }
 
@@ -736,7 +762,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.import.variableDataSets",
             "Variable Data Sets…",
             &["File", "Import"],
-            "{path, delimiter?} → {imported}: CSV header = variable names, each row a data set (first column may be the data-set name)",
+            "{path, delimiter?, replace?:true, useFirstColumnForNames?:false} → {imported}: CSV or tab-separated header = variable names, each row a data set; delimiter defaults to a tab if the header has one, else a comma; replace false appends after the existing sets; sets are named \"Data Set N\" by position, or after the first column when useFirstColumnForNames (a name already in use falls back to \"Data Set N\")",
             has_variables,
             |s, p| import_data_sets(s, p)
         ),
@@ -770,6 +796,15 @@ mod tests;
 
 #[cfg(test)]
 mod import_enabled_tests;
+
+#[cfg(test)]
+mod import_tab_tests;
+
+#[cfg(test)]
+mod import_first_column_tests;
+
+#[cfg(test)]
+mod import_append_tests;
 
 #[cfg(test)]
 mod locked_text_layer_tests;
