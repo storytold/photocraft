@@ -85,3 +85,21 @@ fn ctrl_alt_zoom_in_on_a_floating_window_zooms_and_leaves_the_preference() {
         assert_eq!(stored, preference, "Ctrl+Alt+= must not write the stored preference");
     }
 }
+
+/// A user who clears Zoom In or Zoom Out has no zoom key left: the Ctrl+Alt variant goes with it.
+#[test]
+fn clearing_zoom_in_or_out_removes_its_ctrl_alt_variant() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.prefs.edit(|p| {
+        p.shortcuts.insert("view.zoomIn".into(), String::new());
+        p.shortcuts.insert("view.zoomOut".into(), String::new());
+    });
+    let rows = command_rows(&app);
+    let bound = overrides(&app, &rows);
+    for (command, variants) in [(ViewCommands::ZoomIn, ["Cmd+Alt+=", "Cmd+Alt++"].as_slice()), (ViewCommands::ZoomOut, ["Cmd+Alt+-"].as_slice())] {
+        let keys = bound.get(&CommandRef::from(command).key()).expect("overrides");
+        for variant in variants {
+            assert!(!keys.iter().any(|bound| bound == variant), "{variant} survived a cleared command: {keys:?}");
+        }
+    }
+}
