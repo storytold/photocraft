@@ -249,7 +249,7 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         // unrounded origin. Indexed and artboard documents still centre the pixels in the
         // rounded canvas, which can leave a subpixel offset from the guides. Guide colours
         // stay cleared, and off-canvas guides keep their transformed positions. Turned Crop
-        // and Straighten centre the content and pass keep_guides=false, so they drop guides.
+        // and Straighten with cropping enabled centre the content and drop guides (keep_guides=false).
         if !keep_guides {
             doc.guides = Default::default();
         } else if sn.abs() > 1e-9 && cs.abs() > 1e-9 {
