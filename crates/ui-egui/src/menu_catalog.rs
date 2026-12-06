@@ -381,7 +381,6 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["Layer", "Smart Objects", "Stack Mode"], "Standard Deviation", None, "layer.smartObjects.stackMode.standardDeviation"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Summation", None, "layer.smartObjects.stackMode.summation"),
     (&["Layer", "Smart Objects", "Stack Mode"], "Variance", None, "layer.smartObjects.stackMode.variance"),
-    (&["Layer", "Smart Objects"], "---", None, "---"),
     (&["Layer", "Smart Objects"], "Rasterize", None, "layer.smartObjects.rasterize"),
     (&["Layer", "Video Layers"], "New Blank Video Layer", None, "layer.videoLayers.newBlankVideoLayer"),
     (&["Layer", "Video Layers"], "New Video Layer from File…", None, "layer.videoLayers.newVideoLayerFromFile"),

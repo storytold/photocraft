@@ -143,6 +143,9 @@ mod open_recent_position_tests;
 mod export_submenu_separator_tests;
 
 #[cfg(test)]
+mod smart_objects_separator_tests;
+
+#[cfg(test)]
 mod arrange_menu_order_tests;
 
 #[cfg(test)]
