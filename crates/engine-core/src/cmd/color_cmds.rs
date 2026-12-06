@@ -824,9 +824,29 @@ pub(crate) fn export_working_profile(s: &Session, mode: ColorMode) -> Result<Arc
     Ok(s.color().working(mode))
 }
 
+/// An explicit Artboards to Files profile request for a format that can carry these colours.
+pub(crate) fn artboard_export_embeds_working_icc(p: &Value) -> bool {
+    if p.get("iccProfile").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let format = p.get("format").and_then(Value::as_str).unwrap_or("png").trim_start_matches('.').to_ascii_lowercase();
+    match format.as_str() {
+        // The layered formats have their own writer. PNG-24 uses the ordinary PNG writer.
+        "psd" | "psb" => true,
+        "pdf" | "png8" | "png-8" => false,
+        "png24" | "png-24" => photocraft_codecs::Format::Png.caps().write,
+        // FileType::of allows a plain extension, not a filename or a path.
+        ext if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => photocraft_codecs::from_extension(ext).is_some_and(|format| {
+            let caps = format.caps();
+            caps.write && caps.icc
+        }),
+        _ => false,
+    }
+}
+
 /// Refuse an export's implicit profile read before dispatch drops a floating selection.
 pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if !matches!(id, "file.export.layersToFiles" | "file.export.saveForWebLegacy" | "file.export.quickExport") {
+    if !matches!(id, "file.export.layersToFiles" | "file.export.artboardsToFiles" | "file.export.saveForWebLegacy" | "file.export.quickExport") {
         return Ok(());
     }
     let Some(st) = s.active() else { return Ok(()) };
@@ -836,6 +856,7 @@ pub(crate) fn check_export_working_profile(s: &Session, id: &str, p: &Value) -> 
     }
     let needed = match id {
         "file.export.layersToFiles" => p.get("iccProfile").and_then(Value::as_bool) == Some(true),
+        "file.export.artboardsToFiles" => artboard_export_embeds_working_icc(p),
         "file.export.saveForWebLegacy" if doc.mode == ColorMode::Rgb => {
             let settings = crate::web_cmds::WebSettings::from_params(p, id)?;
             settings.embed_icc && !settings.convert_to_srgb
@@ -1372,7 +1393,16 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             Ok(())
         })?;
     } else {
-        s.edit("Mode Change", |doc, _| convert_document_from(doc, &untagged, &dst, intent, bpc))?;
+        s.edit("Mode Change", |doc, active| {
+            if matches!(mode, ColorMode::Grayscale | ColorMode::Cmyk | ColorMode::Lab) && crate::image_cmds::has_rgb8_vibrance(doc) {
+                if mode == ColorMode::Grayscale && crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")? {
+                    flatten_for_conversion(doc, active, "image.mode.grayscale")?;
+                } else {
+                    crate::image_cmds::discard_mode_vibrance(doc, active);
+                }
+            }
+            convert_document_from(doc, &untagged, &dst, intent, bpc)
+        })?;
     }
     Ok(json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc }))
 }
@@ -1464,7 +1494,7 @@ fn profile_option(p: &Value, key: &str) -> Result<bool> {
 }
 
 /// Prepare displayed Smart pixels, refreshing only absent caches before a destructive edit.
-fn prepare_profile_smart_layers(doc: &mut Document, rasterize: bool) -> Result<()> {
+pub(crate) fn prepare_profile_smart_layers(doc: &mut Document, rasterize: bool) -> Result<()> {
     let ids = {
         let mut pending = crate::allocation::capacity(doc.layers.len(), "preparing placed layers for profile conversion")?;
         pending.extend(doc.layers.iter().rev().map(|layer| (layer, true)));
@@ -1505,14 +1535,8 @@ fn prepare_profile_smart_layers(doc: &mut Document, rasterize: bool) -> Result<(
 }
 
 /// Flatten in the source space so conversion preserves the composited appearance.
-fn flatten_for_profile(doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>) -> Result<()> {
-    let bounds = doc.bounds();
-    if u64::from(bounds.width()) * u64::from(bounds.height()) > photocraft_compose::MAX_RENDER_PIXELS {
-        return Err(EngineError::BadParams {
-            cmd: "edit.convertToProfile".into(),
-            msg: format!("the document's {}×{} canvas is too large to flatten", bounds.width(), bounds.height()),
-        });
-    }
+pub(crate) fn flatten_for_conversion(doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, cmd: &str) -> Result<()> {
+    crate::file_cmds::check_flattenable(doc, cmd)?;
     prepare_profile_smart_layers(doc, false)?;
     let format = doc.pixel_format();
     let surface = photocraft_compose::flatten_to_surface(doc, format, Some([1.0, 1.0, 1.0]));
@@ -1562,7 +1586,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Convert to Profile", |doc, active| {
         if flatten {
             // Flatten consumes the displayed image; discarded hidden objects need no source read.
-            flatten_for_profile(doc, active)?;
+            flatten_for_conversion(doc, active, "edit.convertToProfile")?;
         } else if rasterize {
             prepare_profile_smart_layers(doc, true)?;
         }
