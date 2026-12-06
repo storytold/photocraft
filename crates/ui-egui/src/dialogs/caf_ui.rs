@@ -259,4 +259,6 @@ mod custom_alert_tests;
 #[cfg(test)]
 mod fill_settings_reset_tests;
 #[cfg(test)]
+mod field_ranges_tests;
+#[cfg(test)]
 mod tests;

@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use craft::behavior::PixelSize;
 use craft::imaging::ui::fill::{FillCommand, FillEvent, FillLimits, FillOpen, FillStrokeEvent};
-use craft::ui::dialog::{DialogId, dialog_id};
-use craft::ui::runtime::env::Label;
+use craft::ui::dialog::{Alert, DialogId, dialog_id};
+use craft::ui::runtime::env::{Env, Label};
 use photocraft_engine::edit_menu_cmds::{MAX_CAF_EDITS, MAX_CAF_POINTS};
 use photocraft_engine::jobs::{JobEvent, JobId, JobOutcome};
 use photocraft_geom::Rect;
@@ -233,7 +233,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
     // `rebased`: the plan's inputs outside the session changed (the document, Sample All Layers).
     let (mut replan, mut rebased, mut committed) = (false, false, false);
-    let (mut applies, mut picks, mut custom_chosen) = (Vec::new(), Vec::new(), false);
+    let (mut applies, mut picks, mut ranges, mut custom_chosen) = (Vec::new(), Vec::new(), Vec::new(), false);
     if let Some(c) = app.caf.as_mut() {
         for event in events {
             match event {
@@ -260,6 +260,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 }
                 FillEvent::Apply(command) => applies.push(command),
                 FillEvent::PickColor(request) => picks.push(request),
+                FillEvent::OutOfRange(alert) => ranges.push(alert),
                 _ => {}
             }
         }
@@ -296,6 +297,10 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         c.error = Some(e);
     }
 
+    for range in ranges {
+        let alert = Alert::range(tl!("PhotoCraft"), &range, &Env::of_root(ctx));
+        crate::dialogs::alerts::show(app, alert);
+    }
     for request in picks {
         crate::color_picker_ui::open_for_request(app, id, request);
     }
