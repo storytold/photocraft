@@ -1,0 +1,152 @@
+//! #19189: actual toolbar commands, native prompt controls and automation answers share one modal transition.
+use super::*;
+use crate::input::shortcut_dispatch::tests::{app_harness, tap};
+use craft::ui::dialog::StackDialog;
+use egui::{Event, Key, Modifiers, PointerButton};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+fn app(initial: ScreenMode, skip: bool) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"width":200,"height":100})).unwrap();
+    app.ui.view.screen_mode = initial;
+    if skip {
+        app.session.edit_prefs(|p| {
+            p.dialogs.insert(PREF.into(), json!({"skip":true}));
+        });
+    }
+    app
+}
+
+fn click(h: &mut H, modifiers: Modifiers) {
+    let at = h.get_by_label("Cycle Screen Mode").rect().center();
+    h.event(Event::ModifiersChanged(modifiers));
+    h.event(Event::PointerMoved(at));
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers });
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers });
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(4);
+}
+
+fn pending(h: &H) -> craft::ui::dialog::DialogId {
+    alerts::prompt_tagged::<PendingFullScreen>(h.state()).expect("the real Full Screen notice")
+}
+
+fn control(h: &mut H, method: &str, params: Value) -> Value {
+    let ctx = h.ctx.clone();
+    let (request, _) = crate::control::ControlRequest::new(method, params);
+    let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("synchronous dialog reply") };
+    reply
+}
+
+#[test]
+fn forward_toolbar_entry_waits_and_cancel_preserves_the_previous_mode() {
+    let initial = ScreenMode::FullScreenWithMenuBar;
+    let mut h = app_harness(app(initial, false));
+    let document = h.state().session.active().unwrap().doc.clone();
+    let steps = h.state().session.active().unwrap().history.past_len();
+    click(&mut h, Modifiers::NONE);
+    pending(&h);
+    assert_eq!(h.state().ui.view.screen_mode, initial, "no transient Full Screen mode before confirmation");
+    assert!(h.query_by_label("Enter Full Screen").is_some());
+    assert!(h.query_by_label("Cancel").is_some());
+    h.get_by_label("Cancel").click();
+    h.run_steps(5);
+    assert!(h.state().framework.dialogs.is_empty());
+    assert_eq!(h.state().ui.view.screen_mode, initial);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+    assert!(Arc::ptr_eq(&document, &h.state().session.active().unwrap().doc));
+}
+
+#[test]
+fn confirming_the_forward_toolbar_entry_enters_once_without_document_history() {
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
+    let steps = h.state().session.active().unwrap().history.past_len();
+    click(&mut h, Modifiers::NONE);
+    pending(&h);
+    h.get_by_label("Enter Full Screen").click();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    assert!(h.state().framework.dialogs.is_empty());
+    h.run_steps(6);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen, "the original cycle command was consumed, not replayed");
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), steps);
+}
+
+#[test]
+fn accessibility_activation_and_control_answers_use_the_same_pending_mode() {
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
+    h.get_by_label("Cycle Screen Mode").click();
+    h.run_steps(4);
+    let id = pending(&h);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+    assert_eq!(control(&mut h, "ui.dialog.cancel", json!({"dialog":id}))["ok"], true);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+    h.get_by_label("Cycle Screen Mode").click();
+    h.run_steps(4);
+    let id = pending(&h);
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({"dialog":id}))["ok"], true);
+    h.run_steps(6);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+}
+
+#[test]
+fn suppressed_notice_keeps_native_cycles_and_reset_restores_it() {
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, true));
+    click(&mut h, Modifiers::NONE);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    assert!(h.state().framework.dialogs.is_empty());
+
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, true));
+    h.state_mut().run(photocraft_engine::prefs::RESET_WARNING_DIALOGS, json!({})).unwrap();
+    click(&mut h, Modifiers::NONE);
+    let id = pending(&h);
+    assert_eq!(
+        h.state().framework.dialogs.get_by_id::<StandardPrompt>(id).unwrap().json_fields().unwrap()["skip"],
+        true,
+        "reset warnings restores the existing checked-box convention"
+    );
+}
+
+#[test]
+fn only_confirmed_dont_show_again_suppresses_later_toolbar_notices() {
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
+    click(&mut h, Modifiers::NONE);
+    let id = pending(&h);
+    assert_eq!(control(&mut h, "ui.dialog.set", json!({"dialog":id,"field":"skip","value":true}))["ok"], true);
+    assert_eq!(control(&mut h, "ui.dialog.cancel", json!({"dialog":id}))["ok"], true);
+    h.run_steps(4);
+    assert!(!alerts::dismissed(h.state(), PREF));
+    click(&mut h, Modifiers::NONE);
+    let id = pending(&h);
+    assert_eq!(control(&mut h, "ui.dialog.set", json!({"dialog":id,"field":"skip","value":true}))["ok"], true);
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({"dialog":id}))["ok"], true);
+    h.run_steps(6);
+    assert!(alerts::dismissed(h.state(), PREF));
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+}
+
+#[test]
+fn other_toolbar_edges_keyboard_and_menu_keep_their_existing_routes() {
+    let mut h = app_harness(app(ScreenMode::Standard, false));
+    click(&mut h, Modifiers::NONE);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+    assert!(h.state().framework.dialogs.is_empty());
+
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
+    tap(&mut h, Key::F, Modifiers::NONE);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    assert!(h.state().framework.dialogs.is_empty());
+    let mut h = app_harness(app(ScreenMode::FullScreenWithMenuBar, false));
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.screenMode.fullScreen", json!({})).unwrap();
+    h.run_steps(5);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreen);
+    assert!(h.state().framework.dialogs.is_empty());
+}
