@@ -387,7 +387,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Find and Replace Text…",
             ["Edit"],
             None,
-            r##"{"find":text,"replace":text,"action":"changeAll|find|nextLayer|change|changeFind","caseSensitive":bool=false,"wholeWord":bool=false,"ignoreAccents":bool=false,"forward":bool=true,"allLayers":bool=true,"layer":id?,"caret":n?,"anchor":n?}"##,
+            r##"{"find":text,"replace":text,"action":"changeAll|find|nextLayer|change|changeFind","caseSensitive":bool=false,"wholeWord":bool=false,"ignoreAccents":bool=false,"forward":bool=true,"allLayers":bool=true,"layer":id?,"layers":[id]? (with allLayers false: these layers instead of the selected ones),"caret":n?,"anchor":n?}"##,
             can_find_replace,
             find_replace
         ),
@@ -449,3 +449,7 @@ mod find_replace_accents_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/find_replace_history_tests.rs"]
 mod find_replace_history_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/find_replace_document_tests.rs"]
+mod find_replace_document_tests;

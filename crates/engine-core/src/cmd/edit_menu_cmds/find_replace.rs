@@ -135,6 +135,14 @@ fn start_index(doc: &Document, layers: &[LayerId], active: Option<LayerId>) -> u
     walk.iter().skip(active_walk + 1).find_map(|(_, _, l)| layers.iter().position(|id| *id == l.id)).unwrap_or(0)
 }
 
+/// The `layers` param: the layers a caller searches with Search All Layers off, as the window passes the
+/// multi-selection it was opened with. `None` when the param is missing.
+fn layers_param(p: &Value) -> Result<Option<Vec<LayerId>>> {
+    let Some(v) = p.get("layers") else { return Ok(None) };
+    let ids = v.as_array().and_then(|ids| ids.iter().map(|id| id.as_u64().map(LayerId)).collect::<Option<Vec<_>>>());
+    ids.map(Some).ok_or_else(|| bad("edit.findAndReplaceText", "`layers` must be an array of layer ids"))
+}
+
 /// Takes the document's current revision as Find's own change, which keeps the saved multi-selection.
 fn own_revision(s: &mut Session) {
     let revision = s.active().map(|st| st.revision);
@@ -201,12 +209,13 @@ impl<'a> Query<'a> {
         })
     }
 
-    fn includes(&self, id: LayerId, layer: Option<LayerId>) -> bool {
-        self.all_layers || layer == Some(id)
+    fn includes(&self, id: LayerId, scope: &[LayerId]) -> bool {
+        self.all_layers || scope.contains(&id)
     }
 
     fn accepts_cursor(&self, doc: &Document, c: &FindCursor) -> bool {
-        c.find == self.find
+        c.doc == doc.id
+            && c.find == self.find
             && c.case_sensitive == self.case
             && c.whole_word == self.whole
             && c.ignore_accents == self.accents
@@ -240,6 +249,7 @@ fn next_layer_cursor(doc: &Document, query: &Query, cursor: Option<&FindCursor>,
     let layer = cursor.filter(|c| query.accepts_cursor(doc, c)).map(|c| c.layer).or(active).filter(|id| searchable.contains(id))?;
     let at = if query.forward { text_of(doc, layer)?.len() } else { 0 };
     Some(FindCursor {
+        doc: doc.id,
         layer,
         start: at,
         end: at,
@@ -263,15 +273,21 @@ pub fn find_replace_warning(
 ) -> Result<Option<FindReplaceWarning>> {
     let query = Query::parse(params)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    let window_layer = if query.all_layers { None } else { layer_param(s, params).ok() };
-    let layers: Vec<_> = all_text_layers(doc).filter(|(_, id)| query.includes(*id, window_layer)).map(|(p, id)| (id, blocked(doc, &p))).collect();
+    // Several selected layers search those, from the lowest up (#18272); otherwise the one layer.
+    let scope = match layers_param(params)? {
+        Some(ids) if ids.len() > 1 && params.get("layer").is_none() => ids,
+        _ => layer_param(s, params).ok().into_iter().collect(),
+    };
+    let multi = !query.all_layers && scope.len() > 1;
+    let active = s.active().and_then(|st| st.active_layer);
+    let layers: Vec<_> = all_text_layers(doc).filter(|(_, id)| query.includes(*id, &scope)).map(|(p, id)| (id, blocked(doc, &p))).collect();
 
     let action = str_or(params, "action", "changeAll");
     let find = matches!(action, "find" | "nextLayer");
     let ids: Vec<_> = layers.iter().map(|(id, _)| *id).collect();
     let stepped = if action == "nextLayer" {
         let searchable: Vec<_> = layers.iter().filter(|(_, reason)| reason.is_none()).map(|(id, _)| *id).collect();
-        next_layer_cursor(doc, &query, cursor, s.active().and_then(|st| st.active_layer), &searchable)
+        next_layer_cursor(doc, &query, cursor, active, &searchable)
     } else {
         None
     };
@@ -280,7 +296,7 @@ pub fn find_replace_warning(
     let cursor = cursor.filter(|c| find && query.accepts_cursor(doc, c));
     let start = cursor
         .and_then(|c| layers.iter().position(|(id, reason)| *id == c.layer && reason.is_none()))
-        .unwrap_or_else(|| if find { start_index(doc, &ids, s.active().and_then(|st| st.active_layer)) } else { 0 });
+        .unwrap_or_else(|| if find { start_index(doc, &ids, active.filter(|_| !multi)) } else { 0 });
     let origin = cursor.and(round_start).filter(|origin| layers.iter().any(|(id, reason)| id == origin && reason.is_none()));
     let mut passed_editable_layer = false;
     for &(id, reason) in layers.iter().cycle().skip(start).take(layers.len()) {
@@ -325,11 +341,14 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit_state.find_selection = None;
     }
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let active_layer = st.active_layer;
+    let (doc_id, active_layer) = (st.doc.id, st.active_layer);
     let mut layers = type_layers(&st.doc);
-    let selected = match &s.edit_state.find_selection {
-        Some(saved) => saved.selected.clone(),
-        None => st.selected_layers().to_vec(),
+    // The window passes the selection it opened with; a command call searches the document's own.
+    let given = layers_param(p)?;
+    let selected = match (&given, &s.edit_state.find_selection) {
+        (Some(given), _) => given.clone(),
+        (None, Some(saved)) => saved.selected.clone(),
+        (None, None) => st.selected_layers().to_vec(),
     };
     // Several selected layers and no `layer` param: the selected type layers, from the lowest up.
     let multi = edit.is_none() && !all_layers && p.get("layer").is_none() && selected.len() > 1;
@@ -375,22 +394,15 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "find" | "nextLayer" | "change" | "changeFind" => {
             let doc = st.doc.clone();
-            let same_query = s.edit_state.find_cursor.as_ref().is_some_and(|c| {
-                c.find == find
-                    && c.case_sensitive == case
-                    && c.whole_word == whole
-                    && c.ignore_accents == accents
-                    && c.forward == forward
-                    && c.all_layers == all_layers
-                    && doc.path_of(c.layer).is_some_and(|path| doc.shown_at(&path))
-            });
+            let query = Query::parse(p)?;
+            let same_query = s.edit_state.find_cursor.as_ref().is_some_and(|c| query.accepts_cursor(&doc, c));
             if !same_query {
-                // A new query starts a new round: forget both the cursor and the round origin.
+                // A new query, or a match remembered in another document, starts a new round:
+                // forget both the cursor and the round origin.
                 s.edit_state.find_cursor = None;
                 s.edit_state.find_start = None;
             }
             if action == "nextLayer" {
-                let query = Query::parse(p)?;
                 s.edit_state.find_cursor = next_layer_cursor(&doc, &query, s.edit_state.find_cursor.as_ref(), active_layer, &layers);
                 s.edit_state.find_start = None;
             }
@@ -415,6 +427,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 // skips the replaced text even when the replacement still matches.
                 let c = if forward { end } else { a };
                 s.edit_state.find_cursor = Some(FindCursor {
+                    doc: doc_id,
                     layer: id,
                     start: c,
                     end: c,
@@ -491,6 +504,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
             };
             if let Some((id, (a, b), text, origin)) = hit {
                 s.edit_state.find_cursor = Some(FindCursor {
+                    doc: doc_id,
                     layer: id,
                     start: a,
                     end: b,
@@ -505,7 +519,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 // In text-edit mode the edited layer is the active one already.
                 if edit.is_none() {
                     // A match selects only its layer; the multi-selection comes back when the search ends.
-                    if multi && s.edit_state.find_selection.is_none() {
+                    if multi && given.is_none() && s.edit_state.find_selection.is_none() {
                         s.edit_state.find_selection = s.active().map(|st| crate::state::FindSelection {
                             doc: st.doc.id,
                             active: st.active_layer,
