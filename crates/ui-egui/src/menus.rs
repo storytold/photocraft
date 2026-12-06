@@ -149,6 +149,9 @@ mod arrange_menu_order_tests;
 mod view_show_guides_master_tests;
 
 #[cfg(test)]
+mod type_point_overflow_prompt_tests;
+
+#[cfg(test)]
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]

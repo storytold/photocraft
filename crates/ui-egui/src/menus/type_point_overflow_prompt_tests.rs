@@ -1,0 +1,131 @@
+//! #18341: Convert to Point Text asks before it drops text the box hides. Cancel changes nothing, OK converts
+//! once, and a ticked "Don't show again" is brought back by Reset All Warning Dialogs.
+
+use craft::ui::dialog::{StackDialog as _, StandardPrompt};
+use egui_kittest::Harness;
+use photocraft_doc::{LayerContent, text::TextShape};
+use photocraft_engine::Session;
+use photocraft_engine::prefs::RESET_WARNING_DIALOGS;
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::dialogs::alerts;
+use crate::menus::invoke::POINT_OVERFLOW_PREF;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const TEXT: &str = "Paragraph text that wraps over several lines in a box.";
+
+/// A document with one paragraph layer whose box is too small for its text.
+fn harness() -> H {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 800, "height": 600, "resolution": 72})).unwrap();
+    s.execute("type.create", json!({"x": 100.0, "y": 280.0, "text": TEXT, "font": "Arial", "size": 24, "box": [100.0, 280.0, 300.0, 30.0]})).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default())
+    });
+    h.run_steps(4);
+    h
+}
+
+fn text(h: &H) -> (String, bool) {
+    let st = h.state().session.active().unwrap();
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+    let LayerContent::Text(t) = &layer.content else { panic!("expected a type layer") };
+    (t.text.clone(), matches!(t.shape, TextShape::Point))
+}
+
+fn steps(h: &H) -> usize {
+    h.state().session.active().unwrap().history.past_len()
+}
+
+fn convert(h: &mut H) -> Result<Value, String> {
+    let ctx = h.ctx.clone();
+    let r = crate::menus::invoke(h.state_mut(), &ctx, "type.convertToPointText", json!({}));
+    h.run_steps(3);
+    r
+}
+
+fn asking(h: &H) -> bool {
+    h.state().framework.dialogs.get::<StandardPrompt>().is_some()
+}
+
+fn answer(h: &mut H, skip: bool, ok: bool) {
+    let ctx = h.ctx.clone();
+    let id = h.state().framework.dialogs.get::<StandardPrompt>().expect("the prompt").id();
+    if skip {
+        h.state_mut().framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
+    }
+    if ok {
+        crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    } else {
+        crate::dialogs::cancel(h.state_mut(), &ctx, id).unwrap();
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn an_overflowing_box_asks_first_and_cancel_changes_nothing() {
+    let mut h = harness();
+    let before = (text(&h), steps(&h));
+    convert(&mut h).unwrap();
+    assert!(asking(&h), "the overflow warning opens");
+    assert_eq!((text(&h), steps(&h)), before, "nothing changes before the answer");
+    answer(&mut h, true, false);
+    assert_eq!((text(&h), steps(&h)), before, "Cancel leaves the document and history alone");
+    assert!(!alerts::dismissed(h.state(), POINT_OVERFLOW_PREF), "a ticked box is not remembered on Cancel");
+}
+
+#[test]
+fn ok_converts_once_and_drops_the_hidden_text() {
+    let mut h = harness();
+    let before = steps(&h);
+    convert(&mut h).unwrap();
+    answer(&mut h, false, true);
+    let (kept, point) = text(&h);
+    assert!(point && kept.chars().count() < TEXT.chars().count(), "kept {kept:?}");
+    assert_eq!(steps(&h), before + 1, "one history step");
+    assert!(!alerts::dismissed(h.state(), POINT_OVERFLOW_PREF), "unticked, so asked again next time");
+}
+
+#[test]
+fn ticked_then_reset_all_warning_dialogs_brings_the_prompt_back() {
+    let mut h = harness();
+    convert(&mut h).unwrap();
+    assert!(asking(&h), "shown");
+    answer(&mut h, true, true);
+    assert!(alerts::dismissed(h.state(), POINT_OVERFLOW_PREF), "ticked and confirmed is remembered");
+
+    // Silenced: an overflowing box converts with no prompt.
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    convert(&mut h).unwrap();
+    assert!(!asking(&h), "silenced while ticked");
+    assert!(text(&h).1, "converted without asking");
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state_mut().run(RESET_WARNING_DIALOGS, json!({})).unwrap()["reset"], 1);
+    assert!(!alerts::dismissed(h.state(), POINT_OVERFLOW_PREF));
+    convert(&mut h).unwrap();
+    assert!(asking(&h), "reset brings the warning back");
+    assert!(!text(&h).1, "still a paragraph until answered");
+}
+
+/// The warning looks at the layer the command targets (`params.layer`), not only the active one.
+#[test]
+fn the_warning_follows_the_layer_param_not_the_active_layer() {
+    let mut h = harness();
+    let overflowing = h.state().session.active().unwrap().active_layer.unwrap();
+    h.state_mut().run("type.create", json!({"x": 100.0, "y": 100.0, "text": "Hi", "font": "Arial", "size": 24, "box": [100.0, 100.0, 300.0, 200.0]})).unwrap();
+    assert_ne!(h.state().session.active().unwrap().active_layer, Some(overflowing), "the fitting layer is now active");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "type.convertToPointText", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(!asking(&h), "the active layer fits: nothing to warn about");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+
+    crate::menus::invoke(h.state_mut(), &ctx, "type.convertToPointText", json!({"layer": overflowing.0})).unwrap();
+    h.run_steps(3);
+    assert!(asking(&h), "the targeted layer overflows, so the warning opens");
+}

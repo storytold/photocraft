@@ -17,6 +17,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "objectSelection.notFound",
     "layer.layerMask.replace",
     "layer.vectorMask.trash",
+    "type.convertToPointText.overflow",
 ];
 /// A restored warning starts with its checkbox checked the first time the dialog is shown.
 pub const WARNING_DIALOG_RESTORED: &str = "checkByDefault";
