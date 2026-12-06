@@ -199,6 +199,21 @@ fn behind(d: [f32; 4], src: [f32; 4], k: f32) -> [f32; 4] {
     [mix(0), mix(1), mix(2), alpha]
 }
 
+/// Dithering for the painted gradient's source colors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GradientDither {
+    Off,
+    On,
+    /// Vivid Light has special results at exact black and white.
+    PreserveBlackAndWhite,
+}
+
+impl From<bool> for GradientDither {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
 /// Gradient tool over `area` (the selection bounds or canvas), composited by `mode` (a blend
 /// mode, or Behind, #12011).
 #[allow(clippy::too_many_arguments)]
@@ -212,7 +227,7 @@ pub fn paint_gradient(
     reverse: bool,
     opacity: f32,
     mode: FillMode,
-    dither: bool,
+    dither: impl Into<GradientDither>,
     selection: Option<&Surface>,
     lock_transparency: bool,
 ) {
@@ -222,11 +237,11 @@ pub fn paint_gradient(
     let fmt = s.format();
     let smooth_16 =
         fmt.sample == photocraft_color::SampleType::U16 && matches!(fmt.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale);
-    let dither = dither && !smooth_16;
+    let dither = if smooth_16 { GradientDither::Off } else { dither.into() };
     let hard_mix_rgb8 = mode == FillMode::Blend(BlendMode::HardMix)
         && fmt.mode == photocraft_color::ColorMode::Rgb
         && fmt.sample == photocraft_color::SampleType::U8
-        && !dither;
+        && dither == GradientDither::Off;
     composite_area(
         s,
         area,
@@ -236,7 +251,8 @@ pub fn paint_gradient(
             // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
             let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
             let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
-            if dither {
+            let exact_black_or_white = |c: [f32; 4]| c[..3] == [0.0; 3] || c[..3] == [1.0; 3];
+            if dither != GradientDither::Off && !(dither == GradientDither::PreserveBlackAndWhite && exact_black_or_white(c)) {
                 // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
                 let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
                 for ch in c.iter_mut().take(3) {
