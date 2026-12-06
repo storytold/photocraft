@@ -64,10 +64,7 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
         return Err(CliError::OutIsIn(out_dir.to_path_buf()));
     }
     let inputs: Vec<photocraft_engine::file_cmds::BatchInput> = if a.recursive {
-        photocraft_engine::file_cmds::list_images_tree(&in_dir.to_string_lossy(), &out_dir.to_string_lossy(), "photocraft-cli batch")?
-            .into_iter()
-            .filter(|input| is_input(Path::new(&input.path)))
-            .collect()
+        photocraft_engine::file_cmds::list_images_tree_filtered(in_dir, out_dir, "photocraft-cli batch", is_input)?
     } else {
         let mut images = Vec::new();
         let entries = std::fs::read_dir(in_dir).map_err(|source| CliError::ReadDir { path: in_dir.to_path_buf(), source })?;

@@ -1,10 +1,14 @@
 use super::open::import_at_raw_ppi;
+#[cfg(not(target_arch = "wasm32"))]
+use super::paths::list_file_paths;
 use super::paths::{extension, file_name, join, list_files, list_images, read_file, sanitize, stem, write_file};
 use super::processing::parse_steps;
 use super::save::{SaveOpts, encode, save_doc, save_doc_as};
 use super::{Arc, Document, EngineError, Result, Session, Value, batch_naming, json, str_param};
 use crate::actions_cmds::ActionsExt;
 use crate::color_cmds::ColorExt;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
 
 /// Inputs of a batch command: `"input"` is a folder or an array of files.
 pub(crate) fn batch_inputs(p: &Value, cmd: &str) -> Result<Vec<String>> {
@@ -90,39 +94,47 @@ fn collect_inputs(p: &Value, cmd: &str, output: &str, include_non_images: bool) 
 /// (the output folder) is left out.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_images: bool) -> Result<Vec<BatchInput>> {
-    use std::path::{Path, PathBuf};
+    let skip = (!skip.is_empty()).then(|| Path::new(skip));
+    list_file_paths_tree(Path::new(dir), skip, cmd, include_non_images)?.into_iter().map(|(path, rel)| batch_path(path, rel, cmd)).collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn list_file_paths_tree(root: &Path, skip: Option<&Path>, cmd: &str, include_non_images: bool) -> Result<Vec<(PathBuf, PathBuf)>> {
     let canon = |p: &Path| std::fs::canonicalize(p).map_err(|error| EngineError::Other(format!("{}: {error}", p.display())));
-    let root = Path::new(dir);
     let root_canon = canon(root)?;
-    let skip = if skip.is_empty() {
-        None
-    } else {
+    let skip = if let Some(skip) = skip {
         match std::fs::canonicalize(skip) {
             Ok(path) => Some(path),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(EngineError::Other(format!("{skip}: {error}"))),
+            Err(error) => return Err(EngineError::Other(format!("{}: {error}", skip.display()))),
         }
+    } else {
+        None
     };
     let mut seen = std::collections::HashSet::new();
     seen.insert(root_canon);
     let mut out = Vec::new();
     // Depth first with an explicit stack (no recursion): (folder, relative folder, depth).
-    let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
+    let mut stack = vec![(root.to_path_buf(), PathBuf::new(), 0)];
     while let Some((folder, rel, depth)) = stack.pop() {
-        let shown = folder.to_string_lossy().into_owned();
         // A reached unreadable folder fails before any output is written.
-        let files = list_files(&shown, include_non_images)?;
+        let mut files = list_file_paths(&folder, include_non_images)?;
         if out.len().saturating_add(files.len()) > MAX_SUBFOLDER_FILES {
-            return Err(EngineError::BadParams { cmd: cmd.into(), msg: format!("{dir} holds more than {MAX_SUBFOLDER_FILES} files with its subfolders") });
+            return Err(EngineError::BadParams {
+                cmd: cmd.into(),
+                msg: format!("{} holds more than {MAX_SUBFOLDER_FILES} files with its subfolders", root.display()),
+            });
         }
-        out.extend(files.into_iter().map(|path| BatchInput { path, rel_dir: rel.clone() }));
+        files.sort();
+        out.extend(files.into_iter().map(|path| (path, rel.clone())));
         if depth >= MAX_SUBFOLDER_DEPTH {
             continue;
         }
-        let rd = std::fs::read_dir(&folder).map_err(|error| EngineError::Other(format!("{shown}: {error}")))?;
-        let mut subs: Vec<(String, PathBuf)> = Vec::new();
+        let read_error = |error| EngineError::Other(format!("{}: {error}", folder.display()));
+        let rd = std::fs::read_dir(&folder).map_err(read_error)?;
+        let mut subs = Vec::new();
         for entry in rd {
-            let path = entry.map_err(|error| EngineError::Other(format!("{shown}: {error}")))?.path();
+            let path = entry.map_err(read_error)?.path();
             let metadata = match std::fs::metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue, // Broken links are not inputs.
@@ -131,7 +143,7 @@ pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_imag
             if metadata.is_dir()
                 && let Some(name) = path.file_name()
             {
-                subs.push((name.to_string_lossy().into_owned(), path));
+                subs.push((name.to_os_string(), path));
             }
         }
         subs.sort();
@@ -141,11 +153,18 @@ pub(crate) fn list_files_tree(dir: &str, skip: &str, cmd: &str, include_non_imag
             if skip.as_ref() == Some(&c) || !seen.insert(c) {
                 continue;
             }
-            let rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-            stack.push((sub, rel, depth + 1));
+            stack.push((sub, rel.join(name), depth + 1));
         }
     }
     Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn batch_path(path: PathBuf, rel: PathBuf, cmd: &str) -> Result<BatchInput> {
+    let invalid = || EngineError::BadParams { cmd: cmd.into(), msg: format!("batch input path must be valid UTF-8: {path:?}") };
+    let input = path.to_str().ok_or_else(invalid)?;
+    let rel = rel.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>().ok_or_else(invalid)?.join("/");
+    Ok(BatchInput { path: input.to_owned(), rel_dir: rel })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -156,6 +175,12 @@ pub(crate) fn list_files_tree(dir: &str, _skip: &str, _cmd: &str, _include_non_i
 /// Image-only tree traversal shared with native Batch consumers.
 pub fn list_images_tree(dir: &str, skip: &str, cmd: &str) -> Result<Vec<BatchInput>> {
     list_files_tree(dir, skip, cmd, false)
+}
+
+/// Apply a native caller's input filter before converting selected paths to Batch's text format.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_images_tree_filtered(dir: &Path, skip: &Path, cmd: &str, accept: impl Fn(&Path) -> bool) -> Result<Vec<BatchInput>> {
+    list_file_paths_tree(dir, Some(skip), cmd, false)?.into_iter().filter(|(path, _)| accept(path)).map(|(path, rel)| batch_path(path, rel, cmd)).collect()
 }
 
 /// Opens each input in a scratch session, runs `f` on it and saves it to `output` as `format`
