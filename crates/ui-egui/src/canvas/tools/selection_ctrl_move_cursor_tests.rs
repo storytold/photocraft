@@ -1,6 +1,7 @@
 //! ⌘ (Ctrl on Windows) with a selection tool outside the selection, or with none, hands the press to the temporary
 //! Move tool, so the pointer is the Move tool's cursor; ⌘+Alt the move-duplicate cursor the selection shows inside
-//! (#19882). Inside the selection ⌘ keeps the scissors, and releasing ⌘ brings the tool's cursor back.
+//! (#19882). Inside the selection ⌘ keeps the scissors (the Magnetic Lasso its own cursor: it has no selection cursors
+//! inside yet), and releasing ⌘ brings the tool's cursor back.
 //! Driven through real egui input on the real canvas; the assertions read the cursor the tool asked the tool host for.
 
 use craft::behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
