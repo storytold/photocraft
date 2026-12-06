@@ -32,6 +32,7 @@ layer.flattenImage
 layer.newFillLayer.solidColor
 layer.newFillLayer.gradient
 layer.setAdjustment
+layer.replaceAdjustment
 layer.moveTo
 layer.translate
 image.imageRotation.flipCanvasHorizontal
@@ -264,6 +265,7 @@ path.stroke
 layer.vectorMask.add
 layer.vectorMask.fromPath
 layer.vectorMask.edit
+layer.vectorMask.moveTo
 layer.vectorMask.delete
 layer.rasterize.vectorMask
 layer.vectorMask.revealAll
@@ -538,6 +540,7 @@ type.resolveMissingFonts
 type.pasteLoremIpsum
 type.saveDefaultTypeStyles
 type.loadDefaultTypeStyles
+type.resetCharacter
 type.openType.stylisticSets.set1
 type.openType.stylisticSets.set2
 type.openType.stylisticSets.set3
@@ -948,6 +951,7 @@ file.printOneCopy
 file.package
 file.export.pathsToIllustrator
 edit.installedProfiles
+edit.importProfile
 layer.selectInRect
 move.showPreviousLayerBoundary
 move.showNextLayerBoundary

@@ -42,6 +42,7 @@ mod background_from_layer_clip_base;
 mod background_from_layer_grayscale;
 mod background_from_layer_history_name;
 mod background_from_layer_multi_select;
+mod background_from_layer_reveal_selection_mask;
 mod background_job_target;
 mod background_layer_consistency;
 mod brush_smoothing;
@@ -85,6 +86,8 @@ mod gauss_small_sigma;
 mod gaussian_edge_profile;
 mod gradient_map_single_stop;
 mod gradient_overlay_strokes;
+#[path = "../../src/guide_history_names_tests.rs"]
+mod guide_history_names_tests;
 mod guide_layout_limit;
 mod guide_layout_preview;
 mod hdr_gamma_direction;

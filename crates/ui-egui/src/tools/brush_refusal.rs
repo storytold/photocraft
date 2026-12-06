@@ -63,6 +63,7 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         // The Paint Bucket's click (#12537).
         Tool::PaintBucket => Some(tl!("paint bucket")),
         Tool::ColorReplacement => Some(tl!("Color Replacement tool")),
+        Tool::MixerBrush => Some(tl!("Mixer Brush tool")),
         Tool::Gradient if app.ui.tool_options.gradient_classic => Some(tl!("gradient tool")),
         _ => None,
     }
@@ -231,6 +232,10 @@ pub(super) mod brush_refusal_alert_tests;
 mod brush_locked_mask_alert_tests;
 
 #[cfg(test)]
+#[path = "../mixer_brush_refusal_alert_tests.rs"]
+mod mixer_brush_refusal_alert_tests;
+
+#[cfg(test)]
 #[path = "../brush_adjustment_content_tests.rs"]
 mod brush_adjustment_content_tests;
 
@@ -249,9 +254,10 @@ mod eraser_hidden_alpha_alert_tests {
     #[test]
     fn eraser_alerts_once_per_hidden_channel_attempt_and_still_erases_a_visible_channel() {
         let mut app = app(Tool::Eraser);
-        app.run("tools.setColors", json!({"background": "#00c800"})).unwrap();
         app.run("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
         app.run("channel.target", json!({"channel": "Alpha 1"})).unwrap();
+        // A targeted alpha channel uses the mask swatch pair, so seed that pair.
+        app.run("tools.setColors", json!({"background": "#00c800"})).unwrap();
         app.run("channel.setVisible", json!({"channel": "Alpha 1", "visible": false})).unwrap();
         app.run("channel.setVisible", json!({"channel": "composite", "visible": true})).unwrap();
         app.sync_views();

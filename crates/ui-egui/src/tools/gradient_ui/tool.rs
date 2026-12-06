@@ -40,6 +40,8 @@ pub(crate) struct GradientDraw {
     /// Whether the drag has started and is not back on its press point, so a right press that ends it makes the
     /// gradient, as a release there would.
     far: bool,
+    /// Where the pointer was when the drag started: the end a new fill keeps on Escape (#17522).
+    first: Option<[f32; 2]>,
     /// Whether this pass's right press ended the drag, so the canvas menu stays closed for it.
     ended_by_right_press: bool,
 }
@@ -189,6 +191,7 @@ impl CanvasTool for GradientTool<'_> {
         self.state.shift = pointer.mods.shift;
         self.state.to = snapped(from, at, pointer.mods.shift);
         self.state.far = from != self.state.to;
+        self.state.first.get_or_insert(self.state.to);
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -203,8 +206,21 @@ impl CanvasTool for GradientTool<'_> {
         self.scope.with_app(|app| commit(app, from, to, redraw));
     }
 
-    fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
-        self.state.clear();
+    /// Escape in Gradient mode, once the drag has started, keeps the gradient as the reference application does
+    /// (#17522): a new fill ends where the drag started, a redrawn one where the pointer is now. The gesture is over, so
+    /// later moves and the release change nothing. Classic mode, a drag that has not started and any other cancel make
+    /// nothing.
+    fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        let state = std::mem::take(&mut *self.state);
+        let (CancelReason::Escape, Some(from), Some(first)) = (reason, state.from, state.first) else { return };
+        let to = if state.redraw.is_some() { state.to } else { first };
+        if from != to {
+            self.scope.with_app(|app| {
+                if live_mode(app) {
+                    commit(app, from, to, state.redraw);
+                }
+            });
+        }
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
@@ -248,3 +264,7 @@ mod gradient_mask_target_alerts_tests;
 #[cfg(test)]
 #[path = "drag_threshold_tests.rs"]
 mod drag_threshold_tests;
+
+#[cfg(test)]
+#[path = "escape_drag_tests.rs"]
+mod escape_drag_tests;
