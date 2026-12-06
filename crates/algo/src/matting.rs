@@ -5,7 +5,7 @@
 //!   fits a local linear model `α ≈ aᵀI + b` in every window, so the mask takes on the image's
 //!   soft transitions (hair, blur) inside a band of `radius` pixels around the selection edge.
 //!   "Smart radius" adapts the band per pixel to the transition width observed in the image.
-//! * Then, in Photoshop's order: Smooth, Feather (Gaussian, σ = feather / 2), Contrast and
+//! * Then, in Photoshop's order: Smooth, Feather (Gaussian, σ from [`FEATHER_SIGMAS`]), Contrast and
 //!   Shift Edge (grey dilation / erosion).
 //! * **Decontaminate colours** replaces fringe colours by the normalised-convolution average of
 //!   nearby fully selected pixels, blended by `amount` and the fringe's transparency.
@@ -52,6 +52,10 @@ impl Default for RefineParams {
 /// Guided-filter regulariser (colour guide, samples in 0–1).
 pub const EPS: f32 = 1e-4;
 const TILE: i32 = 256;
+/// Feather (px) → Gaussian σ (px), fitted so a straight 8-bit edge reproduces the reference
+/// application's coverage at its measured feathers (#16715): the two pixels beside the edge,
+/// and the width of the transition. σ between points is interpolated linearly.
+const FEATHER_SIGMAS: [(f32, f32); 5] = [(0.0, 0.0), (0.5, 0.7), (1.0, 1.07), (2.0, 1.79), (4.0, 4.07)];
 
 impl RefineParams {
     fn gf_radius(&self) -> usize {
@@ -61,7 +65,15 @@ impl RefineParams {
         self.smooth.clamp(0.0, 100.0) / 100.0 * 4.0
     }
     fn feather_sigma(&self) -> f32 {
-        self.feather.max(0.0) / 2.0
+        let f = if self.feather.is_nan() { 0.0 } else { self.feather.max(0.0) };
+        let (last_f, last_sigma) = FEATHER_SIGMAS[FEATHER_SIGMAS.len() - 1];
+        if f >= last_f {
+            // Not measured past the table: keep the previous half-feather growth, continuing from the last point.
+            return last_sigma + (f - last_f) / 2.0;
+        }
+        let i = FEATHER_SIGMAS.partition_point(|&(x, _)| x <= f);
+        let ((f0, s0), (f1, s1)) = (FEATHER_SIGMAS[i - 1], FEATHER_SIGMAS[i]);
+        s0 + (s1 - s0) * (f - f0) / (f1 - f0)
     }
     /// The factor Shift Edge multiplies each pixel's odds by: `49^(shift / 100)`, 1 at 0%.
     fn shift_odds(&self) -> f32 {
@@ -1393,6 +1405,32 @@ mod tests {
         assert!(half(&pulled) < half(&soft), "−100% did not pull the soft edge in");
         let sm = refine_buffer(None, &m, w, h, &RefineParams { smooth: 50.0, ..Default::default() });
         assert!(sm[5 * w + 10] == 1.0 && sm[5 * w + 50] == 0.0);
+    }
+
+    #[test]
+    fn feather_edge_matches_the_measured_reference_coverage() {
+        // A straight hard edge between x31 (outside) and x32 (inside), 8-bit coverage (#16715).
+        let (w, h) = (96usize, 6usize);
+        let m: Vec<f32> = (0..w * h).map(|i| if (i % w) >= 32 { 1.0 } else { 0.0 }).collect();
+        let at = |feather: f32, x: usize| {
+            let r = refine_buffer(None, &m, w, h, &RefineParams { feather, ..Default::default() });
+            (r[3 * w + x] * 255.0).round()
+        };
+        for (feather, x31, x32) in [(0.5, 55.0, 200.0), (1.0, 80.0, 175.0), (2.0, 99.0, 156.0), (4.0, 115.0, 140.0)] {
+            assert!((at(feather, 31) - x31).abs() <= 3.0, "feather {feather}: x31 = {}", at(feather, 31));
+            assert!((at(feather, 32) - x32).abs() <= 3.0, "feather {feather}: x32 = {}", at(feather, 32));
+        }
+        for (x, expected) in (29..=34).zip([70.0, 92.0, 115.0, 140.0, 163.0, 185.0]) {
+            assert!((at(4.0, x) - expected).abs() <= 3.0, "feather 4, x{x} = {}", at(4.0, x));
+        }
+        assert!((0..w).all(|x| at(0.0, x) == if x >= 32 { 255.0 } else { 0.0 }), "feather 0 changed the hard edge");
+        // The edge only softens further as Feather grows, including past the measured table.
+        let mut last = 0.0;
+        for feather in [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 4.5, 6.0, 10.0] {
+            let width = RefineParams { feather, ..Default::default() }.feather_sigma();
+            assert!(width > last, "feather {feather}: sigma {width} did not grow past {last}");
+            last = width;
+        }
     }
 
     #[test]
