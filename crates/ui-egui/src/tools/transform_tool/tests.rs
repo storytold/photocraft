@@ -1404,16 +1404,25 @@ fn full_resolution_unless_over_the_texture_limit() {
     let full = super::preview::read_surface(&s, r, 8192);
     assert_eq!(full.image.size, [500, 300]);
     assert_eq!(full.base_uv, [1.0, 1.0]);
-    assert_eq!(full.image.pixels[0], Color32::WHITE);
-    assert_eq!(full.image.pixels[1].a(), 0);
-    // Over the limit: box-filtered (grey-ish average), uv covers the padded edge.
+    for (at, pixel) in full.image.pixels.iter().enumerate() {
+        let expected = if (at / 500 + at % 500) % 2 == 0 { Color32::WHITE } else { Color32::TRANSPARENT };
+        assert_eq!(*pixel, expected, "full-size texel {at}");
+    }
+
+    // Over the limit: every complete 2 x 2 block has two opaque and two transparent pixels.
+    let half = Color32::from_rgba_premultiplied(128, 128, 128, 128);
     let small = super::preview::read_surface(&s, r, 256);
     assert_eq!(small.image.size, [250, 150]);
-    assert!((100..=155).contains(&small.image.pixels[0].a()), "{:?}", small.image.pixels[0]);
+    assert!(small.image.pixels.iter().all(|color| *color == half));
     assert_eq!(small.base_uv, [1.0, 1.0]);
-    let odd = super::preview::read_surface(&s, photocraft_geom::Rect::new(0, 0, 301, 3), 256);
-    assert_eq!(odd.image.size, [151, 2]);
+
+    // An unaligned rectangle crosses the tile boundary and ends with a partial batch and texels.
+    let odd = super::preview::read_surface(&s, photocraft_geom::Rect::new(0, 247, 301, 268), 256);
+    assert_eq!(odd.image.size, [151, 11]);
     assert!(odd.base_uv[0] < 1.0 && odd.base_uv[1] < 1.0);
+    let (corner, rest) = odd.image.pixels.split_last().unwrap();
+    assert!(rest.iter().all(|color| *color == half));
+    assert_eq!(*corner, Color32::TRANSPARENT);
     // Empty rect: a placeholder, no panic.
     assert_eq!(super::preview::read_surface(&s, photocraft_geom::Rect::new(5, 5, 5, 9), 256).image.size, [1, 1]);
 }
