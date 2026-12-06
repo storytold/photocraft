@@ -43,7 +43,63 @@ pub(crate) fn check(app: &mut PhotocraftApp, _ctx: &egui::Context, _params: Valu
     let updater = app.updates_rt.updater.as_mut().ok_or("Nightly updates are managed by ArtCraft Launcher")?;
     updater.check_now();
     app.ui.updates_open = true;
-    Ok(serde_json::json!({"status": "checking"}))
+    status(app, &Value::Null)
+}
+
+/// `updates.status`: whether this frontend checks for updates, the running version and the
+/// update check's outcome, `{"supported", "currentVersion", "result"}`. `result` is tagged by
+/// `status` (camelCase): `idle`, `checking`, `upToDate`, `available` (with `release`:
+/// `{version, url}`) or `failed` (with `message`). The command takes no parameters.
+pub(crate) fn status(app: &PhotocraftApp, params: &Value) -> Result<Value, String> {
+    if params.as_object().is_some_and(|o| !o.is_empty()) {
+        return Err("updates.status takes no parameters".into());
+    }
+    Ok(serde_json::json!({
+        "supported": supported(app),
+        "currentVersion": photocraft_engine::build_info::VERSION,
+        "result": result(app),
+    }))
+}
+
+/// Whether an update checker exists: not on the web, and not in a nightly the launcher manages.
+#[cfg(not(target_arch = "wasm32"))]
+fn supported(app: &PhotocraftApp) -> bool {
+    app.updates_rt.updater.is_some()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn supported(_app: &PhotocraftApp) -> bool {
+    false
+}
+
+/// The `Updater`'s state as `updates.status` words it. A release a check found, or the startup
+/// check offered, is `available` whether or not its prompt is open (a requested check that finds
+/// one leaves the updater's own status at `Idle`).
+#[cfg(not(target_arch = "wasm32"))]
+fn result(app: &PhotocraftApp) -> Value {
+    use craft::update::updater::Status;
+    use serde_json::json;
+    let Some(updater) = app.updates_rt.updater.as_ref() else { return json!({"status": "idle"}) };
+    let failed = |message: &str| json!({"status": "failed", "message": message});
+    match updater.status() {
+        Status::Checking => json!({"status": "checking"}),
+        Status::UpToDate | Status::Updated(_) => json!({"status": "upToDate"}),
+        Status::Failed(message) | Status::InstallFailed(message) => failed(message),
+        Status::RateLimited => failed("GitHub's request limit was reached"),
+        Status::Managed => failed("Updates are managed by ArtCraft Launcher"),
+        Status::Off => failed("Update checks are turned off"),
+        // Idle, or an update already installing or ready: the release found, if any.
+        Status::Idle | Status::Installing | Status::Ready => match updater.available() {
+            Some(release) => json!({"status": "available", "release": {"version": release.version_label(), "url": release.html_url}}),
+            None => json!({"status": "idle"}),
+        },
+        _ => json!({"status": "idle"}),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn result(_app: &PhotocraftApp) -> Value {
+    serde_json::json!({"status": "idle"})
 }
 
 /// Update checks need a desktop install.
@@ -196,6 +252,77 @@ mod tests {
         assert!(app.ui.updates_open);
         assert_ne!(*app.updates_rt.updater.as_ref().unwrap().status(), craft::update::updater::Status::Idle);
         assert!(checks.recv_timeout(Duration::from_secs(5)).is_ok(), "the manual check ran");
+    }
+
+    fn status_of(app: &PhotocraftApp) -> Value {
+        status(app, &serde_json::json!({})).unwrap()
+    }
+
+    /// `updates.status` reads the checker's state: idle, checking, up to date, available and failed.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn updates_status_reports_each_outcome_of_a_check() {
+        let source_for = |outcome: Result<Option<craft::update::Release>, String>| -> craft::update::updater::CheckSource {
+            let outcome = Mutex::new(outcome);
+            Arc::new(move || outcome.lock().unwrap().clone().map_err(Into::into))
+        };
+        let mut app = app();
+        let release = craft::update::Release {
+            tag: "v99.0.0".into(),
+            version: craft::update::parse_version("99.0.0"),
+            name: "PhotoCraft 99.0.0".into(),
+            html_url: "https://example.invalid/release".into(),
+            ..Default::default()
+        };
+        let updater = |source| craft::update::updater::Updater::new(&crate::UPDATE_APP, photocraft_engine::build_info::VERSION).with_source(source);
+        let wait_for = |app: &mut PhotocraftApp, want: &str| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let ctx = app.ctx().clone();
+                app.updates_rt.updater.as_mut().unwrap().tick(&ctx);
+                let result = status_of(app)["result"].clone();
+                if result["status"] == want {
+                    return result;
+                }
+                assert!(std::time::Instant::now() < deadline, "never became {want}: {result}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        app.updates_rt.updater = Some(updater(source_for(Ok(None))));
+        let idle = status_of(&app);
+        assert_eq!((idle["supported"].clone(), idle["result"]["status"].clone()), (true.into(), "idle".into()));
+        assert_eq!(idle["currentVersion"], photocraft_engine::build_info::VERSION);
+        app.updates_rt.updater.as_mut().unwrap().check_now();
+        assert!(matches!(status_of(&app)["result"]["status"].as_str(), Some("checking" | "upToDate")));
+        wait_for(&mut app, "upToDate");
+
+        app.updates_rt.updater = Some(updater(source_for(Err("offline".into()))));
+        app.updates_rt.updater.as_mut().unwrap().check_now();
+        assert_eq!(wait_for(&mut app, "failed")["message"], "offline");
+
+        app.updates_rt.updater = Some(updater(source_for(Ok(Some(release)))));
+        app.updates_rt.updater.as_mut().unwrap().check_now();
+        let found = wait_for(&mut app, "available");
+        assert_eq!(found["release"], serde_json::json!({"version": "99.0.0", "url": "https://example.invalid/release"}));
+    }
+
+    #[test]
+    fn updates_status_takes_no_parameters_and_without_a_checker_is_unsupported() {
+        let mut app = app();
+        assert!(status(&app, &serde_json::json!({"x": 1})).is_err());
+        // The command id a CLI or MCP client calls reaches it, and `help.checkForUpdates` answers with the same object.
+        let ctx = app.ctx().clone();
+        let by_id = menus::invoke(&mut app, &ctx, "updates.status", serde_json::json!({})).unwrap();
+        assert_eq!(by_id, status_of(&app));
+        assert!(menus::invoke(&mut app, &ctx, "updates.status", serde_json::json!({"x": 1})).is_err());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.updates_rt.updater = None;
+            let none = status_of(&app);
+            assert_eq!((none["supported"].clone(), none["result"]["status"].clone()), (false.into(), "idle".into()));
+        }
+        let _ = &mut app;
     }
 
     #[test]
