@@ -192,6 +192,7 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
     }
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.history = history;
+    let from = st.history.row_id(st.history.past_len());
     let result = match r {
         Ok(v) => {
             // As in `Session::edit`: undo targets what was selected just before the step (#1356).
@@ -201,6 +202,8 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             st.history.add_current_visibility(&changes);
             st.trim_history();
             st.coalesce = None;
+            // The inner steps' states are gone: the one step keeps the symmetry they left.
+            crate::symmetry_cmds::state_made(st, from, symmetry);
             Ok(v)
         }
         Err(e) => {
