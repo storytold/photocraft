@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use super::fields::{PrefPages, RECENT_FONTS, RESET_WARNING_DIALOGS_ROW, choice_label};
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
-use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
+use photocraft_engine::prefs::{BrushTipOutlineWeight, RawIntent, RawSharpen, RawSharpenAmount};
 
 pub(super) mod artboard_guides;
 
@@ -50,6 +50,8 @@ const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
 const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
 const RAW_COLOR_SPACE: &str = "rawDefaults.colorSpace";
+pub(super) const RAW_INTENT: &str = "rawDefaults.intent";
+pub(super) const RAW_SIMULATE_PAPER_INK: &str = "rawDefaults.simulatePaperInk";
 const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
 const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
@@ -130,6 +132,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
+            RAW_INTENT => raw_intent_row(ui, draft),
+            RAW_SIMULATE_PAPER_INK => raw_simulate_paper_ink_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
@@ -336,13 +340,23 @@ fn raw_color_space_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     choices.push(Entry::separator());
     choices.push(Entry::new(RawColorSpace::Lab.name().into_owned(), tl!("Lab Color").to_string()));
     let installed = RawColorSpace::installed_rgb();
-    let missing = matches!(RawColorSpace::parse(&current), Some(RawColorSpace::Installed(path)) if !installed.iter().any(|p| p.path == path));
-    if !installed.is_empty() || missing {
+    let installed_cmyk = RawColorSpace::installed_cmyk();
+    let missing = matches!(RawColorSpace::parse(&current), Some(RawColorSpace::Installed(path))
+        if !installed.iter().chain(&installed_cmyk).any(|p| p.path == path));
+    let entry = |profile: photocraft_engine::installed_profiles::InstalledProfile| {
+        Entry::new(RawColorSpace::Installed(profile.path).name().into_owned(), profile.description)
+    };
+    if !installed.is_empty() {
         choices.push(Entry::separator());
     }
-    choices.extend(installed.into_iter().map(|profile| Entry::new(RawColorSpace::Installed(profile.path).name().into_owned(), profile.description)));
+    choices.extend(installed.into_iter().map(entry));
+    // The CMYK spaces follow the RGB and Lab groups: the built-in one, then the installed ones A-Z (#17772).
+    choices.push(Entry::separator());
+    choices.push(Entry::new(RawColorSpace::CoatedCmyk.name().into_owned(), tl!("Coated CMYK").to_string()));
+    choices.extend(installed_cmyk.into_iter().map(entry));
     if missing {
-        choices.push(Entry::new(current.clone(), tl!("Saved RGB profile unavailable").to_string()).enabled(false));
+        choices.push(Entry::separator());
+        choices.push(Entry::new(current.clone(), tl!("Saved color profile unavailable").to_string()).enabled(false));
     }
     let label = tl!("Color space");
     Field::new(label.to_string()).show(ui, |ui, _| {
@@ -350,6 +364,48 @@ fn raw_color_space_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     });
     if picked != current {
         draft.set(RAW_COLOR_SPACE, &picked);
+    }
+}
+
+/// Whether the draft's Color space is a CMYK one, which Intent and Simulate Paper & Ink apply to.
+fn raw_space_is_cmyk(draft: &SettingsDraft) -> bool {
+    let space: String = draft.get(RAW_COLOR_SPACE).unwrap_or_default();
+    prefs::RawColorSpace::parse(&space).is_some_and(|space| space.is_cmyk())
+}
+
+/// Intent applies to a CMYK Color space only. With another space it is greyed and shows no intent, as the stored one
+/// does not apply.
+fn raw_intent_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let cmyk = raw_space_is_cmyk(draft);
+    let stored: RawIntent = draft.get(RAW_INTENT).unwrap_or_default();
+    // No entry names `None`, so for another space the face shows the empty placeholder.
+    let options = [
+        Entry::new(Some(RawIntent::Perceptual), tl!("Perceptual").to_string()),
+        Entry::new(Some(RawIntent::Relative), tl!("Relative Colorimetric").to_string()),
+    ];
+    let mut shown = cmyk.then_some(stored);
+    let label = tl!("Intent");
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::bound(&mut shown), &options).placeholder("").enabled(cmyk).show(ui);
+    });
+    if let Some(next) = shown.filter(|next| cmyk && *next != stored) {
+        draft.set(RAW_INTENT, &next);
+    }
+}
+
+/// Simulate Paper & Ink applies to a CMYK Color space only. It is kept with the defaults, but the conversion is the same
+/// with it on or off, which its tooltip says.
+fn raw_simulate_paper_ink_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let cmyk = raw_space_is_cmyk(draft);
+    let stored: bool = draft.get(RAW_SIMULATE_PAPER_INK).unwrap_or(false);
+    let mut on = stored;
+    Checkbox::new(Bind::bound(&mut on))
+        .label(tl!("Simulate Paper & Ink"))
+        .tooltip(tl!("Saved with the RAW defaults; it does not yet change how a raw is converted.").to_owned())
+        .enabled(cmyk)
+        .show(ui);
+    if on != stored {
+        draft.set(RAW_SIMULATE_PAPER_INK, &on);
     }
 }
 

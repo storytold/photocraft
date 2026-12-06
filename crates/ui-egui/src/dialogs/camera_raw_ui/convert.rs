@@ -40,7 +40,7 @@ pub(super) fn apply_raw_conversions(app: &mut PhotocraftApp, index: usize, d: &p
     app.session.set_active(index);
     for step in raw_conversions(d) {
         if step == "colorSpace" {
-            let notice = photocraft_engine::file_cmds::apply_raw_color_space(&mut app.session, &d.color_space).map_err(|e| e.to_string())?;
+            let notice = photocraft_engine::file_cmds::apply_raw_color_space(&mut app.session, d).map_err(|e| e.to_string())?;
             if let Some(notice) = notice {
                 crate::notices::post(app, tl!("RAW color profile unavailable"), vec![notice.into()], crate::notices::Tone::Neutral, None);
             }

@@ -4,7 +4,7 @@ use photocraft_algo::camera_raw::CameraRaw;
 use photocraft_io::{ImportResult, raw::RawTuning};
 
 use super::{EngineError, Result, Session, Value, json};
-use crate::prefs::RawColorSpace;
+use crate::prefs::{RawColorSpace, RawDefaults, RawIntent};
 
 /// The prior settings of a sidecar, and its crop (in the raw's stored orientation).
 type Prior = (CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>);
@@ -134,28 +134,34 @@ pub(super) fn prepare(
 /// A saved installed RAW profile could not be used. Both open paths use the factory space.
 pub const RAW_PROFILE_FALLBACK: &str = "The saved RAW color profile is unavailable. The image opened in Display P3.";
 
-fn convert_profile(s: &mut Session, profile: &str) -> Result<()> {
-    s.execute("edit.convertToProfile", json!({"profile": profile, "intent": "relative"})).map(|_| ())
+fn convert_profile(s: &mut Session, profile: &str, intent: RawIntent) -> Result<()> {
+    s.execute("edit.convertToProfile", json!({"profile": profile, "intent": intent.name()})).map(|_| ())
 }
 
-/// Apply the RAW default through the ordinary conversion command. A disappeared, unreadable or
-/// unsupported installed profile falls back to the factory space, with a notice for the caller.
-pub fn apply_raw_color_space(s: &mut Session, space: &RawColorSpace) -> Result<Option<&'static str>> {
+/// Apply the RAW default space through the ordinary conversion command: a CMYK space with the
+/// default's Intent, the other spaces Relative Colorimetric (#17772). Simulate Paper & Ink is
+/// stored only and changes nothing here. A disappeared, unreadable or unsupported installed
+/// profile falls back to the factory space, with a notice for the caller.
+pub fn apply_raw_color_space(s: &mut Session, defaults: &RawDefaults) -> Result<Option<&'static str>> {
+    let space = &defaults.color_space;
     if *space == RawColorSpace::ProPhoto {
         return Ok(None);
     }
+    let cmyk_intent = |cmyk: bool| if cmyk { defaults.intent } else { RawIntent::Relative };
     if let RawColorSpace::Installed(path) = space {
-        // Use the installed RGB destination list, never a free-form preference path. A gated
-        // session does not acquire native profile reads through a saved preference.
-        let available =
-            s.authorize.is_none() && !crate::jobs::authorization_installed() && RawColorSpace::installed_rgb().iter().any(|profile| &profile.path == path);
-        if available && convert_profile(s, path).is_ok() {
+        // Use the installed RGB and CMYK destination lists, never a free-form preference path. A
+        // gated session does not acquire native profile reads through a saved preference.
+        let trusted = s.authorize.is_none() && !crate::jobs::authorization_installed();
+        let found = if trusted { RawColorSpace::installed_rgb().into_iter().chain(RawColorSpace::installed_cmyk()).find(|p| &p.path == path) } else { None };
+        if let Some(profile) = found
+            && convert_profile(s, path, cmyk_intent(profile.color_space == craft_cms::ColorSpace::Cmyk)).is_ok()
+        {
             return Ok(None);
         }
-        convert_profile(s, RawColorSpace::default().profile_id())?;
+        convert_profile(s, RawColorSpace::default().profile_id(), RawIntent::Relative)?;
         return Ok(Some(RAW_PROFILE_FALLBACK));
     }
-    convert_profile(s, space.profile_id())?;
+    convert_profile(s, space.profile_id(), cmyk_intent(space.is_cmyk()))?;
     Ok(None)
 }
 
@@ -175,7 +181,7 @@ pub(super) fn finish(s: &mut Session, settings: CameraRaw) -> Result<Option<&'st
     if !params.is_empty() {
         s.execute("filter.cameraRaw", Value::Object(params))?;
     }
-    let notice = apply_raw_color_space(s, &defaults.color_space)?;
+    let notice = apply_raw_color_space(s, &defaults)?;
     if defaults.bit_depth == crate::prefs::RawDepth::Eight {
         s.execute("image.mode.bits8", json!({}))?;
     }
@@ -192,3 +198,7 @@ mod raw_defaults_sharpen_tests;
 #[cfg(test)]
 #[path = "raw_defaults_spaces_tests.rs"]
 mod raw_defaults_spaces_tests;
+
+#[cfg(test)]
+#[path = "raw_defaults_cmyk_tests.rs"]
+mod raw_defaults_cmyk_tests;
