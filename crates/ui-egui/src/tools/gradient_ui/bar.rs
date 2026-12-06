@@ -31,10 +31,11 @@ const COLOUR_MODES: [BlendMode; 6] =
 /// The modes the Classic gradient lists, with a rule above each group: `None` is Behind, third
 /// after Normal and Dissolve, and greyed where `behind_enabled` is false (the Background, as the
 /// Paint Bucket's). The list has no Clear (#12011). With `on_mask` (a layer mask targeted) the
-/// [`COLOUR_MODES`] are greyed too.
-fn blend_modes(behind_enabled: bool, on_mask: bool) -> Vec<Entry<Option<BlendMode>>> {
-    static CACHE: crate::i18n::LangCache<(bool, bool), Vec<Entry<Option<BlendMode>>>> = crate::i18n::LangCache::new();
-    CACHE.get_or_build((behind_enabled, on_mask), || {
+/// [`COLOUR_MODES`] are greyed too, and so are the `document` modes the active document can't use (#17543).
+fn blend_modes(behind_enabled: bool, on_mask: bool, document: &'static [BlendMode]) -> Vec<Entry<Option<BlendMode>>> {
+    type Key = (bool, bool, &'static [BlendMode]);
+    static CACHE: crate::i18n::LangCache<Key, Vec<Entry<Option<BlendMode>>>> = crate::i18n::LangCache::new();
+    CACHE.get_or_build((behind_enabled, on_mask, document), || {
         let mut keys: Vec<BlendKeyEntry<Option<BlendMode>>> = crate::blend_keys::tool_modes(Tool::Gradient)
             .unwrap_or_default()
             .into_iter()
@@ -47,7 +48,7 @@ fn blend_modes(behind_enabled: bool, on_mask: bool) -> Vec<Entry<Option<BlendMod
             .into_iter()
             .map(|entry| match entry.value().copied() {
                 Some(None) => entry.enabled(behind_enabled),
-                Some(Some(mode)) if on_mask && COLOUR_MODES.contains(&mode) => entry.enabled(false),
+                Some(Some(mode)) if (on_mask && COLOUR_MODES.contains(&mode)) || document.contains(&mode) => entry.enabled(false),
                 _ => entry,
             })
             .collect()
@@ -59,7 +60,20 @@ pub(crate) fn mode_entries(app: &PhotocraftApp) -> Vec<Entry<Option<BlendMode>>>
     // Behind paints under a layer's pixels: greyed on a mask, a channel or Quick Mask, as the engine refuses it there.
     let target = crate::canvas::paint_target(app);
     let pixels = target == serde_json::json!("pixels");
-    blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), target == serde_json::json!("mask"))
+    blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), target == serde_json::json!("mask"), document_greyed(app))
+}
+
+/// The modes the active document's colour mode and depth can't use: greyed in the Classic Mode list (#17543).
+fn document_greyed(app: &PhotocraftApp) -> &'static [BlendMode] {
+    app.session.active().map_or(&[], |st| photocraft_engine::new_layer::greyed_modes(&st.doc))
+}
+
+/// Making a document active whose Mode list greys the tool's mode sets the mode to Normal, and it stays Normal when a
+/// document that allows the old one is active again; a mode the document allows is kept (#17543).
+pub(crate) fn reset_greyed_mode(app: &mut PhotocraftApp) {
+    if document_greyed(app).contains(&app.ui.tool_options.gradient_blend_mode) {
+        app.ui.tool_options.gradient_blend_mode = BlendMode::Normal;
+    }
 }
 
 /// `add` captioned `label` as a field of the bar.
@@ -226,6 +240,10 @@ mod gradient_opacity_whole_numbers_tests;
 #[cfg(test)]
 #[path = "../../gradient_mask_target_greyed_modes_tests.rs"]
 mod gradient_mask_target_greyed_modes_tests;
+
+#[cfg(test)]
+#[path = "greyed_mode_reset_tests.rs"]
+mod greyed_mode_reset_tests;
 
 #[cfg(test)]
 #[path = "../gradient_bar_mask_target_tests.rs"]

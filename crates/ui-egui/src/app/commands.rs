@@ -457,6 +457,10 @@ impl PhotocraftApp {
             self.ui.selected_path = None;
             self.ui.canvas_tool_menu = None;
         }
+        // A document that greys the Gradient tool's mode resets it to Normal as it becomes active (#17543).
+        if document.as_ref().map(|d| d.0) != self.path_document.as_ref().map(|d| d.0) {
+            crate::tools::gradient_ui::reset_greyed_mode(self);
+        }
         self.path_document = document;
         vector_ui::cancel_stale_pen(self);
         crate::direct_select::cancel_stale(self);
