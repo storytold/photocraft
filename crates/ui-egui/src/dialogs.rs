@@ -127,6 +127,12 @@ pub(crate) mod params {
             document: Some(smart_filter_dialog::document),
             ..ParamFamily::new(smart_filter_dialog::owns, smart_filter_dialog::run)
         },
+        ParamFamily {
+            footer: Some(crate::import_data_set_dialog::footer),
+            cancel: Some(crate::import_data_set_dialog::cancel),
+            document: Some(crate::import_data_set_dialog::document),
+            ..ParamFamily::new(crate::import_data_set_dialog::owns, crate::import_data_set_dialog::run)
+        },
         ParamFamily::new(new_layer_ui::owns, new_layer_ui::run),
         ParamFamily { cancel: Some(layer_from_background_ui::cancel), ..ParamFamily::new(layer_from_background_ui::owns, layer_from_background_ui::run) },
         ParamFamily::new(new_group_ui::owns, new_group_ui::run),
@@ -499,6 +505,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     rasterize_prompt::answer,
+    crate::tools::perspective_crop_ui::answer,
     live_shape_prompt::answer,
     video_transform_prompt::answer,
     replace_layer_mask_prompt::answer,
@@ -701,6 +708,9 @@ pub(crate) fn cancel_for_closed(app: &mut PhotocraftApp, ctx: &egui::Context, cl
 /// Slice options and Divide, the adjustment editor for `image.adjustments.*`, the schema dialog for filters, otherwise a
 /// bare command form. The error is an opener's refusal text.
 pub fn open_command_dialog(app: &mut PhotocraftApp, command: &str, label: &str) -> Result<DialogId, String> {
+    if command == crate::import_data_set_dialog::COMMAND {
+        return crate::import_data_set_dialog::open(app);
+    }
     if command == crate::file_info_ui::COMMAND {
         return crate::file_info_ui::open(app);
     }
