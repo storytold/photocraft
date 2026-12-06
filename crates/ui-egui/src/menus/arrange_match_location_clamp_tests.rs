@@ -71,7 +71,11 @@ fn match_location_and_all_stop_at_both_large_image_edges_on_a_hidden_tab() {
             assert!(room.width() / 2.0 > 497.0 && room.height() / 2.0 > 352.0, "the actual body must exercise both scroll limits");
 
             menu(&mut h, action);
-            assert_eq!(h.state().ui.views[0], source, "{action}: the active camera stays unchanged");
+            // The camera stays, but the queued Actual Pixels is dropped so it can't move the source off the match.
+            let mut kept = source.clone();
+            kept.clear_pending();
+            assert_ne!(kept, source, "a queued view command is pending before the match");
+            assert_eq!(h.state().ui.views[0], kept, "{action}: the active camera stays and its queue is cleared");
             assert_eq!(h.state().session.active_index(), Some(0));
             menu(&mut h, "window.document.1");
             h.run_steps(4);
