@@ -19,6 +19,11 @@ fn with_os(has_text: bool, has_image: bool, get_image: bool) -> Services {
     services
 }
 
+/// A host that installs the image getter and the text probe but cannot probe image content, as the desktop shell does.
+fn without_image_probe(has_text: bool) -> Services {
+    Services { clipboard_get_image: Some(Box::new(|| Ok(None))), clipboard_has_text: Some(Box::new(move || has_text)), ..Services::default() }
+}
+
 fn doc_app(services: Services) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width": 120, "height": 80, "background": "white"})).unwrap();
@@ -113,4 +118,33 @@ fn editing_type_without_text_probe_keeps_paste_enabled_until_pixels_copied() {
     copy_pixels(&mut app);
     start_type_edit(&mut app);
     assert!(!paste_row(&app, "edit.paste"));
+}
+
+#[test]
+fn without_an_image_probe_a_text_only_clipboard_greys_image_paste_and_other_content_keeps_it() {
+    let text_only = doc_app(without_image_probe(true));
+    assert!(!paste_row(&text_only, "edit.paste"));
+    assert!(!paste_row(&text_only, "edit.pasteSpecial.pasteInPlace"));
+    assert!(!paste_row(&text_only, "file.newFromClipboard"));
+    let other = doc_app(without_image_probe(false));
+    assert!(paste_row(&other, "edit.paste"));
+    assert!(paste_row(&other, "edit.pasteSpecial.pasteInPlace"));
+    assert!(paste_row(&other, "file.newFromClipboard"));
+}
+
+#[test]
+fn an_image_probe_that_says_image_keeps_paste_enabled_beside_text() {
+    let app = doc_app(with_os(true, true, true));
+    assert!(paste_row(&app, "edit.paste"));
+    assert!(paste_row(&app, "edit.pasteSpecial.pasteInPlace"));
+    assert!(paste_row(&app, "file.newFromClipboard"));
+}
+
+#[test]
+fn text_on_the_os_clipboard_enables_paste_while_editing_type_after_an_earlier_pixel_copy() {
+    let mut app = doc_app(with_os(true, false, true));
+    copy_pixels(&mut app);
+    start_type_edit(&mut app);
+    assert!(app.session.clipboard.is_some(), "the session still holds the pixel copy");
+    assert!(paste_row(&app, "edit.paste"));
 }

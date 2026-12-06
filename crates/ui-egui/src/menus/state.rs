@@ -167,9 +167,14 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
         "select.all" if app.ui.text_edit.is_some() => true,
-        // Paste while editing type only when the clipboard holds text, not pixels or layers (#18253).
-        // Hosts that cannot probe text ahead of time (`clipboard_has_text: None`) keep Paste enabled.
-        "edit.paste" if app.ui.text_edit.is_some() => app.session.clipboard.is_none() && app.services.clipboard_has_text.as_ref().is_none_or(|probe| probe()),
+        // Paste while editing type only when the clipboard holds text, not pixels or layers (#18253). Where the host
+        // can probe the OS clipboard, its text decides: text copied after an earlier pixel or layer copy replaced
+        // it, and the session's copy is stale. Hosts that cannot probe text ahead of time (`clipboard_has_text:
+        // None`) go by the session clipboard alone.
+        "edit.paste" if app.ui.text_edit.is_some() => match app.services.clipboard_has_text.as_ref() {
+            Some(probe) => probe(),
+            None => app.session.clipboard.is_none(),
+        },
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
         // on an explicit paste. The two Edit commands require an open document; New from Clipboard
