@@ -548,18 +548,16 @@ mod tests {
         assert!(crate::cam_transform::active(&app));
         assert!(step(&mut app, 0.0).is_none());
         let mut now = SETTLE_MS + 1.0;
-        for _ in 0..3000 {
-            assert!(step(&mut app, now).is_none(), "nothing to show");
-            if app.cam_preview.as_ref().unwrap().failed.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            now += 10.0;
-        }
+        assert!(step(&mut app, now).is_none());
+        assert!(app.cam_preview.as_ref().unwrap().running.is_some(), "the worker checks the locked target");
+        assert!(wait_for(&mut app, &mut now, 0).is_none(), "the failed worker shows no preview");
         let p = app.cam_preview.as_ref().unwrap();
-        assert!(p.running.is_none() && p.shown.is_none() && p.failed == Some(p.key));
-        // Resting longer starts nothing new.
+        let key = p.key;
+        assert!(p.running.is_none() && p.shown.is_none() && p.failed == Some(key));
+        // Resting longer starts nothing new for the same failed request.
         assert!(step(&mut app, now + 1000.0).is_none());
-        assert!(app.cam_preview.as_ref().unwrap().running.is_none());
+        let p = app.cam_preview.as_ref().unwrap();
+        assert_eq!(p.key, key);
+        assert!(p.running.is_none(), "the failed key must not start another worker");
     }
 }
