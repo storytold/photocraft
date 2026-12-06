@@ -155,3 +155,48 @@ fn engine_commands_never_show_the_alert() {
     assert!(question(&app).is_none());
     assert!(!app.dialog_open());
 }
+
+#[test]
+fn cancel_leaves_the_selection_where_it_was() {
+    let (mut app, first, second) = app();
+    let selected = app.session.active().unwrap().active_layer;
+    assert_eq!(selected, Some(second), "the last layer made is the selected one");
+    click(&mut app, ON_FIRST);
+    assert_eq!(app.session.active().unwrap().active_layer, selected, "asking does not select the clicked layer");
+    answer(&mut app, "cancel");
+    assert_eq!(app.session.active().unwrap().active_layer, selected, "Cancel changes nothing");
+    assert_ne!(selected, Some(first));
+}
+
+#[test]
+fn replace_selects_the_clicked_layer_and_keeps_the_caret_where_the_click_landed() {
+    let (mut app, first, _) = app();
+    let at = crate::type_tool::offset_at(&mut app, first, ON_FIRST.0, ON_FIRST.1);
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "proceed");
+    assert_eq!(app.session.active().unwrap().active_layer, Some(first));
+    assert_eq!(app.ui.text_edit.as_ref().map(|e| e.caret), Some(at), "the offset of the click in the layout it was made on");
+}
+
+#[test]
+fn manage_says_what_is_missing_instead_of_closing_silently() {
+    let (mut app, _, _) = app();
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    let shown = alerts::alerts(&app);
+    assert_eq!(shown.len(), 1, "an alert follows Manage");
+}
+
+#[test]
+fn a_refused_replace_starts_no_edit() {
+    let (mut app, first, _) = app();
+    click(&mut app, ON_FIRST);
+    // The layer is locked while the alert is up: the replacement is refused, and so is the edit.
+    let _ = app.session.select_layer(first);
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let before = history(&app);
+    answer(&mut app, "proceed");
+    assert!(app.ui.text_edit.is_none(), "no editor over a refused replacement");
+    assert_eq!(history(&app), before);
+    assert_eq!(family(&app, first), MISSING);
+}
