@@ -685,6 +685,32 @@ pub fn native(
             })
         }),
         clipboard_unreadable: Some(Box::new(move || clip_unreadable.get())),
+        // Menu enablement: text-only OS content greys image Paste (#18253). Cached briefly so opening
+        // the Edit menu does not re-read the clipboard for every row.
+        clipboard_has_text: Some({
+            let clip = clip.clone();
+            let cached: Rc<Cell<Option<(std::time::Instant, bool)>>> = Rc::default();
+            Box::new(move || {
+                const TTL: std::time::Duration = std::time::Duration::from_millis(250);
+                if let Some((at, value)) = cached.get()
+                    && at.elapsed() < TTL
+                {
+                    return value;
+                }
+                let value = (|| {
+                    let mut slot = clip.try_borrow_mut().ok()?;
+                    let cb = match slot.as_mut() {
+                        Some(c) => c,
+                        None => slot.insert(arboard::Clipboard::new().ok()?),
+                    };
+                    clipboard_text(cb.get_text()).ok().flatten().filter(|t| !t.is_empty())
+                })()
+                .is_some();
+                cached.set(Some((std::time::Instant::now(), value)));
+                value
+            })
+        }),
+        clipboard_has_image: None,
         photoshop_shortcuts: Some(Box::new(|| crate::photoshop_settings::live_keyboard_shortcuts(&|k| std::env::var_os(k)))),
         load_gpu_memo: Some(Box::new(load_gpu_memo_text)),
         save_gpu_memo: Some(Box::new(|text: &str| {

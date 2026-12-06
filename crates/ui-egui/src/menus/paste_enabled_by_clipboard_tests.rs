@@ -1,0 +1,116 @@
+//! #18253: Edit › Paste and Paste Special follow the clipboard kind and whether type is being edited.
+
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::Services;
+
+fn paste_row(app: &PhotocraftApp, id: &str) -> bool {
+    crate::menus::is_enabled(app, id)
+}
+
+fn with_os(has_text: bool, has_image: bool, get_image: bool) -> Services {
+    let mut services = Services::default();
+    if get_image {
+        services.clipboard_get_image = Some(Box::new(|| Ok(None)));
+    }
+    services.clipboard_has_text = Some(Box::new(move || has_text));
+    services.clipboard_has_image = Some(Box::new(move || has_image));
+    services
+}
+
+fn doc_app(services: Services) -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 120, "height": 80, "background": "white"})).unwrap();
+    app.sync_views();
+    app
+}
+
+fn start_type_edit(app: &mut PhotocraftApp) {
+    let layer = app.run("type.create", json!({"x": 4, "y": 24, "text": "Sample"})).unwrap()["layer"].as_u64().unwrap();
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, "type.editText", json!({"layer": layer})).unwrap();
+    assert!(app.ui.text_edit.is_some());
+}
+
+fn copy_pixels(app: &mut PhotocraftApp) {
+    app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    app.run("edit.copy", json!({})).unwrap();
+    assert!(app.session.clipboard.is_some());
+}
+
+fn copy_layer(app: &mut PhotocraftApp) {
+    app.run("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#00ff00"})).unwrap();
+    app.run("layer.new.groupFromLayers", json!({})).unwrap();
+    app.run("select.deselect", json!({})).ok();
+    app.run("edit.copy", json!({})).unwrap();
+    assert!(app.session.clipboard.as_ref().is_some_and(|c| c.layers.is_some()));
+}
+
+#[test]
+fn editing_type_with_text_enables_paste_and_greys_paste_special() {
+    let mut app = doc_app(with_os(true, false, true));
+    start_type_edit(&mut app);
+    assert!(paste_row(&app, "edit.paste"));
+    assert!(!paste_row(&app, "edit.pasteSpecial.pasteInPlace"));
+    assert!(!paste_row(&app, "edit.pasteSpecial.pasteInto"));
+    assert!(!paste_row(&app, "edit.pasteSpecial.pasteOutside"));
+}
+
+#[test]
+fn editing_type_with_pixel_clipboard_greys_paste() {
+    let mut app = doc_app(with_os(false, false, true));
+    copy_pixels(&mut app);
+    start_type_edit(&mut app);
+    assert!(app.session.clipboard.is_some());
+    assert!(!paste_row(&app, "edit.paste"));
+    assert!(!paste_row(&app, "edit.pasteSpecial.pasteInPlace"));
+}
+
+#[test]
+fn editing_type_with_layer_clipboard_greys_paste() {
+    let mut app = doc_app(with_os(false, false, true));
+    copy_layer(&mut app);
+    start_type_edit(&mut app);
+    assert!(!paste_row(&app, "edit.paste"));
+    assert!(!paste_row(&app, "edit.pasteSpecial.pasteInPlace"));
+}
+
+#[test]
+fn editing_type_with_empty_clipboard_greys_paste() {
+    let mut app = doc_app(with_os(false, false, true));
+    start_type_edit(&mut app);
+    assert!(app.session.clipboard.is_none());
+    assert!(!paste_row(&app, "edit.paste"));
+    assert!(!paste_row(&app, "edit.pasteSpecial.pasteInPlace"));
+}
+
+#[test]
+fn not_editing_with_only_text_greys_paste() {
+    let app = doc_app(with_os(true, false, true));
+    assert!(app.ui.text_edit.is_none());
+    assert!(!paste_row(&app, "edit.paste"));
+    assert!(!paste_row(&app, "edit.pasteSpecial.pasteInPlace"));
+    assert!(!paste_row(&app, "file.newFromClipboard"));
+}
+
+#[test]
+fn not_editing_with_pixel_clipboard_keeps_paste_enabled() {
+    let mut app = doc_app(with_os(false, false, true));
+    copy_pixels(&mut app);
+    assert!(paste_row(&app, "edit.paste"));
+    assert!(paste_row(&app, "edit.pasteSpecial.pasteInPlace"));
+}
+
+#[test]
+fn editing_type_without_text_probe_keeps_paste_enabled_until_pixels_copied() {
+    let mut app = doc_app(Services::default());
+    start_type_edit(&mut app);
+    assert!(paste_row(&app, "edit.paste"));
+    copy_pixels(&mut app);
+    start_type_edit(&mut app);
+    assert!(!paste_row(&app, "edit.paste"));
+}

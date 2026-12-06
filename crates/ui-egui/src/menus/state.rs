@@ -6,8 +6,26 @@ use super::invoke::{panel_alias, proof_preset, workspace_id};
 use super::{DOCUMENT_ITEM, PhotocraftApp, Value};
 
 #[cfg(test)]
+#[path = "paste_enabled_by_clipboard_tests.rs"]
+mod paste_enabled_by_clipboard_tests;
+#[cfg(test)]
 #[path = "type_paste_lorem_greyed_tests.rs"]
 mod type_paste_lorem_greyed_tests;
+
+/// Whether the OS clipboard reports pasteable text (#18253).
+fn os_clipboard_has_text(app: &PhotocraftApp) -> bool {
+    app.services.clipboard_has_text.as_ref().is_some_and(|probe| probe())
+}
+
+/// Whether the OS clipboard should enable image paste (#18253). A host that can probe image content
+/// wins; otherwise today's "getter installed" rule applies, except when a text probe says the
+/// clipboard is text-only.
+fn os_clipboard_has_image(app: &PhotocraftApp) -> bool {
+    if let Some(probe) = app.services.clipboard_has_image.as_ref() {
+        return probe();
+    }
+    app.services.clipboard_get_image.is_some() && !os_clipboard_has_text(app)
+}
 
 #[cfg(test)]
 #[path = "../stack_mode_check_mark_tests.rs"]
@@ -148,13 +166,16 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         "view.rulers" | "view.show.grid" | "view.show.guides" | "view.snap" | "view.lockGuides" => true,
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
-        "edit.paste" | "select.all" if app.ui.text_edit.is_some() => true,
+        "select.all" if app.ui.text_edit.is_some() => true,
+        // Paste while editing type only when the clipboard holds text, not pixels or layers (#18253).
+        // Hosts that cannot probe text ahead of time (`clipboard_has_text: None`) keep Paste enabled.
+        "edit.paste" if app.ui.text_edit.is_some() => app.session.clipboard.is_none() && app.services.clipboard_has_text.as_ref().is_none_or(|probe| probe()),
+        "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
-        // on an explicit paste. The two Edit commands require an open document.
-        "edit.paste" | "edit.pasteSpecial.pasteInPlace" => {
-            app.session.is_enabled(id) || (app.services.clipboard_get_image.is_some() && app.session.active().is_some())
-        }
-        "file.newFromClipboard" => app.session.is_enabled(id) || app.services.clipboard_get_image.is_some(),
+        // on an explicit paste. The two Edit commands require an open document; New from Clipboard
+        // does not. Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).
+        "edit.paste" | "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (os_clipboard_has_image(app) && app.session.active().is_some()),
+        "file.newFromClipboard" => app.session.is_enabled(id) || os_clipboard_has_image(app),
         "select.selectAndMask" => app.session.is_enabled("select.refineEdge"),
         "type.editText" => app
             .session
