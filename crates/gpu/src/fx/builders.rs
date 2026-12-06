@@ -122,8 +122,7 @@ impl B {
         if let Some(t) = &bv.texture
             && let Some(pat) = photocraft_doc::pattern::find(patterns, &t.id, &t.name).filter(|p| p.is_paintable())
         {
-            let unit = if bv.depth.abs() > 1e-6 { (g.depth / bv.depth).abs().max(1e-3) } else { g.width.max(1.0) };
-            h = self.bevel_texture(h, t, pat, unit, anchor);
+            h = self.bevel_texture(h, t, pat, fx::bevel_texture_gain(bv, &g), anchor);
         }
         if bv.soften >= 1.0 {
             h = self.conv(h, fx::tent_kernel(bv.soften));
@@ -150,11 +149,11 @@ impl B {
     }
 
     /// `h` with the Texture element's pattern luminance added.
-    fn bevel_texture(&mut self, h: In, t: &BevelTexture, pat: &Pattern, unit: f32, anchor: (f64, f64)) -> In {
-        // Texture element: adds luminance × depth / unit to the height.
+    fn bevel_texture(&mut self, h: In, t: &BevelTexture, pat: &Pattern, gain: f32, anchor: (f64, f64)) -> In {
+        // Texture element: adds luminance × depth × gain to the height.
         let pl = photocraft_compose::pattern::Placement::anchored(anchor, t.link, t.phase, t.scale, 0.0);
         let (origin, cs, inv) = pl.parts();
-        let mut st = stage(Kernel::MBevelTex, Some(h), None, [t.depth / unit, flag(t.invert), 0.0, 0.0], 0);
+        let mut st = stage(Kernel::MBevelTex, Some(h), None, [t.depth * gain, flag(t.invert), 0.0, 0.0], 0);
         st.p3 = [origin.0 as f32, origin.1 as f32, cs.0 as f32, cs.1 as f32];
         st.p4 = [inv as f32, pat.width as f32, pat.height as f32, 0.0];
         st.pattern = Some(pat.clone());
