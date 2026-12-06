@@ -221,12 +221,12 @@ fn type_edit(app: &PhotocraftApp, window: &Open) -> Option<crate::state::TextEdi
 }
 
 fn has_match(app: &PhotocraftApp, window: &Open) -> bool {
-    owns_edit(app, window)
-        && window.canvas_match.as_ref().zip(app.ui.text_edit.as_ref()).is_some_and(|(m, edit)| {
-            m.anchor == edit.anchor
-                && m.caret == edit.caret
-                && app.session.active().is_some_and(|st| st.doc.id == window.doc && st.revision == m.revision && st.active_layer == Some(LayerId(edit.layer)))
-        })
+    window.canvas_match.as_ref().zip(app.ui.text_edit.as_ref()).is_some_and(|(m, edit)| {
+        m.session == edit.session
+            && m.anchor == edit.anchor
+            && m.caret == edit.caret
+            && app.session.active().is_some_and(|st| st.doc.id == window.doc && st.revision == m.revision && st.active_layer == Some(LayerId(edit.layer)))
+    })
 }
 
 pub(crate) fn close(app: &mut PhotocraftApp) -> Result<Value, String> {
