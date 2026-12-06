@@ -1703,3 +1703,6 @@ mod photomerge_name_tests;
 
 #[cfg(test)]
 mod photomerge_history_tests;
+
+#[cfg(test)]
+mod hdr_white_balance_tests;
