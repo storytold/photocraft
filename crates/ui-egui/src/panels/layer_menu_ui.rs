@@ -70,11 +70,11 @@ pub(crate) fn layer_count_label(command: &str, multi: bool) -> Option<&'static s
 /// (`clip_base`, [`photocraft_engine::layer_multi_cmds::merges_clipping_mask`]) reads Merge Clipping Mask in place of
 /// Merge Down (#18481).
 pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool, clip_base: bool, mode: ColorMode) -> Vec<Entry> {
-    // #18165 measured these single Background rows only; other rows and multi-selections
-    // retain the ordinary menu, including the existing command routing.
+    // Single Bitmap/Multichannel Backgrounds and the transparent Indexed Index row have
+    // short menus; opaque Indexed Backgrounds and multi-selections keep the ordinary menu.
     if short_background_menu(mode, background, multi) {
         let mut v = Vec::new();
-        if mode == ColorMode::Bitmap {
+        if matches!(mode, ColorMode::Bitmap | ColorMode::Indexed) {
             v.push(Some((tl!("Quick Export as PNG"), "layer.quickExportAsPng")));
             v.push(Some((tl!("Export As…"), "layer.exportAs")));
             v.push(None);
@@ -99,7 +99,7 @@ pub fn row_entries(l: &Layer, multi: bool, has_selection: bool, background: bool
 
 /// The measured short row menu excludes the host's Rename and Label Color additions too.
 pub(crate) fn short_background_menu(mode: ColorMode, background: bool, multi: bool) -> bool {
-    background && !multi && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel)
+    !multi && if mode == ColorMode::Indexed { !background } else { background && matches!(mode, ColorMode::Bitmap | ColorMode::Multichannel) }
 }
 
 /// The context menu entries for a layer (Photoshop 2026 order, trimmed to the layer kind).
@@ -235,6 +235,10 @@ pub fn effects_entries() -> Vec<Entry> {
 pub(crate) fn color_name(color: LabelColor) -> &'static str {
     crate::i18n::tr_ctx(crate::i18n::current(), "layerLabel", color.label())
 }
+
+#[cfg(test)]
+#[path = "layer_menu_indexed_tests.rs"]
+mod layer_menu_indexed_tests;
 
 #[cfg(test)]
 mod tests;
