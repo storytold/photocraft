@@ -179,6 +179,7 @@ fn cpu_time(doc: &Document, region: Rect) -> f64 {
 fn compare(files: &[String]) {
     let Some(mut g) = gpu() else { return };
     let mut worst_all = 0.0f32;
+    let mut compared = 0usize;
     for p in files {
         let Ok(bytes) = std::fs::read(p) else { continue };
         let Ok(r) = photocraft_io::import(p, &bytes) else {
@@ -206,6 +207,7 @@ fn compare(files: &[String]) {
                 }
                 let w = doc.size.width as usize;
                 worst_all = worst_all.max(worst.0);
+                compared += 1;
                 println!("{:<70} {fx:>2} fx layers  max diff {:6.2}/255 at ({},{})", p, worst.0 * 255.0, worst.1 % w, worst.1 / w);
                 if std::env::var_os("FX_DUMP").is_some() && worst.0 > 1.0 / 255.0 {
                     println!("    cpu {:?} gpu {:?}", cpu.px[worst.1], out[worst.1]);
@@ -227,7 +229,11 @@ fn compare(files: &[String]) {
             Err(e) => println!("{p:<70} {fx:>2} fx layers  CPU fallback: {e}"),
         }
     }
-    println!("worst over all files: {:.2}/255", worst_all * 255.0);
+    if compared == 0 {
+        println!("no file was compared");
+    } else {
+        println!("worst over all {compared} compared files: {:.2}/255", worst_all * 255.0);
+    }
 }
 
 fn main() {
