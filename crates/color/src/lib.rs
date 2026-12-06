@@ -21,6 +21,23 @@ pub fn dither_noise(x: i32, y: i32) -> f32 {
     f32::from((h & 0xFFFF) as u16) / 65536.0
 }
 
+/// Whether Dissolve paints the pixel at canvas position `(x, y)` with `strength` (opacity times
+/// the source alpha, 0..1). Every position has one fixed threshold level 1..=255 from
+/// [`dither_noise`]; the pixel is painted when the level fits `round(strength × 255)`, so a pixel
+/// painted at one strength is painted at every higher one and full strength paints all. The
+/// Gradient tool and Edit > Fill share it, so the same whole-percent opacity paints the same pixels.
+///
+/// ```
+/// use photocraft_color::dissolve_paints;
+/// assert!(dissolve_paints(3, 4, 1.0));
+/// assert!(!dissolve_paints(3, 4, 0.0));
+/// ```
+pub fn dissolve_paints(x: i32, y: i32, strength: f32) -> bool {
+    // The small bias keeps exact halves rounding up despite f32 error (0.1 × 255 = 25.5).
+    let level = (strength.clamp(0.0, 1.0) * 255.0 + 0.5 + 1e-4).floor();
+    (dither_noise(x, y) * 255.0).floor() + 1.0 <= level
+}
+
 use serde::{Deserialize, Serialize};
 
 /// Storage type of one channel sample.

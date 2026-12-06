@@ -227,21 +227,34 @@ pub fn paint_gradient(
         && fmt.mode == photocraft_color::ColorMode::Rgb
         && fmt.sample == photocraft_color::SampleType::U8
         && !dither;
+    let color = |x: i32, y: i32| {
+        // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
+        let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
+        let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
+        if dither {
+            // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
+            let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
+            for ch in c.iter_mut().take(3) {
+                *ch = (*ch + n).clamp(0.0, 1.0);
+            }
+        }
+        c
+    };
+    // Dissolve (#17526, #18665): a pixel is painted whole or not at all, by the fixed canvas map
+    // Edit > Fill shares, with opacity times the gradient's alpha as the strength.
+    let dissolve = mode == FillMode::Blend(BlendMode::Dissolve);
     composite_area(
         s,
         area,
         mode,
-        |x, y| opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0)),
         |x, y| {
-            // Sampled one pixel up and left of the pixel centre, where the reference application samples (#12018).
-            let t = tool_gradient_t(shape, from, to, x as f32 - 0.5, y as f32 - 0.5);
-            let mut c = sample_stops(stops, if reverse { 1.0 - t } else { t });
-            if dither {
-                // One quantisation step of monochromatic noise breaks 8-bit banding without speckle.
-                let n = (photocraft_color::dither_noise(x, y) - 0.5) / 255.0;
-                for ch in c.iter_mut().take(3) {
-                    *ch = (*ch + n).clamp(0.0, 1.0);
-                }
+            let k = opacity * selection.map_or(1.0, |m| m.sample_channel(x, y, 0));
+            if dissolve && k > 0.0 { if photocraft_color::dissolve_paints(x, y, k * color(x, y)[3]) { 1.0 } else { 0.0 } } else { k }
+        },
+        |x, y| {
+            let mut c = color(x, y);
+            if dissolve {
+                c[3] = 1.0;
             }
             c
         },
