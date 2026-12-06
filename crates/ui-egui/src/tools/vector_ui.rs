@@ -276,7 +276,11 @@ pub(crate) struct PenOwner {
 
 impl PartialEq for PenOwner {
     fn eq(&self, other: &Self) -> bool {
-        self.document == other.document && self.revision == other.revision && self.source.ptr_eq(&other.source) && self.target == other.target
+        self.document == other.document
+            && self.revision == other.revision
+            && self.source.ptr_eq(&other.source)
+            && self.target == other.target
+            && self.inks == other.inks
     }
 }
 

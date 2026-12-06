@@ -95,6 +95,9 @@ fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
 
     // A swatch can acquire different native inks while retaining the same displayed RGB.
     app.run("tools.setColors", json!({"foreground": rgb, "background": rgb, "foregroundCmyk": yellow, "backgroundCmyk": black})).unwrap();
+    let mut different_inks = owner.clone();
+    different_inks.inks = [Some(yellow), Some(black)];
+    assert_ne!(owner, different_inks, "equal paint targets can carry different native inks");
     let (fill, stroke) = as_owner(&mut app, &owner, |app| (fill_param(app), stroke_param(app)));
     let color = |c| json!(Color { mode: ColorMode::Cmyk, c, alpha: 1.0 });
     assert_eq!(fill, color(cyan));
