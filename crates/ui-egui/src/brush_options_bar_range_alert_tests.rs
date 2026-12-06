@@ -53,6 +53,12 @@ fn type_into(h: &mut Harness<'static, Box<PhotocraftApp>>, name: &str, text: &st
     h.run_steps(3);
 }
 
+/// The whole number after "between " in an alert's message: its range's low end.
+fn low_end(message: &str) -> Option<&str> {
+    let rest = message.split_once("between ")?.1;
+    Some(&rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())])
+}
+
 type Read = fn(&PhotocraftApp) -> f32;
 
 fn opacity(app: &PhotocraftApp) -> f32 {
@@ -89,7 +95,7 @@ fn a_value_typed_past_the_range_keeps_the_closest_and_alerts_once() {
         assert_eq!(shown.len(), 1, "{what}: one alert, got {shown:?}");
         assert!(shown[0].contains("Closest value inserted"), "{what}: {shown:?}");
         let low = if field == "Smoothing" { "0" } else { "1" };
-        assert!(shown[0].contains(&format!("between {low}")), "{what}: the alert names {low} % as the low end: {shown:?}");
+        assert_eq!(low_end(&shown[0]), Some(low), "{what}: the alert names {low} % as the low end: {shown:?}");
         h.get_by_label("OK").click();
         h.run_steps(4);
         assert!(alerts(&h).is_empty(), "{what}: OK closes the alert");
