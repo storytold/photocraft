@@ -122,6 +122,16 @@ impl Shown {
     const fn whole(min: f64, max: f64, unit: Option<UnitKind>) -> Self {
         Self { factor: 1.0, min, max, unit }
     }
+
+    /// The stored `v` as shown.
+    fn show(self, v: f32) -> f64 {
+        (f64::from(v) * self.factor).round().clamp(self.min, self.max)
+    }
+
+    /// The shown value `shown` as stored, within the stored range.
+    fn store(self, shown: f64) -> f32 {
+        ((shown / self.factor) as f32).clamp((self.min / self.factor) as f32, (self.max / self.factor) as f32)
+    }
 }
 
 /// A 0 to 100 % amount.
@@ -135,6 +145,15 @@ pub fn preset_tip(p: &BrushPreset) -> (&TipShape, f32, f32, f32, f32, f32) {
     (&b.tip, b.size, b.hardness, b.angle, b.roundness, b.spacing)
 }
 
+/// A number row's slider field (caption, field, slider) over `shown`, stepping in whole units.
+fn number_field<'a>(label: &str, shown: &'a mut f64, reset: f64, s: Shown, enabled: bool) -> SliderField<'a> {
+    let field = SliderField::new(label.to_owned(), Bind::bound(shown).reset(reset), s.min..=s.max).step(1.0).enabled(enabled);
+    match s.unit {
+        Some(unit) => field.unit_kind(unit),
+        None => field,
+    }
+}
+
 /// One pane's drawing state: the app (tip grids, pattern library, open curves) and the pass's report.
 struct Pane<'a> {
     app: &'a mut PhotocraftApp,
@@ -145,24 +164,35 @@ impl Pane<'_> {
     /// A number row (caption, field, slider) showing `shown`; whether it was edited. Typed and dragged values
     /// land on whole units.
     fn number(&mut self, ui: &mut Ui, label: &str, shown: &mut f64, reset: f64, s: Shown, enabled: bool) -> bool {
-        let mut field = SliderField::new(label.to_owned(), Bind::bound(shown).reset(reset), s.min..=s.max).step(1.0).enabled(enabled);
-        if let Some(unit) = s.unit {
-            field = field.unit_kind(unit);
-        }
-        let edit = field.show(ui);
+        let edit = number_field(label, shown, reset, s, enabled).show(ui);
         self.out.note(&edit)
     }
 
     /// A row over the stored `v`, shown as `s` says. Only an edit writes `v`, so a fractional import stays as it is
     /// until the user changes it.
     fn field(&mut self, ui: &mut Ui, label: &str, v: &mut f32, reset: f32, s: Shown, enabled: bool) -> bool {
-        let mut shown = (f64::from(*v) * s.factor).round().clamp(s.min, s.max);
-        let reset = (f64::from(reset) * s.factor).round().clamp(s.min, s.max);
+        let (mut shown, reset) = (s.show(*v), s.show(reset));
         if !self.number(ui, label, &mut shown, reset, s, enabled) {
             return false;
         }
-        *v = ((shown / s.factor) as f32).clamp((s.min / s.factor) as f32, (s.max / s.factor) as f32);
+        *v = s.store(shown);
         true
+    }
+
+    /// The Hardness row over the stored `hardness`. It applies to a computed round tip only: with a sampled tip it is
+    /// disabled, its field is empty and its slider has no thumb, and the stored hardness is kept for a round tip picked
+    /// later.
+    fn hardness(&mut self, ui: &mut Ui, hardness: &mut f32, reset: f32, tip: &TipShape) {
+        // Exhaustive, so a new tip kind must say whether Hardness applies to it rather than being blanked by default.
+        let sampled = match tip {
+            TipShape::Round => false,
+            TipShape::Sampled(_) | TipShape::Stored(_) => true,
+        };
+        let (mut shown, reset) = (AMOUNT.show(*hardness), AMOUNT.show(reset));
+        let edit = number_field(tl!("Hardness"), &mut shown, reset, AMOUNT, !sampled).blank_when_disabled().show(ui);
+        if self.out.note(&edit) {
+            *hardness = AMOUNT.store(shown);
+        }
     }
 
     /// A whole-number row over a count or size.
@@ -233,7 +263,14 @@ impl Pane<'_> {
     /// `Control: [Off ▾] [25] [~]`, with this dynamic's response curve editor under it while it is open.
     /// `angle` offers the direction controls (Photoshop only has them for Angle Jitter).
     fn control_row(&mut self, ui: &mut Ui, id: &'static str, d: &mut Dynamic, angle: bool) {
-        let n = if angle || matches!(d.control, Control::InitialDirection | Control::Direction) { 8 } else { 6 };
+        // Flow and Opacity offer five controls (#17757). A saved controller remains in `d` until the user edits it.
+        let n = if matches!(id, "brush-opacity-ctl" | "brush-flow-ctl") {
+            5
+        } else if angle || matches!(d.control, Control::InitialDirection | Control::Direction) {
+            8
+        } else {
+            6
+        };
         let controls: Vec<DynamicControl<Control>> = CONTROLS[..n]
             .iter()
             .map(|(control, label)| {
@@ -248,11 +285,29 @@ impl Pane<'_> {
         let open = self.app.ui.brush_curves_open.contains(id);
         let shaped = !d.curve.is_linear();
         let mut steps = f64::from(d.fade_steps);
-        let row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped).show(ui);
-        if self.out.note_events(&row.steps) {
-            d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+        // The chooser restricts new selections, not editing of a loaded Rotation response curve.
+        let legacy_curve = !angle && d.control == Control::Rotation && matches!(id, "brush-opacity-ctl" | "brush-flow-ctl");
+        let mut draw_row = |ui: &mut Ui| {
+            let row = DynamicControlRow::new(&controls, Bind::bound(&mut d.control), Bind::bound(&mut steps)).curve(open, shaped).show(ui);
+            if self.out.note_events(&row.steps) {
+                d.fade_steps = steps.round().clamp(1.0, 9999.0) as u32;
+            }
+            row.curve_toggled
+        };
+        let mut curve_toggled = false;
+        if legacy_curve {
+            Row::new().show(ui, |ui, _| {
+                curve_toggled |= draw_row(ui);
+                let toggle = craft::ui::buttons::ToggleButton::new(tl!("Response curve"), Bind::given(open || shaped))
+                    .icon(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("spline")))
+                    .icon_only()
+                    .show(ui);
+                curve_toggled |= !toggle.events.is_empty();
+            });
+        } else {
+            curve_toggled = draw_row(ui);
         }
-        let open = if row.curve_toggled {
+        let open = if curve_toggled {
             if !self.app.ui.brush_curves_open.remove(id) {
                 self.app.ui.brush_curves_open.insert(id);
             }
@@ -260,7 +315,7 @@ impl Pane<'_> {
         } else {
             open
         };
-        let shows_curve = controls.iter().any(|entry| entry.value == d.control && entry.curve);
+        let shows_curve = (legacy_curve && d.control == Control::Rotation) || controls.iter().any(|entry| entry.value == d.control && entry.curve);
         if open && shows_curve {
             let mut points = d.curve.points();
             if self.out.note_events(&pressure_curve_ui::editor(ui, tl!("Response curve"), &mut points)) {
@@ -338,8 +393,7 @@ impl Pane<'_> {
             b.angle = tip.degrees as f32;
             b.roundness = tip.roundness as f32;
         }
-        let round = matches!(*b.tip, TipShape::Round);
-        self.field(ui, tl!("Hardness"), &mut b.hardness, d.hardness, AMOUNT, round);
+        self.hardness(ui, &mut b.hardness, d.hardness, &b.tip);
         self.spacing(ui, b, d.spacing);
     }
 
@@ -465,7 +519,9 @@ impl Pane<'_> {
         let (tr, dd) = (&mut b.transfer, &d.transfer);
         let minimum = Some(tl!("Minimum"));
         self.dynamic(ui, DynamicRow { id: "brush-opacity-ctl", label: tl!("Opacity Jitter"), angle: false, minimum }, &mut tr.opacity, &dd.opacity);
-        self.dynamic(ui, DynamicRow { id: "brush-flow-ctl", label: tl!("Flow Jitter"), angle: false, minimum }, &mut tr.flow, &dd.flow);
+        Stack::new().enabled(tool != Tool::Pencil).show(ui, |ui, _| {
+            self.dynamic(ui, DynamicRow { id: "brush-flow-ctl", label: tl!("Flow Jitter"), angle: false, minimum }, &mut tr.flow, &dd.flow);
+        });
         // Wetness and mix only affect the Mixer Brush. Keep their settings visible and saved for other tools, but
         // disable the whole blocks, including controllers and minimums.
         Stack::new().enabled(tool == Tool::MixerBrush).show(ui, |ui, _| {
@@ -544,3 +600,7 @@ mod tests;
 #[cfg(test)]
 #[path = "brush_pose_pressure_range_tests.rs"]
 mod brush_pose_pressure_range_tests;
+
+#[cfg(test)]
+#[path = "brush_sections_sampled_hardness_tests.rs"]
+mod brush_sections_sampled_hardness_tests;
