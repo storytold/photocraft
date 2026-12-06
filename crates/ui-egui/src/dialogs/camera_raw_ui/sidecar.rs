@@ -42,8 +42,9 @@ pub(super) fn read_sidecar(_: &str) -> Option<(CameraRaw, photocraft_io::camera_
 
 /// Read a sidecar for the app's automatic open and filmstrip paths, unless the user chose to
 /// ignore adjacent XMP files. Explicit Load Settings remains a separate file-picker action.
+/// A JPEG or TIFF has none: the sidecar of its name belongs to the raw of a raw + JPEG pair (#17779).
 pub(super) fn read_configured_sidecar(app: &PhotocraftApp, path: &str) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
-    if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { read_sidecar(path) }
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars || super::open::rendered(path).is_some() { None } else { read_sidecar(path) }
 }
 
 /// Keep the develop settings beside the raw file (Camera Raw Defaults › Write xmp sidecars):
@@ -86,7 +87,8 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
         log::info!("{}: sidecar not written because sidecars are ignored", raw.name);
         return Stored::Skipped;
     }
-    let Some(path) = raw.path.as_deref().filter(|p| !is_dng(p)) else { return Stored::Skipped };
+    // Nor beside a JPEG or TIFF: that name is the sidecar of the raw it may have been shot with.
+    let Some(path) = raw.path.as_deref().filter(|p| !is_dng(p) && super::open::rendered(p).is_none()) else { return Stored::Skipped };
     let sidecar = sidecar_path(path);
     let name = crate::file_open::display_name(&sidecar);
     match existing_sidecar_is_ours(&sidecar) {

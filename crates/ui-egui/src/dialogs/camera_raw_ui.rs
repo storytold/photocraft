@@ -53,8 +53,8 @@ mod sidecar;
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
 pub use open::{
-    REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
-    without_develop_note,
+    REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_dialog_for,
+    wants_open_dialog, without_develop_note,
 };
 use open::{Target, non_defaults};
 use proxy::{ProxyBase, ProxyJob};
