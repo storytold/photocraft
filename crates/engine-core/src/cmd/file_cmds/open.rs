@@ -2,6 +2,14 @@ use super::paths::{file_name, read_file, stem, template_name};
 use super::{Arc, Document, EngineError, Layer, LayerContent, LayerId, PixelFormat, PlaceSteps, Result, Session, Value, json, str_param};
 use crate::color_cmds::ColorExt;
 
+#[cfg(test)]
+#[path = "place_locked_frame_tests.rs"]
+mod place_locked_frame_tests;
+
+#[cfg(test)]
+#[path = "place_into_frame_tests.rs"]
+mod place_into_frame_tests;
+
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
     let binding = s.batch_open.as_ref()?;
@@ -189,7 +197,7 @@ pub fn open_bytes_as_with_options(
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.psd_high_memory_approved = approve_high_memory;
     opts.psd_approved_estimate = None;
-    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), path.as_deref(), bytes)?;
+    let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
         (imported, Some(settings))
     } else {
@@ -223,12 +231,15 @@ pub fn open_bytes_as_with_options(
     if let Some(st) = s.active_mut() {
         st.source_read_only = r.source_read_only;
     }
-    if let Some(settings) = raw_settings {
-        super::raw_open::finish(s, settings)?;
+    let mut warnings = r.warnings;
+    if let Some(settings) = raw_settings
+        && let Some(notice) = super::raw_open::finish(s, settings)?
+    {
+        warnings.push(notice.into());
     }
-    batch_open_notice(s, name, &r.warnings, &color);
+    batch_open_notice(s, name, &warnings, &color);
     // Import notes (e.g. how a camera raw was developed, or that only its preview opened).
-    Ok(json!({"document": i, "color": color, "warnings": r.warnings}))
+    Ok(json!({"document": i, "color": color, "warnings": warnings}))
 }
 
 /// Extensions Open As reads besides the codec formats, the camera raw formats
@@ -247,6 +258,73 @@ fn is_open_as_format(ext: &str) -> bool {
         || photocraft_codecs::from_extension(ext).is_some_and(|f| f.caps().read)
 }
 
+/// The Raw Options fields `file.openAs` takes with `"as": "raw"` (#14051).
+pub const RAW_LAYOUT_KEYS: &[&str] = &["width", "height", "channels", "depth", "byteOrder", "interleaved", "header"];
+
+/// Photoshop Raw's layout from `file.openAs`'s params (#14051): `None` unless `as` is `raw` and
+/// at least one of [`RAW_LAYOUT_KEYS`] is given, so a bare `raw` stays the camera raw type it was.
+/// `width` and `height` are required; the rest start at Raw Options' values (1 interleaved
+/// channel at 8 bits, Mac byte order, no header). Only the value types are checked here: what a
+/// file can hold is [`photocraft_io::photoshop_raw::RawLayout::check`]'s to say.
+pub fn raw_layout_param(p: &Value) -> Result<Option<photocraft_io::photoshop_raw::RawLayout>> {
+    use photocraft_io::photoshop_raw::{ByteOrder, RawLayout};
+    let as_raw = p.get("as").or_else(|| p.get("format")).and_then(Value::as_str).is_some_and(|ext| ext.trim_start_matches('.').eq_ignore_ascii_case("raw"));
+    if !as_raw || !RAW_LAYOUT_KEYS.iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null())) {
+        return Ok(None);
+    }
+    let bad = |msg: String| EngineError::BadParams { cmd: "file.openAs".into(), msg };
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let whole = |key: &str, default: Option<u64>| -> Result<u64> {
+        match given(key) {
+            None => default.ok_or_else(|| bad(format!("Photoshop Raw needs \"{key}\""))),
+            Some(v) => v.as_u64().ok_or_else(|| bad(format!("expected a whole number for \"{key}\""))),
+        }
+    };
+    let small = |key: &str, default: Option<u64>| -> Result<u32> {
+        let v = whole(key, default)?;
+        u32::try_from(v).map_err(|_| bad(format!("\"{key}\" is too large: {v}")))
+    };
+    let byte_order = match given("byteOrder") {
+        None => ByteOrder::Mac,
+        Some(v) => match v.as_str() {
+            Some("mac") => ByteOrder::Mac,
+            Some("ibm") => ByteOrder::IbmPc,
+            _ => return Err(bad(format!("expected \"mac\" or \"ibm\" for \"byteOrder\", not {v}"))),
+        },
+    };
+    let interleaved = match given("interleaved") {
+        None => true,
+        Some(v) => v.as_bool().ok_or_else(|| bad("expected boolean for \"interleaved\"".into()))?,
+    };
+    Ok(Some(RawLayout {
+        width: small("width", None)?,
+        height: small("height", None)?,
+        channels: small("channels", Some(1))?,
+        depth: small("depth", Some(8))?,
+        byte_order,
+        interleaved,
+        header: whole("header", Some(0))?,
+    }))
+}
+
+/// File › Open As › Photoshop Raw (#14051): the file at `path` read as the pixels `layout`
+/// describes, opened as a document named after the file. History starts with its snapshot and
+/// Open, as for any open. There is no Photoshop Raw writer, so the document keeps no path: Save
+/// asks where to save instead of writing over the source.
+fn open_photoshop_raw(s: &mut Session, path: &str, bytes: &[u8], layout: &photocraft_io::photoshop_raw::RawLayout) -> Result<Value> {
+    crate::allocation::checkpoint("importing document")?;
+    let name = file_name(path);
+    let r = photocraft_io::photoshop_raw::import(&name, bytes, layout).map_err(|e| crate::error::io_open_as_error(&name, "raw", e))?;
+    let mut doc = r.document;
+    doc.name = name.clone();
+    let (i, color) = s.open_document(doc, None);
+    if let Some(st) = s.active_mut() {
+        st.source_read_only = r.source_read_only;
+    }
+    batch_open_notice(s, &name, &r.warnings, &color);
+    Ok(json!({"document": i, "color": color, "warnings": r.warnings}))
+}
+
 /// Open the selected file with its decoder options and record its Batch source identity.
 pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path", "file.openAs")?.to_string();
@@ -263,8 +341,12 @@ pub(super) fn open_as(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(EngineError::BadParams { cmd: "file.openAs".into(), msg: format!("\"as\" names no format PhotoCraft reads: {ext:?}") });
     }
+    let raw_layout = raw_layout_param(p)?;
     let bytes = read_file(&path)?;
-    let result = open_bytes_as_with_options(s, &path, &bytes, as_ext, Some(path.clone()), approve_high_memory)?;
+    let result = match raw_layout {
+        Some(layout) => open_photoshop_raw(s, &path, &bytes, &layout)?,
+        None => open_bytes_as_with_options(s, &path, &bytes, as_ext, Some(path.clone()), approve_high_memory)?,
+    };
     remember_batch_open(s);
     Ok(result)
 }
@@ -396,10 +478,24 @@ impl PlaceInput {
     fn with_file(s: &Session, name: &str, file: PlaceFile, linked: Option<String>, p: &Value) -> Result<Self> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let prefs = s.prefs();
+        let mut params = p.clone();
         let frame_id = match p.get("frame") {
             Some(Value::Bool(false)) => None,
             Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
-            _ => d.active_layer.and_then(|id| crate::frame_cmds::frame_of(&d.doc, id)),
+            _ => d.active_layer.and_then(|id| {
+                // Import Image uses implicit Place Embedded. With Lock All on the selected
+                // frame, place beside it at the canvas centre so the place transform can open.
+                let locked_frame = linked.is_none() && d.doc.layer(id).is_some_and(|layer| layer.frame.is_some() && layer.locks.all);
+                if locked_frame {
+                    if let Some(fields) = params.as_object_mut() {
+                        fields.remove("center");
+                        fields.remove("centerOnSelection");
+                    }
+                    None
+                } else {
+                    crate::frame_cmds::frame_of(&d.doc, id)
+                }
+            }),
         };
         let frame = frame_id
             .map(|id| {
@@ -414,8 +510,9 @@ impl PlaceInput {
             let [a, b, c, d, _, _] = f.transform.m;
             (a.hypot(b), c.hypot(d))
         });
-        // Not into a frame, whose image fills the frame.
-        let on_selection = if frame.is_none() && p.get("centerOnSelection").and_then(Value::as_bool) == Some(true) { selection_centre(&d.doc) } else { None };
+        // A frame placement is centred in the frame, rather than on the canvas selection.
+        let on_selection =
+            if frame.is_none() && params.get("centerOnSelection").and_then(Value::as_bool) == Some(true) { selection_centre(&d.doc) } else { None };
         let approve = match p.get("approveHighMemory") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(b)) => *b,
@@ -443,7 +540,7 @@ impl PlaceInput {
                 PlaceFile::Path(_) => Some(Arc::clone(&d.doc)),
             },
             frame,
-            params: p.clone(),
+            params,
             file,
             linked,
         })
@@ -495,12 +592,26 @@ pub(crate) struct Prepared {
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
     let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, deselect } = p;
+    let embedded_frame =
+        frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
+    let label = if let Some(frame_id) = embedded_frame {
+        let filled = s.active().and_then(|st| st.doc.layer(frame_id)).and_then(Layer::children).is_some_and(|children| !children.is_empty());
+        if filled { "Replace Frame Content" } else { "Place Embedded Smart Object" }
+    } else {
+        label
+    };
+    let frame_name = embedded_frame.map(|_| format!("{layer_name} Frame"));
     let layer = Layer::new(layer_name, content);
     let id = layer.id;
     s.edit(label, move |doc, active| {
         if let Some(frame_id) = frame {
             crate::frame_cmds::put_content(doc, frame_id, layer)?;
-            *active = Some(frame_id);
+            if let Some(name) = frame_name {
+                doc.layer_mut(frame_id).ok_or(EngineError::NoLayer(frame_id))?.name = name;
+                *active = Some(id);
+            } else {
+                *active = Some(frame_id);
+            }
         } else {
             crate::layer_place::insert_new(doc, *active, layer, place_slot(doc, *active));
             *active = Some(id);
@@ -510,7 +621,15 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({"layer": id.0, "frame": frame.map(|f| f.0), "scale": scale * 100.0, "bounds": bounds, "smartObject": smart, "warnings": warnings}))
+    Ok(json!({
+        "layer": id.0,
+        "frame": frame.map(|f| f.0),
+        "scale": scale * 100.0,
+        "bounds": bounds,
+        "boundsLTRB": bounds,
+        "smartObject": smart,
+        "warnings": warnings,
+    }))
 }
 
 /// Where a placed layer goes: as a new layer that is edited right away

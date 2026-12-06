@@ -48,6 +48,53 @@ pub(crate) fn quad(app: &PhotocraftApp) -> Option<[[f64; 2]; 4]> {
     quad.map(|q| q.map(|p| [p.x, p.y]))
 }
 
+/// The document whose completed quad limits the File and Window menus. The first three corner clicks leave them alone.
+pub(crate) fn menu_document(app: &PhotocraftApp) -> Option<usize> {
+    if app.ui.tool == Tool::PerspectiveCrop && app.canvas_tools.perspective.tool.quad().is_some() { app.session.active_index() } else { None }
+}
+
+/// Whether a menu command remains available while the given document has a complete Perspective Crop quad.
+pub(crate) fn menu_available(id: &str, active: usize) -> bool {
+    if file_menu_blocks(id) {
+        return false;
+    }
+    if let Some(index) = id.strip_prefix(crate::menus::DOCUMENT_ITEM) {
+        return index.parse::<usize>() == Ok(active);
+    }
+    !id.starts_with("window.arrange.")
+        && !id.starts_with("window.workspace.")
+        && !matches!(
+            id,
+            "window.newWindowForDocument"
+                | "window.nextDocument"
+                | "window.previousDocument"
+                | "window.panel.adjustments"
+                | "window.panel.contextualTaskBar"
+                | "window.toggle.contextualTaskBar"
+                | "workspace.reset"
+                | "workspace.new"
+                | "workspace.delete"
+                | "workspace.lock"
+        )
+}
+
+/// Keeps automation-only commands and tab actions outside the File menu on their existing paths.
+fn file_menu_blocks(id: &str) -> bool {
+    if !id.starts_with("file.") || matches!(id, "file.close" | "file.save" | "file.saveAs" | "file.saveACopy" | "file.exit" | "file.generate.imageAssets") {
+        return false;
+    }
+    id.starts_with("file.openRecent.")
+        || id == "file.clearRecent"
+        || photocraft_engine::commands::find(id).is_some_and(|command| command.menu.first() == Some(&"File"))
+        || crate::menus::UI_COMMANDS.iter().any(|(command, _, path, _)| *command == id && path.first() == Some(&"File"))
+        || crate::menu_catalog::CATALOG.iter().any(|(path, _, _, command)| *command == id && path.first() == Some(&"File"))
+}
+
+/// A direct shell invocation must obey the same rule as the visible menus.
+pub(crate) fn blocks_menu(app: &PhotocraftApp, id: &str) -> bool {
+    menu_document(app).is_some_and(|active| !menu_available(id, active))
+}
+
 /// Drops the quad and the clicked corners.
 pub fn cancel(app: &mut PhotocraftApp) {
     app.canvas_tools.perspective.tool.clear();
@@ -135,7 +182,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut PerspectiveCrop, _respo
 /// The control reads the frame's keys itself and an applied quad is gone from the tool, so a second pass of the frame
 /// applies nothing of the first.
 pub fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
-    if app.ui.tool != Tool::PerspectiveCrop || app.session.active().is_none() {
+    if app.ui.tool != Tool::PerspectiveCrop || app.session.active().is_none() || app.canvas_tools.perspective.tool.quad().is_none() {
         return;
     }
     let input = input(app);
