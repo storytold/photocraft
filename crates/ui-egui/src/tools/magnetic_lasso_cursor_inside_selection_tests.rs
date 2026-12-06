@@ -87,3 +87,16 @@ fn with_an_outline_open_the_move_outline_cursor_never_shows() {
     let shown = shown_at(&mut h, INSIDE, Modifiers::NONE);
     assert!(magnetic(&shown).is_some(), "inside with an outline open: {shown:?}");
 }
+
+#[test]
+fn a_press_inside_the_selection_still_starts_an_outline() {
+    // Not measured in the reference application, so the press keeps today's behaviour; only the cursor changed.
+    let mut h = selected(false);
+    assert_eq!(shown_at(&mut h, INSIDE, Modifiers::NONE), Some(CursorIcon::Move.into()));
+    let p = crate::guide_cursor_tests::screen(&h, INSIDE.0, INSIDE.1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    assert!(h.state().canvas_tools.selection.outline_open());
+}
