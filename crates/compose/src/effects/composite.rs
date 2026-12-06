@@ -811,21 +811,21 @@ fn burst_gradient(st: &photocraft_doc::StrokeFx) -> Option<&photocraft_doc::Grad
     }
 }
 
-/// Shape Burst positions of a stroke's inside part, from the depth `din` of each pixel: the
-/// distance from the layer's edge (the stroke's outer border), or for a Center stroke from its
-/// inner border.
-fn burst_inside(st: &photocraft_doc::StrokeFx, din: &[f32]) -> Vec<f32> {
+/// Sample Shape Burst on the inside part of the stroke, from the layer's edge or, for a
+/// Center stroke, from the stroke's inner border.
+fn burst_inside(st: &photocraft_doc::StrokeFx, din: &[f32]) -> impl Fn(usize) -> f32 {
     let (in_w, _) = stroke_widths(st);
     let center = st.position == StrokePosition::Center;
-    din.iter().map(|&d| shape_burst_t(if center { in_w - d } else { d }, st.size, center)).collect()
+    let size = st.size;
+    move |i| din.get(i).map_or(0.0, |&d| shape_burst_t(if center { in_w - d } else { d }, size, center))
 }
 
-/// Shape Burst positions of a stroke's outside part, from the distance `dout` of each pixel to
-/// the layer: measured from the stroke's outer border.
-fn burst_outside(st: &photocraft_doc::StrokeFx, dout: &[f32]) -> Vec<f32> {
+/// Sample Shape Burst on the outside part, measuring from the stroke's outer border.
+fn burst_outside(st: &photocraft_doc::StrokeFx, dout: &[f32]) -> impl Fn(usize) -> f32 {
     let (_, out_w) = stroke_widths(st);
     let center = st.position == StrokePosition::Center;
-    dout.iter().map(|&d| shape_burst_t(out_w - d, st.size, center)).collect()
+    let size = st.size;
+    move |i| dout.get(i).map_or(0.0, |&d| shape_burst_t(out_w - d, size, center))
 }
 
 /// (inside width, outside width) of a stroke.

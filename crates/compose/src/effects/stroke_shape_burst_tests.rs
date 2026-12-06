@@ -1,3 +1,7 @@
+use std::cell::Cell;
+
+use super::paint::paint_burst;
+use super::{Buffer, Map};
 use photocraft_color::{BlendMode, Color, ColorMode, SampleType};
 use photocraft_doc::{Document, Effect, FxCommon, FxPaint, Gradient, GradientStyle, Layer, StrokeFx, StrokePosition};
 use photocraft_geom::{Rect, Size};
@@ -36,6 +40,29 @@ fn near(actual: &[i32], expected: &[i32], what: &str) {
     for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
         assert!((a - e).abs() <= 4, "{what}, sample {i}: {actual:?}, expected {expected:?}");
     }
+}
+
+#[test]
+fn shape_burst_samples_only_covered_pixels() {
+    let rect = Rect::from_xywh(0, 0, 4, 1);
+    let mut pixels = Buffer::filled(rect, [0.0; 4]);
+    let mut coverage = Map::new(4, 1, 0.0);
+    coverage.v[2] = 0.5;
+    let samples = Cell::new(0);
+    let position = |i| {
+        assert_eq!(i, 2);
+        samples.set(samples.get() + 1);
+        1.0
+    };
+
+    let gradient = Gradient { style: GradientStyle::ShapeBurst, ..Gradient::default() };
+    paint_burst(&mut pixels, &coverage, &gradient, position, BlendMode::Normal, 1.0);
+
+    assert_eq!(samples.get(), 1);
+    assert_eq!(pixels.get(2, 0)[3], 0.5);
+    assert_eq!(pixels.get(0, 0), [0.0; 4]);
+    assert_eq!(pixels.get(1, 0), [0.0; 4]);
+    assert_eq!(pixels.get(3, 0), [0.0; 4]);
 }
 
 #[test]
