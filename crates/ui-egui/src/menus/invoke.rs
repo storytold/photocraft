@@ -792,7 +792,8 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             fire(ctx, CommandRef::new(command.id()), FireSource::Menu);
             Some(Ok(Value::Null))
         }
-        "edit.paste" if app.ui.text_edit.is_some() => {
+        // Only a bare Paste: one with parameters (such as `as`) stays on the engine path.
+        "edit.paste" if app.ui.text_edit.is_some() && params.as_object().is_none_or(|object| object.is_empty()) => {
             use craft::ui::runtime::commands::{CommandSet, EditCommands, FireSource, fire};
             fire(ctx, CommandRef::new(EditCommands::Paste.id()), FireSource::Menu);
             Some(Ok(Value::Null))

@@ -187,3 +187,25 @@ fn cut_stores_character_runs_for_paste() {
     assert!(clip.runs[0].1.underline);
     assert_eq!(clip.runs[0].1.color.to_rgba8()[..3], [0, 255, 0]);
 }
+
+/// A copied run keeps its colour's alpha and has no language unless the source had one, so a paste
+/// neither goes opaque nor keeps the caret's language (#18251).
+#[test]
+fn copied_run_props_keep_alpha_and_clear_the_language() {
+    let style = photocraft_doc::text::CharStyle { color: photocraft_color::Color::rgba(1.0, 0.0, 0.0, 0.5), language: None, ..Default::default() };
+    let run = super::run_props(0, 1, &style);
+    let color = run["color"].as_array().expect("colour as float channels");
+    assert!((color[3].as_f64().unwrap() - 0.5).abs() < 1e-6, "alpha kept: {color:?}");
+    assert!(run["language"].is_null(), "an absent language is sent as null");
+}
+
+/// A Paste with parameters (`as`) while editing type reaches the engine, not the editor's plain Paste.
+#[test]
+fn parameterised_paste_while_editing_type_is_not_swallowed_by_the_editor() {
+    let mut app = app();
+    let id = LayerId(app.run("type.create", json!({"text": "Hello", "x": 20, "y": 80})).unwrap()["layer"].as_u64().unwrap());
+    begin_edit(&mut app, id);
+    let ctx = egui::Context::default();
+    let result = crate::menus::invoke(&mut app, &ctx, "edit.paste", json!({"as": "shape"}));
+    assert_ne!(result, Ok(serde_json::Value::Null), "the editor's Paste returns Null without running the command");
+}

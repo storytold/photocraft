@@ -220,7 +220,7 @@ fn matching_styled_runs(app: &PhotocraftApp, text: &str, start: usize) -> Option
 /// `type.edit` run keys for one character style over `start..end`.
 fn run_props(start: usize, end: usize, style: &photocraft_doc::text::CharStyle) -> serde_json::Value {
     use photocraft_doc::text::{Caps, Digits, FontBaseline, Kerning};
-    let rgb = style.color.to_rgba8();
+    let rgb = style.color.to_rgb();
     let mut run = json!({
         "start": start,
         "end": end,
@@ -228,7 +228,8 @@ fn run_props(start: usize, end: usize, style: &photocraft_doc::text::CharStyle) 
         "weight": style.weight,
         "italic": style.italic,
         "size": style.size_pt,
-        "color": format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]),
+        // Lossless: the float channels and the alpha, not an 8-bit opaque hex.
+        "color": [rgb[0], rgb[1], rgb[2], style.color.alpha],
         "tracking": style.tracking,
         "baselineShift": style.baseline_shift_pt,
         "horizontalScale": style.horizontal_scale * 100.0,
@@ -271,9 +272,8 @@ fn run_props(start: usize, end: usize, style: &photocraft_doc::text::CharStyle) 
     if !style.variations.is_empty() {
         run["variations"] = style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
     }
-    if let Some(lang) = &style.language {
-        run["language"] = json!(lang);
-    }
+    // `null` clears a language the caret's own style carried, so a copied run without one pastes without one.
+    run["language"] = style.language.as_ref().map_or(serde_json::Value::Null, |lang| json!(lang));
     run["digits"] = json!(match style.digits {
         Digits::AsTyped => "asTyped",
         Digits::Western => "western",
