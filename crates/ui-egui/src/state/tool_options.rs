@@ -41,12 +41,20 @@ pub struct ToolOptions {
     /// Remove tool: each stroke is filled when released (Photoshop's default). Off, the strokes
     /// collect as a tint on the canvas and ↩ applies them together (Esc drops them).
     pub remove_after_each_stroke: bool,
+    /// Remove tool (#12543): the options bar's Subtract from brushed area is picked instead of Add to
+    /// brushed area. Off (the default, and what Reset Tool restores) a waiting stroke adds its
+    /// footprint to the pending area; on, or with Alt held during the drag, it takes its footprint out.
+    #[serde(default)]
+    pub remove_subtract: bool,
     /// Adjustment Brush: the Adjustment dropdown's entry (`photocraft_engine::adjustment_brush_cmds::ENTRIES`).
     pub adjustment_brush_kind: String,
     /// Adjustment Brush: Subtract (paints black into the mask) instead of Add.
     pub adjustment_brush_subtract: bool,
     /// Adjustment Brush: the Overlay checkbox (its tint over the mask is #12520).
     pub adjustment_brush_overlay: bool,
+    /// Adjustment Brush › "Choose an object": the click applies the adjustment to the object the
+    /// finder shows under the pointer, and the button turns itself off afterwards (#17619).
+    pub adjustment_brush_choose_object: bool,
     /// Adjustment Brush: the active layer the dropdown last followed, so selecting another
     /// adjustment layer sets it once and a pick in the dropdown sticks.
     #[serde(skip)]
@@ -92,8 +100,11 @@ pub struct ToolOptions {
     /// Type tool: paragraph direction of new type, "auto" (from the first strong character),
     /// "ltr" or "rtl" (TYPE-218-2).
     pub type_direction: String,
-    /// Clone Stamp / Healing Brush.
+    /// Clone Stamp.
     pub clone_aligned: bool,
+    /// Healing Brush keeps Aligned separately; preferences from before this field start with it off.
+    #[serde(default)]
+    pub healing_aligned: bool,
     /// Pattern Stamp: lock the tile origin in document space across strokes.
     pub pattern_stamp_aligned: bool,
     /// Pattern Stamp: jitter each dab's phase (seeded, replayable).
@@ -186,6 +197,9 @@ pub struct ToolOptions {
     /// The Polygon tool's corner radius in px for the next polygon (#13302): its own, not the
     /// Rectangle's [`Self::corner_radius`]. 0 draws sharp corners.
     pub polygon_corner_radius: f32,
+    /// The Triangle tool's corner radius in px for the next triangle (#13355): its own, not the
+    /// Rectangle's [`Self::corner_radius`]. 0 draws sharp corners.
+    pub triangle_corner_radius: f32,
     pub line_weight: f32,
     /// Line arrowheads.
     pub arrow_start: bool,
@@ -494,9 +508,11 @@ impl Default for ToolOptions {
             object_hard_edge: true,
             remove_new_layer: false,
             remove_after_each_stroke: true,
+            remove_subtract: false,
             adjustment_brush_kind: photocraft_engine::adjustment_brush_cmds::DEFAULT_KIND.into(),
             adjustment_brush_subtract: false,
             adjustment_brush_overlay: false,
+            adjustment_brush_choose_object: false,
             adjustment_brush_followed: None,
             feather: 0.0,
             gradient_style: "linear".into(),
@@ -518,6 +534,7 @@ impl Default for ToolOptions {
             type_style_defaults: serde_json::Map::new(),
             type_direction: "auto".into(),
             clone_aligned: true,
+            healing_aligned: false,
             pattern_stamp_aligned: true,
             pattern_stamp_impressionist: false,
             pattern_stamp_scale: 100.0,
@@ -560,6 +577,7 @@ impl Default for ToolOptions {
             polygon_sides: 5,
             star_points: 5,
             polygon_corner_radius: 0.0,
+            triangle_corner_radius: 0.0,
             line_weight: 1.0,
             arrow_start: false,
             arrow_end: false,

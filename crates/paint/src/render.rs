@@ -130,6 +130,23 @@ pub fn grid_square(x: f64, y: f64, diameter: f32) -> [f64; 4] {
     [f64::from(cx) - h, f64::from(cy) - h, f64::from(cx) + h, f64::from(cy) + h]
 }
 
+/// The whole-pixel square `[x0, y0, x1, y1]` the Eraser's Block covers with the pointer at
+/// (`x`, `y`), for a block `edge` of 16 screen pixels in document pixels (`16 / zoom`, not
+/// rounded): the 16 screen pixels from 7 before the pointer's to 8 after it, so its edges lie
+/// `7 / 16` of the edge before the pointer and `9 / 16` after it, each rounded to the nearest
+/// pixel edge on its own (#17667). Its width then follows the pointer's sub-pixel position where
+/// `edge` is not whole (5 or 6 pixels at 300 %). Never less than one pixel.
+pub fn block_square(x: f64, y: f64, edge: f32) -> [f64; 4] {
+    let e = if edge.is_finite() { f64::from(edge).clamp(1.0, 100_000.0) } else { 1.0 };
+    let (before, after) = (e * 7.0 / 16.0, e * 9.0 / 16.0);
+    let span = |v: f64| {
+        let lo = grid_cell(v - before, 0.0);
+        (lo, grid_cell(v + after, 0.0).max(lo + 1.0))
+    };
+    let ((x0, x1), (y0, y1)) = (span(x), span(y));
+    [x0, y0, x1, y1]
+}
+
 /// The tip sizes (diameters) the reference's 32-bit aliased round tip was measured at (#17560).
 const FLOAT_ALIASED_MEASURED: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 9.0, 13.0, 21.0, 50.0];
 
@@ -148,18 +165,17 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Apply Wet Edges at the nearest-dab depth (0 at the centre, 1 at the rim).
+/// Apply Wet Edges at the nearest-dab depth (0 at the centre, 1 at the rim). `hardness` is the plain round tip's
+/// ([`BrushContext::wet_hardness`]), and `None` keeps the profile of the other tips. The measured hard and soft
+/// curves are the ends; a hardness between them blends the two, so no step of Size or Hardness jumps.
 #[inline]
-fn wet_coverage(coverage: f32, rn: f32, measured_hard_tip: Option<bool>) -> f32 {
-    let Some(hard_tip) = measured_hard_tip else { return coverage * (0.5 + 0.5 * smoothstep(0.5, 1.0, rn)) };
+fn wet_coverage(coverage: f32, rn: f32, hardness: Option<f32>) -> f32 {
+    let Some(hardness) = hardness else { return coverage * (0.5 + 0.5 * smoothstep(0.5, 1.0, rn)) };
     let r = rn.clamp(0.0, 1.0);
-    let gain = if hard_tip {
-        0.59 + 0.14 * smoothstep(0.8, 1.0, r)
-    } else {
-        let r2 = r * r;
-        (0.59 + 0.3 * r2 + 2.5 * r2 * r2).min(1.5)
-    };
-    (coverage * gain).min(1.0)
+    let hard = 0.59 + 0.14 * smoothstep(0.8, 1.0, r);
+    let r2 = r * r;
+    let soft = (0.59 + 0.3 * r2 + 2.5 * r2 * r2).min(1.5);
+    (coverage * (soft + (hard - soft) * hardness)).min(1.0)
 }
 
 /// Combine brush coverage `v` with a mask value `t` (texture/dual tip) at `depth`.
@@ -359,15 +375,12 @@ impl BrushContext {
         if self.uses_pixel_hotspot(m, d, dual) { (x.floor() + 0.5, y.floor() + 0.5) } else { (x, y) }
     }
 
-    /// #17316 measured a plain round brush at full flow and opacity, with no size dynamics.
+    /// The hardness the Wet Edges profile follows: #17316 measured a plain round brush at full flow and opacity,
+    /// with no size dynamics, hard at 30 and 60 px and soft at 60 px. The profile is in radii, so every size of
+    /// that brush takes it. `None` for any other brush.
     #[inline]
-    fn measured_wet_hard_tip(&self) -> Option<bool> {
+    fn wet_hardness(&self) -> Option<f32> {
         let b = &self.brush;
-        let hard_tip = match (b.size, b.hardness) {
-            (30.0 | 60.0, 1.0) => true,
-            (60.0, 0.0) => false,
-            _ => return None,
-        };
         // Like the stroke smoother, treat zero strength as off even when the toggle is on.
         let smoothing_active = b.smoothing.enabled && b.smoothing.amount > 0.0;
         (matches!(&*b.tip, TipShape::Round)
@@ -390,7 +403,7 @@ impl BrushContext {
             && !b.noise
             && !b.build_up
             && !smoothing_active)
-            .then_some(hard_tip)
+            .then_some(b.hardness.clamp(0.0, 1.0))
     }
 
     /// Texture value at a document pixel (bilinear, tiled).
@@ -414,6 +427,12 @@ impl BrushContext {
         let hardness = if dual { self.brush.dual_brush.hardness } else { self.brush.hardness };
         // A computed soft tip paints past its nominal radius (see `tip_shape`).
         let aliased = self.brush.aliased && !dual;
+        if aliased && self.brush.square {
+            // The Block fills its square whatever the tip is, so a sampled tip's extent must not
+            // trim it (#17667).
+            let [x0, y0, x1, y1] = block_square(d.center.x, d.center.y, 2.0 * d.radius).map(|v| v as i32);
+            return Rect::new(x0, y0, x1, y1);
+        }
         let reach = if sampled {
             d.radius * std::f32::consts::SQRT_2
         } else if aliased {
@@ -497,6 +516,8 @@ impl BrushContext {
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
         let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
+        // The Block's square is anchored on the pointer, not centred on the grid (#17667).
+        let block = if aliased && b.square { block_square(d.center.x, d.center.y, 2.0 * d.radius).map(|v| v as i32) } else { [0; 4] };
         let (sn, cs) = d.angle.sin_cos();
         let (fx, fy) = (if d.flip_x { -1.0 } else { 1.0 }, if d.flip_y { -1.0 } else { 1.0 });
         // Brush Projection: stretch the sampling coordinates along the tilt direction, which
@@ -568,7 +589,6 @@ impl BrushContext {
             fx,
             fy,
             proj,
-            r,
             ro,
             rm,
             profile,
@@ -580,6 +600,7 @@ impl BrushContext {
             th,
             hot_x,
             hot_y,
+            block,
             full_scan: full_scan(),
         };
         // Rows are independent (noise is a pure hash of position, everything else is read-only),
@@ -649,6 +670,7 @@ impl BrushContext {
         self.rasterize_into(d, false, rect, &mut scratch, Some(&mut depth));
         let w = rect.width() as usize;
         let mut mods = vec![0.0f32; scratch.len()];
+        let hardness = self.wet_hardness();
         for (i, (sc, dp)) in scratch.iter().zip(depth.iter()).enumerate() {
             if *sc <= 0.0 {
                 continue;
@@ -660,7 +682,7 @@ impl BrushContext {
                 val = texture_combine(b.texture.mode, 1.0, self.texture_at(rect.x0 + (i % w) as i32, rect.y0 + (i / w) as i32), d.depth);
             }
             if wet {
-                val = wet_coverage(val, 1.0 - *dp, None);
+                val = wet_coverage(val, 1.0 - *dp, hardness);
             }
             mods[i] = val * d.alpha;
         }
@@ -679,7 +701,7 @@ impl BrushContext {
     pub fn stroke_mask_wet(&self, c: f32, depth: Option<f32>, dual: Option<f32>, x: i32, y: i32) -> f32 {
         let b = &self.brush;
         let mut m = match depth {
-            Some(dp) => wet_coverage(c, 1.0 - dp, self.measured_wet_hard_tip()),
+            Some(dp) => wet_coverage(c, 1.0 - dp, self.wet_hardness()),
             None => c,
         };
         if let Some(dv) = dual {
@@ -1763,7 +1785,6 @@ struct GeneralTip<'a> {
     fx: f32,
     fy: f32,
     proj: Option<(f32, f32, f32)>,
-    r: f32,
     ro: f32,
     rm: f32,
     profile: TipProfile,
@@ -1775,6 +1796,8 @@ struct GeneralTip<'a> {
     th: f32,
     hot_x: f32,
     hot_y: f32,
+    /// The Eraser's Block square `[x0, y0, x1, y1]` (see [`block_square`]), with a square tip.
+    block: [i32; 4],
     /// Tests: scan every pixel of the row (read on the calling thread, see [`FULL_SCAN`]).
     full_scan: bool,
 }
@@ -1859,7 +1882,6 @@ impl GeneralTip<'_> {
             wet,
             cx,
             cy,
-            r,
             ro,
             rm,
             profile,
@@ -1871,10 +1893,11 @@ impl GeneralTip<'_> {
             th,
             hot_x,
             hot_y,
+            block,
             ..
         } = self;
         let b = &ctx.brush;
-        let measured_wet_hard_tip = if wet { ctx.measured_wet_hard_tip() } else { None };
+        let wet_hardness = if wet { ctx.wet_hardness() } else { None };
         let y = y0 + yy as i32;
         let dy = y as f32 + 0.5 - cy;
         let (first, end) = self.sampled_run(dy, row.len());
@@ -1885,7 +1908,8 @@ impl GeneralTip<'_> {
             let (mut val, rn) = match mips {
                 // Block: the whole-pixel square, hard (the Eraser's Block mode).
                 _ if aliased && b.square => {
-                    if dx.abs() >= r || dy.abs() >= r {
+                    let [bx0, by0, bx1, by1] = block;
+                    if x < bx0 || x >= bx1 || y < by0 || y >= by1 {
                         continue;
                     }
                     (1.0, 0.0)
@@ -1940,7 +1964,7 @@ impl GeneralTip<'_> {
                 val = texture_combine_for_tip(b.texture.mode, val, ctx.texture_at(x, y), d.depth, mips.is_some() || aliased || b.hardness >= 1.0);
             }
             if wet {
-                val = wet_coverage(val, rn, measured_wet_hard_tip);
+                val = wet_coverage(val, rn, wet_hardness);
             }
             if let Some(slot) = depth_row.as_deref_mut().and_then(|dp| dp.get_mut(xx)) {
                 *slot = (1.0 - rn).clamp(0.0, 1.0);
@@ -1970,3 +1994,7 @@ mod sampled_tip_hot_spot_tests;
 #[cfg(test)]
 #[path = "pencil_32bit_tip_tests.rs"]
 mod pencil_32bit_tip_tests;
+
+#[cfg(test)]
+#[path = "block_square_tests.rs"]
+mod block_square_tests;

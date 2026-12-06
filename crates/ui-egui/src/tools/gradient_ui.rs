@@ -30,6 +30,8 @@ pub(crate) mod tool;
 pub(crate) use bar::bar;
 
 #[cfg(test)]
+mod canvas_history_names_tests;
+#[cfg(test)]
 mod canvas_stop_picker_title_tests;
 #[cfg(test)]
 mod editor_tests;
@@ -135,26 +137,34 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
 }
 
 /// Opens the Color Picker on colour stop `i` from the Properties panel, titled "Color Picker (Stop Color)"; OK runs
-/// `gradient.fill.stop` (one history step).
+/// `gradient.fill.stop` (one history step, "Edit Gradient Fill": not measured, so as today, #17495).
 pub(crate) fn edit_stop_color(app: &mut PhotocraftApp, layer: LayerId, i: usize) {
-    open_stop_picker(app, layer, i, "Color Picker (Stop Color)");
+    open_stop_picker(app, layer, i, &stop_color_picker_title(), None);
 }
 
 /// Opens the Color Picker on colour stop `i` from a double click on the canvas: Photoshop titles it plain
-/// "Color Picker" (#17505). OK runs `gradient.fill.stop` (one history step).
+/// "Color Picker" (#17505). OK runs `gradient.fill.stop` (one history step, "Change color stop color", #17495).
 pub(crate) fn edit_canvas_stop_color(app: &mut PhotocraftApp, layer: LayerId, i: usize) {
-    open_stop_picker(app, layer, i, "Color Picker");
+    open_stop_picker(app, layer, i, tl!("Color Picker"), Some(cmds::Gesture::ChangeStopColor));
 }
 
-/// The Color Picker on colour stop `i`, titled `title`.
-fn open_stop_picker(app: &mut PhotocraftApp, layer: LayerId, i: usize, title: &str) {
+fn stop_color_picker_title() -> String {
+    crate::color_picker_ui::title_for(tl!("Stop Color"))
+}
+
+/// The Color Picker on colour stop `i`, titled `title`. OK runs `gradient.fill.stop` naming `gesture`, the canvas's.
+fn open_stop_picker(app: &mut PhotocraftApp, layer: LayerId, i: usize, title: &str, gesture: Option<cmds::Gesture>) {
     let Some(st) = app.session.active() else { return };
     // Photoshop's own stops when the fill keeps them (#13557).
     let Some(Fill::Gradient { stops, .. }) = st.doc.layer(layer).and_then(fill_of).map(cmds::source_view) else { return };
     let mut sorted = stops.clone();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let Some((_, c)) = sorted.get(i) else { return };
-    crate::color_picker_ui::open_for_command(app, title, c.to_rgb(), cmds::STOP, json!({"layer": layer.0, "action": "color", "index": i}));
+    let mut params = json!({"layer": layer.0, "action": "color", "index": i});
+    if let Some(gesture) = gesture {
+        params["gesture"] = json!(gesture.param());
+    }
+    crate::color_picker_ui::open_for_command(app, title, c.to_rgb(), cmds::STOP, params);
 }
 
 fn preview_key(revision: u64, what: &str) -> u64 {
