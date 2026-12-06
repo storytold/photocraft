@@ -310,7 +310,7 @@ jobs:
   # rebuilt.
   test-without-heif:
     needs: [platforms, turn]
-    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && needs.platforms.outputs.without_heif == 'true' }}
+    if: ${{ !cancelled() && needs.turn.result != 'cancelled' && needs.turn.outputs.run != 'false' && github.event_name != 'schedule' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && needs.platforms.outputs.without_heif != 'false' }}
     timeout-minutes: 60
     name: test (without heif)
     # The gate's runner: its cache entry is keyed on the OS.

@@ -20,9 +20,8 @@ follow the files changed between `base` and HEAD:
 - `without_heif` runs unless the pull request changes nothing photocraft-io depends on (main runs
   it anyway).
 
-When the diff cannot be computed (a shallow checkout where neither `HEAD^1` nor `base` exists),
-every leg runs: a wrongly skipped leg hides a break until merge, while a redundant one only costs
-minutes.
+When the diff cannot be computed (a shallow checkout without `base`), every leg runs: a wrongly
+skipped leg hides a break until merge, while a redundant one only costs minutes.
 """
 
 import importlib.util
@@ -36,7 +35,7 @@ from pathlib import Path
 # packaging, any crate's sources or manifests, build scripts, and the workspace pins.
 WEB = re.compile(r'^(apps/photocraft-web(-boot)?/|packaging/web/|packaging/env\.sh$'
                  r'|crates/[^/]+/(src/|Cargo\.toml$|build\.rs$)'
-                 r'|Cargo\.(toml|lock)$|craft-i18n\.rev$|rust-toolchain(\.toml)?$'
+                 r'|Cargo\.(toml|lock)$|\.cargo/|craft-i18n\.rev$|rust-toolchain(\.toml)?$'
                  r'|\.github/workflows/ci\.yml$)')
 # The paths the Windows legs are built from: the apps, the crates with platform-specific code,
 # the shared build inputs, and the shard wiring.

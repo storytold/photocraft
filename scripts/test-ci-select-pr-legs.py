@@ -61,7 +61,7 @@ class Selector(unittest.TestCase):
         for path in ['apps/photocraft-web/src/app.js', 'apps/photocraft-web-boot/src/boot.js',
                      'packaging/web/package.sh', 'packaging/env.sh',
                      'crates/text/build.rs', 'crates/geom/Cargo.toml',
-                     'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev',
+                     'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'craft-i18n.rev',
                      'rust-toolchain.toml', 'rust-toolchain', '.github/workflows/ci.yml']:
             with self.subTest(path=path):
                 self.assertTrue(legs.select_legs([path], linux_skip=['photocraft-io'])['web'])
