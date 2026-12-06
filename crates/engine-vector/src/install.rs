@@ -12,6 +12,7 @@ use crate::{Result, Session};
 /// (`crates/engine/src/install/command_ids.txt`).
 const TABLES: &[Table] = &[
     ("type_mask_cmds", crate::type_mask_cmds::specs),
+    ("path_arrange_cmds", crate::path_arrange_cmds::specs),
     ("path_edit_cmds", crate::path_edit_cmds::specs),
     ("smart_svg_cmds", crate::smart_svg_cmds::specs),
     ("type_area_cmds", crate::type_area_cmds::specs),

@@ -63,7 +63,9 @@ fn step_names_error(named: &[&str]) -> String {
 }
 
 /// Applies `f` to the targeted path in one undoable step labelled `label`.
-fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(&mut Path) -> std::result::Result<(), String>) -> Result<Value> {
+/// Sibling command modules (the path arrangement) share it: `pub(super)` makes it visible in
+/// this module's parent and its descendants, without widening the crate's public API.
+pub(super) fn edit_path(s: &mut Session, cmd: &str, p: &Value, label: &str, f: impl FnOnce(&mut Path) -> std::result::Result<(), String>) -> Result<Value> {
     // A malformed target is an error, never a silent edit of the Work Path or the active layer.
     let name = match p.get("name") {
         Some(v) => v.as_str().ok_or_else(|| bad(cmd, "`name` must be a path name, \"work\" or \"layer\""))?,

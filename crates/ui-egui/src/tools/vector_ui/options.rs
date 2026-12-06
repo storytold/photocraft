@@ -76,6 +76,8 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && !crate::direct_select::active_paths(app).is_empty() {
         path_operations_menu(app, ui);
         Divider::vertical().show(ui);
+        path_arrangement_menu(app, ui);
+        Divider::vertical().show(ui);
     }
     if matches!(tool, Tool::PathSelection | Tool::DirectSelection) && target.is_none() {
         if tool == Tool::PathSelection {
