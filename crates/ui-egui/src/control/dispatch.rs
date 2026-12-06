@@ -455,6 +455,7 @@ struct ToolSet {
     eyedropper_ring: Option<bool>,
     cam_transform_on_drop: Option<bool>,
     move_show_transform: Option<bool>,
+    object_show_all_objects: Option<bool>,
     tile_grid: Option<bool>,
     layer_filter: Option<craft::layers::ui::filter::LayerFilter>,
     pen_mode: Option<craft::draw::ui::shape::VectorMode>,
@@ -484,6 +485,8 @@ impl ToolSet {
             // Content-Aware Move's Transform On Drop checkbox.
             cam_transform_on_drop: bool_field(p, "camTransformOnDrop")?,
             move_show_transform: bool_field(p, "moveShowTransform")?,
+            // Object Selection's Show all objects toggle (#18430).
+            object_show_all_objects: bool_field(p, "objectShowAllObjects")?,
             // Developer overlay of the active layer's storage tiles (tile_overlay.rs).
             tile_grid: bool_field(p, "tileGrid")?,
             layer_filter: p.get("layerFilter").map(|v| crate::layer_filter_ui::patched(&app.ui.layer_filter, v)).transpose()?,
@@ -548,6 +551,9 @@ impl ToolSet {
         if let Some(on) = self.move_show_transform {
             app.ui.tool_options.move_show_transform = on;
         }
+        if let Some(on) = self.object_show_all_objects {
+            app.ui.tool_options.object_show_all_objects = on;
+        }
         if let Some(on) = self.tile_grid {
             app.ui.view.tile_grid = on;
         }
@@ -562,7 +568,7 @@ impl ToolSet {
         }
         let o = &mut app.ui.tool_options;
         if let Some(style) = self.marquee_style {
-            o.marquee_style = style;
+            o.set_marquee_style(&style);
         }
         if let Some([w, h]) = self.marquee_size {
             (o.marquee_width, o.marquee_height) = (w, h);
@@ -650,10 +656,13 @@ fn marquee_params(app: &PhotocraftApp, p: &Value) -> std::result::Result<(Option
             let Some([w, h]) = numbers.filter(|n| n.iter().all(f32_range)) else {
                 return Err("marqueeSize must be [width, height] of two finite numbers".into());
             };
-            let range = crate::tool_memory::style_range(style.as_deref().unwrap_or(&app.ui.tool_options.marquee_style));
+            let style_now = style.as_deref().unwrap_or(&app.ui.tool_options.marquee_style);
+            let range = crate::tool_memory::style_range(style_now);
             if ![w, h].iter().all(|n| range.contains(&(*n as f32))) {
                 return Err(format!("marqueeSize must be within {} and {} for this style", range.start(), range.end()));
             }
+            // A ratio keeps 3 decimals, as the options bar's fields do.
+            let [w, h] = if style_now == "fixedSize" { [w, h] } else { [w, h].map(craft::ui::bars::ConstraintFields::ratio) };
             Some([w as f32, h as f32])
         }
     };
@@ -925,7 +934,7 @@ impl PanelSet {
         self.apply_mask_targets(app);
         // Selection tools' options-bar mode: 0 New, 1 Add, 2 Subtract, 3 Intersect.
         if let Some(m) = self.selection_mode {
-            app.ui.selection_mode = m.min(3) as u8;
+            app.ui.set_selection_mode(m.min(3) as u8);
         }
     }
 
