@@ -846,13 +846,14 @@ fn newer(docking: &Value) -> bool {
 /// shows the default; [`snapshot`] writes a newer one back unchanged until the arrangement changes. A save from
 /// before the workspace (`panels`, `dockTabs`, `dock`, `timelineOpen`) migrates once onto the default.
 pub(crate) fn load(app: &mut PhotocraftApp, saved: &Value) {
-    Arc::make_mut(&mut app.ui.docking).replace(loaded(saved));
+    let workspace = loaded(app, saved);
+    Arc::make_mut(&mut app.ui.docking).replace(workspace);
 }
 
 /// [`load`] at launch: Brush Settings is a transient window, so a remembered workspace that holds it loads with it
 /// closed (its place kept for when it opens). A workspace switch loads it as saved.
 pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
-    let mut workspace = loaded(saved);
+    let mut workspace = loaded(app, saved);
     let transient = "brushSettings".to_owned();
     if workspace.layout().contains(&transient)
         && let Err(error) = workspace.apply(Action::close(transient), false, |panel: &String| permissions(panel))
@@ -864,7 +865,7 @@ pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
 
 /// The workspace of a saved layout, fitted to the registry. A save that predates the toolbar panel brings the toolbar's
 /// old chrome flags over once ([`migrate_toolbar`]).
-fn loaded(saved: &Value) -> Workspace {
+fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
     let default = registry::default_workspace();
     let toolbar = TOOLBAR.to_owned();
     let mut predates_toolbar = false;
@@ -883,7 +884,9 @@ fn loaded(saved: &Value) -> Workspace {
     };
     workspace.reconcile(|panel: &String| registry::registered(panel), |panel: &String| permissions(panel), &default);
     if predates_toolbar {
-        migrate_toolbar(&mut workspace, saved.get("panels"));
+        let language = crate::i18n::Lang::from_pref(&app.session.prefs().interface.language);
+        let rtl = crate::direction::for_language(language) == crate::direction::Dir::Rtl;
+        migrate_toolbar(&mut workspace, saved.get("panels"), rtl);
     }
     workspace
 }
@@ -901,10 +904,9 @@ fn end_edge_anchor(layout: &Layout<String>, skip: &String) -> Option<String> {
 }
 
 /// The toolbar of a save that predates the toolbar panel, from the chrome flags it saved in `panels`: `toolbar: false`
-/// closes it, `toolbar_double: true` makes it two tool columns wide, and a `toolbar_side` that resolves to the right
-/// of the window moves its column to the end dock's outer edge. The flags are read as plain values: no type of them is
-/// left. A flag that does not read changes nothing.
-fn migrate_toolbar(workspace: &mut Workspace, panels: Option<&Value>) {
+/// closes it and `toolbar_double: true` makes it two tool columns wide. A physical `toolbar_side` is converted to the
+/// matching logical edge for this direction. `start` stays at the leading edge. Unreadable flags keep the default.
+fn migrate_toolbar(workspace: &mut Workspace, panels: Option<&Value>, rtl: bool) {
     let Some(panels) = panels.and_then(Value::as_object) else { return };
     let toolbar = TOOLBAR.to_owned();
     let mut actions = Vec::new();
@@ -917,14 +919,13 @@ fn migrate_toolbar(workspace: &mut Workspace, panels: Option<&Value>) {
         if panels.get("toolbar_double").and_then(Value::as_bool) == Some(true) {
             actions.push(Action::set_column_steps(toolbar.clone(), 2));
         }
-        let rtl = crate::direction::is_rtl();
-        let right = match panels.get("toolbar_side").and_then(Value::as_str) {
-            Some("right") => true,
-            Some("start") => rtl,
-            Some("end") => !rtl,
+        let at_end = match panels.get("toolbar_side").and_then(Value::as_str) {
+            Some("right") => !rtl,
+            Some("left") => rtl,
+            Some("end") => true,
             _ => false,
         };
-        if right {
+        if at_end {
             let to = match end_edge_anchor(workspace.layout(), &toolbar) {
                 Some(anchor) => Target::at(anchor, DockPlacement::column(false)),
                 None => Target::new_dock(DockEdge::End),
