@@ -105,9 +105,12 @@ fn ctrl_shows_the_close_cursor_anywhere_while_an_outline_is_open() {
 #[test]
 fn ctrl_without_an_outline_keeps_the_cursor() {
     let mut h = lasso(1.0, false, false);
-    assert_ne!(badge_at(&mut h, (40.0, 50.0), Modifiers::COMMAND), CLOSE);
+    // With nothing selected, today's cursor: the arrow with the polygonal lasso icon and no badge, with Ctrl or not.
+    let plain = Some(None);
+    assert_eq!(badge_at(&mut h, (40.0, 50.0), Modifiers::NONE), plain);
+    assert_eq!(badge_at(&mut h, (40.0, 50.0), Modifiers::COMMAND), plain);
     // Near where a first vertex would be, too.
-    assert_ne!(badge_at(&mut h, (0.0, 0.0), Modifiers::NONE), CLOSE);
+    assert_eq!(badge_at(&mut h, (0.0, 0.0), Modifiers::COMMAND), plain);
 }
 
 #[test]
