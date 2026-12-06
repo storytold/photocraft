@@ -109,7 +109,10 @@ fn rotation_and_other_angle_and_scalar_controls_keep_their_values() {
     assert_eq!(control_angle(Control::StylusWheel, 25, &s), 90.0);
     assert!((control_angle(Control::InitialDirection, 25, &s) - 30.0).abs() < 1e-4);
     assert!((control_angle(Control::Direction, 25, &s) + 60.0).abs() < 1e-4);
-    assert_eq!(control_value(Control::PenTilt, 25, &s), 1.0);
+    assert_eq!(control_value(Control::PenTilt, 25, &s), 0.0);
     s.point.tilt_x = 45.0;
     assert_eq!(control_value(Control::PenTilt, 25, &s), 0.5);
+    s.point.tilt_y = 45.0;
+    s.point.tilt_x = 0.0;
+    assert_eq!(control_value(Control::PenTilt, 25, &s), 0.5, "either axis leans the pen");
 }

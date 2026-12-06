@@ -568,8 +568,9 @@ pub fn control_value(c: Control, fade_steps: u32, s: &StepInput) -> f32 {
         Control::Off | Control::InitialDirection | Control::Direction => 1.0,
         Control::Fade => 1.0 - (s.step as f32 / fade_steps.max(1) as f32).min(1.0),
         Control::PenPressure => p.pressure.clamp(0.0, 1.0),
-        // Upright pen = 1, flat pen = 0 (a mouse reports no tilt, so paints at full value).
-        Control::PenTilt => 1.0 - (p.tilt_x.hypot(p.tilt_y) / 90.0).clamp(0.0, 1.0),
+        // Upright pen = 0, flat pen = 1: the more the pen leans, the more the control gives (#16714),
+        // so a pencil's size grows with its shading side. A mouse reports no tilt and sits at 0.
+        Control::PenTilt => (p.tilt_x.hypot(p.tilt_y) / 90.0).clamp(0.0, 1.0),
         Control::StylusWheel => p.wheel.clamp(0.0, 1.0),
         Control::Rotation => (p.rotation.rem_euclid(360.0)) / 360.0,
     }
