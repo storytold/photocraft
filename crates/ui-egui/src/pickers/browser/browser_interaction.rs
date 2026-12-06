@@ -132,10 +132,10 @@ impl Painters<'_, '_> {
         for ghost in ghosts.groups {
             let GroupDragGhost { rect: ghost_rect, group_index, open, depth } = ghost;
             let Some(group) = groups.get(group_index) else { continue };
-            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("preset-group-drag", panel)));
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("preset-group-drag", panel, ui.layer_id())));
             let mut ghost_ui = egui::Ui::new(
                 ui.ctx().clone(),
-                egui::Id::new(("preset-group-drag-ui", panel)),
+                egui::Id::new(("preset-group-drag-ui", panel, ui.layer_id())),
                 egui::UiBuilder::new().layer_id(layer).max_rect(ghost_rect.expand(1.0)),
             );
             ghost_ui.set_clip_rect(app_window_clip);
@@ -147,10 +147,10 @@ impl Painters<'_, '_> {
         }
         for ghost in ghosts.nested_groups {
             let NestedGroupDragGhost { rect: ghost_rect, open, name, depth } = ghost;
-            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("preset-group-drag", panel)));
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("preset-group-drag", panel, ui.layer_id())));
             let mut ghost_ui = egui::Ui::new(
                 ui.ctx().clone(),
-                egui::Id::new(("preset-group-drag-ui", panel)),
+                egui::Id::new(("preset-group-drag-ui", panel, ui.layer_id())),
                 egui::UiBuilder::new().layer_id(layer).max_rect(ghost_rect.expand(1.0)),
             );
             ghost_ui.set_clip_rect(app_window_clip);
@@ -158,10 +158,10 @@ impl Painters<'_, '_> {
         }
         for ghost in ghosts.items {
             let ItemDragGhost { rect: ghost_rect, group_index, item_index, display_mode: ghost_mode, list_layout, selected } = ghost;
-            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("preset-drag", panel)));
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("preset-drag", panel, ui.layer_id())));
             let mut ghost_ui = egui::Ui::new(
                 ui.ctx().clone(),
-                egui::Id::new(("preset-drag-ui", panel)),
+                egui::Id::new(("preset-drag-ui", panel, ui.layer_id())),
                 egui::UiBuilder::new().layer_id(layer).max_rect(ghost_rect.expand(1.0)),
             );
             ghost_ui.set_clip_rect(app_window_clip);

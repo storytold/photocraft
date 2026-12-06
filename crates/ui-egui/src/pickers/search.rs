@@ -20,7 +20,7 @@ pub(crate) fn show_search_bar(ui: &mut egui::Ui, state: &mut PresetUi, panel: &s
         let hint = if panel == "brush-picker" { tl!("Search Brushes").to_owned() } else { format!("Search {}{}", panel[..1].to_uppercase(), &panel[1..]) };
         ui.horizontal(|ui| {
             ui.add(crate::icons::image("search", 14.0, tokens.text_faint));
-            let search_id = egui::Id::new(("picker-search", panel));
+            let search_id = search_widget_id(ui, panel);
             let focused = ui.memory(|memory| memory.has_focus(search_id));
             let hint_color = tokens.text_faint.linear_multiply(hint_opacity(focused, query.is_empty()));
             let original_style = ui.style().clone();
@@ -35,6 +35,10 @@ pub(crate) fn show_search_bar(ui: &mut egui::Ui, state: &mut PresetUi, panel: &s
             }
         });
     }
+}
+
+fn search_widget_id(ui: &egui::Ui, panel: &str) -> egui::Id {
+    egui::Id::new(("picker-search", panel, ui.layer_id()))
 }
 
 fn hint_opacity(focused: bool, empty: bool) -> f32 {
@@ -114,6 +118,26 @@ mod tests {
         assert!(focused_alpha < unfocused_alpha, "focused placeholder alpha {focused_alpha} should be below unfocused alpha {unfocused_alpha}");
         assert_eq!(super::hint_opacity(false, true), 0.65);
         assert_eq!(super::hint_opacity(true, false), 0.65);
+    }
+
+    #[test]
+    fn simultaneous_picker_surfaces_have_distinct_search_widget_ids() {
+        use egui::{Area, Id, Order, pos2};
+
+        let mut harness = Harness::builder().with_size(vec2(640.0, 360.0)).build_ui_state(
+            |ui, state: &mut PresetUi| {
+                let docked_id = super::search_widget_id(ui, "brushes");
+                Area::new(Id::new("brush-picker-search-test")).order(Order::Foreground).fixed_pos(pos2(40.0, 140.0)).show(ui.ctx(), |popup_ui| {
+                    let popup_id = super::search_widget_id(popup_ui, "brushes");
+                    assert_ne!(docked_id, popup_id, "the floating panel and right-click picker need independent widget identities");
+                    super::show_search_bar(popup_ui, state, "brushes");
+                });
+                super::show_search_bar(ui, state, "brushes");
+            },
+            PresetUi::default(),
+        );
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        harness.run_steps(3);
     }
 
     #[test]

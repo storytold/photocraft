@@ -169,9 +169,12 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut PresetUi, adapter: &mut Browse
             // Paint on a foreground layer with the full app content clip. The strip's parent
             // panel may be narrow or scroll-clipped, but the drag preview must remain visible
             // anywhere inside the PhotoCraft window.
-            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("recent-picker-drag", panel)));
-            let mut ghost_ui =
-                egui::Ui::new(ui.ctx().clone(), egui::Id::new(("recent-picker-drag-ui", panel)), egui::UiBuilder::new().layer_id(layer).max_rect(ghost));
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("recent-picker-drag", panel, ui.layer_id())));
+            let mut ghost_ui = egui::Ui::new(
+                ui.ctx().clone(),
+                egui::Id::new(("recent-picker-drag-ui", panel, ui.layer_id())),
+                egui::UiBuilder::new().layer_id(layer).max_rect(ghost),
+            );
             ghost_ui.set_clip_rect(ui.ctx().content_rect());
             ghost_ui.set_opacity(0.5);
             ghost_ui.painter().rect_filled(ghost, 0.0, tokens.card);

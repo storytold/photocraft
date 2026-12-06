@@ -332,8 +332,8 @@ pub(super) fn resolve_canonical_drop(
     };
     let candidate = hit.candidate(&source, &selection, &projection.hierarchy)?;
     let layer_id = match dragged {
-        AssetDrag::Preset { .. } => ("preset-drag", ctx.panel),
-        AssetDrag::CanonicalGroup { .. } => ("preset-group-drag", ctx.panel),
+        AssetDrag::Preset { .. } => ("preset-drag", ctx.panel, ui.layer_id()),
+        AssetDrag::CanonicalGroup { .. } => ("preset-group-drag", ctx.panel, ui.layer_id()),
     };
     paint_candidate(ui, &candidate, accent, commit.viewport.view_clip, egui::LayerId::new(egui::Order::Foreground, egui::Id::new(layer_id)));
     let released = asset_browser_take_release(ui.ctx())?;
