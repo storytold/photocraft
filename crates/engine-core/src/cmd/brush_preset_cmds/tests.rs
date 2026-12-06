@@ -82,6 +82,17 @@ fn rename_checks_names() {
 }
 
 #[test]
+fn misspelled_move_position_leaves_presets_and_groups_in_order() {
+    let mut s = with_groups();
+    let before = (*s.tools.presets).clone();
+    for (id, params) in [("brush.presets.move", json!({"name": "A1", "indx": 0})), ("brush.presets.moveGroup", json!({"group": "Alpha", "indx": 0}))] {
+        let err = s.execute(id, params).unwrap_err().to_string();
+        assert!(err.contains("unknown parameter `indx`"), "{id}: {err}");
+        assert_eq!(*s.tools.presets, before, "{id}: preset library changed");
+    }
+}
+
+#[test]
 fn bad_params_fail_without_changes() {
     let mut s = with_groups();
     let before = (*s.tools.presets).clone();
