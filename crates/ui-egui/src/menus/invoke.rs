@@ -871,10 +871,8 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
                 }
                 crate::transform_tool::begin(app, ctx)?;
             }
-            let now = ctx.input(|input| input.time);
-            if let Some(transform) = app.ui.transform.as_mut() {
-                let _ = transform.session.apply(craft::draw::ui::transform::TransformEdit::Mode(crate::transform_tool::mode_for_command(id)), now);
-            }
+            let mode = crate::transform_tool::mode_for_command(id);
+            crate::transform_tool::apply_menu_mode(app, ctx, mode);
             super::state::remember_transform_mode(app, ctx, id);
             Ok(transform_reply(app))
         })()),
