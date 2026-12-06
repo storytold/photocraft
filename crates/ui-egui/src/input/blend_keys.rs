@@ -183,14 +183,11 @@ fn set_layers_mode(app: &mut PhotocraftApp, mode: BlendMode) {
 }
 
 /// The entries of the active tool's own Mode menu, in the menu's order; Behind and Clear only where the menu offers
-/// them and the active layer takes them. In Indexed Color with the Classic gradient (#17537) only Normal and Dissolve
-/// stay, matching the Mode list's greyed rows.
+/// them and the active layer takes them.
 fn tool_entries(app: &PhotocraftApp) -> Vec<BlendKeyEntry<Item>> {
-    let indexed_gradient = app.ui.tool == Tool::Gradient && app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
     brush_mode_menu::items(app.ui.tool)
         .into_iter()
         .filter(|item| matches!(item, Item::Blend(_) | Item::Behind | Item::Clear) && brush_mode_menu::enabled(app, *item))
-        .filter(|item| !indexed_gradient || matches!(item, Item::Blend(BlendMode::Normal) | Item::Blend(BlendMode::Dissolve)))
         .map(|item| match item {
             Item::Blend(m) => crate::panels::blend_entry(item, m),
             Item::Behind => BlendKeyEntry::behind(item),
