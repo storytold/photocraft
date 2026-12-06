@@ -11,7 +11,7 @@
 use photocraft_engine::color_cmds::ColorExt;
 use std::sync::Arc;
 
-use craft::behavior::NumberCodec;
+use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
@@ -381,6 +381,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                     && let Some(allowed) = &allowed
                 {
                     options.retain(|(id, _)| allowed.contains(id));
+                }
+                if command == "type.warpText" && p.key == "style" {
+                    p = p.caption_icon(IconId::new("text_warp"));
                 }
             }
             // Find What / Change To stop at 255 characters (#18269).
