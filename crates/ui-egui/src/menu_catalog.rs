@@ -723,6 +723,7 @@ pub static CATALOG: &[(&[&str], &str, Option<&str>, &str)] = &[
     (&["View", "Show"], "Edit Pins", None, "view.show.editPins"),
     (&["View", "Show"], "---", None, "---"),
     (&["View", "Show"], "All", None, "view.show.all"),
+    (&["View", "Show"], "None", None, "view.show.none"),
     (&["View", "Show"], "Show Extras Options…", None, "view.show.showExtrasOptions"),
     (&["View"], "---", None, "---"),
     (&["View"], "Rulers", Some("Cmd+R"), "view.rulers"),
