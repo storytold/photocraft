@@ -532,7 +532,7 @@ impl BrushContext {
         });
         let r = d.radius;
         let (ro, axis_rm) = dab_axes(d, aliased, mips.is_some());
-        let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
+        let float_round = aliased && self.float_target && mips.is_none() && !b.square && d.roundness.max(0.5 / r).min(1.0) >= 1.0 && d.angle == 0.0;
         let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or(axis_rm);
         let profile = if b.erase && b.build_up && !dual && self.u8_target {
             TipProfile::eraser_build_up(rm.max(0.5), hardness)
