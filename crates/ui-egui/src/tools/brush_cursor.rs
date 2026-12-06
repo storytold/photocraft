@@ -209,7 +209,7 @@ fn read_tone(doc: &photocraft_doc::Document, shown: photocraft_geom::Rect, side:
             let shown = display.to_rgba8(&composite);
             shown.pixels.as_chunks::<4>().0.iter().filter(|&&rgba| is_light(rgba.map(|v| f32::from(v) / 255.0))).count()
         } else {
-            composite.px.into_iter().filter(|&rgba| is_light(rgba)).count()
+            composite.px.iter().filter(|&&rgba| is_light(rgba)).count()
         }
     };
     if (light as i64) * 2 > side * side { RingTone::Dark } else { RingTone::Light }
