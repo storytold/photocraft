@@ -147,13 +147,3 @@ fn escape_closes_the_flyout() {
     assert!(rows(&h).is_empty(), "Escape closes it");
     assert!(!customize_open(&h), "and opens nothing");
 }
-
-#[test]
-fn without_extra_tools_a_click_opens_customize_toolbar() {
-    let mut h = harness(&[]);
-    assert!(extra_tools(&h.state().session.prefs().toolbar).is_empty());
-    let (at, _) = button(&h, EDIT);
-    press(&mut h, at, PointerButton::Primary);
-    assert!(customize_open(&h), "the Edit Toolbar button opens Customize Toolbar");
-    assert_eq!(h.state().ui.tool, Tool::Brush, "and selects no tool");
-}

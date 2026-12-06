@@ -89,6 +89,7 @@ impl PhotocraftApp {
             cam_drag: None,
             data_set_preview: Default::default(),
             held_erase: false,
+            standard_maximized: false,
             last_stroke_end: None,
             pencil_auto_erase_chain: None,
             brush_resize: Default::default(),
@@ -185,6 +186,7 @@ impl PhotocraftApp {
             transform_preview: None,
             transform_area: None,
             transform_preparing: None,
+            held_notice: None,
             placed_box_memo: None,
             move_mods: Default::default(),
             nudge_bundle: Default::default(),
@@ -238,6 +240,7 @@ impl PhotocraftApp {
             file_dialog: None,
             tiff_remembered: Default::default(),
             brush_tip: None,
+            ring_backdrop: Default::default(),
             snap_cache: Default::default(),
             doc_queries: Default::default(),
             workspaces: Default::default(),
@@ -286,6 +289,13 @@ impl eframe::App for PhotocraftApp {
         self.close_control();
         if let Some(at_exit) = self.services.at_exit.take() {
             at_exit();
+        }
+    }
+
+    /// eframe has just put the window's state in `storage`; the desktop app takes full screen out of it (#19901).
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Some(save_window) = self.services.save_window.as_mut() {
+            save_window(storage, self.standard_maximized);
         }
     }
 
@@ -349,6 +359,10 @@ impl eframe::App for PhotocraftApp {
 impl eframe::App for Box<PhotocraftApp> {
     fn on_exit(&mut self) {
         (**self).on_exit();
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        (**self).save(storage);
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
