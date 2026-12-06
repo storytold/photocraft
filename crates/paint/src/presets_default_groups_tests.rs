@@ -5,10 +5,7 @@ use super::*;
 
 #[test]
 fn the_four_default_groups_are_named_and_ordered() {
-    assert_eq!(
-        GROUPS,
-        ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"]
-    );
+    assert_eq!(GROUPS, ["General Brushes", "Dry Media Brushes", "Wet Media Brushes", "Special Effects Brushes"]);
     let v = builtin();
     let order: Vec<&str> = v.iter().map(|p| p.group.as_str()).collect();
     let mut seen = Vec::new();
