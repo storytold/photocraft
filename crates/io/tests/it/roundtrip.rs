@@ -198,6 +198,42 @@ fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
     }
 }
 
+/// An unknown `pcVz` payload stored ahead of the marker does not hide the marker on reopen.
+#[test]
+fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
+    use photocraft_doc::*;
+    use std::sync::Arc;
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    let cache = pattern(d.pixel_format(), photocraft_geom::Rect::new(1, 1, 6, 4), 42, true);
+    let mut smart = Layer::new(
+        "Smart",
+        LayerContent::Smart(SmartObject {
+            contents_id: SmartContentsId::fresh(),
+            vector_preview: None,
+            svgz_as_vector: true,
+            source: SmartSource::Linked { path: String::new() },
+            transform: photocraft_geom::Affine::IDENTITY,
+            smart_filters: vec![],
+            cache: Some(cache),
+            psd_raw: Some(Arc::new(vec![1u8, 2, 3, 4])),
+            filters_enabled: true,
+            filter_mask: None,
+            warp: None,
+            stack_mode: None,
+            perspective: None,
+        }),
+    );
+    smart.psd_blocks = vec![(*b"PlLd", Arc::new(vec![0; 4])), (*b"pcVz", Arc::new(vec![0u8, 0, 0, 2]))];
+    d.layers.push(smart);
+    let once = roundtrip(&d);
+    let LayerContent::Smart(sm) = &once.layers.last().unwrap().content else { panic!("a smart object") };
+    assert!(sm.svgz_as_vector, "the marker written after the unknown payload is read back");
+    // A second save and reopen keeps it.
+    let twice = roundtrip(&once);
+    let LayerContent::Smart(sm) = &twice.layers.last().unwrap().content else { panic!("a smart object") };
+    assert!(sm.svgz_as_vector);
+}
+
 #[test]
 fn raster_layer_blocks_preserved() {
     let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
