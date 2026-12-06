@@ -7,7 +7,11 @@ mod context;
 mod parity;
 
 use crate::PhotocraftApp;
-use craft_wingman::{Host, Tool};
+use craft_wingman::{
+    Host, Tool,
+    arguments::{Action, action},
+    dock,
+};
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -48,27 +52,18 @@ pub(super) fn pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     if !app.wingman_open {
         return None;
     }
-    let max = (ui.available_width() * 0.65).max(1.0);
     let mut chat = std::mem::take(&mut app.wingman);
-    let panel = egui::Panel::right("wingman")
-        .resizable(true)
-        .min_size(max.min(195.0))
-        .default_size(max.min(330.0))
-        .max_size(max)
-        .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(8))
-        .show(ui, |ui| {
-            if visible_image(app) {
-                ui.checkbox(&mut app.wingman_selection_preview, crate::i18n::t("Preview selected pixels only"))
-                    .on_hover_text(crate::i18n::t("Pixels outside the selection are transparent. Sending an image still requires approval."));
-            }
-            chat.show(ui, app)
-        });
-    app.wingman = chat;
-    if panel.inner {
-        app.wingman_open = false;
-        if let Some(id) = app.wingman_launcher {
-            ui.memory_mut(|m| m.request_focus(id));
+    let fill = ui.visuals().panel_fill;
+    let closed = dock::right(ui, "wingman", 1.0, fill, app.wingman_launcher, |ui| {
+        if visible_image(app) {
+            ui.checkbox(&mut app.wingman_selection_preview, crate::i18n::t("Preview selected pixels only"))
+                .on_hover_text(crate::i18n::t("Pixels outside the selection are transparent. Sending an image still requires approval."));
         }
+        chat.show(ui, app)
+    });
+    app.wingman = chat;
+    if closed {
+        app.wingman_open = false;
     }
     // The document and its drop target use max_rect, not the cursor advanced by Panel::show.
     let bounds = ui.available_rect_before_wrap();
@@ -76,56 +71,6 @@ pub(super) fn pane(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     workspace.shrink_clip_rect(bounds);
     Some(workspace)
 }
-struct Action {
-    tool: Tool,
-    name: &'static str,
-    command: &'static str,
-    schema: Value,
-}
-
-fn action(name: &'static str, command: &'static str, section: &str, description: &str, properties: Value, required: &[&str]) -> Action {
-    let schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
-    Action { tool: Tool::new(name, description, schema.clone(), !command.is_empty()).section(section), name, command, schema }
-}
-
-fn arguments(name: &str, args: &Value) -> Result<Action, String> {
-    let action = actions().into_iter().find(|spec| spec.name == name).ok_or("Unknown Wingman tool")?;
-    let obj = args.as_object().ok_or("Expected a JSON object")?;
-    for key in action.schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        if !obj.contains_key(key) {
-            return Err(format!("Missing {key}"));
-        }
-    }
-    for (key, value) in obj {
-        let prop = action.schema["properties"].get(key).ok_or_else(|| format!("Unknown parameter {key}"))?;
-        let valid = match prop["type"].as_str() {
-            Some("object") => value.is_object() && value.to_string().len() <= 65536,
-            Some("integer") => value.is_i64() || value.is_u64(),
-            Some("number") => value.is_number(),
-            Some("string") => value.as_str().is_some_and(|s| s.len() <= 65536),
-            Some("boolean") => value.is_boolean(),
-            Some("array") => value.as_array().is_some_and(|a| {
-                a.len() >= prop["minItems"].as_u64().unwrap_or(0) as usize
-                    && a.len() <= prop["maxItems"].as_u64().unwrap_or(256) as usize
-                    && a.iter().all(|v| match prop["items"]["type"].as_str() {
-                        Some("integer") => v.is_u64(),
-                        Some("number") => v.is_number(),
-                        Some("object") => v.is_object(),
-                        _ => false,
-                    })
-            }),
-            _ => false,
-        };
-        if !valid
-            || prop["enum"].as_array().is_some_and(|values| !values.contains(value))
-            || value.as_f64().is_some_and(|v| prop["minimum"].as_f64().is_some_and(|min| v < min) || prop["maximum"].as_f64().is_some_and(|max| v > max))
-        {
-            return Err(format!("Invalid {key}: expected {prop}"));
-        }
-    }
-    Ok(action)
-}
-
 fn actions() -> Vec<Action> {
     let mut tools = vec![
         action(
@@ -433,10 +378,10 @@ impl Host for PhotocraftApp {
         context::reference(self, name)
     }
     fn tools(&self) -> Vec<Tool> {
-        actions().into_iter().map(|s| s.tool).collect()
+        actions().into_iter().map(Action::into_tool).collect()
     }
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
-        let spec = arguments(name, args)?;
+        let spec = Action::resolve(actions(), name, args)?;
         if !visible_image(self) {
             return Err("Open an image to use document tools".into());
         }
@@ -488,11 +433,11 @@ impl Host for PhotocraftApp {
             return Err("Finish the current floating selection or transform before editing".into());
         }
         if let Some(call) = wingman_geometry::parameters(name, args) {
-            return catalog::dispatch(self, spec.command, call?);
+            return catalog::dispatch(self, spec.command(), call?);
         }
         if let Some(result) = wingman_editor::run(self, name, args) {
             return result;
         }
-        catalog::dispatch(self, spec.command, args.clone())
+        catalog::dispatch(self, spec.command(), args.clone())
     }
 }
