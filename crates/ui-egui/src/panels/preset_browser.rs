@@ -42,7 +42,11 @@ use crate::state::Tool;
 pub enum PresetKey {
     Group(String),
     Item(String),
+    GradientFolder(Vec<String>),
 }
+
+#[path = "gradient_export.rs"]
+pub(super) mod gradient_export;
 
 /// What tells one preset panel from another: its key in `PresetUi`, its engine command prefix and its New button.
 #[derive(Clone, Copy, Debug)]
@@ -254,12 +258,21 @@ fn show(
         state.zoom = THUMB_RANGE.default_value();
         state
     });
-    let mut footer = PresetFooterOptions::new().new_group(!look.flat).can_delete(selected.is_some());
+    let mut gradient_selection = if panel.id == GRADIENTS.id { gradient_export::selection(presets) } else { Selection::default() };
+    let can_delete = if panel.id == GRADIENTS.id { matches!(gradient_selection.items.as_slice(), [PresetKey::Item(_)]) } else { selected.is_some() };
+    let mut footer = PresetFooterOptions::new().new_group(!look.flat).can_delete(can_delete);
     if let Some(leading) = look.leading {
         footer = footer.leading(leading);
     }
     let mut browser = PresetBrowser::new(tl!(panel.label), Bind::bound(&mut state), source);
-    if let Some(key) = selected.clone() {
+    if panel.id == GRADIENTS.id {
+        let exportable: Vec<_> = source.rows(ui.ctx(), &Env::of(ui)).iter().filter(|row| row.count != Some(0)).map(|row| row.key.clone()).collect();
+        browser = browser
+            .selection(Bind::bound(&mut gradient_selection))
+            .select(craft::ui::contract::SelectMode::Multi)
+            .select_groups(true)
+            .row_items(move |target| gradient_export::row_items(exportable.contains(target)));
+    } else if let Some(key) = selected.clone() {
         browser = browser.selection(Bind::given(Selection::single(key)));
     }
     if let Some(height) = look.room_height {
@@ -278,6 +291,9 @@ fn show(
         browser = browser.reorder(PresetReorder::items_and_groups());
     }
     let out = browser.browser_id(browser_id(panel)).default_open(DefaultOpen::First).thumb_range(THUMB_RANGE).drop_zone(zone).footer(footer).show(ui);
+    if panel.id == GRADIENTS.id {
+        presets.gradient_selection = Some(gradient_selection);
+    }
     presets.browsers.insert(panel.id.to_string(), state);
     let keys = if out.events.is_empty() { Vec::new() } else { source.rows(ui.ctx(), &Env::of(ui)).iter().map(|row| row.key.clone()).collect() };
     (out.events, keys)
@@ -427,7 +443,7 @@ pub fn gradients_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // PLAN: the current-gradient strip above the browser needs a painter component; the browser's selected row shows it.
     let (names, inputs) = gradient_inputs(app);
     let grid = app.ui.presets_ui.browsers.get(GRADIENTS.id).is_none_or(|state| state.view == PresetView::Grid);
-    let source = if grid { panel_source(inputs, gradient_diagonal_thumb) } else { panel_source(inputs, gradient_thumb) };
+    let source = gradient_source(inputs, if grid { gradient_diagonal_thumb } else { gradient_thumb });
     let zone = canvas_zone(app);
     let look = Look { cell: Some(if grid { CellShape::Square } else { CellShape::ratio(32, 18) }), ..Look::default() };
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, GRADIENTS, &source, look);
@@ -444,17 +460,72 @@ fn gradient_inputs(app: &PhotocraftApp) -> (Vec<String>, PanelInputs<Vec<Resolve
         .map(|group| Folder { name: group.name.clone(), items: group.items.iter().map(|preset| (preset.name.clone(), preset.name.clone())).collect() })
         .collect();
     let names = names_of(&folders);
-    let stops: Vec<ResolvedGradient> = groups.iter().flat_map(|group| &group.items).map(|preset| (preset.name.clone(), preset.resolve(fg, bg))).collect();
+    let stops: Vec<ResolvedGradient> =
+        groups.iter().flat_map(|group| &group.items).map(|preset| (preset.name.clone(), preset.folder.clone(), preset.resolve(fg, bg))).collect();
     (names, PanelInputs::new(&app.ui.presets_ui, GRADIENTS, folders, stops))
 }
 
 /// A gradient preset's name and its stops (offset, RGBA), resolved against the current colours.
-type ResolvedGradient = (String, Vec<(f32, [f32; 4])>);
+type ResolvedGradient = (String, Vec<String>, Vec<(f32, [f32; 4])>);
+
+fn gradient_source(
+    inputs: PanelInputs<Vec<ResolvedGradient>>,
+    thumb: ThumbFn<PanelInputs<Vec<ResolvedGradient>>, PresetKey>,
+) -> PresetSource<'static, PresetKey> {
+    let editable = |_: &PanelInputs<Vec<ResolvedGradient>>, key: &PresetKey| !matches!(key, PresetKey::GradientFolder(_));
+    PresetSource::new(
+        inputs,
+        PresetFns::new(gradient_rows).thumb(thumb).can_rename(editable).can_delete(editable).accepts(|inputs, drag, target, _| {
+            if drag.keys.len() != 1 || matches!(drag.grabbed, PresetKey::GradientFolder(_)) {
+                return false;
+            }
+            let PresetKey::Item(name) = &drag.grabbed else {
+                return !target.is_some_and(|key| matches!(key, PresetKey::GradientFolder(_)));
+            };
+            let folder_of = |item: &str| {
+                let group = inputs.folders.iter().find(|group| group.items.iter().any(|(key, _)| key == item))?;
+                let (_, path, _) = inputs.thumbs.iter().find(|(key, _, _)| key == item)?;
+                Some((group.name.as_str(), path.as_slice()))
+            };
+            let Some((group, folder)) = folder_of(name) else { return false };
+            match target {
+                Some(PresetKey::Item(other)) => {
+                    folder_of(other).is_some_and(|(other_group, other_folder)| folder == other_folder && (folder.is_empty() || group == other_group))
+                }
+                Some(PresetKey::GradientFolder(path)) => {
+                    path.split_first().is_some_and(|(other_group, other_folder)| group == other_group && folder == other_folder)
+                }
+                _ => folder.is_empty(),
+            }
+        }),
+    )
+}
+
+fn gradient_rows(inputs: &PanelInputs<Vec<ResolvedGradient>>, _: &Env) -> Vec<PresetRow<PresetKey>> {
+    let paths: std::collections::BTreeMap<_, _> = inputs.thumbs.iter().map(|(name, path, _)| (name.as_str(), path.as_slice())).collect();
+    let mut rows = Vec::new();
+    for group in inputs.order.iter().filter_map(|&at| inputs.folders.get(at)) {
+        rows.push(PresetRow::group(PresetKey::Group(group.name.clone()), group.name.clone(), 0).count(group.items.len()));
+        let mut items: Vec<_> = group.items.iter().map(|(key, name)| (paths.get(key.as_str()).copied().unwrap_or_default(), key, name)).collect();
+        items.sort_by(|(left, ..), (right, ..)| left.cmp(right));
+        let mut previous: &[String] = &[];
+        for (path, key, name) in items {
+            let shared = path.iter().zip(previous).take_while(|(left, right)| left == right).count();
+            for (index, label) in path.iter().enumerate().skip(shared) {
+                let key = std::iter::once(&group.name).chain(&path[..=index]).cloned().collect();
+                rows.push(PresetRow::group(PresetKey::GradientFolder(key), label.clone(), index + 1));
+            }
+            rows.push(PresetRow::item(PresetKey::Item(key.clone()), name.clone(), path.len() + 1));
+            previous = path;
+        }
+    }
+    rows
+}
 
 /// A gradient panel thumbnail: the preset's stops, resolved against the current colours.
 fn gradient_thumb(inputs: &PanelInputs<Vec<ResolvedGradient>>, cx: &ContentPainterCx, rect: Rect, info: ThumbInfo<'_, PresetKey>) {
     if let PresetKey::Item(name) = info.key
-        && let Some((_, stops)) = inputs.thumbs.iter().find(|(preset, _)| preset == name)
+        && let Some((_, _, stops)) = inputs.thumbs.iter().find(|(preset, _, _)| preset == name)
     {
         paint_gradient_strip(cx, rect, stops);
     }
@@ -462,7 +533,7 @@ fn gradient_thumb(inputs: &PanelInputs<Vec<ResolvedGradient>>, cx: &ContentPaint
 
 fn gradient_diagonal_thumb(inputs: &PanelInputs<Vec<ResolvedGradient>>, cx: &ContentPainterCx, rect: Rect, info: ThumbInfo<'_, PresetKey>) {
     if let PresetKey::Item(name) = info.key
-        && let Some((_, stops)) = inputs.thumbs.iter().find(|(preset, _)| preset == name)
+        && let Some((_, _, stops)) = inputs.thumbs.iter().find(|(preset, _, _)| preset == name)
     {
         paint_gradient(cx, rect, stops);
     }
@@ -1005,7 +1076,7 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                     if matches!(key, PresetKey::Group(_)) {
                         moving_folder = moved;
                     }
-                    !moved && !(moving_folder && matches!(key, PresetKey::Item(_)))
+                    !moved && !moving_folder
                 })
                 .collect();
             match &mv.key {
@@ -1013,7 +1084,7 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                     // The next folder after the landing place, in the order without the moved one.
                     let before = remaining[mv.to.min(remaining.len())..].iter().find_map(|key| match key {
                         PresetKey::Group(name) => Some(name.clone()),
-                        PresetKey::Item(_) => None,
+                        PresetKey::Item(_) | PresetKey::GradientFolder(_) => None,
                     });
                     Some(Act::MoveFolder { from: from.clone(), before })
                 }
@@ -1021,8 +1092,10 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
                     let head = &remaining[..mv.to.min(remaining.len())];
                     let folder = head.iter().rposition(|key| matches!(key, PresetKey::Group(_)))?;
                     let PresetKey::Group(group) = head[folder] else { return None };
-                    run(json!({"action": "move", "preset": key, "to": group, "index": head.len() - folder - 1}))
+                    let index = head[folder + 1..].iter().filter(|key| matches!(key, PresetKey::Item(_))).count();
+                    run(json!({"action": "move", "preset": key, "to": group, "index": index}))
                 }
+                PresetKey::GradientFolder(_) => None,
             }
         }
         _ => None,
@@ -1059,11 +1132,102 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     })
 }
 
+/// Translate the displayed offset within a gradient folder to the library's index after removing the moved item.
+fn gradient_move_params(
+    library: &[photocraft_engine::presets::Group<photocraft_engine::presets::gradients::GradientPreset>],
+    mv: &ReorderMove<PresetKey>,
+    rows: &[PresetKey],
+) -> Option<Value> {
+    let PresetKey::Item(name) = &mv.key else { return None };
+    if mv.keys.len() != 1 {
+        return None;
+    }
+    let (from, preset) = library.iter().find_map(|group| group.items.iter().find(|item| &item.name == name).map(|item| (group, item)))?;
+    let remaining: Vec<_> = rows.iter().filter(|key| !mv.keys.contains(key)).collect();
+    let at = mv.to.min(remaining.len());
+    let parent = mv.parent.as_ref().or_else(|| remaining[..at].iter().rev().copied().find(|key| matches!(key, PresetKey::Group(_))))?;
+    let (group, folder) = match parent {
+        PresetKey::Group(group) => (group, &[][..]),
+        PresetKey::GradientFolder(path) => path.split_first()?,
+        PresetKey::Item(_) => return None,
+    };
+    if preset.folder != folder || (!folder.is_empty() && &from.name != group) {
+        return None;
+    }
+    let destination = library.iter().find(|entry| &entry.name == group)?;
+    let peers: std::collections::BTreeMap<_, _> = destination
+        .items
+        .iter()
+        .filter(|item| &item.name != name)
+        .enumerate()
+        .filter(|(_, item)| item.folder == folder)
+        .map(|(index, item)| (item.name.as_str(), index))
+        .collect();
+    let index = remaining[at..].iter().find_map(|key| match key {
+        PresetKey::Item(next) => peers.get(next.as_str()).copied(),
+        _ => None,
+    });
+    let index = index.unwrap_or_else(|| peers.values().max().map_or(0, |last| last + 1));
+    Some(json!({"action": "move", "preset": name, "to": group, "index": index}))
+}
+
+#[cfg(test)]
+mod gradient_folder_move_tests {
+    use super::*;
+    use photocraft_engine::presets::{Group, gradients::GradientPreset};
+
+    #[test]
+    fn a_gradient_drop_uses_the_destination_peer_in_library_order() {
+        let item = |name: &str, folder: &str| {
+            let mut preset = GradientPreset::new(name, &["000000", "ffffff"]);
+            preset.folder = vec![folder.to_owned()];
+            preset
+        };
+        let library = vec![Group::new("Imported", vec![item("First Z", "Z"), item("First A", "A"), item("Second Z", "Z"), item("Second A", "A")])];
+        let group = |folder: &str| PresetKey::GradientFolder(vec!["Imported".into(), folder.into()]);
+        let key = |name: &str| PresetKey::Item(name.to_owned());
+        let rows = [PresetKey::Group("Imported".into()), group("A"), key("First A"), key("Second A"), group("Z"), key("First Z"), key("Second Z")];
+        let moved = key("First Z");
+        let to_end = ReorderMove::new(moved.clone(), vec![moved.clone()], 6, false).in_group(Some(group("Z")));
+        assert_eq!(gradient_move_params(&library, &to_end, &rows).unwrap()["index"], 2);
+        assert!(gradient_move_params(&library, &to_end.in_group(Some(group("A"))), &rows).is_none());
+        let moved = key("Second Z");
+        let before_first = ReorderMove::new(moved.clone(), vec![moved], 5, false).in_group(Some(group("Z")));
+        assert_eq!(gradient_move_params(&library, &before_first, &rows).unwrap()["index"], 0);
+    }
+}
+
 /// Runs `events` for `panel`, in order, and keeps the panel's selection and folder order. `rows` are the keys of the
 /// rows the browser showed, which the events' positions count in.
 fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names: &[String], rows: &[PresetKey], events: Vec<PresetEvent<PresetKey>>) {
     for event in events {
-        let selected = app.ui.presets_ui.selected.get(panel.id).cloned();
+        if panel.id == GRADIENTS.id
+            && let PresetEvent::Reorder(edit) = &event
+            && let Some(mv) = edit.value()
+            && matches!(mv.key, PresetKey::Item(_))
+        {
+            if matches!(edit.phase(), Some(craft::behavior::GesturePhase::Commit) | None)
+                && let Some(params) = gradient_move_params(&app.session.presets().gradients, mv, rows)
+            {
+                run(app, "gradient.presets.edit", params);
+            }
+            continue;
+        }
+        if panel.id == GRADIENTS.id
+            && let PresetEvent::Menu { target, command, .. } = &event
+            && command == gradient_export::COMMAND
+        {
+            gradient_export::run_context(app, target);
+            continue;
+        }
+        let selected = if panel.id == GRADIENTS.id {
+            match gradient_export::selection(&app.ui.presets_ui).items.as_slice() {
+                [PresetKey::Item(name)] => Some(name.clone()),
+                _ => None,
+            }
+        } else {
+            app.ui.presets_ui.selected.get(panel.id).cloned()
+        };
         let Some(act) = panel_act(app, panel, &event).or_else(|| act(panel, &event, rows, selected.as_deref())) else { continue };
         if let PresetEvent::Select { key: PresetKey::Item(key), .. }
         | PresetEvent::Activate { key: PresetKey::Item(key), .. }
@@ -1093,6 +1257,39 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
 /// new preset open their rename.
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value) {
     let ui = &mut app.ui.presets_ui;
+    if panel.id == GRADIENTS.id
+        && let Some(selection) = &mut ui.gradient_selection
+        && let PresetEvent::Rename { key, text, .. } = event
+    {
+        for selected in selection.items.iter_mut().chain(selection.lead.iter_mut()).chain(selection.anchor.iter_mut()) {
+            match (key, selected) {
+                (PresetKey::Item(old), PresetKey::Item(name)) | (PresetKey::Group(old), PresetKey::Group(name)) if name.as_str() == old.as_str() => {
+                    name.clone_from(text);
+                }
+                (PresetKey::Group(old), PresetKey::GradientFolder(path)) if path.first() == Some(old) => {
+                    path[0].clone_from(text);
+                }
+                _ => {}
+            }
+        }
+    }
+    if panel.id == GRADIENTS.id
+        && let Some(selection) = &mut ui.gradient_selection
+    {
+        match event {
+            PresetEvent::Delete(key @ PresetKey::Item(_)) => {
+                selection.items.retain(|item| item != key);
+                if selection.lead.as_ref() == Some(key) {
+                    selection.lead = selection.items.last().cloned();
+                }
+                if selection.anchor.as_ref() == Some(key) {
+                    selection.anchor = selection.items.first().cloned();
+                }
+            }
+            PresetEvent::Footer(PresetFooterEvent::Delete) => *selection = Selection::default(),
+            _ => {}
+        }
+    }
     match event {
         PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
             ui.selected.insert(panel.id.into(), text.clone());
@@ -1107,6 +1304,9 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         PresetEvent::Footer(PresetFooterEvent::New) => {
             let name = reply.get("name").or(reply.get("pattern")).and_then(Value::as_str).unwrap_or_default().to_string();
             ui.selected.insert(panel.id.into(), name.clone());
+            if panel.id == GRADIENTS.id {
+                ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
+            }
             if panel.rename_new {
                 PresetBrowser::request_rename(ctx, browser_id(panel), &PresetKey::Item(name));
             }
@@ -1199,7 +1399,7 @@ fn gradient_gear(ui: &mut egui::Ui, view: PresetView, selected: bool) -> Option<
 /// closes it and selects nothing. Renames, deletes and new presets run as the panel's do.
 pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: Pos2, open: &mut bool) {
     let (names, inputs) = gradient_inputs(app);
-    let source = panel_source(inputs, gradient_thumb);
+    let source = gradient_source(inputs, gradient_thumb);
     let selected = app.ui.presets_ui.selected.get(GRADIENTS.id).cloned().map(PresetKey::Item);
     let mut value = selected.clone();
     let mut state = app.ui.presets_ui.browsers.get(GRADIENT_PICKER).cloned().unwrap_or_else(|| {
@@ -1226,6 +1426,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
     if let Some(PresetKey::Item(name)) = out.picked
         && run(app, "gradient.presets.select", json!({"preset": name, "applyToLayer": false})).is_some()
     {
+        app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.clone())));
         app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name);
     }
     if !out.events.is_empty() {
@@ -1240,6 +1441,7 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
                 && let Some(name) = reply.get("name").and_then(Value::as_str)
             {
                 app.ui.presets_ui.selected.insert(GRADIENTS.id.into(), name.to_string());
+                app.ui.presets_ui.gradient_selection = Some(Selection::single(PresetKey::Item(name.to_string())));
                 PresetBrowser::request_rename(&ctx, gradient_picker_browser(), &PresetKey::Item(name.to_string()));
             }
         }
@@ -1248,7 +1450,11 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
                 PresetBrowser::request_rename(&ctx, gradient_picker_browser(), &key);
             }
         }
-        Some(GradientGear::Delete) => apply(app, &ctx, GRADIENTS, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::Delete)]),
+        Some(GradientGear::Delete) => {
+            if let Some(key) = selected {
+                apply(app, &ctx, GRADIENTS, &names, &[], vec![PresetEvent::Delete(key)]);
+            }
+        }
         Some(GradientGear::View(view)) => app.ui.presets_ui.browsers.entry(GRADIENT_PICKER.to_string()).or_default().view = view,
         Some(GradientGear::Load) => {
             let loaded = app.pick_file_bytes_filtered(&["grd"], |app, name, bytes| match crate::preset_files_ui::open(app, &name, &bytes) {

@@ -1,4 +1,4 @@
-//! Importing Photoshop preset files.
+//! Importing and exporting Photoshop preset files.
 //!
 //! - `brush.presets.importAbr` adds the presets of an `.abr` file (v1, v2, v6+) to the brush
 //!   library as one group named after the file, with the file's own folders nested inside it
@@ -8,7 +8,7 @@
 //!   TIFF, PSD…) into a sampled-tip brush preset, as Edit › Define Brush Preset does with a
 //!   selection: dark pixels paint, white and transparent ones don't (TOOL-213-12).
 //! - `gradient.presets.importGrd` adds the gradients of a `.grd` file (version 5) to the
-//!   Gradients panel as one group.
+//!   Gradients panel library under its file group, preserving nested folder paths.
 //!
 //! [`BrushSettings`]: photocraft_paint::BrushSettings
 
@@ -282,7 +282,7 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "name": name, "width": tw, "height": th }))
 }
 
-/// Brush-file import command specs.
+/// Preset-file command specs.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -315,10 +315,126 @@ pub fn specs() -> Vec<CommandSpec> {
             run: import_grd,
             journal: true,
         },
+        CommandSpec {
+            id: EXPORT_GRD,
+            label: "Export Selected Gradients…",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"path":".grd file"?, "presets":[string]? (exact gradient names), "groups":[string | [string]]? (exact top-level group names or full folder paths)} → {count, bytes, path? or data (base64 with no path)}"##,
+            enabled: always,
+            run: export_grd,
+            journal: false,
+        },
     ]
 }
 
 // ------------------------------------------------------------------ gradients (.grd)
+
+const EXPORT_GRD: &str = "gradient.presets.exportGrd";
+
+fn selected_names<'a>(p: &'a Value, key: &str) -> Result<std::collections::BTreeSet<&'a str>> {
+    let Some(value) = p.get(key) else { return Ok(Default::default()) };
+    let invalid = || bad(EXPORT_GRD, format!("`{key}` must be an array of non-empty names"));
+    value.as_array().ok_or_else(invalid)?.iter().map(|entry| gradient_selection_name(entry).ok_or_else(invalid)).collect()
+}
+
+fn gradient_selection_name(value: &Value) -> Option<&str> {
+    value.as_str().filter(|name| !name.trim().is_empty())
+}
+
+fn selected_gradient_groups(p: &Value) -> Result<std::collections::BTreeSet<Vec<&str>>> {
+    let Some(value) = p.get("groups") else { return Ok(Default::default()) };
+    let invalid = || bad(EXPORT_GRD, "`groups` must be an array of non-empty names or folder paths");
+    value
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|entry| match entry {
+            Value::String(name) if !name.trim().is_empty() => Ok(vec![name.as_str()]),
+            Value::Array(path) if !path.is_empty() => path.iter().map(|part| gradient_selection_name(part).ok_or_else(invalid)).collect(),
+            _ => Err(invalid()),
+        })
+        .collect()
+}
+
+fn export_grd(s: &mut Session, p: &Value) -> Result<Value> {
+    use crate::presets::gradients::StopColor;
+    use craft_psd::grd::{GrdColor, GrdGradient, GrdStop};
+
+    let path = match p.get("path") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(path)) if !path.trim().is_empty() => Some(path),
+        Some(_) => return Err(bad(EXPORT_GRD, "`path` must be a non-empty string")),
+    };
+    let groups = selected_gradient_groups(p)?;
+    let presets = selected_names(p, "presets")?;
+    let mut missing_groups = groups.clone();
+    let mut missing_presets = presets.clone();
+    let mut gradients = Vec::new();
+    let mut folders = Vec::new();
+    for group in &s.presets().gradients {
+        let folder = group.name.as_str();
+        missing_groups.remove(&[folder][..]);
+        for preset in &group.items {
+            let name = preset.name.as_str();
+            missing_presets.remove(name);
+            let folder_path: Vec<_> = std::iter::once(folder).chain(preset.folder.iter().map(String::as_str)).collect();
+            let mut group_selected = false;
+            // Match exact path components. Selecting a folder includes its descendants.
+            for depth in 1..=folder_path.len() {
+                let prefix = &folder_path[..depth];
+                missing_groups.remove(prefix);
+                group_selected |= groups.contains(prefix);
+            }
+            if !group_selected && !presets.contains(name) {
+                continue;
+            }
+            let stops = preset
+                .stops
+                .iter()
+                .enumerate()
+                .map(|(index, &(location, color))| {
+                    let color = match color {
+                        StopColor::Foreground => GrdColor::Foreground,
+                        StopColor::Background => GrdColor::Background,
+                        StopColor::Rgb(rgb) => GrdColor::Rgb(rgb),
+                    };
+                    GrdStop { location, midpoint: preset.color_midpoints.get(index).copied().unwrap_or(0.5), color }
+                })
+                .collect();
+            let opacity = preset
+                .opacity
+                .iter()
+                .enumerate()
+                .map(|(index, &(location, opacity))| (location, opacity, preset.opacity_midpoints.get(index).copied().unwrap_or(0.5)))
+                .collect();
+            gradients.push(GrdGradient { name: name.into(), noise: false, stops, opacity });
+            folders.push(folder_path.into_iter().map(str::to_owned).collect());
+        }
+    }
+    if let Some(path) = missing_groups.first() {
+        let label = match path.as_slice() {
+            [name] => format!("{name:?}"),
+            _ => format!("{path:?}"),
+        };
+        return Err(bad(EXPORT_GRD, format!("unknown gradient group {label}")));
+    }
+    if let Some(name) = missing_presets.first() {
+        return Err(bad(EXPORT_GRD, format!("unknown gradient preset {name:?}")));
+    }
+    if gradients.is_empty() {
+        return Err(bad(EXPORT_GRD, "select at least one gradient"));
+    }
+    let bytes = craft_psd::grd::write_with_folders(&gradients, &folders).map_err(|error| bad(EXPORT_GRD, error.to_string()))?;
+    let mut result = json!({ "count": gradients.len(), "bytes": bytes.len() });
+    if let Some(path) = path {
+        super::file_cmds::write_file(path, &bytes)?;
+        result["path"] = json!(path);
+    } else {
+        result["data"] = json!(photocraft_paint::tile::b64_encode(&bytes));
+    }
+    Ok(result)
+}
 
 fn hsb_to_rgb([h, s, v]: [f32; 3]) -> [f32; 3] {
     let h = h.rem_euclid(360.0) / 60.0;
@@ -369,6 +485,11 @@ fn stop_color(c: craft_psd::grd::GrdColor) -> crate::presets::gradients::StopCol
     }
 }
 
+fn retained_midpoints(midpoints: impl Iterator<Item = f32>) -> Vec<f32> {
+    let values: Vec<_> = midpoints.collect();
+    if values.iter().all(|&value| value == 0.5) { Vec::new() } else { values }
+}
+
 fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
     use crate::presets::{Group, gradients::GradientPreset};
     let cmd = "gradient.presets.importGrd";
@@ -378,7 +499,14 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
         None if !stem.is_empty() => stem,
         None => "Imported Gradients".to_string(),
     };
-    let grads = craft_psd::grd::parse(&bytes).map_err(|e| bad(cmd, format!("not a readable gradient file (.grd): {e}")))?;
+    let (grads, mut folders, mut warnings) = match craft_psd::grd::parse_with_folders(&bytes) {
+        Ok(file) => (file.gradients, file.folders, Vec::new()),
+        Err(_) => {
+            // A bad folder trailer should not prevent the presets from opening.
+            let gradients = craft_psd::grd::parse(&bytes).map_err(|e| bad(cmd, format!("not a readable gradient file (.grd): {e}")))?;
+            (gradients, Vec::new(), vec!["The gradient folder information could not be read. Presets were imported at the top level.".into()])
+        }
+    };
     // Same default as the group insertion below and the documented contract (#10640).
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
     let mut taken =
@@ -387,7 +515,6 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
         grads.iter().enumerate().map(|(i, g)| if g.name.trim().is_empty() { format!("Gradient {}", i + 1) } else { g.name.trim().to_string() }).collect();
     let mut reserved = taken.taken.clone();
     reserved.extend(original_names.iter().cloned());
-    let mut warnings = Vec::new();
     let mut items = Vec::new();
     let (mut noise, mut midpoints) = (0, false);
     for (i, g) in grads.iter().enumerate() {
@@ -395,14 +522,19 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
             noise += 1;
             continue;
         }
-        midpoints |= g.stops.iter().any(|st| (st.midpoint - 0.5).abs() > 0.01) || g.opacity.iter().any(|o| (o.2 - 0.5).abs() > 0.01);
-        let mut stops: Vec<(f32, _)> = g.stops.iter().map(|st| (st.location, stop_color(st.color))).collect();
-        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut opacity: Vec<(f32, f32)> = g.opacity.iter().map(|o| (o.0, o.1)).collect();
-        opacity.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if opacity.iter().all(|o| o.1 >= 1.0) {
-            opacity.clear();
-        }
+        let mut color_stops: Vec<_> = g.stops.iter().collect();
+        color_stops.sort_by(|a, b| a.location.total_cmp(&b.location));
+        let mut opacity_stops = g.opacity.clone();
+        opacity_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let color_midpoints = retained_midpoints(color_stops.iter().map(|stop| stop.midpoint));
+        let opacity_midpoints = retained_midpoints(opacity_stops.iter().map(|stop| stop.2));
+        midpoints |= !color_midpoints.is_empty() || !opacity_midpoints.is_empty();
+        let stops = color_stops.iter().map(|stop| (stop.location, stop_color(stop.color))).collect();
+        let opacity = if opacity_midpoints.is_empty() && opacity_stops.iter().all(|stop| stop.1 >= 1.0) {
+            Vec::new()
+        } else {
+            opacity_stops.into_iter().map(|(location, opacity, _)| (location, opacity)).collect()
+        };
         let name = if g.name.trim().is_empty() { format!("Gradient {}", i + 1) } else { g.name.trim().to_string() };
         let name = if taken.taken.insert(name.clone()) {
             name
@@ -413,13 +545,14 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
             taken.taken.insert(unique.clone());
             unique
         };
-        items.push(GradientPreset { name, stops, opacity });
+        let folder = folders.get_mut(i).map(std::mem::take).unwrap_or_default();
+        items.push(GradientPreset { name, folder, stops, opacity, color_midpoints, opacity_midpoints });
     }
     if noise > 0 {
         warnings.push(format!("{noise} noise gradients are not supported and were skipped"));
     }
     if midpoints {
-        warnings.push("colour and opacity midpoints other than 50 % are drawn at 50 %".to_string());
+        warnings.push("colour and opacity midpoints other than 50 % are preserved for export and drawn at 50 %".to_string());
     }
     if items.is_empty() {
         return Err(bad(cmd, "the file holds no gradients PhotoCraft can use (noise gradients only)"));
@@ -437,6 +570,10 @@ fn import_grd(s: &mut Session, p: &Value) -> Result<Value> {
     presets_changed(s);
     Ok(json!({"group": group, "imported": names, "count": names.len(), "warnings": warnings}))
 }
+
+#[cfg(test)]
+#[path = "gradient_export_grd_tests.rs"]
+mod gradient_export_grd_tests;
 
 #[cfg(test)]
 mod tests {
