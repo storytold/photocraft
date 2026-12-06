@@ -49,3 +49,15 @@ fn rgb_classic_gradient_keeps_normal_label_and_enabled_modes() {
     let multiply = rows.iter().find(|(v, _, _)| *v == Some(BlendMode::Multiply)).expect("Multiply");
     assert!(multiply.2, "RGB keeps Multiply enabled");
 }
+
+/// The blend-mode shortcut does not select a greyed entry (Multiply) in Indexed Color, and still does in RGB.
+#[test]
+fn blend_shortcut_skips_greyed_modes_in_indexed_color() {
+    use craft::ui::patterns::blend_keys::BlendShortcut;
+    use craft::ui::runtime::commands::CommandRef;
+    for (indexed, expected) in [(true, BlendMode::Normal), (false, BlendMode::Multiply)] {
+        let mut app = app(indexed);
+        crate::input::blend_keys::fired(&mut app, &crate::input::blend_keys::test_fired(CommandRef::from(BlendShortcut::Multiply)));
+        assert_eq!(app.ui.tool_options.gradient_blend_mode, expected, "indexed: {indexed}");
+    }
+}
