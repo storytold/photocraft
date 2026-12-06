@@ -85,6 +85,24 @@ fn the_suggested_name_is_the_tip_the_size_and_a_free_number() {
 }
 
 #[test]
+fn opening_it_again_after_a_save_keeps_the_tip_and_takes_the_next_number() {
+    // #20457: OK makes the new preset the current brush; the next suggestion is still the tip's
+    // name and size with another number, not the saved name with a size and number appended.
+    let mut h = harness();
+    open(&mut h);
+    let first = name_field(&h);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.tools.current_preset.as_deref(), Some(first.as_str()), "the saved preset is the current brush");
+    open_for(&mut h, None);
+    let second = name_field(&h);
+    let (first_words, second_words): (Vec<&str>, Vec<&str>) = (first.split(' ').collect(), second.split(' ').collect());
+    assert_eq!(second_words.len(), first_words.len(), "the name does not grow: {first:?} then {second:?}");
+    assert_eq!(second_words[..second_words.len() - 1], first_words[..first_words.len() - 1], "same tip and size");
+    assert_ne!(second, first, "a free number, not the saved one");
+}
+
+#[test]
 fn the_size_in_the_name_is_the_shown_brush_s() {
     // The Brush Settings panel opens the dialog with its own copy of the brush, which can be ahead
     // of the tool's by a frame. The name takes the copy's size, the number under the thumbnail and
