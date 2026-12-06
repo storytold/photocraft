@@ -312,9 +312,13 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let sel = doc.selection.clone();
             let table = paint_color_table(doc, p);
             let canvas = doc.bounds();
+            let mode = doc.mode;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
             let mut brush = brush;
+            if cmd == "paint.stroke" && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels {
+                threshold_indexed_bitmap(mode, &mut brush);
+            }
             if let Some(c) = bitmap_fg {
                 brush.color = c;
             }
@@ -821,10 +825,14 @@ impl LiveStroke {
         let table = paint_color_table(&doc, p);
         let is_bitmap_pixels = doc.mode == photocraft_color::ColorMode::Bitmap && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels;
         let canvas = doc.bounds();
+        let mode = doc.mode;
         let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
         let bg = crate::color_cmds::swatch_in_doc(s, s.tools.background);
         let bg_inks = s.tools.picked_role_cmyk(1);
+        if !pencil && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels {
+            threshold_indexed_bitmap(mode, &mut brush);
+        }
         let bitmap_fg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, fg));
         let bitmap_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, bg));
         let bitmap_raw_bg = is_bitmap_pixels.then(|| bitmap_threshold_color(s, s.tools.background));
@@ -1769,6 +1777,25 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Indexed Color and Bitmap paint with a 50 % opacity threshold: at or above, full paint with a hard
+/// tip (flow and softness ignored); below, nothing. Dissolve keeps scattering by opacity and hardness (#17602).
+fn threshold_indexed_bitmap(mode: photocraft_color::ColorMode, brush: &mut BrushSettings) {
+    if !matches!(mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap) {
+        return;
+    }
+    if brush.mode == photocraft_color::BlendMode::Dissolve || brush.erase {
+        return;
+    }
+    if brush.opacity < 0.5 {
+        brush.opacity = 0.0;
+        brush.flow = 0.0;
+    } else {
+        brush.opacity = 1.0;
+        brush.flow = 1.0;
+    }
+    brush.hardness = 1.0;
+}
+
 /// Threshold an RGB brush colour to pure black or pure white for a Bitmap document (#17601):
 /// converts from the session's RGB working space to its Gray working space (relative colorimetric
 /// with black point compensation), returning black when K >= 50 % and white otherwise.
@@ -1943,6 +1970,10 @@ mod define_brush_size_limit_tests;
 
 #[cfg(test)]
 mod define_brush_mask_target_tests;
+
+#[cfg(test)]
+#[path = "brush_indexed_threshold_opacity_tests.rs"]
+mod brush_indexed_threshold_opacity_tests;
 
 #[cfg(test)]
 mod preset_tool_options_tests {
