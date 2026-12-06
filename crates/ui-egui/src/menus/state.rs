@@ -37,6 +37,9 @@ pub(super) fn undo_menu_label(app: &PhotocraftApp) -> Option<&'static str> {
     if let Some(label) = crate::actions::library::edit_undo_label(app) {
         return Some(label);
     }
+    if let Some(label) = crate::type_tool::insertion_style::plain_paste_undo_label(app) {
+        return Some(label);
+    }
     match app.session.active()?.history.undo_label()? {
         "Master Opacity Change" => Some("Undo Master Opacity Change"),
         _ => None,
@@ -96,6 +99,9 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         return enabled;
     }
     // The view command wrapper otherwise uses the engine's document-level availability.
+    if id == crate::type_tool::insertion_style::PASTE_PLAIN {
+        return crate::type_tool::insertion_style::plain_paste_enabled(app);
+    }
     if id == "type.pasteLoremIpsum" {
         return app.ui.text_edit.is_some() && app.session.is_enabled(id);
     }

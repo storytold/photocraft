@@ -305,6 +305,7 @@ edit.copy
 edit.copyMerged
 edit.paste
 file.newFromClipboard
+edit.pasteSpecial.pasteWithoutFormatting
 edit.pasteSpecial.pasteInPlace
 layer.new.layerViaCopy
 layer.new.layerViaCut

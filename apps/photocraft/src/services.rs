@@ -588,6 +588,7 @@ pub fn native(
     wake: craft::dialogs::Wake,
     settings: (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport),
 ) -> Services {
+    let text_wake = wake.clone();
     let (files, file_panels) = craft::dialogs::service::FileService::new(wake);
     let clip: Rc<RefCell<Option<arboard::Clipboard>>> = Rc::default();
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
@@ -671,6 +672,29 @@ pub fn native(
                     },
                     |cb| clipboard_text(cb.get_text()),
                 )
+            })
+        }),
+        clipboard_get_text: Some({
+            let clip = clip.clone();
+            Box::new(move || {
+                let mut slot = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
+                let cb = match slot.as_mut() {
+                    Some(c) => c,
+                    None => slot.insert(arboard::Clipboard::new().map_err(|e| e.to_string())?),
+                };
+                clipboard_text(cb.get_text())
+            })
+        }),
+        clipboard_has_text: Some({
+            use craft::platform::clipboard::{ClipboardProbe, SystemClipboard, TEXT};
+            // Availability checks use format metadata on a worker; only an explicit paste reads text.
+            let probe = RefCell::new(None::<ClipboardProbe>);
+            Box::new(move |wanted| {
+                let Ok(mut slot) = probe.try_borrow_mut() else { return false };
+                if wanted && slot.is_none() {
+                    *slot = ClipboardProbe::start(Box::new(|| Box::new(SystemClipboard::new())), vec![TEXT], text_wake.clone());
+                }
+                slot.as_mut().and_then(|probe| probe.pasteable(wanted)).unwrap_or(false)
             })
         }),
         clipboard_get_svg: Some({

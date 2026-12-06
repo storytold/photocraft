@@ -2135,9 +2135,11 @@ name = "craft-platform"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=a7fb3c3cd8e88628bf9edaf9ec07fb38c66b210e#a7fb3c3cd8e88628bf9edaf9ec07fb38c66b210e"
 dependencies = [
+ "arboard",
  "async-channel",
  "async-io",
  "async-process",
+ "clipboard-win",
  "craft-appkit",
  "craft-atomic",
  "craft-docpath",
@@ -2150,6 +2152,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
  "rfd",
  "serde",
  "serde_json",
@@ -2158,6 +2161,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "windows 0.62.2",
+ "wl-clipboard-rs",
  "x11rb",
  "xcap",
  "zbus",

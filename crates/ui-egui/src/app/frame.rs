@@ -167,7 +167,7 @@ impl PhotocraftApp {
         // A software adapter or CPU mode chosen at startup is every document's reason.
         crate::render_path::frame(self);
         // Every frame that started its stage record closes it, whichever way `ui_body` returns.
-        self.ui_body(ui);
+        type_tool::insertion_style::with_plain_paste_availability(self, |app| app.ui_body(ui));
         // What an injected step changed is the target of the rest of its request: only a change
         // between passes withdraws queued input (`withdraw_stale_input`).
         #[cfg(not(target_arch = "wasm32"))]

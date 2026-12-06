@@ -19,7 +19,7 @@ mod defaults;
 mod editing;
 mod fonts;
 mod host;
-mod insertion_style;
+pub(crate) mod insertion_style;
 mod layout;
 mod options_bar;
 mod panel;

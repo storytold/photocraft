@@ -244,6 +244,7 @@ pub const TYPE_MASK_EDIT_MENU: &[Row] = &[
     Some(("Cut", "edit.cut")),
     Some(("Copy", "edit.copy")),
     Some(("Paste", "edit.paste")),
+    Some(("Paste without Formatting", "edit.pasteSpecial.pasteWithoutFormatting")),
     Some(("Select All", "select.all")),
     None,
     Some(("Check Spelling…", "edit.checkSpelling")),

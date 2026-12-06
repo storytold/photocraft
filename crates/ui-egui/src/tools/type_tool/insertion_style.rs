@@ -191,3 +191,131 @@ pub(super) fn replace(app: &mut PhotocraftApp, start: usize, end: usize, text: &
     });
     true
 }
+
+/// The explicit plain-paste action uses the editor's range and the engine's normal insertion rule.
+pub(crate) const PASTE_PLAIN: &str = "edit.pasteSpecial.pasteWithoutFormatting";
+
+fn availability_key() -> egui::Id {
+    egui::Id::unique("plain-paste-availability")
+}
+
+/// One UI body's menu sizing and rendering share the fallback clipboard's availability. Menu sizing
+/// registers enabled rows for navigation, so it must not substitute a different disabled state.
+pub(crate) fn with_plain_paste_availability<R>(app: &mut PhotocraftApp, body: impl FnOnce(&mut PhotocraftApp) -> R) -> R {
+    struct Restore {
+        ctx: egui::Context,
+        previous: Option<bool>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            self.ctx.data_mut(|data| match self.previous {
+                Some(value) => {
+                    data.insert_temp(availability_key(), value);
+                }
+                None => data.remove::<bool>(availability_key()),
+            });
+        }
+    }
+    if app.services.clipboard_has_text.is_some()
+        || craft::ui::runtime::measure::active(app.ctx())
+        || app.ctx().data(|data| data.get_temp::<bool>(availability_key())).is_some()
+    {
+        return body(app);
+    }
+    let available = app.ui.text_edit.is_some() && craft::ui::runtime::commands::ClipboardHandle::of(app.ctx()).has(&["text/plain"]);
+    let ctx = app.ctx().clone();
+    let previous = ctx.data_mut(|data| {
+        let previous = data.get_temp::<bool>(availability_key());
+        data.insert_temp(availability_key(), available);
+        previous
+    });
+    let _restore = Restore { ctx, previous };
+    body(app)
+}
+
+#[derive(Clone)]
+struct PlainPasteLabel {
+    document: u64,
+    revision: u64,
+    layer: u64,
+    session: String,
+}
+
+pub(crate) fn plain_paste_enabled(app: &PhotocraftApp) -> bool {
+    use craft::ui::runtime::commands::ClipboardHandle;
+    let editing = app.ui.text_edit.is_some();
+    if let Some(has_text) = &app.services.clipboard_has_text {
+        has_text(editing) && editing
+    } else {
+        editing
+            && app
+                .ctx()
+                .data(|data| data.get_temp::<bool>(availability_key()))
+                .unwrap_or_else(|| !craft::ui::runtime::measure::active(app.ctx()) && ClipboardHandle::of(app.ctx()).has(&["text/plain"]))
+    }
+}
+
+pub(crate) fn plain_paste(app: &mut PhotocraftApp) -> Result<serde_json::Value, String> {
+    use craft::ui::runtime::commands::ClipboardHandle;
+    let ed = app.ui.text_edit.clone().ok_or("no text is being edited")?;
+    let text = match app.services.clipboard_get_text.as_mut() {
+        Some(read) => read()?,
+        None => ClipboardHandle::of(app.ctx()).read_text().map_err(|error| error.to_string())?,
+    }
+    .filter(|text| !text.is_empty())
+    .ok_or("the clipboard holds no text")?;
+    let pending = pending(app).cloned();
+    crate::type_transform::finish(app);
+    // Finishing this edit's box may advance its revision, but cannot transfer a typing style to another caret.
+    let pending = pending.and_then(|mut p| {
+        let st = app.session.active()?;
+        let edit = app.ui.text_edit.as_ref()?;
+        if st.doc.id.0 != p.document || edit.layer != p.layer || edit.session != p.session || edit.caret != edit.anchor || edit.caret != p.caret {
+            return None;
+        }
+        p.revision = st.revision;
+        Some(p)
+    });
+    let start = ed.caret.min(ed.anchor);
+    let mut params = json!({"layer": ed.layer, "start": start, "end": ed.caret.max(ed.anchor), "text": text, "coalesce": ed.session});
+    if let Some(p) = &pending {
+        let mut run = json!({"start": start, "end": start.saturating_add(stored_chars(&text)),
+            "font": p.style.font_family, "weight": p.style.weight, "italic": p.style.italic, "size": p.style.size_pt,
+            "baselineShift": p.style.baseline_shift_pt});
+        run["variations"] = p.style.variations.iter().map(|v| (v.axis.clone(), json!(v.value))).collect::<serde_json::Map<_, _>>().into();
+        if let Some(face) = &p.style.postscript_name {
+            run["postscriptName"] = json!(face);
+        }
+        params["runs"] = json!([run]);
+    }
+    let reply = app.run(PASTE_PLAIN, params)?;
+    if let Some(caret) = reply["caret"].as_u64().and_then(|n| usize::try_from(n).ok())
+        && let Some(edit) = app.ui.text_edit.as_mut()
+    {
+        edit.caret = caret;
+        edit.anchor = caret;
+    }
+    app.ui.type_insertion_style = pending.and_then(|mut p| {
+        p.caret = app.ui.text_edit.as_ref()?.caret;
+        p.revision = app.session.active()?.revision;
+        Some(p)
+    });
+    if let Some(st) = app.session.active() {
+        let label = PlainPasteLabel { document: st.doc.id.0, revision: st.revision, layer: ed.layer, session: ed.session };
+        app.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(PASTE_PLAIN), label));
+    }
+    super::focus_editor(app.ctx());
+    Ok(reply)
+}
+
+pub(crate) fn plain_paste_undo_label(app: &PhotocraftApp) -> Option<&'static str> {
+    let ed = app.ui.text_edit.as_ref()?;
+    let st = app.session.active()?;
+    let label = app.ctx().data(|data| data.get_temp::<PlainPasteLabel>(egui::Id::unique(PASTE_PLAIN)))?;
+    (label.document == st.doc.id.0 && label.revision == st.revision && label.layer == ed.layer && label.session == ed.session)
+        .then_some("Undo Paste Text with no Formatting")
+}
+
+#[cfg(test)]
+#[path = "paste_without_formatting_tests.rs"]
+mod paste_without_formatting_tests;
