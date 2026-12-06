@@ -137,3 +137,20 @@ fn pixel_layer_and_no_document_keep_none_disabled() {
     s.execute("layer.new.layer", json!({})).unwrap();
     assert!(!s.is_enabled(NONE), "pixel layer");
 }
+
+/// A saved action with a Stack Mode None step keeps playing on a smart object that has no stack mode, although the menu
+/// item is greyed there.
+#[test]
+fn a_recorded_none_step_plays_on_a_smart_object_without_a_stack_mode() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    let (mut s, id) = one_layer_smart();
+    assert_eq!(stack_mode_of(&s, id), None);
+    s.actions_mut()
+        .list
+        .push(Action::new("None", vec![ActionStep::new(NONE, json!({})), ActionStep::new("layer.new.layer", json!({"name": "After"}))]))
+        .unwrap();
+    let played = s.execute("actions.play", json!({"action": 0})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(played["ran"], 2, "{played}");
+    assert!(s.active().unwrap().doc.walk().iter().any(|(_, _, l)| l.name == "After"), "the step after it ran");
+}

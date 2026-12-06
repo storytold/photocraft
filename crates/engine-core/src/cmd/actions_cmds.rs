@@ -648,11 +648,19 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
 /// A step Photoshop plays as a silent no-op although its menu item is greyed: Deselect with an
 /// open document and nothing selected (actions often start with it to clear any selection, #6744),
 /// and an Arrange that can't move the layer, such as Bring to Front on a new adjustment layer that
-/// is already on top (#8453). The CLI's `run` and `batch` scripts skip these too (#8802).
+/// is already on top (#8453), and Stack Mode ▸ None on a smart object without a stack mode (#18291). The CLI's `run` and `batch` scripts skip these too (#8802).
 pub fn noop_step(s: &Session, id: &str, params: &Value) -> bool {
     let Some(d) = s.active() else { return false };
     let dir = match id {
         "select.deselect" => return d.doc.selection.is_none(),
+        // Stack Mode ▸ None on a smart object that has no stack mode: #18291 greys the menu item, but a saved action
+        // that has the step still plays on, as it did before.
+        "layer.smartObjects.stackMode.none" => {
+            return crate::commands::layer_param(s, params)
+                .ok()
+                .and_then(|layer| d.doc.layer(layer))
+                .is_some_and(|l| matches!(&l.content, photocraft_doc::LayerContent::Smart(sm) if sm.stack_mode.is_none()));
+        }
         "layer.arrange.bringForward" | "layer.arrange.bringToFront" => 1,
         "layer.arrange.sendBackward" | "layer.arrange.sendToBack" => -1,
         _ => return false,
