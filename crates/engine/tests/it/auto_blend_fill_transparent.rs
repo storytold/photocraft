@@ -112,3 +112,39 @@ fn a_wrong_type_is_an_error_and_changes_nothing() {
     assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
     assert_eq!(s.active().unwrap().history.past_len(), steps);
 }
+
+/// Two layers whose alpha is just under 1 (it rounds to fully opaque in the 8-bit selection).
+fn nearly_opaque_pair() -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 64, "height": 48, "depth": 32, "background": "transparent"})).unwrap();
+    let mut ids = Vec::new();
+    for (name, x0, x1) in [("Left", 0, 40), ("Right", 24, 64)] {
+        s.execute("layer.new.layer", json!({"name": name})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("scene", |doc, _| {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(x0, 0, x1, 48), &[0.5, 0.4, 0.3, 0.9999]);
+            Ok(())
+        })
+        .unwrap();
+        ids.push(id.0);
+    }
+    s.execute("layer.select", json!({"layers": ids})).unwrap();
+    s
+}
+
+#[test]
+fn alpha_that_rounds_to_opaque_adds_no_selection_and_no_error() {
+    let mut s = nearly_opaque_pair();
+    let before = labels(&s).len();
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama", "seamlessTones": false, "contentAwareFill": true})).unwrap();
+    assert_eq!(labels(&s)[before..], ["Auto-Blend Layers", "Stamp Layers", "Trim"]);
+}
+
+#[test]
+fn the_fill_state_is_named_when_history_is_full() {
+    let (mut s, ..) = pair(20);
+    let st = s.active_mut().unwrap();
+    st.history.max_states = st.history.past_len();
+    s.execute("edit.autoBlendLayers", json!({"method": "panorama", "seamlessTones": false, "contentAwareFill": true})).unwrap();
+    assert_eq!(labels(&s).last().map(String::as_str), Some("Fill"));
+}

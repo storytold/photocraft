@@ -506,13 +506,24 @@ fn fill_transparent_areas(s: &mut Session, ids: &[LayerId]) -> Result<LayerId> {
         let fmt = surf.format();
         // A pixel the layer does not hold is transparent, so a layer short of the canvas counts too.
         let held = surf.content_bounds();
-        held.intersect(&bounds) != bounds || surf.read_region(bounds).chunks(fmt.channels()).any(|px| to_rgba(&fmt, px)[3] < 1.0)
+        // Load Selection stores the coverage as 8 bits, so an alpha that rounds to 255 selects
+        // nothing; count only what the selection will hold, or the fill finds it empty.
+        held.intersect(&bounds) != bounds || surf.read_region(bounds).chunks(fmt.channels()).any(|px| to_rgba(&fmt, px)[3] < 1.0 - 0.5 / 255.0)
     });
     if transparent {
         s.execute("select.loadSelection", json!({"channel": "transparency", "layer": merged.0, "invert": true}))?;
-        let steps = s.active().ok_or(EngineError::NoDocument)?.history.past_len();
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        if st.doc.selection.as_ref().is_none_or(|m| m.content_bounds().is_empty()) {
+            return Ok(merged);
+        }
+        // The current state's id changes when the fill adds a state, even at `max_states`,
+        // where the oldest state drops out and the count of past states stays the same.
+        let current = |s: &Session| s.active().and_then(|st| st.history.row_id(st.history.past_len()));
+        let before = current(s);
         s.execute("edit.contentAwareFill", json!({"layer": merged.0}))?;
-        if let Some(st) = s.active_mut().filter(|st| st.history.past_len() > steps) {
+        if current(s) != before
+            && let Some(st) = s.active_mut()
+        {
             st.history.set_current_label("Fill");
         }
     }
