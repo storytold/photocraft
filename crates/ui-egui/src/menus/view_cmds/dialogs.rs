@@ -1264,6 +1264,21 @@ pub(crate) fn batch_check(app: &mut PhotocraftApp, result: &ParamResult) -> Resu
     Err(Label::from(message))
 }
 
+/// Layer Comps to Files' OK (#13953): an empty Destination or one that does not exist shows its alert and keeps the
+/// dialog open with its values; nothing is written.
+pub(crate) fn comps_destination_check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let dir = result.fields.text("dir").unwrap_or_default();
+    let message = if dir.trim().is_empty() {
+        tl!("Please specify destination.")
+    } else if cfg!(not(target_arch = "wasm32")) && matches!(std::path::Path::new(dir.trim()).try_exists(), Ok(false)) {
+        tl!("Destination does not exist.")
+    } else {
+        return Ok(());
+    };
+    crate::dialogs::alerts::alert(app, message);
+    Err(Label::from(message))
+}
+
 /// File › Export › Data Sets as Files (#13767).
 pub(crate) const DATA_SETS: &str = "file.export.dataSetsAsFiles";
 

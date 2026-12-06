@@ -467,7 +467,7 @@ fn list(s: &mut Session) -> Result<Value> {
 /// other formats; both go through [`sanitize`]. TIFF is written as `.tif` and JPEG as `.jpg`.
 fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "file.export.layerCompsToFiles";
-    let dir = str_param(p, "dir", cmd).or_else(|_| str_param(p, "output", cmd))?.to_string();
+    let dir = destination(p)?;
     let format = p.get("format").and_then(Value::as_str).unwrap_or("png").trim_start_matches('.').to_ascii_lowercase();
     // The dialog's File Type list (#13947): `png8` and `png24` are PNG files written as indexed or truecolour.
     let (ext, png_kind) = match format.as_str() {
@@ -521,6 +521,18 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         apply(s, id, "Apply Layer Comp")?;
     }
     Ok(json!({"files": files}))
+}
+
+/// The folder Layer Comps to Files writes to (#13953): `dir` (or `output`), which must be given and exist. The folder is
+/// not created, and the checks come before anything is written.
+fn destination(p: &Value) -> Result<String> {
+    let nonblank = |key| p.get(key).and_then(Value::as_str).filter(|path| !path.trim().is_empty());
+    let dir = nonblank("dir").or_else(|| nonblank("output")).ok_or_else(|| EngineError::Other("Please specify destination.".into()))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(std::path::Path::new(dir).try_exists(), Ok(false)) {
+        return Err(EngineError::Other(format!("Destination does not exist: {dir}")));
+    }
+    Ok(dir.to_string())
 }
 
 /// How a PNG file of Layer Comps to Files is written.
@@ -635,7 +647,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder,"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"selectedOnly":bool=false (without comps, only the last applied comp; the dialog sends the comp selected in the Layer Comps panel as comps),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"selectedOnly":bool=false (without comps, only the last applied comp; the dialog sends the comp selected in the Layer Comps panel as comps),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),
@@ -661,3 +673,7 @@ mod layer_comps_to_files_tiff_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_types_tests.rs"]
 mod layer_comps_to_files_types_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_destination_tests.rs"]
+mod layer_comps_to_files_destination_tests;
