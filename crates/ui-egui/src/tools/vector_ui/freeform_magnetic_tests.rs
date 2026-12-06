@@ -913,10 +913,7 @@ fn enter_after_an_alt_click_ends_at_the_clicked_point_not_the_old_live_end() {
     finish(&mut app);
     let points = anchors(&app);
     let Some(end) = points.last().copied() else { panic!("the trace commits a path: {points:?}") };
-    assert!(
-        (end[1] - 92.0).abs() < 2.0,
-        "the path ends at the clicked point, not at the edge point the walk found before it: {points:?}"
-    );
+    assert!((end[1] - 92.0).abs() < 2.0, "the path ends at the clicked point, not at the edge point the walk found before it: {points:?}");
 }
 
 /// A retract under a standing pointer, ended by Enter: the trace's live end must go back with the
