@@ -336,7 +336,11 @@ impl DabTool {
                 // The layer's pixels or its layer mask: there a Grayscale surface takes the
                 // reference's single-channel response (#13034). An alpha channel, the Quick Mask
                 // and a filter mask weren't measured.
-                let single = matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask);
+                // An explicit colour-channel target (`color`/`colors`) is reported as Pixels but keeps
+                // the colour path.
+                let colour_target = p.get("target").and_then(|t| t.get("color").or_else(|| t.get("colors"))).is_some();
+                let single =
+                    !colour_target && matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask);
                 (Self::Sponge { saturate, vibrance: flag(p, "vibrance", true), flow: stroke.brush.flow, single }, "Sponge Tool")
             }
             "paint.blur" | "paint.sharpen" => {

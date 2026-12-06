@@ -205,3 +205,23 @@ fn single_channel_response_is_monotone_bounded_and_moves_the_right_way() {
     assert_eq!(sponge_single_channel(0.0, 0.5, true), 0.0);
     assert_eq!(sponge_single_channel(1.0, 0.5, true), 1.0);
 }
+
+#[test]
+fn sponge_on_an_explicit_colour_channel_keeps_the_grey_where_pixels_change() {
+    // Same stroke, Vibrance on, Flow 50 %: the pixels target takes the single-channel response, an
+    // explicit colour-channel target keeps the colour path and leaves the grey alone.
+    let on_layer = |extra: Value| -> f32 {
+        let mut s = doc("gray", 8);
+        let mut p = json!({"points": [[SIDE / 2, SIDE / 2]], "size": 40, "hardness": 100, "flow": 50});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.execute("paint.sponge", p).unwrap();
+        let d = s.active().unwrap();
+        d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(SIDE / 2, SIDE / 2)[0] * 255.0
+    };
+    let pixels = on_layer(json!({}));
+    assert!(pixels > f32::from(GREYS[0]) + 5.0, "pixels target changed the grey: {pixels}");
+    for target in [json!({"colors": [0]}), json!({"color": 0})] {
+        let got = on_layer(json!({"target": target}));
+        assert!((got - f32::from(GREYS[0])).abs() <= 0.51, "colour target {target} moved the grey to {got}");
+    }
+}
