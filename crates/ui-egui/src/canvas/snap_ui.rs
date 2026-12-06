@@ -121,10 +121,15 @@ fn moving_set_for(app: &PhotocraftApp, moving_pixels: Option<bool>) -> Vec<Layer
 /// no box comes back for them. Which content kinds a single non-group layer may be is not measured
 /// beyond the pixel layer of the issue's table, so the gate stays on the layer count.
 fn start_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
+    start_target(app, app.canvas_tools.mover.dragged_box()?.0)
+}
+
+/// `rect`, the box a Move-tool drag started from, when it is a target: the Move tool itself drags one layer that is
+/// not a group, with no transform box open. A locked drag's kept lines take the same rule (#19855).
+fn start_target(app: &PhotocraftApp, rect: [f64; 4]) -> Option<[f64; 4]> {
     if app.ui.tool != Tool::Move || app.ui.transform.is_some() {
         return None;
     }
-    let (rect, _) = app.canvas_tools.mover.dragged_box()?;
     let st = app.session.active()?;
     let moved = move_targets(&st.doc, st.selected_layers());
     let one_layer = matches!(moved.as_slice(), [only] if st.doc.layer(*only).is_some_and(|l| !l.is_group()));
@@ -293,18 +298,39 @@ pub(crate) fn move_snap_targets(app: &PhotocraftApp, idx: usize, mut options: Sn
     targets_with_options(app, idx, &exclude, options, equal_gaps)
 }
 
+/// [`move_snap_targets`] with the drag's start box `start` given by the caller: inside the tool pass the Move tool is
+/// out of `app` and [`start_box`] cannot read it (#19855). `start` joins the targets only where [`start_box`] would
+/// give it, so the kept lines match the live drag's.
+pub(crate) fn move_snap_targets_from(
+    app: &PhotocraftApp,
+    idx: usize,
+    mut options: SnapOptions,
+    moving_pixels: bool,
+    start: Option<[f64; 4]>,
+) -> Arc<SnapTargets> {
+    options.selection = !selection_moves(app, moving_pixels);
+    let exclude = moving_set_for(app, Some(moving_pixels));
+    let start = start.filter(|_| app.session.active_index() == Some(idx)).and_then(|rect| start_target(app, rect));
+    let equal_gaps = pulls_to_equal_gaps(app, &options, Some(moving_pixels));
+    targets_from(app, idx, &exclude, options, start, equal_gaps)
+}
+
 /// Build or reuse the snap targets for a document revision, options, grid and excluded layers. The
 /// same `Arc` comes back while those stay, plus a live drag's start box and whether a moved box snaps to equal spacing.
 fn targets_with_options(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions, equal_gaps: bool) -> Arc<SnapTargets> {
+    let start = if app.session.active_index() == Some(idx) { start_box(app) } else { None };
+    targets_from(app, idx, exclude, options, start, equal_gaps)
+}
+
+/// [`targets_with_options`] with the start box `start`.
+fn targets_from(app: &PhotocraftApp, idx: usize, exclude: &[LayerId], options: SnapOptions, start: Option<[f64; 4]>, equal_gaps: bool) -> Arc<SnapTargets> {
     let Some(st) = app.session.documents().get(idx) else { return Arc::new(SnapTargets::new()) };
     let grid = grid(app, st);
     let fonts = options.layers.then(|| {
         let generation = photocraft_text::fonts::shared_generation();
         (generation, generation != 0 && photocraft_text::try_shared().is_some())
     });
-    let active = app.session.active_index() == Some(idx);
-    let start = if active { start_box(app) } else { None };
-    let slices = active && snaps_to_slices(app);
+    let slices = app.session.active_index() == Some(idx) && snaps_to_slices(app);
     let key = Key {
         doc: st.doc.id,
         revision: st.revision,
