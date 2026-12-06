@@ -979,6 +979,10 @@ mod selection_duplicate_history_tests;
 mod magic_wand_cursor_tests;
 
 #[cfg(test)]
+#[path = "selection_ctrl_move_cursor_tests.rs"]
+mod selection_ctrl_move_cursor_tests;
+
+#[cfg(test)]
 mod tests {
     use egui::Modifiers;
 
