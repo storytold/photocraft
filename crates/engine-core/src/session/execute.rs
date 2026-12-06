@@ -468,6 +468,8 @@ mod bitmap_mode_tests {
             }
         }
         let e = s.execute("image.adjustments.hdrToning", json!({"list": true, "exposure": 1})).unwrap_err().to_string();
+        assert!(e.contains("unknown parameter `list`"), "{e}");
+        let e = s.execute("image.adjustments.hdrToning", json!({"exposure": 1})).unwrap_err().to_string();
         assert!(e.contains("Bitmap mode"), "{e}");
         assert_eq!(s.active().unwrap().history.past_len(), steps, "no edit");
         assert!(s.execute("filter.filterGallery", list).unwrap()["filters"].is_array(), "the gallery catalogue still answers");

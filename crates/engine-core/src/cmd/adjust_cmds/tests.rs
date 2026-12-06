@@ -121,6 +121,27 @@ fn match_color_from_another_document() {
 }
 
 #[test]
+fn hdr_toning_rejects_unknown_keys_before_flattening() {
+    let mut s = session(16, "rgb");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    assert_eq!(before.layers.len(), 2);
+    let history = s.active().unwrap().history.past_len();
+    let command = "image.adjustments.hdrToning";
+
+    for (params, key) in [(json!({"expsoure": 1, "gamma": 1.1}), "expsoure"), (json!({"list": true}), "list")] {
+        let error = s.execute(command, params).unwrap_err().to_string();
+        assert!(error.contains(&format!("unknown parameter `{key}`")), "{error}");
+        assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+
+    s.execute(command, json!({"exposure": 1, "curve": [[0, 0], [255, 255]]})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 1);
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1);
+}
+
+#[test]
 fn hdr_toning_flattens() {
     let mut s = session(16, "rgb");
     s.execute("layer.new.layer", json!({})).unwrap();
