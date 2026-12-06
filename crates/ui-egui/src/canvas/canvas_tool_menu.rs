@@ -2178,6 +2178,14 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         "edit.defineCustomShape" | "path.toSelection" | "path.fill" | "path.stroke" | "path.clippingPath.set" | "path.transform" => {
             pen_dialogs::open(app, command, &name);
         }
+        // The engine refuses these with no layer named and fewer than two shape layers selected (#18450),
+        // but the row is enabled for one shape layer with several components: name that layer, which sets
+        // the operation of its components. With several layers selected it merges them, as before.
+        c if c.starts_with("layer.combineShapes.") => {
+            let st = app.session.active();
+            let only = st.filter(|st| st.selected_layers().len() <= 1).and_then(|st| st.active_layer);
+            app.run(command, only.map_or(json!({}), |id| json!({"layer": id.0})))?;
+        }
         _ => {
             // The path name goes only to the commands whose doc takes one (Copy Fill and the
             // other style rows work on the shape layer and take no parameters).
@@ -2480,8 +2488,12 @@ mod quick_selection_menu_tests;
 mod document_switch_tests;
 
 #[cfg(test)]
+#[cfg(test)]
 mod zoom_menu_entries_tests;
 
 #[cfg(test)]
 #[path = "eyedropper_copy_hex_32bit_tests.rs"]
 mod eyedropper_copy_hex_32bit_tests;
+
+#[cfg(test)]
+mod combine_single_layer_tests;
