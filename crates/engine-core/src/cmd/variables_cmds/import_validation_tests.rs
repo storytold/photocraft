@@ -108,3 +108,44 @@ fn the_menu_can_ask_what_is_wrong_before_importing() {
     assert_eq!(data_sets_problem(&s, "Title,Badge\nx,true\n", &json!({})), Some(ImportProblem::TooFewNames));
     assert_eq!(data_sets_problem(&s, "Title,Badge,Photo\nx,true,a.png\n", &json!({})), None);
 }
+
+#[test]
+fn an_empty_or_blank_file_is_refused_with_the_prefixed_message() {
+    for csv in ["", "\n\n", " \r\n\t\n"] {
+        refused(csv, json!({}), ImportProblem::EmptyFile);
+    }
+    let s = session_with_sets();
+    assert_eq!(data_sets_problem(&s, "\n", &json!({})), Some(ImportProblem::EmptyFile), "the menu can alert on it");
+}
+
+#[test]
+fn set_names_stay_unique_within_the_file_and_against_the_numbered_fallback() {
+    let sets = |s: &Session| s.active().unwrap().doc.variables.data_sets.iter().map(|d| d.name.clone()).collect::<Vec<_>>();
+    let unique = |names: &[String]| names.iter().enumerate().all(|(i, n)| !names[..i].contains(n));
+    let names = json!({"useFirstColumnForNames": true});
+    // Two rows naming themselves alike, and a row whose name is taken by a kept set.
+    let mut s = session_with_sets();
+    import_data_sets_text(
+        &mut s,
+        "Label,Title,Badge,Photo\ndup,x,true,a.png\ndup,y,true,b.png\nKeep A,z,true,c.png\n",
+        &json!({"useFirstColumnForNames": true, "replace": false}),
+    )
+    .unwrap();
+    let all = sets(&s);
+    assert_eq!(all.len(), 5);
+    assert!(unique(&all), "{all:?}");
+    // A numbered fallback that an existing name already holds is not given out twice.
+    let mut s = session_with_sets();
+    import_data_sets_text(
+        &mut s,
+        "Label,Title,Badge,Photo\nData Set 2,x,true,a.png\n,y,true,b.png\n",
+        &json!({"useFirstColumnForNames": true, "replace": false}),
+    )
+    .unwrap();
+    let all = sets(&s);
+    assert!(unique(&all), "{all:?}");
+    let mut s = session_with_sets();
+    import_data_sets_text(&mut s, "Label,Title,Badge,Photo\nData Set 3,x,true,a.png\n,y,true,b.png\n", &names).unwrap();
+    let all = sets(&s);
+    assert!(unique(&all), "{all:?}");
+}

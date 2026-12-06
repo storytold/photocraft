@@ -697,6 +697,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
 fn problem_text(problem: &photocraft_engine::ImportProblem) -> String {
     use photocraft_engine::ImportProblem as P;
     match problem {
+        P::EmptyFile => tl!("The file is empty: it has no first line of variable names.").to_owned(),
         P::TooManyNames => tl!("The first line lists more names than the document has variables.").to_owned(),
         P::TooFewNames => tl!("The first line lists fewer names than the document has variables.").to_owned(),
         P::UnknownName(name) => crate::i18n::fmt(tl!("'{name}' in the first line is not a variable in this document."), &[("name", name)]),

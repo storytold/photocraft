@@ -1536,6 +1536,23 @@ fn import_variable_data_sets_menu_alerts_on_a_bad_file() {
     assert_eq!(app.ui.status, message);
 }
 
+#[test]
+fn import_variable_data_sets_menu_alerts_on_an_empty_file() {
+    let (mut app, files, _) = app();
+    let ctx = egui::Context::default();
+    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({})).unwrap();
+    answer(&files, Picked::Contents(vec![("sets.csv".into(), b"\n  \n".to_vec())]));
+    app.poll_file_dialog();
+    // An empty file is refused like any other that does not fit: an alert, and the prefixed message (#13923).
+    assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
+    let ids = crate::dialogs::alerts::alerts(&app);
+    assert_eq!(ids.len(), 1);
+    let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
+    let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
+    assert!(message.starts_with("This file can't be imported as data sets."), "{message}");
+    assert_eq!(app.ui.status, message);
+}
+
 /// #10192: the folder an export dialog starts in, as a pure decision.
 #[test]
 fn export_start_dir_prefers_an_existing_remembered_folder() {

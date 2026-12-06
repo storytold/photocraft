@@ -458,7 +458,7 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut records = csv_records(text).filter(|r| !r.trim().is_empty());
     let Some(header_line) = records.next() else {
-        return Err(bad("file.import.variableDataSets", "empty CSV").into());
+        return Err(ImportProblem::EmptyFile.into());
     };
     let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
     let header = split_csv(header_line, delim);
@@ -484,6 +484,8 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         }
     }
     let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
+    // Names taken so far, from before the import and from earlier rows, so no two sets share one.
+    let mut taken: std::collections::HashSet<String> = kept.iter().map(|d| d.name.clone()).collect();
     let mut sets = Vec::new();
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
@@ -494,13 +496,18 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         if cells.len() < header.len() || cells.iter().skip(start).any(String::is_empty) {
             return Err(ImportProblem::MissingValue(place).into());
         }
-        // "Data Set N" counts places in the list after the import, so appended sets continue it.
-        let numbered = || format!("Data Set {}", kept.len() + place);
+        // "Data Set N" counts places in the list after the import, so appended sets continue it;
+        // a number a name already took is skipped.
+        let numbered = || {
+            let free = (kept.len() + place..).map(|n| format!("Data Set {n}")).find(|n| !taken.contains(n));
+            free.unwrap_or_default()
+        };
         let name = if first_column_names {
-            cells.first().filter(|c| !c.trim().is_empty() && !kept.iter().any(|d| d.name == **c)).cloned().unwrap_or_else(numbered)
+            cells.first().filter(|c| !c.trim().is_empty() && !taken.contains(*c)).cloned().unwrap_or_else(numbered)
         } else {
             numbered()
         };
+        taken.insert(name.clone());
         let mut values = Vec::new();
         for (var, cell) in named.iter().zip(cells.iter().skip(start)) {
             let Some(def) = vars.def(var) else { continue };
@@ -523,6 +530,8 @@ pub const DATA_SET_PARSE_FAILED: &str = "This file can't be imported as data set
 /// Why a data file does not fit the document's variables.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportProblem {
+    /// The file has no line with text, so there is no first line of names.
+    EmptyFile,
     /// The first line has more names than the document has variables.
     TooManyNames,
     /// The first line has fewer names than the document has variables.
@@ -542,6 +551,7 @@ impl ImportProblem {
     /// can translate the template and fill it in.
     pub fn template(&self) -> (&'static str, Vec<(&'static str, String)>) {
         match self {
+            Self::EmptyFile => ("The file is empty: it has no first line of variable names.", vec![]),
             Self::TooManyNames => ("The first line lists more names than the document has variables.", vec![]),
             Self::TooFewNames => ("The first line lists fewer names than the document has variables.", vec![]),
             Self::UnknownName(name) => ("'{name}' in the first line is not a variable in this document.", vec![("name", name.clone())]),
