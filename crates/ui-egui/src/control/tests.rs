@@ -544,6 +544,11 @@ fn plain_paste_runtime_clipboard_availability_survives_the_measured_type_context
         let menu = app.ui.canvas_tool_menu.clone().unwrap();
         assert!(matches!(menu.kind, MenuKind::TypeEdit { .. }));
         assert!(app.ui.text_edit.is_some(), "the real right-click keeps Type editing active");
+        let rows = crate::canvas_tool_menu::rows(&menu);
+        assert!(
+            rows.windows(2).any(|pair| pair[0].is_some_and(|(_, id)| id == "edit.paste") && pair[1].is_some_and(|(_, id)| id == command)),
+            "the real Type edit menu lists Paste without Formatting immediately after Paste: {rows:?}"
+        );
         assert_eq!(crate::canvas_tool_menu::entry_enabled(&app, &menu, command), available);
         crate::type_tool::insertion_style::with_plain_paste_availability(&mut app, |app| {
             assert_eq!(crate::menus::is_enabled(app, command), available, "the regular menu state");

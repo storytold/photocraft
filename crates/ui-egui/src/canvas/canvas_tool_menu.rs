@@ -201,6 +201,7 @@ macro_rules! type_edit_menu {
             Some(("Cut", "edit.cut")),
             Some(("Copy", "edit.copy")),
             Some(("Paste", "edit.paste")),
+            Some(("Paste without Formatting", "edit.pasteSpecial.pasteWithoutFormatting")),
             Some(("Clear", EDIT_CLEAR)),
             None,
             Some(("Check Spelling…", "edit.checkSpelling")),
