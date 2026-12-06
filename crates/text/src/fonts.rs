@@ -129,6 +129,7 @@ const FALLBACK_LAST: &[&str] = &["Arial Unicode MS", "Apple Color Emoji", "Segoe
 const FAMILY_SUBSTITUTES: &[(&str, &[&str])] = &[
     ("Calibri", &["Carlito"]),
     ("Cambria", &["Caladea"]),
+    ("Georgia", &["Gelasio"]),
     ("Arial", &["Liberation Sans", "Arimo"]),
     ("Helvetica", &["Liberation Sans", "Arimo", "Arial"]),
     ("Times New Roman", &["Liberation Serif", "Tinos"]),
@@ -466,6 +467,9 @@ impl FontDb {
         self.ps_cache.clear();
         self.face_cache.clear();
         self.traits_cache.clear();
+        // Fontconfig may now map a name to a font that has just been installed.
+        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+        self.fc_match_cache.clear();
         self.refresh_generics();
         GENERATION.fetch_add(1, Ordering::Relaxed);
         if self.shared {
@@ -1366,6 +1370,8 @@ mod tests {
             Some("Liberation Mono")
         );
         assert_eq!(picked("monospace", &["Inter", "DejaVu Sans Mono"], &[]).as_deref(), Some("DejaVu Sans Mono"));
+        // Georgia has a metric-compatible substitute too, with no Fontconfig answer needed.
+        assert_eq!(picked("Georgia", &["Inter", "Gelasio"], &[]).as_deref(), Some("Gelasio"));
     }
 
     #[test]
