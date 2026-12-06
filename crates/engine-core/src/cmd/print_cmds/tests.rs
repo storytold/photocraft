@@ -816,6 +816,7 @@ fn printers_lists_the_spooler_destinations_without_a_document() {
 
 #[test]
 fn printer_list_schema_accepts_named_servers() {
+    crate::install().unwrap();
     let spec = crate::commands::find("file.printers").unwrap();
     let params = crate::param_schema::of(spec).unwrap();
     let server = params.param("printServer").unwrap();
