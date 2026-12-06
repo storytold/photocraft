@@ -52,12 +52,16 @@ fn canvas_rect(h: &mut AppHarness) -> Value {
     rect
 }
 
-/// What shows: the menu bar, an options-bar field, a toolbar button and the dock's footer button.
+/// What shows: the menu bar, an options-bar field, the toolbar's Move tool slot and the dock's footer button. The Move
+/// tool's options bar names its presets button "Move Tool" too, so the toolbar shows when there is one more such
+/// button than the options bar brings.
 fn shown(h: &AppHarness) -> (bool, bool, bool, bool) {
+    let options = h.query_all_by_label_contains("Auto-Select").next().is_some();
+    let move_buttons = h.query_all_by_label_contains("Move Tool").count();
     (
         h.query_by_label("File").is_some(),
-        h.query_all_by_label_contains("Auto-Select").next().is_some(),
-        h.query_all_by_label_contains("Move Tool").next().is_some(),
+        options,
+        move_buttons > usize::from(options),
         h.query_all_by_label_contains("Create a new layer").next().is_some(),
     )
 }
