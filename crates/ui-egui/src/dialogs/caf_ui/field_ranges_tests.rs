@@ -25,9 +25,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     h.run_steps(4);
     // The section Group shares its label with the clickable heading.
-    let headings: Vec<_> = h.query_all_by_role(Role::Heading).filter(|node| node.accesskit_node().label() == Some("Sampling Area Overlay")).collect();
-    assert_eq!(headings.len(), 1, "one Sampling Area Overlay section heading");
-    headings[0].click();
+    h.get_by_role_and_label(Role::Heading, "Sampling Area Overlay").click();
     h.run_steps(4);
     h
 }
