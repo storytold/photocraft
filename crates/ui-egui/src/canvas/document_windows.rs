@@ -145,8 +145,20 @@ fn finish_screen_mode_return(
 /// drew (compared bitwise, so a NaN never asks again and again), and neither view is waiting for a
 /// Fit or Fill Screen, which size the image to the window and not the window to the image.
 pub(crate) fn wants_wrap(preference: bool, seen: f32, before: &View, after: &View) -> bool {
-    let sizing = |v: &View| v.asks(craft::ui::canvas::ViewCommands::FitOnScreen) || v.asks(craft::ui::canvas::ViewCommands::FillScreen);
-    preference && after.zoom.is_finite() && after.zoom.to_bits() != seen.to_bits() && !sizing(before) && !sizing(after)
+    preference && after.zoom.is_finite() && after.zoom.to_bits() != seen.to_bits() && !sizes_to_window(before) && !sizes_to_window(after)
+}
+
+/// Whether `view` is waiting for Fit or Fill Screen, which size the image to the window and not the
+/// window to the image.
+pub(crate) fn sizes_to_window(view: &View) -> bool {
+    view.asks(craft::ui::canvas::ViewCommands::FitOnScreen) || view.asks(craft::ui::canvas::ViewCommands::FillScreen)
+}
+
+/// Whether the window records `zoom` as the one it drew: the pass that drew the document once the
+/// camera is the view's, or a pass whose Fit or Fill it consumed. That request is gone by the pass an
+/// animated Fit or Fill lands, so recording it now keeps the window's size then (#18194).
+pub(crate) fn records_zoom(settled: bool, start: &View, after: &View) -> bool {
+    settled || sizes_to_window(start) || sizes_to_window(after)
 }
 
 /// Whether the camera the canvas drew this pass is the zoom its view asks for: an animated zoom draws
@@ -395,8 +407,9 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 }
                 // Only the pass that drew the document records its zoom: one that drew nothing, as a window
                 // yet to be shown does, keeps the change pending for the pass that draws it (#18194). So does
-                // an ease still running: the wrap waits for the zoom it lands on.
-                if settled {
+                // an ease still running: the wrap waits for the zoom it lands on, unless it eases a Fit or
+                // Fill, whose consumed request no later pass can see.
+                if records_zoom(settled, &start, &after) {
                     ui.ctx().data_mut(|d| d.insert_temp(zoom_key, (document, after.zoom)));
                 }
             }

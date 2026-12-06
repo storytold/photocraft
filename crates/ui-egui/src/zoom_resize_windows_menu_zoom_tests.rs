@@ -6,7 +6,7 @@
 
 use photocraft_doc::DocId;
 
-use crate::canvas::document_windows::{baseline, settled, wants_wrap};
+use crate::canvas::document_windows::{baseline, records_zoom, settled, wants_wrap};
 use crate::state::View;
 
 /// A view at `zoom`, asking for Fit Screen or Fill Screen when `fit` / `fill`.
@@ -73,4 +73,17 @@ fn a_window_waiting_for_fit_or_fill_screen_does_not_wrap() {
     assert!(!wants_wrap(true, 1.0, &view(2.0, true, false), &view(2.0, false, false)));
     assert!(!wants_wrap(true, 1.0, &view(2.0, false, false), &view(2.0, true, false)));
     assert!(!wants_wrap(true, 1.0, &view(2.0, false, false), &view(2.0, false, true)));
+}
+
+/// An animated Fit or Fill eases towards the zoom its command asked for, and the canvas consumed
+/// that request on the pass the ease began: the window records the fitted zoom then, so the pass the
+/// camera lands on finds no change and keeps the window's size.
+#[test]
+fn an_eased_fit_records_the_zoom_it_lands_on_instead_of_wrapping() {
+    let (asked, eased) = (view(2.0, true, false), view(2.0, false, false));
+    assert!(records_zoom(false, &asked, &eased), "the pass that consumed the request records the fitted zoom");
+    assert!(!wants_wrap(true, 2.0, &view(2.0, false, false), &view(2.0, false, false)), "so the landing pass is no change");
+    // A drawn pass still records its zoom, and a pass that drew nothing records none.
+    assert!(records_zoom(true, &view(1.0, false, false), &view(1.0, false, false)));
+    assert!(!records_zoom(false, &view(1.0, false, false), &view(1.0, false, false)));
 }
