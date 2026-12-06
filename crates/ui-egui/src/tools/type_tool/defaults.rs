@@ -240,6 +240,8 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if insertion_style::set_font(app, &props) {
         return;
     }
+    // A font chosen at the caret and not yet typed outlives another character change there (#10996).
+    let kept = insertion_style::pending(app).cloned();
     app.ui.type_insertion_style = None;
     let Some(mut p) = formatting_params(app) else {
         apply_defaults(app, &props);
@@ -253,7 +255,11 @@ pub(super) fn apply(app: &mut PhotocraftApp, props: serde_json::Value, coalesce:
     if let Some(key) = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).or(coalesce) {
         p["coalesce"] = json!(key);
     }
-    let _ = app.run("type.setStyle", p);
+    if app.run("type.setStyle", p).is_ok()
+        && let Some(kept) = kept
+    {
+        insertion_style::rebase(app, kept, &props);
+    }
 }
 
 /// Open the shared Color Picker with a snapshot of the text target. Sampling or cancelling

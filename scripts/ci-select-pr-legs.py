@@ -101,7 +101,7 @@ def main(argv):
     gpu_select = _load_gpu_select()
     try:
         changed = gpu_select.changed_files(base)
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, ValueError):
         print(f"::notice::cannot diff against {base} (shallow checkout without it); "
               f"running every job (main runs them all anyway)")
         emit(all_legs())

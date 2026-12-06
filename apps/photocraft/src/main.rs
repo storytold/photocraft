@@ -205,7 +205,9 @@ fn native_options(frame: &Frame) -> eframe::NativeOptions {
 }
 
 /// The window eframe restores from `ui.ron`, corrected before it is created: at least the
-/// minimum size, and never full screen. PhotoCraft always starts in Standard Screen Mode, but
+/// minimum size, and not full screen. On Windows and macOS eframe still makes a window saved full
+/// screen full screen after creating it, so `ui_state` keeps full screen out of `ui.ron` too
+/// (#19901). PhotoCraft always starts in Standard Screen Mode, but
 /// eframe also saves and restores full screen, and a window closed in a full-screen mode is
 /// saved full screen and maximized at once: the overlap the window's screen-mode sequence
 /// (`AppShell`'s `ScreenModeFollow`) keeps apart at run time. [OBSERVED 2026-10-12, Windows 11] Restored that way, View › Screen Mode ›
@@ -258,6 +260,8 @@ fn claim_single_instance(
     // launch that sets only `PHOTOCRAFT_PRESENT_MODE` (say) has per-process options too, so it
     // keeps its own process instead of handing its files over and being ignored.
     launch_options.extend_from_slice(&single_instance::env_launch_options());
+    // The CPU-compatibility relaunch's `--safe-gpu` is not a person's: it takes part.
+    let launch_options = single_instance::without_relaunch_safe_gpu(launch_options, std::env::var_os("PHOTOCRAFT_GPU_STARTUP_FAILURE").as_deref());
     let context = single_instance::LaunchContext {
         per_user_settings: launch_profile::current().is_nightly() || app_dirs::current().mode == app_dirs::Mode::Platform,
         new_instance_flag: new_instance && !nightly,
@@ -536,6 +540,12 @@ fn main() -> eframe::Result {
         mut launch_options,
     } = launch;
 
+    // Imported ICC profiles (Edit › Color Settings › Load…, `edit.importProfile`) live next to
+    // the other settings and stay available as working spaces, proofs and printer profiles.
+    if let Some(dir) = services::config_dir() {
+        photocraft_engine::installed_profiles::set_user_dir(Some(dir.join("Profiles")));
+    }
+
     attach_log_file(logger);
 
     // The saved preferences the launch needs before the window opens, read once without opening
@@ -559,6 +569,12 @@ fn main() -> eframe::Result {
     let single_instance = &single_instance;
     #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
+
+    // The primary's one-time work that doesn't need the window runs while the window and the
+    // graphics device are created (#20818): opening the settings store (a second read of the
+    // file), the brush tips, interface fonts and catalogs. The window's callback takes the store.
+    let settings = std::thread::Builder::new().name("settings-store".into()).spawn(services::settings_store).ok();
+    photocraft_ui_egui::warm::startup(&prefs.interface.language);
 
     // Bind and authenticate the authorized control listener before display/GPU initialization.
     let ControlSetup { control, warning: control_warning } = if launch_profile::current().is_nightly() {
@@ -701,7 +717,8 @@ fn main() -> eframe::Result {
                 let ctx = cc.egui_ctx.clone();
                 craft::host::Wake::new(move || ctx.request_repaint())
             };
-            let mut services = services::native(automation, wake);
+            let settings = settings.and_then(|thread| thread.join().ok()).unwrap_or_else(services::settings_store);
+            let mut services = services::native(automation, wake, settings);
             services.preset_store = presets;
             #[cfg(target_os = "linux")]
             let display = tablet::DisplayKind::of(cc);
@@ -863,6 +880,8 @@ fn main() -> eframe::Result {
             // The custom title bar's undecorated window must stay borderless, or its caption and
             // border offset the content and the pointer on some Windows systems (#2246).
             app.services.window_frame = window_frame::service(cc, integrated_frame);
+            // Every launch opens in Standard Screen Mode's window, also after a quit in a full-screen mode (#19901).
+            app.services.save_window = Some(Box::new(ui_state::save_window));
             // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the
             // precise crosshair for painting tools while it is toggled on (#1758).
             app.services.caps_lock = caps_lock::service(cc);

@@ -105,6 +105,22 @@ pub(super) fn arranged_panes(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usi
     )
 }
 
+/// The inactive document whose main canvas owns a context request in a tiled arrangement.
+pub(super) fn inactive_tiled_document(app: &PhotocraftApp, canvas: egui::Id) -> Option<usize> {
+    let windows = &app.ui.document_windows;
+    let tiled = matches!(windows.arrangement, Some(Arrangement::Tile | Arrangement::TileAllVertically | Arrangement::TileAllHorizontally));
+    if !tiled || windows.docked.len() < 2 {
+        return None;
+    }
+    let active = app.session.active_index()?;
+    windows
+        .docked
+        .iter()
+        .filter_map(|group| group.shown.or_else(|| group.documents.first().copied()))
+        .filter_map(|doc| document_index(app, doc))
+        .find(|&idx| idx != active && CanvasHost::main(idx).canvas_id() == canvas)
+}
+
 /// The arranged canvases' display and drop areas, inside any title and status bars.
 pub(crate) fn arranged_cells(app: &PhotocraftApp, rect: Rect) -> Option<Vec<(usize, Rect)>> {
     let mut panes = arranged_panes(app, rect)?;
@@ -191,10 +207,14 @@ fn documents(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     app.dock_drop_rect = Some(Rect::from_min_size(area.min, egui::vec2(area.width(), DOCK_BAND.min(area.height()))));
     // Files opening in the background (#210) have tabs before they have documents.
     let opening = !app.jobs.opens.is_empty();
+    let has_tabs = opening || app.ui.document_windows.docked.iter().any(|group| !group.documents.is_empty());
     // The tabs region and the document run one after the other inside `show`, each with the app to itself.
     let out = {
         let shared = RefCell::new(&mut *app);
-        let panel = CanvasPanel::new().tabs(|ui, cx| tabs::strip(&mut shared.borrow_mut(), ui, cx)).opening(opening);
+        let mut panel = CanvasPanel::new().opening(opening);
+        if has_tabs {
+            panel = panel.tabs(|ui, cx| tabs::strip(&mut shared.borrow_mut(), ui, cx));
+        }
         panel.show(ui, |ui, cx| document(&mut shared.borrow_mut(), ui, cx.rect))
     };
     // Auto Show the Home Screen off: double-clicking the empty workspace shows File › Open, as in Photoshop (#5367).
@@ -217,6 +237,9 @@ pub(super) fn single_canvas_document(app: &PhotocraftApp) -> Option<usize> {
 /// show the same page twice. The full-screen modes are the exception: with every document floating they show the
 /// active one here, without its window ([`single_canvas_document`]).
 fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
+    if !ui.is_sizing_pass() {
+        crate::view_cmds::document_area_laid_out(app, rect);
+    }
     // A tab click switches documents before any canvas is drawn this pass.
     publish_shown(app);
     let n = app.session.documents().len();
@@ -320,7 +343,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
     }
     // A clean document can leave the session immediately, so close only after the pane indices were used.
     for id in closing {
-        tabs::close_document(app, ui.ctx(), id);
+        tabs::close_tab(app, ui.ctx(), id);
     }
     true
 }
@@ -328,3 +351,7 @@ fn arranged(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, active: usiz
 #[cfg(test)]
 #[path = "arrange_keeps_zoom_tests.rs"]
 mod arrange_keeps_zoom_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_inactive_right_click_tests.rs"]
+mod eyedropper_inactive_right_click_tests;

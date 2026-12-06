@@ -42,7 +42,7 @@ pub use brush::{
 pub use curve::ResponseCurve;
 pub use mip_cache::{mip_cache_bytes, purge_mip_cache};
 pub use mixer::MixerSettings;
-pub use render::{BrushContext, StrokeRenderer, UnionLive, grid_center, grid_square, render_stroke, render_stroke_clipped};
+pub use render::{BrushContext, StrokeRenderer, UnionLive, block_square, grid_center, grid_square, render_stroke, render_stroke_clipped};
 pub use tile::{GrayTile, StoredTile};
 
 /// One input sample. Missing stylus data paints at full pressure unless Brush Pose supplies it.
@@ -180,6 +180,9 @@ pub struct Dab {
     /// Mixer Brush multipliers of Wet and Mix (Transfer › Wetness/Mix Jitter), 1 = as set.
     pub wet: f32,
     pub mix: f32,
+    /// The pen pressure at this dab (0..1, 1 for an input without pen data), for effects whose
+    /// own setting follows it, like Color Replacement's Tolerance control (#17786).
+    pub pressure: f32,
 }
 
 impl Dab {
@@ -201,6 +204,7 @@ impl Dab {
             proj_scale: 1.0,
             wet: 1.0,
             mix: 1.0,
+            pressure: 1.0,
         }
     }
 }
@@ -490,6 +494,9 @@ mod mixer_load_supply_tests;
 mod smoothing_catch_up_default_tests;
 
 #[cfg(test)]
+mod brush_texture_hard_mix_tests;
+
+#[cfg(test)]
 mod brush_texture_depth_fade_tests;
 
 #[cfg(test)]
@@ -512,3 +519,12 @@ mod brush_noise_strength_tests;
 
 #[cfg(test)]
 mod brush_size_fade_end_tests;
+
+#[cfg(test)]
+mod brush_wet_edges_profile_tests;
+
+#[cfg(test)]
+mod pressure_toggle_override_tests;
+
+#[cfg(test)]
+mod symmetry_diagonal_angle_tests;
