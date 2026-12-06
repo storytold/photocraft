@@ -20,6 +20,11 @@ impl Compositor {
         region: Rect,
         mut sink: impl FnMut(&mut wgpu::CommandEncoder, ChunkOut<'_>),
     ) -> Result<Stats, Unsupported> {
+        // One gate for the whole encode-and-submit, taken here so every caller — the drawing
+        // thread's refresh and an export thread alike — is serialized against a pipeline build
+        // compiling on another thread ([`device_calls`]). The gate is reentrant, so the builds
+        // this render triggers lazily nest inside it.
+        let _calls = crate::device_calls::device_calls(device.adapter_info().backend);
         let result = scoped_work(device, self.health.clone(), || {
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pc_compose") });
             if self.timer.as_ref().is_some_and(timing::GpuTimer::busy) {
