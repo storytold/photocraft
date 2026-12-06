@@ -951,7 +951,6 @@ file.printOneCopy
 file.package
 file.export.pathsToIllustrator
 edit.installedProfiles
-edit.importProfile
 layer.selectInRect
 move.showPreviousLayerBoundary
 move.showNextLayerBoundary

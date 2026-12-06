@@ -544,7 +544,8 @@ fn without_wrapper(before: &str) -> &str {
 
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
-/// filter greyed on a locked layer and Content-Aware Fill's output into a locked layer (#20560),
+/// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
+/// refused by a locked group around the layer (#20890),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
 /// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. Global Light's and the
@@ -553,9 +554,10 @@ fn without_wrapper(before: &str) -> &str {
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
+    use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
-    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED, CAF_LOCKED_OUTPUT, CAF_LOCKED_GROUP]
+    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED, CAF_LOCKED_OUTPUT, CAF_LOCKED_GROUP, GROUP_LOCKED]
         .into_iter()
         .find_map(|reason| {
             let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
@@ -564,6 +566,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
                 LAYER_LOCKED => tl!("the layer is locked"),
                 CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill can only output to a new layer"),
                 CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
+                GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
                 _ => tl!(reason),
             };
             Some(format!("{}{text}", without_wrapper(before)))
