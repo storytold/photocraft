@@ -2449,6 +2449,45 @@ fn southeast_asian_fallback_candidates_cover_every_platform() {
     }
 }
 
+/// Ethiopic syllables, the Ethiopic word space and numerals ("Selam Ethiopia፡ ፲፪"). In a Latin font
+/// they drew .notdef boxes: no Ethiopic family was a fallback candidate (#18046).
+const ETHIOPIC: &str = "ሰላም ኢትዮጵያ፡ ፲፪";
+
+#[test]
+fn ethiopic_falls_back_to_installed_fonts() {
+    let mut e = TextEngine::with_system_fonts();
+    let Some(hit) = fonts::ETHIOPIC_FAMILIES.iter().find(|f| e.fonts.has_family(f)) else {
+        eprintln!("skipped: no Ethiopic-capable font installed");
+        return;
+    };
+    // Layer 1, detection + loading + shaping: the installed family, asked for by name.
+    let direct = TextLayer { text: ETHIOPIC.into(), font_family: hit.to_string(), size_pt: 24.0, ..Default::default() };
+    let l = e.layout(&direct, 72.0);
+    assert!(!l.glyphs.is_empty() && l.glyphs.iter().all(|g| g.id != 0), "{hit} is installed but shapes .notdef for Ethiopic");
+    // Layer 2, selection: the same text after Latin in a Latin-only font falls back instead of
+    // drawing tofu, and the Latin keeps the chosen face.
+    let l = e.layout(&point(&format!("Hello · {ETHIOPIC}"), 24.0), 72.0);
+    assert!(l.glyphs.iter().all(|g| g.id != 0), "Ethiopic in a Latin font drawn with .notdef although {hit} is installed");
+    let latin = l.glyphs.first().map(|g| g.face);
+    assert!(l.glyphs.iter().any(|g| Some(g.face) != latin), "Latin and Ethiopic drawn with the same face");
+}
+
+#[test]
+fn ethiopic_fallback_candidates_cover_every_platform() {
+    // Logic-level half of #18046 (runs without Ethiopic fonts): Linux (Noto, Abyssinica SIL),
+    // macOS (Kefa III, Kefa) and Windows (Ebrima, Nyala) each have an Ethiopic family in the candidates,
+    // ahead of the broad last-resort fonts.
+    for order in [crate::cjk::script_order(None), crate::cjk::script_order(Some("ja"))] {
+        let fb = fonts::fallback_candidates(&order);
+        let last = fb.iter().position(|f| *f == "Arial Unicode MS").unwrap();
+        for fam in ["Noto Sans Ethiopic", "Noto Serif Ethiopic", "Abyssinica SIL", "Kefa III", "Kefa", "Ebrima", "Nyala"] {
+            assert!(fonts::ETHIOPIC_FAMILIES.contains(&fam), "{fam} not an Ethiopic family");
+            let i = fb.iter().position(|f| *f == fam).unwrap_or_else(|| panic!("{fam} missing from {fb:?}"));
+            assert!(i < last, "{fam} after the last-resort fonts");
+        }
+    }
+}
+
 /// The Indic scripts of document text, with conjuncts, matras and viramas (#218).
 const INDIC: &[(&str, &str, &[&str])] = &[
     ("Devanagari", "हिन्दी भाषा क्षत्रिय श्री", fonts::DEVANAGARI_FAMILIES),
