@@ -675,11 +675,30 @@ fn meeting_line(
     // A centre-to-centre guide supplied by the snapper stops within the target's span.
     // An edge snapped to the same kind of target still spans both outlines.
     if line.kind == SnapKind::LayerCenter && (from > lo || to < hi) {
-        return line;
+        return rounded_centre_line(path, line, (from, to), (lo, hi));
     }
     let mut ended = line;
     ended.span = Some((lo.min(touch.0), hi.max(touch.1)));
     ended
+}
+
+/// A centre-to-centre `line` whose moving end is the centre of `path`, the outline at the whole-pixel offset the release
+/// commits, not the snapper's unrounded centre. The target's end stays: it is the end of `span` nearer the middle of
+/// the target's extent `target`. A whole-pixel drag keeps the span it had.
+fn rounded_centre_line(
+    path: &Path,
+    mut line: craft::behavior::geometry::SnapLine,
+    span: (f64, f64),
+    target: (f64, f64),
+) -> craft::behavior::geometry::SnapLine {
+    use craft::behavior::geometry::{across_axis, coordinate_across};
+    let Some(b) = outline_bounds(path) else { return line };
+    let centre = EditPoint::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+    let moving = coordinate_across(across_axis(line.along), centre);
+    let middle = (target.0 + target.1) / 2.0;
+    let fixed = if (span.0 - middle).abs() <= (span.1 - middle).abs() { span.0 } else { span.1 };
+    line.span = Some((fixed.min(moving), fixed.max(moving)));
+    line
 }
 
 /// Where the outline of `path` meets the line at `position` that runs `along` an axis, as the extent along that line:

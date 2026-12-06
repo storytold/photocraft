@@ -143,6 +143,23 @@ fn separated_layer_centres_are_joined_without_crossing_either_shape() {
 }
 
 #[test]
+fn a_centre_guide_ends_on_the_centre_a_fractional_drag_commits() {
+    let (mut app, s) = test_document();
+    let b = app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "B").unwrap().id;
+    app.run("layer.hideLayers", json!({"layer": b.0})).unwrap();
+    app.run("layer.select", json!({"layer": s.0})).unwrap();
+    let target = centre(C);
+    // A quarter pixel down: the outline lands on whole pixels, so the guide's end must too.
+    let lines = drag_lines(&mut app, centre(S), [target[0] - centre(S)[0] + 2.0, 30.25], Modifiers::NONE);
+    let moved = centre(shape_bounds(&app, s));
+    let span = line(&lines, Axis::Y, target[0]).and_then(|l| l.span).expect("a vertical centre guide");
+    assert!(
+        (span.0 - target[1]).abs() < 0.01 && (span.1 - moved[1]).abs() < 0.01,
+        "the guide joins the target centre and the committed centre {moved:?}: {span:?}"
+    );
+}
+
+#[test]
 fn an_ellipse_edge_snapped_to_a_layer_centre_still_reaches_the_outline() {
     let (mut app, s) = test_document();
     let b = app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "B").unwrap().id;
