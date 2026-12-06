@@ -253,9 +253,9 @@ pub(crate) fn active_outline(app: &mut PhotocraftApp, at: Option<[f64; 2]>, comm
     target(app, at, command, pressed)
 }
 
-/// The RGB of Hover layer bounds › Line Color. A stored value is validated as `#rrggbb` when prefs
-/// load, so the fallback only covers a hand-edited settings file; it mirrors
-/// `prefs::HOVER_LINE_DEFAULT`.
+/// The RGB of Hover layer bounds › Line Color. The saved value is refused at load unless it is
+/// `#rrggbb`, so this fallback only covers a value that bypassed `prefs::set` and the loader; the
+/// `[0x4a, 0x84, 0xff]` mirror of `prefs::HOVER_LINE_DEFAULT` is the whole protection there.
 pub(crate) fn hover_line_rgb(app: &PhotocraftApp) -> [u8; 3] {
     let saved = &app.session.prefs().guides_grid_and_slices.hover_line_color;
     photocraft_engine::prefs::parse_hex(saved).unwrap_or([0x4a, 0x84, 0xff])

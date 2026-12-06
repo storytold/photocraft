@@ -611,8 +611,7 @@ pub use shortcuts::{
 use store::read_lenient;
 pub use store::{InvalidPref, PREFS_VERSION, PrefsStore, read_section};
 pub use validate::{
-    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_PRESETS, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden,
-    parse_hex, range,
+    HIDDEN_UNTIL_IMPLEMENTED, HOVER_WIDTH_RANGE, LINUX_ONLY, SECTIONS, choices, gpu_adapter_matches, gridline_range, is_color, is_hidden, parse_hex, range,
 };
 #[path = "prefs/theme_ids.rs"]
 pub mod theme_ids;
@@ -1109,11 +1108,21 @@ pub struct GuidesGridAndSlices {
     pub slice_color: String,
     pub show_slice_numbers: bool,
     /// Hover layer bounds › Line Color: the colour of the Move tool's rollover outline.
+    #[serde(deserialize_with = "artboard_guide_color")]
     pub hover_line_color: String,
     /// Hover layer bounds › width: the stored width of that outline, in px (0.5-3).
+    #[serde(deserialize_with = "hover_line_width")]
     pub hover_line_width: f64,
     /// Hover layer bounds › Panel Color: the tint of the hovered row in the Layers panel.
+    #[serde(deserialize_with = "artboard_guide_color")]
     pub hover_panel_color: String,
+}
+
+/// Hover layer bounds › width from a settings file: held to [`HOVER_WIDTH_RANGE`], so a hand-edited
+/// 99 never reaches the field. A value that is no number at all falls back to the default.
+fn hover_line_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<f64, D::Error> {
+    let value = f64::deserialize(deserializer)?;
+    Ok(if value.is_finite() { value.clamp(HOVER_WIDTH_RANGE.0, HOVER_WIDTH_RANGE.1) } else { HOVER_WIDTH_DEFAULT })
 }
 
 fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {

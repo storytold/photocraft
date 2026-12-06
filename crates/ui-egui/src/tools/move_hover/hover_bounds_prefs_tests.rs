@@ -1,8 +1,11 @@
 //! #18994: Preferences › Guides, Grid & Slices › Hover layer bounds. The three settings exist with
-//! the reference's defaults, the width is held to 0.5-3 px, both colours validate as colours, and
-//! the Move tool's rollover outline draws in Line Color and never in Panel Color.
+//! the reference's defaults, the width is held to 0.5-3 px on both paths that write it (the command
+//! and a hand-edited settings file), both colours validate as colours, the two settings nothing
+//! draws with stay hidden from the page, and the colour the rollover outline looks up is Line Color
+//! and never Panel Color. The look-up is what these tests drive; the pixel the shared framework
+//! strokes with it is not pinned here.
 
-use photocraft_engine::prefs::{GuidesGridAndSlices, HOVER_WIDTH_PRESETS, range};
+use photocraft_engine::prefs::{GuidesGridAndSlices, is_hidden, parse_prefs_json, range};
 use serde_json::json;
 
 use super::{hover_line_rgb, target};
@@ -42,12 +45,8 @@ fn hover_layer_bounds_defaults_are_the_reference_ones() {
 }
 
 #[test]
-fn hover_line_width_range_and_presets_are_the_measured_ones() {
+fn hover_line_width_range_is_the_measured_half_pixel_to_three() {
     assert_eq!(range(WIDTH), Some((0.5, 3.0)), "the width takes 0.5-3 px");
-    assert_eq!(HOVER_WIDTH_PRESETS, [0.5, 0.75, 1.0, 2.0, 3.0], "the combo lists these five values");
-    for preset in HOVER_WIDTH_PRESETS {
-        assert!(range(WIDTH).is_some_and(|(lo, hi)| (lo..=hi).contains(&preset)), "{preset} is inside the range");
-    }
 }
 
 #[test]
@@ -65,6 +64,22 @@ fn hover_line_width_outside_the_range_is_refused_and_a_value_inside_is_stored() 
     assert_eq!(app.session.prefs().guides_grid_and_slices.hover_line_width, 3.0, "the high end is kept");
 }
 
+/// The other path into the model: a hand-edited settings file. The width is held to the range there
+/// too, and a colour that is no `#rrggbb` keeps its default and is named as invalid.
+#[test]
+fn a_hand_edited_settings_file_clamps_the_width_and_keeps_the_default_for_a_bad_colour() {
+    let text = r##"{"version":3,"guidesGridAndSlices":{"hoverLineColor":"zzzzzz","hoverLineWidth":99,"hoverPanelColor":"#ffff4a"}}"##;
+    let (saved, invalid) = parse_prefs_json(text).unwrap();
+    let g = &saved.prefs.guides_grid_and_slices;
+    assert_eq!(g.hover_line_width, 3.0, "99 in the file lands on the high end, not on 99");
+    assert_eq!(g.hover_line_color, "#4a84ff", "a colour that is no #rrggbb keeps the default");
+    assert!(invalid.iter().any(|p| p.path() == LINE), "{LINE} is reported: {invalid:?}");
+    assert_eq!(g.hover_panel_color, "#ffff4a", "a good colour in the file is kept");
+    let low = r#"{"version":3,"guidesGridAndSlices":{"hoverLineWidth":0.1}}"#;
+    let (saved, _) = parse_prefs_json(low).unwrap();
+    assert_eq!(saved.prefs.guides_grid_and_slices.hover_line_width, 0.5, "0.1 in the file lands on the low end");
+}
+
 #[test]
 fn hover_colors_are_color_paths_and_only_a_hex_value_is_stored() {
     assert!(photocraft_engine::prefs::is_color(LINE), "Line Color is a colour row");
@@ -76,21 +91,31 @@ fn hover_colors_are_color_paths_and_only_a_hex_value_is_stored() {
     assert_eq!(app.session.prefs().guides_grid_and_slices.hover_line_color, "#ff4a4a", "Light Red stores as #ff4a4a");
 }
 
+/// Line Color draws the outline today, so it shows on the page; the width and the row tint have no
+/// consumer yet (the shared outline takes no host line width, the Layers row no host tint colour), so
+/// the page hides them until that framework change lands.
 #[test]
-fn the_rollover_outline_draws_in_line_color_light_blue_by_default() {
+fn only_the_line_color_row_shows_on_the_preferences_page() {
+    assert!(!is_hidden(LINE), "Line Color is read and therefore shown");
+    assert!(is_hidden(WIDTH), "the width is stored but nothing draws with it: hidden");
+    assert!(is_hidden(PANEL), "Panel Color is stored but nothing tints with it: hidden");
+}
+
+#[test]
+fn the_outline_looks_up_line_color_light_blue_by_default() {
     let app = app_with_hover_target();
     assert_eq!(hover_line_rgb(&app), [0x4a, 0x84, 0xff], "the default Line Color is Light Blue #4A84FF");
 }
 
 #[test]
-fn the_rollover_outline_draws_light_red_as_ff4a4a() {
+fn the_outline_looks_up_light_red_as_ff4a4a() {
     let mut app = app_with_hover_target();
     assert!(set_pref(&mut app, LINE, json!("#ff4a4a")), "Light Red is accepted");
     assert_eq!(hover_line_rgb(&app), [0xff, 0x4a, 0x4a], "Light Red gives #FF4A4A");
 }
 
 #[test]
-fn the_rollover_outline_never_uses_panel_color() {
+fn the_outline_looks_up_never_panel_color() {
     let mut app = app_with_hover_target();
     assert!(set_pref(&mut app, LINE, json!("#ff4a4a")), "Light Red is accepted");
     assert!(set_pref(&mut app, PANEL, json!("#ffff4a")), "Panel Color Yellow is accepted");
