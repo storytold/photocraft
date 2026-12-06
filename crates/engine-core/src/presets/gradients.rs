@@ -569,68 +569,86 @@ fn list(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"groups": groups, "current": s.presets().gradient.to_json()}))
 }
 
-fn active_gradient_fill(s: &Session) -> Option<photocraft_doc::LayerId> {
-    let d = s.active()?;
-    let id = d.active_layer?;
-    matches!(d.doc.layer(id)?.content, LayerContent::Fill(Fill::Gradient { .. })).then_some(id)
+/// What a click on a gradient preset does to the active layer (#17722).
+enum Click {
+    /// Only the Gradient tool's gradient changes.
+    ToolOnly,
+    /// A new clipped Gradient Fill layer above the active pixel layer or group.
+    NewFill(photocraft_doc::LayerId),
+    /// The active Gradient Fill layer takes the gradient.
+    Replace(photocraft_doc::LayerId),
 }
 
-fn active_shape(s: &Session) -> Option<photocraft_doc::LayerId> {
-    let d = s.active()?;
-    let id = d.active_layer?;
-    matches!(d.doc.layer(id)?.content, LayerContent::Shape(_)).then_some(id)
+/// The click's effect by the active layer. A Background, shape, type or fully locked layer takes
+/// nothing; an adjustment, smart object or other fill keeps the tool-only behaviour.
+fn click_target(s: &Session) -> Click {
+    let Some(d) = s.active() else { return Click::ToolOnly };
+    let Some(id) = d.active_layer else { return Click::ToolOnly };
+    let Some(layer) = d.doc.layer(id) else { return Click::ToolOnly };
+    if d.doc.is_background(id) || d.doc.effective_locks(id).all {
+        return Click::ToolOnly;
+    }
+    match &layer.content {
+        LayerContent::Raster(_) | LayerContent::Group(_) => Click::NewFill(id),
+        LayerContent::Fill(Fill::Gradient { .. }) => Click::Replace(id),
+        _ => Click::ToolOnly,
+    }
 }
 
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let g = preset_param(s, p, CMD_SELECT)?;
     let apply = p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true);
-    let shape = active_shape(s).filter(|_| apply);
-    // A locked shape refuses before anything changes, the Gradient tool's gradient included.
-    if let (Some(id), Some(d)) = (shape, s.active()) {
-        let locks = d.doc.effective_locks(id);
-        if locks.all || locks.pixels {
-            return Err(bad(CMD_SELECT, "the selected shape layer is locked"));
-        }
-    }
+    let click = if apply { click_target(s) } else { Click::ToolOnly };
     s.presets_mut().gradient = g.clone();
     presets_changed(s);
     let mut out = json!({"current": g.to_json()});
-    // Clicking a preset with a shape layer selected fills the shape with it (Photoshop, #5568);
-    // a gradient fill keeps its angle, style, scale and reverse.
-    if let Some(id) = shape {
-        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
-        crate::vector_cmds::with_shape(s, id, "Edit Shape", |sh, _| {
-            let (angle, scale, style, reverse) = match &sh.fill {
-                Some(Fill::Gradient { angle, scale, style, reverse, .. }) => (*angle, *scale, *style, *reverse),
-                _ => (90.0, 1.0, photocraft_doc::GradientStyle::Linear, false),
-            };
-            let mut fill = Fill::gradient(stops_new, angle, scale, style, reverse);
-            if let Fill::Gradient { opacity_stops, .. } = &mut fill {
-                *opacity_stops = opacity_new;
-            }
-            sh.fill = Some(fill);
-            Ok(())
-        })?;
-        out["layer"] = json!(id.0);
-        return Ok(out);
-    }
-    // Clicking a preset with a Gradient Fill layer selected changes that layer (Photoshop).
-    if apply && let Some(id) = active_gradient_fill(s) {
-        let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
-        s.edit("Change Gradient Fill", |doc, _| {
-            let mode = doc.mode;
-            if let Some(l) = doc.layer_mut(id)
-                && let LayerContent::Fill(Fill::Gradient { stops, opacity_stops, midpoints, interpolation, .. }) = &mut l.content
-            {
-                *stops = stops_new.into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
-                *opacity_stops = opacity_new;
-                midpoints.clear();
-                // A preset replaces the gradient, Photoshop's interpolation with it (#13557).
-                *interpolation = None;
-            }
-            Ok(())
-        })?;
-        out["layer"] = json!(id.0);
+    let (stops_new, opacity_new) = g.fill_stops(s.tools.foreground, s.tools.background);
+    match click {
+        Click::ToolOnly => {}
+        // A click with a pixel layer or group active adds a clipped Gradient Fill layer above it.
+        Click::NewFill(anchor) => {
+            let default_mask = crate::commands::layer_panel_option(s, "useDefaultMasksOnFillLayers", true);
+            let id = s.edit("New Gradient Fill Layer", |doc, active| {
+                let fill = Fill::Gradient {
+                    stops: stops_new,
+                    angle: 90.0,
+                    scale: 1.0,
+                    style: photocraft_doc::GradientStyle::Linear,
+                    reverse: false,
+                    opacity_stops: opacity_new,
+                    midpoints: Vec::new(),
+                    offset: (0.0, 0.0),
+                    dither: true,
+                    align: false,
+                    interpolation: None,
+                };
+                let fill = crate::gradient_fill_cmds::default_method_in_mode(fill, doc.mode);
+                let mut layer = Layer::new(doc.next_layer_name("Gradient Fill"), LayerContent::Fill(fill));
+                layer.clipped = true;
+                crate::commands::mask_new_layer(doc, &mut layer, &json!({}), CMD_SELECT, default_mask)?;
+                let id = crate::layer_place::insert_new(doc, Some(anchor), layer, crate::layer_place::Place::Above);
+                *active = Some(id);
+                Ok(id)
+            })?;
+            out["layer"] = json!(id.0);
+        }
+        // A click with a Gradient Fill layer active changes that layer.
+        Click::Replace(id) => {
+            s.edit("Change gradient preset", |doc, _| {
+                let mode = doc.mode;
+                if let Some(l) = doc.layer_mut(id)
+                    && let LayerContent::Fill(Fill::Gradient { stops, opacity_stops, midpoints, interpolation, .. }) = &mut l.content
+                {
+                    *stops = stops_new.into_iter().map(|(t, c)| (t, c.in_mode(mode))).collect();
+                    *opacity_stops = opacity_new;
+                    midpoints.clear();
+                    // A preset replaces the gradient, Photoshop's interpolation with it (#13557).
+                    *interpolation = None;
+                }
+                Ok(())
+            })?;
+            out["layer"] = json!(id.0);
+        }
     }
     Ok(out)
 }
@@ -851,7 +869,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: leak(format!(
-                r##"{{"preset":name?,"group":name? (qualifies the preset),{stops},"name":string?=Custom (for explicit stops),"applyToLayer":bool=true (also recolours a selected Gradient Fill layer or fills a selected shape)}} (preset wins over explicit stops; omitting both uses the current gradient; stops may also be evenly spaced colour strings) → {{current,layer?}}"##
+                r##"{{"preset":name?,"group":name? (qualifies the preset),{stops},"name":string?=Custom (for explicit stops),"applyToLayer":bool=true (also adds a clipped Gradient Fill layer above a selected pixel layer or group, or recolours a selected Gradient Fill layer)}} (preset wins over explicit stops; omitting both uses the current gradient; stops may also be evenly spaced colour strings) → {{current,layer?}}"##
             )),
             enabled: always,
             run: select,
@@ -917,3 +935,7 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "gradient_default_groups_tests.rs"]
 mod gradient_default_groups_tests;
+
+#[cfg(test)]
+#[path = "gradient_panel_click_tests.rs"]
+mod gradient_panel_click_tests;

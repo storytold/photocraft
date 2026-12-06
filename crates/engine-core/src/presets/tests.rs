@@ -609,39 +609,31 @@ fn shape_fill(s: &Session, id: LayerId) -> Option<Fill> {
     }
 }
 
-/// #5568: clicking a gradient with a shape layer selected fills the shape with it in one undo
-/// step; a gradient fill keeps its angle, style, scale and reverse.
+/// #17722 (was #5568): clicking a gradient with a shape layer selected leaves the shape alone;
+/// only the Gradient tool's gradient changes.
 #[test]
-fn gradient_preset_click_fills_the_selected_shape_layer() {
+fn gradient_preset_click_leaves_the_selected_shape_layer_alone() {
     let mut s = session(8);
     let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
-    let before = shape_fill(&s, id);
-    let r = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
-    assert_eq!(r["layer"], json!(id.0));
-    let Some(Fill::Gradient { stops, angle, style, .. }) = shape_fill(&s, id) else { panic!("not a gradient") };
-    // Red_01 starts at #7f0000; a new gradient fill is linear at 90°.
-    assert_eq!(stops[0].1.to_rgba8(), [0x7f, 0, 0, 0xff]);
-    assert_eq!((angle, style), (90.0, photocraft_doc::GradientStyle::Linear));
-    s.execute("edit.undo", json!({})).unwrap();
+    let (before, past) = (shape_fill(&s, id), s.active().unwrap().history.past_len());
+    s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
     assert_eq!(shape_fill(&s, id), before);
-
-    s.execute("shape.edit", json!({"layer": id.0, "fill": {"gradient": {"angle": 30, "style": "radial", "scale": 80, "reverse": true}}})).unwrap();
-    s.execute("gradient.presets.select", json!({"preset": "Green_01"})).unwrap();
-    let Some(Fill::Gradient { angle, style, scale, reverse, .. }) = shape_fill(&s, id) else { panic!("not a gradient") };
-    assert_eq!((angle, style, scale, reverse), (30.0, photocraft_doc::GradientStyle::Radial, 0.8, true));
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    assert_eq!(s.presets().gradient.name, "Red_01");
 }
 
-/// A locked shape refuses the click before anything changes, the Gradient tool's gradient included.
+/// #17722: a fully locked layer takes nothing from the click, and the click is not an error; the
+/// Gradient tool's gradient is still set.
 #[test]
-fn gradient_preset_click_on_a_locked_shape_changes_nothing() {
+fn gradient_preset_click_on_a_locked_shape_changes_nothing_in_the_document() {
     let mut s = session(8);
     let id = LayerId(s.execute("shape.create", json!({"rect": [8, 8, 40, 30], "fill": "#336699"})).unwrap()["layer"].as_u64().unwrap());
-    let (before, gradient) = (shape_fill(&s, id), s.presets().gradient.name.clone());
     s.execute("layer.lockLayers", json!({"all": true})).unwrap();
-    let err = s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap_err().to_string();
-    assert!(err.contains("locked"), "{err}");
+    let (before, past) = (shape_fill(&s, id), s.active().unwrap().history.past_len());
+    s.execute("gradient.presets.select", json!({"preset": "Red_01"})).unwrap();
     assert_eq!(shape_fill(&s, id), before);
-    assert_eq!(s.presets().gradient.name, gradient);
+    assert_eq!(s.active().unwrap().history.past_len(), past);
+    assert_eq!(s.presets().gradient.name, "Red_01");
 }
 
 #[test]
