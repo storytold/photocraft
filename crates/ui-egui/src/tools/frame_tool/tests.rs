@@ -302,6 +302,43 @@ fn cancelling_a_frame_content_drag_clears_its_auto_commit() {
 }
 
 #[test]
+fn filtered_frame_content_drag_commits_without_a_late_notice() {
+    use crate::dialogs::alerts::{AlertOnce, prompt_tagged};
+
+    let mut app = app();
+    let child = add_photo(&mut app, 200, 200);
+    drag(&mut app, [20., 30.], [120., 110.]);
+    let frame = selected(&app).unwrap().id;
+    select(&mut app, frame, Target::Content);
+    app.run("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer, Some(child));
+    assert!(photocraft_engine::transform_cmds::smart_filtered_among(&st.doc, &[child]));
+    let before = st.history.past_len();
+    let mask = selected(&app).unwrap().frame.clone();
+
+    let mut h = harness(app);
+    let (from, to) = (screen_at(&h, 70., 75.), screen_at(&h, 95., 90.));
+    let modifiers = egui::Modifiers::NONE;
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers });
+    h.step();
+    h.event(egui::Event::PointerMoved(to));
+    h.step();
+    assert!(h.state().ui.transform.is_some() && h.state().ui.frame_tool.auto_transform);
+    assert!(prompt_tagged::<AlertOnce>(h.state()).is_none(), "no notice interrupts the press");
+
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    h.run_steps(3);
+    let app = h.state();
+    assert!(app.ui.transform.is_none() && !app.ui.frame_tool.auto_transform);
+    assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "the release commits exactly once");
+    assert_eq!(selected(app).unwrap().frame, mask, "the Frame mask remains in place");
+    assert!(prompt_tagged::<AlertOnce>(app).is_none(), "there is no notice for a transform that already committed");
+}
+
+#[test]
 fn filled_frame_closing_border_selects_frame() {
     let mut app = app();
     add_photo(&mut app, 200, 200);
