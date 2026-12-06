@@ -216,3 +216,42 @@ fn selecting_again_after_a_match_replaces_the_saved_selection() {
     assert_eq!(r["count"].as_u64(), Some(1), "only the layer the user selected: {r}");
     assert!(text(&s, l2).ends_with('X') && text(&s, l4).ends_with("cat") && text(&s, l6).ends_with("cat"));
 }
+
+/// The window passes the selection it was opened with as `layers`, since its matches move the
+/// document's selection. The walk covers those layers from the lowest up; the window puts the
+/// selection back itself, so the command saves none.
+#[test]
+fn the_layers_param_searches_the_given_layers_from_the_lowest_up() {
+    let (mut s, [l1, l2, l3, l4, l5, l6]) = doc();
+    select(&mut s, &[l6]);
+    let given = json!([l4.0, l5.0, l2.0]);
+    let find = json!({"find": "cat", "action": "find", "allLayers": false, "layers": given});
+    assert_eq!(found(&s.execute(COMMAND, find.clone()).unwrap()), Some(l2));
+    assert_eq!(found(&s.execute(COMMAND, find.clone()).unwrap()), Some(l4));
+    let end = s.execute(COMMAND, find).unwrap();
+    assert!(end["found"].is_null() && end["searchEnded"] == true, "{end}");
+    assert_eq!(selection(&s), (Some(l4), vec![l4]), "the caller restores its own selection");
+
+    let r = s.execute(COMMAND, json!({"find": "cat", "replace": "X", "allLayers": false, "layers": given})).unwrap();
+    assert_eq!(r["count"].as_u64(), Some(2), "{r}");
+    assert!(text(&s, l2).ends_with('X') && text(&s, l4).ends_with('X'));
+    for id in [l1, l3, l6] {
+        assert!(text(&s, id).ends_with("cat"), "{id:?} is outside the given layers");
+    }
+    assert!(s.execute(COMMAND, json!({"find": "cat", "allLayers": false, "layers": "L2"})).is_err());
+}
+
+/// The hidden-layer warning walks the same layers as the search: a hidden selected type layer
+/// warns, a hidden one outside the selection does not.
+#[test]
+fn the_warning_walk_covers_only_the_given_layers() {
+    let (mut s, [l1, l2, l3, l4, _, _]) = doc();
+    for id in [l1, l3] {
+        s.execute("layer.setProps", json!({"layer": id.0, "visible": false})).unwrap();
+    }
+    let params = json!({"find": "cat", "action": "find", "allLayers": false, "layers": [l1.0, l2.0, l4.0]});
+    let warning = find_replace_warning(&s, &params, None, None, |_, _| false).unwrap();
+    assert_eq!(warning.map(|w| w.layer), Some(l1));
+    let params = json!({"find": "cat", "action": "find", "allLayers": false, "layers": [l2.0, l4.0]});
+    assert_eq!(find_replace_warning(&s, &params, None, None, |_, _| false).unwrap(), None);
+}

@@ -64,13 +64,17 @@ fn change_find_in_another_document_starts_a_fresh_search_there() {
     assert_eq!((text_in(&s, x, hit), text_in(&s, x, other)), ("cat".into(), "cat".into()));
 }
 
+/// Switching documents ends the round (#19943), so a match remembered before the switch is not
+/// changed after switching back either: Change waits for a new Find.
 #[test]
-fn change_back_in_the_document_the_match_was_found_in_still_replaces_it() {
+fn switching_away_and_back_ends_the_round_of_the_first_document() {
     let (mut s, x, y, hit, other) = found_in_x_then_copy_opened();
     assert!(s.set_active(x));
 
     let c = s.execute("edit.findAndReplaceText", json!({"find": "cat", "replace": "dog", "action": "change"})).unwrap();
-    assert_eq!(c["changed"]["layer"].as_u64(), Some(hit.0), "{c}");
-    assert_eq!((text_in(&s, x, hit), text_in(&s, x, other)), ("dog".into(), "cat".into()));
+    assert!(c["changed"].is_null(), "{c}");
+    let cf = s.execute("edit.findAndReplaceText", json!({"find": "cat", "replace": "dog", "action": "changeFind"})).unwrap();
+    assert!(cf["changed"].is_null() && cf["found"].is_object(), "{cf}");
+    assert_eq!((text_in(&s, x, hit), text_in(&s, x, other)), ("cat".into(), "cat".into()));
     assert_eq!((text_in(&s, y, hit), text_in(&s, y, other)), ("cat".into(), "cat".into()));
 }

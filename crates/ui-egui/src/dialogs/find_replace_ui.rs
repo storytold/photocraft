@@ -346,6 +346,10 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
         params["caret"] = json!(edit.caret);
         params["anchor"] = json!(edit.anchor);
         params["coalesce"] = json!(edit.session);
+    } else if !fields.all_layers && window.selected.len() > 1 {
+        // Several selected layers: every selected type layer, from the lowest up (#18272). A match selects only its
+        // layer; closing the window brings the selection back.
+        params["layers"] = json!(window.selected.iter().map(|id| id.0).collect::<Vec<_>>());
     } else if !fields.all_layers {
         params["layer"] = json!(window.layer.ok_or("no layer was selected when Find and Replace Text opened")?.0);
     }
@@ -912,3 +916,7 @@ mod tab_order_tests;
 #[cfg(test)]
 #[path = "find_replace_title_bar_x_tests.rs"]
 mod title_bar_x_tests;
+
+#[cfg(test)]
+#[path = "find_replace_multi_selection_tests.rs"]
+mod multi_selection_tests;
