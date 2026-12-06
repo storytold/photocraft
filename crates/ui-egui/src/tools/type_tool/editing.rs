@@ -624,11 +624,11 @@ mod indexed_commit_tests {
 
     /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     /// Type tool still clicks, types and shows its text on a working layer there; the commit then
-    /// does what it did before (a selection in Indexed Color and Bitmap, today's type layer in
-    /// Multichannel, whose commit was not part of that issue).
+    /// does what it did before (a selection in Indexed Color and Bitmap) or, in Multichannel, makes
+    /// the selection and prints the glyphs into the active inks (#17919).
     #[test]
     fn the_type_tool_still_types_where_new_type_layer_is_refused() {
-        for (mode, keeps_layer) in [("indexed", 0), ("bitmap", 0), ("multichannel", 1)] {
+        for (mode, keeps_layer) in [("indexed", 0), ("bitmap", 0), ("multichannel", 0)] {
             let mut app = app(mode);
             assert!(app.run("type.create", json!({"x": 80, "y": 120, "text": "Hi"})).is_err(), "{mode}: New Type Layer is refused");
             assert_eq!(text_layers(&app), 0, "{mode}: and made nothing");
