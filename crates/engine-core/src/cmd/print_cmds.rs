@@ -673,7 +673,7 @@ fn star_wedges((cx, cy): (f64, f64)) -> Vec<[(f64, f64); 4]> {
     (0..STAR_WEDGES)
         .map(|k| {
             let a = 2.0 * k as f64 * sector;
-            [(cx, cy), at(a, STAR_RADIUS), at(a + sector / 2.0, STAR_RADIUS / (sector / 2.0).cos()), at(a + sector, STAR_RADIUS)]
+            [(cx, cy), at(a, STAR_RADIUS), at(a + sector / 2.0, STAR_RADIUS), at(a + sector, STAR_RADIUS)]
         })
         .collect()
 }

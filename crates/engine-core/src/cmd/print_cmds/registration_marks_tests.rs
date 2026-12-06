@@ -155,3 +155,15 @@ fn native_windows_printing_draws_the_cross_bars_and_mirrors_the_stars() {
     assert!(plain.iter().filter(|p| p.width == 0.3 && matches!(p.shape, craft_print::rgb::Shape::Line { .. })).count() >= 4);
     assert!(windows_marks::cross_and_star_primitives(Marks::default(), rect, false).is_empty());
 }
+
+/// A wedge's arc midpoint lies on the rim like its two ends: the star's wedges do not reach past
+/// the circle the GDI route draws.
+#[test]
+fn star_wedge_points_all_lie_on_the_rim() {
+    let centre = (100.0, 200.0);
+    let dist = |p: (f64, f64)| ((p.0 - centre.0).powi(2) + (p.1 - centre.1).powi(2)).sqrt();
+    for [apex, a, mid, b] in star_wedges(centre) {
+        assert!(dist(apex) < 1e-9);
+        assert!((dist(mid) - dist(a)).abs() < 1e-9 && (dist(b) - dist(a)).abs() < 1e-9, "the arc midpoint is off the rim");
+    }
+}
