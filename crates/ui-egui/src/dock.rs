@@ -27,6 +27,36 @@ pub fn persist(app: &mut PhotocraftApp) {
     }
 }
 
+/// Remembers the contextual task bar's two states, hidden and its place (pinned or not), in the remembered layout
+/// while Remember Workspace Changes is on, as [`persist`] does for the rest of the layout (#19762). Hiding, pinning
+/// and resetting the bar change no dock layout, so nothing saved them; the app calls this when it quits. Only those
+/// two fields change: the rest of the remembered layout stays as its own saves left it. With no layout remembered
+/// yet, a bar that is shown at automatic placement needs nothing saved, and nothing is: remembering the whole layout
+/// then would keep the default workspace as it is now. Otherwise the whole layout is remembered, since a launch reads
+/// the chrome flags only as a whole.
+pub fn persist_task_bar(app: &mut PhotocraftApp) {
+    if !app.session.prefs().workspace.remember_workspace_changes {
+        return;
+    }
+    let mut saved = app.session.prefs().panel_layout.clone();
+    match saved.get_mut("panels").and_then(Value::as_object_mut) {
+        Some(panels) => {
+            panels.insert("context_task_bar".into(), Value::Bool(app.ui.panels.context_task_bar));
+            match serde_json::to_value(app.ui.panels.task_bar) {
+                Ok(place) => {
+                    panels.insert("task_bar".into(), place);
+                }
+                Err(err) => log::warn!("Preferences: could not save the task bar's place: {err}"),
+            }
+        }
+        None if app.ui.panels.context_task_bar && app.ui.panels.task_bar == crate::state::TaskBarPlace::default() => return,
+        None => saved = snapshot(app),
+    }
+    if app.session.prefs().panel_layout != saved {
+        app.session.prefs.remember(|prefs| prefs.panel_layout = saved);
+    }
+}
+
 /// Restores the remembered layout at launch. Unreadable parts keep their defaults.
 pub fn restore(app: &mut PhotocraftApp) {
     if !app.session.prefs().workspace.remember_workspace_changes {
@@ -61,3 +91,7 @@ fn apply_panels(app: &mut PhotocraftApp, v: &Value) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "task_bar_persist_restart_tests.rs"]
+mod task_bar_persist_restart_tests;
