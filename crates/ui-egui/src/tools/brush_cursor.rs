@@ -81,6 +81,37 @@ pub(crate) fn sync_tip(app: &mut PhotocraftApp) {
     app.brush_tip = Some((key, tip));
 }
 
+/// The soft computed tip's displayed radius, as a fraction of its nominal dab radius.
+pub(crate) fn soft_tip_boundary(app: &PhotocraftApp, tool: Tool) -> Option<f32> {
+    let brush = &app.session.tools.brush;
+    if !matches!(tool, Tool::Brush | Tool::Eraser) || aliased(app, tool).is_some() || brush.hardness >= 1.0 || !matches!(*brush.tip, TipShape::Round) {
+        return None;
+    }
+    let size = f64::from(brush.size);
+    let radius = size / 2.0;
+    let (normal, full) = if is_plain(brush) {
+        plain_round_radii(size, brush.hardness)
+    } else {
+        (radius * f64::from(photocraft_paint::half_coverage_radius(1.0, brush.hardness)), radius)
+    };
+    let outline_radius = match app.session.prefs().cursors.painting {
+        PaintingPref::NormalTip => normal,
+        PaintingPref::FullSizeTip => full,
+        PaintingPref::Standard | PaintingPref::Precise => return None,
+    };
+    // The outline uses the selected size, while the renderer uses at least a half-pixel dab radius.
+    Some((outline_radius / radius.max(0.5)) as f32)
+}
+
+fn plain_round_radii(size: f64, hardness: f32) -> (f64, f64) {
+    // These are the measured Normal and Full Size cursor rings for a round tip (#16831).
+    let radius = size / 2.0;
+    let hardness = f64::from(hardness).clamp(0.0, 1.0);
+    let normal = (radius * (0.68 + 0.30 * hardness)).max(1.0);
+    let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
+    (normal, full)
+}
+
 /// The tip of `brush`: two circles for a plain round tip, else the engine's traced outlines.
 fn build(brush: &BrushSettings) -> BrushTip {
     let size = f64::from(brush.size);
@@ -89,13 +120,7 @@ fn build(brush: &BrushSettings) -> BrushTip {
     {
         return BrushTip::new(size, BrushTipOutline::traced(TipRings::new(normal), TipRings::new(full)));
     }
-    // The reference application's rings for a round tip of radius r and hardness h, fitted to its measured widths
-    // (#16831): Normal at r (0.68 + 0.30 h), a little inside the nominal edge; Full Size at r (1 + 0.5 (1 - h)),
-    // out to most of the soft falloff. Full Size may cut through the dab's faint outer tail.
-    let radius = size / 2.0;
-    let hardness = f64::from(brush.hardness).clamp(0.0, 1.0);
-    let normal = (radius * (0.68 + 0.30 * hardness)).max(1.0);
-    let full = (radius * (1.0 + 0.5 * (1.0 - hardness))).max(normal);
+    let (normal, full) = plain_round_radii(size, brush.hardness);
     BrushTip::new(size, BrushTipOutline::round(normal, full))
 }
 

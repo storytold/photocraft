@@ -62,6 +62,8 @@ pub(crate) struct PaintStroke {
     /// A ⇧-click line from the previous stroke's end. Smoothing doesn't apply to it, so it ends
     /// at the click whatever Catch-up on Stroke End is set to, as in Photoshop (#11887).
     pub(crate) line: bool,
+    /// The brush cursor's boundary at the press, shared by preview and commit.
+    pub(crate) tip_boundary: Option<f32>,
     /// A confirmed Background Eraser Shift-click begun with a mouse or trackpad.
     pub(crate) background_mouse_line: bool,
 }
@@ -82,6 +84,7 @@ impl PaintStroke {
             pencil_auto_erase_chain: None,
             constrain: None,
             line: false,
+            tip_boundary: None,
             background_mouse_line: false,
         }
     }
@@ -393,6 +396,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // panel's source back.
     let tool = crate::eraser_ui::drag_tool(app, tool, mods.alt);
     let mut stroke = PaintStroke::new(tool, from.map_or([x, y], |p| [p[0], p[1]]), points, mods, erase);
+    stroke.tip_boundary = crate::brush_cursor::soft_tip_boundary(app, tool);
     stroke.clear = clear;
     stroke.line = from.is_some();
     if tool == Tool::Pencil

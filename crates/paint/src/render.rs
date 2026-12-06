@@ -327,10 +327,7 @@ impl BrushContext {
 
     pub fn new(brush: &BrushSettings) -> Self {
         let brush = brush.bounded_for_render();
-        let mips = |t: &TipShape| match t.bitmap() {
-            Some(g) if g.is_valid() => Some(crate::mip_cache::tip_mips(g)),
-            _ => None,
-        };
+        let mips = |t: &TipShape| t.valid_bitmap().map(crate::mip_cache::tip_mips);
         Self {
             tip: mips(&brush.tip),
             dual_tip: if brush.dual_brush.enabled { mips(&brush.dual_brush.tip) } else { None },
@@ -429,7 +426,6 @@ impl BrushContext {
     pub fn dab_rect(&self, d: &Dab, dual: bool) -> Rect {
         let sampled = if dual { self.dual_tip.is_some() } else { self.tip.is_some() };
         let hardness = if dual { self.brush.dual_brush.hardness } else { self.brush.hardness };
-        // A computed soft tip paints past its nominal radius (see `tip_shape`).
         let aliased = self.brush.aliased && !dual;
         if aliased && self.brush.square {
             // The Block fills its square whatever the tip is, so a sampled tip's extent must not
@@ -441,6 +437,8 @@ impl BrushContext {
             d.radius * std::f32::consts::SQRT_2
         } else if aliased {
             d.radius
+        } else if let Some(fraction) = self.brush.tip_boundary.filter(|f| !dual && *f > 0.0 && *f <= crate::MAX_TIP_BOUNDARY) {
+            d.radius * fraction
         } else {
             crate::tip_reach(d.radius, hardness).max(d.radius)
         };
@@ -534,7 +532,12 @@ impl BrushContext {
         let ro = d.roundness.max(0.5 / r).min(1.0);
         let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
         let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
-        let profile = if b.erase && b.build_up && !dual && self.u8_target {
+        let boundary = b.tip_boundary.filter(|fraction| !dual && !aliased && mips.is_none() && *fraction > 0.0 && *fraction <= crate::MAX_TIP_BOUNDARY);
+        // Only an explicit cursor boundary replaces the selected profile; unbounded Airbrush Eraser
+        // dabs keep the measured 8-bit falloff, and other depths keep their original Gaussian.
+        let profile = if boundary.is_some() {
+            TipProfile::with_boundary(rm.max(0.5), hardness, boundary)
+        } else if b.erase && b.build_up && !dual && self.u8_target {
             TipProfile::eraser_build_up(rm.max(0.5), hardness)
         } else {
             TipProfile::new(rm.max(0.5), hardness)
@@ -1924,7 +1927,8 @@ impl GeneralTip<'_> {
                 }
                 None if small => {
                     let d2 = (u * ro).powi(2) + v * v;
-                    if d2 >= small_reach2 {
+                    // Subpixel samples must not paint a pixel whose centre is outside the cursor.
+                    if d2 >= small_reach2 || !profile.contains_pixel(d2) {
                         continue;
                     }
                     let mut sum = 0.0;
@@ -1937,7 +1941,9 @@ impl GeneralTip<'_> {
                             sum += profile.falloff(sd);
                         }
                     }
-                    (sum / (SUBPIXEL.len() * SUBPIXEL.len()) as f32, d2.sqrt() / rm)
+                    let distance = d2.sqrt();
+                    let sample_count = (SUBPIXEL.len() * SUBPIXEL.len()) as f32;
+                    (profile.supersampled_coverage(distance, sum, sample_count), distance / rm)
                 }
                 None => {
                     let d2 = (u * ro).powi(2) + v * v;
