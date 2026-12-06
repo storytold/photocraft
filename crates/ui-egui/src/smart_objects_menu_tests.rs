@@ -1,5 +1,8 @@
 //! Layer > Smart Objects menu rows (#11401).
 
+#[path = "embed_all_linked_warning_tests.rs"]
+mod embed_all_linked_warning_tests;
+
 use craft::menu::Row;
 use serde_json::json;
 

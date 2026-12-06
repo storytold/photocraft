@@ -64,6 +64,11 @@ impl PhotocraftApp {
         {
             notices::io_result_warnings(self, reply, tl!("Gradient Map"));
         }
+        if id == "layer.smartObjects.embedAllLinked"
+            && let Ok(reply) = &result
+        {
+            notices::io_result_warnings(self, reply, tl!("Embed All Linked"));
+        }
         if id == "file.automate.batch"
             && let Ok(reply) = &result
         {

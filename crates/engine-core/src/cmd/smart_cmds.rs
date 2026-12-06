@@ -155,15 +155,18 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     }
     let parent = doc.id;
     let contents: Vec<SmartContentsId> = ids.iter().map(|id| smart(doc, *id).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
-    s.edit("Embed All Linked Smart Objects", |doc, _| {
+    let warnings = s.edit("Embed All Linked Smart Objects", |doc, _| {
+        let mut warnings = std::collections::BTreeSet::new();
         for (id, src) in ids.iter().zip(sources) {
             smart_mut(doc, *id)?.source = src;
+            warnings.extend(rendering::unapplied_filters(smart(doc, *id)?));
             refresh_or_fail(doc, *id)?;
         }
-        Ok(())
+        Ok(warnings)
     })?;
     s.smart_links.retain(|l| l.parent != parent || !contents.contains(&l.contents_id));
-    Ok(json!({"embedded": ids.iter().map(|l| l.0).collect::<Vec<_>>()}))
+    let warnings: Vec<_> = warnings.into_iter().map(|name| format!("the {name} smart filter is not supported, so it was not applied")).collect();
+    Ok(json!({"embedded": ids.iter().map(|l| l.0).collect::<Vec<_>>(), "warnings": warnings}))
 }
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
