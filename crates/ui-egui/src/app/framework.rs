@@ -912,6 +912,18 @@ impl BuildApp for egui_kittest::HarnessBuilder<Box<PhotocraftApp>> {
     }
 }
 
+#[cfg(test)]
+impl Framework {
+    /// Gives the framework a host that writes numbers the way the region `tag` (`de-DE`) does, from catalogs of its
+    /// own: the shared ones keep the system region, so other tests running at the same time are not affected.
+    pub(crate) fn use_number_region(&mut self, tag: &str) {
+        let (i18n, _) = craft::i18n::I18n::from_owned(Vec::new(), &["en"]);
+        i18n.set_region(&craft::i18n::Region::from_tag(tag), craft::i18n::Digits::Latin);
+        let host = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: env!("CARGO_PKG_VERSION") }).i18n(Arc::new(i18n));
+        self.host = Arc::new(host.build());
+    }
+}
+
 /// Runs one frame of `input` on `ctx` as the app's runtime key pass: the runtime takes the input
 /// with the app's command states, catalog and overrides, `body` runs in the pass, and the commands
 /// the pass's keys fired go to `shortcuts::handle` in the same frame, as `raw_input_hook` and
