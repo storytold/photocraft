@@ -845,13 +845,22 @@ fn shape_rows(groups: &Vec<(String, Vec<Swatch>)>, _: &Env) -> Vec<PresetRow<Str
 }
 
 /// Custom Shape tool drag: places the selected shape in the dragged rect (⇧ keeps proportions).
-pub fn finish_custom_shape(app: &mut PhotocraftApp, rect: [f64; 4], keep: bool, fill: Value, stroke: Value) {
+pub fn finish_custom_shape(
+    app: &mut PhotocraftApp,
+    rect: [f64; 4],
+    keep: bool,
+    fill: Value,
+    stroke: Value,
+    add_to: Option<(photocraft_doc::LayerId, &'static str)>,
+) {
     let name = app.ui.presets_ui.shape().to_string();
-    let r = run(
-        app,
-        "shape.presets.place",
-        json!({"preset": name, "rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke, "useAlignedRendering": app.ui.tool_options.align_edges}),
-    );
+    let mut params =
+        json!({"preset": name, "rect": rect, "keepAspect": keep, "fill": fill, "stroke": stroke, "useAlignedRendering": app.ui.tool_options.align_edges});
+    if let Some((target, op)) = add_to {
+        params["addTo"] = json!(target.0);
+        params["op"] = json!(op);
+    }
+    let r = run(app, "shape.presets.place", params);
     if let Some(r) = &r {
         // Remember which layer this drag placed: the canvas box with its eight handles goes on the
         // shape just drawn (#13472). The command's answer names the layer.
