@@ -105,12 +105,17 @@ fn scratch_directory_is_a_local_headless_startup_option() {
     assert!(String::from_utf8_lossy(&live.stderr).contains("--headless"));
 
     for args in [&["serve"][..], &["mcp", "--headless"]] {
-        let failed = bin().args(args).arg("--scratch-dir").arg(&bad).stdin(Stdio::null()).output().unwrap();
+        let failed = bin().args(args).arg("--scratch-dir").arg(&bad).env_remove("PHOTOCRAFT_TILE_BUDGET_MB").stdin(Stdio::null()).output().unwrap();
         assert_eq!(failed.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&failed.stderr));
         assert!(String::from_utf8_lossy(&failed.stderr).contains("--scratch-dir"));
         assert!(failed.stdout.is_empty(), "startup failed before joining the protocol");
     }
     assert_eq!(std::fs::read(bad).unwrap(), b"unchanged");
+
+    let disabled = bin().args(["serve", "--scratch-dir"]).arg(root.path()).env("PHOTOCRAFT_TILE_BUDGET_MB", "0").stdin(Stdio::null()).output().unwrap();
+    assert_eq!(disabled.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&disabled.stderr).contains("PHOTOCRAFT_TILE_BUDGET_MB=0 disables scratch storage"));
+    assert!(disabled.stdout.is_empty(), "a disabled scratch configuration must fail before serving");
 }
 
 /// #423: a flag the subcommand doesn't take is a usage error naming it, before any work.

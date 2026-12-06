@@ -144,6 +144,7 @@ mod native {
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "scratch::native::tests::cli_scratch_keeps_its_directory_and_restores_the_previous_configuration"])
                     .env(CHILD, "1")
+                    .env_remove("PHOTOCRAFT_TILE_BUDGET_MB")
                     .status()
                     .unwrap();
                 assert!(status.success(), "isolated scratch test failed: {status}");
@@ -385,6 +386,13 @@ impl CliScratch {
         let result = apply(&mut config.applied, &settings).and_then(|()| {
             if photocraft_raster::spill::paused() {
                 Err(photocraft_raster::spill::last_error().unwrap_or_else(|| "scratch storage is paused".into()))
+            } else if !photocraft_raster::spill::enabled() {
+                let reason = if settings.tile_override == Some(0) {
+                    "PHOTOCRAFT_TILE_BUDGET_MB=0 disables scratch storage"
+                } else {
+                    "scratch storage did not become active"
+                };
+                Err(reason.into())
             } else {
                 Ok(())
             }
