@@ -55,3 +55,24 @@ fn hard_tips_and_soft_tips_without_airbrush_are_unchanged() {
     let click = alpha_along_radius(&eraser(0.0, false), 0.0);
     assert!(click[2] > 255.0 * (1.0 - 0.1 * 0.3), "one soft dab at +16 px removes under 30 % of Flow: {click:?}");
 }
+
+/// The same hold as [`alpha_along_radius`], on a surface of `fmt`: layer alpha at +16 px.
+fn alpha_at_16_in(fmt: PixelFormat, ms: f64) -> f32 {
+    let mut s = Surface::new(fmt);
+    s.fill_rect(Rect::new(0, 0, 100, 100), &[1.0, 1.0, 1.0, 1.0]);
+    let a = StrokePoint { time: 0.0, ..StrokePoint::new(50.5, 50.5, 1.0) };
+    let z = StrokePoint { time: ms, ..a };
+    render_stroke(&mut s, &eraser(0.0, true), &[a, z], None, false, 1.0);
+    255.0 * s.rgba(66, 50)[3]
+}
+
+#[test]
+fn only_8_bit_targets_take_the_measured_falloff() {
+    // The falloff is measured at 8 bits: 16-bit and 32-bit targets keep the Gaussian shoulder, which
+    // erases less at +16 px, so they stay more opaque there than an 8-bit target does.
+    let eight = alpha_at_16_in(PixelFormat::RGBA8, 900.0);
+    for fmt in [PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        let other = alpha_at_16_in(fmt, 900.0);
+        assert!(other > eight + 10.0, "{fmt:?}: {other} should stay above the 8-bit {eight}");
+    }
+}

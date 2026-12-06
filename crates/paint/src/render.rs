@@ -266,6 +266,8 @@ pub struct BrushContext {
     /// The target is a 32-bit RGB or Grayscale document, where the reference's aliased round tip
     /// is smaller ([`float_aliased_radius`]).
     float_target: bool,
+    /// The target stores 8-bit samples, the only depth the Eraser's soft build-up falloff is measured at (#17663).
+    u8_target: bool,
 }
 
 fn prepare_pattern(b: &BrushSettings) -> Option<Arc<PatternImage>> {
@@ -301,6 +303,7 @@ impl BrushContext {
     /// opts into the sampled-tip pixel hotspot; formatless coverage and float keep their mapping.
     pub fn for_format(mut self, fmt: Option<PixelFormat>) -> Self {
         self.pixel_hotspot = fmt.is_some_and(|f| matches!(f.sample, SampleType::U8 | SampleType::U16));
+        self.u8_target = fmt.is_some_and(|f| f.sample == SampleType::U8);
         self.float_target = fmt.is_some_and(|f| f.sample == SampleType::F32 && matches!(f.mode, ColorMode::Rgb | ColorMode::Grayscale));
         self
     }
@@ -318,6 +321,7 @@ impl BrushContext {
             pixel_hotspot: false,
             brush,
             float_target: false,
+            u8_target: false,
         }
     }
 
@@ -505,7 +509,11 @@ impl BrushContext {
         let ro = d.roundness.max(0.5 / r).min(1.0);
         let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
         let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
-        let profile = if b.erase && b.build_up && !dual { TipProfile::eraser_build_up(rm.max(0.5), hardness) } else { TipProfile::new(rm.max(0.5), hardness) };
+        let profile = if b.erase && b.build_up && !dual && self.u8_target {
+            TipProfile::eraser_build_up(rm.max(0.5), hardness)
+        } else {
+            TipProfile::new(rm.max(0.5), hardness)
+        };
         let reach = if aliased || mips.is_some() { rm } else { profile.reach().max(rm) };
         let reach2 = (reach + 0.5) * (reach + 0.5);
         // Sampled-tip mapping.
