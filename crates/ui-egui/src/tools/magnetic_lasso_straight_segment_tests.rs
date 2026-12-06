@@ -121,3 +121,19 @@ fn alt_pressed_during_a_drag_still_draws_freehand_and_goes_back_to_the_edges() {
     let end = live.last().copied().expect("a live segment");
     assert!((end.x - 130.0).abs() < 1.0, "edge tracing after the freehand segment: {live:?}");
 }
+
+#[test]
+fn alt_pressed_during_a_drag_and_held_at_release_goes_back_to_the_edges() {
+    let mut app = along_the_top();
+    down(&mut app, (90.0, 37.0), Modifiers::NONE);
+    to(&mut app, (100.0, 37.0), Modifiers::NONE);
+    for at in [(110.0, 25.0), (120.0, 25.0)] {
+        to(&mut app, at, Modifiers::ALT);
+    }
+    // The button comes up with Alt still held: only a gesture pressed with Alt goes straight.
+    up(&mut app, (120.0, 25.0), Modifiers::ALT);
+    to(&mut app, RIGHT, Modifiers::NONE);
+    let (live, _) = live_and_last(&app);
+    let end = live.last().copied().expect("a live segment");
+    assert!((end.x - 130.0).abs() < 1.0, "edge tracing after a plain drag released with Alt held: {live:?}");
+}
