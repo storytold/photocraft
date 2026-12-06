@@ -442,7 +442,9 @@ fn overlay_swatch(color: &SelectionOverlayColor, cx: &ContentPainterCx, rect: eg
 /// thirteen tint colours, each named and with its swatch. A pick recolours the tint at once.
 fn selection_brush_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let colors: Vec<Entry<SelectionOverlayColor>> = SelectionOverlayColor::ALL.iter().map(|c| Entry::new(*c, label(c.name()))).collect();
-    let current = &mut app.ui.tool_options.selection_brush_overlay;
+    // A copy, written back only on a pick: a borrow of the tracked options every frame moves their revision.
+    let mut picked = app.ui.tool_options.selection_brush_overlay;
+    let current = &mut picked;
     Row::new().show(ui, |ui, cx| {
         let open = &mut cx.memory.shown::<OverlayOpen>(cx.id).0;
         let button = IconButton::new(IconId::new("settings")).label(label("Overlay Option")).popup(PopupKind::Dialog).expanded(*open).show(ui).response;
@@ -458,6 +460,9 @@ fn selection_brush_overlay(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             });
         });
     });
+    if picked != app.ui.tool_options.selection_brush_overlay {
+        app.ui.tool_options.selection_brush_overlay = picked;
+    }
 }
 
 /// The Selection Brush's Opacity field, which its Enter puts the keyboard in (#20341).
