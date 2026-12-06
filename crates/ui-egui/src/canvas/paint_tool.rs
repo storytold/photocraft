@@ -450,6 +450,11 @@ impl CanvasTool for PaintTool<'_> {
                 drop_stroke(app, state);
                 return;
             }
+            // The Selection Brush's preview follows every pass, not only a move: a press that never
+            // moves and a size or hardness key during the drag show before the release (#20340).
+            if stroke.tool == Tool::SelectionBrush {
+                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt);
+            }
             if hold_due(app, now_ms) {
                 let Some(stroke) = state.stroke.as_mut() else { return };
                 let at = stroke.points.last().map_or(stroke.start, |p| [p[0], p[1]]);

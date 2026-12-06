@@ -106,6 +106,30 @@ fn flat_half_opacity_stroke_is_exactly_128_without_noise() {
     assert!(core.iter().all(|&v| v == 128), "core values {:?}", core.iter().copied().collect::<std::collections::BTreeSet<_>>());
 }
 
+/// Half-way values round up although the opacity reaches the stroke as an f32 (0.7 is a hair
+/// below): Opacity 70 over nothing is 178.5, so 179, and so is 255 less Opacity 30.
+#[test]
+fn half_way_values_round_up_at_every_opacity() {
+    let mut s = doc();
+    stroke(&mut s, json!({"points": [[200, 300], [600, 300]], "size": 100, "opacity": 70}));
+    assert_eq!(at(&s, 400, 300), 179, "Opacity 70 Add over nothing");
+    s.execute("select.all", json!({})).unwrap();
+    stroke(&mut s, json!({"points": [[200, 300], [600, 300]], "size": 100, "opacity": 30, "mode": "subtract"}));
+    assert_eq!(at(&s, 400, 300), 179, "Opacity 30 Subtract from 255");
+}
+
+/// A closed stroke whose edge crosses the canvas where the tip's step caps let it paint no dab
+/// still fills only its inside there, not the whole square around a sample inside.
+#[test]
+fn a_huge_closed_stroke_fills_only_its_inside_on_the_canvas() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 256, "height": 256, "background": "white"})).unwrap();
+    let triangle = [[-600000, -600000], [600000, 600001], [600000, -600000], [-600000, -600000]];
+    stroke(&mut s, json!({"points": triangle, "size": 1}));
+    assert_eq!(at(&s, 200, 10), 255, "inside the triangle");
+    assert_eq!(at(&s, 10, 200), 0, "across its edge, outside");
+}
+
 #[test]
 fn strokes_composite_over_the_selection() {
     let mut s = doc();

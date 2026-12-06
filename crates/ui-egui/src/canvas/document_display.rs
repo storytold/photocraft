@@ -584,17 +584,27 @@ pub(crate) fn selection_look(app: &PhotocraftApp, idx: usize) -> (Option<(i32, i
 /// While the Selection Brush is active the selection itself shows as that tint, without ants (#16849).
 fn selection_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect, idx: usize, label: &str) {
     let color = app.ui.tool_options.selection_brush_overlay;
-    if let Some(preview) = app.session.documents().get(idx).and_then(|st| crate::selection_brush_preview::live(app, st.doc.id)) {
+    // Selection Edges off hides the preview as it hides the tint the stroke leaves.
+    let edges = app.ui.view.shows(app.ui.view.show.selection_edges);
+    if edges && let Some(preview) = app.session.documents().get(idx).and_then(|st| crate::selection_brush_preview::live(app, st.doc.id)) {
         RasterDisplay::new(format!("{label} Selection Brush preview"), &preview.source(color) as &dyn RasterSource).show_at(ui, rect);
         return;
     }
     let (ants, tinted) = selection_look(app, idx);
+    // Where a floating piece's selection shows; the tint takes the ants' place there too.
+    let offset = ants_shown(app, idx).unwrap_or((0, 0));
     if let Some(state) = app.session.documents().get(idx) {
         let doc = state.doc.clone();
         if let Some(selection) = doc.selection.as_ref() {
             if tinted {
                 let tint = crate::selection_brush_preview::SelectionTint::new(selection, [doc.size.width, doc.size.height], color);
-                RasterDisplay::new(format!("{label} Selection Brush overlay"), &tint as &dyn RasterSource).show_at(ui, rect);
+                let display = RasterDisplay::new(format!("{label} Selection Brush overlay"), &tint as &dyn RasterSource);
+                // A floating piece's selection shows at its offset, as its ants would.
+                let display = match offset {
+                    (0, 0) => display,
+                    (dx, dy) => display.mapped(placement(DRect::from_xywh(dx, dy, doc.size.width, doc.size.height)), 1),
+                };
+                display.show_at(ui, rect);
             }
             let mask = super::outline::SurfaceMask::new(selection, selection.generation(), [doc.size.width, doc.size.height]);
             // The map is `transform_tool::selection_map` while a Free Transform carries the selection.

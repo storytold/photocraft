@@ -135,6 +135,17 @@ fn enter_with_no_stroke_puts_the_keyboard_in_opacity_with_its_value_selected() {
     assert_eq!(st.session.active().unwrap().history.past_len(), before, "Enter adds no history step");
 }
 
+/// An Enter whose Opacity focus never landed lapses when the tool changes, so a later visit to the
+/// Selection Brush leaves the keyboard where it is.
+#[test]
+fn an_enter_request_lapses_with_the_tool() {
+    let mut h = harness();
+    h.state_mut().ui.focus_selection_brush_opacity = true;
+    h.state_mut().ui.tool = Tool::Brush;
+    h.run_steps(2);
+    assert!(!h.state().ui.focus_selection_brush_opacity, "another tool drops the request");
+}
+
 #[test]
 fn bracket_keys_step_this_tools_own_size_and_hardness() {
     let mut h = harness();

@@ -103,14 +103,19 @@ impl StrokeCoverage {
 
     /// The coverage over `r` when it is the same everywhere there: `r` lies away from the stroke's
     /// line, so it is wholly inside (1) or outside (0) the filled path. `None` when `r` meets the
-    /// line, or when the dab budget ran out and the line may not be fully painted.
+    /// line or an edge of the filled path, or when the dab budget ran out and the line may not be
+    /// fully painted.
     pub fn uniform(&self, r: Rect) -> Option<f32> {
         if self.renderer.touches(r) || self.renderer.budget_exhausted() {
             return None;
         }
         let Some(poly) = &self.fill else { return Some(0.0) };
-        // Every edge of the path is painted by the tip (the closing line too), so an edge that
-        // crossed `r` would have touched it: one sample tells the whole square.
+        // The tip paints every edge only while its step caps hold; a far-off edge it stopped short
+        // of can still cross `r`, so the edges are checked themselves.
+        if edges(poly).any(|(a, b)| segment_meets(a, b, r)) {
+            return None;
+        }
+        // No edge crosses `r`: one sample tells the whole square.
         let (cx, cy) = ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0);
         Some(if inside(poly, cx, cy) { 1.0 } else { 0.0 })
     }
@@ -230,9 +235,10 @@ pub fn composite(old: u8, c: f32, opacity: f32, subtract: bool) -> u8 {
     let a = f64::from((c * opacity).clamp(0.0, 1.0));
     let old = f64::from(old);
     let v = if subtract { old * (1.0 - a) } else { old + a * (255.0 - old) };
-    // Half-way values round up (Opacity 50 over nothing is 128); the epsilon keeps f32 coverage
-    // that lands a hair below a half from rounding down.
-    (v + 0.5 + 1e-6).floor().clamp(0.0, 255.0) as u8
+    // Half-way values round up (Opacity 50 over nothing is 128, 70 is 179). `c · opacity` is an f32
+    // product (0.7 is 0.69999999), off by up to a few 1e-7, which is up to about 1e-4 after the
+    // scale to 255: the epsilon covers that, so such values don't round down.
+    (v + 0.5 + 1e-4).floor().clamp(0.0, 255.0) as u8
 }
 
 /// The selection after the stroke over `old`, and whether anything changed. `None` is no selection.
@@ -278,6 +284,36 @@ pub fn apply(old: Option<&Surface>, stroke: &StrokeCoverage, opacity: f32, subtr
     out.prune();
     let empty = out.content_bounds().is_empty();
     ((!empty).then_some(out), true)
+}
+
+/// The edges of the closed polygon `poly`, the closing one included.
+fn edges(poly: &[(f32, f32)]) -> impl Iterator<Item = ((f32, f32), (f32, f32))> + '_ {
+    poly.iter().copied().zip(poly.iter().copied().cycle().skip(1))
+}
+
+/// Whether the segment `a`-`b` meets the pixel square `r` (Liang-Barsky clipping).
+fn segment_meets(a: (f32, f32), b: (f32, f32), r: Rect) -> bool {
+    let (dx, dy) = (f64::from(b.0) - f64::from(a.0), f64::from(b.1) - f64::from(a.1));
+    let (ax, ay) = (f64::from(a.0), f64::from(a.1));
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (p, q) in [(-dx, ax - f64::from(r.x0)), (dx, f64::from(r.x1) - ax), (-dy, ay - f64::from(r.y0)), (dy, f64::from(r.y1) - ay)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+            if t0 > t1 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Whether `(x, y)` is inside the closed polygon `poly` by the even-odd rule.

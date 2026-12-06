@@ -164,6 +164,18 @@ fn subtract_needs_a_selection_and_the_bar_returns_to_add_when_it_is_gone() {
     assert!(!app.ui.tool_options.selection_brush_subtract, "the bar is back on Add");
 }
 
+/// Steps run back to back with no frame between them (an action's Deselect then Select All) still
+/// put the bar back on Add once the selection is gone.
+#[test]
+fn deselect_then_select_all_without_a_frame_leaves_the_bar_on_add() {
+    let mut app = app();
+    app.run("select.all", json!({})).unwrap();
+    app.ui.tool_options.selection_brush_subtract = true;
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    assert!(!app.ui.tool_options.selection_brush_subtract, "the bar is back on Add");
+}
+
 #[test]
 fn subtract_sends_subtract_and_alt_does_the_other_without_changing_the_bar() {
     let mut app = app();
