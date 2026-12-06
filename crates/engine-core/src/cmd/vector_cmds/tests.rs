@@ -1269,16 +1269,21 @@ fn combine_shapes_keeps_explicit_single_layer_edits() {
 }
 
 #[test]
-fn combine_shapes_ignores_selected_non_shape_layers() {
+fn combine_shapes_refuses_a_selection_with_a_non_shape_layer() {
+    // #18450: the menu greys two shapes plus the Background, so the command refuses it too.
     let (mut s, a, b) = two_selected_rects(8);
     let bg = doc(&s).walk()[0].2.id;
     s.execute("layer.select", json!({"layer": bg.0, "mode": "add"})).unwrap();
     assert_eq!(s.active().unwrap().selected_layers().len(), 3);
-    s.execute("layer.combineShapes.unite", json!({})).unwrap();
+    let before = doc(&s).clone();
+    let history = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.combineShapes.unite", json!({})).is_err());
+    assert!(*doc(&s) == before, "nothing merged");
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+    // Narrowed to one layer, the same call still works.
+    s.execute("layer.combineShapes.unite", json!({"layer": b})).unwrap();
     let d = doc(&s);
-    assert!(d.layer(bg).is_some(), "the Background is left alone");
-    assert!(d.layer(LayerId(a)).is_none());
-    assert!((alpha_sum(&shape(&s, b)) - 2800.0).abs() < 2.0);
+    assert!(d.layer(bg).is_some() && d.layer(LayerId(a)).is_some());
 }
 
 #[test]
