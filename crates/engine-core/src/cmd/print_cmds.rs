@@ -120,6 +120,10 @@ pub fn with_spooler<T>(f: impl FnOnce() -> T) -> T {
     if HOLDING.get() {
         return f();
     }
+    #[cfg(test)]
+    if matches!(SPOOLER.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+        tests::spooler_waited();
+    }
     let _held = SPOOLER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     holding(f)
 }
@@ -196,23 +200,30 @@ fn keep<T>(kept: &Kept<T>, source: Option<&PrinterSource>, value: T) {
 
 /// Lists the printers; called with the spooler lock held.
 fn list_system_printers(s: &Session) -> Vec<craft_print::Printer> {
-    let list = match stand_in_printers(s.printer_source(), cfg!(target_arch = "wasm32")) {
+    list_printers_from(s.printer_source())
+}
+
+/// Lists the printers of a session whose `printer_source` is `source`; called with the spooler
+/// lock held.
+fn list_printers_from(source: Option<&PrinterSource>) -> Vec<craft_print::Printer> {
+    let list = match stand_in_printers(source, cfg!(target_arch = "wasm32")) {
         Some(source) => source(),
         None => {
             SYSTEM_LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             system_printers_now()
         }
     };
-    keep(&LAST_PRINTERS, s.printer_source(), list.clone());
+    keep(&LAST_PRINTERS, source, list.clone());
     list
 }
 
-/// The system's printers. craft-print asks each Windows driver about two-sided printing through
-/// prntvpt.dll; without it, list the spooler's printers through GDI instead (#8272). Like
-/// `craft_print::printers`, a listing that fails is an empty list.
+/// The system's printers, names and default only. `craft_print::printer_queues` lists the spooler's
+/// queues without reading any driver's capabilities, so a printer that is off or asleep does not
+/// hold up the list; `file.printers` uses only the names and the default. Without prntvpt.dll,
+/// list the spooler's printers through GDI instead (#8272). A listing that fails is an empty list.
 fn system_printers_now() -> Vec<craft_print::Printer> {
     if require_print_tickets().is_ok() {
-        return craft_print::printers();
+        return craft_print::printer_queues();
     }
     craft_print::rgb::printers()
         .unwrap_or_default()
@@ -488,7 +499,7 @@ fn cups_spool(job: &PrintJob) -> std::result::Result<String, SpoolError> {
 /// server and where there is no `lp` (a sandbox).
 fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
     let named = p.get("printServer").and_then(Value::as_str).filter(|v| !v.is_empty());
-    if named.is_none() && (stand_in_printers(s.printer_source(), cfg!(target_arch = "wasm32")).is_some() || system_spooler().is_some()) {
+    if !lists_over_ipp(s, p) {
         return Ok(printers_answer(system_printer_list(s)));
     }
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
@@ -514,6 +525,13 @@ fn system_printers(s: &mut Session, p: &Value) -> Result<Value> {
         let _ = named;
         Ok(json!({"server": Value::Null, "default": Value::Null, "printers": [], "note": "listing printers is not available on this platform yet"}))
     }
+}
+
+/// Whether `file.printers` with the params `p` asks a print server over IPP instead of the
+/// local spooler: for a named `printServer`, and where there is no stand-in and no `lp`.
+fn lists_over_ipp(s: &Session, p: &Value) -> bool {
+    p.get("printServer").and_then(Value::as_str).is_some_and(|v| !v.is_empty())
+        || (stand_in_printers(s.printer_source(), cfg!(target_arch = "wasm32")).is_none() && system_spooler().is_none())
 }
 
 // ---------- PDF ----------
@@ -1021,8 +1039,20 @@ pub fn layout(doc: &Document, p: &Value, cmd: &str) -> Result<PrintLayout> {
     Ok(PrintLayout { paper: (pw, ph), rect: (x, y, w, h), scale, marks, emulsion_down })
 }
 
+/// The check Print One Copy leaves to its print job when the printers could not be listed without
+/// waiting: the job lists the printers of `source` (the session's `printer_source`) before it
+/// sends. When they no longer list the printer of the `remembered` settings, the job drops it and
+/// its driver settings and applies the caller's `overrides` again, as Print One Copy does when
+/// the list can be read at once.
+struct Recheck {
+    source: Option<PrinterSource>,
+    remembered: Value,
+    overrides: Value,
+}
+
 /// Lays out, renders and (unless dry-run) spools a print. Shared by Print and Print One Copy.
-fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+/// `recheck` is set when a session's printer list could not be read without waiting.
+fn do_print(s: &mut Session, p: &Value, cmd: &str, recheck: Option<Recheck>) -> Result<Value> {
     let output = p.get("output").and_then(Value::as_str).filter(|v| !v.is_empty());
     let send = p.get("send").and_then(Value::as_bool).unwrap_or(output.is_none());
     let dry = p.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
@@ -1032,8 +1062,7 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = d.doc.clone();
     let doc_id = doc.id;
-    let params = p.clone();
-    let worker_params = params.clone();
+    let mut worker_params = p.clone();
     let command = cmd.to_string();
     let spooler = s.print_spooler().cloned();
     if send && !dry {
@@ -1045,10 +1074,22 @@ fn do_print(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             false,
             move |ctx| {
                 ctx.progress(0.0, "Print");
-                render_and_spool(&doc, &worker_params, &command, spooler.as_ref())
+                if let Some(Recheck { source, remembered, overrides }) = recheck.filter(|_| !printing_disabled()) {
+                    // An unknown paper fails before the wait for the spooler.
+                    paper(&worker_params, &command)?;
+                    let listed = with_spooler(|| list_printers_from(source.as_ref()));
+                    let names: Vec<&str> = listed.iter().map(|p| p.name.as_str()).collect();
+                    let mut checked = remembered.clone();
+                    drop_vanished_printer(&mut checked, &names);
+                    if checked != remembered {
+                        worker_params = one_copy(checked, &overrides);
+                    }
+                }
+                render_and_spool(&doc, &worker_params, &command, spooler.as_ref()).map(|result| (result, worker_params))
             },
-            move |s, result| {
-                remember_print(s, &params);
+            move |s, (result, used)| {
+                // The settings the job printed with: without a printer the job found removed.
+                remember_print(s, &used);
                 // A user can switch tabs while printing. Hooks belong to the source document;
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
@@ -1516,24 +1557,45 @@ fn require_printing_enabled() -> Result<()> {
 }
 
 fn print(s: &mut Session, p: &Value) -> Result<Value> {
-    do_print(s, p, "file.print")
+    do_print(s, p, "file.print", None)
 }
 
 fn print_one_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let mut q = last_print(s).unwrap_or_else(|| json!({}));
     // A printer remembered from an earlier session may be gone: then the default takes the job,
-    // as the Print dialog falls back (#7410). A list that can't be read decides nothing.
-    if let Ok(listed) = system_printers(s, &q) {
-        let names: Vec<&str> = listed["printers"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
-        drop_vanished_printer(&mut q, &names);
-    }
-    if let (Some(o), Some(extra)) = (q.as_object_mut(), p.as_object()) {
+    // as the Print dialog falls back (#7410). A list that can't be read decides nothing. The local
+    // spooler's listing waits for the print job while another thread holds the spooler lock, so
+    // the caller does not wait; an IPP listing does not use that lock and always runs.
+    let listed = if lists_over_ipp(s, &q) { Some(system_printers(s, &q)) } else { try_with_spooler(|| system_printers(s, &q)) };
+    let recheck = match listed {
+        Some(Ok(listed)) => {
+            let names: Vec<&str> = listed["printers"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
+            drop_vanished_printer(&mut q, &names);
+            None
+        }
+        Some(Err(_)) => None,
+        // lp takes a named printer even where CUPS does not list it.
+        None if s.printer_source().is_none() && system_spooler() == Some("lp") => None,
+        // A caller's printer needs no recheck when no remembered driver settings can apply.
+        None if p.get("printer").is_some() && (p.get("printerSettings").is_some() || q.get("printerSettings").is_none()) => None,
+        // A print server the caller names is not the one the local list comes from.
+        None if p.get("printServer").and_then(Value::as_str).is_some_and(|v| !v.is_empty()) => None,
+        // Without a remembered printer there is nothing to check.
+        None if q.get("printer").and_then(Value::as_str).is_none_or(str::is_empty) => None,
+        None => Some(Recheck { source: s.printer_source().cloned(), remembered: q.clone(), overrides: p.clone() }),
+    };
+    do_print(s, &one_copy(q, p), "file.printOneCopy", recheck)
+}
+
+/// The remembered settings `q` with the caller's `overrides`, for one copy.
+fn one_copy(mut q: Value, overrides: &Value) -> Value {
+    if let (Some(o), Some(extra)) = (q.as_object_mut(), overrides.as_object()) {
         for (k, v) in extra {
             o.insert(k.clone(), v.clone());
         }
     }
     q["copies"] = json!(1);
-    do_print(s, &q, "file.printOneCopy")
+    q
 }
 
 // ---------- Package ----------
@@ -1855,7 +1917,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print One Copy",
             &["File"],
             Some("Cmd+Alt+Shift+P"),
-            "{} (the last Print settings, one copy; any Print key overrides)",
+            "{} (the last Print settings, one copy; a remembered printer missing from a nonempty printer list gives way to the default printer, without its driver settings (while another print is in the printer driver, it is checked only by a print that is sent to the local spooler, other than lp); any Print key overrides)",
             native_doc,
             print_one_copy
         ),

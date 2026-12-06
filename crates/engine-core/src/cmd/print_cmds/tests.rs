@@ -1,6 +1,43 @@
 use super::*;
 use photocraft_doc::{Knot, NamedPath, Path, Subpath};
 
+/// The threads of this process that waited for the spooler lock, once per wait.
+static SPOOLER_WAITS: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+/// The holder `hold_spooler` started, released by the first wait for the lock.
+static ON_SPOOLER_WAIT: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> = std::sync::Mutex::new(None);
+
+/// Called by `with_spooler` before it waits for the lock held by another thread. It records the
+/// waiting thread and releases the holder `hold_spooler` started, so a call that waits returns and
+/// the test fails on the record.
+pub(super) fn spooler_waited() {
+    SPOOLER_WAITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(std::thread::current().id());
+    if let Some(release) = ON_SPOOLER_WAIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        let _ = release.send(());
+    }
+}
+
+/// How many times this thread has waited for the spooler lock.
+fn spooler_waits() -> usize {
+    let me = std::thread::current().id();
+    SPOOLER_WAITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|&&t| t == me).count()
+}
+
+/// Holds the spooler lock on another thread until the returned sender is used, or until a thread
+/// waits for the lock. Returns once the lock is held.
+fn hold_spooler() -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (held_tx, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    *ON_SPOOLER_WAIT.lock().unwrap() = Some(release.clone());
+    let holder = std::thread::spawn(move || {
+        with_spooler(|| {
+            held_tx.send(()).unwrap();
+            let _ = released.recv();
+        });
+    });
+    held.recv().unwrap();
+    (release, holder)
+}
+
 /// Compares signed-offset layout with actual PDF image operators and whole-page mirroring
 /// across scale/fit/orientation cases, while checking the source document stays unchanged.
 #[test]
@@ -508,6 +545,159 @@ fn a_vanished_remembered_printer_falls_back_to_the_default() {
     let mut q = json!({"printer": "", "paper": "a5"});
     drop_vanished_printer(&mut q, &["Studio"]);
     assert_eq!(q, json!({"printer": "", "paper": "a5"}), "the default printer stays the default");
+}
+
+#[test]
+fn print_one_copy_keeps_saved_settings_while_the_spooler_is_busy() {
+    // In a child, so no other test's print waits for the lock and adds to the count.
+    if !in_child("cmd::print_cmds::tests::print_one_copy_keeps_saved_settings_while_the_spooler_is_busy", &[("PHOTOCRAFT_NO_PRINT", "1")]) {
+        return;
+    }
+    for cached in [false, true] {
+        let mut s = session("rgb", 8);
+        *s.printer_source_mut() = Some(test_printers());
+        s.file_menu.last_print = Some(json!({"printer": "Saved printer", "printerSettings": "0011", "paper": "a5"}));
+        if cached {
+            s.execute("file.printers", json!({})).unwrap();
+        }
+        let (release, holder) = hold_spooler();
+        let before = spooler_waits();
+        let result = s.start("file.printOneCopy", json!({"dryRun": true}));
+        let waits = spooler_waits() - before;
+        let _ = release.send(());
+        holder.join().unwrap();
+        assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+        result.unwrap();
+        let remembered = last_print(&s).unwrap();
+        assert_eq!(remembered["printer"], "Saved printer");
+        assert_eq!(remembered["printerSettings"], "0011");
+        assert_eq!(remembered["copies"], 1);
+    }
+}
+
+/// While another print holds the spooler lock, Print One Copy of settings that name no printer
+/// sends without waiting for the lock on any thread.
+#[test]
+fn print_one_copy_without_a_remembered_printer_does_not_wait_for_the_spooler() {
+    if !in_child("cmd::print_cmds::tests::print_one_copy_without_a_remembered_printer_does_not_wait_for_the_spooler", &[]) {
+        return;
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    *s.printer_source_mut() = Some(test_printers());
+    s.file_menu.last_print = Some(json!({"paper": "a5"}));
+    let (release, holder) = hold_spooler();
+    let before = SPOOLER_WAITS.lock().unwrap().len();
+    let r = match s.start("file.printOneCopy", json!({})) {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+        other => other.map(|_| Value::Null),
+    };
+    let waits = SPOOLER_WAITS.lock().unwrap().len() - before;
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert_eq!(waits, 0, "the print waited for the spooler lock");
+    r.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// While another print holds the spooler lock, Print One Copy does not wait to list the printers;
+/// the job lists them before it sends, a remembered printer they no longer list gives way to the
+/// default, and the settings kept for the next print no longer name it. Its driver settings are
+/// dropped too; a printer or driver settings the caller passes are kept.
+#[test]
+fn print_one_copy_checks_the_printer_in_the_job_while_the_spooler_is_busy() {
+    if !in_child("cmd::print_cmds::tests::print_one_copy_checks_the_printer_in_the_job_while_the_spooler_is_busy", &[]) {
+        return;
+    }
+    for (extra, printer, settings) in
+        [(json!({}), None, None), (json!({"printer": "Named"}), Some("Named"), None), (json!({"printerSettings": "00ee"}), None, Some("00ee"))]
+    {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut s = session("rgb", 8);
+        *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+        *s.printer_source_mut() = Some(test_printers());
+        s.file_menu.last_print = Some(json!({"printer": "Gone", "printerSettings": "0011", "paper": "a5"}));
+        let (release, holder) = hold_spooler();
+        let before = spooler_waits();
+        let all_before = SPOOLER_WAITS.lock().unwrap().len();
+        let started = s.start("file.printOneCopy", extra);
+        let waits = spooler_waits() - before;
+        let r = match started {
+            Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+            other => other.map(|done| match done {
+                crate::jobs::Started::Done(v) => v,
+                crate::jobs::Started::Job(_) => Value::Null,
+            }),
+        };
+        let job_waits = SPOOLER_WAITS.lock().unwrap().len() - all_before;
+        let _ = release.send(());
+        holder.join().unwrap();
+        assert_eq!(job_waits, 1, "the print job listed the printers under the spooler lock");
+        assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+        r.unwrap();
+        let jobs = seen.lock().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].printer.as_deref(), printer, "the printer the job went to");
+        let kept = last_print(&s).unwrap();
+        assert_eq!(kept.get("printer").and_then(Value::as_str), printer, "{kept}");
+        assert_eq!(kept.get("printerSettings").and_then(Value::as_str), settings, "{kept}");
+    }
+}
+
+#[test]
+fn print_one_copy_with_an_empty_server_checks_the_printer_while_the_spooler_is_busy() {
+    if !in_child("cmd::print_cmds::tests::print_one_copy_with_an_empty_server_checks_the_printer_while_the_spooler_is_busy", &[]) {
+        return;
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    *s.printer_source_mut() = Some(test_printers());
+    s.file_menu.last_print = Some(json!({"printer": "Gone", "printerSettings": "0011", "paper": "a5"}));
+    let (release, holder) = hold_spooler();
+    let before = spooler_waits();
+    let started = s.start("file.printOneCopy", json!({"printServer": ""}));
+    let waits = spooler_waits() - before;
+    let r = match started {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+        other => other.map(|_| Value::Null),
+    };
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+    r.unwrap();
+    let jobs = seen.lock().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].printer, None);
+    let kept = last_print(&s).unwrap();
+    assert!(kept.get("printer").is_none(), "{kept}");
+    assert!(kept.get("printerSettings").is_none(), "{kept}");
+}
+
+#[test]
+fn disabled_print_one_copy_does_not_wait_for_the_spooler() {
+    if !in_child("cmd::print_cmds::tests::disabled_print_one_copy_does_not_wait_for_the_spooler", &[("PHOTOCRAFT_NO_PRINT", "1")]) {
+        return;
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = session("rgb", 8);
+    *s.print_spooler_mut() = Some(recording_spooler(true, &seen));
+    *s.printer_source_mut() = Some(test_printers());
+    s.file_menu.last_print = Some(json!({"printer": "Gone", "printerSettings": "0011", "paper": "a5"}));
+    let (release, holder) = hold_spooler();
+    let before = SPOOLER_WAITS.lock().unwrap().len();
+    let r = match s.start("file.printOneCopy", json!({})) {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id),
+        other => other.map(|_| Value::Null),
+    };
+    let waits = SPOOLER_WAITS.lock().unwrap().len() - before;
+    let _ = release.send(());
+    holder.join().unwrap();
+    assert_eq!(waits, 0, "the print waited for the spooler lock");
+    let e = r.unwrap_err().to_string();
+    assert!(e.contains("printing is disabled"), "{e}");
+    assert!(seen.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -1269,6 +1459,27 @@ mod cups {
             (r["printers"][1]["default"].as_bool(), r["printers"][1]["class"].as_bool(), r["printers"][0]["class"].as_bool()),
             (Some(true), Some(true), Some(false))
         );
+    }
+
+    /// A printer remembered on a named server that no longer lists it gives way to the server's
+    /// default even while another print holds the local spooler lock.
+    #[test]
+    fn print_one_copy_checks_a_named_server_while_the_spooler_is_busy() {
+        if !in_child("cmd::print_cmds::tests::cups::print_one_copy_checks_a_named_server_while_the_spooler_is_busy", &[]) {
+            return;
+        }
+        let (server, _rx) = fake_cups(&["Office"], &[], Some("Office"));
+        let mut s = session("rgb", 8);
+        s.file_menu.last_print = Some(json!({"printServer": server, "printer": "Gone"}));
+        let (release, holder) = super::hold_spooler();
+        let before = super::spooler_waits();
+        let r = s.execute("file.printOneCopy", json!({}));
+        let waits = super::spooler_waits() - before;
+        let _ = release.send(());
+        holder.join().unwrap();
+        assert_eq!(waits, 0, "Print One Copy waited for the spooler lock");
+        let r = r.unwrap();
+        assert_eq!((r["backend"].as_str(), r["spooler"].as_str()), (Some("ipp"), Some("job 42 on Office")));
     }
 
     #[test]
