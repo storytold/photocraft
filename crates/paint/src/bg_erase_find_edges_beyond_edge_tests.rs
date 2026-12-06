@@ -1,0 +1,88 @@
+//! #18062: Find Edges keeps more beyond a colour edge (and noise) than Contiguous.
+
+use photocraft_color::PixelFormat;
+use photocraft_geom::Rect;
+use photocraft_raster::{Surface, from_rgba};
+
+use crate::bg_erase::{BgEraseSettings, apply_background_eraser};
+use crate::replace::{Limits, Sampling};
+use crate::{BrushSettings, Stroke, StrokePoint};
+
+fn rgb(c: [i32; 3]) -> [f32; 4] {
+    [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]
+}
+
+/// Eight 100 px colour blocks at y 300-600 as in the issue (block i is (200, 40+20·i, 40)).
+fn blocks() -> Surface {
+    let fmt = PixelFormat::RGBA8;
+    let mut s = Surface::new(fmt);
+    s.fill_rect(Rect::new(0, 0, 800, 600), &from_rgba(&fmt, rgb([255, 255, 255])));
+    for i in 0..8 {
+        let c = [200, 40 + 20 * i, 40];
+        let x0 = i * 100;
+        s.fill_rect(Rect::new(x0, 300, x0 + 100, 600), &from_rgba(&fmt, rgb(c)));
+    }
+    s
+}
+
+fn click(s: &mut Surface, at: (f64, f64), tol: f32, limits: Limits) {
+    let stroke = Stroke {
+        brush: BrushSettings { size: 40.0, hardness: 1.0, spacing: 0.25, pressure_size: false, ..Default::default() },
+        points: vec![StrokePoint::new(at.0, at.1, 1.0)],
+    };
+    let bs = BgEraseSettings { sampling: Sampling::Continuous, limits, tolerance: tol, ..Default::default() };
+    apply_background_eraser(s, &stroke, &bs, None).unwrap();
+}
+
+fn alpha(s: &Surface, x: i32, y: i32) -> i32 {
+    (s.rgba(x, y)[3] * 255.0).round() as i32
+}
+
+#[test]
+fn find_edges_keeps_more_past_a_low_contrast_block_edge() {
+    for tol in [0.2f32, 0.5, 1.0] {
+        let mut fe = blocks();
+        let mut co = blocks();
+        click(&mut fe, (90.0, 450.0), tol, Limits::FindEdges);
+        click(&mut co, (90.0, 450.0), tol, Limits::Contiguous);
+        // First column of block 1 (x 100): Find Edges keeps clearly more.
+        let (f, c) = (alpha(&fe, 100, 450), alpha(&co, 100, 450));
+        assert!(f >= c + 60, "tol {tol}: Find Edges {f} should keep ≥60 more than Contiguous {c}");
+        // Sample-side column at the edge is not erased more than Contiguous.
+        assert!(alpha(&fe, 99, 450) + 5 >= alpha(&co, 99, 450), "tol {tol}: sample-side column");
+    }
+}
+
+#[test]
+fn find_edges_keeps_more_beyond_a_thin_matching_line() {
+    let fmt = PixelFormat::RGBA8;
+    let mut base = Surface::new(fmt);
+    base.fill_rect(Rect::new(0, 0, 200, 200), &from_rgba(&fmt, rgb([200, 40, 40])));
+    // 2 px line under a 40 px tip clicked at (38,100), same layout as the Contiguous barrier case.
+    base.fill_rect(Rect::new(50, 0, 52, 200), &from_rgba(&fmt, rgb([200, 60, 40])));
+    let mut fe = base.clone();
+    let mut co = base;
+    click(&mut fe, (38.0, 100.0), 0.5, Limits::FindEdges);
+    click(&mut co, (38.0, 100.0), 0.5, Limits::Contiguous);
+    assert!(alpha(&fe, 56, 100) > alpha(&co, 56, 100), "beyond the line Find Edges keeps more");
+}
+
+#[test]
+fn find_edges_keeps_more_on_noise() {
+    let fmt = PixelFormat::RGBA8;
+    let mut base = Surface::new(fmt);
+    for y in 0..200 {
+        for x in 0..200 {
+            let n = ((x * 17 + y * 31) % 13) as f32 / 12.0;
+            let g = (200.0 + (n - 0.5) * 0.05 * 255.0).clamp(0.0, 255.0) as i32;
+            base.fill_rect(Rect::new(x, y, x + 1, y + 1), &from_rgba(&fmt, rgb([g, 40, 40])));
+        }
+    }
+    let mut fe = base.clone();
+    let mut co = base;
+    click(&mut fe, (100.0, 100.0), 0.5, Limits::FindEdges);
+    click(&mut co, (100.0, 100.0), 0.5, Limits::Contiguous);
+    let (f_sum, c_sum): (i32, i32) =
+        (0..200).flat_map(|y| (0..200).map(move |x| (x, y))).fold((0, 0), |(f, c), (x, y)| (f + alpha(&fe, x, y), c + alpha(&co, x, y)));
+    assert!(f_sum > c_sum + 5_000, "noisy area: Find Edges keeps clearly more ({f_sum} vs {c_sum})");
+}
