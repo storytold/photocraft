@@ -306,13 +306,22 @@ impl PreviewRect {
 /// size). Only that region is composited, through [`photocraft_compose::render_reduced_rect`], so
 /// a document past the whole-document source budget can still be looked at part by part. The
 /// compositor, not the GPU renderer, makes it; `renderer_present` adds the warning that says so.
-pub fn render_rect_png_with_warnings(doc: &Document, rect: PreviewRect, max_side: u32, renderer_present: bool) -> Result<(Vec<u8>, Vec<String>), AutomationError> {
+pub fn render_rect_png_with_warnings(
+    doc: &Document,
+    rect: PreviewRect,
+    max_side: u32,
+    renderer_present: bool,
+) -> Result<(Vec<u8>, Vec<String>), AutomationError> {
     let area = rect.within(doc)?;
     let side = if max_side == 0 { rect.width.max(rect.height) } else { max_side }.max(1);
     let scale = (side as f32 / rect.width.max(rect.height) as f32).min(1.0);
     let w = ((rect.width as f32 * scale).round() as u32).max(1);
     let h = ((rect.height as f32 * scale).round() as u32).max(1);
-    let warnings = if renderer_present { vec!["region previews use the CPU compositor; GPU rendering applies to full-size whole-document previews".to_string()] } else { Vec::new() };
+    let warnings = if renderer_present {
+        vec!["region previews use the CPU compositor; GPU rendering applies to full-size whole-document previews".to_string()]
+    } else {
+        Vec::new()
+    };
     let img = photocraft_compose::render_reduced_rect(doc, area, w, h).to_rgba8();
     let image = photocraft_codecs::Image::from_u8(img.width, img.height, photocraft_codecs::ChannelLayout::Rgba, img.pixels)
         .map_err(|e| AutomationError::Other(e.to_string()))?;
