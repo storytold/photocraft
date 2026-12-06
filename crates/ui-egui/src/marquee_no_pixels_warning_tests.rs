@@ -186,6 +186,23 @@ fn scripted_empty_ellipse_reports_the_result_without_opening_a_warning() {
     assert_eq!(reply["noPixels"], true, "automation reports the empty result");
 }
 
+/// A feathered Add keeps the old selection's pixels past the canvas; with nothing left inside the
+/// document the empty ellipse is still reported.
+#[test]
+fn a_feathered_empty_ellipse_over_an_off_canvas_selection_reports_no_pixels() {
+    let mut app = app(8);
+    app.session
+        .edit("Off canvas", |doc, _| {
+            let mut mask = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+            mask.fill_rect(photocraft_geom::Rect::from_xywh(200, 200, 20, 20), &[1.0]);
+            doc.selection = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+    let reply = app.run("select.rect", json!({"x": 100, "y": 100, "width": 1, "height": 4, "ellipse": true, "mode": "add", "feather": 2})).unwrap();
+    assert_eq!(reply["noPixels"], true, "nothing inside the canvas is selected");
+}
+
 #[test]
 fn reply_metadata_is_limited_to_empty_ellipse_results() {
     for (ellipse, outside, empty_reply) in [(false, false, false), (false, true, false), (true, false, false), (true, true, true)] {
