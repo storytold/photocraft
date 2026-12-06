@@ -105,6 +105,7 @@ impl Session {
         if let Some(why) = hidden_target::refusal(self, id, params) {
             return Err(EngineError::Other(why.into()));
         }
+        crate::layer_menu_cmds::authorize_stack_mode(self, id, params)?;
         for admit in &crate::registry::hooks().admit {
             admit(self, id, params)?;
         }

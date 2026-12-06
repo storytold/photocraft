@@ -358,7 +358,11 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                 r.map_err(|e| e.to_string())
             })
         }
-        // File > Import > Variable Data Sets… asks for the CSV (#8816); with a `path` the engine reads it itself.
+        // The menu opens the form. Parameterized scripts keep the existing picker/direct path.
+        "file.import.variableDataSets" if params.is_null() || params.as_object().is_some_and(|params| params.is_empty()) => {
+            crate::import_data_set_dialog::open(app).map(dialog_reply)
+        }
+        // Parameterized no-path imports still ask for the CSV (#8816); a path imports directly.
         "file.import.variableDataSets" if params.get("path").and_then(Value::as_str).is_none() => {
             let doc = app.active_doc_id()?;
             let params = params.clone();
@@ -646,8 +650,11 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         }
         // Layer › New › Layer… (⇧⌘N) asks first, as in Photoshop; with params it runs as is.
         crate::new_layer_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) || crate::new_layer_ui::from_footer_request(&params) => {
-            let dialog =
-                if crate::new_layer_ui::from_footer_request(&params) { crate::new_layer_ui::open_from_footer(app)? } else { crate::new_layer_ui::open(app)? };
+            let dialog = if crate::new_layer_ui::from_footer_request(&params) {
+                crate::new_layer_ui::open_from_footer(app, &params)?
+            } else {
+                crate::new_layer_ui::open(app)?
+            };
             Ok(dialog_reply(dialog))
         }
         // Layer › New › Layer from Background… asks with the New Layer dialog too (#14819); with params it runs as is.

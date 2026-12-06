@@ -23,6 +23,8 @@ use crate::PhotocraftApp;
 use crate::state::{FreeTransform, MadeLayer, SessionWarp, Tool};
 
 mod begin;
+#[cfg(test)]
+pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 pub(crate) use begin::{resolved_params, video_layer_to_convert};
 mod commit;
 mod draw;
@@ -34,6 +36,7 @@ pub(crate) use begin::begin_content_aware;
 pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
+pub(crate) use begin::show_held_notice;
 pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_warp, enter_warp, leave_warp, warps_active_layer, warps_type,
 };
@@ -336,7 +339,13 @@ pub fn split_for_command(id: &str) -> Option<WarpSplit> {
 
 /// The id salt the session's `TransformOverlay` and the Move tool's transform controls share in the canvas body, so
 /// a drag begun on the controls carries on in the session's box.
-pub(crate) const BOX_ID_SALT: &str = "transform-box";
+const BOX_ID_SALT: &str = "transform-box";
+
+/// The id the session's `TransformOverlay` and the Move tool's transform controls share, resolved against the canvas
+/// body's `ui`. It is passed as an explicit id, so a child `Ui` (the session's scoped words) does not change it.
+pub(crate) fn box_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with(BOX_ID_SALT)
+}
 
 /// The Free Transform settings, including the two choices shared with Preferences.
 pub(crate) fn settings(app: &PhotocraftApp) -> TransformSettings {

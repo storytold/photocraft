@@ -2,8 +2,9 @@
 //! Move tool itself, or the Move tool standing in for ⌘ with another tool) on a layer it can't
 //! move opens that message as an alert instead of silently doing nothing: the Background and any
 //! position-locked layer when there is no selection, and a layer whose selected pixels can't
-//! float (`photocraft_engine::float_cmds::locked_for_float`) when there is one. As in Photoshop
-//! the message comes when the pointer starts to drag; a plain click says nothing.
+//! float (`photocraft_engine::float_cmds::locked_for_float`) when there is one. The message comes when the pointer
+//! starts to drag, except for the drag of one locked layer measured in #19855 ([`released_drag`]), which waits for the
+//! release; a plain click says nothing.
 
 use crate::PhotocraftApp;
 use crate::state::Tool;
@@ -118,6 +119,29 @@ pub fn blocked(app: &PhotocraftApp, standing_in: bool) -> bool {
     !floating && st.doc.selection.is_some() && pixels_locked(app) || layers_locked(app)
 }
 
+/// A refused Move-tool drag that runs to its release before the message (#19855): the Move tool itself, no
+/// selection, one selected layer with Lock position or Lock all of its own (`Some(true)`: the drag shows the snapped box's
+/// smart guides and offset readout while nothing moves), or the Background of a document with other layers
+/// (`Some(false)`: no guides). `None` keeps the message at the first move: a ⌘ stand-in, a selection, several layers,
+/// a lock only through a group or a linked layer, a layer with a mask or effects, the Background on its own and zooms
+/// other than 100 % were not measured.
+pub fn released_drag(app: &PhotocraftApp, standing_in: bool) -> Option<bool> {
+    let st = app.session.active()?;
+    let [id] = st.selected_layers() else { return None };
+    if standing_in || st.doc.selection.is_some() || app.current_zoom() != 1.0 {
+        return None;
+    }
+    let layer = st.doc.layer(*id)?;
+    if layer.mask.is_some() || layer.vector_mask.is_some() || !layer.effects.items.is_empty() {
+        return None;
+    }
+    let locks = layer.locks;
+    if st.doc.is_background(*id) {
+        return (st.doc.walk().len() > 1).then_some(false);
+    }
+    (locks.position || locks.all).then_some(true)
+}
+
 /// The move is refused only because of a layer linked to the selection: no layer of the selection is locked in
 /// place, its selected pixels could float, and a linked layer that moves along has Lock all (#18139). A linked layer
 /// with only Lock position is not measured and is not counted.
@@ -136,8 +160,8 @@ fn linked_layers_locked(app: &PhotocraftApp) -> bool {
 }
 
 /// Opens the message as an alert: [`GROUP_MESSAGE`] when only a locked layer inside a moving group refuses the move,
-/// [`LINKED_MESSAGE`] when only a linked layer's lock does, [`MESSAGE`] otherwise.
-pub fn prompt(app: &mut PhotocraftApp) {
+/// [`LINKED_MESSAGE`] when only a linked layer's lock does, [`MESSAGE`] otherwise. Returns the alert's id.
+pub fn prompt(app: &mut PhotocraftApp) -> craft::ui::dialog::DialogId {
     let pixels_refused = (app.session.active().is_some_and(|st| st.doc.selection.is_some()) && pixels_locked(app)) || pixel_drag_locked(app);
     let message = if !pixels_refused && refused_for_group_child(app) {
         tl!(GROUP_MESSAGE)
@@ -146,7 +170,12 @@ pub fn prompt(app: &mut PhotocraftApp) {
     } else {
         tl!(MESSAGE)
     };
-    crate::dialogs::alerts::alert(app, message);
+    crate::dialogs::alerts::alert(app, message)
+}
+
+/// The alert `id` is still open.
+pub fn open(app: &PhotocraftApp, id: craft::ui::dialog::DialogId) -> bool {
+    app.framework.dialogs.stack().ids().any(|open| open == id)
 }
 
 #[cfg(test)]
