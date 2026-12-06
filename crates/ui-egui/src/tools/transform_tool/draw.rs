@@ -138,21 +138,25 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         None => {
             let settings = super::settings(app);
             // Content-Aware Scale: same box, but every right-click menu entry greyed (#16733).
-            let shown = if t.content_aware.is_some() {
-                crate::cas_transform::show_overlay(&t.session, &settings, ui, rect)
+            if t.content_aware.is_some() {
+                let shown = crate::cas_transform::show_overlay(&t.session, &settings, ui, rect);
+                out.edits = shown.edits;
+                out.snapped = shown.snapped;
+                out.apply = shown.apply;
+                out.discard = shown.discard;
             } else {
                 // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
                 let id = super::box_id(ui);
                 let show = |ui: &mut egui::Ui| TransformOverlay::new("Free Transform", &t.session, &settings).id(id).show_at(ui, rect);
-                match box_menu_words(t, &pv.doc) {
+                let shown = match box_menu_words(t, &pv.doc) {
                     Some(words) => with_env(ui, |set| set.words = Some(WordsOverride::Overlay(words)), show),
                     None => show(ui),
-                }
-            };
-            out.edits = shown.edits;
-            out.snapped = shown.snapped;
-            out.apply = shown.apply;
-            out.discard = shown.discard;
+                };
+                out.edits = shown.edits;
+                out.snapped = shown.snapped;
+                out.apply = shown.apply;
+                out.discard = shown.discard;
+            }
         }
     }
     out
