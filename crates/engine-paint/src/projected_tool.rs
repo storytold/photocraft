@@ -42,6 +42,8 @@ pub struct ProjectedTool {
     temp: Session,
     base: Arc<Document>,
     pre: Surface,
+    /// The view pixels (row-major in `view`) whose target held an `inf` or `NaN` before it was made finite.
+    replaced: Vec<usize>,
     proj: ViewProjection,
     view: Rect,
     layer: Option<LayerId>,
@@ -104,10 +106,18 @@ impl ProjectedTool {
         // Real HDR latlongs carry `inf` (the sun) and `NaN` pixels: the healing solves and patch
         // searches spread one of them over the whole fill (written back as black). The view copy
         // holds finite values; write-back only adds finite deltas, so those pixels stay as they were.
-        let finite = |mut s: Surface| -> Surface {
+        // `record` keeps which view pixels held one, for the layer being healed: the tool changes them (a healed
+        // sun is a normal colour), and that change must not be written to the finite neighbours that share the view
+        // pixel (see `run`).
+        let replaced = std::cell::RefCell::new(Vec::<usize>::new());
+        let finite = |mut s: Surface, record: bool| -> Surface {
             let mut b = s.read_region(view);
             if b.iter().all(|v| v.is_finite()) {
                 return s;
+            }
+            if record {
+                let n = s.channels();
+                replaced.borrow_mut().extend(b.chunks(n).enumerate().filter(|(_, px)| px.iter().any(|v| !v.is_finite())).map(|(i, _)| i));
             }
             for v in &mut b {
                 if !v.is_finite() {
@@ -117,10 +127,10 @@ impl ProjectedTool {
             s.write_region(view, &b);
             s
         };
-        let resample = |surf: &Surface, src: Option<&Surface>| -> Surface {
-            let mut out = finite(to_view(surf, &proj, view, iw, ih));
+        let resample = |surf: &Surface, src: Option<&Surface>, record: bool| -> Surface {
+            let mut out = finite(to_view(surf, &proj, view, iw, ih), record);
             if let Some(sp) = &src_proj {
-                let r = finite(to_view(src.unwrap_or(surf), sp, view, iw, ih));
+                let r = finite(to_view(src.unwrap_or(surf), sp, view, iw, ih), false);
                 out.write_region(source_half, &r.read_region(view));
             }
             out
@@ -143,17 +153,17 @@ impl ProjectedTool {
             let Some(l) = doc.layer_mut(id) else { continue };
             let target = Some(id) == layer;
             if let Some(sf) = l.surface_mut() {
-                *sf = if keep { resample(sf, history_src.as_ref().filter(|_| target)) } else { Surface::new(sf.format()) };
+                *sf = if keep { resample(sf, history_src.as_ref().filter(|_| target), target) } else { Surface::new(sf.format()) };
             }
             if let Some(m) = l.mask.as_mut() {
-                m.surface = if keep { resample(&m.surface, None) } else { Surface::new(m.surface.format()) };
+                m.surface = if keep { resample(&m.surface, None, false) } else { Surface::new(m.surface.format()) };
             }
         }
         doc.selection = doc.selection.take().map(|m| to_view(&m, &proj, view, iw, ih));
         // A targeted alpha channel is what the tool edits: it is resampled like the layer. The rest are left empty.
         let channel = params.get("target").and_then(|t| t.get("channel")).and_then(Value::as_u64).map(|i| i as usize);
         for (i, c) in doc.channels.iter_mut().enumerate() {
-            c.surface = if Some(i) == channel { resample(&c.surface, None) } else { Surface::new(c.surface.format()) };
+            c.surface = if Some(i) == channel { resample(&c.surface, None, false) } else { Surface::new(c.surface.format()) };
         }
         let width = if src_proj.is_some() { 2 * view.x1 } else { view.x1 };
         doc.size.width = width as u32;
@@ -181,7 +191,10 @@ impl ProjectedTool {
         }
         let base = temp.active().ok_or(EngineError::NoDocument)?.doc.clone();
         let pre = crate::channel_cmds::read_target_surface(&base, layer, &params)?.clone();
-        Ok(Self { temp, base, pre, proj, view, layer, cmd, params, label, offset })
+        let mut replaced = replaced.into_inner();
+        replaced.sort_unstable();
+        replaced.dedup();
+        Ok(Self { temp, base, pre, proj, view, layer, cmd, params, label, offset, replaced })
     }
 
     /// Run the tool on `points` (view px, `[x, y, pressure]`) from the resampled state: the
@@ -210,7 +223,20 @@ impl ProjectedTool {
         }
         self.temp.execute(cmd, p.clone())?;
         let doc = self.temp.active().ok_or(EngineError::NoDocument)?.doc.clone();
-        let post = crate::channel_cmds::read_target_surface(&doc, self.layer, &p)?.clone();
+        let mut post = crate::channel_cmds::read_target_surface(&doc, self.layer, &p)?.clone();
+        // What the tool did to a stand-in for an `inf` or `NaN` is not a change to write back: it would be added to
+        // the finite pixels that share the view pixel, and turn them black (or huge). The view pixel stays as it was.
+        if !self.replaced.is_empty() {
+            let n = post.channels();
+            let was = self.pre.read_region(self.view);
+            let mut now = post.read_region(self.view);
+            for &i in &self.replaced {
+                if let (Some(a), Some(b)) = (was.get(i * n..(i + 1) * n), now.get_mut(i * n..(i + 1) * n)) {
+                    b.copy_from_slice(a);
+                }
+            }
+            post.write_region(self.view, &now);
+        }
         let damage = diff_bounds(&self.pre, &post, self.view);
         Ok((post, damage))
     }
@@ -247,18 +273,18 @@ fn diff_bounds(a: &Surface, b: &Surface, view: Rect) -> Rect {
 
 /// `paint.projectedTool` — see the module docs; `points` in view pixels.
 pub fn projected_tool(s: &mut Session, p: &Value) -> Result<Value> {
-    let points: Vec<[f64; 3]> = p
-        .get("points")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|q| {
-                    let q = q.as_array()?;
-                    Some([q.first()?.as_f64()?, q.get(1)?.as_f64()?, q.get(2).and_then(Value::as_f64).unwrap_or(1.0)])
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // A point is `[x, y]` or `[x, y, pressure]`; a malformed one is an error, not a stroke without it.
+    let points: Vec<[f64; 3]> = match p.get("points").and_then(Value::as_array) {
+        None => Vec::new(),
+        Some(a) => a
+            .iter()
+            .map(|q| {
+                let q = q.as_array()?;
+                Some([q.first()?.as_f64()?, q.get(1)?.as_f64()?, q.get(2).and_then(Value::as_f64).unwrap_or(1.0)])
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| bad("each point must be [x, y] or [x, y, pressure] with numbers"))?,
+    };
     // Checked before the view is resampled.
     let cmd = p.get("command").and_then(Value::as_str).unwrap_or_default();
     if points.is_empty() && !matches!(cmd, "paint.patch" | "paint.contentAwareMove") {
@@ -307,6 +333,15 @@ mod tests {
     fn rgba(s: &Session, x: i32, y: i32) -> [f32; 4] {
         let d = s.active().unwrap();
         d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
+    }
+
+    #[test]
+    fn a_malformed_point_is_an_error() {
+        let mut s = doc();
+        for points in [json!([[45, 100], "x"]), json!([[45, 100], [46]]), json!([[45, 100], [46, "y"]])] {
+            let p = json!({"command": "paint.spotHealing", "params": {}, "projection": view(), "points": points});
+            assert!(s.execute(CMD, p).is_err(), "{points} is refused");
+        }
     }
 
     #[test]
@@ -513,6 +548,36 @@ mod realistic {
         let nan = nan.saturating_sub(if r.contains(2030, 1012) { 1 } else { 0 });
         let black = b.chunks_exact(n).filter(|p| p[0] <= 1e-6 && p[1] <= 1e-6 && p[2] <= 1e-6).count();
         (nan, black)
+    }
+
+    /// Healing the sun (an `inf` pixel) changes its stand-in in the view a great deal; the pixels next to it must not
+    /// take that change.
+    #[test]
+    fn healing_an_inf_pixel_leaves_its_neighbours_alone() {
+        let view = json!({"yaw": 0.0, "pitch": 5.0, "fov": 70.0, "width": 1920, "height": 1080});
+        let vp = ViewProjection::new(Camera { yaw: 0.0, pitch: 5.0, fov: 70.0 }, 1920.0, 1080.0);
+        let sun = vp.equirect_to_view(2070.5, 990.5, 4096.0, 2048.0).unwrap();
+        let mut s = hdr_session();
+        s.tools.brush.size = 30.0;
+        let around = Rect::new(2066, 986, 2075, 995);
+        let before: Vec<f32> = {
+            let d = s.active().unwrap();
+            d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(around)
+        };
+        let pts = [[sun[0] - 6.0, sun[1], 1.0], [sun[0], sun[1], 1.0], [sun[0] + 6.0, sun[1], 1.0]];
+        let p = json!({"command": "paint.spotHealing", "params": {"type": "proximityMatch", "sampleAllLayers": false, "target": "pixels"}, "projection": view, "points": pts});
+        s.execute(CMD, p).unwrap();
+        let d = s.active().unwrap();
+        let after = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(around);
+        let n = 4;
+        for (i, (a, b)) in after.chunks(n).zip(before.chunks(n)).enumerate() {
+            if b.iter().any(|v| !v.is_finite()) {
+                continue;
+            }
+            // A neighbour may change a little by healing; it must not be driven to black or to a huge value.
+            assert!(a[..3].iter().all(|v| v.is_finite() && *v < 1000.0), "pixel {i} is huge or not a number: {a:?}");
+            assert!(a[..3].iter().any(|v| *v > 1e-3) || b[..3].iter().all(|v| *v <= 1e-3), "pixel {i} went black: {b:?} to {a:?}");
+        }
     }
 
     #[test]
