@@ -681,6 +681,9 @@ pub struct PhotocraftApp {
     pub(crate) color_picker_preview: Option<color_picker_preview::Preview>,
     /// The brush tip last drawn for the cursor, with the key it was built for (`brush_cursor`).
     pub(crate) brush_tip: Option<(brush_cursor::TipKey, craft::ui::canvas_controls::brush::BrushTip)>,
+    /// What the brush ring last read under the pointer and the look it gave, and the read still running
+    /// (`brush_cursor::ring_tone`).
+    pub(crate) ring_backdrop: brush_cursor::RingBackdrop,
     /// Snap targets of the active document, derived data keyed on (document, revision,
     /// `SnapOptions`, excluded layers); `snap_ui::snap` reads and refills it through `&self`.
     pub(crate) snap_cache: std::sync::Mutex<Option<snap_ui::SnapCache>>,
@@ -965,6 +968,8 @@ mod tool_shift_cycle_order_tests;
 mod tool_shortcut_tests;
 #[cfg(test)]
 mod toolbar_custom_group_layout_tests;
+#[cfg(test)]
+mod toolbar_ellipsis_click_pseudo_tool_tests;
 #[cfg(test)]
 mod toolbar_ellipsis_slot_flyout_tests;
 #[cfg(test)]

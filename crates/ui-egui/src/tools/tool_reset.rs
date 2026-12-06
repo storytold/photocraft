@@ -87,6 +87,11 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         app.ui.artboard_tool = Default::default();
     }
     reset_options(&mut app.ui.tool_options, tool);
+    // Resize Windows to Fit is Preferences › Zoom Resizes Windows, not a ToolOptions field; Reset
+    // Tool on Zoom turns it off as in the reference (#18192). Other tools leave it alone.
+    if tool == Tool::Zoom {
+        app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
+    }
     if crate::paint_mouse::has_brush_picker(tool) {
         // The session brush is the options bar's tool's: make sure it is `tool`'s before resetting.
         crate::paint_mouse::sync_tool_brush(app);
@@ -115,6 +120,8 @@ fn reset_all(app: &mut PhotocraftApp) {
     app.ui.frame_tool = Default::default();
     let zoom_in = app.ui.tool_options.zoom_in;
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
+    // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
+    app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     app.ui.artboard_tool = Default::default();
     // Toolbar slots show each group's default tool again (#18193).
     app.ui.group_tools.clear();
@@ -391,7 +398,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         | Tool::DeleteAnchorPoint
         | Tool::ConvertPoint
         | Tool::Artboard
-        | Tool::Frame => &[],
+        | Tool::Frame
+        | Tool::EditToolbar => &[],
     }
 }
 
@@ -578,6 +586,10 @@ mod history_brush_reset_keeps_pressure_tests;
 #[cfg(test)]
 #[path = "zoom_reset_all_keeps_mode_tests.rs"]
 mod zoom_reset_all_keeps_mode_tests;
+
+#[cfg(test)]
+#[path = "zoom_resize_windows_reset_preset_tests.rs"]
+mod zoom_resize_windows_reset_preset_tests;
 
 #[cfg(test)]
 #[path = "pencil_default_pressure_tests.rs"]
