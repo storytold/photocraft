@@ -280,6 +280,9 @@ mod rectangle_click_in_shape_tests;
 mod custom_shape_live_box_tests;
 
 #[cfg(test)]
+mod ellipse_click_in_shape_tests;
+
+#[cfg(test)]
 use pen_resume::pen_finish_on_redo;
 pub(crate) use pen_resume::{FinishedPen, pen_history_enabled, pen_history_step};
 
