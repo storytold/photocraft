@@ -14,26 +14,30 @@ fn opaque_fill_matches_an_unproven_mask_and_preserves_a_hole() {
 
     let initial = [0.0, 0.0, 1.0, 1.0];
     let color = [1.0, 0.0, 0.0, 1.0];
-    let mut layer = Surface::new(photocraft_color::PixelFormat::RGBA8);
-    layer.fill_rect(bounds, &initial);
-    let fill = |surface: &mut Surface, selection: &Surface| {
-        let blend = Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false };
-        blend_into(surface, bounds, &Source::Color(color), Some(selection), blend).unwrap();
-    };
+    let mut holed = proof.clone();
+    holed.fill_rect(Rect::new(4, 7, 5, 8), &[0.0]);
+    assert_eq!(holed.known_solid_selection(), None);
 
-    let mut actual = layer.clone();
-    let mut expected = layer.clone();
-    fill(&mut actual, &proof);
-    fill(&mut expected, &unproven);
-    assert_eq!(actual.read_region(bounds), expected.read_region(bounds));
-    assert_eq!(actual.rgba(TILE_SIZE + 2, TILE_SIZE + 4), color, "the partial tile is covered inside the selection");
-    assert_eq!(actual.rgba(TILE_SIZE + 3, TILE_SIZE + 4), initial, "the pixel outside the selection is preserved");
+    for depth in [8, 16, 32] {
+        let mut layer = Surface::new(format(ColorMode::Rgb, depth, true));
+        layer.fill_rect(bounds, &initial);
+        let fill = |surface: &mut Surface, selection: &Surface| {
+            let blend = Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false };
+            blend_into(surface, bounds, &Source::Color(color), Some(selection), blend).unwrap();
+        };
 
-    proof.fill_rect(Rect::new(4, 7, 5, 8), &[0.0]);
-    assert_eq!(proof.known_solid_selection(), None);
-    fill(&mut layer, &proof);
-    assert_eq!(layer.rgba(4, 7), initial, "the hole is preserved even in an otherwise selected tile");
-    assert_eq!(layer.rgba(5, 7), color);
+        let mut actual = layer.clone();
+        let mut expected = layer.clone();
+        fill(&mut actual, &proof);
+        fill(&mut expected, &unproven);
+        assert_eq!(actual.read_region(bounds), expected.read_region(bounds));
+        assert_eq!(actual.rgba(TILE_SIZE + 2, TILE_SIZE + 4), color, "the partial tile is covered inside the selection");
+        assert_eq!(actual.rgba(TILE_SIZE + 3, TILE_SIZE + 4), initial, "the pixel outside the selection is preserved");
+
+        fill(&mut layer, &holed);
+        assert_eq!(layer.rgba(4, 7), initial, "the hole is preserved even in an otherwise selected tile");
+        assert_eq!(layer.rgba(5, 7), color);
+    }
 }
 
 /// A surface of `fmt` whose every sample over `r` differs from its neighbours' (deterministic).
