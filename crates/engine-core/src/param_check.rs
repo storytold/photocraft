@@ -59,7 +59,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "layer.layerStyle.satin",
     "layer.layerStyle.stroke",
     "layer.mergeVisible",
-    "layer.moveTo",
     "layer.new.artboard",
     "layer.select",
     "layer.videoLayers.interpretFootage",
