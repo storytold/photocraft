@@ -258,6 +258,19 @@ pub struct PreviewParams {
     /// Zero requests full size within that ceiling. Bridge mode returns the window screenshot.
     #[serde(default)]
     pub max_side: Option<u32>,
+    /// Headless mode only: what to show. `composite` (default) is the flattened document. `layer`
+    /// renders the layer named by `layer` alone, with its mask and effects, on transparency.
+    /// `mask` renders that layer's mask as grayscale (white reveals). `channel` renders the
+    /// alpha or spot channel named by `channel` as grayscale. `selection` renders the selection's
+    /// coverage as grayscale. The document, its selection and its history are not changed.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// For `layer` and `mask`: a layer id from `doc_inspect`, or an exact layer name.
+    #[serde(default)]
+    pub layer: Option<crate::files::Ref>,
+    /// For `channel`: the channel's position or exact name.
+    #[serde(default)]
+    pub channel: Option<crate::files::Ref>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -989,9 +1002,24 @@ impl PhotocraftMcp {
         to_result(b.call_read("engine.execute", json!({"command": "document.inspect", "params": params})).await)
     }
 
-    #[tool(description = "Render the flattened document and return it as a PNG image (bridge mode: window screenshot).")]
+    #[tool(
+        description = "Render the flattened document and return it as a PNG image (bridge mode: window screenshot). Headless mode: `target` shows one `layer`, a layer's `mask`, a `channel` or the `selection` instead (masks, channels and the selection as grayscale); the document is not changed."
+    )]
     async fn doc_render_preview(&self, Parameters(p): Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
         let max = p.max_side.unwrap_or(1024);
+        let part = p.target.as_deref().filter(|t| *t != "composite").map(str::to_owned);
+        if part.is_none() && (p.layer.is_some() || p.channel.is_some()) {
+            return Ok(fail("`layer` and `channel` need a `target` of layer, mask or channel"));
+        }
+        if let Some(target) = part {
+            let (index, layer, channel) = (p.index, p.layer.clone(), p.channel.clone());
+            let label = target.clone();
+            return Ok(match self.headless_op(move |h| h.render_part_png(index, &target, layer.as_ref(), channel.as_ref(), max)).await {
+                Some(Ok(png)) => png_result(&png, format!("{label} preview (max side {max})")),
+                Some(Err(e)) => fail(e),
+                None => fail("`target` is only supported in headless mode; bridge previews capture the app window"),
+            });
+        }
         if let Some(r) = self
             .headless_op(move |h| {
                 let res = h.render_png(p.index, max);

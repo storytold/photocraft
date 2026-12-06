@@ -262,3 +262,170 @@ pub fn render_png_with_warnings(doc: &Document, max_side: u32, mut renderer: Opt
     let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).map_err(|e| AutomationError::Other(e.to_string()))?;
     Ok((png, warnings))
 }
+
+/// A layer or channel named by its id (or index) or by its name.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum Ref {
+    /// A layer id from `doc_inspect`, or a channel's position.
+    Id(u64),
+    /// An exact name.
+    Name(String),
+}
+
+/// What a preview shows besides the flattened composite.
+#[derive(Debug)]
+pub enum PreviewPart<'a> {
+    /// One layer on its own, with its mask and effects.
+    Layer(&'a photocraft_doc::Layer),
+    /// One layer's mask as grayscale (white reveals).
+    Mask(&'a photocraft_doc::Layer),
+    /// An alpha or spot channel as grayscale.
+    Channel(&'a photocraft_doc::AlphaChannel),
+    /// The selection's coverage as grayscale.
+    Selection,
+}
+
+/// The layer `layer` names, searched through groups. A name used by several layers is an error
+/// that lists their ids, since a preview of the wrong one would mislead.
+pub fn find_layer<'a>(doc: &'a Document, layer: &Ref) -> Result<&'a photocraft_doc::Layer, AutomationError> {
+    let bad = |m: String| AutomationError::BadRequest(m);
+    match layer {
+        Ref::Id(id) => doc.layer(photocraft_doc::LayerId(*id)).ok_or_else(|| bad(format!("no layer with id {id}"))),
+        Ref::Name(name) => {
+            let found: Vec<&photocraft_doc::Layer> = doc.walk().into_iter().map(|(_, _, l)| l).filter(|l| &l.name == name).collect();
+            match found.as_slice() {
+                [one] => Ok(one),
+                [] => Err(bad(format!("no layer named `{name}`"))),
+                many => Err(bad(format!(
+                    "{} layers are named `{name}` (ids {}); pass `layer` as an id",
+                    many.len(),
+                    many.iter().map(|l| l.id.0.to_string()).collect::<Vec<_>>().join(", ")
+                ))),
+            }
+        }
+    }
+}
+
+/// The channel `channel` names (by position or exact name).
+pub fn find_channel<'a>(doc: &'a Document, channel: &Ref) -> Result<&'a photocraft_doc::AlphaChannel, AutomationError> {
+    let bad = |m: String| AutomationError::BadRequest(m);
+    match channel {
+        Ref::Id(i) => usize::try_from(*i)
+            .ok()
+            .and_then(|i| doc.channels.get(i))
+            .ok_or_else(|| bad(format!("no channel at index {i}; the document has {}", doc.channels.len()))),
+        Ref::Name(name) => {
+            let found: Vec<(usize, &photocraft_doc::AlphaChannel)> = doc.channels.iter().enumerate().filter(|(_, c)| &c.name == name).collect();
+            match found.as_slice() {
+                [(_, one)] => Ok(one),
+                [] => Err(bad(format!("no channel named `{name}`"))),
+                many => Err(bad(format!(
+                    "{} channels are named `{name}` (positions {}); pass `channel` as a position",
+                    many.len(),
+                    many.iter().map(|(i, _)| i.to_string()).collect::<Vec<_>>().join(", ")
+                ))),
+            }
+        }
+    }
+}
+
+/// `part` of `doc` as a PNG no larger than `max_side` on its longest side. Layers render in
+/// colour over transparency; masks, channels and the selection render as 8-bit grayscale.
+/// The document is not changed.
+pub fn render_part_png(doc: &Document, part: &PreviewPart<'_>, max_side: u32) -> Result<Vec<u8>, AutomationError> {
+    let other = |e: &dyn std::fmt::Display| AutomationError::Other(e.to_string());
+    let side = if max_side == 0 { doc.size.width.max(doc.size.height) } else { max_side }.max(1);
+    let image = match part {
+        PreviewPart::Layer(layer) => {
+            let mut alone = (*layer).clone();
+            alone.visible = true;
+            alone.blend = if alone.is_group() { photocraft_doc::BlendMode::PassThrough } else { photocraft_doc::BlendMode::Normal };
+            alone.clipped = false;
+            let mut only = doc.clone();
+            only.layers = vec![alone].into();
+            only.selection = None;
+            // A Multichannel document composites its channels over opaque paper; one layer is shown alone, on transparency.
+            if only.mode == photocraft_doc::ColorMode::Multichannel {
+                only.mode = photocraft_doc::ColorMode::Rgb;
+            }
+            let img = photocraft_compose::thumbnail(&only, side);
+            photocraft_codecs::Image::from_u8(img.width, img.height, photocraft_codecs::ChannelLayout::Rgba, img.pixels).map_err(|e| other(&e))?
+        }
+        PreviewPart::Mask(layer) => {
+            let mask = layer.mask.as_ref().ok_or_else(|| AutomationError::BadRequest(format!("layer `{}` has no mask", layer.name)))?;
+            gray_image(&mask.surface, doc, side).map_err(|e| other(&e))?
+        }
+        PreviewPart::Channel(channel) => gray_image(&channel.surface, doc, side).map_err(|e| other(&e))?,
+        PreviewPart::Selection => {
+            let selection = doc.selection.as_ref().ok_or_else(|| AutomationError::BadRequest("there is no selection".into()))?;
+            gray_image(selection, doc, side).map_err(|e| other(&e))?
+        }
+    };
+    photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).map_err(|e| other(&e))
+}
+
+/// The most source rows `gray_image` holds at once.
+const BAND_ROWS: usize = 64;
+
+/// The rows `y0..y1` as consecutive bands of at most [`BAND_ROWS`] rows.
+fn row_bands(y0: usize, y1: usize) -> impl Iterator<Item = (usize, usize)> {
+    (y0..y1).step_by(BAND_ROWS).map(move |start| (start, (start + BAND_ROWS).min(y1)))
+}
+
+/// The first channel of `surface` over `area`, box-averaged down to `side` on the longest side,
+/// as an 8-bit grayscale image. Source rows are read in bands, so a large document never needs
+/// its whole plane in memory at once.
+fn gray_image(surface: &photocraft_raster::Surface, doc: &Document, side: u32) -> Result<photocraft_codecs::Image, String> {
+    let area = doc.bounds();
+    let (w, h) = (area.width() as usize, area.height() as usize);
+    if w == 0 || h == 0 {
+        return Err("the document is empty".into());
+    }
+    let scale = (side as f64 / w.max(h) as f64).min(1.0);
+    let (ow, oh) = (((w as f64 * scale).round() as usize).max(1), ((h as f64 * scale).round() as usize).max(1));
+    let channels = surface.channels().max(1);
+    let span = |o: usize, n: usize, full: usize| (o * full / n, ((o + 1) * full / n).max(o * full / n + 1).min(full));
+    let mut out = Vec::with_capacity(ow * oh);
+    for oy in 0..oh {
+        let (y0, y1) = span(oy, oh, h);
+        // A tall document scaled to one row would make this output row's rows the whole plane: read them in bands.
+        let mut sums = vec![0.0f64; ow];
+        for (b0, b1) in row_bands(y0, y1) {
+            let mut band = area;
+            band.y0 = area.y0 + b0 as i32;
+            band.y1 = area.y0 + b1 as i32;
+            let samples = surface.read_region(band);
+            for (ox, sum) in sums.iter_mut().enumerate() {
+                let (x0, x1) = span(ox, ow, w);
+                for row in 0..(b1 - b0) {
+                    for x in x0..x1 {
+                        *sum += f64::from(samples[(row * w + x) * channels]);
+                    }
+                }
+            }
+        }
+        for (ox, sum) in sums.iter().enumerate() {
+            let (x0, x1) = span(ox, ow, w);
+            let mean = sum / ((y1 - y0) * (x1 - x0)) as f64;
+            out.push((mean.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        }
+    }
+    photocraft_codecs::Image::from_u8(ow as u32, oh as u32, photocraft_codecs::ChannelLayout::Gray, out).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_row_taller_than_a_band_is_read_in_bands_that_cover_it_once() {
+        let rows = BAND_ROWS * 5 + 7;
+        let bands: Vec<_> = row_bands(3, 3 + rows).collect();
+        assert!(bands.len() > 1, "more than one read");
+        assert!(bands.iter().all(|(a, b)| b - a <= BAND_ROWS), "no band is more than the limit");
+        assert_eq!(bands.first().map(|b| b.0), Some(3));
+        assert_eq!(bands.last().map(|b| b.1), Some(3 + rows));
+        assert!(bands.windows(2).all(|pair| pair[0].1 == pair[1].0), "no gap or overlap");
+    }
+}
