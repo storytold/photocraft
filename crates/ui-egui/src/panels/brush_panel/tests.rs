@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::paint::{Control, GrayTile, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brushes::{BrushKey, apply_events, builtin_group, builtin_name, parts_of, preset_rows, run_picks};
+use super::brushes::{BrushKey, apply_events, builtin_group, builtin_name, group_holds_builtin, parts_of, preset_rows, run_picks};
 use super::*;
 
 fn app() -> Box<PhotocraftApp> {
@@ -947,4 +947,15 @@ fn builtin_brush_names_are_translatable_and_rows_keep_the_english_key() {
         assert!(english.contains(&key.as_str()), "row key {key:?} is not an English preset name");
     }
     assert_eq!(keys.len(), presets.len());
+}
+
+/// A user's group named like a built-in group is shown as typed (#17446): only a group that holds
+/// a built-in preset takes the translated group name.
+#[test]
+fn a_user_group_named_like_a_builtin_group_is_not_translated() {
+    let mut presets = vec![kit("Mine", "General", &[]), kit("Other", "Dry Media", &[])];
+    assert!(!group_holds_builtin(&presets, "General") && !group_holds_builtin(&presets, "Dry Media"));
+    presets.extend(paint::presets::builtin());
+    assert!(group_holds_builtin(&presets, "General"), "the built-in General group is translated");
+    assert!(!group_holds_builtin(&presets, "My Group"));
 }

@@ -108,9 +108,15 @@ fn preset_label(p: &BrushPreset) -> &str {
     if p.builtin { builtin_name(&p.name).unwrap_or(&p.name) } else { &p.name }
 }
 
-/// What the panel shows for a group.
-fn group_display(label: &str) -> &str {
-    builtin_group(label).unwrap_or(label)
+/// Does the group `label` hold a built-in preset? Only such a group is a built-in group; a user's
+/// group that happens to share a built-in group's name is shown as typed.
+pub(super) fn group_holds_builtin(presets: &[BrushPreset], label: &str) -> bool {
+    presets.iter().any(|p| p.builtin && group_label(p) == label)
+}
+
+/// What the panel shows for a group: a built-in group's translated name, any other as it is.
+fn group_display<'a>(presets: &[BrushPreset], label: &'a str) -> &'a str {
+    if group_holds_builtin(presets, label) { builtin_group(label).unwrap_or(label) } else { label }
 }
 
 /// The folder path of `p`, cut at the depth the engine keeps.
@@ -207,7 +213,7 @@ pub(crate) fn preset_rows(presets: &[BrushPreset], env: &Env, parts: BrushCardPa
             raw = group_raw(presets, p);
             open.clear();
             let count = counts.get(&(label, &[][..])).copied().unwrap_or(0);
-            rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: Vec::new() }, group_display(label), 0).count(count));
+            rows.push(PresetRow::group(BrushKey::Folder { group: raw.to_string(), folder: Vec::new() }, group_display(presets, label), 0).count(count));
         }
         let path = path_of(p);
         let common = open.iter().zip(path).take_while(|(a, b)| ***a == **b).count();
