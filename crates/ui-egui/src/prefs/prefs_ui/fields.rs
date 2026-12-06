@@ -287,6 +287,8 @@ fn label_override(key: &str) -> Option<&'static str> {
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",
+        "jpegHandling" => "JPEG Handling",
+        "tiffHandling" => "TIFF Handling",
         _ => return None,
     })
 }
@@ -318,6 +320,10 @@ pub(super) fn choice_label(v: &str) -> String {
         "srgb" => "sRGB IEC61966-2.1".into(),
         "glossy" => "Glossy Paper".into(),
         "matte" => "Matte Paper".into(),
+        // RAW Defaults › JPEG and TIFF Handling (#17779).
+        "disable" => "Disable support".into(),
+        "withSettings" => "Automatically open files with settings".into(),
+        "allSupported" => "Automatically open all supported files".into(),
         v => spelled(v),
     }
 }
