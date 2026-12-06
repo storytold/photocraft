@@ -18,6 +18,8 @@ pub const GROUP: &str = "Could not use the {tool} because the pixels in a group 
 pub const CLONE_STAMP_GROUP: &str = "Could not use the {tool} because the source is a group.";
 /// The Brush's alert when an adjustment layer's own content, not its mask, is targeted (#17640).
 pub const CONTENT: &str = "Could not use the {tool} because the content of the layer is not directly editable.";
+/// The Eraser's refusal for the measured Levels content target (#17710).
+const ERASER_LEVELS_CONTENT: &str = "The Eraser cannot edit this adjustment layer's content directly.";
 /// The Color Replacement tool's group alert (#11924): its own wording, not the Brush's [`GROUP`].
 pub const TARGET_GROUP: &str = "Could not use the {tool} because the target is a group.";
 /// The Remove tool's one measured alert, Lock All (#12552): it doesn't name the tool.
@@ -112,6 +114,17 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
         && let Some(why) = photocraft_engine::hidden_target::color_replacement_target(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
     {
         return Some(tl!(why).to_owned());
+    }
+    // The measured hidden Levels content gets this refusal before the hidden-layer fallback.
+    // Restrict it to Levels with a mask: other adjustments and missing masks were not measured.
+    // Do not add Eraser to `tool_name`, which would also enable its unrelated layer alerts.
+    if tool == Tool::Eraser
+        && adjustment_content_targeted(app)
+        && app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|layer| {
+            layer.mask.is_some() && matches!(layer.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Levels { .. }))
+        })
+    {
+        return Some(tl!(ERASER_LEVELS_CONTENT).to_owned());
     }
     if tool == Tool::BackgroundEraser {
         use photocraft_engine::hidden_target::{BACKGROUND_ERASER_HIDDEN, refusal};
@@ -349,6 +362,10 @@ mod clone_stamp_refusal_alert_tests;
 #[cfg(test)]
 #[path = "../paint_bucket_refusal_alerts_tests.rs"]
 mod paint_bucket_refusal_alerts_tests;
+
+#[cfg(test)]
+#[path = "../eraser_adjustment_content_tests.rs"]
+mod eraser_adjustment_content_tests;
 
 #[cfg(test)]
 mod background_eraser_target_alert_tests {
