@@ -403,6 +403,8 @@ impl LayerTree for PhotoLayers {
                 }),
                 _ => false,
             },
+            // The colour filter reads the layer's own tag, not the colour an untagged row is drawn in (#18280).
+            FilterBy::Color => ui_label(l.label) == filter.color,
             _ => filter.lists(self, id),
         }
     }

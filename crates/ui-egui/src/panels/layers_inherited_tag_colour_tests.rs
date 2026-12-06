@@ -63,3 +63,24 @@ fn with_no_tagged_ancestor_an_untagged_row_stays_uncoloured() {
     app.run("layer.groupLayers", json!({"name": "G"})).unwrap();
     assert_eq!(drawn_label(&app, ink), None);
 }
+
+#[test]
+fn the_colour_filter_lists_only_layers_with_that_tag_not_rows_drawn_in_it() {
+    use craft::layers::ui::filter::{FilterBy, LayerFilter};
+    let mut app = setup();
+    app.run("layer.new.group", json!({"name": "Outer", "color": "red"})).unwrap();
+    let outer = app.session.active().and_then(|st| st.active_layer).unwrap();
+    app.run("layer.new.layer", json!({"name": "Inner"})).unwrap();
+    let inner = app.session.active().and_then(|st| st.active_layer).unwrap();
+    let mut filter = LayerFilter::default();
+    filter.by = FilterBy::Color;
+    filter.color = ui_label(LabelColor::Red);
+    let st = app.session.active().unwrap();
+    let tree = PhotoLayers::new(&app, st, &filter, false, None);
+    assert_eq!(drawn_label(&app, inner), ui_label(LabelColor::Red), "the row is drawn in the group's colour");
+    assert!(tree.listed(&outer, &filter), "the tagged group is listed");
+    assert!(!tree.listed(&inner, &filter), "an untagged row drawn in red is not listed as red");
+    filter.color = None;
+    let tree = PhotoLayers::new(&app, st, &filter, false, None);
+    assert!(tree.listed(&inner, &filter), "the None filter still lists the untagged row");
+}
