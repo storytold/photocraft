@@ -379,18 +379,29 @@ pub fn local_blur3x3(
 
 /// Gaussian sigma of the Protect Detail sharpen in [`local_sharpen`], in pixels. It reads
 /// `ceil(3·sigma)` pixels around each output pixel.
-pub const PROTECT_DETAIL_SIGMA: f32 = 4.0;
-
-/// Gaussian sigma of the wide mean a Protect Detail pixel is measured against, in pixels (#13040).
-/// It reads `ceil(3·sigma)` pixels around each output pixel.
-pub const PROTECT_DETAIL_WIDE_SIGMA: f32 = 12.0;
+pub const PROTECT_DETAIL_SIGMA: f32 = 2.5;
 
 /// Largest change one Protect Detail pass makes to a pixel (6 levels of 255), approached softly.
 const PROTECT_DETAIL_LIMIT: f32 = 6.0 / 255.0;
 
-/// The same limit for a pixel that gets darker: the reference's repeated drags take the dark side
-/// of a step much further than the light side (#13040).
-const PROTECT_DETAIL_DARK_LIMIT: f32 = 8.0 / 255.0;
+/// How a Protect Detail sharpen of a drag's later dabs differs from a click's (#13040): the
+/// pixel moves only away from its mean over a wider Gaussian, which keeps repeated drags from
+/// adding an opposite lobe further out. Used through [`local_sharpen_stroke`] only; a click and
+/// every other sharpen go through [`local_sharpen`] unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrokeSharpen {
+    /// Sigma of the difference's Gaussian, in pixels.
+    pub sigma: f32,
+    /// Sigma of the wide mean a pixel must move away from, in pixels.
+    pub wide_sigma: f32,
+    /// Soft limit, in levels of 255, of a pixel that gets darker.
+    pub dark_limit: f32,
+    /// Soft limit, in levels of 255, of a pixel that gets lighter.
+    pub light_limit: f32,
+}
+
+/// The rule of a Protect Detail drag's dabs after the first.
+pub const PROTECT_DETAIL_STROKE: StrokeSharpen = StrokeSharpen { sigma: 2.5, wide_sigma: 12.0, dark_limit: 6.0, light_limit: 6.0 };
 
 /// Unsharp-mask sharpen of a window (same layout as [`local_blur`]): `v + amount·d` with
 /// `d = v − blur(v)`, against a Gaussian of sigma 1.
@@ -400,9 +411,7 @@ const PROTECT_DETAIL_DARK_LIMIT: f32 = 8.0 / 255.0;
 /// low halo a few pixels wide, and each difference is soft-limited to `L` = 6 levels:
 /// `v + amount·d·L/(L + |d|)`. Fine detail is sharpened about as much as without it, while a
 /// strong edge or a lone bright pixel moves by less than `L` per pass instead of overshooting.
-/// Uniform areas stay exactly as they are. A pixel only moves away from its mean over
-/// [`PROTECT_DETAIL_WIDE_SIGMA`], and a darker pixel may move further than a lighter one, so repeated
-/// drags deepen a halo towards its edge without an opposite lobe further out (#13040).
+/// Uniform areas stay exactly as they are.
 ///
 /// Without `protect_detail`, alpha is sharpened by the same rule as colour and clamped to 0..1
 /// (#12940): a semi-transparent edge gets crisper while the colour stays, since the colour is
@@ -419,15 +428,49 @@ pub fn local_sharpen(
     amount: f32,
     protect_detail: bool,
 ) -> Vec<f32> {
+    sharpen_window(data, w, h, ch, alpha, win, amount, protect_detail, None)
+}
+
+/// [`local_sharpen`] with Protect Detail on, by the [`StrokeSharpen`] rule (#13040): the sharpen of
+/// a drag's dabs after the first. Alpha is left unchanged, as in Protect Detail.
+#[allow(clippy::too_many_arguments)]
+pub fn local_sharpen_stroke(
+    data: &[f32],
+    w: usize,
+    h: usize,
+    ch: usize,
+    alpha: Option<usize>,
+    win: (usize, usize, usize, usize),
+    amount: f32,
+    rule: &StrokeSharpen,
+) -> Vec<f32> {
+    sharpen_window(data, w, h, ch, alpha, win, amount, true, Some(rule))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sharpen_window(
+    data: &[f32],
+    w: usize,
+    h: usize,
+    ch: usize,
+    alpha: Option<usize>,
+    win: (usize, usize, usize, usize),
+    amount: f32,
+    protect_detail: bool,
+    stroke: Option<&StrokeSharpen>,
+) -> Vec<f32> {
     let (x0, y0, x1, y1) = win;
     let (ow, oh) = (x1 - x0, y1 - y0);
     if ow == 0 || oh == 0 || ch == 0 {
         return Vec::new();
     }
-    let blur = local_blur(data, w, h, ch, alpha, win, if protect_detail { PROTECT_DETAIL_SIGMA } else { 1.0 });
-    // Protect Detail moves a pixel only away from the wide mean around it, so a halo deepens
-    // towards its edge instead of adding an opposite lobe further out (#13040).
-    let wide = protect_detail.then(|| local_blur(data, w, h, ch, alpha, win, PROTECT_DETAIL_WIDE_SIGMA));
+    let sigma = match stroke {
+        Some(r) => r.sigma,
+        None if protect_detail => PROTECT_DETAIL_SIGMA,
+        None => 1.0,
+    };
+    let blur = local_blur(data, w, h, ch, alpha, win, sigma);
+    let wide = stroke.map(|r| local_blur(data, w, h, ch, alpha, win, r.wide_sigma));
     let mut out = vec![0.0f32; blur.len()];
     let stride = ow * ch;
 
@@ -445,19 +488,17 @@ pub fn local_sharpen(
                     continue;
                 }
                 let mut d = v - blur_row[o + c];
-                if let Some(wide) = &wide {
-                    let away = v - wide[oy * stride + o + c];
-                    if d * away < 0.0 {
+                let mut limit = PROTECT_DETAIL_LIMIT;
+                if let (Some(rule), Some(wide)) = (stroke, &wide) {
+                    // Only away from the wide mean: a pixel on the far side of a halo is not
+                    // pulled back towards it.
+                    if d * (v - wide[oy * stride + o + c]) < 0.0 {
                         d = 0.0;
                     }
+                    limit = if d < 0.0 { rule.dark_limit / 255.0 } else { rule.light_limit / 255.0 };
                 }
-                // `PROTECT_DETAIL_LIMIT + |d|` is never zero, so this can't divide by zero.
-                let d = if protect_detail {
-                    let limit = if d < 0.0 { PROTECT_DETAIL_DARK_LIMIT } else { PROTECT_DETAIL_LIMIT };
-                    d * limit / (limit + d.abs())
-                } else {
-                    d
-                };
+                // `limit + |d|` is never zero, so this can't divide by zero.
+                let d = if protect_detail { d * limit / (limit + d.abs()) } else { d };
                 dst[o + c] = v + amount * d;
             }
         }
@@ -475,6 +516,10 @@ pub fn local_sharpen(
 
     out
 }
+
+#[cfg(test)]
+#[path = "retouch_sharpen_stroke_tests.rs"]
+mod sharpen_stroke_tests;
 
 #[cfg(test)]
 #[path = "retouch_sharpen_protect_detail_tests.rs"]
