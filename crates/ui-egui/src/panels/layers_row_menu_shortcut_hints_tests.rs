@@ -63,9 +63,16 @@ fn a_layer_rows_entries_show_their_commands_keys() {
     // Merge Down has no key of its own: it shows Merge Layers' key, which merges a single layer down.
     assert!(key(&menu, "layer.mergeDown").is_some(), "Merge Down shows a key");
     assert_eq!(key(&menu, "layer.mergeDown"), shortcut_label(&app, "layer.mergeLayers"), "Merge Down shows the merge key");
-    // An entry whose command has no key stays bare.
-    assert_eq!(shortcut_label(&app, "layer.linkLayers"), None);
-    assert_eq!(key(&menu, "layer.linkLayers"), None, "Link Layers shows no key");
+    // An entry whose command has no key stays bare (the menu leaves out what cannot run, so pick a live one, #18482).
+    let (bare, shown) = menu
+        .iter()
+        .find(|(id, _)| {
+            !id.starts_with("layersPanel:")
+                && !matches!(id.as_str(), "layer.mergeDown" | "layer.mergeGroup" | "layer.releaseClippingMask")
+                && shortcut_label(&app, id).is_none()
+        })
+        .expect("the menu has an entry without a key");
+    assert_eq!(*shown, None, "{bare} shows no key");
 }
 
 /// A rebound key shows the new key, also on an entry that shows another command's key.

@@ -118,14 +118,11 @@ fn an_artboard_name_menu_omits_frame_from_layers() {
     assert_clean(&rows);
 }
 
+/// Group rows trim their own menu (#17356); a multi-selection's menu keeps greying what does not apply.
 #[test]
-fn group_and_multiselection_name_menus_keep_their_disabled_actions() {
+fn a_multiselection_name_menu_keeps_its_disabled_actions() {
     let (mut app, pixel, _) = fixture();
-    app.run("layer.groupLayers", json!({"name": "Group"})).unwrap();
-    let group = active_layer(&app);
-    let (rows, _) = menu(&app, &target(group));
-    assert_eq!(entry(&rows, SELECT_LINKED), Some(false), "the group's menu keeps its disabled row");
-
+    app.run("layer.new.layer", json!({"name": "Second"})).unwrap();
     app.run("layer.select", json!({"layer": pixel.0, "mode": "add"})).unwrap();
     let mut several = target(pixel);
     several.on_selection = true;
