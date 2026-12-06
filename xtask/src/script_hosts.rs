@@ -389,10 +389,7 @@ mod tests {
         let file = "apps/synthetic.rs";
         std::fs::create_dir(root.path().join("apps")).unwrap();
         std::fs::create_dir(root.path().join("crates")).unwrap();
-        let allowlist = [
-            Allowed { file, what: "osascript", reason: "synthetic fixture" },
-            Allowed { file, what: "powershell", reason: "synthetic fixture" },
-        ];
+        let allowlist = [Allowed { file, what: "osascript", reason: "synthetic fixture" }, Allowed { file, what: "powershell", reason: "synthetic fixture" }];
 
         std::fs::write(root.path().join(file), r#"const HOST: &str = "osascript";"#).unwrap();
         let findings = violations(root.path(), &allowlist).unwrap();
