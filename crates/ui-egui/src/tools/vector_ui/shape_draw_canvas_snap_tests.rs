@@ -19,10 +19,12 @@ const TOOLS: [Tool; 7] = [Tool::Rectangle, Tool::EllipseShape, Tool::Triangle, T
 fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 1000, "height": 800})).unwrap();
-    let neighbors = [("A", [100, 100, 200, 160]), ("C", [400, 100, 100, 100]), ("B", [600, 400, 150, 120])].map(|(name, [x, y, w, h])| {
-        let layer = app.run("layer.new.layer", json!({"name": name})).unwrap();
-        (LayerId(layer["layer"].as_u64().unwrap()), Rect::from_xywh(x, y, w, h))
-    });
+    let neighbors = [("A", Rect::from_xywh(100, 100, 200, 160)), ("C", Rect::from_xywh(400, 100, 100, 100)), ("B", Rect::from_xywh(600, 400, 150, 120))].map(
+        |(name, bounds)| {
+            let layer = app.run("layer.new.layer", json!({"name": name})).unwrap();
+            (LayerId(layer["layer"].as_u64().unwrap()), bounds)
+        },
+    );
     // Snap targets depend on the opaque bounds. Write the fixture pixels without running a Fill command for each neighbor.
     let gray = 128.0 / 255.0;
     app.session
