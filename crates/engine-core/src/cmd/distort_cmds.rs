@@ -264,7 +264,16 @@ fn target(s: &Session, p: &Value) -> Result<LayerId> {
     crate::commands::layer_param(s, p)
 }
 
+pub(crate) fn one_layer_distort(s: &Session) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 && d.selected_layers().iter().all(|id| d.doc.layer(*id).is_some_and(|layer| !layer.is_group())) {
+        return Err("select a single layer: this command works on one layer at a time".into());
+    }
+    Ok(())
+}
+
 fn pixel_layer(s: &Session) -> std::result::Result<(), String> {
+    one_layer_distort(s)?;
     let d = s.active().ok_or("no document open")?;
     let id = d.active_layer.ok_or("no active layer")?;
     match &d.doc.layer(id).ok_or("no active layer")?.content {
@@ -465,6 +474,9 @@ fn deform_selected(surf: &Surface, sel: Option<&Surface>, f: &dyn Fn(&Surface) -
 }
 
 fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    if cmd == PUPPET {
+        one_layer_distort(s).map_err(EngineError::Other)?;
+    }
     let w = puppet_params(cmd, p)?;
     let id = target(s, p)?;
     let smart = matches!(s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Smart(_)));
@@ -496,6 +508,9 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
 }
 
 fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
+    if cmd == PERSPECTIVE {
+        one_layer_distort(s).map_err(EngineError::Other)?;
+    }
     let planes = perspective_params(cmd, p)?;
     let id = target(s, p)?;
     let smart = matches!(s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content), Some(LayerContent::Smart(_)));
@@ -597,3 +612,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "distort_several_layers_refused_tests.rs"]
+mod distort_several_layers_refused_tests;

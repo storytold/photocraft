@@ -180,14 +180,12 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
 }
 
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
-/// layers selected the reference greys them (#18501). Measured on layers at the top of the stack;
-/// a group among them, or layers inside a group, keep the engine's own rule.
+/// layers selected the reference greys them, including layers inside a group (#18501, #20025).
+/// A group among the selected layers keeps the engine's own rule.
 const ONE_LAYER_DISTORTS: [&str; 3] = ["edit.puppetWarp", "edit.perspectiveWarp", "edit.contentAwareScale"];
 
 fn several_layers_block(doc: &Document, selected: &[LayerId], id: &str) -> bool {
-    ONE_LAYER_DISTORTS.contains(&id)
-        && selected.len() > 1
-        && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()) && doc.layers.index().parent(*l).is_none())
+    ONE_LAYER_DISTORTS.contains(&id) && selected.len() > 1 && selected.iter().all(|l| doc.layer(*l).is_some_and(|layer| !layer.is_group()))
 }
 
 /// Free Transform of one targeted artboard is disabled. Transforming its contents,
