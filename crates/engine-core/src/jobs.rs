@@ -1881,13 +1881,25 @@ impl Session {
             self.note_pixel_change(doc.id, *revision);
         }
         if r.is_ok() {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // The hooks rewrite a copy, kept once all of them have run: one that panics part way
+            // leaves the params as the command ran with, never half rewritten, for the journal.
+            let mut rewritten = params.clone();
+            let rewrote = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for rewrite in &hooks.run_params {
+                    rewrite(self, id, &mut rewritten);
+                }
+                #[cfg(test)]
+                if PANIC_AFTER_COMMAND.get() == Some("shape path") {
+                    // As a hook would that panics after changing some of the params.
+                    rewritten["half rewritten"] = Value::Bool(true);
+                }
                 #[cfg(test)]
                 panic_at("shape path");
-                for rewrite in &hooks.run_params {
-                    rewrite(self, id, &mut params);
-                }
-            }));
+            }))
+            .is_ok();
+            if rewrote {
+                params = rewritten;
+            }
         }
         let out = match (r, pending) {
             (Err(e), Some(job)) => {

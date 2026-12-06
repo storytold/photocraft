@@ -245,6 +245,8 @@ fn a_panic_after_a_command_ran_still_reports_its_committed_edit() {
         // The step is journaled, so an action recorded from the journal replays it.
         assert_eq!(s.journal.len(), journaled + 1, "{step}");
         assert_eq!(s.journal.last().map(|(id, _)| id.as_str()), Some("filter.blur.gaussianBlur"), "{step}");
+        // A rewrite of the params that panicked part way is not what is journaled.
+        assert!(s.journal.last().is_some_and(|(_, p)| p.get("half rewritten").is_none()), "{step}: {:?}", s.journal.last());
         if step == "damage" {
             assert!(s.active().unwrap().last_damage.is_none(), "a lost damage note redraws the whole document");
             // The pixels changed all the same, so thumbnails keyed on the pixel revision redraw.
