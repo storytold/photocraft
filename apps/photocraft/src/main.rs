@@ -573,7 +573,13 @@ fn main() -> eframe::Result {
     // The primary's one-time work that doesn't need the window runs while the window and the
     // graphics device are created (#20818): opening the settings store (a second read of the
     // file), the brush tips, interface fonts and catalogs. The window's callback takes the store.
-    let settings = std::thread::Builder::new().name("settings-store".into()).spawn(services::settings_store).ok();
+    let settings = match std::thread::Builder::new().name("settings-store".into()).spawn(services::settings_store) {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            log::warn!("could not start the settings-store thread: {e}");
+            None
+        }
+    };
     photocraft_ui_egui::warm::startup(&prefs.interface.language);
 
     // Bind and authenticate the authorized control listener before display/GPU initialization.
