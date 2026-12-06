@@ -111,7 +111,7 @@ impl Desktop {
 
 type App = Harness<'static, Box<PhotocraftApp>>;
 
-fn steps(h: &mut App, desktop: &RefCell<Desktop>, count: usize) {
+fn steps<State>(h: &mut Harness<'_, State>, desktop: &RefCell<Desktop>, count: usize) {
     for _ in 0..count {
         {
             let mut desktop = desktop.borrow_mut();
@@ -119,7 +119,9 @@ fn steps(h: &mut App, desktop: &RefCell<Desktop>, count: usize) {
             h.input_mut().viewports = desktop.infos();
             h.input_mut().focused = desktop.keyboard.is_none();
         }
+        let frame = h.ctx.cumulative_frame_nr_for(ViewportId::ROOT);
         h.step();
+        assert_eq!(h.ctx.cumulative_frame_nr_for(ViewportId::ROOT), frame + 1, "send root inputs through root_events");
         let mut desktop = desktop.borrow_mut();
         desktop.follow_focus(h.output());
         let shown = desktop.shown.clone();
@@ -161,14 +163,48 @@ fn mode(h: &mut App, desktop: &RefCell<Desktop>, mode: &str) {
     steps(h, desktop, 3);
 }
 
-fn key(h: &mut App, desktop: &RefCell<Desktop>, key: egui::Key) {
-    for pressed in [true, false] {
-        h.event(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE });
-        // One host update per frame: a harness step with two queued events runs two frames and the stand-in would
-        // drop the first frame's native requests.
+/// The simulated desktop must receive each frame's native commands before the next input.
+fn root_events<State>(h: &mut Harness<'_, State>, desktop: &RefCell<Desktop>, events: impl IntoIterator<Item = egui::Event>) {
+    for event in events {
+        h.input_mut().events.push(event);
         steps(h, desktop, 1);
     }
+}
+
+fn key(h: &mut App, desktop: &RefCell<Desktop>, key: egui::Key) {
+    let events = [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+    root_events(h, desktop, events);
     steps(h, desktop, 2);
+}
+
+#[test]
+fn root_input_batch_applies_focus_from_the_first_frame() {
+    let focused = ViewportId::from_hash_of("first-frame focus fixture");
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(420.0, 340.0));
+    let desktop = Rc::new(RefCell::new(Desktop { windows: vec![(focused, 1, rect)], keyboard: Some(focused), ..Default::default() }));
+    let shared = desktop.clone();
+    let focus_at = Pos2::new(10.0, 10.0);
+    let later = Pos2::new(20.0, 20.0);
+    let mut h = Harness::builder().build_ui_state(
+        move |ui, _| {
+            shared.borrow_mut().shown.push(focused);
+            let pointer = ui.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::PointerMoved(at) => Some(*at),
+                    _ => None,
+                })
+            });
+            if pointer == Some(focus_at) {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
+            } else if pointer == Some(later) {
+                assert!(shared.borrow().keyboard.is_none(), "the next frame sees the earlier root focus request");
+            }
+        },
+        (),
+    );
+    assert_eq!(desktop.borrow().keyboard, Some(focused));
+    root_events(&mut h, &desktop, [egui::Event::PointerMoved(focus_at), egui::Event::PointerMoved(later)]);
+    assert!(desktop.borrow().keyboard.is_none(), "the later frame did not discard the earlier command");
 }
 
 fn keyboard_document(h: &App, desktop: &Desktop) -> Option<DocId> {
