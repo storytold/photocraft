@@ -1448,6 +1448,32 @@ fn droplet_runs_an_action_on_files() {
 }
 
 #[test]
+fn droplet_refuses_output_override_for_save_and_close_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = [dir.path().join("a.png"), dir.path().join("b.png")];
+    for (index, path) in inputs.iter().enumerate() {
+        write_png(path, 8, 4, (index + 1) as u8);
+    }
+    let before = inputs.each_ref().map(|path| std::fs::read(path).unwrap());
+    let droplet = dir.path().join("rotate.pcdroplet");
+    std::fs::write(
+        &droplet,
+        json!({"photocraftDroplet": 1, "action": {"steps": [["image.imageRotation.90cw", {}]]}, "options": {"destination": "saveAndClose"}}).to_string(),
+    )
+    .unwrap();
+    let output = dir.path().join("copies");
+
+    let result = bin().arg("droplet").arg(droplet).args(&inputs).arg("--out").arg(&output).output().unwrap();
+
+    let after = inputs.each_ref().map(|path| std::fs::read(path).unwrap());
+    assert_eq!(after, before, "a refused run preserves every input byte");
+    assert!(!output.exists(), "a refused run creates no output directory");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("Save and Close") && stderr.contains("--out"), "{stderr}");
+}
+
+#[test]
 fn tiff_output_is_flat_unless_tiff_layers_is_given() {
     let d = tmp("tiff-layers");
     let layer_count = |path: &std::path::Path| -> usize {
