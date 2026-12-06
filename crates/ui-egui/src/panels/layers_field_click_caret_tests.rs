@@ -26,11 +26,11 @@ fn harness() -> AppHarness {
     h
 }
 
-/// The (anchor, focus) character positions the focused field reports to assistive technology.
-fn selection(h: &AppHarness, name: &str) -> Option<(usize, usize)> {
+/// The text the focused field reports selected to assistive technology: empty for a caret.
+fn selected_text(h: &AppHarness, name: &str) -> Option<String> {
     let node = h.get_by_role_and_label(Role::SpinButton, name);
     assert!(node.is_focused(), "{name} has the focus");
-    node.accesskit_node().text_selection().map(|s| (s.anchor.character_index, s.focus.character_index))
+    node.accesskit_node().text_selection().map(|range| if range.is_degenerate() { String::new() } else { range.text() })
 }
 
 fn click_field(h: &mut AppHarness, name: &str, times: usize) {
@@ -45,8 +45,8 @@ fn a_single_click_places_a_caret() {
     for name in ["Opacity", "Fill"] {
         let mut h = harness();
         click_field(&mut h, name, 1);
-        let (anchor, focus) = selection(&h, name).expect("the focused field reports its caret");
-        assert_eq!(anchor, focus, "a single click in {name} selects nothing");
+        let selected = selected_text(&h, name).expect("the focused field reports its caret");
+        assert_eq!(selected, "", "a single click in {name} selects nothing");
     }
 }
 
@@ -55,7 +55,7 @@ fn a_double_click_selects_the_whole_value() {
     for name in ["Opacity", "Fill"] {
         let mut h = harness();
         click_field(&mut h, name, 2);
-        let (anchor, focus) = selection(&h, name).expect("the focused field reports its selection");
-        assert!(anchor.abs_diff(focus) >= 2, "a double-click in {name} selects the value: {anchor}..{focus}");
+        let selected = selected_text(&h, name).expect("the focused field reports its selection");
+        assert!(selected.starts_with("70"), "a double-click in {name} selects the value: {selected:?}");
     }
 }
