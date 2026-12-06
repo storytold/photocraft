@@ -1,17 +1,18 @@
-//! Stacking order of path components: Photoshop's Path Arrangement buttons for the Path
-//! Selection tool (Bring to Front / Bring Forward / Send Backward / Send to Back) reorder the
-//! components of a shape layer's path, a vector mask, the work path or a saved path.
-//! `path.arrange` moves the addressed components in one undoable step; a multi-selection keeps
-//! its internal order and swaps as a group with the next unselected component.
+//! Stacking order of path components: the Path Selection tool's Path Arrangement buttons
+//! (Bring to Front / Bring Forward / Send Backward / Send to Back) reorder the components of a
+//! shape layer's path, a vector mask, the work path or a saved path. `path.arrange` moves the
+//! addressed components in one undoable step; a multi-selection keeps its internal order and
+//! swaps as a group with the next unselected component. A component is the unit that moves: the
+//! subpaths a "join" continues stay with their component, so no component is split.
 
-use photocraft_doc::{Path, Subpath};
+use photocraft_doc::{Path, PathOp, Subpath};
 use serde_json::Value;
 
 use crate::commands::CommandSpec;
 use crate::vector_cmds::{bad, has_doc, leak};
 use crate::{Result, Session};
 
-/// `by` and its history-step label, as in Photoshop's options-bar buttons.
+/// `by` and its history-step label, as the options-bar buttons name them.
 fn by_and_label(p: &Value) -> Result<(&'static str, &'static str)> {
     const CMD: &str = "path.arrange";
     match p.get("by").and_then(Value::as_str) {
@@ -40,48 +41,80 @@ fn subpath_indices(cmd: &str, p: &Value, path: &Path) -> Result<Vec<usize>> {
     Ok(out)
 }
 
-/// Removes the subpaths at `sel` (sorted, distinct, valid) in one pass, in their original order.
-fn take(path: &mut Path, sel: &[usize]) -> Vec<Subpath> {
-    sel.iter().rev().map(|&i| path.subpaths.remove(i)).collect::<Vec<_>>().into_iter().rev().collect()
+/// The components the addressed subpaths belong to: a component is the unit that moves, so the
+/// subpaths a "join" continues stay with their component and no component is split.
+fn selected_components(path: &Path, sel: &[usize]) -> Vec<usize> {
+    path.components().iter().enumerate().filter(|(_, range)| sel.iter().any(|&i| range.contains(&i))).map(|(i, _)| i).collect()
 }
 
-/// Moves the subpaths at `sel` so the group keeps its relative order and lands where `by`
-/// dictates: `front`/`back` to the end/start, `forward`/`backward` swap it with the next
-/// unselected component. Errors without touching the path when already at the boundary.
+/// Moves the components the selection addresses so the group keeps its relative order and lands
+/// where `by` dictates: `front`/`back` to the end/start, `forward`/`backward` swap it with the
+/// next unselected component. The components move as whole units, so a component of several
+/// subpaths is never split. Errors without touching the path when the group already sits at that
+/// boundary.
 fn arrange(path: &mut Path, sel: &[usize], by: &str) -> Result<()> {
     const CMD: &str = "path.arrange";
-    let n = path.subpaths.len();
-    let before_anchor = |anchor: usize| sel.iter().filter(|&&i| i < anchor).count();
-    match by {
+    let components = path.components();
+    let chosen = selected_components(path, sel);
+    let (Some(&first), Some(&last)) = (chosen.first(), chosen.last()) else {
+        return Err(bad(CMD, "no components to arrange"));
+    };
+    let others: Vec<usize> = (0..components.len()).filter(|c| !chosen.contains(c)).collect();
+    // The components in their new order.
+    let order: Vec<usize> = match by {
         "front" => {
-            let taken = take(path, sel);
-            path.subpaths.extend(taken);
+            // The group already ends the path: nothing would move.
+            if others.iter().all(|&c| c < first) {
+                return Err(bad(CMD, "the components can't move further"));
+            }
+            others.iter().chain(chosen.iter()).copied().collect()
         }
         "back" => {
-            let taken = take(path, sel);
-            path.subpaths.splice(0..0, taken);
+            // The group already begins the path: nothing would move.
+            if others.iter().all(|&c| c > last) {
+                return Err(bad(CMD, "the components can't move further"));
+            }
+            chosen.iter().chain(others.iter()).copied().collect()
         }
         "forward" => {
-            let Some(anchor) = (sel.last().copied().unwrap_or(0) + 1..n).find(|i| !sel.contains(i)) else {
+            // The next unselected component after the group: the group moves behind it.
+            let Some(&anchor) = others.iter().find(|&&c| c > last) else {
                 return Err(bad(CMD, "the components can't move further"));
             };
-            let taken = take(path, sel);
-            path.subpaths.splice(anchor - before_anchor(anchor) + 1..anchor - before_anchor(anchor) + 1, taken);
+            let mut order: Vec<usize> = others.to_vec();
+            let at = order.iter().position(|&c| c == anchor).unwrap_or_default();
+            order.splice(at + 1..at + 1, chosen.iter().copied());
+            order
         }
         "backward" => {
-            let Some(anchor) = (0..sel.first().copied().unwrap_or(0)).rev().find(|i| !sel.contains(i)) else {
+            // The unselected component before the group: the group moves in front of it.
+            let Some(&anchor) = others.iter().rev().find(|&&c| c < first) else {
                 return Err(bad(CMD, "the components can't move further"));
             };
-            let taken = take(path, sel);
-            path.subpaths.splice(anchor - before_anchor(anchor)..anchor - before_anchor(anchor), taken);
+            let mut order: Vec<usize> = others.to_vec();
+            let at = order.iter().position(|&c| c == anchor).unwrap_or_default();
+            order.splice(at..at, chosen.iter().copied());
+            order
         }
         _ => return Err(bad(CMD, "unknown `by`")),
+    };
+    // A "join" as the path's first subpath continues no component: it is drawn as a "combine"
+    // anyway. Moving it would make it join its new predecessor, so it keeps the "combine" it
+    // always had — the rendering stays the same and its component stays whole.
+    if chosen.contains(&0) && path.subpaths[0].op == PathOp::Join {
+        path.subpaths[0].op = PathOp::Combine;
     }
+    // The components in their new order, each with the subpaths it holds.
+    let mut subpaths: Vec<Subpath> = Vec::with_capacity(path.subpaths.len());
+    for c in order {
+        subpaths.extend_from_slice(&path.subpaths[components[c].clone()]);
+    }
+    path.subpaths = subpaths;
     Ok(())
 }
 
 /// Edit › Arrange: move the addressed components within the addressed path, in one undoable
-/// step. The history label names the direction, as in Photoshop.
+/// step. The history label names the direction.
 fn path_arrange(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "path.arrange";
     let (by, label) = by_and_label(p)?;
@@ -99,7 +132,7 @@ pub fn specs() -> Vec<CommandSpec> {
         menu: &[],
         shortcut: None,
         params: leak(
-            r#"{"name":"work"|"layer"|saved-name="work","layer":id? (with "layer": the layer's shape path or vector mask),"subpaths":[i,…],"by":"front"|"forward"|"backward"|"back"} → {name,path} (the addressed components move as a group, keeping their order; an error at the boundary leaves the path untouched)"#.to_string(),
+            r#"{"name":"work"|"layer"|saved-name="work","layer":id? (with "layer": the layer's shape path or vector mask),"subpaths":[i,…],"by":"front"|"forward"|"backward"|"back"} → {name,path} (the addressed components move as a group, keeping their order; a component is never split; an error at the boundary leaves the path untouched)"#.to_string(),
         ),
         enabled: has_doc,
         run: path_arrange,
@@ -144,6 +177,42 @@ mod tests {
             ]}}),
         )
         .unwrap();
+    }
+
+    /// A saved path with three disjoint rectangles: three components.
+    fn three_rects_saved(s: &mut Session) {
+        let k = |x: f64, y: f64| json!({"anchor": [x, y]});
+        s.execute(
+            "path.set",
+            json!({"name": "Sister", "path": {"subpaths": [
+                {"closed": true, "knots": [k(10.0, 10.0), k(50.0, 10.0), k(50.0, 50.0), k(10.0, 50.0)]},
+                {"closed": true, "knots": [k(60.0, 60.0), k(90.0, 60.0), k(90.0, 90.0), k(60.0, 90.0)]},
+                {"closed": true, "knots": [k(100.0, 100.0), k(130.0, 100.0), k(130.0, 130.0), k(100.0, 130.0)]},
+            ]}}),
+        )
+        .unwrap();
+    }
+
+    /// A saved path whose second component has two subpaths: the second one is a "join" that
+    /// continues the first, so the component is filled together with it.
+    fn joined_rects_saved(s: &mut Session) {
+        let k = |x: f64, y: f64| json!({"anchor": [x, y]});
+        s.execute(
+            "path.set",
+            json!({"name": "Sister", "path": {"subpaths": [
+                {"closed": true, "knots": [k(10.0, 10.0), k(50.0, 10.0), k(50.0, 50.0), k(10.0, 50.0)]},
+                {"closed": true, "knots": [k(60.0, 60.0), k(90.0, 60.0), k(90.0, 90.0), k(60.0, 90.0)]},
+                {"closed": true, "op": "join", "knots": [k(65.0, 65.0), k(70.0, 65.0), k(70.0, 70.0), k(65.0, 70.0)]},
+                {"closed": true, "knots": [k(100.0, 100.0), k(130.0, 100.0), k(130.0, 130.0), k(100.0, 130.0)]},
+            ]}}),
+        )
+        .unwrap();
+    }
+
+    /// The saved path's subpath anchors, in their new order.
+    fn saved_anchors(s: &Session) -> Vec<photocraft_geom::Point> {
+        let path = &s.active().unwrap().doc.paths.iter().find(|q| q.name == "Sister").unwrap().path;
+        path.subpaths.iter().map(|sp| sp.knots[0].anchor).collect()
     }
 
     fn anchor0(s: &Session, layer: Option<u64>, name: &str) -> [photocraft_geom::Point; 2] {
@@ -247,6 +316,9 @@ mod tests {
         for params in [
             json!({"name": "layer", "layer": id, "subpaths": [1], "by": "forward"}),
             json!({"name": "layer", "layer": id, "subpaths": [0], "by": "backward"}),
+            // The front-most component is already at the front, the back-most already at the back.
+            json!({"name": "layer", "layer": id, "subpaths": [1], "by": "front"}),
+            json!({"name": "layer", "layer": id, "subpaths": [0], "by": "back"}),
             json!({"name": "layer", "layer": id, "subpaths": [9], "by": "front"}),
             json!({"name": "layer", "layer": id, "subpaths": [], "by": "front"}),
             json!({"name": "layer", "layer": id, "subpaths": [0], "by": "sideways"}),
@@ -255,5 +327,59 @@ mod tests {
         }
         assert_eq!(anchor0(&s, Some(id), ""), before, "a refused arrange leaves the path alone");
         assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step for a refused arrange");
+    }
+
+    #[test]
+    /// A component of several subpaths moves as a whole: the group swaps with the next
+    /// component, not with the next subpath, so the "join" stays with the component it continues.
+    fn a_component_of_several_subpaths_moves_whole() {
+        let mut s = session();
+        joined_rects_saved(&mut s);
+        s.execute("path.arrange", json!({"name": "Sister", "subpaths": [0], "by": "forward"})).unwrap();
+        assert_eq!(
+            saved_anchors(&s),
+            [
+                photocraft_geom::Point::new(60.0, 60.0),
+                photocraft_geom::Point::new(65.0, 65.0),
+                photocraft_geom::Point::new(10.0, 10.0),
+                photocraft_geom::Point::new(100.0, 100.0),
+            ],
+            "the group moved behind the whole component, not into it"
+        );
+        let path = &s.active().unwrap().doc.paths.iter().find(|q| q.name == "Sister").unwrap().path;
+        assert_eq!(path.components(), vec![0..2, 2..3, 3..4], "the join stayed with its component");
+    }
+
+    #[test]
+    /// A "join" as the path's first subpath continues no component. Moving it must not make it
+    /// join its new predecessor: it keeps the "combine" it was drawn with.
+    fn a_leading_join_does_not_join_its_new_neighbour() {
+        let mut s = session();
+        let k = |x: f64, y: f64| json!({"anchor": [x, y]});
+        s.execute(
+            "path.set",
+            json!({"name": "Sister", "path": {"subpaths": [
+                {"closed": true, "op": "join", "knots": [k(10.0, 10.0), k(50.0, 10.0), k(50.0, 50.0), k(10.0, 50.0)]},
+                {"closed": true, "knots": [k(60.0, 60.0), k(90.0, 60.0), k(90.0, 90.0), k(60.0, 90.0)]},
+            ]}}),
+        )
+        .unwrap();
+        s.execute("path.arrange", json!({"name": "Sister", "subpaths": [0], "by": "front"})).unwrap();
+        let path = &s.active().unwrap().doc.paths.iter().find(|q| q.name == "Sister").unwrap().path;
+        assert_eq!(path.components(), vec![0..1, 1..2], "the moved subpath is its own component again");
+    }
+
+    #[test]
+    /// A selection that is not contiguous moves as a group: the unselected component between the
+    /// selected ones keeps its place.
+    fn a_disjoint_selection_moves_as_a_group() {
+        let mut s = session();
+        three_rects_saved(&mut s);
+        s.execute("path.arrange", json!({"name": "Sister", "subpaths": [0, 2], "by": "front"})).unwrap();
+        assert_eq!(
+            saved_anchors(&s),
+            [photocraft_geom::Point::new(60.0, 60.0), photocraft_geom::Point::new(10.0, 10.0), photocraft_geom::Point::new(100.0, 100.0),],
+            "the group moved behind the component between them"
+        );
     }
 }
