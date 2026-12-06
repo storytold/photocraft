@@ -61,7 +61,7 @@ fn selected_nested_gradient_groups_exclude_sibling_folders_and_deduplicate_prese
 }
 
 #[test]
-fn export_refuses_empty_or_unknown_selections_and_invalid_path_parameters() {
+fn export_refuses_empty_or_unknown_selections() {
     let mut session = crate::session();
     for params in [
         json!({}),
@@ -73,10 +73,26 @@ fn export_refuses_empty_or_unknown_selections_and_invalid_path_parameters() {
         json!({"groups":[["Default", 1]]}),
         json!({"groups":[["Default", " "]]}),
         json!({"groups":[["Default", "Missing folder"]]}),
-        json!({"path":false}),
-        json!({"path":" "}),
     ] {
         assert!(session.execute(EXPORT_GRD, params.clone()).is_err(), "{params}");
+    }
+}
+
+#[test]
+fn export_refuses_invalid_paths_with_a_valid_preset_selected() {
+    let mut session = crate::session();
+    let name = session.presets().gradients.iter().flat_map(|group| &group.items).next().unwrap().name.clone();
+    let selection = json!({"presets": [name]});
+    let valid = session.execute(EXPORT_GRD, selection.clone()).unwrap();
+    assert_eq!(valid["count"], 1);
+    assert!(valid["data"].as_str().is_some_and(|data| !data.is_empty()));
+
+    // The overlong whitespace name cannot be created as a file if validation regresses.
+    for path in [json!(false), json!(""), json!(" ".repeat(1024))] {
+        let mut params = selection.clone();
+        params["path"] = path;
+        let error = session.execute(EXPORT_GRD, params).unwrap_err();
+        assert!(matches!(&error, crate::EngineError::BadParams { cmd, msg } if cmd == EXPORT_GRD && msg == "`path` must be a non-empty string"), "{error}");
     }
 }
 
