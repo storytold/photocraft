@@ -31,6 +31,17 @@ pub(super) fn primitives(marks: Marks, (x, y, w, h): (f64, f64, f64, f64)) -> Ve
     out
 }
 
+/// The Border frame: four black strokes `border` points wide, centred on the image edge, each from
+/// corner to corner. The GDI pen has round end caps that reach half a width past each end, so the
+/// drawn frame stays inside the outer edge of the PDF's stroked rectangle. None without a border.
+pub(super) fn border_primitives(border: f64, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Primitive> {
+    if border <= 0.0 {
+        return Vec::new();
+    }
+    let side = |from, to| Primitive { shape: Shape::Line { from, to }, width: border, color: [0; 3] };
+    vec![side((x, y), (x + w, y)), side((x, y + h), (x + w, y + h)), side((x, y), (x, y + h)), side((x + w, y), (x + w, y + h))]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
