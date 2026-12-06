@@ -157,7 +157,9 @@ pub fn changes() -> u64 {
 }
 
 fn invalidate_cache() {
-    *cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    // Counted under the lock, so a scan that started before this change cannot publish its listing after it.
+    let mut cached = cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *cached = None;
     CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -171,9 +173,17 @@ pub fn installed() -> Vec<InstalledProfile> {
     {
         return list.clone();
     }
-    let list = scan(&profile_dirs());
-    *cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((std::time::Instant::now(), list.clone()));
-    list
+    // A change during the scan may have missed the new profile: scan again rather than keep the old listing.
+    for _ in 0..3 {
+        let before = changes();
+        let list = scan(&profile_dirs());
+        let mut cached = cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if changes() == before {
+            *cached = Some((std::time::Instant::now(), list.clone()));
+            return list;
+        }
+    }
+    scan(&profile_dirs())
 }
 
 /// Copy `bytes` into [`user_dir`] under a single-component `.icc` name and return the listing
@@ -197,6 +207,11 @@ pub fn import_bytes(bytes: &[u8], name: Option<&str>) -> Result<InstalledProfile
             class_id(parsed.class),
             space_id(parsed.color_space)
         )));
+    }
+    // A profile with no transform in either direction for any intent cannot be used in any role.
+    let usable = craft_cms::Intent::ALL.iter().any(|&i| parsed.device_to_pcs(i).is_ok() || parsed.pcs_to_device(i).is_ok());
+    if !usable {
+        return Err(import_err("the profile has no colour transform PhotoCraft can use"));
     }
     let dir = user_dir().ok_or_else(|| {
         import_err("no profile folder is configured; PhotoCraft stores imported profiles in the Profiles folder under its settings directory")
@@ -279,6 +294,8 @@ fn store_profile(dir: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf> {
         match photocraft_format::write_noreplace(&path, bytes) {
             Ok(()) => return Ok(path),
             Err(e) if !e.published && e.error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // The complete profile is in place; only the cleanup or the folder flush after it failed.
+            Err(e) if e.published => return Ok(path),
             Err(e) => return Err(import_err(format!("{}: {e}", path.display()))),
         }
     }
@@ -488,6 +505,12 @@ mod tests {
             let mut abstract_rgb = Builtin::Srgb.profile().to_bytes().as_ref().clone();
             abstract_rgb[12..16].copy_from_slice(b"abst");
             assert!(import_bytes(&abstract_rgb, Some("abstract")).is_err());
+            // A display profile that parses but has no transform in either direction is refused too.
+            let mut bare = Builtin::Srgb.profile().clone();
+            (bare.matrix, bare.trc, bare.a2b, bare.b2a) = (None, None, Default::default(), Default::default());
+            let bare = bare.with_encoded_bytes().to_bytes();
+            assert!(Profile::parse(bare.as_ref()).is_ok());
+            assert!(import_bytes(bare.as_ref(), Some("bare")).is_err());
             assert!(import_bytes(&vec![0u8; MAX_BYTES as usize + 1], Some("huge")).is_err());
             let big = dir.join("big.icc");
             std::fs::File::create(&big).unwrap().set_len(MAX_BYTES + 1).unwrap();

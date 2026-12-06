@@ -792,6 +792,7 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
         let description = imported.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path.as_str()).to_owned();
         if let Some(key) = imported_profile_field(&cmd, &space, &class)
             && !path.is_empty()
+            && (key != "workingRgb" || usable_working_rgb(app, id, &path))
             && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
         {
             dialog.set_field(key, FieldValue::Text(path));
@@ -805,6 +806,18 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
     {
         crate::dialogs::alerts::report_error(app, e);
     }
+}
+
+/// Whether the imported `path` can be the working RGB space for the rendering intent the Color Settings dialog `id`
+/// holds: an RGB space must work as a source and as a destination, which class and colour space alone don't show.
+/// Otherwise Load… keeps the previous selection, and OK would not refuse the settings.
+fn usable_working_rgb(app: &PhotocraftApp, id: DialogId, path: &str) -> bool {
+    let fields = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == id).and_then(|d| d.fields).unwrap_or(Value::Null);
+    let mut settings = ColorSettings { working_rgb: path.to_owned(), ..ColorSettings::default() };
+    if let Some(intent) = fields.get("intent").and_then(Value::as_str) {
+        settings.intent = intent.to_owned();
+    }
+    photocraft_engine::color_cmds::validate_settings(&settings).is_ok()
 }
 
 /// How `command`'s dialog lays out: Edit › Fade has its buttons in a column right of its rows, OK above Cancel and the
