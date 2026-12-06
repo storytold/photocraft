@@ -3,9 +3,9 @@
 use super::*;
 
 fn copies_of(s: &mut Session, command: &str, copies: Value) -> u64 {
-    let path = std::env::temp_dir().join(format!("photocraft-copies-{}.pdf", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copies.pdf");
     let r = s.execute(command, json!({"output": path.to_string_lossy(), "dryRun": true, "paper": "a4", "copies": copies})).unwrap();
-    let _ = std::fs::remove_file(path);
     r["copies"].as_u64().unwrap()
 }
 
@@ -18,7 +18,7 @@ fn session() -> Session {
 #[test]
 fn copies_past_999_are_kept_up_to_9999() {
     let mut s = session();
-    assert!(copies_of(&mut s, "file.print", json!(1000)) > 999);
+    assert_eq!(copies_of(&mut s, "file.print", json!(1000)), 1000);
     assert_eq!(copies_of(&mut s, "file.print", json!(9999)), 9999);
 }
 
