@@ -451,6 +451,11 @@ impl CanvasTool for Preflight<'_, '_> {
         self.inner.takes(button, mods)
     }
 
+    /// A quick-pick chord keeps the pointer: the press is the preflight's.
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        (self.dialog || !self.scope.with_app(|app| super::quick_pick::takes(app, cx.mods))) && self.inner.lends(cx)
+    }
+
     fn autoscrolls(&self) -> bool {
         self.inner.autoscrolls()
     }
@@ -642,7 +647,12 @@ fn with_rig<R>(
                 },
                 Family::Paint => dynamic(boxed.insert(super::paint_tool::tool(&scope, paint, host))),
                 Family::Eyedropper => match eyedropper.take() {
-                    Some(state) => dynamic(boxed.insert(super::eyedropper_tool::tool(&scope, state, host))),
+                    Some(state) => {
+                        // The points are the active document's: another document's canvas carries none.
+                        let active = scope.with_app(|app| app.session.active_index() == Some(host.idx));
+                        let samplers = if active { crate::analysis::canvas::sampler_pass(&scope, analysis) } else { None };
+                        dynamic(boxed.insert(super::eyedropper_tool::tool(&scope, state, host, samplers)))
+                    }
                     None => dynamic(boxed.insert(Box::new(NoTool))),
                 },
                 Family::Vector => dynamic(boxed.insert(crate::vector_ui::host::tool(&scope, vector, host))),

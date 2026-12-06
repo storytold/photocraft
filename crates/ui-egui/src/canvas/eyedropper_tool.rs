@@ -6,14 +6,16 @@
 //! the Alt stand-in, every sample goes to the foreground, because Alt is the key that called the
 //! stand-in, and Shift+Alt adds a colour sampler at the clicked pixel instead (#11890). As the
 //! Triangle or Custom Shape stand-in, a sample also becomes the tool's solid Fill, and Shift+Alt
-//! samples as Alt does (#13364, #15856).
+//! samples as Alt does (#13364, #15856). As the Eyedropper tool, a Ctrl press on a colour sampler
+//! carries it as the Color Sampler tool does, and off one leaves the press, hover and cursor to the
+//! Move stand-in (#11749).
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::behavior::{CancelReason, Cursor, IconId, PaintedCursor, PointerButton};
-use craft::color_ui::ui::{EyedropperRing, EyedropperTool, SampleSize, SampleSource};
+use craft::color_ui::ui::{ColorSamplerPass, EyedropperRing, EyedropperTool, SampleSize, SampleSource};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolHost, ToolHostResponse, ToolPath, ToolPointer};
@@ -55,6 +57,10 @@ mod ring_no_sample_tests;
 #[path = "eyedropper_ring_look_tests.rs"]
 mod ring_look_tests;
 
+#[cfg(test)]
+#[path = "../eyedropper_ctrl_sampler_tests.rs"]
+mod eyedropper_ctrl_sampler_tests;
+
 /// The tip of the Color Sampler tool's pipette in its 24-unit icon box, as the framework places it.
 const SAMPLER_HOTSPOT: [f32; 2] = [2.0, 22.0];
 
@@ -67,6 +73,8 @@ pub(crate) struct EyedropperState {
     /// The running press added (or, with the Eyedropper, deleted) a colour sampler, so its drags
     /// sample nothing.
     sampler_added: bool,
+    /// The running press is a Ctrl press on a colour sampler, which the Color Sampler tool's pass carries (#11749).
+    carrying: bool,
     /// The sampling ring the held button shows, with the canvas it shows on. The tool is built anew each pass, so
     /// the next pass's tool takes it back and a pass with no pointer input still paints it (#17931).
     ring: Option<(egui::Id, EyedropperRing)>,
@@ -102,11 +110,15 @@ pub(crate) struct PcEyedropper<'a> {
     canvas: egui::Id,
     /// Whether the sample being taken may read the pasteboard off the image ([`Self::arm_pasteboard`]).
     on_pasteboard: Rc<Cell<bool>>,
+    /// The Color Sampler tool over the document's points, which a Ctrl press on one carries (#11749). The Eyedropper
+    /// tool's only; `None` with no document.
+    samplers: Option<ColorSamplerPass<'a>>,
 }
 
-/// The Eyedropper tool, for `Tool::Eyedropper`.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, host: CanvasHost) -> FamilyTool<'a> {
-    Box::new(PcEyedropper::new(scope, state, host, false))
+/// The Eyedropper tool, for `Tool::Eyedropper`, with the Color Sampler tool's pass over the document's points
+/// (`analysis::canvas::sampler_pass`), which its Ctrl press on a point drives.
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut EyedropperState, host: CanvasHost, samplers: Option<ColorSamplerPass<'a>>) -> FamilyTool<'a> {
+    Box::new(PcEyedropper { samplers, ..PcEyedropper::new(scope, state, host, false) })
 }
 
 /// The Alt stand-in of the tools where `cursor_policy::alt_eyedropper` holds, registered as
@@ -164,7 +176,20 @@ impl<'a> PcEyedropper<'a> {
             precise_target: precise && !stand_in,
             canvas,
             on_pasteboard,
+            samplers: None,
         }
+    }
+
+    /// Whether a press with `mods` is the Eyedropper tool's Ctrl press, which carries a colour sampler it lands on
+    /// (#11749). Ctrl with Alt or Shift is not measured and stays the Move stand-in's.
+    fn sampler_press(&self, mods: Mods) -> bool {
+        !self.stand_in && mods == Mods::CMD
+    }
+
+    /// The colour sampler under the pointer of `cx`, within the Color Sampler tool's reach.
+    fn sampler_under(&self, cx: &ToolContext<'_>) -> Option<usize> {
+        let pointer = cx.pointer.as_ref()?;
+        self.samplers.as_ref()?.hit(cx, pointer.pos)
     }
 
     /// Where a sample at `pointer` off the image reads, for the Eyedropper tool itself without Alt (#11755): inside
@@ -325,6 +350,16 @@ impl CanvasTool for PcEyedropper<'_> {
         self.state.sampler_added = false;
         self.state.ring = None;
         self.state.end_frame();
+        self.state.carrying = false;
+        // Ctrl on a colour sampler carries it; off one the Move stand-in takes the press (#11749).
+        if self.sampler_press(pointer.mods) {
+            let Some(samplers) = self.samplers.as_mut().filter(|s| s.hit(cx, pointer.pos).is_some()) else {
+                return ToolAction::Ignored;
+            };
+            let action = samplers.press(pointer, cx);
+            self.state.carrying = action == ToolAction::Claimed;
+            return action;
+        }
         if self.shift_edits_samplers() && pointer.mods.shift {
             self.shift_press(pointer, cx);
             self.state.sampler_added = true;
@@ -342,6 +377,12 @@ impl CanvasTool for PcEyedropper<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if self.state.carrying {
+            if let Some(samplers) = self.samplers.as_mut() {
+                samplers.drag(pointer, cx);
+            }
+            return;
+        }
         // The moves of a press that added a sampler sample nothing, Shift held or not; Shift
         // pressed in the middle of a sampling drag keeps the Eyedropper sampling. While Shift+Alt
         // stay held, the painting tools' stand-in samples nothing either.
@@ -361,6 +402,12 @@ impl CanvasTool for PcEyedropper<'_> {
     /// A release past the edge of the image area scrolls a last step and samples there; off the image outside the
     /// image area the window's colour at the release point wins (#11755).
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if std::mem::take(&mut self.state.carrying) {
+            if let Some(samplers) = self.samplers.as_mut() {
+                samplers.release(pointer, cx);
+            }
+            return;
+        }
         if !std::mem::take(&mut self.state.sampler_added) {
             let window = self.arm_pasteboard(pointer, cx);
             self.native.set(None);
@@ -375,6 +422,11 @@ impl CanvasTool for PcEyedropper<'_> {
     }
 
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        if std::mem::take(&mut self.state.carrying)
+            && let Some(samplers) = self.samplers.as_mut()
+        {
+            samplers.cancel(reason, cx);
+        }
         self.state.end_frame();
         self.state.sampler_added = false;
         self.inner.cancel(reason, cx);
@@ -386,6 +438,12 @@ impl CanvasTool for PcEyedropper<'_> {
     }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        // Carrying a colour sampler, or Ctrl over one: the Color Sampler tool's arrow with the target (#11749).
+        if let Some(samplers) = &self.samplers
+            && (self.state.carrying || (self.sampler_press(cx.mods) && self.sampler_under(cx).is_some()))
+        {
+            return samplers.cursor(cx);
+        }
         if self.precise_target && cx.precise() {
             return super::cursor_policy::sample_target();
         }
@@ -398,12 +456,18 @@ impl CanvasTool for PcEyedropper<'_> {
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
-        // ⌘ is the Move stand-in's, here as with the painting tools.
-        button == PointerButton::Primary && (self.stand_in || !mods.cmd)
+        // ⌘ is the Move stand-in's, here as with the painting tools, but for the Eyedropper tool's plain ⌘ press,
+        // which carries a colour sampler it lands on and hands any other to the stand-in (`Ignored`, #11749).
+        button == PointerButton::Primary && (self.stand_in || !mods.cmd || self.sampler_press(mods))
+    }
+
+    /// Off a colour sampler a ⌘ press is the Move stand-in's, so hover and cursor are too (#11749).
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        self.sampler_press(cx.mods) && self.sampler_under(cx).is_none()
     }
 
     fn autoscrolls(&self) -> bool {
-        self.inner.autoscrolls()
+        !self.state.carrying && self.inner.autoscrolls()
     }
 
     /// Each pointer move is a drag call: past the edge of the image area each one scrolls a step (#17713).
