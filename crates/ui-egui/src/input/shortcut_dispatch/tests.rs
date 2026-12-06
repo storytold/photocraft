@@ -703,6 +703,21 @@ fn keys_run_their_commands() {
 /// Delete (and Backspace) with nothing selected deletes the selected layers whatever their kind (#1077); with the
 /// layer mask or a smart object's filter mask targeted they edit the mask (FILE-215-3), unless several layers are
 /// selected (#4025); a selection keeps Edit › Clear.
+/// #11293: Cmd/Ctrl+A in the Layers panel selects every unlocked layer, not the canvas selection.
+#[test]
+fn select_all_from_layers_row_selects_layers() {
+    let mut h = harness();
+    put_focus(&mut h, Place::LayersRow);
+
+    press(&mut h, "Cmd+A");
+
+    let st = h.state().session.active().unwrap();
+    let selected = st.selected_layers();
+    let layers = st.doc.walk().into_iter().filter(|(_, _, layer)| !st.doc.is_background(layer.id)).map(|(_, _, layer)| layer.id).collect::<Vec<_>>();
+    assert_eq!(selected, layers, "Cmd+A selects every non-background layer in the Layers panel");
+    assert_eq!(logged(&h), ["select.allLayers"]);
+}
+
 #[test]
 fn delete_key_targets() {
     // The selected layer, from the canvas or the Layers panel, in one undo step.
