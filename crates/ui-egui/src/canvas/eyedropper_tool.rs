@@ -4,7 +4,8 @@
 //! As the Eyedropper tool, a press and each drag sample the foreground (Alt: the background), and a
 //! Shift press places a colour sampler instead (Shift+Alt on a sampler deletes it, #11748). As
 //! the Alt stand-in, every sample goes to the foreground, because Alt is the key that called the
-//! stand-in, and Shift+Alt adds a colour sampler at the clicked pixel instead (#11890). As the
+//! stand-in, and Shift+Alt adds a colour sampler at the clicked pixel instead (#11890), or deletes
+//! the one under it with the Color Sampler tool's scissors cursor (#17570). As the
 //! Triangle or Custom Shape stand-in, a sample also becomes the tool's solid Fill, and Shift+Alt
 //! samples as Alt does (#13364, #15856).
 
@@ -155,16 +156,20 @@ impl<'a> PcEyedropper<'a> {
         self.scope.with_app(|app| shift_click(app, p.x, p.y, alt));
     }
 
-    /// Shift+Alt: adds a colour sampler at the clicked pixel, as the Color Sampler tool places one.
-    /// Returns whether the press did; a press on an existing point is not measured again and samples
-    /// instead.
+    /// Shift+Alt: adds a colour sampler at the clicked pixel, as the Color Sampler tool places one;
+    /// on an existing sampler it deletes that one, as the Color Sampler tool's Alt+click does
+    /// (#17570). Returns whether the press did either, so it samples and paints nothing.
     fn add_sampler(&mut self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
         let Some(space) = cx.space() else { return false };
         let p = space.view.to_doc(pointer.pos);
         let (x, y) = (p.x, p.y);
         self.scope.with_app(|app| {
-            if on_sampler(app, x, y) {
-                return false;
+            if let Some(index) = crate::analysis::sampler_at(app, [x, y]) {
+                if let Err(e) = app.run("view.colorSamplers.delete", json!({"index": index})) {
+                    app.ui.status = e;
+                    app.ui.status_error = true;
+                }
+                return true;
             }
             let size = app.session.active().map(|d| d.doc.size);
             let inside = size.is_some_and(|s| (0.0..f64::from(s.width)).contains(&x) && (0.0..f64::from(s.height)).contains(&y));
@@ -207,10 +212,11 @@ fn shift_click(app: &mut PhotocraftApp, x: f64, y: f64, alt: bool) {
     }
 }
 
-/// Whether document point (x, y) is on a colour sampler, within the Color Sampler tool's reach of one.
-fn on_sampler(app: &PhotocraftApp, x: f64, y: f64) -> bool {
-    let tol = app.tool_reach();
-    app.session.active().is_some_and(|d| d.color_samplers.iter().any(|q| (q[0] - x).hypot(q[1] - y) <= tol))
+/// Whether the pointer is on a colour sampler, by the Color Sampler tool's hit test.
+fn over_sampler(scope: &ToolScope<'_>, cx: &ToolContext<'_>) -> bool {
+    let (Some(space), Some(pointer)) = (cx.space(), cx.pointer.as_ref()) else { return false };
+    let p = space.view.to_doc(pointer.pos);
+    scope.with_app(|app| crate::analysis::sampler_at(app, [p.x, p.y]).is_some())
 }
 
 impl CanvasTool for PcEyedropper<'_> {
@@ -269,6 +275,10 @@ impl CanvasTool for PcEyedropper<'_> {
         if self.shift_edits_samplers() && cx.mods.shift && !cx.precise() {
             return PaintedCursor::tool(IconId::new("sampler"), egui::Vec2::from(SAMPLER_HOTSPOT), None).into();
         }
+        // Shift+Alt over a sampler: a click deletes it, so the Color Sampler tool's scissors (#17570).
+        if self.shift_adds_samplers() && cx.mods.shift && cx.mods.alt && over_sampler(self.scope, cx) {
+            return super::cursor_policy::sampler_delete();
+        }
         self.inner.cursor(cx)
     }
 
@@ -292,3 +302,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../brush_shift_alt_sampler_tests.rs"]
 mod brush_shift_alt_sampler_tests;
+
+#[cfg(test)]
+#[path = "../brush_shift_alt_delete_sampler_tests.rs"]
+mod brush_shift_alt_delete_sampler_tests;

@@ -1,4 +1,5 @@
 //! #17758: a 2 or 3 px Pencil tip is always the full square, whatever angle, roundness and hardness.
+//! The tests run on an 8-bit target; a 32-bit RGB target follows the measured #17560 rule instead.
 
 use photocraft_color::PixelFormat;
 use photocraft_geom::Rect;
@@ -9,6 +10,10 @@ use crate::brush::BrushSettings;
 use crate::render::render_stroke;
 
 fn paint(size: f32, angle_deg: f32, roundness: f32, hardness: f32) -> (Surface, Rect) {
+    paint_in(PixelFormat::RGBA8, size, angle_deg, roundness, hardness)
+}
+
+fn paint_in(format: PixelFormat, size: f32, angle_deg: f32, roundness: f32, hardness: f32) -> (Surface, Rect) {
     let b = BrushSettings {
         aliased: true,
         size,
@@ -20,7 +25,7 @@ fn paint(size: f32, angle_deg: f32, roundness: f32, hardness: f32) -> (Surface, 
         spacing_enabled: false,
         ..BrushSettings::default()
     };
-    let mut s = Surface::new(PixelFormat::RGBA32F);
+    let mut s = Surface::new(format);
     // Even sizes snap to a corner; centre the dab so the square lands on integer pixels.
     let (x, y) = if (size.round() as i32) % 2 == 0 { (8.0, 8.0) } else { (8.5, 8.5) };
     let damage = render_stroke(&mut s, &b, &[StrokePoint::new(x, y, 1.0)], None, false, 1.0);
@@ -58,4 +63,13 @@ fn size_2_and_3_fill_the_full_square_for_every_shape_and_hardness() {
 fn size_2_at_roundness_50_leaves_a_mark() {
     let (s, r) = paint(2.0, 0.0, 0.5, 1.0);
     assert!(painted_count(&s, r) > 0);
+}
+
+#[test]
+fn size_2_and_4_paint_nothing_on_a_32_bit_target() {
+    // #17560: the reference's 32-bit aliased round tip is two and a half pixels smaller, so these sizes leave no pixel.
+    for size in [2.0, 4.0] {
+        let (s, r) = paint_in(PixelFormat::RGBA32F, size, 0.0, 1.0, 1.0);
+        assert_eq!(painted_count(&s, r), 0, "size {size} on 32-bit");
+    }
 }
