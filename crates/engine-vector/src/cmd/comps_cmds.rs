@@ -170,10 +170,13 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
                 c.states = now.clone();
                 continue;
             }
-            // One property: refresh it on every live layer, keep the others as recorded.
+            // One property: refresh it on every live layer, keep the others as recorded. A layer the comp
+            // has no state for is recorded hidden only when the comp records visibility, as applying it hides
+            // such a layer; otherwise the comp leaves its visibility alone (the PSD writer emits `enab` from it).
+            let hidden_when_new = c.apply_visibility.then_some(false);
             let mut states: Vec<CompLayerState> = Vec::with_capacity(now.len());
             for n in &now {
-                let mut st = c.state(n.layer).cloned().unwrap_or(CompLayerState { layer: n.layer, visible: Some(false), position: None, appearance: None });
+                let mut st = c.state(n.layer).cloned().unwrap_or(CompLayerState { layer: n.layer, visible: hidden_when_new, position: None, appearance: None });
                 match what {
                     "visibility" => st.visible = n.visible,
                     "position" => st.position = n.position,
@@ -194,24 +197,28 @@ fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
     let Some(comp) = doc.last_applied_comp.and_then(|id| doc.comp(id)) else { return false };
     let saved: std::collections::HashMap<_, _> = comp.states.iter().map(|st| (st.layer, st)).collect();
     let mut backup_layers = None;
-    now.iter().all(|live| {
-        if let Some(saved) = saved.get(&live.layer) {
-            return (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
-                && (!comp.apply_position || saved.position.is_none() || saved.position == live.position)
-                && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance);
-        }
-        // An earlier application can already have hidden this layer. Keep the backup that
-        // knows its original visibility while the properties the comp restores still match it.
-        // A layer missing from the backup, or moved or restyled since, is a new edit.
-        (!comp.apply_visibility || live.visible == Some(false))
-            && doc.last_document_state.as_ref().is_some_and(|backup| {
-                let backups: &std::collections::HashMap<_, _> = backup_layers.get_or_insert_with(|| backup.states.iter().map(|st| (st.layer, st)).collect());
-                backups.get(&live.layer).is_some_and(|kept| {
-                    (!comp.apply_position || carried_position(doc, &saved, backups, live.layer, kept.position) == live.position)
-                        && (!comp.apply_appearance || kept.appearance == live.appearance)
+    // A layer the comp recorded and the document no longer has is an edit the backup does not know.
+    let still_live = now.iter().filter(|live| saved.contains_key(&live.layer)).count();
+    still_live == saved.len()
+        && now.iter().all(|live| {
+            if let Some(saved) = saved.get(&live.layer) {
+                return (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
+                    && (!comp.apply_position || saved.position.is_none() || saved.position == live.position)
+                    && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance);
+            }
+            // An earlier application can already have hidden this layer. Keep the backup that
+            // knows its original visibility while the properties the comp restores still match it.
+            // A layer missing from the backup, or moved or restyled since, is a new edit.
+            (!comp.apply_visibility || live.visible == Some(false))
+                && doc.last_document_state.as_ref().is_some_and(|backup| {
+                    let backups: &std::collections::HashMap<_, _> =
+                        backup_layers.get_or_insert_with(|| backup.states.iter().map(|st| (st.layer, st)).collect());
+                    backups.get(&live.layer).is_some_and(|kept| {
+                        (!comp.apply_position || carried_position(doc, &saved, backups, live.layer, kept.position) == live.position)
+                            && (!comp.apply_appearance || kept.appearance == live.appearance)
+                    })
                 })
-            })
-    })
+        })
 }
 
 /// Where applying the comp leaves a layer it has no state for, from its backup position: `apply_comp` places the

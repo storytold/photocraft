@@ -728,3 +728,34 @@ fn a_recorded_apply_layer_comp_finds_the_comp_by_name() {
     assert!(played["failed"]["error"].as_str().unwrap().contains("no layer comp named \"Wanted\""), "{played}");
     assert_eq!((doc(&other).last_applied_comp, doc(&other).layer(ob).unwrap().visible), before, "the document is unchanged");
 }
+
+/// Updating one property of a comp that does not record visibility must leave a new layer's visibility unrecorded: the
+/// PSD writer emits `enab` from the state, which would hide the layer in the exported comp.
+#[test]
+fn updating_a_comp_without_visibility_leaves_a_new_layers_visibility_unrecorded() {
+    for what in ["position", "appearance"] {
+        let (mut s, _, _) = session(8);
+        let comp = s.execute("layerComp.new", json!({"visibility": false})).unwrap()["comp"].as_u64().unwrap() as u32;
+        let added = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
+        s.execute("layerComp.update", json!({"comp": comp, "what": what})).unwrap();
+        let state = doc(&s).comp(comp).unwrap().state(added).cloned().expect("the new layer is recorded");
+        assert_eq!(state.visible, None, "{what}");
+    }
+}
+
+/// Deleting a layer the last applied comp recorded is an edit: the next application must save the edited layout as the
+/// backup, so restoring returns the remaining layers to what they were before it, not before the first comp.
+#[test]
+fn deleting_a_recorded_layer_after_an_application_refreshes_the_backup() {
+    let (mut s, a, b) = session(8);
+    let first = s.execute("layerComp.new", json!({"name": "First"})).unwrap()["comp"].clone();
+    let second = s.execute("layerComp.new", json!({"name": "Second"})).unwrap()["comp"].clone();
+    let home = pos(&s, a);
+    s.execute("layer.translate", json!({"layer": a.0, "dx": 6, "dy": 3})).unwrap();
+    s.execute("layerComp.apply", json!({"comp": first})).unwrap();
+    assert_eq!(pos(&s, a), home, "the comp puts A back");
+    s.execute("layer.delete", json!({"layer": b.0})).unwrap();
+    s.execute("layerComp.apply", json!({"comp": second})).unwrap();
+    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+    assert_eq!(pos(&s, a), home, "the backup holds the layout edited before the second application");
+}
