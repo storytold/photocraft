@@ -98,6 +98,39 @@ fn a_held_letter_gives_the_previous_tool_back() {
 }
 
 #[test]
+fn a_brush_preset_survives_a_held_letter_but_not_a_tap() {
+    let mut h = harness(Tool::Brush);
+    let name = "Spring highlight Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    down(&mut h, Key::E);
+    wait(&mut h, SPRING_HOLD_SECS + 0.1);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Brush);
+    assert_eq!(h.state().ui.presets_ui.selected.get("toolPresets").map(String::as_str), Some(name));
+    down(&mut h, Key::E);
+    up(&mut h, Key::E);
+    assert_eq!(h.state().ui.tool, Tool::Eraser);
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+}
+
+#[test]
+fn starting_a_type_edit_while_the_letter_is_held_clears_the_brush_preset() {
+    let mut h = harness(Tool::Brush);
+    let name = "Type edit highlight Brush";
+    h.state_mut().run("tool.presets.new", json!({"name": name, "tool": "brush", "options": {}})).unwrap();
+    h.state_mut().ui.presets_ui.selected.insert("toolPresets".into(), name.into());
+    down(&mut h, Key::T);
+    click(&mut h, 200.0, 150.0, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.state().ui.text_edit.is_some());
+    assert!(!h.state().ui.presets_ui.selected.contains_key("toolPresets"));
+    up(&mut h, Key::T);
+    assert_eq!(h.state().ui.tool, Tool::Type);
+}
+
+#[test]
 fn hold_z_click_zooms_then_a_quick_release_restores() {
     let mut h = harness(Tool::Brush);
     let z0 = h.state().ui.views[0].zoom;
