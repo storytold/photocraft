@@ -2,7 +2,7 @@ use craft::behavior::ColumnWidth;
 use craft::color_ui::ui::{InfoColor, InfoMeasure, InfoPanel, InfoReadings, InfoWords, SamplerReadout};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Divider, Text};
+use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Stack};
@@ -288,7 +288,20 @@ pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Lab
         .collect()
 }
 
-/// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size.
+/// Whether the foreground or background Color Picker is open (#19717).
+pub(crate) fn tool_color_picker_open(app: &PhotocraftApp) -> bool {
+    use crate::color_picker_ui::PickTarget;
+    crate::color_picker_ui::find(app, |target| matches!(target, PickTarget::Foreground | PickTarget::Background)).is_some()
+}
+
+/// The Info panel's hint line: while the foreground or background Color Picker is open, a click on the image picks
+/// its new colour (#19717). The longer text the 32-bit picker first shows is not measured, so it is left out.
+pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
+    tool_color_picker_open(app).then(|| Label::from(tl!("Click image to choose new color")))
+}
+
+/// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size,
+/// and the hint line.
 pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let in_quick_mask = app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
     let samplers = sampler_rows(app);
@@ -297,6 +310,9 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         show_quick_mask_info(ui, &readings, first_color_readout(app, readings.color));
     } else {
         InfoPanel::new(tl!("Info"), &readings).show(ui);
+    }
+    if let Some(hint) = hint(app) {
+        Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
     }
 }
 
@@ -512,6 +528,10 @@ mod info_unit_format_tests;
 #[cfg(test)]
 #[path = "info_color_samplers_toggle_tests.rs"]
 mod info_color_samplers_toggle_tests;
+
+#[cfg(test)]
+#[path = "info_color_picker_hint_tests.rs"]
+mod info_color_picker_hint_tests;
 
 #[cfg(test)]
 #[path = "info_quick_mask_tests.rs"]
