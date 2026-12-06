@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::paint::{Control, GrayTile, MaskMode, Pattern, PatternStyle, TipShape};
 
-use super::brushes::{BrushKey, apply_events, parts_of, preset_rows, run_picks};
+use super::brushes::{BrushKey, apply_events, builtin_group, builtin_name, parts_of, preset_rows, run_picks};
 use super::*;
 
 fn app() -> Box<PhotocraftApp> {
@@ -918,4 +918,33 @@ fn panel_events_map_to_their_commands() {
     brush.locks.texture = true;
     apply_action(&mut app, &mut brush, BrushPanelAction::Reset);
     assert_eq!((brush.size, brush.locks.texture, brush.smoothing.amount), (BrushSettings::default().size, true, 0.65));
+}
+
+/// Every built-in preset and group has a translation key, and the rows keep the English name as
+/// their key (what presets are found, stored and exported by), so files stay portable between
+/// languages whatever the label shows (#17446).
+#[test]
+fn builtin_brush_names_are_translatable_and_rows_keep_the_english_key() {
+    let presets = paint::presets::builtin();
+    for p in &presets {
+        assert!(builtin_name(&p.name).is_some(), "built-in preset {:?} has no translation key", p.name);
+    }
+    for g in paint::presets::GROUPS {
+        assert!(builtin_group(g).is_some(), "built-in group {g:?} has no translation key");
+    }
+    assert!(builtin_name("My Own Brush").is_none() && builtin_group("My Group").is_none(), "user names are shown as typed");
+    let mut app = app();
+    *app.session.tools.presets = std::sync::Arc::new(presets.clone());
+    let keys: Vec<String> = rows_of(app, PresetView::List)
+        .into_iter()
+        .filter_map(|r| match r.key {
+            BrushKey::Preset(name) => Some(name),
+            BrushKey::Folder { .. } => None,
+        })
+        .collect();
+    let english: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();
+    for key in &keys {
+        assert!(english.contains(&key.as_str()), "row key {key:?} is not an English preset name");
+    }
+    assert_eq!(keys.len(), presets.len());
 }
