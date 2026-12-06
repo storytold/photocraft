@@ -730,16 +730,17 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(crate::theme::Tokens::get(ui.ctx()).canvas)).show(ui, |ui| {
         let rect = ui.available_rect_before_wrap();
         let host = CanvasHost { idx: doc, window: Some(window) };
-        let mods = craft::ui::runtime::pointer::mods(ui.ctx());
         // Only the tool's sampling callbacks use this read target; hover and a gesture owned
         // by another canvas never sample here. Do not depend on raw egui button transitions:
         // framework-injected pointer presses must take the same document-scoped path.
-        let scoped = app.ui.tool == crate::state::Tool::Eyedropper
+        let held_sample = super::tools::inactive_eyedropper_owns(app, host);
+        let scoped = app.session.active_index() != Some(doc) && (super::sampling::plain_eyedropper(app, ui.ctx()) || held_sample);
+        let mods = craft::ui::runtime::pointer::mods(ui.ctx());
+        let focus_only = !scoped
             && app.session.active_index() != Some(doc)
+            && app.ui.tool == crate::state::Tool::Eyedropper
             && !app.dialog_open()
-            && !mods.shift
-            && !mods.cmd
-            && !mods.ctrl;
+            && (mods.shift || mods.cmd || mods.ctrl);
         // The runtime strips shortcut keys before this body. `keyed` retains real press/text/clipboard input for
         // this viewport (not release-only passes), so promotion happens at the input's origin, not a later drain
         // whose current OS focus might belong to a different window.
@@ -753,7 +754,7 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
                 && craft::ui::runtime::keys::keyed(ui.ctx())
         });
         let mut focused = focused;
-        if (!scoped || keyed)
+        if ((!scoped && !focus_only) || keyed)
             && app.session.active_index() != Some(doc)
             && !app.dialog_open()
             && deferred.is_some_and(|pending| pending.window == window)
@@ -765,27 +766,18 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
         }
         let document = app.session.documents().get(doc).map(|state| state.doc.id);
         let (after, canvas) = if scoped && let Some(document) = document {
-            super::sampling::in_floating_document(app, document, f64::from(view.zoom), |app| canvas_view(app, ui, host, rect, view, focused))
+            super::sampling::in_inactive_document(app, document, f64::from(view.zoom), |app| canvas_view(app, ui, host, rect, view, focused))
         } else {
             canvas_view(app, ui, host, rect, view, focused)
         };
-        let press = match canvas.press.phase {
-            craft::behavior::PressPhase::Down { start, .. } | craft::behavior::PressPhase::Release { start, click: true, .. }
-                if start.button == craft::behavior::PointerButton::Primary =>
-            {
-                Some(start.origin)
-            }
-            _ => None,
-        };
-        let preserve_active = scoped
-            && press.is_some_and(|at| {
-                canvas.space.as_ref().is_some_and(|space| {
-                    let point = space.view.to_doc(at);
-                    point.x.is_finite()
-                        && point.y.is_finite()
-                        && app.session.documents().get(doc).is_some_and(|state| state.doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32))
-                })
-            });
+        if focus_only
+            && matches!(canvas.press.phase, craft::behavior::PressPhase::Down { start, .. } | craft::behavior::PressPhase::Release { start, click: true, .. } if start.button == craft::behavior::PointerButton::Primary)
+        {
+            app.session.set_active(doc);
+            ui.ctx().data_mut(|d| d.remove::<DeferredActivation>(deferred_activation_key()));
+        }
+        // The host releases ownership during its finishing pass. That pass still belongs to the sample.
+        let preserve_active = scoped && (held_sample || super::sampling::inactive_image_press(app, doc, &canvas));
         out = (after, rect, preserve_active);
     });
     out
@@ -827,7 +819,7 @@ mod floating_minimise_activates_next_tests;
 
 #[cfg(test)]
 #[path = "eyedropper_floating_window_tests.rs"]
-mod eyedropper_floating_window_tests;
+pub(super) mod eyedropper_floating_window_tests;
 
 #[cfg(test)]
 #[path = "new_tab_joins_floating_window_tests.rs"]
