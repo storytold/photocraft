@@ -1443,8 +1443,9 @@ mod tests {
         .unwrap();
         let doc = &s.active().unwrap().doc;
         let output = photocraft_compose::render(doc, doc.bounds());
-        let black = output.px.chunks_exact(64).flat_map(|r| &r[..32]).filter(|p| p[0] == 1.0).count();
-        let white = output.px.chunks_exact(64).flat_map(|r| &r[32..]).filter(|p| p[0] == 0.0).count();
+        let (rows, _) = output.px.as_chunks::<64>();
+        let black = rows.iter().flat_map(|r| &r[..32]).filter(|p| p[0] == 1.0).count();
+        let white = rows.iter().flat_map(|r| &r[32..]).filter(|p| p[0] == 0.0).count();
         assert!(black + white > 0, "Dissolve inverts some pixels through the faint mask");
         let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
         assert_eq!((hist[0][0], hist[0][255]), (black as u32, white as u32));
