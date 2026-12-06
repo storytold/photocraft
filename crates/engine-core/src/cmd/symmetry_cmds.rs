@@ -175,13 +175,21 @@ pub(crate) fn remember_step(st: &mut DocState, from: Option<u64>, before: Option
 }
 
 /// Sets the symmetry without a history step (a tool setting, not an edit): the current state
-/// keeps it, so stepping back to that state doesn't bring an older one back.
+/// keeps it, so stepping back to that state doesn't bring an older one back and stepping forward
+/// to it again brings this one back.
 pub(crate) fn set_here(st: &mut DocState, symmetry: Option<PaintingSymmetry>) {
-    let current = st.history.row_id(st.history.past_len());
-    if let Some(entry) = st.state_symmetry.iter_mut().find(|(id, _)| Some(*id) == current) {
-        entry.1.clone_from(&symmetry);
-    }
+    remember_step(st, None, None, symmetry.clone());
     st.symmetry = symmetry;
+}
+
+/// After an edit moved the symmetry from `before` to the one in force (an artboard that shifted
+/// the document, [`DocState::edit_from`]): the state the edit started from keeps `before` and the
+/// state it made keeps the moved one, so Undo puts the symmetry back and Redo moves it again.
+pub(crate) fn edit_moved(st: &mut DocState, before: Option<PaintingSymmetry>) {
+    if before != st.symmetry {
+        let after = st.symmetry.clone();
+        remember_step(st, st.edit_from, before, after);
+    }
 }
 
 /// The history just moved one state (Undo, Redo, a step of a History panel jump, a rollback): a

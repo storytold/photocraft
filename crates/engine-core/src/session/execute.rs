@@ -349,6 +349,7 @@ impl Session {
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         let layers = st.layer_target();
         let from = st.history.row_id(st.history.past_len());
+        st.edit_from = from;
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;

@@ -12,6 +12,12 @@ enum Step {
     /// An edit that leaves the symmetry alone.
     Other,
     Crop,
+    /// Symmetry off from the menu: no history step.
+    Off,
+    /// A new artboard left of the canvas, which shifts the document 20 to the right.
+    Artboard,
+    /// Plays an action holding the crop, which Create a Single History State makes one state.
+    CropAction,
     Undo,
     Redo,
     /// History panel: select row `i` (0 = oldest).
@@ -66,6 +72,15 @@ fn every_history_move_brings_back_the_symmetry_of_the_state_it_reaches() {
             "a crop that moved the symmetry",
             &[Vertical, Crop, Expect(Some(("vertical", 30.0))), Undo, Expect(Some(("vertical", 50.0))), Redo, Expect(Some(("vertical", 30.0)))],
         ),
+        ("symmetry turned off on a state no symmetry step made", &[Vertical, Other, Off, Undo, Expect(Some(("vertical", 50.0))), Redo, Expect(None)]),
+        (
+            "an artboard that shifted the document",
+            &[Vertical, Other, Artboard, Expect(Some(("vertical", 70.0))), Undo, Expect(Some(("vertical", 50.0))), Redo, Expect(Some(("vertical", 70.0)))],
+        ),
+        (
+            "an action's crop, one history state",
+            &[Vertical, CropAction, Expect(Some(("vertical", 30.0))), Undo, Expect(Some(("vertical", 50.0))), Redo, Expect(Some(("vertical", 30.0)))],
+        ),
     ];
     let failed: Vec<String> = cases.iter().filter_map(|(name, steps)| run(steps).err().map(|e| format!("{name}: {e}"))).collect();
     assert!(failed.is_empty(), "{failed:#?}");
@@ -90,6 +105,15 @@ fn run(steps: &[Step]) -> std::result::Result<(), String> {
             }
             Other => s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[1, 1], [9, 9]]}]}})).map(drop).map_err(|e| e.to_string()),
             Crop => s.execute("image.crop", json!({"x": 20, "y": 0, "width": 60, "height": 80})).map(drop).map_err(|e| e.to_string()),
+            Off => s.execute("paint.symmetryDisable", json!({})).map(drop).map_err(|e| e.to_string()),
+            Artboard => s.execute("layer.new.artboard", json!({"rect": [-20, 0, 50, 80], "exactFit": true})).map(drop).map_err(|e| e.to_string()),
+            CropAction => {
+                use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+                let crop = ActionStep::new("image.crop", json!({"x": 20, "y": 0, "width": 60, "height": 80}));
+                s.actions_mut().list.push(Action::new("Crop", vec![crop])).map_err(|e| format!("{e:?}"))?;
+                let played = s.execute("actions.play", json!({"action": "Crop"})).map_err(|e| e.to_string())?;
+                played.get("failed").map_or(Ok(()), |failed| Err(format!("the action failed: {failed}")))
+            }
             Undo => s.undo().then_some(()).ok_or_else(|| "nothing to undo".to_owned()),
             Redo => s.redo().then_some(()).ok_or_else(|| "nothing to redo".to_owned()),
             Select(row) => s.execute("history.selectState", json!({"state": row})).map(drop).map_err(|e| e.to_string()),
