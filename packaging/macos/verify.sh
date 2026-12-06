@@ -89,7 +89,14 @@ for f in "$DMG" "$CLI_ZIP"; do
 done
 
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/photocraft-verify.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+MOUNTED_DMG=0
+cleanup() {
+  if [[ "$MOUNTED_DMG" = 1 ]]; then
+    hdiutil detach "$WORK/dmg" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 # ---- CLI zip -----------------------------------------------------------------------------------
 echo "==> $(basename "$CLI_ZIP")"
@@ -133,8 +140,10 @@ fi
 HOST_ARCH="$(uname -m)"
 if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && "$HOST_ARCH" = arm64 ) || ( "$ARCH" = x86_64 && "$HOST_ARCH" = x86_64 ) ]]; then
   "$CLI" --version
+elif [[ "$ARCH" = x86_64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+  arch -x86_64 "$CLI" --version
 else
-  echo "==> skipping photocraft-cli --version (cannot execute $ARCH binary on $HOST_ARCH host)"
+  warn "macOS: skipped photocraft-cli --version (cannot execute $ARCH binary on $HOST_ARCH host without Rosetta)"
 fi
 
 # ---- DMG ---------------------------------------------------------------------------------------
@@ -145,6 +154,36 @@ if [[ "$STRICT" = 1 ]]; then
   assess --assess --type open --context context:primary-signature -vv "$DMG" \
     || fail "Gatekeeper rejects the DMG"
 fi
+
+want_archs="$(printf '%s\n' "$WANT_ARCHS" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+mkdir -p "$WORK/dmg"
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$WORK/dmg" "$DMG" >/dev/null
+MOUNTED_DMG=1
+app_found=0
+for app_bundle in "$WORK/dmg"/*.app; do
+  [[ -d "$app_bundle" ]] || continue
+  app_found=1
+  bin_found=0
+  for app_bin in "$app_bundle/Contents/MacOS"/*; do
+    [[ -f "$app_bin" && -x "$app_bin" ]] || continue
+    bin_found=1
+    have_archs="$(lipo -archs "$app_bin" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+    if [[ "$have_archs" != "$want_archs" ]]; then
+      echo "error: $(basename "$app_bin") in $(basename "$app_bundle") architectures mismatch (want: $want_archs, has: $have_archs)" >&2
+      exit 1
+    fi
+  done
+  if [[ "$bin_found" = 0 ]]; then
+    echo "error: $(basename "$app_bundle") has no executables in Contents/MacOS" >&2
+    exit 1
+  fi
+done
+if [[ "$app_found" = 0 ]]; then
+  echo "error: $(basename "$DMG") has no .app bundle" >&2
+  exit 1
+fi
+hdiutil detach "$WORK/dmg" >/dev/null
+MOUNTED_DMG=0
 
 if [[ "$FAILED" != 0 ]]; then
   echo "error: macOS artifacts failed verification" >&2
