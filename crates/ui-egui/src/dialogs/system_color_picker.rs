@@ -5,8 +5,8 @@
 //! names stay the ones the app's own picker has. The picker is `external`: it draws only a modal layer that blocks
 //! the window, and the system dialog runs on a thread of its own with the picker's colour. [`pump`] (the first
 //! `dialogs::TAKERS` row) files its answer: OK sets the picked colour as RGB and confirms the picker, Cancel cancels
-//! it. The system dialog never previews and never samples the canvas. Where there is no system dialog (Linux, the web
-//! build) the setting has no effect; a system dialog that cannot open shows the app's own picker instead.
+//! it. The system dialog never previews and never samples the canvas. Where there is no system dialog (macOS, Linux,
+//! the web build) the setting has no effect; a system dialog that cannot open shows the app's own picker instead.
 
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
@@ -174,33 +174,9 @@ mod os {
     }
 }
 
-/// macOS: the system colour panel through the scripting runner, which waits for OK or Cancel.
-#[cfg(target_os = "macos")]
-mod os {
-    pub(super) const AVAILABLE: bool = true;
-
-    /// Shows the panel on `start` and waits for it. The runner speaks 16-bit channels.
-    pub(super) fn ask(start: [u8; 3]) -> super::Answer {
-        let [r, g, b] = start.map(|v| u32::from(v) * 257);
-        let script = format!("choose color default color {{{r}, {g}, {b}}}");
-        let out = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).output().map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            let error = String::from_utf8_lossy(&out.stderr);
-            // -128 is the user's Cancel.
-            return if error.contains("-128") { Ok(None) } else { Err(error.trim().to_owned()) };
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let channels: Vec<u8> =
-            text.trim().split(',').filter_map(|v| v.trim().parse::<u32>().ok()).map(|v| u8::try_from((v.min(65_535) + 128) / 257).unwrap_or(u8::MAX)).collect();
-        match channels[..] {
-            [r, g, b] => Ok(Some([r, g, b])),
-            _ => Err(format!("unexpected colour: {}", text.trim())),
-        }
-    }
-}
-
-/// Everywhere else (Linux, the web build): no system colour dialog, so the setting has no effect.
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+/// Everywhere else (macOS until craft-appkit offers its colour panel, Linux, the web build): no system colour dialog,
+/// so the setting has no effect.
+#[cfg(not(target_os = "windows"))]
 mod os {
     pub(super) const AVAILABLE: bool = false;
 
