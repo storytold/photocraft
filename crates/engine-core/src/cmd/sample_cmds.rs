@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-mod regions;
+craft_wingman::bind!(photocraft_sample);
 
 /// The Sample Size choices: 1 = Point Sample, otherwise the side of the averaged square.
 pub const SAMPLE_SIZES: [u32; 7] = [1, 3, 5, 11, 31, 51, 101];

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
-mod marquee_boxes;
+craft_wingman::bind!(photocraft_marquee);
 mod modify_window;
 pub(crate) use marquee_boxes::on_canvas;
 

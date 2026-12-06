@@ -14,35 +14,7 @@ use crate::fxutil::gauss_blur_n;
 use crate::other2::{hsl_to_rgb, rgb_to_hsl};
 use crate::photo_util::{par_map, par_rows};
 
-/// Hue on the RGB wheel, in degrees (red = 0, green = 120, blue = 240).
-/// Achromatic and out-of-display-range samples have no hue in this tool.
-pub fn hue_degrees(rgb: [f32; 3]) -> Option<f32> {
-    if !rgb.iter().all(|c| (0.0..=1.0).contains(c)) {
-        return None;
-    }
-    let [h, s, _] = rgb_to_hsl(rgb);
-    (s > 0.0).then_some(h * 360.0)
-}
-
-/// Map positions along one clockwise arc to another; a destination arc may collapse to one hue.
-pub fn remap_hues(px: &mut [[f32; 4]], from: [f32; 2], to: [f32; 2]) {
-    let span = |[a, b]: [f32; 2]| if b >= a { b - a } else { 360.0 - a + b };
-    let (width, target) = (span(from), span(to));
-    if width <= 0.0 || from == to {
-        return;
-    }
-    for color in px {
-        let [r, g, b, alpha] = *color;
-        if !alpha.is_finite() || alpha <= 0.0 || ![r, g, b].iter().all(|c| (0.0..=1.0).contains(c)) {
-            continue;
-        }
-        let [h, s, l] = rgb_to_hsl([r, g, b]);
-        let distance = (360.0 * h - from[0]).rem_euclid(360.0);
-        if s > 0.0 && distance <= width {
-            color[..3].copy_from_slice(&hsl_to_rgb([(to[0] + target * distance / width) / 360.0, s, l]));
-        }
-    }
-}
+craft_wingman::bind!(photocraft_hue_math);
 
 fn luma(c: [f32; 3]) -> f32 {
     0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
@@ -392,28 +364,7 @@ fn local_adaptation(px: &mut [[f32; 4]], w: usize, h: usize, p: &HdrToning, anch
 mod tests {
     use super::*;
 
-    #[test]
-    fn hue_arcs_wrap_and_preserve_shading_alpha_and_unmatched_pixels() {
-        let shade = |degrees: f32, light: f32| {
-            let [r, g, b] = hsl_to_rgb([degrees / 360.0, 0.7, light]);
-            [r, g, b, 0.6]
-        };
-        let mut pixels = [shade(100., 0.3), shade(140., 0.7), shade(207., 0.5), [0.3, 0.3, 0.3, 1.], [2., 0.2, 0.1, 1.], [0., 1., 0., 0.]];
-        let original = pixels;
-        remap_hues(&mut pixels, [90., 150.], [330., 30.]);
-        for (i, expected) in [340.0, 20.0].into_iter().enumerate() {
-            let [h, s, l] = rgb_to_hsl(pixels[i][..3].try_into().unwrap());
-            assert!((h * 360. - expected).abs() < 0.01);
-            let [_, os, ol] = rgb_to_hsl(original[i][..3].try_into().unwrap());
-            assert!((s - os).abs() < 1e-5 && (l - ol).abs() < 1e-5);
-            assert_eq!(pixels[i][3], original[i][3]);
-        }
-        assert_eq!(pixels[2..], original[2..]);
-        remap_hues(&mut pixels, [330., 30.], [90., 150.]);
-        for (a, b) in pixels.iter().flatten().zip(original.iter().flatten()) {
-            assert!((a - b).abs() < 1e-5);
-        }
-    }
+    craft_wingman::bind!(photocraft_hue_math_tests);
 
     /// #6278: the Result swatch is the sampled colour after the shift, and a picked Result sets
     /// the sliders that give it.

@@ -12,6 +12,7 @@ workspace = true
 failpoints = []
 
 [dependencies]
+craft-wingman.workspace = true
 craft-tracked = { workspace = true }
 # `#[derive(PlainData)]` for the session areas held in `Tracked`.
 craft-ui-macros = { workspace = true }

@@ -94,7 +94,7 @@ mod paint_test_support;
 
 mod app;
 #[cfg(not(target_arch = "wasm32"))]
-mod wingman;
+craft_wingman::bind!(photocraft);
 #[cfg(not(target_arch = "wasm32"))]
 pub use craft_wingman::set_config_dir as set_wingman_config_dir;
 mod input;
