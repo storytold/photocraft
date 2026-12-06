@@ -6104,6 +6104,26 @@ fn load_keeps_windows_1252_symbols() {
 }
 
 #[test]
+fn save_writes_back_legacy_step_name_bytes() {
+    let original = atn::parse(&gbk_set()).unwrap().actions[0].items[0].dictionary.clone();
+    let saved_bytes = |action: &Action| {
+        let (out, skipped) = export("S", &[action], &[], false).unwrap();
+        assert!(skipped.is_empty());
+        atn::parse(&out).unwrap().actions[0].items[0].dictionary.clone()
+    };
+    let imported = import(&gbk_set()).unwrap();
+    let mut action = imported.actions[0].clone();
+    assert_eq!(saved_bytes(&action), original, "an untouched name keeps the file's bytes");
+    // The saved file loads and saves to the same bytes again.
+    let (out, _) = export("S", &[&action], &[], false).unwrap();
+    let again = import(&out).unwrap();
+    assert_eq!(saved_bytes(&again.actions[0]), original);
+    // A renamed step is written as the new text, in UTF-8.
+    action.steps[0].params["name"] = json!("改名");
+    assert_eq!(saved_bytes(&action), "改名".as_bytes());
+}
+
+#[test]
 fn load_encoding_override() {
     let mut s = crate::session();
     let r = s.execute("actions.load", json!({"data": b64(&gbk_set()), "encoding": "shift_jis"})).unwrap();
