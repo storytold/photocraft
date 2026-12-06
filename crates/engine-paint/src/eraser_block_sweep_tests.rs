@@ -46,6 +46,28 @@ fn erased(s: &Session) -> (usize, usize) {
     n
 }
 
+/// How many pixels the squares `block_square` gives at one-pixel steps along `path`, and at its end, cover in all:
+/// worked out from the geometry alone, without the erase code.
+fn swept_pixels(path: &[[f64; 2]]) -> usize {
+    let mut cells = std::collections::HashSet::new();
+    let mut stamp = |x: f64, y: f64| {
+        let [x0, y0, x1, y1] = photocraft_paint::block_square(x, y, 16.0);
+        for cy in y0 as i32..y1 as i32 {
+            cells.extend((x0 as i32..x1 as i32).map(|cx| (cx, cy)));
+        }
+    };
+    for pair in path.windows(2) {
+        let (dx, dy) = (pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]);
+        let steps = dx.hypot(dy).floor() as u32;
+        for i in 0..=steps {
+            let f = f64::from(i) / dx.hypot(dy);
+            stamp(pair[0][0] + dx * f, pair[0][1] + dy * f);
+        }
+        stamp(pair[1][0], pair[1][1]);
+    }
+    cells.len()
+}
+
 #[test]
 fn a_diagonal_segment_erases_the_swept_square_to_its_end() {
     let mut s = doc();
@@ -54,7 +76,7 @@ fn a_diagonal_segment_erases_the_swept_square_to_its_end() {
     let (count, partial) = erased(&s);
     assert_eq!(partial, 0, "no partly transparent pixels");
     // The convex hull of the squares 93..109 and 293..309: wider than the one-pixel-short band.
-    assert!(count >= 4956, "{count} erased pixels: no fewer than the swept hull of the two squares less its stair-steps");
+    assert_eq!(count, swept_pixels(&[[100.0, 100.0], [300.0, 200.0]]), "the union of the squares at one-pixel steps along the segment");
     assert_eq!(row(&s, 150), Some((176, 222)));
     assert_eq!(row(&s, 200), Some((276, 308)));
     assert_eq!(row(&s, 208), Some((292, 308)));
