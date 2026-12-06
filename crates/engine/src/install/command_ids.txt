@@ -411,6 +411,7 @@ paint.smudge
 paint.historyBrush
 paint.artHistoryBrush
 paint.adjustmentBrush
+select.brush
 paint.redEye
 image.imageSize
 image.canvasSize
