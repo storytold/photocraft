@@ -22,7 +22,6 @@ pub(crate) const INCOMPLETE: &[&str] = &[
     "actions.duplicate",
     "actions.photoshopStep",
     "actions.play",
-    "actions.record",
     "brush.presets.move",
     "brush.presets.moveGroup",
     "document.activate",
