@@ -411,6 +411,7 @@ paint.smudge
 paint.historyBrush
 paint.artHistoryBrush
 paint.adjustmentBrush
+select.brush
 paint.redEye
 image.imageSize
 image.canvasSize
@@ -951,6 +952,7 @@ file.printOneCopy
 file.package
 file.export.pathsToIllustrator
 edit.installedProfiles
+edit.importProfile
 layer.selectInRect
 move.showPreviousLayerBoundary
 move.showNextLayerBoundary

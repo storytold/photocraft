@@ -113,13 +113,15 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     {
         return Some(tl!(why).to_owned());
     }
-    // The Background Eraser's target alerts (#18094): a layer mask gets the composite alert, an alpha
-    // channel or the Quick Mask the alpha alert. A hidden target keeps today's status-bar refusal.
-    if !hidden
-        && tool == Tool::BackgroundEraser
-        && let Some(why) = photocraft_engine::eraser_cmds::background_eraser_target_refusal(&app.session, &json!({"target": crate::canvas::paint_target(app)}))
-    {
-        return Some(tl!(why).to_owned());
+    if tool == Tool::BackgroundEraser {
+        use photocraft_engine::hidden_target::{BACKGROUND_ERASER_HIDDEN, refusal};
+
+        let params = app.with_mask_target("paint.backgroundEraser", json!({}));
+        return match refusal(&app.session, "paint.backgroundEraser", &params) {
+            Some(BACKGROUND_ERASER_HIDDEN) => Some(tl!(BACKGROUND_ERASER_HIDDEN).to_owned()),
+            Some(_) => None,
+            None => photocraft_engine::eraser_cmds::background_eraser_target_refusal(&app.session, &params).map(|why| tl!(why).to_owned()),
+        };
     }
     let name = tool_name(app, tool)?;
     // The Art History Brush's (#12638) and the Color Replacement tool's (#11924) hidden alerts were measured on a
@@ -392,7 +394,7 @@ mod background_eraser_target_alert_tests {
     }
 
     #[test]
-    fn a_vector_mask_only_layer_still_erases_and_a_hidden_layer_keeps_the_status_bar() {
+    fn a_vector_mask_only_layer_still_erases() {
         let mut app = app(Tool::BackgroundEraser);
         app.run("layer.vectorMask.revealAll", json!({})).unwrap();
         app.sync_views();
@@ -400,15 +402,9 @@ mod background_eraser_target_alert_tests {
         stroke(&mut app);
         assert!(alerts(&app).is_empty(), "no alert: {:?}", alerts(&app));
         assert_eq!(steps(&app), before + 1, "the stroke was applied");
-
-        let mut hidden = masked();
-        let id = active(&hidden);
-        hidden.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-        hidden.ui.mask_target = true;
-        let before = steps(&hidden);
-        stroke(&mut hidden);
-        assert!(alerts(&hidden).is_empty(), "hidden layer keeps the status bar");
-        assert_eq!(hidden.ui.status, photocraft_engine::hidden_target::HIDDEN);
-        assert_eq!(steps(&hidden), before);
     }
 }
+
+#[cfg(test)]
+#[path = "background_eraser_refusal_alerts_tests.rs"]
+mod background_eraser_refusal_alerts_tests;
