@@ -717,8 +717,10 @@ fn begin_path(app: &mut PhotocraftApp, params: serde_json::Value, path: photocra
     let doc = st.doc.clone();
     let layer = st.active_layer.or_else(|| doc.layers.first().map(|l| l.id)).ok_or("no layer")?;
     crate::type_tool::commit(app);
-    // A straight horizontal or vertical path still gets a box to turn.
-    let rect = [x0, y0, x1.max(x0 + 1.0), y1.max(y0 + 1.0)];
+    // Give a thin path a box to turn without shifting the centre used by flips and rotations.
+    let pad_x = (1.0 - (x1 - x0)).max(0.0) / 2.0;
+    let pad_y = (1.0 - (y1 - y0)).max(0.0) / 2.0;
+    let rect = [x0 - pad_x, y0 - pad_y, x1 + pad_x, y1 + pad_y];
     let session = app.ui.alloc_id();
     let textures = PreviewTextures::new(
         &mut app.texture_serials,
