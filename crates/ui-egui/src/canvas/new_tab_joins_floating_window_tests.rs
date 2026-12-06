@@ -124,6 +124,175 @@ fn the_joined_window_shows_a_tab_row_whose_tabs_switch_documents() {
     assert_eq!(state.ui.document_windows.floating[0].0.shown, Some(before), "and the window shows it");
 }
 
+/// The floating window's height and its canvas's height, as the last pass drew them.
+fn window_and_canvas(h: &Harness<'_, Box<PhotocraftApp>>) -> (f32, f32) {
+    let app = h.state();
+    let (group, rect) = &app.ui.document_windows.floating[0];
+    let shown = group.shown.or_else(|| group.documents.first().copied()).expect("the window shows a document");
+    let idx = crate::canvas::tabs::document_index(app, shown).expect("its document is open");
+    let canvas = super::CanvasHost { idx, window: Some(group.id) }.canvas_id();
+    let space = craft::ui::canvas::ToolHost::shown_space(&h.ctx, canvas).expect("the window drew its canvas");
+    (rect.height(), space.view.rect.height())
+}
+
+/// #20664: a floating window that gets a second document grows by its tab row, so its canvas keeps its size, and it
+/// shrinks by the row again when it is back to one document.
+#[test]
+fn a_floating_window_grows_by_its_tab_row_and_shrinks_back_without_it() {
+    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 400, "height": 300, "name": "Before"})).unwrap();
+        app.sync_views();
+        invoke(&mut app, "window.arrange.floatAllInWindows", json!({}));
+        app
+    });
+    h.run_steps(6);
+    let (window, canvas) = window_and_canvas(&h);
+
+    h.state_mut().run("file.new", json!({"width": 400, "height": 300, "name": "Joined"})).unwrap();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 2, "the new document joined the window");
+    let (taller, kept) = window_and_canvas(&h);
+    assert!(taller > window + 1.0, "the window grows for its tab row: {window} -> {taller}");
+    assert!((kept - canvas).abs() < 0.5, "and its canvas keeps its height: {canvas} -> {kept}");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).unwrap();
+    h.run_steps(6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 1, "the window is back to one document");
+    let (back, canvas_back) = window_and_canvas(&h);
+    assert!((back - window).abs() < 0.5, "the window shrinks by the row again: {taller} -> {back}, first {window}");
+    assert!((canvas_back - canvas).abs() < 0.5, "and its canvas still keeps its height: {canvas} -> {canvas_back}");
+}
+
+/// #20664: a floating window moved by the OS before the OS applies the height its tab row added keeps that height, and
+/// closing the second document takes the window back to the height it had.
+#[test]
+fn a_floating_window_moved_before_its_tab_row_growth_applies_keeps_the_growth() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use egui::ViewportId;
+
+    use desktop::{Host, window_rect};
+
+    type App = Box<PhotocraftApp>;
+    let host = Rc::new(RefCell::new(Host::default()));
+    let shared = host.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
+    let mut h: Harness<'static, App> = Harness::builder().with_size(vec2(900.0, 700.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        cc.egui_ctx.set_embed_viewports(false);
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
+        app.sync_views();
+        let doc = active(&app);
+        assert!(app.ui.document_windows.float(&doc, window_rect()).is_some(), "the document floats");
+        app
+    });
+    // The host's facts never take a size the app asks for: they keep the height the window opened at, as the OS
+    // does for the passes before it applies a new one.
+    let steps = |h: &mut Harness<'static, App>, n: usize| {
+        for _ in 0..n {
+            let id = *host.borrow().nodes.keys().next().unwrap_or(&ViewportId::ROOT);
+            let infos = host.borrow().infos(id);
+            let input = h.input_mut();
+            input.viewports = infos;
+            input.focused = false;
+            h.step();
+        }
+    };
+    let rect = |h: &Harness<'static, App>| h.state().ui.document_windows.floating[0].1;
+    h.run_steps(2);
+    steps(&mut h, 4);
+    let opened = rect(&h);
+
+    h.state_mut().run("file.new", json!({"width": 200, "height": 150, "name": "Joined"})).unwrap();
+    steps(&mut h, 6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 2, "the new document joined the window");
+    let grown = rect(&h);
+    assert!(grown.height() > opened.height() + 1.0, "the window grows for its tab row: {opened:?} -> {grown:?}");
+
+    let moved = window_rect().translate(vec2(60.0, 40.0));
+    host.borrow_mut().moved = Some(moved);
+    steps(&mut h, 4);
+    let after = rect(&h);
+    assert!((after.min - moved.min).length() < 0.5, "the window goes where the OS moved it: {moved:?} -> {after:?}");
+    assert!((after.height() - grown.height()).abs() < 0.5, "and keeps the height its tab row added: {grown:?} -> {after:?}");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).unwrap();
+    steps(&mut h, 6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 1, "the window is back to one document");
+    let back = rect(&h);
+    assert!((back.height() - opened.height()).abs() < 0.5, "the window shrinks back to its first height: {opened:?} -> {back:?}");
+}
+
+/// #20664: a floating window of two tabs at its smallest height keeps its canvas when a tab closes and a document joins
+/// again. The OS holds the window at its smallest height when the close takes the tab row off it, so the height the
+/// app keeps must not go below it either, or the next join adds the row to a height the window never had and the row
+/// comes out of the canvas.
+#[test]
+fn a_floating_window_at_its_smallest_height_keeps_its_canvas_when_a_tab_closes_and_one_joins_again() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use egui::ViewportId;
+
+    use desktop::{Host, window_rect};
+
+    type App = Box<PhotocraftApp>;
+    let host = Rc::new(RefCell::new(Host::default()));
+    host.borrow_mut().min = Some(super::MIN_SIZE);
+    let shared = host.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| Host::render(&shared, ctx, viewport));
+    let mut h: Harness<'static, App> = Harness::builder().with_size(vec2(900.0, 700.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, crate::theme::AppTheme::pro());
+        cc.egui_ctx.set_embed_viewports(false);
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 200, "height": 150, "name": "Before"})).unwrap();
+        app.sync_views();
+        let doc = active(&app);
+        assert!(app.ui.document_windows.float(&doc, window_rect()).is_some(), "the document floats");
+        app
+    });
+    let steps = |h: &mut Harness<'static, App>, n: usize| {
+        for _ in 0..n {
+            let id = *host.borrow().nodes.keys().next().unwrap_or(&ViewportId::ROOT);
+            let infos = host.borrow().infos(id);
+            let input = h.input_mut();
+            input.viewports = infos;
+            input.focused = false;
+            h.step();
+            host.borrow_mut().apply(h.output());
+        }
+    };
+    h.run_steps(2);
+    steps(&mut h, 4);
+    h.state_mut().run("file.new", json!({"width": 200, "height": 150, "name": "Joined"})).unwrap();
+    steps(&mut h, 6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 2, "the new document joined the window");
+
+    // The user drags the window of two tabs down to its smallest size.
+    host.borrow_mut().size = Some(super::MIN_SIZE);
+    steps(&mut h, 4);
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "file.close", json!({})).unwrap();
+    steps(&mut h, 6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 1, "the window is back to one document");
+    let (_, alone) = window_and_canvas(&h);
+
+    h.state_mut().run("file.new", json!({"width": 200, "height": 150, "name": "Again"})).unwrap();
+    steps(&mut h, 6);
+    assert_eq!(h.state().ui.document_windows.floating[0].0.documents.len(), 2, "a document joined the window again");
+    let (_, rejoined) = window_and_canvas(&h);
+    assert!(rejoined >= alone - 0.5, "the window grows by its tab row again, so its canvas keeps its height: {alone} -> {rejoined}");
+}
+
 /// A stand-in for the window system: the floating window's pass runs on the harness's context with its own input and
 /// window facts, as eframe does, and keeps the window's access tree.
 mod desktop {
@@ -131,7 +300,7 @@ mod desktop {
     use std::collections::HashMap;
 
     use egui::accesskit::{Node, NodeId};
-    use egui::{Event, Pos2, Rect, ViewportId, pos2, vec2};
+    use egui::{Event, FullOutput, Pos2, Rect, Vec2, ViewportCommand, ViewportId, pos2, vec2};
 
     /// Where the floating window opens on the desktop.
     pub(super) fn window_rect() -> Rect {
@@ -145,6 +314,11 @@ mod desktop {
         time: f64,
         /// Where the OS has the floating window, once it moved from where it opened.
         pub(super) moved: Option<Rect>,
+        /// With a smallest size, the OS applies the sizes the app asks for the floating window, never going below it.
+        /// Without one, the window keeps the size it opened at.
+        pub(super) min: Option<Vec2>,
+        /// The size the OS gives the floating window, once it applied one.
+        pub(super) size: Option<Vec2>,
     }
 
     impl Host {
@@ -158,12 +332,26 @@ mod desktop {
                 ..Default::default()
             };
             let main = info(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0)), false);
-            [(ViewportId::ROOT, main), (id, info(self.moved.unwrap_or_else(window_rect), true))].into_iter().collect()
+            let window = self.moved.unwrap_or_else(window_rect);
+            let window = self.size.map_or(window, |size| Rect::from_min_size(window.min, size));
+            [(ViewportId::ROOT, main), (id, info(window, true))].into_iter().collect()
+        }
+
+        /// Applies the sizes `output` asks for the floating windows, as the OS does when the host has a smallest size.
+        pub(super) fn apply(&mut self, output: &FullOutput) {
+            let Some(min) = self.min else { return };
+            for (id, viewport) in &output.viewport_output {
+                for command in &viewport.commands {
+                    if let (true, ViewportCommand::InnerSize(size)) = (*id != ViewportId::ROOT, command) {
+                        self.size = Some(size.max(min));
+                    }
+                }
+            }
         }
 
         pub(super) fn render(host: &RefCell<Self>, ctx: &egui::Context, mut viewport: egui::ImmediateViewport<'_>) {
             let id = viewport.ids.this;
-            let size = viewport.builder.inner_size.unwrap_or(window_rect().size());
+            let size = host.borrow().size.or(viewport.builder.inner_size).unwrap_or(window_rect().size());
             let (events, time) = {
                 let mut host = host.borrow_mut();
                 host.time += 1.0 / 60.0;
@@ -181,6 +369,7 @@ mod desktop {
             };
             let mut full = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
             full.textures_delta.clear();
+            host.borrow_mut().apply(&full);
             if let Some(update) = full.platform_output.accesskit_update.take() {
                 host.borrow_mut().nodes.entry(id).or_default().extend(update.nodes);
             }
