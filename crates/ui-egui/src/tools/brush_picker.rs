@@ -117,12 +117,8 @@ impl CompactRows {
 
     /// Draws the tool's rows.
     fn show(&mut self, ui: &mut egui::Ui) {
-        if self.tool == Tool::ColorReplacement {
-            let out = crate::bg_eraser_popup::color_replacement_rows(ui, &mut self.brush, &mut self.tolerance);
-            (self.key, self.out_of_range) = (out.key, out.out_of_range);
-        } else {
-            self.key = crate::bg_eraser_popup::rows(ui, &mut self.brush, &mut self.tolerance);
-        }
+        let out = crate::bg_eraser_popup::rows(ui, &mut self.brush, &mut self.tolerance);
+        (self.key, self.out_of_range) = (out.key, out.out_of_range);
     }
 
     /// Commits what the rows edited: the brush as one `tools.setBrush` per gesture, the tool's "Tolerance:" control,
