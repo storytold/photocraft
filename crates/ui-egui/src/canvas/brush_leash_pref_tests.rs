@@ -176,7 +176,7 @@ fn leash_rings(h: &H) -> Vec<(Pos2, f32)> {
     }
     all.iter()
         .filter_map(|shape| match shape {
-            Shape::Path(p) if p.closed && p.stroke.color == egui::epaint::ColorMode::Solid(MAGENTA) => {
+            Shape::Path(p) if p.closed && p.fill.a() == 0 && p.stroke.color == egui::epaint::ColorMode::Solid(MAGENTA) => {
                 let bounds = egui::Rect::from_points(&p.points);
                 Some((bounds.center(), bounds.width().min(bounds.height()) / 2.0))
             }
