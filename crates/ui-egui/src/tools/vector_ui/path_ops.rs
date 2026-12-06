@@ -384,9 +384,9 @@ pub(crate) fn free_transform_path(app: &PhotocraftApp) -> Option<(Value, Path)> 
     Some((params, path))
 }
 
-/// The components Path Selection's Free Transform Path acts on (#13288): the first subpath of each selected
-/// component of the saved path the box transforms, when some but not all of them are selected. The reference
-/// application was measured on a saved path with one component selected; none selected, every component selected, a
+/// The component Path Selection's Free Transform Path acts on (#13288): the first subpath of the one selected
+/// component of the saved path the box transforms, when the path has others. The reference application was measured
+/// on a saved path with one component selected; two or more selected, every component selected, none selected, a
 /// shape layer's path, a vector mask and the Work Path keep the whole-path transform.
 fn free_transform_components(app: &PhotocraftApp, target: PathRef, path: &Path) -> Option<Vec<usize>> {
     if app.ui.tool != Tool::PathSelection || !matches!(target, PathRef::Saved(_)) {
@@ -394,7 +394,7 @@ fn free_transform_components(app: &PhotocraftApp, target: PathRef, path: &Path) 
     }
     let (selected_on, _, heads) = crate::path_components::selected(app)?;
     let components = path.components();
-    if selected_on != target || heads.len() >= components.len() {
+    if selected_on != target || heads.len() != 1 || heads.len() >= components.len() {
         return None;
     }
     // Whole components only: an anchor pressed on its own (Ctrl held, #13284) selects part of one, which keeps the
