@@ -343,6 +343,8 @@ impl Session {
         #[cfg(any(test, debug_assertions))]
         let hint_before = before.clone();
         let key = self.coalesce_request.clone();
+        // A played action is consolidating this document's steps into one row.
+        let playing_action = self.action_history.is_some();
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         let layers = st.layer_target();
         if !record {
@@ -350,10 +352,20 @@ impl Session {
             st.coalesce = None;
         } else if key.is_none() || st.coalesce != key || !st.history.can_undo() {
             st.history.set_current_layers(prior);
+            // Non-linear history keeps the redo states in front of this one, so it discards none.
+            let discarded = if st.history.non_linear { Vec::new() } else { crate::symmetry_cmds::discarded_rows(st) };
             st.history.record(label, before.clone(), layers);
             let changes = visibility_changes(&before, &st.doc);
             st.history.add_current_visibility(&changes);
+            // The redo states this state discards are no step's destination any more.
+            crate::symmetry_cmds::drop_entries_naming(st, &discarded);
             st.trim_history();
+            // A played action folds its steps into one row, and the rows the budget evicts now
+            // still say where that row's undo lands: it remaps them when it consolidates. Outside
+            // an action an evicted row never comes back, so its entry goes right away.
+            if !playing_action {
+                crate::symmetry_cmds::keep_live_entries(st);
+            }
             st.coalesce = key;
         } else {
             st.history.set_current_layers(layers);
