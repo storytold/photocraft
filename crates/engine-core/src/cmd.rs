@@ -171,6 +171,7 @@ pub mod wia_cmds;
 pub(crate) use adjust_params::inject_kind;
 use adjust_params::{adjust_mode, destructive_adjust, doc_mode, new_adjustment};
 pub use adjust_params::{adjustment_from_params, adjustment_kind};
+pub use enabled::GROUP_LOCKED;
 pub use enabled::always;
 pub(crate) use enabled::check_all_unlocked;
 pub use enabled::check_pixels_unlocked;

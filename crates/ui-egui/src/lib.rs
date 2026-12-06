@@ -69,6 +69,8 @@ pub mod theme;
 pub mod tone;
 pub(crate) mod tool_memory;
 pub mod updates_ui;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod warm;
 
 use std::collections::HashMap;
 
@@ -252,8 +254,8 @@ pub use services::{
     AutomationServices, AutomationWriteFn, AutosaveFn, AutosaveResultsFn, CapsLockFn, ClipboardGetFn, ClipboardGetSvgFn, ClipboardSetFn, ClipboardUnreadableFn,
     CursorPosFn, DiscardAutosaveFn, ExportFn, ExportSettings, ExternalSvgEditor, ExternalSvgSession, ExternalVectorSave, ExternalVectorSource, FileStamp,
     FileStampFn, FormatChoices, ImportFn, Inbox, LoadTextFn, OpenExternalSvgFn, OpenUrlFn, OsEventsFn, PenEndFn, PhotoshopShortcutsFn, PlaceInbox,
-    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, Services, SystemThemeFn, TabletPollFn, WindowFrameFn,
-    WriteFn,
+    PrimaryDownFn, RecoverFn, Recoverable, RightButtonDownFn, SameFileFn, SaveFileFn, SaveTextFn, SaveWindowFn, Services, SystemThemeFn, TabletPollFn,
+    WindowFrameFn, WriteFn,
 };
 pub(crate) use services::{opaque_layer, saves_flat_in_place};
 pub use text::cjk_fonts;
@@ -407,6 +409,9 @@ pub struct PhotocraftApp {
     pub(crate) data_set_preview: panels::apply_data_set_ui::PreviewState,
     /// The Brush or Pencil erase key is held this frame (`hold_keys::erase_held`, #3439).
     held_erase: bool,
+    /// Whether the main window was maximized when it was last seen in Standard Screen Mode: a launch after a quit in a
+    /// full-screen mode opens the window as it was before that mode (`services.save_window`, #19901).
+    standard_maximized: bool,
     /// Position and pen pressure at the last stroke's endpoint: ⇧-click interpolates from them (#178, #2827).
     last_stroke_end: Option<(DocId, [f64; 3])>,
     pencil_auto_erase_chain: Option<canvas::strokes::PencilAutoEraseChain>,
@@ -908,6 +913,9 @@ mod dialog_title_ellipsis_tests;
 mod profile_open_tests;
 
 #[cfg(test)]
+mod type_missing_font_brackets_tests;
+
+#[cfg(test)]
 mod input_tests;
 
 #[cfg(test)]
@@ -948,6 +956,8 @@ mod tool_shift_cycle_order_tests;
 mod tool_shortcut_tests;
 #[cfg(test)]
 mod toolbar_custom_group_layout_tests;
+#[cfg(test)]
+mod toolbar_ellipsis_slot_flyout_tests;
 #[cfg(test)]
 mod toolbar_extras_slot_tools_tests;
 #[cfg(test)]
@@ -1201,6 +1211,8 @@ mod artboards_include_name_dialog_tests;
 mod doc_tab_menu_tests;
 #[cfg(test)]
 mod preferences_submenu_tests;
+#[cfg(test)]
+mod selection_move_snap_tests;
 #[cfg(test)]
 mod selection_move_step_tests;
 #[cfg(test)]
