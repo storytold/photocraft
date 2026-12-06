@@ -227,6 +227,7 @@ impl PhotocraftApp {
             prefs_rt: Default::default(),
             updates_rt: Default::default(),
             discard: None,
+            save_all: None,
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),

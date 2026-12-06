@@ -1,0 +1,163 @@
+//! File › Save All (#20217): File › Save for every document with unsaved changes, one after
+//! another in tab order, then a report of what was saved.
+//!
+//! A save can wait on the user (the Save dialog of a document with no file of its own, a format's
+//! options, the question when another app changed the file) or on its background write. egui is
+//! immediate-mode, so the run is parked in [`Run`] and [`take`] starts the next save only once the
+//! last one has finished. A cancelled or failed save leaves that document unsaved and the run goes
+//! on with the rest; the report names every document still unsaved.
+
+use photocraft_doc::DocId;
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+use crate::notices::Tone;
+
+/// The command id, a shell command like File › Save.
+pub const COMMAND: &str = "file.saveAll";
+
+/// A Save All under way.
+pub struct Run {
+    /// Documents still to save, in tab order.
+    queue: Vec<DocId>,
+    /// The document whose save has started and is not judged yet.
+    current: Option<DocId>,
+    /// The tab that was active when the run started, shown again at the end.
+    active: Option<DocId>,
+    /// The journal's length when the current save started: a save that wrote journals a step.
+    journal: usize,
+    /// The documents saved so far, and whether the platform could not confirm the write (a web
+    /// download, which leaves the document marked unsaved).
+    saved: Vec<(DocId, bool)>,
+    /// The documents left unsaved, each with its line in the report: its name, and why when its
+    /// save failed.
+    unsaved: Vec<(DocId, String)>,
+}
+
+fn index_of(app: &PhotocraftApp, id: DocId) -> Option<usize> {
+    app.session.documents().iter().position(|d| d.doc.id == id)
+}
+
+/// Whether Save All has anything to do: no run going, and a document with unsaved changes.
+pub(crate) fn enabled(app: &PhotocraftApp) -> bool {
+    app.save_all.is_none() && app.services.export.is_some() && app.session.documents().iter().any(|d| d.is_dirty())
+}
+
+/// Starts saving every document with unsaved changes; the reply counts them. The saves themselves
+/// run from [`take`], the first one right away.
+pub(crate) fn start(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    if app.save_all.is_some() {
+        return Err(tl!("Save All is already saving the open documents").into());
+    }
+    // Each save writes a document back over its own file, so automation is judged as for File › Save.
+    crate::discard_ui::authorize_save(app, false)?;
+    let queue: Vec<DocId> = app.session.documents().iter().filter(|d| d.is_dirty()).map(|d| d.doc.id).collect();
+    let count = queue.len();
+    if count > 0 {
+        let active = app.session.active().map(|d| d.doc.id);
+        app.save_all = Some(Run { queue, current: None, active, journal: 0, saved: Vec::new(), unsaved: Vec::new() });
+        take(app, ctx);
+    }
+    Ok(json!({"documents": count}))
+}
+
+/// The run's turn each pass (a `TAKERS` row): judges the save that finished and starts the next
+/// one, or reports once none is left. It waits while a save is still asking or writing, and while
+/// the unsaved-changes prompt is up, so the two never save the same document at once.
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if app.save_all.is_none()
+        || app.discard.is_some()
+        || app.file_dialog_open()
+        || app.save_options_open()
+        || app.saving()
+        || crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(app).is_some()
+    {
+        // Nothing else may ask for a pass once the save is done (a format prompt's Cancel, a
+        // background write ending), so look again shortly while the run waits.
+        if app.save_all.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        return;
+    }
+    ctx.request_repaint();
+    if let Some(doc) = app.save_all.as_mut().and_then(|run| run.current.take()) {
+        judge(app, doc);
+    }
+    let next = app.save_all.as_mut().and_then(|run| (!run.queue.is_empty()).then(|| run.queue.remove(0)));
+    match next {
+        Some(doc) => save(app, ctx, doc),
+        None => finish(app),
+    }
+}
+
+/// Counts the finished save of `doc`: saved once nothing is left unsaved, or, where the platform
+/// can't confirm a write (a web download leaves the document marked unsaved), once the save
+/// journaled a written step, so a cancelled dialog or format prompt doesn't count. A document
+/// closed meanwhile counts as neither.
+fn judge(app: &mut PhotocraftApp, doc: DocId) {
+    let Some(i) = index_of(app, doc) else { return };
+    let name = app.session.documents()[i].doc.name.clone();
+    let clean = !app.session.documents()[i].is_dirty();
+    let journal = &app.session.journal;
+    let unconfirmed = app.services.write_unconfirmed;
+    let Some(run) = app.save_all.as_mut() else { return };
+    let wrote = journal.get(run.journal..).is_some_and(|steps| steps.iter().any(|(id, _)| matches!(id.as_str(), "file.save" | "file.saveAs")));
+    if clean || (unconfirmed && wrote) {
+        run.saved.push((doc, !clean));
+    } else {
+        run.unsaved.push((doc, name));
+    }
+}
+
+/// Starts File › Save on `doc`, unless it was closed or saved since the run started.
+fn save(app: &mut PhotocraftApp, ctx: &egui::Context, doc: DocId) {
+    let Some(i) = index_of(app, doc).filter(|&i| app.session.documents()[i].is_dirty()) else { return };
+    let name = app.session.documents()[i].doc.name.clone();
+    app.session.set_active(i);
+    if let Some(run) = app.save_all.as_mut() {
+        run.journal = app.session.journal.len();
+    }
+    let result = crate::menus::invoke_unguarded(app, ctx, "file.save", json!({}));
+    let Some(run) = app.save_all.as_mut() else { return };
+    match result {
+        Ok(_) => run.current = Some(doc),
+        // Backing out of the Save dialog skips the document.
+        Err(e) if e == crate::file_dialog::CANCELLED => run.unsaved.push((doc, name)),
+        Err(e) => run.unsaved.push((doc, crate::i18n::fmt(tl!("{name}: {error}"), &[("name", &name), ("error", &e)]))),
+    }
+}
+
+/// Ends the run: shows the tab that was active before it, and says what was saved and what not.
+/// The report is of the documents as they are now: any that has unsaved changes again is named,
+/// whether a later save took its file (#6597, also from a document that had nothing to save) or
+/// it was edited meanwhile. A download the platform couldn't confirm still counts as saved.
+fn finish(app: &mut PhotocraftApp) {
+    let Some(mut run) = app.save_all.take() else { return };
+    if let Some(i) = run.active.and_then(|doc| index_of(app, doc)) {
+        app.session.set_active(i);
+    }
+    let dirty = |app: &PhotocraftApp, doc: DocId| index_of(app, doc).is_some_and(|i| app.session.documents()[i].is_dirty());
+    let saved = run.saved.iter().filter(|&&(doc, unconfirmed)| unconfirmed || !dirty(app, doc)).count();
+    for st in app.session.documents() {
+        let id = st.doc.id;
+        let downloaded = run.saved.contains(&(id, true));
+        if st.is_dirty() && !downloaded && !run.unsaved.iter().any(|(doc, _)| *doc == id) {
+            run.unsaved.push((id, st.doc.name.clone()));
+        }
+    }
+    let saved = saved.to_string();
+    if run.unsaved.is_empty() {
+        app.ui.status = crate::i18n::fmt(tl!("Documents saved: {saved}"), &[("saved", &saved)]);
+        app.ui.status_error = false;
+        return;
+    }
+    let unsaved = run.unsaved.len().to_string();
+    app.ui.status = crate::i18n::fmt(tl!("Documents saved: {saved}. Not saved: {unsaved}"), &[("saved", &saved), ("unsaved", &unsaved)]);
+    app.ui.status_error = true;
+    let lines = run.unsaved.into_iter().map(|(_, line)| line).collect();
+    crate::notices::post(app, tl!("Some documents were not saved"), lines, Tone::Bad, None);
+}
+
+#[cfg(test)]
+#[path = "save_all_tests.rs"]
+mod tests;
