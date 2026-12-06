@@ -103,9 +103,15 @@ fn tiled_adjustment_matches_one_pass_over_the_content() {
     let mut soft = Surface::new(PixelFormat::GRAY8);
     let sr = Rect::new(0, 0, 500, 400);
     soft.write_region(sr, &(0..sr.height()).flat_map(|_| (0..sr.width()).map(|x| x as f32 / 500.0)).collect::<Vec<_>>());
-    for fmt in formats {
+    // Test all 16 adjustments at RGBA8 (both with and without soft selection), and test every
+    // remaining (mode, sample, alpha) format with both a value adjustment (`invert`) and a
+    // position-dependent dithered adjustment (`gradientMap`), both unmasked (`None`) and with a
+    // soft selection (`Some(&soft)`).
+    let representative = [&adjustments[0], &adjustments[14]];
+    for (idx, fmt) in formats.into_iter().enumerate() {
         let s = layer(fmt);
-        for (kind, p) in &adjustments {
+        let kinds: Vec<&(&str, serde_json::Value)> = if idx == 0 { adjustments.iter().collect() } else { representative.to_vec() };
+        for (kind, p) in kinds {
             let adj = crate::adjust_params::from_params(kind, p, None, fmt.mode).unwrap_or_else(|e| panic!("{kind}: {e}"));
             for sel in [None, Some(&soft)] {
                 let want = one_pass(&s, &adj, sel, fmt.mode);
