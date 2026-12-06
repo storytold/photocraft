@@ -147,9 +147,12 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
 
     let mut live = crate::session();
     Arc::make_mut(&mut *live.tools.presets).push(sampled("D", "", tip8(2, 2, 2)));
+    Arc::make_mut(&mut *live.tools.presets).push(sampled("D", first, tip8(2, 2, 3)));
     live.tools.current_preset = Some("D".into());
     live.attach_preset_store(open(Box::new(mem.clone())));
     assert_eq!(live.tools.remembered_preset_entry(), Some((Some(String::new()), 0)));
+    let groups: Vec<_> = live.tools.presets.iter().filter(|p| p.name == "D").map(|p| p.group.as_str()).collect();
+    assert_eq!(groups, [first, second, third, "", first]);
 
     mem.remove(&group_file_name(first)).unwrap();
     for group in [second, first] {

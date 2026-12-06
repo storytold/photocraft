@@ -603,7 +603,7 @@ pub struct TipCacheStats {
 /// After brush preset `name` was deleted (Delete Brush Preset, or Edit › Presets › Preset Manager): the current
 /// brush no longer comes from a preset, and the library is saved.
 pub fn forget_deleted_preset(s: &mut Session, name: &str) {
-    if s.tools.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(name)) {
+    if s.tools.pending_preset_entry.is_none() && s.tools.current_preset.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(name)) {
         s.tools.current_preset = None;
         // The remembered brush names the preset it was picked from: the name went away.
         s.tools.brush_changed();
@@ -1272,7 +1272,13 @@ impl PresetStoreExt for Session {
         if self.tools.presets.iter().any(hide) {
             std::sync::Arc::make_mut(&mut *self.tools.presets).retain(|p| !hide(p));
         }
+        // Only disk entries and regenerated factory entries have a saved panel rank.
         let entry_order = store.index.as_ref().map(|index| index.entry_order.as_slice()).unwrap_or_default();
+        let live_entries: Vec<_> = if !entry_order.is_empty() && self.tools.presets.iter().any(|p| !p.builtin) {
+            Arc::make_mut(&mut *self.tools.presets).extract_if(.., |p| !p.builtin).collect()
+        } else {
+            Vec::new()
+        };
         let kept_factory: HashSet<_> = entry_order.iter().filter(|(_, group)| group.is_none()).map(|(name, _)| name.as_str()).collect();
         for p in presets {
             let found = self.tools.presets.iter().position(|x| x.name.eq_ignore_ascii_case(&p.name));
@@ -1299,6 +1305,10 @@ impl PresetStoreExt for Session {
                 std::sync::Arc::make_mut(&mut *self.tools.presets).sort_by_key(key);
             }
         }
+        self.tools.resolve_pending_preset();
+        if !live_entries.is_empty() {
+            Arc::make_mut(&mut *self.tools.presets).extend(live_entries);
+        }
         if let Some(source) = live_source {
             let occurrence = self
                 .tools
@@ -1312,8 +1322,6 @@ impl PresetStoreExt for Session {
                 self.tools.current_preset_occurrence = 0;
             }
             self.tools.brush_changed();
-        } else {
-            self.tools.resolve_pending_preset();
         }
         if let Ok(slot) = self.slot_mut::<Option<PresetStore>>() {
             *slot = Some(store);

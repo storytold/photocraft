@@ -1062,6 +1062,7 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
         None => (*s.tools.brush).clone(),
     };
     let occurrence = if explicit_name { 0 } else { s.tools.current_preset_occurrence };
+    let previous_entry = s.tools.remembered_preset_entry();
     let pr = std::sync::Arc::make_mut(&mut *s.tools.presets)
         .iter_mut()
         .filter(|x| x.name.eq_ignore_ascii_case(&name))
@@ -1071,6 +1072,9 @@ fn presets_update(s: &mut Session, p: &Value) -> Result<Value> {
     pr.builtin = false;
     let (name, group) = (pr.name.clone(), pr.group.clone());
     s.brush_presets_changed();
+    if s.tools.remembered_preset_entry() != previous_entry {
+        s.tools.brush_changed();
+    }
     Ok(json!({ "name": name, "group": group }))
 }
 

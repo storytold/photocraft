@@ -90,6 +90,14 @@ fn index_of(presets: &[BrushPreset], name: &str) -> Option<usize> {
 /// tracked source survives these operations. Capture it after making the library unique
 /// because cloning the library gives the cloned tips fresh sources.
 pub(crate) fn preserve_selection<T>(s: &mut Session, edit: impl FnOnce(&mut Session) -> T) -> T {
+    // A restored selection belongs to the disk library. Edits can only affect the
+    // currently loaded rows, even if a factory row happens to have its name.
+    if s.tools.pending_preset_entry.is_some() {
+        let saved_name = s.tools.current_preset.take();
+        let result = edit(s);
+        s.tools.current_preset = saved_name;
+        return result;
+    }
     let Some(name) = s.tools.current_preset.as_deref() else { return edit(s) };
     if s.tools.presets.iter().filter(|p| p.name.eq_ignore_ascii_case(name)).nth(1).is_none() {
         return edit(s);
