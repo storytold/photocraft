@@ -85,15 +85,16 @@ fn visible_nonempty_group_offers_and_runs_copy_css_after_update_all() {
 
     let expected = app.session.execute(COPY_CSS, json!({"layer": group.0})).unwrap()["css"].as_str().unwrap().to_owned();
     app.run("layer.select", json!({"layer": background.0, "mode": "replace"})).unwrap();
-    let revision = app.session.active().unwrap().revision;
+    let history = app.session.active().unwrap().history.past_len();
     let row = LayerRowKey::Layer(group);
-    let output = app.ctx().clone().run_ui(egui::RawInput::default(), |ui| {
+    let mut output = app.ctx().clone().run_ui(egui::RawInput::default(), |ui| {
         let select = LayersEvent::Select(LayerSelect::new(SelectionChange::Set(vec![group]), None).on_row(&row));
         apply_layers_events(&mut app, ui.ctx(), vec![select, LayersEvent::menu(target(group), COPY_CSS)]);
     });
+    output.textures_delta.clear();
     assert_eq!(output.platform_output.commands, [egui::OutputCommand::CopyText(expected)]);
     assert_eq!(active(&app), group);
-    assert_eq!(app.session.active().unwrap().revision, revision);
+    assert_eq!(app.session.active().unwrap().history.past_len(), history, "Copy CSS adds no History state");
 
     app.run("layer.setProps", json!({"layer": group.0, "visible": false})).unwrap();
     assert!(copy_css(&menu(&app, &target(group))).is_none());
