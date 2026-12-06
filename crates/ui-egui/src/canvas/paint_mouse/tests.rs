@@ -6,6 +6,7 @@ use serde_json::json;
 use super::*;
 use crate::canvas::{ToolEvent, tool_event};
 
+mod gradient_ctrl_right_click;
 mod right_click;
 
 mod gradient_fill_layer_shift_right_click;
