@@ -1094,6 +1094,16 @@ pub fn convert_surface(s: &Surface, from: ColorMode, to: PixelFormat, t: &Transf
     out
 }
 
+/// Converts every colour the model holds (fill, text, shape and effect colours, type styles) of
+/// `doc` from `from` to `to` through `t`, so those colours follow the pixels when `doc` is
+/// retagged. Preserved PSD blocks describing colours in the old mode no longer apply.
+pub(crate) fn convert_model_colors(doc: &mut Document, from: ColorMode, to: ColorMode, t: &Transform) {
+    for l in &mut doc.layers {
+        convert_layer_colors(l, from, &mut |c| convert_color(c, from, to, t));
+    }
+    convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from, to, t));
+}
+
 /// Converts a colour value that is in `from` (the document's old mode) to the new mode.
 fn convert_color(c: &mut Color, from: ColorMode, to: ColorMode, t: &Transform) {
     if c.mode != from {
@@ -1258,11 +1268,7 @@ pub fn convert_document_from(doc: &mut Document, untagged: &Profile, dst: &Profi
         let f = PixelFormat { alpha: surf.format().alpha, ..fmt };
         *surf = convert_surface(surf, from_mode, f, &t);
     });
-    for l in &mut doc.layers {
-        convert_layer_colors(l, from_mode, &mut |c| convert_color(c, from_mode, to_mode, &t));
-        // Preserved PSD blocks describing colours in the old mode no longer apply.
-    }
-    convert_style_colors(&mut doc.text_styles, &mut |c| convert_color(c, from_mode, to_mode, &t));
+    convert_model_colors(doc, from_mode, to_mode, &t);
     doc.mode = to_mode;
     doc.icc_profile = Some(dst.to_bytes());
     // Leaving Indexed / Duotone: the palette and inks no longer apply.

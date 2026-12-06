@@ -1476,6 +1476,14 @@ fn linear_gray_bytes() -> std::sync::Arc<Vec<u8>> {
 }
 
 const LINEAR_RGB_SUFFIX: &str = " (Linear RGB Profile)";
+/// Linear profile names written before #16585, which named the profile `<Profile> (Linear)`.
+const LEGACY_LINEAR_SUFFIX: &str = " (Linear)";
+
+/// The name of a linear profile's sRGB-encoded variant, without either linear suffix.
+fn encoded_name(linear: &str) -> String {
+    let base = linear.strip_suffix(LINEAR_RGB_SUFFIX).or_else(|| linear.strip_suffix(LEGACY_LINEAR_SUFFIX)).unwrap_or(linear);
+    format!("{base} (sRGB-encoded)")
+}
 
 /// Plans the tone-curve operation and resulting ICC profile when `doc` crosses 32-bit float
 /// depth, so exports and canvas display agree with the stored samples (#16562).
@@ -1534,8 +1542,7 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType, w
                             match Transform::new(p, working, Intent::RelativeColorimetric, false) {
                                 Ok(t) => (DepthTone::Transform(Box::new(t)), Some(working.to_bytes())),
                                 Err(_) => {
-                                    let base = p.description.strip_suffix(LINEAR_RGB_SUFFIX).unwrap_or(&p.description);
-                                    q.description = format!("{base} (sRGB-encoded)");
+                                    q.description = encoded_name(&p.description);
                                     (DepthTone::DefaultTransfer(default_transfer), Some(q.with_encoded_bytes().to_bytes()))
                                 }
                             }
@@ -1583,6 +1590,28 @@ fn plan_depth_crossing(doc: &Document, current: SampleType, depth: SampleType, w
     }
 }
 
+/// The transform for model colours of a linear RGB document `icc` going to `working`. Colour
+/// values stay in the document's encoded space at every depth (widening leaves them alone),
+/// so they leave through the profile's encoded variant, not the linear one the samples use: a
+/// built-in's own curve when the colorants are its (ProPhoto's gamma 1.8), else the sRGB curve.
+fn encoded_colour_transform(icc: Option<&[u8]>, working: &craft_cms::Profile) -> Option<craft_cms::Transform> {
+    use craft_cms::{Builtin, ColorSpace, Curve, Intent, Profile, Transform};
+    let linear = Profile::parse(icc?).ok().filter(|p| p.color_space == ColorSpace::Rgb)?;
+    let identity = |p: &Profile| p.trc.as_ref().is_some_and(|t| t.iter().all(Curve::is_identity));
+    let known = Builtin::ALL.into_iter().map(Builtin::profile).filter(|b| b.color_space == ColorSpace::Rgb && b.is_matrix_shaper() && !identity(b)).find(|b| {
+        let mut l = (*b).clone();
+        l.trc = Some([Curve::Identity, Curve::Identity, Curve::Identity]);
+        l.same_colors(&linear)
+    });
+    let encoded = known.cloned().unwrap_or_else(|| {
+        let c = craft_cms::curve::srgb_trc();
+        let mut q = linear.clone();
+        q.trc = Some([c.clone(), c.clone(), c]);
+        q
+    });
+    Transform::new(&encoded, working, Intent::RelativeColorimetric, false).ok()
+}
+
 pub(crate) fn change_depth(doc: &mut Document, depth: SampleType) {
     let working = crate::color_cmds::working_profile(doc.mode);
     change_depth_with(doc, depth, &working);
@@ -1611,6 +1640,11 @@ fn change_depth_with(doc: &mut Document, depth: SampleType, working: &craft_cms:
                     let fmt = surf.format();
                     *surf = crate::color_cmds::convert_surface(surf, doc_mode, fmt, t);
                 });
+                // Fill, text, shape and effect colours are retagged with the pixels, so they
+                // convert too (no cache to rebuild them from).
+                if let Some(ct) = encoded_colour_transform(doc.icc_profile.as_deref().map(Vec::as_slice), working) {
+                    crate::color_cmds::convert_model_colors(doc, doc_mode, doc_mode, &ct);
+                }
             }
             DepthTone::None | DepthTone::DecodeCurve(_) => {}
         }
