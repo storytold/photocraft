@@ -1,0 +1,331 @@
+//! The mapping of Wayland tablet tool events (`zwp_tablet_tool_v2`, tablet-v2) to pen samples and
+//! pointer actions, pure and tested on every platform; [`crate::wayland`] feeds it.
+//!
+//! A compositor gives a pen to a client that binds the tablet protocol through tablet tool events
+//! only: it no longer emulates the pointer for it. So besides the pen sample, a tool's events
+//! become the pointer moves and button presses the UI needs, grouped as the protocol groups them,
+//! by `frame` events. Coordinates are surface-local (logical pixels of the window).
+
+use crate::Sample;
+
+/// `BTN_STYLUS`, `BTN_STYLUS2` and `BTN_STYLUS3` (linux/input-event-codes.h): the pen's barrel
+/// buttons.
+pub const BTN_STYLUS: u32 = 0x14b;
+pub const BTN_STYLUS2: u32 = 0x14c;
+pub const BTN_STYLUS3: u32 = 0x149;
+
+/// The largest pressure the protocol reports (`zwp_tablet_tool_v2.pressure` is 0..65535).
+const PRESSURE_MAX: f32 = 65535.0;
+
+/// One tool event, as the platform glue decoded it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ToolEvent {
+    /// The tool's type (sent before it is first used): `true` for an eraser, the eraser end of a
+    /// pen included.
+    Eraser(bool),
+    /// The tool reports pressure.
+    HasPressure,
+    /// The tool came into proximity over a surface: `on_window` when it is this app's window.
+    ProximityIn {
+        on_window: bool,
+    },
+    ProximityOut,
+    /// The tip (or eraser) touched the tablet.
+    Down,
+    Up,
+    Motion {
+        x: f64,
+        y: f64,
+    },
+    /// Raw pressure 0..65535.
+    Pressure(u32),
+    /// Tilt in degrees, +x to the right, +y towards the user.
+    Tilt {
+        x: f64,
+        y: f64,
+    },
+    /// Barrel rotation in degrees, clockwise.
+    Rotation(f64),
+    /// A tool button (`BTN_*` code).
+    Button {
+        code: u32,
+        pressed: bool,
+    },
+    /// The tool went away (unplugged): like leaving proximity.
+    Removed,
+    /// The end of one group of events.
+    Frame,
+}
+
+/// The pointer button a tool's tip or barrel button acts as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// The tip touching the tablet.
+    Primary,
+    /// The first barrel button (`BTN_STYLUS`), a right click as with the pen on X11.
+    Secondary,
+    /// The second barrel button (`BTN_STYLUS2`).
+    Middle,
+}
+
+impl Button {
+    const ALL: [Button; 3] = [Button::Primary, Button::Secondary, Button::Middle];
+
+    fn index(self) -> usize {
+        match self {
+            Button::Primary => 0,
+            Button::Secondary => 1,
+            Button::Middle => 2,
+        }
+    }
+
+    /// The button a barrel button code acts as (`None` for buttons this app doesn't use).
+    pub fn of_code(code: u32) -> Option<Self> {
+        match code {
+            BTN_STYLUS => Some(Button::Secondary),
+            BTN_STYLUS2 => Some(Button::Middle),
+            _ => None,
+        }
+    }
+}
+
+/// What one frame of tool events means for the window's pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    /// The pen is at (`x`, `y`) (surface-local) with this reading.
+    Move { x: f64, y: f64, sample: Sample },
+    /// A button went down or up at the pen's last position.
+    Button { button: Button, pressed: bool },
+    /// The pen left the window: the pointer is gone, and the next pointer is a mouse.
+    Leave,
+}
+
+/// One tool's state across frames.
+#[derive(Clone, Debug, Default)]
+pub struct Tool {
+    eraser: bool,
+    has_pressure: bool,
+    /// In proximity over this app's window.
+    on_window: bool,
+    pos: Option<(f64, f64)>,
+    pressure: f32,
+    tilt: (f32, f32),
+    rotation: f32,
+    /// Buttons held, by [`Button::index`].
+    held: [bool; 3],
+    /// This frame so far: whether a move is due, the button changes in order, and whether the
+    /// tool left.
+    moved: bool,
+    changes: Vec<(Button, bool)>,
+    left: bool,
+}
+
+impl Tool {
+    /// Takes one event; a `Frame` returns the actions of the frame it ends, in order.
+    pub fn handle(&mut self, event: ToolEvent) -> Vec<Action> {
+        match event {
+            ToolEvent::Eraser(eraser) => self.eraser = eraser,
+            ToolEvent::HasPressure => self.has_pressure = true,
+            ToolEvent::ProximityIn { on_window } => {
+                self.on_window = on_window;
+                self.left = false;
+            }
+            ToolEvent::ProximityOut | ToolEvent::Removed => self.left = true,
+            ToolEvent::Down => self.change(Button::Primary, true),
+            ToolEvent::Up => self.change(Button::Primary, false),
+            ToolEvent::Motion { x, y } => {
+                if x.is_finite() && y.is_finite() {
+                    self.pos = Some((x, y));
+                    self.moved = true;
+                }
+            }
+            ToolEvent::Pressure(raw) => {
+                self.pressure = (raw as f32 / PRESSURE_MAX).clamp(0.0, 1.0);
+                self.moved = true;
+            }
+            ToolEvent::Tilt { x, y } => {
+                self.tilt = (x as f32, y as f32);
+                self.moved = true;
+            }
+            ToolEvent::Rotation(degrees) => {
+                self.rotation = degrees as f32;
+                self.moved = true;
+            }
+            ToolEvent::Button { code, pressed } => {
+                if let Some(button) = Button::of_code(code) {
+                    self.change(button, pressed);
+                }
+            }
+            ToolEvent::Frame => return self.frame(),
+        }
+        Vec::new()
+    }
+
+    /// The pen's reading now. A tool without pressure presses at full pressure; hovering is
+    /// pressure 0, as on X11 and macOS.
+    pub fn sample(&self) -> Sample {
+        let touching = self.held[Button::Primary.index()];
+        let pressure = match (touching, self.has_pressure) {
+            (false, _) => 0.0,
+            (true, true) => self.pressure,
+            (true, false) => 1.0,
+        };
+        Sample { pressure, tilt_x: self.tilt.0, tilt_y: self.tilt.1, rotation: self.rotation, eraser: self.eraser }.sanitized()
+    }
+
+    fn change(&mut self, button: Button, pressed: bool) {
+        // Bounded: a frame holds a handful of button events; a flood from a broken compositor
+        // keeps only its first ones.
+        if self.changes.len() < 16 {
+            self.changes.push((button, pressed));
+        }
+    }
+
+    fn frame(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let changes = std::mem::take(&mut self.changes);
+        let moved = std::mem::take(&mut self.moved);
+        if !self.on_window {
+            // Over another surface (or a popup this reader doesn't track): nothing for this
+            // window, and nothing held for it either.
+            self.held = [false; 3];
+            self.left = false;
+            return actions;
+        }
+        // The tip's state first, so the move that goes with a press already has its pressure.
+        for &(button, pressed) in &changes {
+            if button == Button::Primary {
+                self.held[button.index()] = pressed;
+            }
+        }
+        if moved && let Some((x, y)) = self.pos {
+            actions.push(Action::Move { x, y, sample: self.sample() });
+        }
+        if self.pos.is_some() {
+            for (button, pressed) in changes {
+                let held = &mut self.held[button.index()];
+                if button == Button::Primary || *held != pressed {
+                    *held = pressed;
+                    actions.push(Action::Button { button, pressed });
+                }
+            }
+        }
+        if self.left {
+            for button in Button::ALL {
+                if std::mem::take(&mut self.held[button.index()]) {
+                    actions.push(Action::Button { button, pressed: false });
+                }
+            }
+            actions.push(Action::Leave);
+            self.on_window = false;
+            self.left = false;
+            self.pos = None;
+        }
+        actions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(tool: &mut Tool, events: &[ToolEvent]) -> Vec<Action> {
+        events.iter().flat_map(|&e| tool.handle(e)).collect()
+    }
+
+    fn pen() -> Tool {
+        let mut tool = Tool::default();
+        run(&mut tool, &[ToolEvent::Eraser(false), ToolEvent::HasPressure]);
+        tool
+    }
+
+    #[test]
+    fn a_stroke_moves_presses_and_leaves() {
+        let mut tool = pen();
+        let a = run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: 10.0, y: 20.0 }, ToolEvent::Frame]);
+        assert_eq!(a, vec![Action::Move { x: 10.0, y: 20.0, sample: Sample { pressure: 0.0, ..Default::default() } }], "hovering is pressure 0");
+
+        let a = run(&mut tool, &[ToolEvent::Down, ToolEvent::Pressure(32768), ToolEvent::Frame]);
+        assert!(matches!(a.first(), Some(Action::Move { sample, .. }) if (sample.pressure - 0.5).abs() < 0.001), "{a:?}");
+        assert_eq!(a.get(1), Some(&Action::Button { button: Button::Primary, pressed: true }));
+
+        let a = run(&mut tool, &[ToolEvent::Motion { x: 12.0, y: 20.5 }, ToolEvent::Pressure(65535), ToolEvent::Tilt { x: 30.0, y: -10.0 }, ToolEvent::Frame]);
+        assert_eq!(a, vec![Action::Move { x: 12.0, y: 20.5, sample: Sample { pressure: 1.0, tilt_x: 30.0, tilt_y: -10.0, rotation: 0.0, eraser: false } }]);
+
+        let a = run(&mut tool, &[ToolEvent::Up, ToolEvent::Pressure(0), ToolEvent::Frame]);
+        assert_eq!(a.last(), Some(&Action::Button { button: Button::Primary, pressed: false }));
+
+        let a = run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::Frame]);
+        assert_eq!(a, vec![Action::Leave]);
+    }
+
+    #[test]
+    fn leaving_releases_what_is_held() {
+        let mut tool = pen();
+        run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: 1.0, y: 1.0 }, ToolEvent::Frame]);
+        run(&mut tool, &[ToolEvent::Down, ToolEvent::Button { code: BTN_STYLUS, pressed: true }, ToolEvent::Frame]);
+        let a = run(&mut tool, &[ToolEvent::Removed, ToolEvent::Frame]);
+        assert_eq!(
+            a,
+            vec![Action::Button { button: Button::Primary, pressed: false }, Action::Button { button: Button::Secondary, pressed: false }, Action::Leave]
+        );
+        // Out of proximity, nothing happens until the pen comes back.
+        assert_eq!(run(&mut tool, &[ToolEvent::Motion { x: 2.0, y: 2.0 }, ToolEvent::Frame]), vec![]);
+    }
+
+    #[test]
+    fn barrel_buttons_are_secondary_and_middle() {
+        let mut tool = pen();
+        run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: 1.0, y: 1.0 }, ToolEvent::Frame]);
+        let a = run(&mut tool, &[ToolEvent::Button { code: BTN_STYLUS, pressed: true }, ToolEvent::Frame]);
+        assert_eq!(a, vec![Action::Button { button: Button::Secondary, pressed: true }]);
+        let a =
+            run(&mut tool, &[ToolEvent::Button { code: BTN_STYLUS2, pressed: true }, ToolEvent::Button { code: BTN_STYLUS3, pressed: true }, ToolEvent::Frame]);
+        assert_eq!(a, vec![Action::Button { button: Button::Middle, pressed: true }], "BTN_STYLUS3 isn't used");
+        // A repeated press is no second press.
+        assert_eq!(run(&mut tool, &[ToolEvent::Button { code: BTN_STYLUS, pressed: true }, ToolEvent::Frame]), vec![]);
+    }
+
+    #[test]
+    fn another_surface_gets_nothing() {
+        let mut tool = pen();
+        let a = run(&mut tool, &[ToolEvent::ProximityIn { on_window: false }, ToolEvent::Motion { x: 1.0, y: 1.0 }, ToolEvent::Down, ToolEvent::Frame]);
+        assert_eq!(a, vec![]);
+        assert_eq!(run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::Frame]), vec![]);
+    }
+
+    #[test]
+    fn eraser_and_tools_without_pressure() {
+        let mut tool = Tool::default();
+        run(&mut tool, &[ToolEvent::Eraser(true), ToolEvent::ProximityIn { on_window: true }, ToolEvent::Motion { x: 1.0, y: 1.0 }, ToolEvent::Frame]);
+        let a = run(&mut tool, &[ToolEvent::Down, ToolEvent::Frame]);
+        assert_eq!(a, vec![Action::Button { button: Button::Primary, pressed: true }]);
+        let a = run(&mut tool, &[ToolEvent::Motion { x: 2.0, y: 1.0 }, ToolEvent::Frame]);
+        assert_eq!(a, vec![Action::Move { x: 2.0, y: 1.0, sample: Sample { pressure: 1.0, eraser: true, ..Default::default() } }]);
+    }
+
+    #[test]
+    fn hostile_values_stay_in_range() {
+        let mut tool = pen();
+        let a = run(
+            &mut tool,
+            &[
+                ToolEvent::ProximityIn { on_window: true },
+                ToolEvent::Motion { x: f64::NAN, y: 1.0 },
+                ToolEvent::Motion { x: 3.0, y: 4.0 },
+                ToolEvent::Down,
+                ToolEvent::Pressure(u32::MAX),
+                ToolEvent::Tilt { x: 1e9, y: f64::NAN },
+                ToolEvent::Rotation(-90.0),
+                ToolEvent::Frame,
+            ],
+        );
+        assert_eq!(
+            a.first(),
+            Some(&Action::Move { x: 3.0, y: 4.0, sample: Sample { pressure: 1.0, tilt_x: 90.0, tilt_y: 0.0, rotation: 270.0, eraser: false } })
+        );
+        // A frame flooded with button events stays bounded.
+        let flood: Vec<ToolEvent> = (0..10_000).map(|i| ToolEvent::Button { code: BTN_STYLUS, pressed: i % 2 == 0 }).chain([ToolEvent::Frame]).collect();
+        assert!(run(&mut tool, &flood).len() <= 16);
+    }
+}
