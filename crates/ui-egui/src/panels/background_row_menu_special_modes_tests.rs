@@ -120,8 +120,8 @@ fn ordinary_background_modes_keep_the_existing_entries() {
     }
     let target = target(layer.id);
     let rows = menu(&app, &target);
-    // The Background's name menu leaves out what cannot run on it: no inline rename, no colour rows (#18482).
-    assert!(!rows.iter().any(|entry| entry.label().as_str() == "Rename Layer…"));
+    assert!(rows.iter().any(|entry| entry.label().as_str() == "Rename Layer…"));
+    // The Background's name menu has no colour rows (#18482).
     assert!(!label_colors(&app, &target));
     assert_eq!(rows.iter().find(|entry| entry.value().is_some_and(|id| id == QUICK)).unwrap().label().as_str(), "Quick Export as PNG");
 }

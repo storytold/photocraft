@@ -255,7 +255,8 @@ fn other_rows_keep_the_layer_menu() {
     for (case, id) in rows {
         let menu = menu_of(&mut app, id);
         let got = values(&menu);
-        assert!(!got.iter().any(|v| v == LAYER_CLEANUP || v == COLLAPSE_ALL), "{case}: {got:?}");
+        // Layer Cleanup marks the group menus; Collapse All Groups is in the layer menu too (#18483).
+        assert!(!got.iter().any(|v| v == LAYER_CLEANUP), "{case}: {got:?}");
         assert_eq!(menu.first().map(|e| e.label().as_str().to_string()).as_deref(), Some("Blending Options…"), "{case} leads with Blending Options…");
         assert!(menu.iter().any(|e| e.label().as_str() == "Rename Layer…"), "{case} keeps Rename Layer…");
         let st = app.session.active().unwrap();

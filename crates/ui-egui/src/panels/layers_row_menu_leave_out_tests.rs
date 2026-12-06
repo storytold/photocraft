@@ -45,7 +45,14 @@ fn entry(menu: &[Entry<String>], id: &str) -> Option<bool> {
 }
 
 fn assert_clean(rows: &[Entry<String>]) {
-    assert!(rows.iter().all(|row| row.is_separator() || row.is_enabled()), "unavailable actions are absent: {rows:?}");
+    // Commands that cannot run are left out; the panel's own entries (Collapse All Groups) and Mask All Objects keep
+    // their measured greyed state (#18483).
+    let off: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.value().filter(|_| !row.is_enabled()))
+        .filter(|id| !id.starts_with("layersPanel:") && !crate::layer_menu_ui::listed_while_off(id))
+        .collect();
+    assert!(off.is_empty(), "unavailable actions are absent: {off:?}");
     assert!(rows.first().is_some_and(Entry::is_item) && rows.last().is_some_and(Entry::is_item), "no separator at the ends");
     assert!(!rows.windows(2).any(|pair| pair[0].is_separator() && pair[1].is_separator()), "no adjacent separators");
 }
@@ -95,7 +102,6 @@ fn a_background_name_menu_omits_layer_only_actions_and_label_color() {
         assert_eq!(entry(&rows, id), None, "{id} does not apply to the Background");
     }
     assert_eq!(entry(&rows, "layer.duplicate"), Some(true));
-    assert_eq!(entry(&rows, super::RENAME), None, "the Background does not accept inline renaming");
     assert!(!colors, "the Background name menu has no label color submenu");
     let main_menu = crate::menus::menu_rows(&app);
     assert!(main_menu.iter().any(|row| row.command.id == BLENDING && !row.enabled), "the main menu retains disabled Blending Options");

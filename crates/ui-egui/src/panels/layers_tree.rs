@@ -802,7 +802,8 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                             layer.locks.all && matches!(id, "layer.delete" | "layer.layerStyle.blendingOptions" | "layer.smartObjects.convertToSmartObject");
                         // Frame from Layers runs Group from Layers before creating the frame.
                         let cannot_frame = id == "layer.new.frameFromLayers" && !app.session.is_enabled("layer.new.groupFromLayers");
-                        if !enabled || locked || cannot_frame || (!layer.visible && id == "layer.mergeVisible") {
+                        let off = !enabled && !crate::layer_menu_ui::listed_while_off(id);
+                        if off || locked || cannot_frame || (!layer.visible && id == "layer.mergeVisible") {
                             continue;
                         }
                     }
@@ -949,11 +950,9 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
                 // The group menus carry Rename in their own place.
                 return out.into_iter().map(|entry| shortcut_row(app, entry)).collect();
             }
-            // The Background's name row does not accept inline renaming; Layer from Background comes first instead.
-            if !short_background && !(background && name_layer) {
-                if out.last().is_some_and(Entry::is_item) {
-                    out.push(Entry::separator());
-                }
+            // Rows with the Lock/Rename/Hide block carry Rename in it (#18483).
+            if !short_background && !out.iter().any(|entry| entry.value().is_some_and(|v| v == RENAME)) {
+                out.push(Entry::separator());
                 out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
             let clipping_mask =
