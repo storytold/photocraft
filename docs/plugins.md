@@ -2,10 +2,11 @@
 
 PhotoCraft does not host native Photoshop plug-ins (`.8BF`, CEP, UXP): that needs unsafe FFI into
 arbitrary machine code and cannot work in the browser build. Instead, plug-ins are **WebAssembly
-modules** run in a sandbox. One `.wasm` file works on macOS, Windows, Linux and the web.
+modules**. Sandboxed pixel filters work on macOS, Windows, Linux and the web.
+Whole-document plug-ins run on native builds.
 
 This page is the contract for plug-in authors and the reference for the host
-(`crates/plugins`, the `plugin.*` commands in `crates/engine/src/plugin_cmds.rs`).
+(`crates/plugins` and the `plugin.*` commands in `crates/engine-core/src/cmd/plugin_cmds.rs`).
 
 ## Using plug-ins
 
@@ -14,6 +15,7 @@ This page is the contract for plug-in authors and the reference for the host
 | `plugin.install` | `{"path": "/x/y.wasm"}` (native) or `{"data": "<base64>"}`, `"replace": bool = true` | Validates and installs a module; returns its description. |
 | `plugin.list` | `{}` | `{"plugins": [{id, name, version, kind, author, description, params, paramsSchema, overlap, area, size, source}], "folder": report}` |
 | `plugin.run` | `{"id": "…", "params": {…}}` (plug-in params may also be top-level keys) | Runs a filter plug-in on the active pixel layer, targeted alpha channel / Quick Mask, or smart object. One undo step. |
+| `plugin.runDocument` | `{"id": "…", "params": {…}}` | Runs a whole-document plug-in on native builds. One undo step. |
 | `plugin.remove` | `{"id": "…"}` | Uninstalls. |
 | `plugin.reload` | `{"path": "folder"}` (default: the preference folder) | Loads every `*.wasm` in a folder; a bad module is reported and skipped. |
 
@@ -103,7 +105,7 @@ exports. All integers are `i32` unless noted; pointers are offsets into the modu
   Invisible padding at the ends (white space, joiners, Hangul fillers, blank Braille and other
   default-ignorable blanks, and variation selectors cut off by them) is removed before these checks,
   so it does not count towards the limit; marks that belong to a kept character stay.
-  `kind`: `"filter"` (the only kind in v1).
+  `kind`: `"filter"` for the pixel-filter interface described here.
 - `params`: in dialog order. Names are `[A-Za-z0-9_]`, not starting with `_`, not `id`/`layer`.
   The host validates the user's values before calling: missing values take the default, numbers are
   clamped to `min..max` (ints rounded), a wrong type or an unknown choice is an error.
@@ -182,6 +184,56 @@ RGBA 8-bit layer (24 MP, release, 14-core Apple Silicon under heavy load) took 1
 (`cargo run --release -p photocraft-engine --example bench_plugin_invert`; plug-in alone:
 `cargo run --release -p photocraft-plugins --example bench_invert`). Peak extra memory is about three bands per worker thread (input,
 original for the selection blend, and the instance's memory), i.e. ~12 MiB per thread.
+
+## Document plug-in declarations
+
+Native PhotoCraft can install whole-document plug-ins through the same `.wasm` install flow.
+A document module exports `memory`, `pc_abi_version` (1), and `pc_manifest`.
+Use **Filter › Plug-ins** or `plugin.runDocument` with `{"id":"…","params":{…}}`.
+
+```json
+{
+  "id": "org.example.upscale",
+  "name": "Upscale",
+  "kind": "document",
+  "document": {
+    "resize": { "width": 2, "height": 2 },
+    "externalTool": {
+      "program": "python",
+      "args": ["upscale.py", "{input}", "{output}"],
+      "progress": "percent"
+    }
+  }
+}
+```
+
+Declare either operation or both. Resize uses positive width and height multipliers.
+To let the user pick one multiplier for both dimensions, use `document.scaleParameter`
+instead of `resize`. Name a choice parameter with positive numeric labels such as
+`["2x", "3x", "4x"]`. Bind those labels to `"2"`, `"3"`, and `"4"` if the external tool
+expects a number in its argument list. A tool binding object can include a numeric
+`scales` list to restrict that choice to supported multipliers.
+When a tool and resize are both declared, PhotoCraft fits the output pixels to the new dimensions.
+With a tool alone it adds the output at its original size, aligned to the canvas origin.
+
+External tools receive separate arguments with placeholders for temporary `{input}` and `{output}`
+PNG paths. PhotoCraft renders the visible layers to the input PNG. The tool must write the
+output PNG and exit successfully. PhotoCraft adds a raster layer, and commits the resize and
+layer together in one undo step. Progress and cancellation use PhotoCraft's job controls.
+
+Use an absolute program path, a path relative to the installed WASM file, or an executable
+name available on PATH. For installations from bytes, relative paths start in PhotoCraft's
+working directory. Windows tools use an `.exe`, including interpreters such as
+`python.exe`. PhotoCraft runs local tools with your account's permissions. Install document
+plug-ins from sources you trust. Restricted automation sessions cannot launch external tools.
+
+`{filter_dir}` is the WASM file's directory and `{command_dir}` is the executable's directory.
+Use these in arguments and `requires` paths. Dialog parameters use the existing `params`
+declaration. Optional `bindings` maps a parameter name and selected value to a replacement
+scalar, object or argument list. For example, a `model` choice can map `Standard` to
+`{"path":"models/standard"}` for `{model.path}`. A whole argument such as `{tileSize}`
+can expand to an argument list. Optional `document.layerName` uses the original parameter
+values in placeholders. Progress accepts `none`, `percent`, or `sd-cli`.
 
 ## Not in v1
 

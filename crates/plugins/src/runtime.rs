@@ -228,9 +228,10 @@ impl Plugin {
         }
         let text = live.memory.data(&live.store).get(ptr..ptr.saturating_add(len)).ok_or_else(|| Error::Abi("pc_manifest points outside memory".into()))?;
         p.manifest = Manifest::parse(text)?;
-        // The other exports must exist with the right types.
-        live.func::<i32, i32>("pc_alloc")?;
-        live.func::<FilterArgs, i32>("pc_filter")?;
+        if p.manifest.kind == crate::Kind::Filter {
+            live.func::<i32, i32>("pc_alloc")?;
+            live.func::<FilterArgs, i32>("pc_filter")?;
+        }
         Ok(p)
     }
 
@@ -356,5 +357,6 @@ fn placeholder_manifest() -> Manifest {
         params: Vec::new(),
         overlap: 0,
         area: crate::Area::Content,
+        document: None,
     }
 }

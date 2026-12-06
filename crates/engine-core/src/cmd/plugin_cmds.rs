@@ -1,4 +1,4 @@
-//! `plugin.*` commands: sandboxed WebAssembly filter plug-ins (`photocraft-plugins`).
+//! `plugin.*` commands for WebAssembly filters and whole-document plug-ins.
 //!
 //! Plug-ins are installed per process (`plugin.install`, or the Plug-ins preference folder),
 //! listed with `plugin.list` and run with `plugin.run` on the active pixel layer, a targeted
@@ -8,15 +8,19 @@
 use std::sync::Mutex;
 
 use photocraft_doc::{LayerContent, SmartFilter};
-use photocraft_plugins::{Plugin, registry};
+use photocraft_plugins::{Kind, Plugin, registry};
 use photocraft_raster::Surface;
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod document;
+
 /// The smart-filter command id plug-in runs are recorded under.
 pub const RUN: &str = "plugin.run";
+pub const RUN_DOCUMENT: &str = "plugin.runDocument";
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
@@ -33,11 +37,15 @@ fn always(_: &Session) -> std::result::Result<(), String> {
 /// JSON description of an installed plug-in.
 pub fn describe(p: &Plugin) -> Value {
     let m = p.manifest();
-    json!({
+    let mut description = json!({
         "id": m.id, "name": m.name, "version": m.version, "kind": m.kind, "author": m.author, "description": m.description,
         "params": m.params_notation(), "paramsSchema": serde_json::to_value(m).ok().and_then(|v| v.get("params").cloned()),
         "overlap": m.overlap, "area": m.area, "size": p.size(), "source": p.source(),
-    })
+    });
+    if let Some(document) = &m.document {
+        description["document"] = json!(document);
+    }
+    description
 }
 
 /// The plug-in's own parameters from command params: `params` if given, else the top-level keys
@@ -104,6 +112,9 @@ fn plugin_by_id(cmd: &str, p: &Value) -> Result<std::sync::Arc<Plugin>> {
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let plugin = plugin_by_id(RUN, p)?;
+    if plugin.manifest().kind != Kind::Filter {
+        return Err(bad(RUN, "use plugin.runDocument for document plug-ins"));
+    }
     let params = plugin_params(p);
     // Bad parameters fail before anything is touched.
     let resolved = Value::Object(plugin.manifest().resolve_params(&params).map_err(|e| bad(RUN, e.to_string()))?);
@@ -295,6 +306,16 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: false,
         },
         CommandSpec {
+            id: RUN_DOCUMENT,
+            label: "Run Document Plug-in",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"id":text,"params":json} (plug-in parameters under "params" or at the top level; see plugin.list)"##,
+            enabled: crate::file_cmds::native_doc,
+            run: run_document,
+            journal: false,
+        },
+        CommandSpec {
             id: RUN,
             label: "Run Plug-in",
             menu: &[],
@@ -305,6 +326,19 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
         },
     ]
+}
+
+fn run_document(s: &mut Session, p: &Value) -> Result<Value> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let plugin = plugin_by_id(RUN_DOCUMENT, p)?;
+        document::run(s, plugin, &plugin_params(p))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, p);
+        Err(bad(RUN_DOCUMENT, "document plug-ins require a native build"))
+    }
 }
 
 #[cfg(test)]
