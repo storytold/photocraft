@@ -173,7 +173,9 @@ fn set_quiet(s: &mut Session, f: impl FnOnce(&mut Document)) -> Result<()> {
 pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
     crate::actions_cmds::before_action_edit(s);
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let (before, history, prior) = (st.doc.clone(), st.history.clone(), st.layer_target());
+    // The history comes back whole, on success and on failure, with the symmetry its states keep:
+    // the inner steps can evict or discard states that come back with it.
+    let (before, history, prior) = (st.doc.clone(), crate::symmetry_cmds::SavedHistory::of(st), st.layer_target());
     // An inner command may select a layer that disappears when the compound rolls back.
     // Selection, channel targeting and coalescing must roll back with the document (#4975).
     let anchor = st.layer_anchor;
@@ -191,7 +193,8 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
         s.journal.truncate(journal);
     }
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    st.history = history;
+    history.restore(st);
+    let from = st.history.row_id(st.history.past_len());
     let result = match r {
         Ok(v) => {
             // As in `Session::edit`: undo targets what was selected just before the step (#1356).
@@ -201,6 +204,8 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             st.history.add_current_visibility(&changes);
             st.trim_history();
             st.coalesce = None;
+            // The inner steps' states are gone: the one step keeps the symmetry they left.
+            crate::symmetry_cmds::state_made(st, from, symmetry);
             Ok(v)
         }
         Err(e) => {

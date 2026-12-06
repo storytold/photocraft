@@ -1,4 +1,5 @@
 //! Consolidate document history after commands finish their own atomic transactions.
+use crate::symmetry_cmds::SavedHistory;
 use crate::{EngineError, Result, Session};
 use photocraft_doc::{DocId, Document};
 use photocraft_ops::{History, LayerTarget};
@@ -10,11 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 struct BeforeDocument {
     id: DocId,
     doc: Arc<Document>,
-    history: History,
+    /// The history before the action, with the symmetry its states keep, which come back with them.
+    saved: SavedHistory,
     layers: LayerTarget,
     coalesce: Option<String>,
     saved_revision: u64,
     clean: bool,
+    /// The painting symmetry in force before the action, which Undo of its one state brings back.
+    symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
 }
 
 impl BeforeDocument {
@@ -23,11 +27,12 @@ impl BeforeDocument {
         Self {
             id: st.doc.id,
             doc: st.doc.clone(),
-            history: st.history.clone(),
+            saved: SavedHistory::of(st),
             layers: st.layer_target(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
             clean: !st.is_dirty(),
+            symmetry: st.symmetry.clone(),
         }
     }
 }
@@ -57,7 +62,7 @@ pub(crate) fn before_edit(s: &mut Session) {
     let Some(group) = &s.action_history else { return };
     let Some(st) = s.active() else { return };
     let previous = group.before.iter().position(|before| before.id == st.doc.id);
-    if previous.is_some_and(|i| !st.history.is_cleared() && !st.history.was_purged_since(&group.before[i].history)) {
+    if previous.is_some_and(|i| !st.history.is_cleared() && !st.history.was_purged_since(&group.before[i].saved.history)) {
         return;
     }
     let before = BeforeDocument::capture(st);
@@ -87,7 +92,7 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
     let Some(st) = s.active() else { return };
     let Some(group) = &s.action_history else { return };
     let Some(index) = group.before.iter().position(|before| before.id == st.doc.id) else { return };
-    let prior = &group.before[index].history;
+    let prior = &group.before[index].saved.history;
     let after: HashSet<_> = st.history.row_ids().collect();
     let baseline: HashSet<_> = prior.row_ids().collect();
     let removed: Vec<_> = rows.iter().copied().filter(|id| !after.contains(id) && baseline.contains(id)).collect();
@@ -98,7 +103,7 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
         // The original pixels themselves were deleted. Only the post-delete document may
         // start a later grouped suffix; its accumulator excludes edits before that boundary.
         let mut before = BeforeDocument::capture(st);
-        before.history.end_visibility_capture();
+        before.saved.history.end_visibility_capture();
         if let Some(group) = &mut s.action_history {
             group.before[index] = before;
         }
@@ -107,7 +112,7 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
             st.history.begin_visibility_capture(&[]);
         }
     } else if let Some(group) = &mut s.action_history {
-        let history = &mut group.before[index].history;
+        let history = &mut group.before[index].saved.history;
         for id in removed {
             let Some(row) = history.row_of(id) else { continue };
             let current = history.past_len();
@@ -124,11 +129,11 @@ pub(crate) fn reconcile_history_removal(s: &mut Session, rows: &[u64]) {
 fn consolidate(s: &mut Session, group: &ActionHistory) {
     for before in &group.before {
         let Some(st) = s.docs.iter_mut().find(|st| st.doc.id == before.id) else { continue };
-        if st.history.was_purged_since(&before.history) {
+        if st.history.was_purged_since(&before.saved.history) {
             st.history.end_visibility_capture();
             continue;
         }
-        let mut history = before.history.clone();
+        let mut history = before.saved.history.clone();
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
         history.reserve_ids_from(&st.history);
@@ -170,8 +175,12 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
                 history.set_action_brush_snapshot(id);
             }
         }
-        st.history = history;
+        before.saved.restore_rebuilt(st, history);
         st.trim_history();
+        // The action's steps are gone: its one state keeps the symmetry they left, the state it
+        // started from the one before them, and the states the history kept their own.
+        let from = before.saved.history.row_id(before.saved.history.past_len());
+        crate::symmetry_cmds::state_made(st, from, before.symmetry.clone());
     }
 }
 

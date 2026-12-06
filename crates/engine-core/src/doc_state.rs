@@ -34,10 +34,14 @@ pub struct DocState {
     /// The channel views undo brings back, by the step they belong to: the ids of the history
     /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
     pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
-    /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
-    /// states Delete Path started from and made, when the path deleted was its source (#17384).
-    /// Tool state, not history.
-    pub(crate) undo_symmetry: Vec<(u64, u64, symmetry_cmds::PaintingSymmetry)>,
+    /// The painting symmetry of the history states a step that changed it started from or made:
+    /// Delete Path of the symmetry's source (#17384), New Symmetry Path and Transform Path of the
+    /// symmetry (#17381), a canvas or artboard edit that moved it, and an action's single state.
+    /// Undo, Redo and History panel jumps bring a reached state's back. Tool state, not history.
+    pub(crate) state_symmetry: Vec<symmetry_cmds::StateSymmetry>,
+    /// The history state the latest [`crate::Session::edit`] started from (the current one when it
+    /// coalesced or recorded no state), for [`symmetry_cmds::edit_moved`].
+    pub(crate) edit_from: Option<u64>,
     /// Select › Isolate Layers: the Layers panel lists only these layers (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
@@ -163,7 +167,8 @@ impl DocState {
             coalesce: None,
             channel_view,
             undo_channel_views: Vec::new(),
-            undo_symmetry: Vec::new(),
+            state_symmetry: Vec::new(),
+            edit_from: None,
             isolated_layers: Vec::new(),
             symmetry: None,
             fx_collapsed: Vec::new(),
