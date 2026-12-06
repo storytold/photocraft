@@ -67,7 +67,7 @@ fn a_click_on_the_ellipsis_makes_the_edit_toolbar_tool_current_and_opens_nothing
     click(&mut h, at);
     assert_eq!(h.state().ui.tool, Tool::EditToolbar, "the click makes the pseudo-tool current");
     assert_eq!(serde_json::to_value(h.state().ui.tool).ok(), Some(json!("EditToolbar")), "ui.inspect reports it as the tool");
-    assert!(!h.state().ui.toolbar_drawer, "no Edit Toolbar drawer opens");
+    assert!(!h.state().framework.dialogs.is_open::<crate::prefs_ui::CustomizeToolbarDialog>(), "no Customize Toolbar dialog opens");
     assert_eq!(h.query_all_by_role(Role::MenuItem).count() + h.query_all_by_role(Role::MenuItemCheckBox).count(), 0, "and no flyout");
     assert_eq!(button(&h, EDIT).1, Some(Toggled::True), "the button is drawn pressed");
 }
@@ -88,7 +88,7 @@ fn another_tool_ends_it_and_a_second_click_selects_it_again() {
 
 #[test]
 fn it_is_no_tool_of_the_edit_toolbar_list_and_has_no_letter() {
-    assert!(!Tool::ALL.contains(&Tool::EditToolbar), "no slot, Edit Toolbar drawer row or shortcut page lists it (they all list `Tool::ALL`)");
+    assert!(!Tool::ALL.contains(&Tool::EditToolbar), "no slot, Customize Toolbar row or shortcut page lists it (they all list `Tool::ALL`)");
     assert_eq!(crate::tool_shortcuts::default(Tool::EditToolbar), None, "it has no shortcut letter");
 }
 
