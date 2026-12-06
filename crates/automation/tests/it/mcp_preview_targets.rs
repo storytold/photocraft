@@ -79,9 +79,11 @@ async fn a_layer_previews_alone_and_differs_from_the_composite_that_covers_it() 
     assert_eq!(color_type(&by_id), 6);
     assert_ne!(preview(&client, json!({"target": "layer", "layer": "Upper"})).await, by_id);
 
-    // Previewing changes nothing: the active layer is still the upper one.
-    let r = call(&client, "doc_inspect", json!({})).await;
-    assert!(text(&r).contains("Upper"), "{}", text(&r));
+    // Previewing changes nothing: the active layer is still the upper one, checked by id straight after a Lower preview.
+    let upper = active_layer_id(&client).await;
+    assert_ne!(upper, lower);
+    preview(&client, json!({"target": "layer", "layer": lower})).await;
+    assert_eq!(active_layer_id(&client).await, upper, "previewing another layer does not activate it");
     assert_eq!(preview(&client, json!({})).await, composite, "the composite is unchanged");
     client.cancel().await.unwrap();
 }
@@ -131,5 +133,44 @@ async fn channels_render_and_bad_targets_are_errors() {
         let r = call(&client, "doc_render_preview", args.clone()).await;
         assert_eq!(r.is_error, Some(true), "{args}: {}", text(&r));
     }
+    client.cancel().await.unwrap();
+}
+
+/// References the target does not read are refused, not ignored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reference_the_target_does_not_use_is_an_error() {
+    let client = connect().await;
+    call(&client, "doc_new", json!({"width": 32, "height": 32, "background": "white"})).await;
+    run(&client, "layer.new.layer", json!({"name": "Ink"})).await;
+    run(&client, "channel.new", json!({"name": "Matte"})).await;
+    run(&client, "select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 16})).await;
+    let refused = [
+        json!({"target": "selection", "layer": "Nope"}),
+        json!({"target": "selection", "channel": "Matte"}),
+        json!({"target": "layer", "layer": "Ink", "channel": "Matte"}),
+        json!({"target": "channel", "channel": "Matte", "layer": "Ink"}),
+    ];
+    for args in refused {
+        let r = call(&client, "doc_render_preview", args.clone()).await;
+        assert_eq!(r.is_error, Some(true), "{args}: {}", text(&r));
+    }
+    // The same targets with only the references they read still work.
+    preview(&client, json!({"target": "selection"})).await;
+    preview(&client, json!({"target": "layer", "layer": "Ink"})).await;
+    client.cancel().await.unwrap();
+}
+
+/// A Multichannel document paints its channels over opaque paper; a layer previewed alone is still on transparency.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_layer_of_a_multichannel_document_previews_without_the_channels_behind_it() {
+    let client = connect().await;
+    call(&client, "doc_new", json!({"width": 32, "height": 32, "background": "transparent"})).await;
+    run(&client, "layer.new.layer", json!({"name": "Empty"})).await;
+    let on_transparency = preview(&client, json!({"target": "layer", "layer": "Empty"})).await;
+
+    call(&client, "doc_new", json!({"width": 32, "height": 32, "background": "white"})).await;
+    run(&client, "image.mode.multichannel", json!({})).await;
+    let in_multichannel = preview(&client, json!({"target": "layer", "layer": "Background"})).await;
+    assert_eq!(in_multichannel, on_transparency, "the emptied Background layer shows nothing, not the channels");
     client.cancel().await.unwrap();
 }

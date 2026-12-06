@@ -334,6 +334,10 @@ pub fn render_part_png(doc: &Document, part: &PreviewPart<'_>, max_side: u32) ->
             let mut only = doc.clone();
             only.layers = vec![alone].into();
             only.selection = None;
+            // A Multichannel document composites its channels over opaque paper; one layer is shown alone, on transparency.
+            if only.mode == photocraft_doc::ColorMode::Multichannel {
+                only.mode = photocraft_doc::ColorMode::Rgb;
+            }
             let img = photocraft_compose::thumbnail(&only, side);
             photocraft_codecs::Image::from_u8(img.width, img.height, photocraft_codecs::ChannelLayout::Rgba, img.pixels).map_err(|e| other(&e))?
         }

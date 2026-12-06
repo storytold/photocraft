@@ -513,6 +513,15 @@ impl Headless {
         fn need<'a>(target: &str, what: &str, r: Option<&'a files::Ref>) -> Result<&'a files::Ref, AutomationError> {
             r.ok_or_else(|| AutomationError::BadRequest(format!("target `{target}` needs `{what}`")))
         }
+        // A reference the target does not read is a mistake, not something to ignore.
+        let unused = |what: &str, r: Option<&files::Ref>, uses: bool| match r {
+            Some(_) if !uses => Err(AutomationError::BadRequest(format!("target `{target}` does not use `{what}`"))),
+            _ => Ok(()),
+        };
+        if matches!(target, "layer" | "mask" | "channel" | "selection") {
+            unused("layer", layer, matches!(target, "layer" | "mask"))?;
+            unused("channel", channel, target == "channel")?;
+        }
         let part = match target {
             "layer" => files::PreviewPart::Layer(files::find_layer(doc, need(target, "layer", layer)?)?),
             "mask" => files::PreviewPart::Mask(files::find_layer(doc, need(target, "layer", layer)?)?),
