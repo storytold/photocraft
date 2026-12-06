@@ -95,7 +95,7 @@ impl Band {
                 // Opacity that is both there and selected: a clear selected tap and an opaque unselected one add none,
                 // where the two interpolated separately would multiply to a quarter.
                 let m = |i: usize| within.map_or(1.0, |m| m.buf[m.tap(xy[i].0, xy[i].1)].clamp(0.0, 1.0));
-                (0..4).map(|i| v[i] * k[i] * m(i)).sum()
+                (0..4).filter(|&i| k[i] > 0.0).map(|i| v[i] * k[i] * m(i)).sum()
             } else if Some(c) == alpha || (alpha.is_none() && within.is_none()) {
                 (0..4).filter(|&i| k[i] > 0.0).map(|i| v[i] * k[i]).sum()
             } else if wsum > 0.0 {
@@ -961,6 +961,17 @@ mod tests {
         assert!(Warp::new([10.0, 0.0, 0.0, 10.0], q).is_none(), "x reversed");
         assert!(Warp::new([0.0, 10.0, 10.0, 0.0], q).is_none(), "y reversed");
         assert!(Warp::new([5.0, 0.0, 5.0, 10.0], q).is_none(), "no width");
+    }
+
+    /// The opacity of a selected edit counts only the taps with a share of the point, as colour does.
+    #[test]
+    fn a_zero_weight_infinite_tap_does_not_make_the_selected_opacity_nan() {
+        // Two taps of colour and alpha; the second pixel's alpha is infinite and has no weight at the first's centre.
+        let layer = Band { buf: vec![0.5, 1.0, 0.5, f32::INFINITY], w: 2, y0: 0, y1: 1, n: 2 };
+        let sel = Band { buf: vec![1.0, 1.0], w: 2, y0: 0, y1: 1, n: 1 };
+        let mut out = [0f32; 2];
+        layer.sample_weighted(0.5, 0.5, &mut out, Some(1), Some(&sel));
+        assert!(out[1].is_finite() && (out[1] - 1.0).abs() < 1e-6, "{out:?}");
     }
 
     #[test]

@@ -198,7 +198,8 @@ pub(crate) fn command(app: &mut PhotocraftApp, p: &Value) -> Result<Value, Strin
     {
         return Err(tl!("The camera can't change while a stroke is being drawn.").into());
     }
-    if (yaw.is_some() || pitch.is_some() || fov.is_some()) && p.get("on").is_none_or(|v| v.as_bool() != Some(false)) && super::view360_xform::open_on(app, idx) {
+    if (yaw.is_some() || pitch.is_some() || fov.is_some()) && p.get("on").is_none_or(|v| v.as_bool() != Some(false)) && super::view360_xform::open_on(app, idx)
+    {
         return Err(tl!("The camera can't change while a Free Transform or Move is open.").into());
     }
     if (yaw.is_some() || pitch.is_some() || fov.is_some())
@@ -505,6 +506,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     }
     // A Free Transform holds the view: no looking around while its box is up.
     let held = super::view360_xform::holds_view(app, idx, owner);
+    // A Move drag under way keeps the Move tool to its release, even when Space has turned the gesture to Look.
+    let gesture = if super::view360_xform::moving(app, idx, owner) { Gesture::Move } else { gesture };
     // A stroke or selection already under way takes its movement and release even when Space has turned the gesture to Look.
     let painting = (matches!(gesture, Gesture::Paint | Gesture::Select | Gesture::Move) || holding) && active || held;
     let looks = !held && !holding && (response.dragged_by(PointerButton::Middle) || (response.dragged_by(PointerButton::Primary) && !painting));

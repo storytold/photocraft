@@ -724,6 +724,25 @@ fn the_move_tool_turns_the_layer_under_the_pointer() {
     assert!(pixel(&app, u, v)[1] > 0.5, "and left here");
 }
 
+/// Space pressed during a Move drag doesn't drop it: the release still commits the move.
+#[test]
+fn space_during_a_move_drag_keeps_the_move() {
+    let mut app = app(800, 400, Tool::Move);
+    let (from, to) = (pos2(150.0, 150.0), pos2(260.0, 120.0));
+    spot(&mut app, latlong_at(from), "#ff0000");
+    let steps = app.session.documents()[0].history.past_len();
+    pass(&mut app, vec![Event::PointerMoved(from)]);
+    pass(&mut app, vec![button(from, true)]);
+    pass(&mut app, vec![Event::PointerMoved(from + vec2(20.0, -5.0))]);
+    pass(&mut app, vec![key(egui::Key::Space)]);
+    pass(&mut app, vec![Event::PointerMoved(to)]);
+    pass(&mut app, vec![button(to, false)]);
+    pass(&mut app, vec![]);
+    assert_eq!(app.session.documents()[0].history.past_len(), steps + 1, "the move was committed");
+    let [u, v] = latlong_at(to);
+    assert!(pixel(&app, u, v)[1] < 0.2 && pixel(&app, u, v)[0] > 0.5, "the red moved here: {:?}", pixel(&app, u, v));
+}
+
 /// Free Transform in the view: a drag inside its box moves the selected pixels, Enter applies, and the view holds
 /// still while it is up.
 #[test]

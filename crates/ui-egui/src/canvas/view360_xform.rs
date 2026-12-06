@@ -409,7 +409,13 @@ fn doc_at(app: &PhotocraftApp, idx: usize) -> usize {
 
 /// Whether the document of `x` is still the one it was drawn from.
 fn current_doc(app: &PhotocraftApp, x: &Xform) -> bool {
-    x.doc_at == doc_at(app, x.doc)
+    app.session.active_index() == Some(x.doc) && x.doc_at == doc_at(app, x.doc)
+}
+
+/// Whether a Move drag is under way in `pane` of document `idx`. It keeps the Move tool to its release, even if Space
+/// is pressed meanwhile.
+pub(crate) fn moving(app: &PhotocraftApp, idx: usize, pane: egui::Id) -> bool {
+    app.view360_xform.as_ref().is_some_and(|x| x.owned_by(idx, pane) && matches!(x.kind, Kind::Move { .. }))
 }
 
 /// Whether a transform or Move is open on document `idx` (a camera change would leave it on the old projection).
@@ -421,6 +427,11 @@ pub(crate) fn open_on(app: &PhotocraftApp, idx: usize) -> bool {
 pub(crate) fn transform(app: &mut PhotocraftApp, ctx: &egui::Context, response: &egui::Response, painter: &egui::Painter, pass: &Pass<'_>, idx: usize) -> bool {
     let (rect, ppp) = (pass.rect, pass.ppp);
     if !holds_view(app, idx, pass.canvas) {
+        return false;
+    }
+    // Enter and Escape are for the document being worked on: a pane of another document, still drawn beside it,
+    // leaves the transform and the keys alone, since the commit runs on the active document.
+    if app.session.active_index() != Some(idx) {
         return false;
     }
     if let Some(x) = app.view360_xform.as_mut() {
