@@ -329,6 +329,11 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (stroke, id) = parse_brush(s, p, CMD)?;
     let _ = stroke;
+    // The four modes mix a pixel's channels together: a mask or one targeted channel has nothing
+    // to mix, and was not measured, so it refuses instead of painting as Normal.
+    if blend.is_some() && !pixel_target(p) {
+        return Err(err("only the Normal mode is supported on a single channel or a mask"));
+    }
     // The params carry the Channels panel's target by now: none means every ink channel.
     if pixel_target(p) && inks_only_8_bit(s) {
         return Err(EngineError::Other(MULTICHANNEL.into()));
