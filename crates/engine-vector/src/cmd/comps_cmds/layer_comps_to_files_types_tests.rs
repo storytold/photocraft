@@ -83,7 +83,7 @@ fn every_type_writes_one_file_per_comp_of_its_kind() {
         ("png8", "png", &b"\x89PNG"[..]),
         ("png24", "png", &b"\x89PNG"[..]),
     ] {
-        let (dir, files) = export(format);
+        let (_dir, files) = export(format);
         assert_eq!(files.len(), 2, "{format}");
         for f in &files {
             let bytes = std::fs::read(f).unwrap();
@@ -95,7 +95,7 @@ fn every_type_writes_one_file_per_comp_of_its_kind() {
 #[test]
 fn targa_writes_a_tga_file_per_comp() {
     for format in ["tga", "targa"] {
-        let (dir, files) = export(format);
+        let (_dir, files) = export(format);
         assert_eq!(files.len(), 2, "{format}");
         assert!(files.iter().all(|f| f.ends_with(".tga") && photocraft_io::import("x.tga", &std::fs::read(f).unwrap()).is_ok()), "{format}");
     }
