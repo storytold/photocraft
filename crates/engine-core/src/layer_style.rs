@@ -1276,7 +1276,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "satin",
             "Satin…",
-            r##"{"color":"#rrggbb","opacity":0..100=50,"blend":str,"angle":deg,"distance":px,"size":px,"contour":name|curve,"antiAlias":bool=true,"invert":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb","opacity":0..100=50,"blend":str,"angle":deg,"distance":px,"size":px,"contour":name|curve,"antiAlias":bool=true,"invert":bool,"add":bool}"##
         ),
         CommandSpec {
             id: "layer.layerStyle.replace",
