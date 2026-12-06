@@ -625,3 +625,29 @@ fn geometric_features_match_full_measurements_without_gray() {
         assert!(b.histogram.is_empty());
     }
 }
+
+/// #16517: a Grayscale/32 selection reports the median of its actual samples, which sit outside
+/// 0..1 and between the steps of a 16-bit grid; the median used to be clamped to 1.0 first.
+#[test]
+fn measurement_log_median_of_float_samples_stays_between_min_and_max() {
+    for (name, first, rest, want_median) in
+        [("half", 0.5, 0.5, 0.5), ("two", 2.0, 2.0, 2.0), ("mix", 0.5, 2.0, 2.0), ("small", 0.123_456_79, 0.123_456_79, 0.1235)]
+    {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 4, "height": 4, "mode": "grayscale", "depth": 32, "background": "white"})).unwrap();
+        s.edit("fill", |doc, _| {
+            let surface = doc.background_mut().unwrap().surface_mut().unwrap();
+            let fmt = surface.format();
+            surface.fill_rect(Rect::new(0, 0, 4, 4), &photocraft_raster::from_rgba(&fmt, [rest, rest, rest, 1.0]));
+            surface.fill_rect(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [first, first, first, 1.0]));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        let r = s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
+        let v = &r["rows"][0]["values"];
+        let (min, max, median) = (v["grayMin"].as_f64().unwrap(), v["grayMax"].as_f64().unwrap(), v["grayMedian"].as_f64().unwrap());
+        assert!(min <= median && median <= max, "{name}: median {median} outside {min}..{max}");
+        assert!((median - want_median).abs() < 1e-3, "{name}: median {median}, want {want_median}");
+    }
+}
