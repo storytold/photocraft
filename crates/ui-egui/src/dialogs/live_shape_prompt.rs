@@ -3,7 +3,8 @@
 //! (the default) and No, and a "Don't show again" box kept with the other dialog preferences. Yes
 //! runs the command the click or drag would have run; No changes nothing. The Delete Anchor Point
 //! tool asks it before `path.deleteAnchor`; Direct Selection's anchor, handle and segment drags
-//! and nudges ask the same question before their command, sharing its answer preference (`PREF`).
+//! and nudges, and Free Transform Points' commit (#16902), ask the same question before their
+//! command, sharing its answer preference (`PREF`).
 
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
 use serde_json::Value;
@@ -95,6 +96,12 @@ fn confirm(app: &mut PhotocraftApp, ask: LiveShapeAsk) -> Result<(), String> {
         return Ok(());
     }
     let r = PathRef::Layer(ask.layer);
+    if ask.command == "path.transform" {
+        // Free Transform Points' Yes (#16902): the box's transform, one "Transform Points" step,
+        // leaving the anchor selection as the box's own commit does.
+        app.run(ask.command, ask.params)?;
+        return Ok(());
+    }
     if ask.command != "path.deleteAnchor" {
         // The edit's Yes runs the gesture's own command as the drag's release would have: one
         // History step, and its anchor selection bound to the revision the answer made.

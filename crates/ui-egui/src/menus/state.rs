@@ -358,6 +358,10 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     if id == "edit.fade" {
         return translated_fade_label(lang, label);
     }
+    // The command's own translation names Free Transform; Free Transform Points is the label's (#16902).
+    if id == "edit.freeTransform" && label == super::items::FREE_TRANSFORM_POINTS {
+        return crate::i18n::tr(lang, label).to_string();
+    }
     if id == "edit.undo"
         && let Some(step) = label.strip_prefix("Undo ").filter(|step| *step == "Master Opacity Change")
     {

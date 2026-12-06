@@ -386,6 +386,12 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     rows
 }
 
+/// Edit › Free Transform's label while ⌘T would transform the selected anchors (#16902).
+pub(crate) const FREE_TRANSFORM_POINTS: &str = "Free Transform Points";
+
+/// Edit › Transform's title then.
+pub(crate) const TRANSFORM_POINTS: &str = "Transform Points";
+
 /// [`base_rows`] as the menus show them: Layer › New's two Background entries narrowed to the one that applies, then
 /// Edit › Menus applied (hidden rows dropped and the chosen colours set).
 pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -395,6 +401,18 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
     let other = if background { "layer.new.backgroundFromLayer" } else { "layer.new.layerFromBackground" };
     rows.retain(|r| r.command.id != other);
+    // With Direct Selection's anchors selected, ⌘T transforms only them: Edit › Free Transform reads
+    // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902).
+    if crate::vector_ui::free_transform_points(app) {
+        for row in &mut rows {
+            if row.command.id == "edit.freeTransform" {
+                row.label = FREE_TRANSFORM_POINTS.into();
+            }
+            if row.path.len() > 1 && row.path.first().map(String::as_str) == Some("Edit") && row.path.get(1).map(String::as_str) == Some("Transform") {
+                row.path[1] = TRANSFORM_POINTS.into();
+            }
+        }
+    }
     let prefs = app.session.prefs();
     let hidden = prefs.menus.hidden.iter().filter(|id| photocraft_engine::prefs::MenuCustomization::hideable(id)).cloned();
     let colors = if prefs.interface.show_menu_colors {

@@ -1,0 +1,340 @@
+//! #16902: Free Transform Points (⌘T with Direct Selection's anchors selected) frames and transforms
+//! only the selected anchors whatever path they belong to: anchors across several subpaths, a shape
+//! layer's path (a live shape asks the live-shape question first) and a vector mask. While anchors
+//! are selected the Edit menu reads Free Transform Points and its Transform submenu Transform Points.
+
+use craft::behavior::geometry::quad::BoxState;
+use craft::behavior::kurbo::Point;
+use craft::ui::dialog::DialogId;
+use egui::Modifiers;
+use photocraft_doc::LayerContent;
+use photocraft_doc::vector::Path;
+use serde_json::json;
+
+use crate::PhotocraftApp;
+use crate::canvas::testing;
+use crate::dialogs::alerts;
+use crate::dialogs::live_shape_prompt::LiveShapeAsk;
+use crate::state::Tool;
+
+/// 800 x 600 on white, a layer "Red", and saved path Path 1 holding the closed square (100,300)
+/// (300,300) (300,500) (100,500) and the open line (400,300)-(700,300), targeted in the Paths
+/// panel, Direct Selection on (the #13209 document).
+fn saved_path_app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.sync_views();
+    app.run("layer.new.layer", json!({"name": "Red"})).unwrap();
+    let path = json!({"subpaths": [
+        {"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]},
+        {"closed": false, "knots": [[400, 300], [700, 300]]},
+    ]});
+    app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
+    app.ui.selected_path = Some("Path 1".into());
+    app.ui.tool = Tool::DirectSelection;
+    app
+}
+
+/// The same document with Path 1 made the vector mask of "Red", the mask targeted.
+fn vector_mask_app() -> (Box<PhotocraftApp>, u64) {
+    let mut app = saved_path_app();
+    app.run("layer.vectorMask.fromPath", json!({"name": "Path 1"})).unwrap();
+    app.ui.selected_path = None;
+    app.ui.vector_mask_target = true;
+    let red = app.session.active().unwrap().active_layer.unwrap().0;
+    (app, red)
+}
+
+/// 800 x 600 with the live rectangle shape layer 550,50 to 750,200, Direct Selection on.
+fn shape_app() -> (Box<PhotocraftApp>, u64) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    app.sync_views();
+    let shape = app.run("shape.create", json!({"kind": "rect", "rect": [550, 50, 200, 150], "fill": "#000000"})).unwrap()["layer"].as_u64().unwrap();
+    app.ui.tool = Tool::DirectSelection;
+    (app, shape)
+}
+
+fn click(app: &mut PhotocraftApp, at: [f64; 2], mods: Modifiers) {
+    testing::click(app, at, mods);
+}
+
+/// One anchor in each subpath that together span an area: the square's (300,500) and the line's
+/// start (400,300). Their box is 300,300 to 400,500.
+fn select_across_subpaths(app: &mut PhotocraftApp) {
+    click(app, [300.0, 500.0], Modifiers::NONE);
+    click(app, [400.0, 300.0], Modifiers::SHIFT);
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 2], [1, 0]], "one anchor in each subpath");
+}
+
+/// ⌘T / Edit ▸ Free Transform.
+fn open_box(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, "edit.freeTransform", json!({})).expect("the path is transformable");
+    assert!(app.ui.transform.is_some(), "the box opened");
+}
+
+fn box_rect(app: &PhotocraftApp) -> [f64; 4] {
+    app.ui.transform.as_ref().expect("a Free Transform is open").rect_array()
+}
+
+fn box_params(app: &PhotocraftApp) -> serde_json::Value {
+    app.ui.transform.as_ref().expect("a Free Transform is open").path.clone().unwrap_or(serde_json::Value::Null)
+}
+
+fn set_box(app: &mut PhotocraftApp, quad: [[f64; 2]; 4]) {
+    app.ui.transform.as_mut().unwrap().edit_box(|b| *b = BoxState::new(quad.map(|[x, y]| Point::new(x, y)), b.pivot));
+}
+
+/// Half the width and height about the centre (350,400) of the cross-subpath selection.
+fn halve_across_subpaths(app: &mut PhotocraftApp) {
+    set_box(app, [[325.0, 350.0], [375.0, 350.0], [375.0, 450.0], [325.0, 450.0]]);
+}
+
+fn commit_box(app: &mut PhotocraftApp) {
+    crate::transform_tool::commit(app);
+    assert!(app.ui.transform.is_none(), "the box closed: {}", app.ui.status);
+}
+
+fn anchors(path: &Path, sub: usize) -> Vec<[f64; 2]> {
+    path.subpaths[sub].knots.iter().map(|k| [k.anchor.x, k.anchor.y]).collect()
+}
+
+fn path1(app: &PhotocraftApp) -> Path {
+    app.session.active().unwrap().doc.paths.iter().find(|p| p.name == "Path 1").map(|p| p.path.clone()).expect("Path 1 is there")
+}
+
+fn mask(app: &PhotocraftApp, layer: u64) -> Path {
+    app.session
+        .active()
+        .unwrap()
+        .doc
+        .layer(photocraft_doc::LayerId(layer))
+        .and_then(|l| l.vector_mask.as_ref())
+        .map(|m| m.path.clone())
+        .expect("the vector mask")
+}
+
+/// The shape layer's path and whether it is still a live shape.
+fn shape(app: &PhotocraftApp, layer: u64) -> (Path, bool) {
+    match &app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(layer)).expect("the shape layer").content {
+        LayerContent::Shape(sh) => (sh.path.clone(), sh.live.is_some()),
+        _ => panic!("the layer is no longer a shape"),
+    }
+}
+
+fn sorted(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    points
+}
+
+fn steps(app: &PhotocraftApp) -> usize {
+    app.session.active().unwrap().history.past_len()
+}
+
+fn last_step(app: &PhotocraftApp) -> Option<String> {
+    app.session.active().unwrap().history.undo_label().map(str::to_string)
+}
+
+fn question(app: &PhotocraftApp) -> Option<DialogId> {
+    alerts::prompt_tagged::<LiveShapeAsk>(app)
+}
+
+fn answer(app: &mut PhotocraftApp, id: DialogId, yes: bool) {
+    let ctx = app.ctx().clone();
+    if !yes {
+        app.framework.dialogs.set_json_field(&ctx, id, "choice", json!("cancel")).unwrap();
+    }
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+}
+
+/// Edit › Free Transform's label and the title of the submenu holding Edit › Transform › Scale.
+fn edit_labels(app: &PhotocraftApp) -> (String, String) {
+    let rows = crate::menus::menu_rows(app);
+    let free = rows.iter().find(|r| r.command.id == "edit.freeTransform").expect("Edit › Free Transform").label.clone();
+    let scale = rows.iter().find(|r| r.command.id == "edit.transform.scale").expect("Edit › Transform › Scale");
+    (free, scale.path.get(1).cloned().unwrap_or_default())
+}
+
+/// Done when: anchors selected in several subpaths, ⌘T frames only those anchors.
+#[test]
+fn anchors_across_subpaths_frame_the_box() {
+    let mut app = saved_path_app();
+    select_across_subpaths(&mut app);
+    open_box(&mut app);
+    assert_eq!(box_rect(&app), [300.0, 300.0, 400.0, 500.0], "the box spans the two selected anchors");
+    assert_eq!(box_params(&app), json!({"name": "Path 1", "anchors": [[0, 2], [1, 0]]}));
+}
+
+/// Done when: ... and transforms only those anchors, in one "Transform Points" step.
+#[test]
+fn anchors_across_subpaths_transform_alone_in_one_step() {
+    let mut app = saved_path_app();
+    let before = steps(&app);
+    select_across_subpaths(&mut app);
+    open_box(&mut app);
+    halve_across_subpaths(&mut app);
+    commit_box(&mut app);
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    let p = path1(&app);
+    assert_eq!(anchors(&p, 0), vec![[100.0, 300.0], [300.0, 300.0], [325.0, 450.0], [100.0, 500.0]], "only (300,500) of the square moved");
+    assert_eq!(anchors(&p, 1), vec![[375.0, 350.0], [700.0, 300.0]], "only the line's start moved");
+    assert!(app.session.undo(), "one Undo takes it back");
+    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]]);
+}
+
+/// Done when: anchors selected on a vector mask, ⌘T transforms only those anchors.
+#[test]
+fn anchors_on_a_vector_mask_transform_alone() {
+    let (mut app, red) = vector_mask_app();
+    select_across_subpaths(&mut app);
+    assert_eq!(app.ui.direct_selection.target, Some(crate::direct_select::PathRef::Layer(red)), "the mask's path is the one selected");
+    let before = steps(&app);
+    open_box(&mut app);
+    assert_eq!(box_rect(&app), [300.0, 300.0, 400.0, 500.0]);
+    assert_eq!(box_params(&app), json!({"name": "layer", "layer": red, "anchors": [[0, 2], [1, 0]]}));
+    halve_across_subpaths(&mut app);
+    commit_box(&mut app);
+    assert!(question(&app).is_none(), "a vector mask is no live shape: no question");
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    let m = mask(&app, red);
+    assert_eq!(anchors(&m, 0), vec![[100.0, 300.0], [300.0, 300.0], [325.0, 450.0], [100.0, 500.0]]);
+    assert_eq!(anchors(&m, 1), vec![[375.0, 350.0], [700.0, 300.0]]);
+    assert_eq!(anchors(&path1(&app), 1), vec![[400.0, 300.0], [700.0, 300.0]], "the saved path the mask came from is untouched");
+}
+
+/// Two opposite corners of the live rectangle: (750,50) and (550,200).
+fn select_two_shape_corners(app: &mut PhotocraftApp, layer: u64) {
+    click(app, [750.0, 50.0], Modifiers::NONE);
+    click(app, [550.0, 200.0], Modifiers::SHIFT);
+    assert_eq!(app.ui.direct_selection.target, Some(crate::direct_select::PathRef::Layer(layer)), "the shape path is targeted");
+    assert_eq!(app.ui.direct_selection.anchors.len(), 2, "both corners are selected");
+}
+
+/// Moves the box 20 right and 20 down.
+fn nudge_box(app: &mut PhotocraftApp) {
+    set_box(app, [[570.0, 70.0], [770.0, 70.0], [770.0, 220.0], [570.0, 220.0]]);
+}
+
+/// Done when: anchors on a shape layer's path, ⌘T frames only them, and the commit asks the
+/// live-shape question; Yes transforms only those anchors in one "Transform Points" step and the
+/// shape is no longer live.
+#[test]
+fn anchors_on_a_live_shape_ask_then_transform_alone() {
+    let (mut app, layer) = shape_app();
+    let (held, _) = shape(&app, layer);
+    select_two_shape_corners(&mut app, layer);
+    let before = steps(&app);
+    open_box(&mut app);
+    assert_eq!(box_rect(&app), [550.0, 50.0, 750.0, 200.0]);
+    assert!(box_params(&app).get("anchors").is_some(), "the box names the selected anchors: {}", box_params(&app));
+    nudge_box(&mut app);
+    commit_box(&mut app);
+    let id = question(&app).expect("the live-shape question");
+    assert_eq!((shape(&app, layer), steps(&app)), ((held.clone(), true), before), "nothing changes before the answer");
+    answer(&mut app, id, true);
+    assert!(question(&app).is_none());
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    let (p, live) = shape(&app, layer);
+    assert!(!live, "the shape became a regular path");
+    let moved = sorted(anchors(&p, 0));
+    assert_eq!(moved, vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]], "only the two selected corners moved");
+}
+
+/// The live-shape question's No changes nothing: no step, the shape stays live.
+#[test]
+fn no_to_the_live_shape_question_changes_nothing() {
+    let (mut app, layer) = shape_app();
+    let held = shape(&app, layer);
+    select_two_shape_corners(&mut app, layer);
+    let before = steps(&app);
+    open_box(&mut app);
+    nudge_box(&mut app);
+    commit_box(&mut app);
+    let id = question(&app).expect("the live-shape question");
+    answer(&mut app, id, false);
+    assert_eq!((shape(&app, layer), steps(&app)), (held, before));
+}
+
+/// With the question's "Don't show again" ticked, the live shape is transformed at once.
+#[test]
+fn dont_show_again_transforms_a_live_shape_at_once() {
+    let (mut app, layer) = shape_app();
+    alerts::remember_skip(&mut app, crate::dialogs::live_shape_prompt::PREF);
+    select_two_shape_corners(&mut app, layer);
+    open_box(&mut app);
+    nudge_box(&mut app);
+    commit_box(&mut app);
+    assert!(question(&app).is_none(), "Don't show again was ticked: no question");
+    assert_eq!(last_step(&app).as_deref(), Some("Transform Points"));
+    let (p, live) = shape(&app, layer);
+    assert!(!live);
+    assert_eq!(sorted(anchors(&p, 0)), vec![[550.0, 50.0], [570.0, 220.0], [750.0, 200.0], [770.0, 70.0]]);
+}
+
+/// Done when: the Edit menu reads Free Transform Points and Transform Points while anchors are
+/// selected. Otherwise the targeted saved path reads Free Transform Path (#19685) and the submenu
+/// Transform.
+#[test]
+fn the_edit_menu_names_the_point_transform() {
+    let mut app = saved_path_app();
+    assert_eq!(edit_labels(&app), ("Free Transform Path".into(), "Transform".into()), "nothing selected");
+    select_across_subpaths(&mut app);
+    assert_eq!(edit_labels(&app), ("Free Transform Points".into(), "Transform Points".into()), "anchors selected");
+    app.ui.tool = Tool::PathSelection;
+    assert_eq!(edit_labels(&app), ("Free Transform Path".into(), "Transform".into()), "Path Selection transforms the whole path");
+}
+
+/// The labels follow the selection on a shape layer too, and the menu model is rebuilt when the
+/// selection changes, not only when the document does.
+#[test]
+fn the_edit_menu_labels_follow_the_anchor_selection() {
+    let (mut app, layer) = shape_app();
+    let key = crate::menus::facts::key(&app);
+    select_two_shape_corners(&mut app, layer);
+    assert_eq!(edit_labels(&app).0, "Free Transform Points");
+    assert_ne!(crate::menus::facts::key(&app), key, "the menu model is keyed on the point transform");
+}
+
+/// Edit › Transform Points › `id` with no box open, as the menu runs it.
+fn transform_points_preset(app: &mut PhotocraftApp, id: &str) {
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(app, &ctx, id, json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    assert!(app.ui.transform.is_none(), "a preset opens no box");
+}
+
+/// Edit › Transform Points › Rotate 180° turns only the selected anchors, about the centre of the
+/// frame ⌘T would open over them, in one "Transform Points" step.
+#[test]
+fn transform_points_rotate_turns_only_the_selected_anchors() {
+    let mut app = saved_path_app();
+    select_across_subpaths(&mut app);
+    let before = steps(&app);
+    transform_points_preset(&mut app, "edit.transform.rotate180");
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    let p = path1(&app);
+    assert_eq!(anchors(&p, 0), vec![[100.0, 300.0], [300.0, 300.0], [400.0, 300.0], [100.0, 500.0]], "only (300,500) of the square turned");
+    assert_eq!(anchors(&p, 1), vec![[300.0, 500.0], [700.0, 300.0]], "only the line's start turned");
+}
+
+/// Edit › Transform Points › Flip Horizontal on a live shape's corners asks the live-shape question
+/// first, and its Yes flips only those corners; the shape's other corners stay.
+#[test]
+fn transform_points_flip_on_a_live_shape_asks_then_flips_only_the_selected_anchors() {
+    let (mut app, layer) = shape_app();
+    let (held, _) = shape(&app, layer);
+    select_two_shape_corners(&mut app, layer);
+    let before = steps(&app);
+    transform_points_preset(&mut app, "edit.transform.flipHorizontal");
+    let id = question(&app).expect("the live-shape question");
+    assert_eq!((shape(&app, layer), steps(&app)), ((held, true), before), "nothing changes before the answer");
+    answer(&mut app, id, true);
+    assert_eq!((steps(&app), last_step(&app).as_deref()), (before + 1, Some("Transform Points")), "{}", app.ui.status);
+    let (p, live) = shape(&app, layer);
+    assert!(!live, "the shape became a regular path");
+    assert_eq!(
+        sorted(anchors(&p, 0)),
+        vec![[550.0, 50.0], [550.0, 50.0], [750.0, 200.0], [750.0, 200.0]],
+        "(750,50) and (550,200) flipped about x = 650; (550,50) and (750,200) stayed"
+    );
+}
