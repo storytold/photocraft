@@ -3,6 +3,7 @@ use craft::behavior::kurbo::Size;
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarKind, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues};
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PaneEdge, Props as _, ShellPane, ShowContainer as _};
+use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::{BodyMode, Env, Label, ShellEntry};
@@ -42,6 +43,7 @@ struct StatusProps<'a> {
     values: StatusValues,
     item: StatusItem,
     document: Option<Size>,
+    file_size: Option<u64>,
     /// The zoom of the active document's main canvas as its last pass showed it, the one view field the readout shows
     /// (a pan leaves it as it is); a document not yet shown has no readout.
     zoom: Option<f64>,
@@ -124,7 +126,9 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let job = crate::jobs_ui::status_job(app);
     let values = chrome_ui::status_values(app);
     let item = chrome_ui::status_item(&app.ui.chrome);
-    let document = app.session.active().map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
+    let active = app.session.active();
+    let document = active.map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
+    let file_size = active.and_then(|st| app.document_file_size(st));
     let zoom = crate::canvas::active_view(app).map(|view| view.zoom);
     let message =
         (!app.ui.status.is_empty()).then(|| StatusMessage::new(app.ui.status.clone()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
@@ -141,7 +145,7 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let _ = MemoView::new("status-bar-trailing", props, trailing_view).show(ui);
         })
         .show(ui, |ui, _| {
-            let props = StatusProps { values: values.clone(), item, document, zoom, message: message.clone(), out: Outbox::new(&mut body_sent) };
+            let props = StatusProps { values: values.clone(), item, document, file_size, zoom, message: message.clone(), out: Outbox::new(&mut body_sent) };
             let _ = MemoView::new("status-bar", props, body_view).show(ui);
         });
     let (mut picked, mut edited, mut invalid_zoom, mut cancelled) = (None, None, None, false);
@@ -202,6 +206,7 @@ fn body_members(props: &mut StatusProps<'_>, ui: &mut egui::Ui) {
     match (props.document, props.zoom) {
         (Some(size), Some(zoom)) => {
             let out = StatusReadout::new(Bind::given(zoom), size, props.item, &props.values).show(ui);
+            file_size_readout(ui, props.item, props.file_size);
             if let Some(picked) = out.item {
                 props.out.send(StatusEvent::Item(picked));
             }
@@ -223,6 +228,17 @@ fn body_members(props: &mut StatusProps<'_>, ui: &mut egui::Ui) {
     }
 }
 
+fn file_size_readout(ui: &mut egui::Ui, item: StatusItem, bytes: Option<u64>) {
+    if item == StatusItem::DocumentDimensions
+        && let Some(bytes) = bytes
+    {
+        let size = Env::of(ui).format().integer(bytes);
+        let label = crate::i18n::trn(crate::i18n::current(), bytes, "{size} byte on disk", "{size} bytes on disk");
+        Divider::vertical().show(ui);
+        Text::new(crate::i18n::fmt(&label, &[("size", &size)])).shade(Shade::Muted).elide(Elide::End).show(ui);
+    }
+}
+
 /// The status bar of a floating document window: the readout of its own document `doc` (the zoom field, then the item
 /// picked in the main status bar's menu, which picking here changes too), as the reference application's floating
 /// document windows have along their bottom (#16415). `view` is the window's canvas as its last pass showed it; a window
@@ -230,11 +246,14 @@ fn body_members(props: &mut StatusProps<'_>, ui: &mut egui::Ui) {
 pub(crate) fn document_window_status(app: &mut PhotocraftApp, ui: &mut egui::Ui, doc: usize, view: Option<CanvasView>) -> Option<CanvasView> {
     let values = chrome_ui::status_values_of(app, doc);
     let item = chrome_ui::status_item(&app.ui.chrome);
-    let size = app.session.documents().get(doc).map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
+    let document = app.session.documents().get(doc);
+    let size = document.map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
+    let file_size = document.and_then(|st| app.document_file_size(st));
     let (mut picked, mut edited, mut invalid_zoom) = (None, None, None);
     Bar::new("", BarKind::Status).show(ui, |ui, _| {
         if let (Some(size), Some(view)) = (size, view) {
             let out = StatusReadout::new(Bind::given(view.zoom), size, item, &values).show(ui);
+            file_size_readout(ui, item, file_size);
             picked = out.item;
             edited = out.zoom_edits.value().map(|zoom| {
                 let mut zoomed = view;
