@@ -192,6 +192,7 @@ fn drop_stroke(app: &mut PhotocraftApp, state: &mut PaintState) {
     app.live_stroke = None;
     app.session.clear_live_stroke();
     app.trail = None;
+    crate::selection_brush_preview::clear(app);
 }
 
 /// Is a held pen's repeat point due at `now_ms`, so the stroke's time keeps advancing? Only a
@@ -425,6 +426,7 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     stroke.history_params = crate::retouch_ui::history_params_at_press(app, tool, mods.alt);
 
     app.trail = None;
+    crate::selection_brush_preview::clear(app);
     app.stylus.begin_stroke();
     if from.is_some() {
         app.stylus.record_point();
@@ -466,6 +468,11 @@ impl CanvasTool for PaintTool<'_> {
             if stale_mixer {
                 drop_stroke(app, state);
                 return;
+            }
+            // The Selection Brush's preview follows every pass, not only a move: a press that never
+            // moves and a size or hardness key during the drag show before the release (#20340).
+            if stroke.tool == Tool::SelectionBrush {
+                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt);
             }
             if hold_due(app, now_ms) {
                 let Some(stroke) = state.stroke.as_mut() else { return };
@@ -519,7 +526,10 @@ impl CanvasTool for PaintTool<'_> {
             }
             // The canvas shows a live stroke itself; a stroke without one (a retouch tool that
             // paints on release, a live stroke that could not start) shows its footprint trail.
-            if !(strokes_live(stroke.tool) && app.live_stroke.is_some()) {
+            if stroke.tool == Tool::SelectionBrush {
+                // The selection it will commit, not a trail (#20340).
+                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt);
+            } else if !(strokes_live(stroke.tool) && app.live_stroke.is_some()) {
                 crate::stroke_trail::feed(app, stroke.tool, &stroke.points);
             }
         });
@@ -576,13 +586,27 @@ impl CanvasTool for PaintTool<'_> {
             }
             super::strokes::finish(app, stroke);
             app.trail = None;
+            crate::selection_brush_preview::clear(app);
         });
     }
 
-    fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         let Self { scope, state } = self;
         scope.with_app(|app| {
-            drop_stroke(app, state);
+            // Escape ends a Selection Brush stroke where it is and keeps it: what was painted up to the
+            // key is one step, and the rest of the drag paints nothing (#20341). Other strokes drop.
+            match state.stroke.take() {
+                Some(stroke) if reason == CancelReason::Escape && stroke.tool == Tool::SelectionBrush => {
+                    state.background_connection = None;
+                    super::strokes::finish(app, stroke);
+                    app.trail = None;
+                    crate::selection_brush_preview::clear(app);
+                }
+                stroke => {
+                    state.stroke = stroke;
+                    drop_stroke(app, state);
+                }
+            }
             state.bucket = None;
             with_resize(app, |r, app| r.cancel(app, cx));
             // A cancelled right-press (Escape) ends the HUD whoever opened it; the held button's release is then no gesture.
@@ -598,8 +622,18 @@ impl CanvasTool for PaintTool<'_> {
         }
     }
 
-    fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        let stroking = self.state.stroke.is_some();
         self.scope.with_app(|app| {
+            // The Selection Brush's plain Enter (#20341): ignored during a stroke, else it puts the
+            // keyboard in the options bar's Opacity field with the value selected.
+            if app.ui.tool == Tool::SelectionBrush && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE {
+                if !stroking {
+                    app.ui.focus_selection_brush_opacity = true;
+                    craft::ui::runtime::frame::request_repaint(app.ctx());
+                }
+                return true;
+            }
             if crate::retouch_ui::bar::pending(app, Tool::Remove).is_none() {
                 return false;
             }
@@ -694,3 +728,7 @@ mod paint_tool_shift_drag_no_connect_tests;
 #[cfg(test)]
 #[path = "color_hud_pasteboard_tests.rs"]
 mod color_hud_pasteboard_tests;
+
+#[cfg(test)]
+#[path = "../selection_brush_keys_tests.rs"]
+mod selection_brush_keys_tests;
