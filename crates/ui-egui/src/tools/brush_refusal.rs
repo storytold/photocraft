@@ -44,7 +44,7 @@ fn mode_tool_name(tool: Tool) -> Option<&'static str> {
 }
 
 /// The tool's name in the alerts, for the tools whose wording was measured: the Brush, the
-/// Sharpen tool (#12952), the Sponge (#13030), the Smudge tool (#12965), the Burn tool (#12672), the Healing Brush (#12111), the Art History Brush
+/// Sharpen tool (#12952), the Sponge (#13030), the Smudge tool (#12965), the Burn tool (#12672), the Healing Brush (#12111), the Red Eye tool (#12574), the Art History Brush
 /// (#12638), the Clone Stamp (#12608), the Paint Bucket (#12537), the Color Replacement tool (#11924) and the Classic gradient (the live Gradient makes a fill layer and isn't measured, #12017).
 pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     match tool {
@@ -58,6 +58,7 @@ pub fn tool_name(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
         Tool::SpotHealing => Some(tl!("spot healing brush")),
         Tool::Burn => Some(tl!("burn tool")),
         Tool::Healing => Some(tl!("healing brush")),
+        Tool::RedEye => Some(tl!("red eye removal tool")),
         Tool::ArtHistoryBrush => Some(tl!("art history brush")),
         Tool::CloneStamp => Some(tl!("clone stamp tool")),
         // The Paint Bucket's click (#12537).
@@ -146,7 +147,13 @@ pub fn alert(app: &PhotocraftApp, tool: Tool, hidden: bool) -> Option<String> {
     if !hidden && tool == Tool::Brush && adjustment_content_targeted(app) {
         return Some(crate::i18n::fmt(tl!(CONTENT), &[("tool", name)]));
     }
-    let template = if hidden { HIDDEN } else { layer_refusal(app, tool)? };
+    let template = if hidden {
+        HIDDEN
+    } else if tool == Tool::RedEye {
+        layer_refusal(app, tool).or_else(|| red_eye_target_refusal(app))?
+    } else {
+        layer_refusal(app, tool)?
+    };
     // The Color Replacement tool says a group differently (#11924).
     let template = if tool == Tool::ColorReplacement && template == GROUP { TARGET_GROUP } else { template };
     Some(crate::i18n::fmt(tl!(template), &[("tool", name)]))
@@ -179,6 +186,21 @@ fn adjustment_content_targeted(app: &PhotocraftApp) -> bool {
     matches!(crate::canvas::paint_target(app).as_str(), Some("mask" | "pixels"))
 }
 
+/// The Red Eye tool's two refusals past the layer's own (#12574): the target is a layer mask or an
+/// adjustment layer, or several layers are selected.
+fn red_eye_target_refusal(app: &PhotocraftApp) -> Option<&'static str> {
+    use photocraft_engine::redeye_cmds::{MANY_LAYERS_REFUSAL, NOT_PIXEL_REFUSAL};
+    let st = app.session.active()?;
+    let adjustment = st.active_layer.and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Adjustment(_)));
+    if adjustment || crate::canvas::paint_target(app) == json!("mask") {
+        Some(NOT_PIXEL_REFUSAL)
+    } else if st.selected_layers().len() > 1 {
+        Some(MANY_LAYERS_REFUSAL)
+    } else {
+        None
+    }
+}
+
 /// [`GROUP`] or [`LOCKED`] when `tool` can't paint the layer, including the Brush on a locked layer mask.
 fn layer_refusal(app: &PhotocraftApp, tool: Tool) -> Option<&'static str> {
     let st = app.session.active()?;
@@ -203,7 +225,15 @@ fn locked(locks: photocraft_doc::Locks, tool: Tool) -> bool {
     locks.all
         || (matches!(
             tool,
-            Tool::Sharpen | Tool::Sponge | Tool::Smudge | Tool::Burn | Tool::ArtHistoryBrush | Tool::MagicEraser | Tool::PaintBucket | Tool::ColorReplacement
+            Tool::Sharpen
+                | Tool::Sponge
+                | Tool::Smudge
+                | Tool::Burn
+                | Tool::RedEye
+                | Tool::ArtHistoryBrush
+                | Tool::MagicEraser
+                | Tool::PaintBucket
+                | Tool::ColorReplacement
         ) && locks.pixels)
 }
 
@@ -412,3 +442,7 @@ mod background_eraser_target_alert_tests {
         assert_eq!(steps(&hidden), before);
     }
 }
+
+#[cfg(test)]
+#[path = "../red_eye_refusal_alerts_tests.rs"]
+mod red_eye_refusal_alerts_tests;
