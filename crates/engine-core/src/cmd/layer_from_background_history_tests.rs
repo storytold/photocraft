@@ -56,3 +56,21 @@ fn a_played_action_step_keeps_the_name_when_each_step_is_its_own_state() {
     assert!(!has_background(&s), "the step converted the Background");
     assert_eq!(history(&s).last().map(String::as_str), Some("Make Layer"), "{:?}", history(&s));
 }
+
+/// Convert Background O to a layer, then a normal layer A to the Background: the new Background takes
+/// O's id, so the variable and the saved ⌥-click solo state that named A follow it (#12621).
+#[test]
+fn background_from_layer_retargets_variables_and_the_saved_solo_state() {
+    let mut s = document_with_background();
+    s.execute(CMD, json!({})).unwrap();
+    let a = s.execute("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap();
+    s.execute("image.variables.define", json!({"defs": [{"name": "Title", "layer": a, "type": "textReplacement"}]})).unwrap();
+    s.execute("layer.showOnly", json!({"layer": a})).unwrap();
+    s.execute("layer.new.backgroundFromLayer", json!({"layer": a})).unwrap();
+    let background = s.active().unwrap().doc.background().map(|l| l.id).expect("A became the Background");
+    assert_ne!(background.0, a, "the Background took the earlier Background's id");
+    assert_eq!(s.active().unwrap().doc.variables.defs[0].layer, background, "the variable follows the converted layer");
+    let solo = s.active().unwrap().show_only.clone().expect("the solo state is kept");
+    assert_eq!(solo.0, background, "the saved solo layer follows the conversion");
+    assert!(solo.1.iter().all(|(id, _)| id.0 != a), "no saved row names the removed id");
+}

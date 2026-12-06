@@ -174,6 +174,9 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         *crate::pixels_mut(&mut out)? = pixels;
         doc.remove(id).ok_or(EngineError::NoLayer(id))?;
         doc.layers.insert(0, out);
+        // Comps, variables and slices that named the converted layer follow it to the Background's id
+        // (a no-op when the layer keeps its own id), in this edit so undo restores them with it.
+        crate::extra_cmds::retarget_layer_refs(doc, id, new_id);
         if let Some(clipped) = clipped {
             let layer = doc.remove(clipped).ok_or(EngineError::NoLayer(clipped))?;
             doc.layers.insert(1, layer);
@@ -185,6 +188,9 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         && let Some(st) = s.active_mut()
     {
         st.former_background = None;
+    }
+    if let Some(st) = s.active_mut() {
+        crate::extra_cmds::retarget_show_only(st, id, new_id);
     }
     // The Background is the one targeted layer now.
     s.select_layer(new_id)?;

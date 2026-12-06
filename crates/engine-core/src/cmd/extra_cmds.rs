@@ -563,6 +563,9 @@ fn layer_from_background(s: &mut Session, p: &Value) -> Result<Value> {
         retarget_layer_refs(doc, old_id, id);
         Ok((old_id, id))
     })?;
+    if let Some(st) = s.active_mut() {
+        retarget_show_only(st, old_id, id);
+    }
     // The selection and the history state's target move to the new id in the same step.
     let ids = if select { vec![id] } else { selection_before.iter().map(|&l| if l == old_id { id } else { l }).collect() };
     let active = (select || s.active().is_some_and(|st| st.active_layer == Some(id))).then_some(id);
@@ -675,12 +678,23 @@ fn lowest_free_layer_name(doc: &Document, renamed: LayerId) -> String {
 }
 
 /// Points the layer comps, variables and slices that named layer `from` at `to`.
-fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
+pub(crate) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId) {
     for comp in doc.layer_comps.iter_mut().chain(doc.last_document_state.as_mut()) {
         comp.states.iter_mut().filter(|state| state.layer == from).for_each(|state| state.layer = to);
     }
     doc.variables.defs.iter_mut().filter(|def| def.layer == from).for_each(|def| def.layer = to);
     doc.slices.list.iter_mut().filter(|slice| slice.layer == Some(from)).for_each(|slice| slice.layer = Some(to));
+}
+
+/// Points the saved ⌥-click solo state (the layer shown alone and the visibilities from before) at `to` where it
+/// named layer `from`, so the next ⌥-click on the converted layer still restores them.
+pub(crate) fn retarget_show_only(st: &mut crate::doc_state::DocState, from: LayerId, to: LayerId) {
+    if let Some((solo, rows)) = st.show_only.as_mut() {
+        if *solo == from {
+            *solo = to;
+        }
+        rows.iter_mut().filter(|(layer, _)| *layer == from).for_each(|(layer, _)| *layer = to);
+    }
 }
 
 pub(crate) fn unlock_background(l: &mut Layer) {
