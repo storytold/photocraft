@@ -26,6 +26,10 @@ pub const ALLOWLIST: &[Allowed] = &[
         file: "crates/engine/tests/global_state/main.rs",
         reason: "tests that assert on process-wide state other engine tests change; they need a process without the rest of the suite",
     },
+    Allowed {
+        file: "crates/format/tests/global_state/main.rs",
+        reason: "reconfigures the process-wide spill budget and rewrites the scratch file, which would destroy the spilled tiles of the other format tests",
+    },
     Allowed { file: "crates/tablet/tests/monitor_macos.rs", reason: "`harness = false` binary with its own `main`" },
 ];
 
