@@ -251,14 +251,45 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
         Some(n) if !n.trim().is_empty() => n.to_string(),
         _ => default_name(s),
     };
-    // An Indexed document's colour table goes with it, so a Pattern Stamp stroke can tell its own
-    // table from another document's (#16726).
-    let source_table = if doc.mode == ColorMode::Indexed { doc.color_table.clone() } else { None };
-    let pat = Pattern { source_mode: Some(doc.mode), source_table, ..Pattern::new(name, surf, r.width(), r.height()) };
+    let mut pat = Pattern { source_mode: Some(doc.mode), ..Pattern::new(name, surf, r.width(), r.height()) };
+    let mut table_id = false;
+    if doc.mode == ColorMode::Indexed
+        && let Some(table) = doc.color_table.clone()
+    {
+        // Retain an existing legacy ID only when it is already valid for these Indexed colors.
+        let matching_legacy = s.patterns.items.iter().any(|entry| {
+            entry.id == pat.id
+                && entry.source_mode == Some(ColorMode::Indexed)
+                && entry.source_table.as_ref().is_some_and(|source| source.colors == table.colors)
+        });
+        if matching_legacy {
+            pat.source_table = Some(table);
+        } else {
+            pat = pat.with_indexed_source(table);
+            table_id = true;
+        }
+    }
     let id = pat.id.clone();
-    let out = info(&pat, (pat.width, pat.height), false, true);
-    if !s.patterns.items.iter().any(|q| q.id == id) {
-        s.patterns.items.push(pat);
+    let embedded = doc.patterns.iter().find(|entry| entry.id == id);
+    let out = info(&pat, (pat.width, pat.height), embedded.is_some(), true);
+    // Painting resolves the document's pattern before the library's. Repair its source metadata
+    // as an undoable edit, keeping the embedded pixels and name as they are.
+    if embedded.is_some_and(|entry| entry.source_table.is_none())
+        && let Some(table) = &pat.source_table
+    {
+        s.edit("Define Pattern", |doc, _| {
+            for entry in doc.patterns.iter_mut().filter(|entry| entry.id == id && entry.source_table.is_none()) {
+                entry.source_mode = pat.source_mode;
+                entry.source_table = Some(table.clone());
+            }
+            Ok(())
+        })?;
+    }
+    // A .pat round trip retains the ID but drops the source metadata. A new definition
+    // can restore it through the library's normal replacement and cache invalidation path.
+    let existing = s.patterns.items.iter().find(|q| q.id == id);
+    if existing.is_none_or(|entry| table_id && entry.source_table.is_none()) {
+        s.patterns.upsert(pat);
     }
     Ok(json!({"pattern": id, "info": out}))
 }

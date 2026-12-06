@@ -217,6 +217,11 @@ fn answer(app: &mut PhotocraftApp, ui: &egui::Ui, tool: Tool, end: End, out: &Ba
 /// The bar's members in order: Home, the tool icon, then the active tool's options.
 fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     lead(app, ui);
+    // A Layer Style page a drag on the image edits says so (#14985).
+    if let Some(h) = crate::dialogs::canvas_input::drag_hint(app) {
+        crate::option_cells::hint(ui, h);
+        return;
+    }
     if app.ui.transform.is_some() {
         crate::transform_tool::options_bar(app, ui);
         return;
@@ -229,6 +234,11 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         return;
     }
     let tool = app.ui.tool;
+    // The Edit Toolbar pseudo-tool has no options: its icon in the lead, then a note saying so (#17833).
+    if tool == Tool::EditToolbar {
+        crate::option_cells::hint(ui, tl!("This tool has no options."));
+        return;
+    }
     // The bar shows the active tool's brush: switch it in before drawing, so a tool change swaps the brush with it
     // (Photoshop keeps one per tool).
     crate::paint_mouse::sync_tool_brush(app);

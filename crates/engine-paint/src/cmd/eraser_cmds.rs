@@ -216,21 +216,21 @@ fn magic_eraser(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The reference application's alert for a colour-channel target that isn't the composite (#12488).
 const CHANNEL_TARGET_REFUSED: &str = "Could not use the background eraser because the target channels do not cover the composite.";
+const MISSING_LAYER_MASK: &str = "the target layer has no layer mask";
 
 /// The reference application's alert for an alpha channel or the Quick Mask as the target (#18094).
 const ALPHA_TARGET_REFUSED: &str = "Could not use the background eraser because it does not work with alpha channels.";
 
-/// Why `paint.backgroundEraser` with `p` cannot erase its target (#18094): the tool works on a pixel layer's
-/// full colour composite only, so a layer mask (in RGB, Lab or Grayscale at 8/16-bit) gets
-/// [`CHANNEL_TARGET_REFUSED`] and an alpha channel or the Quick Mask [`ALPHA_TARGET_REFUSED`]. `None` when
-/// the stroke may erase or the case was not measured (CMYK mask, 32-bit where #11912's 32-bit alert comes
-/// first, smart filter mask, or a colour-channel set which has its own check). Falls back to the document's
-/// active channel target when `p` gives no `"target"`.
+/// Why `paint.backgroundEraser` with `p` cannot erase its target. A missing raster layer mask is
+/// rejected before the measured target alerts (#19697). An existing layer mask in RGB, Lab or
+/// Grayscale at 8/16-bit gets [`CHANNEL_TARGET_REFUSED`], and alpha channels and Quick Mask at
+/// those depths get [`ALPHA_TARGET_REFUSED`] (#18094). Falls back to the active channel target
+/// when `p` gives no `"target"`.
 pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'static str> {
+    use crate::channel_cmds::Target;
+
     let st = s.active()?;
-    if st.doc.depth == photocraft_color::SampleType::F32 {
-        return None;
-    }
+    let measured_depth = st.doc.depth != SampleType::F32;
     let target = if p.get("target").is_some() {
         crate::channel_cmds::target_of(p)
     } else {
@@ -238,14 +238,15 @@ pub fn background_eraser_target_refusal(s: &Session, p: &Value) -> Option<&'stat
         crate::channel_cmds::target_of(&injected)
     };
     match target {
-        crate::channel_cmds::Target::Mask
-            if matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Lab | ColorMode::Grayscale)
-                && crate::commands::layer_param(s, p).ok().and_then(|id| st.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Raster(_))) =>
-        {
-            Some(CHANNEL_TARGET_REFUSED)
+        Target::Mask => {
+            let layer = st.doc.layer(crate::commands::layer_param(s, p).ok()?).filter(|l| matches!(l.content, LayerContent::Raster(_)))?;
+            if layer.mask.is_some() {
+                (measured_depth && matches!(st.doc.mode, ColorMode::Rgb | ColorMode::Lab | ColorMode::Grayscale)).then_some(CHANNEL_TARGET_REFUSED)
+            } else {
+                Some(MISSING_LAYER_MASK)
+            }
         }
-        crate::channel_cmds::Target::Alpha(_) => Some(ALPHA_TARGET_REFUSED),
-        crate::channel_cmds::Target::QuickMask => Some(ALPHA_TARGET_REFUSED),
+        Target::Alpha(_) | Target::QuickMask if measured_depth => Some(ALPHA_TARGET_REFUSED),
         _ => None,
     }
 }
@@ -298,6 +299,12 @@ fn background_eraser_setup(s: &Session, p: &Value) -> Result<(Stroke, BgEraseSet
 fn background_eraser(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "paint.backgroundEraser";
     let (stroke, bs, id, colors) = background_eraser_setup(s, p)?;
+    if flag(p, "mouseShiftClick", false) && stroke.brush.spacing_enabled && stroke.brush.spacing < 0.5 {
+        // The first click already laid the only dab. Keep this gesture's History step
+        // without erasing it a second time or converting the target layer.
+        s.edit("Background Eraser", |_, _| Ok(()))?;
+        return Ok(damage(s, Rect::EMPTY, false));
+    }
     let bg = s.tools.background;
     let dmg = s.edit("Background Eraser", |doc, _| {
         let selection = doc.selection.clone();
@@ -411,7 +418,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Background Eraser",
             menu: &[],
             shortcut: None,
-            params: r##"{"points":[[x,y,pressure?],…],"size":px?,"hardness":0..1?,"brush":{…}?,"preset":name?,"sampling":"continuous|once|backgroundSwatch"="continuous","limits":"discontiguous|contiguous|findEdges"="contiguous","tolerance":1..100=50,"protectForegroundColor":bool=false,"seed":u64?}"##,
+            params: r##"{"points":[[x,y,pressure?],…],"size":px?,"hardness":0..1?,"brush":{…}?,"preset":name?,"sampling":"continuous|once|backgroundSwatch"="continuous","limits":"discontiguous|contiguous|findEdges"="contiguous","tolerance":1..100=50,"protectForegroundColor":bool=false,"seed":u64?,"mouseShiftClick":bool=false (a connected mouse click adds no dabs when checked spacing is below 50%)}"##,
             enabled: has_pixel_layer,
             run: background_eraser,
             journal: true,

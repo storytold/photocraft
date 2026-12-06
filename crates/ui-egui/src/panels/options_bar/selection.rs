@@ -4,13 +4,13 @@ use std::ops::RangeInclusive;
 
 use craft::behavior::geometry::{Constraint, SelectionOperation};
 use craft::behavior::quantity::Reader;
-use craft::behavior::{NumberCodec, PixelSize};
+use craft::behavior::{IconId, NumberCodec, PixelSize};
 use craft::color_ui::ui::{SampleSize, SampleSizeSelect};
 use craft::imaging::ui::select::{SelectionOpWords, selection_operations};
 use craft::ui::bars::ConstraintFields;
-use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, clicked};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
@@ -54,15 +54,27 @@ fn selection_mode_of(operation: SelectionOperation) -> u8 {
 
 /// The New, Add, Subtract and Intersect segments over `app.ui.selection_mode`: the one binding of the
 /// mode for every tool that shows the operations. `enabled` is false while Content-Aware Move's
-/// transform box is up.
+/// transform box is up. While [`shift_adds`], Add shows as chosen; the stored mode stays.
 pub(crate) fn operation_segments(app: &mut PhotocraftApp, ui: &mut egui::Ui, enabled: bool) {
     let words = Env::of(ui).words::<SelectionOpWords>();
     let entries = selection_operations(&words);
-    let current = operation_of(app.ui.selection_mode);
+    let current = if shift_adds(app) { SelectionOperation::Add } else { operation_of(app.ui.selection_mode) };
     let picked = Segmented::new(label("Selection mode"), Bind::given(current), &entries).enabled(enabled).show(ui).value().copied();
     if let Some(operation) = picked {
         app.ui.selection_mode = selection_mode_of(operation);
     }
+}
+
+/// Whether ⇧ alone is held with a marquee over the active canvas, no dialog open: a drag started now adds to the
+/// selection, so the segments show Add until the key is released (#18124). ⌥ and ⇧⌥, the lassos and the Magic Wand
+/// keep showing the stored mode.
+pub(crate) fn shift_adds(app: &PhotocraftApp) -> bool {
+    let marquee = matches!(app.ui.tool, Tool::RectMarquee | Tool::EllipseMarquee | Tool::SingleRowMarquee | Tool::SingleColumnMarquee);
+    let ctx = app.ctx();
+    marquee
+        && ctx.input(|i| i.modifiers) == egui::Modifiers::SHIFT
+        && !app.dialog_open()
+        && ctx.pointer_hover_pos().is_some_and(|at| crate::canvas::document_display::doc_point_at(app, at).is_some())
 }
 
 /// A captioned number cell over `value`; the new value when the user edited it. A body can run more
@@ -183,8 +195,21 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
 }
 
 /// The Select and Mask… button; its enabled state is [`command_states`]'.
-fn select_and_mask(ui: &mut egui::Ui) {
-    Button::command(SELECT_AND_MASK).show(ui);
+fn select_and_mask(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    if app.session.prefs().workspace.narrow_options_bar() {
+        IconButton::command(IconId::new("layer_mask"), SELECT_AND_MASK).tooltip(label("Select and Mask…")).show(ui);
+    } else {
+        Button::command(SELECT_AND_MASK).show(ui);
+    }
+}
+
+/// The Select Subject action shared by the selection tools.
+pub(crate) fn select_subject(app: &mut PhotocraftApp, ui: &mut egui::Ui, empty: &str) {
+    let compact = app.session.prefs().workspace.narrow_options_bar();
+    if crate::option_cells::action(ui, label("Select Subject"), IconId::new("object_select"), true, compact).clicked() {
+        let result = app.run("select.subject", serde_json::json!({}));
+        crate::retouch_ui::report_smart_result(app, result, empty);
+    }
 }
 
 /// The marquee's Style, Width, swap and Height cells over the stored tool options.
@@ -287,7 +312,7 @@ fn marquee(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     // A single row or column has no style or size: Photoshop greys them.
     constraint_fields(app, ui, sized);
     divider(ui);
-    select_and_mask(ui);
+    select_and_mask(app, ui);
 }
 
 /// A faint hint after the members.
@@ -307,7 +332,7 @@ fn lasso(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
         magnetic_settings(app, ui);
         divider(ui);
     }
-    select_and_mask(ui);
+    select_and_mask(app, ui);
     let enter = crate::shortcuts::pretty("Enter");
     // The framework's selection tools own the open outline the hints follow.
     if tool == Tool::MagneticLasso {
@@ -394,12 +419,8 @@ fn wand(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.tool_options.sample_all.magic_wand = next;
     }
     divider(ui);
-    let subject = Button::new(label("Select Subject")).show(ui);
-    if clicked(&subject.response) {
-        let result = app.run("select.subject", serde_json::json!({}));
-        crate::retouch_ui::report_smart_result(app, result, tl!("No subject found — try Object Selection or the Lasso"));
-    }
-    select_and_mask(ui);
+    select_subject(app, ui, tl!("No subject found — try Object Selection or the Lasso"));
+    select_and_mask(app, ui);
 }
 
 /// Shows the members of `tool`'s bar; false for a tool without selection members.
@@ -412,6 +433,10 @@ pub(super) fn members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) ->
     }
     true
 }
+
+#[cfg(test)]
+#[path = "marquee_held_shift_mode_tests.rs"]
+mod marquee_held_shift_mode_tests;
 
 #[cfg(test)]
 #[path = "../../marquee_feather_field_tests.rs"]
