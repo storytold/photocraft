@@ -135,6 +135,24 @@ fn start_index(doc: &Document, layers: &[LayerId], active: Option<LayerId>) -> u
     walk.iter().skip(active_walk + 1).find_map(|(_, _, l)| layers.iter().position(|id| *id == l.id)).unwrap_or(0)
 }
 
+/// Ends a search: forgets the match and the round, and puts back the multi-selection a Find Next
+/// narrowed to its match layer.
+fn end_search(s: &mut Session) {
+    s.edit_state.find_cursor = None;
+    s.edit_state.find_start = None;
+    if let Some(saved) = s.edit_state.find_selection.take() {
+        let _ = s.restore_layer_selection(saved.active, &saved.selected, saved.anchor);
+    }
+}
+
+/// Takes the document's current revision as Find's own change, which keeps the saved multi-selection.
+fn own_revision(s: &mut Session) {
+    let revision = s.active().map(|st| st.revision);
+    if let (Some(saved), Some(revision)) = (s.edit_state.find_selection.as_mut(), revision) {
+        saved.revision = revision;
+    }
+}
+
 pub(super) fn can_find_replace(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     // A document without type keeps the menu available (#14671). Documents whose type is all
@@ -310,10 +328,25 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
     let history = if edit.is_some() { TYPE_EDIT_NAME } else { HISTORY_NAME };
     let action = str_or(p, "action", "changeAll").to_string();
     let st = s.active().ok_or(EngineError::NoDocument)?;
+    // A multi-selection that a Find Next narrowed counts only in its own document, until anything
+    // but Find changes it (another selection, even of the match layer again, or an edit).
+    let kept = s.edit_state.find_selection.as_ref().is_some_and(|saved| saved.doc == st.doc.id && saved.revision == st.revision);
+    if !kept {
+        s.edit_state.find_selection = None;
+    }
+    let st = s.active().ok_or(EngineError::NoDocument)?;
     let active_layer = st.active_layer;
     let mut layers = type_layers(&st.doc);
+    let selected = match &s.edit_state.find_selection {
+        Some(saved) => saved.selected.clone(),
+        None => st.selected_layers().to_vec(),
+    };
+    // Several selected layers and no `layer` param: the selected type layers, from the lowest up.
+    let multi = edit.is_none() && !all_layers && p.get("layer").is_none() && selected.len() > 1;
     if let Some(edit) = &edit {
         layers.retain(|id| *id == edit.layer);
+    } else if multi {
+        layers.retain(|id| selected.contains(id));
     } else if !all_layers {
         let active = layer_param(s, p).ok();
         layers.retain(|id| Some(*id) == active);
@@ -331,8 +364,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 layers.iter().filter_map(|id| Some((*id, matches(&text_of(&doc, *id)?)))).filter(|(_, m)| !m.is_empty()).collect();
             let count: usize = plan.iter().map(|(_, m)| m.len()).sum();
             if count == 0 {
-                s.edit_state.find_cursor = None;
-                s.edit_state.find_start = None;
+                end_search(s);
                 return Ok(json!({"count": 0, "layers": 0, "searchEnded": true}));
             }
             s.edit(history, |doc, _| {
@@ -347,8 +379,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 Ok(())
             })?;
-            s.edit_state.find_cursor = None;
-            s.edit_state.find_start = None;
+            end_search(s);
             Ok(json!({"count": count, "layers": plan.len(), "searchEnded": true}))
         }
         "find" | "nextLayer" | "change" | "changeFind" => {
@@ -387,6 +418,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     Ok(())
                 })?;
+                own_revision(s);
                 let end = a + replace.len();
                 // Collapse the cursor on the side the search moves away from, so the next search
                 // skips the replaced text even when the replacement still matches.
@@ -425,7 +457,10 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 })
             } else if edit.is_none() && !layers.is_empty() {
                 // Find the next match after the cursor (upward, wrapping once, stopping before the start layer).
-                let start = cursor.and_then(|(id, _, _)| layers.iter().position(|l| *l == id)).unwrap_or_else(|| start_index(&doc, &layers, active_layer));
+                // Several selected layers start at the lowest one, whichever is active.
+                let start = cursor
+                    .and_then(|(id, _, _)| layers.iter().position(|l| *l == id))
+                    .unwrap_or_else(|| start_index(&doc, &layers, active_layer.filter(|_| !multi)));
                 let origin = match cursor {
                     Some(_) => s.edit_state.find_start.filter(|o| layers.contains(o)).unwrap_or(layers[start]),
                     None => layers[start],
@@ -478,7 +513,18 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                 s.edit_state.find_start = Some(origin);
                 // In text-edit mode the edited layer is the active one already.
                 if edit.is_none() {
+                    // A match selects only its layer; the multi-selection comes back when the search ends.
+                    if multi && s.edit_state.find_selection.is_none() {
+                        s.edit_state.find_selection = s.active().map(|st| crate::state::FindSelection {
+                            doc: st.doc.id,
+                            active: st.active_layer,
+                            selected: st.selection().to_vec(),
+                            anchor: st.layer_anchor,
+                            revision: st.revision,
+                        });
+                    }
                     let _ = s.select_layer(id);
+                    own_revision(s);
                 }
                 return Ok(json!({
                     "found": {"layer": id.0, "start": a, "end": b, "text": &text[a..b]},
@@ -486,8 +532,7 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
                     "searchEnded": false,
                 }));
             }
-            s.edit_state.find_cursor = None;
-            s.edit_state.find_start = None;
+            end_search(s);
             // The round is over: the window shows its end-of-search message (#14665).
             Ok(json!({"found": null, "changed": changed.map(|(l, a, b)| json!({"layer": l.0, "start": a, "end": b})), "searchEnded": true}))
         }
@@ -502,3 +547,7 @@ mod enabled_tests;
 #[cfg(test)]
 #[path = "find_replace_edit_mode_tests.rs"]
 mod edit_mode_tests;
+
+#[cfg(test)]
+#[path = "find_replace_multi_selection_tests.rs"]
+mod multi_selection_tests;
