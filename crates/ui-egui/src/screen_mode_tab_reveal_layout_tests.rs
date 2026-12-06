@@ -127,3 +127,29 @@ fn the_edge_reveals_in_full_screen_keep_the_toolbar_and_the_dock_clear_of_the_ba
     assert!(top_row >= 0.0, "the dock's first tab row is inside the window");
     assert_eq!(canvas_rect(&mut h), canvas, "the canvas does not move for the right edge reveal");
 }
+
+#[test]
+fn a_press_on_the_empty_body_of_a_revealed_dock_does_not_reach_the_canvas_beneath() {
+    let mut h = app_window();
+    full_screen(&mut h);
+    // The picture fills the window, so the dock lies over it, and the Brush paints wherever the canvas takes a press.
+    request(&mut h, "ui.set", json!({"zoom": 4.0, "tool": "brush"}));
+    h.run_steps(4);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(6);
+    let tabs = dock_tabs(&h);
+    let panels_left = tabs.iter().map(|tab| tab.min.x).fold(f32::INFINITY, f32::min);
+    assert!(panels_left < WINDOW.x, "Tab shows the dock");
+    let history = |h: &AppHarness| h.state().session.active().expect("the document").history.past_len();
+    let before = history(&h);
+
+    // The empty lower part of the dock's icon column, just left of its expanded panels: the dock's own body.
+    let empty = pos2(panels_left - 20.0, WINDOW.y * 0.8);
+    h.event(Event::PointerMoved(empty));
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: empty, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: empty, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(4);
+    assert_eq!(history(&h), before, "the press stays with the dock: the Brush beneath paints nothing");
+}
