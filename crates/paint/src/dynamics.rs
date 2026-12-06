@@ -352,7 +352,8 @@ pub struct PathWalker {
     cell: Option<StrokePoint>,
     /// Step on the stroke's last point too, where spacing left it (see [`PathWalker::end_step`]).
     end_step: bool,
-    /// Where the last step was.
+    /// Where the last step along the path was, for [`PathWalker::end_step`]. An airbrush dab short
+    /// of a segment's end does not move it, so an end that spacing reached is not stepped twice.
     stepped: Option<(f64, f64)>,
 }
 
@@ -557,7 +558,13 @@ impl PathWalker {
                 while self.time_acc >= iv && n < MAX_AIRBRUSH_DABS_PER_SEGMENT {
                     self.time_acc -= iv;
                     let f = ((dt - self.time_acc) / dt).clamp(0.0, 1.0);
-                    self.emit(lerp_pt(&a, &p, f), out);
+                    let q = lerp_pt(&a, &p, f);
+                    // A dab inside the segment leaves the end as covered as spacing left it.
+                    let stepped = self.stepped;
+                    self.emit(q, out);
+                    if (q.x, q.y) != (p.x, p.y) {
+                        self.stepped = stepped;
+                    }
                     n += 1;
                 }
             }

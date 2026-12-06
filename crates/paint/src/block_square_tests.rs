@@ -59,3 +59,17 @@ fn a_block_line_that_spacing_does_not_end_on_still_ends_on_the_pointer_square() 
     assert!(zx1 > square(109.8, z.1, 4.0)[2], "the end's square reaches past the last spaced dab's");
     assert_eq!(painted(&block(4.0), &[a, z]), [ax0, ay0, zx1, ay1]);
 }
+
+/// Spacing lands on the line's end, then an airbrush dab falls inside the line: the end is
+/// already covered, so finishing the stroke does not dab it again and build up more flow there.
+#[test]
+fn an_airbrush_dab_after_the_end_step_does_not_double_the_end() {
+    let b = BrushSettings { spacing: 1.0, build_up: true, build_up_rate: 100.0, ..block(4.0) };
+    let mut g = crate::dynamics::DabGenerator::new(&b, 1.0);
+    let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+    let end = StrokePoint { time: 15.0, ..StrokePoint::new(108.25, 100.25, 1.0) };
+    g.push(&[StrokePoint::new(100.25, 100.25, 1.0), end], &mut dabs, &mut dual);
+    g.finish(&mut dabs, &mut dual);
+    assert!(dabs.iter().any(|d| d.center.x > 100.25 && d.center.x < 108.25), "an airbrush dab inside the line");
+    assert_eq!(dabs.iter().filter(|d| d.center.x == 108.25).count(), 1, "{:?}", dabs.iter().map(|d| d.center.x).collect::<Vec<_>>());
+}
