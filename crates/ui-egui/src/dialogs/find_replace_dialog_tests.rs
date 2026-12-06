@@ -120,6 +120,9 @@ fn change_all_offers_skip_all_per_kind_and_cancel_keeps_the_document() {
     assert_eq!(text(&app, target), "cat cat");
     assert_eq!(app.session.active().unwrap().history.past_len(), before);
 
+    // Cancel closes the window (#18263).
+    assert!(inspect(&app).is_none());
+    open(&mut app).unwrap();
     command(&mut app, "changeAll").unwrap();
     assert_eq!(inspect(&app).unwrap()["warning"]["layer"], hidden_above, "Skip All is scoped to this search");
     let reply = command(&mut app, "skipAll").unwrap();
@@ -314,9 +317,11 @@ fn warning_escape_cancels_the_search_and_enter_uses_skip() {
     h.run_steps(5);
     h.key_press(Key::Escape);
     h.run_steps(3);
-    assert_eq!(inspect(h.state()).unwrap()["warning"], Value::Null);
+    // Escape on the warning is its Cancel, which closes the window (#18263).
+    assert!(inspect(h.state()).is_none());
     assert_eq!(text(h.state(), visible), "cat");
 
+    open(h.state_mut()).unwrap();
     command(h.state_mut(), "changeAll").unwrap();
     h.run_steps(3);
     h.key_press(Key::Enter);

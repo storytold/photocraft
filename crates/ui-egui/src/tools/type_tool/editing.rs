@@ -267,19 +267,19 @@ pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
     commit_ending(app, true);
 }
 
-/// End the session a Find and Replace Text match opened. Showing a match is a view operation, so ending it records no
-/// state of its own, unlike a commit the user makes in the type tool (#12050); a replacement made meanwhile keeps its
-/// own state (#18261, #18270).
-pub(crate) fn end_find_match(app: &mut PhotocraftApp) {
-    commit_ending(app, false);
-}
-
 /// A Layers panel row click commits the edit before selecting the row (#19595), whether or not
 /// it was the edited layer. A multi-row selection still behaves as a layer switch when it leaves
 /// the edited layer out.
 pub(crate) fn commit_before_selecting(app: &mut PhotocraftApp, selected: &[u64]) {
     let switches = selected.len() > 1 && app.ui.text_edit.as_ref().is_some_and(|ed| !selected.contains(&ed.layer));
     commit_ending(app, !switches);
+}
+
+/// End the match selection Find and Replace Text showed on the canvas. Showing a match is a view of it, not an
+/// edit the user ends, so an unchanged selection records no state; the window's replacements are its own
+/// "Find Replace" state (#14667).
+pub(crate) fn end_find_match(app: &mut PhotocraftApp) {
+    commit_ending(app, false);
 }
 
 /// [`commit_with`]'s body. `by_user`: the user ended the edit (a commit gesture), rather than a

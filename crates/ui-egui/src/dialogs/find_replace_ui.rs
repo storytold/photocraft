@@ -179,6 +179,8 @@ struct Open {
     /// so the focus stays in the window and never lands on the title-bar X (#18267).
     tab_end: Option<TabEnd>,
     pending: Option<PendingSearch>,
+    /// The `coalesce` key of this opening: every replacement of the session is one history state.
+    history_key: String,
     /// Find What or Change To had the keyboard focus in the last pass.
     field_focused: bool,
 }
@@ -187,6 +189,8 @@ struct Open {
 pub(crate) struct FindReplaceUi {
     fields: Fields,
     open: Option<Open>,
+    /// Openings so far, for each session's history key.
+    sessions: u64,
 }
 
 pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
@@ -198,6 +202,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
         window.focus = Some(FocusField::Find);
     } else {
         let st = app.session.active().ok_or("no document open")?;
+        app.ui.find_replace.sessions += 1;
         app.ui.find_replace.open = Some(Open {
             doc: st.doc.id,
             layer: st.active_layer,
@@ -211,6 +216,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
             refocus: None,
             tab_end: None,
             pending: None,
+            history_key: format!("findReplace:{}", app.ui.find_replace.sessions),
             field_focused: false,
         });
     }
@@ -293,6 +299,7 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     }
     let mut params = serde_json::to_value(fields).map_err(|err| err.to_string())?;
     params["action"] = json!(action.command());
+    params["coalesce"] = json!(window.history_key);
     if !fields.all_layers {
         params["layer"] = json!(window.layer.ok_or("no layer was selected when Find and Replace Text opened")?.0);
     }
@@ -355,8 +362,7 @@ fn answer(app: &mut PhotocraftApp, choice: WarningChoice, from_control: bool) ->
     let window = app.ui.find_replace.open.as_mut().ok_or("Find and Replace Text is closed")?;
     let mut pending = window.pending.take().ok_or("there is no layer warning")?;
     if choice == WarningChoice::Cancel {
-        window.round_skips = SkippedKinds::default();
-        return Ok(json!({"cancelled": true}));
+        return cancel_session(app);
     }
     let from_control = from_control || pending.from_control;
     if app.session.active().is_none_or(|st| st.revision != pending.revision) {
@@ -375,6 +381,22 @@ fn answer(app: &mut PhotocraftApp, choice: WarningChoice, from_control: bool) ->
         super::alerts::remember_skip(app, warning_pref(pending.warning.reason));
     }
     Ok(result)
+}
+
+/// Cancel on a layer warning closes the window and takes back every replacement of the session (#18263): its one
+/// history state goes, as if the window had never changed anything. Done and Escape keep the changes.
+fn cancel_session(app: &mut PhotocraftApp) -> Result<Value, String> {
+    let window = app.ui.find_replace.open.as_ref().ok_or("Find and Replace Text is closed")?;
+    let (doc, key) = (window.doc, window.history_key.clone());
+    if owns_edit(app, window) {
+        crate::type_tool::end_find_match(app);
+    }
+    // The session's state is still the last one only while no other edit, undo or redo came after it.
+    if app.session.active().is_some_and(|st| st.doc.id == doc && st.coalesce.as_deref() == Some(key.as_str())) {
+        app.session.rollback();
+    }
+    close(app)?;
+    Ok(json!({"cancelled": true}))
 }
 
 pub(crate) fn warning_open(app: &PhotocraftApp) -> bool {
@@ -686,6 +708,10 @@ fn show_warning(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bo
 #[cfg(test)]
 #[path = "find_replace_dialog_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "find_replace_cancel_session_tests.rs"]
+mod cancel_session_tests;
 
 #[cfg(test)]
 #[path = "find_replace_enter_key_tests.rs"]
