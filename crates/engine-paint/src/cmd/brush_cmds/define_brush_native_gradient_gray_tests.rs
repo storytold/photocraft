@@ -85,7 +85,8 @@ fn gradient_preparation_charges_the_aggregate_and_preserves_unsupported_graph_fa
     let one = native_gradient_projection::prepare(&s, 8 * 1024 * 1024).unwrap().unwrap().preparation_bytes;
     add_gradient(&mut s, true);
     assert!(native_gradient_projection::prepare(&s, one).is_err(), "the second gradient cannot reuse the first one's budget");
-    for kind in ["pattern", "effect", "shape-stroked", "frame-stroked", "group-frame", "mixed-cache", "foreign-solid", "custom-artboard"] {
+    for kind in ["pattern", "effect", "shape-stroked", "frame-stroked", "group-frame", "mixed-cache", "foreign-solid", "foreign-solid-cache", "custom-artboard"]
+    {
         let mut s = source("cmyk", 16, None);
         add_gradient(&mut s, true);
         super::define_brush_native_gray_fallback_tests::add_remaining_source(&mut s, kind);

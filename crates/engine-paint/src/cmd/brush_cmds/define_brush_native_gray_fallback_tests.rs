@@ -4,7 +4,7 @@ use super::define_brush_native_gray_tests::{capture, source};
 use super::*;
 use craft_cms::{Builtin, Intent, TransformOptions};
 use photocraft_color::{Color, ColorMode, PixelFormat, blend::BlendMode};
-use photocraft_doc::{Effect, Fill, Frame, FxCommon, GradientStyle, Layer, LayerContent, Path, ShapeLayer, ShapeStroke, Subpath, VectorMask};
+use photocraft_doc::{Effect, Fill, FillCache, Frame, FxCommon, GradientStyle, Layer, LayerContent, Path, ShapeLayer, ShapeStroke, Subpath, VectorMask};
 use photocraft_geom::Affine;
 
 fn legacy_density(s: &Session) -> Vec<f32> {
@@ -34,6 +34,16 @@ pub(super) fn add_remaining_source(s: &mut Session, kind: &str) {
         let path = || Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)])]);
         match kind {
             "fill" | "foreign-solid" => doc.layers.push(Layer::new("Fill", LayerContent::Fill(Fill::Solid(color)))),
+            "foreign-solid-cache" => {
+                // The native cache format does not make its foreign colour descriptor eligible.
+                let fill = Fill::Solid(Color::rgba(0.2, 0.3, 0.4, 0.8));
+                let mut layer = Layer::new("Foreign solid cache", LayerContent::Fill(fill.clone()));
+                let mut cached = Surface::new(doc.pixel_format());
+                let pixels = if doc.mode == ColorMode::Cmyk { vec![0.2, 0.6, 0.3, 0.1, 0.3] } else { vec![0.4, 0.5, 0.6, 0.3] };
+                cached.fill_rect(doc.bounds(), &pixels);
+                layer.fill_cache = Some(FillCache { fill, surface: cached });
+                doc.layers.push(layer);
+            }
             "custom-artboard" => {
                 let mut board = Layer::group("Custom artboard", Vec::new());
                 let LayerContent::Group(group) = &mut board.content else { panic!("group") };
@@ -111,7 +121,17 @@ fn remaining_native_sources_keep_the_exact_legacy_capture_instead_of_new_errors(
     for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
         for mode in ["cmyk", "lab"] {
             for depth in [8, 16, 32] {
-                for kind in ["pattern", "effect", "shape-stroked", "frame-stroked", "group-frame", "mixed-cache", "foreign-solid", "custom-artboard"] {
+                for kind in [
+                    "pattern",
+                    "effect",
+                    "shape-stroked",
+                    "frame-stroked",
+                    "group-frame",
+                    "mixed-cache",
+                    "foreign-solid",
+                    "foreign-solid-cache",
+                    "custom-artboard",
+                ] {
                     for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
                         let mut s = source(mode, depth, None);
                         assert!(photocraft_compose::gray_bands::supports(&s.active().unwrap().doc));

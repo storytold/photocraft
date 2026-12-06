@@ -28,24 +28,22 @@ fn add_style(s: &mut Session, kind: &str) {
         .unwrap();
         return;
     }
-    if matches!(kind, "fill" | "shape") {
+    if kind == "shape" {
         add_remaining_source(s, kind);
         return;
     }
     s.edit("Native solid style", |doc, _| {
-        let native = Color { mode: doc.mode, c: if doc.mode == ColorMode::Cmyk { [0.7, 0.2, 0.1, 0.15] } else { [0.55, 0.9, 0.15, 0.0] }, alpha: 0.65 };
-        let fill = Fill::Solid(if kind == "foreign-solid-cache" { Color::rgba(0.2, 0.3, 0.4, 0.8) } else { native });
+        let native = if kind == "fill" {
+            Color::rgb(0.2, 0.3, 0.4).in_mode(doc.mode)
+        } else {
+            Color { mode: doc.mode, c: if doc.mode == ColorMode::Cmyk { [0.7, 0.2, 0.1, 0.15] } else { [0.55, 0.9, 0.15, 0.0] }, alpha: 0.65 }
+        };
+        let fill = Fill::Solid(native);
         let mut layer = Layer::new("Solid", LayerContent::Fill(fill.clone()));
         if kind.ends_with("cache") {
             let mut cached = Surface::new(doc.pixel_format());
-            let pixels = if kind == "native-solid-cache" {
-                // Mode converts this surface, then invalidates it when its native Fill changes.
-                if doc.mode == ColorMode::Cmyk { vec![0.0, 0.0, 0.0, 0.0, 1.0] } else { vec![1.0, 0.5, 0.5, 1.0] }
-            } else if doc.mode == ColorMode::Cmyk {
-                vec![0.2, 0.6, 0.3, 0.1, 0.3]
-            } else {
-                vec![0.4, 0.5, 0.6, 0.3]
-            };
+            // Mode converts this surface, then invalidates it when its native Fill changes.
+            let pixels = if doc.mode == ColorMode::Cmyk { vec![0.0, 0.0, 0.0, 0.0, 1.0] } else { vec![1.0, 0.5, 0.5, 1.0] };
             cached.fill_rect(doc.bounds(), &pixels);
             layer.fill_cache = Some(FillCache { fill, surface: cached });
         }
@@ -60,7 +58,7 @@ fn solid_fills_cached_shapes_and_plain_frames_match_the_actual_mode_command() {
     for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
         for mode in ["cmyk", "lab"] {
             for depth in [8, 16, 32] {
-                for kind in ["fill", "shape", "frame", "native-solid", "native-solid-cache", "foreign-solid-cache"] {
+                for kind in ["fill", "shape", "frame", "native-solid", "native-solid-cache"] {
                     for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
                         for (intent, bpc) in [("relative", true), ("absolute", false)] {
                             let mut s = source(mode, depth, None);
@@ -103,7 +101,8 @@ fn new_style_capture_stays_bounded_to_the_selection_on_a_large_canvas() {
             }
             s.execute("image.mode.grayscale", json!({})).unwrap();
             let expected = capture(&mut s, "brush.defineFromSelection");
-            assert!(actual.iter().zip(expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0));
+            assert_eq!(actual.len(), expected.len(), "{mode}, {kind}");
+            assert!(actual.iter().zip(expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{mode}, {kind}");
         }
     }
 }
