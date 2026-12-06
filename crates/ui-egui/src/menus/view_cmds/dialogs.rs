@@ -338,6 +338,9 @@ pub(super) fn params_for(app: &mut PhotocraftApp, id: &str) -> Option<(Vec<Param
             plain(vec![
                 folder("dir", tl!("Destination"), dir),
                 Param::new("prefix", tl!("File Name Prefix"), ParamKind::text(stem(&name))),
+                // Right of the prefix field in the reference application, with the same label although it controls the
+                // running index; ticked by default (#13941).
+                Param::new("index", tl!("File Name Prefix:"), ParamKind::bool(true)),
                 Param::new("selectedOnly", tl!("Selected Layer Comp Only"), ParamKind::bool(false)),
                 // The reference application's list, PSD chosen when the dialog opens (#13947); scripts still default to png.
                 choice("format", tl!("File Type:"), artboard_formats(), "psd"),
