@@ -1,5 +1,4 @@
-//! The Artboard tool's options bar (#11385): the background for the boards it draws, the size the bar edits and
-//! the gear menu's Auto-nest Layers.
+//! The Artboard tool's options bar (#11385): the background for the boards it draws and the size the bar edits.
 
 use craft::behavior::kurbo::Size;
 use craft::behavior::{EditEvent, EditEvents, GestureId};
@@ -14,7 +13,7 @@ use crate::artboard_tool::bar;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
-fn app_with_depth(depth: u32) -> PhotocraftApp {
+fn app_with_depth(depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 800, "height": 600, "depth": depth})).unwrap();
     app.sync_views();
@@ -24,7 +23,7 @@ fn app_with_depth(depth: u32) -> PhotocraftApp {
     app
 }
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     app_with_depth(8)
 }
 
@@ -261,28 +260,4 @@ fn other_opens_the_color_picker_and_ok_sets_the_option() {
     assert_eq!(app.ui.artboard_tool.background, "black");
     crate::dialogs::testing::confirm(&mut app, id).unwrap();
     assert_eq!((app.ui.artboard_tool.background.as_str(), app.ui.artboard_tool.background_color.as_str()), ("custom", "#123456"));
-}
-
-/// Auto-nest Layers off: a layer dragged with the Move tool onto another board stays where it was.
-#[test]
-fn auto_nest_layers_turns_the_move_tools_nesting_on_and_off() {
-    for (nest, joins) in [(true, true), (false, false)] {
-        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-        app.session.execute("file.new", json!({"width": 300, "height": 100, "background": "transparent"})).unwrap();
-        app.sync_views();
-        app.session.execute("layer.new.layer", json!({})).unwrap();
-        app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
-        app.session.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
-        app.session.execute("select.deselect", json!({})).unwrap();
-        let red = app.session.active().unwrap().active_layer.unwrap();
-        app.session.execute("layer.new.artboardFromLayers", json!({"name": "A"})).unwrap();
-        app.session.execute("layer.artboard.set", json!({"width": 40, "height": 40})).unwrap();
-        let b = LayerId(app.session.execute("layer.new.artboard", json!({"rect": [200, 20, 40, 40], "name": "B"})).unwrap()["layer"].as_u64().unwrap());
-        app.session.execute("layer.select", json!({"layer": red.0})).unwrap();
-        app.ui.tool = Tool::Move;
-        app.ui.artboard_tool.auto_nest = nest;
-        crate::canvas::move_ui::finish(&mut app, 190.0, 10.0);
-        let board = app.session.active().unwrap().doc.artboard_of(red);
-        assert_eq!(board == Some(b), joins, "auto_nest {nest}");
-    }
 }

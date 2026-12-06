@@ -1,4 +1,5 @@
 use super::*;
+use photocraft_engine::actions_cmds::ActionsExt;
 use std::sync::{Arc, Mutex};
 
 #[test]
@@ -174,7 +175,7 @@ fn action_vector_paste_reads_the_current_svg_source() {
     let mut app = PhotocraftApp::new(Session::new(), services);
     app.run("file.new", json!({"width": 24, "height": 20})).unwrap();
     app.session
-        .actions
+        .actions_mut()
         .list
         .push(photocraft_engine::actions_cmds::Action::new("SVG", vec![photocraft_engine::actions_cmds::ActionStep::new("edit.paste", json!({"as": "shape"}))]))
         .unwrap();
@@ -330,7 +331,7 @@ fn newer_unexported_copies_do_not_track_an_older_os_signature() {
                 write_fails.store(true, Ordering::SeqCst);
                 app.session.edit_prefs(|prefs| prefs.general.export_clipboard = !disable_export);
                 app.run(copy_id, serde_json::json!({})).unwrap();
-                let copied = app.session.clipboard.clone().unwrap();
+                let copied = app.session.clipboard.as_ref().cloned().unwrap();
                 assert!(app.clip_unmirrored && !app.clip_external);
                 assert_eq!(app.os_clip_sig, old_signature);
                 assert_eq!(copied.surface.rgba(0, 0), [0.0, 0.0, 1.0, 1.0]);
@@ -394,7 +395,7 @@ fn failed_clipboard_reads_do_not_paste_an_external_or_missing_copy() {
 }
 
 /// An app whose OS clipboard is `os`, counting every read in `reads`.
-fn app_with_os_clipboard(os: &OsClip, reads: &Arc<std::sync::atomic::AtomicUsize>) -> PhotocraftApp {
+fn app_with_os_clipboard(os: &OsClip, reads: &Arc<std::sync::atomic::AtomicUsize>) -> Box<PhotocraftApp> {
     let (b, n) = (os.clone(), reads.clone());
     let get = move || {
         n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -429,8 +430,7 @@ fn external_clipboard_enables_and_centres_paste() {
     assert!(!crate::menus::is_enabled(&plain, "edit.paste"));
 }
 
-/// #368: an image copied in another app opens as a document of its own, from File › New
-/// from Clipboard or from Paste with nothing open.
+/// An image copied in another app opens as its own document through File › New from Clipboard.
 #[test]
 fn os_clipboard_image_becomes_a_new_document() {
     let (os, reads) = (OsClip::default(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
@@ -445,20 +445,21 @@ fn os_clipboard_image_becomes_a_new_document() {
     let items = crate::menus::menu_rows(&app);
     let at = items.iter().position(|i| i.command.id == "file.new").unwrap();
     assert_eq!(items[at + 1].command.id, "file.newFromClipboard");
-    assert!(items[at + 1].enabled && crate::menus::is_enabled(&app, "edit.paste"));
+    assert!(items[at + 1].enabled);
+    assert!(!crate::menus::is_enabled(&app, "edit.paste"));
     assert!(!crate::menus::is_enabled(&app, "edit.pasteSpecial.pasteInPlace"), "Paste in Place needs a document");
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
     // An empty clipboard is a quiet no-op.
     let r = crate::menus::invoke(&mut app, &ctx, "file.newFromClipboard", serde_json::json!({})).unwrap();
     assert_eq!(r["pasted"], serde_json::json!(false));
     assert!(app.session.documents().is_empty() && !app.ui.status_error);
-    // Paste with nothing open makes the document.
+    // New from Clipboard still opens a document with no other document present.
     *os.lock().unwrap() = Some((5, 3, [0u8, 0, 255, 255].repeat(15)));
-    crate::menus::invoke(&mut app, &ctx, "edit.paste", serde_json::json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.newFromClipboard", serde_json::json!({})).unwrap();
     let d = &app.session.active().unwrap().doc;
     assert_eq!((d.size.width, d.size.height, d.layers.len()), (5, 3, 1));
     assert_eq!(app.ui.views.len(), 1, "the new document has a view");
-    assert!(app.has_unsaved_work(), "closing after Paste must ask to save");
+    assert!(app.has_unsaved_work(), "closing a clipboard document must ask to save");
     // New from Clipboard with a document open adds another.
     crate::menus::invoke(&mut app, &ctx, "file.newFromClipboard", serde_json::json!({})).unwrap();
     assert_eq!(app.session.documents().len(), 2);
@@ -519,7 +520,7 @@ fn copy_with_the_mask_targeted_copies_the_mask_not_the_pixels() {
     app.ui.mask_target = true;
     let app_ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &app_ctx, "edit.copy", serde_json::json!({})).unwrap();
-    let clip = app.session.clipboard.clone().expect("the mask was copied");
+    let clip = app.session.clipboard.as_ref().cloned().expect("the mask was copied");
     let st = app.session.active().unwrap();
     let (w, h) = (st.doc.size.width as i32, st.doc.size.height as i32);
     assert_eq!(
@@ -600,7 +601,7 @@ type SvgClip = Arc<Mutex<Result<Option<Vec<u8>>, String>>>;
 
 /// An app whose OS clipboard holds the SVG `svg` and the bitmap `image`, exporting nothing
 /// (so an internal copy stays newer than what the OS clipboard holds).
-fn app_with_svg_and_image(svg: &SvgClip, image: &OsClip) -> PhotocraftApp {
+fn app_with_svg_and_image(svg: &SvgClip, image: &OsClip) -> Box<PhotocraftApp> {
     let (s, i) = (svg.clone(), image.clone());
     let services = Services {
         clipboard_get_svg: Some(Box::new(move || s.lock().unwrap().clone())),

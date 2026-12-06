@@ -333,7 +333,7 @@ id = "P23"
 title = "Warp / Puppet / Perspective preview at 4K"
 issue = 210
 target = "≤ 16 ms per frame, commit in the background"
-not_measurable = "the previews run inside the UI tools; no headless frame harness, no background commit"
+not_measurable = "the previews run inside the UI tools; no headless frame harness (the commits are P116-P118)"
 
 [[scenario]]
 id = "P24"
@@ -901,3 +901,149 @@ row = "Free Transform drag update, 2 layers on 24 MP: scale through mip levels"
 metric = "max"
 budget_ms = 16
 enforce = true  # #11103: max 43.2 ms before (a mip level built in the frame), 0.09 ms after (2026-11-11)
+
+# ---- #15465: Pen cursor after the shared framework migration ----------------------------------
+
+[[bench]]
+name = "pen_cursor_bench"
+package = "photocraft-ui-egui"
+quick_args = ["--quick"]
+note = "Pen hover through the shared canvas host at 125% pixel density: native image generation and reuse, plus painted fallback; CPU frame without OS cursor upload or GPU presentation"
+
+[[scenario]]
+id = "P92"
+title = "Pen native cursor generation at 125% pixel density"
+issue = 15465
+bench = "pen_cursor_bench"
+row = "Pen native cursor, cold"
+budget_ms = 2.0
+enforce = false  # advisory until measured on the nightly runner
+
+[[scenario]]
+id = "P93"
+title = "Pen native cursor movement at 125% pixel density"
+issue = 15465
+bench = "pen_cursor_bench"
+row = "Pen native cursor, warm"
+budget_ms = 0.25
+enforce = false  # advisory until measured on the nightly runner
+
+[[scenario]]
+id = "P94"
+title = "Pen painted cursor movement at 125% pixel density"
+issue = 15465
+bench = "pen_cursor_bench"
+row = "Pen painted cursor"
+budget_ms = 0.25
+enforce = false  # advisory until measured on the nightly runner
+
+# ---- #9330: CPU compositor parity (track only) ------------------------------------------------
+#
+# The new rows check they hit the path they claim: the dab touches a styled layer and redraws
+# under 5 % of the canvas; the CPU-canvas app frame is a damage refresh under a quarter of the
+# canvas.
+
+[[scenario]]
+id = "P108"
+title = "Move tool drag frame of a layer with layer styles, CPU compositor"
+issue = 9330
+bench = "perf_scenarios_cpu"
+row = "move tool drag frame, styled layer"
+enforce = false  # tracked only
+
+[[scenario]]
+id = "P109"
+title = "Move tool drag frame of a full-canvas layer with a drop shadow, CPU compositor"
+issue = 9330
+bench = "perf_scenarios_cpu"
+row = "move tool drag frame, full-canvas layer with drop shadow"
+enforce = false  # tracked only
+
+[[scenario]]
+id = "P110"
+title = "Brush dab 60 px on a layer with layer styles"
+issue = 9330
+bench = "perf_scenarios"
+row = "brush dab 60 px on a styled layer + refresh"
+enforce = false  # tracked only: GPU twin of P111
+
+[[scenario]]
+id = "P111"
+title = "Brush dab 60 px on a layer with layer styles, CPU compositor"
+issue = 9330
+bench = "perf_scenarios_cpu"
+row = "brush dab 60 px on a styled layer + refresh"
+enforce = false  # tracked only
+
+[[scenario]]
+id = "P112"
+title = "App frame: move a layer with layer styles on the CPU canvas, 20 MP"
+issue = 9330
+bench = "perf_scenarios"
+row = "app frame after moving a styled layer (CPU canvas)"
+enforce = false  # tracked only
+
+# ---- #9332: moving and pasting a photo layer (track only) -------------------------------------
+#
+# A layer copied from a 36 MP photo, so every tile is its own: P14 and the full-canvas drag rows
+# move solid fills, which `Surface::translated` shares as one tile. Each row checks its path: the
+# layer's tiles are at least 90 % distinct, the document has two layers, the drag stays under the
+# live-copy limit, and the paste lands in the layer mask.
+
+[[scenario]]
+id = "P113"
+title = "Move a 36 MP photo layer + refresh"
+issue = 9332
+bench = "perf_scenarios"
+row = "move photo layer 36 MP + refresh"
+budget_ms = 80
+enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P114"
+title = "Simulated live-move copy + canvas refresh, 36 MP photo layer (not UI drag latency)"
+issue = 9332
+bench = "perf_scenarios"
+row = "simulated live-move copy + canvas refresh, 36 MP photo layer"
+budget_ms = 16
+enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P115"
+title = "Paste a 36 MP photo into a layer mask + refresh"
+issue = 9332
+bench = "perf_scenarios"
+row = "paste 36 MP into a layer mask + refresh"
+enforce = false  # new; no baseline yet
+
+# ---- #210: Liquify, Puppet Warp and Perspective Warp commits off the UI thread -----------------
+
+[[scenario]]
+id = "P116"
+title = "Commit Liquify on 24 MP (longest UI-thread step)"
+issue = 210
+bench = "perf_scenarios"
+row = "Liquify commit 24 MP: longest UI-thread step"
+metric = "max"
+budget_ms = 100
+enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P117"
+title = "Commit Puppet Warp on 24 MP (longest UI-thread step)"
+issue = 210
+bench = "perf_scenarios"
+row = "Puppet Warp commit 24 MP: longest UI-thread step"
+metric = "max"
+budget_ms = 100
+enforce = false  # new; no baseline yet
+
+[[scenario]]
+id = "P118"
+title = "Commit Perspective Warp on 24 MP (longest UI-thread step)"
+issue = 210
+bench = "perf_scenarios"
+row = "Perspective Warp commit 24 MP: longest UI-thread step"
+metric = "max"
+budget_ms = 100
+enforce = false  # new; no baseline yet

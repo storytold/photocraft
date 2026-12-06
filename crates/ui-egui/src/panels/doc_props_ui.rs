@@ -2,16 +2,17 @@
 //! selected. Canvas size and orientation, resolution, colour mode and bit depth, and the
 //! Rulers & Grids and Guides controls. Every edit dispatches an engine or view command, so the panel stays thin.
 
-use craft::behavior::Mixed;
+use craft::behavior::{IconId, Mixed};
 use craft::keymap::CommandRef;
-use craft::ui::buttons::{Button, ToggleButton};
-use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
-use craft::ui::display::Text;
-use craft::ui::form::Field;
+use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::ui::contract::{Bind, Entry, Gap, GlyphLabel, LabelKind, LabelScheme, Props as _, Show, ShowContainer, SideLabel, Sizing};
+use craft::ui::display::{Shade, Text};
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{LengthUnits, UnitKind};
 use craft::ui::sections::Section;
-use craft::ui::text::{LinkedFields, NumberField};
+use craft::ui::text::{LinkedFields, LinkedLayout, NumberField};
 use photocraft_doc::{ColorMode, Document, Layer, LayerId, SampleType};
 use serde_json::{Value, json};
 
@@ -98,56 +99,94 @@ fn canvas_section(ui: &mut egui::Ui, run: &mut Vec<(String, Value)>, f: &Facts, 
     // The fields keep pixels and show the ruler unit, so showing commits nothing (#5661).
     let lengths = LengthUnits::new(UnitKind::Pixels, kind, f.ppi);
     let shown = extent.map(|px| Mixed::Same(Some(px)));
-    let out =
-        LinkedFields::new(tl!("Canvas Size"), Bind::given(shown), Bind::kept()).captions([tl!("W"), tl!("H")]).lengths(lengths).range(1.0..=MAX_SIDE).show(ui);
-    if let Some(parts) = out.edit.events.committed() {
-        let pixels = |i: usize| match &parts[i] {
-            Mixed::Same(Some(v)) => Some(v.round().clamp(1.0, MAX_SIDE)),
-            _ => None,
-        };
-        if let (Some(w), Some(h)) = (pixels(0), pixels(1))
-            && (w, h) != (extent[0], extent[1])
-        {
-            run.push(canvas_size(w, h));
+    // W and H stacked with their link, the greyed X and Y in the second column, each half the row.
+    Row::new().fill_width().show(ui, |ui, _| {
+        let out = LinkedFields::new(tl!("Canvas Size"), Bind::given(shown), Bind::kept())
+            .captions([tl!("W"), tl!("H")])
+            .layout(LinkedLayout::Column)
+            // A control keeps its measured width in a row unless it fills; this one takes its half.
+            .sizing(Sizing::FillWidth)
+            .lengths(lengths)
+            .range(1.0..=MAX_SIDE)
+            .show(ui);
+        if let Some(parts) = out.edit.events.committed() {
+            let pixels = |i: usize| match &parts[i] {
+                Mixed::Same(Some(v)) => Some(v.round().clamp(1.0, MAX_SIDE)),
+                _ => None,
+            };
+            if let (Some(w), Some(h)) = (pixels(0), pixels(1))
+                && (w, h) != (extent[0], extent[1])
+            {
+                run.push(canvas_size(w, h));
+            }
         }
-    }
-    // Photoshop greys Canvas X/Y for documents without artboards.
-    for label in [tl!("X"), tl!("Y")] {
-        NumberField::length(label, Bind::given(Some(0.0)), lengths).read_only(true).show(ui);
-    }
+        // Photoshop greys Canvas X/Y for documents without artboards.
+        Stack::new().fill_width().show(ui, |ui, _| {
+            for label in [tl!("X"), tl!("Y")] {
+                let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(label)));
+                Field::new(label).side(side).show(ui, |ui, _| {
+                    NumberField::length(label, Bind::given(Some(0.0)), lengths).read_only(true).show(ui);
+                });
+            }
+        });
+    });
     let portrait = f.height > f.width;
     let square = f.width == f.height;
-    ui.horizontal(|ui| {
-        let to_portrait = ToggleButton::new(tl!("Portrait"), Bind::given(portrait)).show(ui);
+    Row::new().show(ui, |ui, _| {
+        let to_portrait =
+            ToggleButton::new(tl!("Portrait"), Bind::given(portrait)).icon(IconId::new("orientation_portrait")).icon_only().tooltip(tl!("Portrait")).show(ui);
         if to_portrait.events.committed() == Some(&true) && !portrait && !square {
             run.push(canvas_size(extent[1], extent[0]));
         }
-        let to_landscape = ToggleButton::new(tl!("Landscape"), Bind::given(!portrait)).show(ui);
+        let to_landscape = ToggleButton::new(tl!("Landscape"), Bind::given(!portrait))
+            .icon(IconId::new("orientation_landscape"))
+            .icon_only()
+            .tooltip(tl!("Landscape"))
+            .show(ui);
         if to_landscape.events.committed() == Some(&true) && portrait {
             run.push(canvas_size(extent[1], extent[0]));
         }
     });
-    let resolution = crate::i18n::fmt(tl!("{dpi} pixels/inch"), &[("dpi", &f.dpi_text)]);
-    Field::new(tl!("Resolution")).value(resolution.clone()).show(ui, |ui, _| {
-        Text::new(resolution.clone()).show(ui);
-    });
+    // A fact, not a control: one muted line.
+    let resolution = crate::i18n::fmt(tl!("Resolution: {dpi} pixels/inch"), &[("dpi", &f.dpi_text)]);
+    Text::new(resolution).shade(Shade::Muted).show(ui);
     let modes: Vec<Entry<ColorMode>> = MODES.iter().map(|(m, label, _)| Entry::new(*m, *label)).collect();
-    let picked = Select::new(tl!("Color Mode"), Bind::given(f.mode), &modes).show(ui);
-    if let Some(m) = picked.events.committed().cloned()
+    // "Mode" shows in the label column; the name says which mode, so it doesn't repeat the options bar's blend Mode.
+    let picked = Field::new(tl!("Color Mode"))
+        .side(SideLabel::new().kind(LabelKind::Short(tl!("Mode").into())))
+        .show(ui, |ui, _| Select::new(tl!("Color Mode"), Bind::given(f.mode), &modes).show(ui).events)
+        .inner
+        .unwrap_or_default();
+    if let Some(m) = picked.committed().cloned()
         && let Some((_, _, id)) = MODES.iter().find(|(x, _, _)| *x == m)
     {
         run.push(((*id).to_string(), Value::Null));
     }
     let depths: Vec<Entry<SampleType>> = DEPTHS.iter().map(|(d, label, _)| Entry::new(*d, *label)).collect();
-    let picked = Select::new(tl!("Depth"), Bind::given(f.depth), &depths).show(ui);
-    if let Some(d) = picked.events.committed().cloned()
+    // The depth continues the Mode row: no label of its own, but it keeps the control column.
+    let picked = Field::new(tl!("Depth"))
+        .side(SideLabel::new().kind(LabelKind::Hidden))
+        .show(ui, |ui, _| Select::new(tl!("Depth"), Bind::given(f.depth), &depths).show(ui).events)
+        .inner
+        .unwrap_or_default();
+    if let Some(d) = picked.committed().cloned()
         && let Some((_, _, id)) = DEPTHS.iter().find(|(x, _, _)| *x == d)
     {
         run.push(((*id).to_string(), Value::Null));
     }
     // The canvas fill is only editable for documents without a Background layer.
     let fills = [Entry::new(0u8, tl!("Background Color"))];
-    Select::new(tl!("Fill"), Bind::given(0u8), &fills).enabled(!f.has_background).show(ui);
+    Field::new(tl!("Fill")).enabled(!f.has_background).show(ui, |ui, _| {
+        Select::new(tl!("Fill"), Bind::given(0u8), &fills).enabled(!f.has_background).show(ui);
+    });
+}
+
+/// A group of icon toggles for view commands, each named and enabled by its command. An icon-only button's
+/// tooltip is the caller's, so each one shows its menu label (`menu_catalog.rs`) on hover.
+fn command_toggles(ui: &mut egui::Ui, toggles: &[(&'static str, &'static str, &'static str)]) {
+    for &(id, icon, label) in toggles {
+        ToggleButton::command(CommandRef::new(id)).icon(IconId::new(icon)).icon_only().tooltip(label).show(ui);
+    }
 }
 
 /// The Properties panel for the document itself (no layer selected): the Canvas section (size,
@@ -166,27 +205,27 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ruler = app.session.prefs().units_and_rulers.rulers.name().to_string();
     let kind = ruler_kind(&ruler);
     let mut run: Vec<(String, Value)> = Vec::new();
-    Section::new(tl!("Canvas")).show(ui, |ui, _| canvas_section(ui, &mut run, &facts, kind));
+    Section::new(tl!("Canvas")).show(ui, |ui, _| {
+        FieldGroup::new(tl!("Canvas")).labels(LabelScheme::Inspector).gap(Gap::Item).show(ui, |ui, _| canvas_section(ui, &mut run, &facts, kind));
+    });
     Section::new(tl!("Rulers & Grids")).show(ui, |ui, _| {
-        ui.horizontal(|ui| {
-            for id in ["view.rulers", "view.show.grid", "view.show.pixelGrid"] {
-                ToggleButton::command(CommandRef::new(id)).show(ui);
+        let units: Vec<Entry<String>> = UNITS.iter().map(|(k, label)| Entry::new((*k).to_string(), *label)).collect();
+        Row::new().fill_width().show(ui, |ui, _| {
+            command_toggles(
+                ui,
+                &[("view.rulers", "ruler", tl!("Rulers")), ("view.show.grid", "grid", tl!("Grid")), ("view.show.pixelGrid", "grid_small", tl!("Pixel Grid"))],
+            );
+            let picked = Select::new(tl!("Units"), Bind::given(ruler.clone()), &units).show(ui);
+            if let Some(unit) = picked.events.committed().cloned() {
+                run.push(("prefs.set".into(), json!({"path": "unitsAndRulers.rulers", "value": unit})));
             }
         });
-        let units: Vec<Entry<String>> = UNITS.iter().map(|(k, label)| Entry::new((*k).to_string(), *label)).collect();
-        let picked = Select::new(tl!("Units"), Bind::given(ruler.clone()), &units).show(ui);
-        if let Some(unit) = picked.events.committed().cloned() {
-            run.push(("prefs.set".into(), json!({"path": "unitsAndRulers.rulers", "value": unit})));
-        }
     });
     Section::new(tl!("Guides")).show(ui, |ui, _| {
-        ui.horizontal(|ui| {
-            for id in ["view.show.guides", "view.lockGuides"] {
-                ToggleButton::command(CommandRef::new(id)).show(ui);
-            }
-            for id in ["view.newGuide", "view.clearGuides"] {
-                Button::command(CommandRef::new(id)).show(ui);
-            }
+        Row::new().show(ui, |ui, _| {
+            command_toggles(ui, &[("view.show.guides", "layout_grid", tl!("Guides")), ("view.lockGuides", "lock", tl!("Lock Guides"))]);
+            IconButton::command(IconId::new("plus"), CommandRef::new("view.newGuide")).tooltip(tl!("New Guide…")).show(ui);
+            IconButton::command(IconId::new("trash"), CommandRef::new("view.clearGuides")).tooltip(tl!("Clear Guides")).show(ui);
         });
     });
     let ctx = ui.ctx().clone();
@@ -203,6 +242,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 mod tests {
     use super::*;
     use egui::vec2;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
     /// #5661: a 1 x 1 px document at 300 ppi is 0.0033 in wide. With the rulers in inches the
     /// Width/Height fields clamped that to 0.01 in (3 px) and resized the document unasked.
@@ -216,12 +256,61 @@ mod tests {
         let mut h = Harness::builder()
             .with_context(app.ctx().clone())
             .with_size(vec2(320.0, 600.0))
-            .build_ui_state(|ui, app: &mut PhotocraftApp| properties(app, ui), app);
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| properties(app, ui), app);
         PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
         h.run_steps(3);
         let st = h.state().session.active().unwrap();
         assert_eq!((st.doc.size.width, st.doc.size.height), (1, 1));
         assert_eq!(st.history.entries().len(), undo, "no history step");
+    }
+
+    fn harness(width: f32) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 580, "height": 175, "resolution": 72, "background": "white"})).unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_context(app.ctx().clone())
+            .with_size(vec2(width, 700.0))
+            .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| properties(app, ui), app);
+        PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+        h.run_steps(4);
+        h
+    }
+
+    /// #20811: the Canvas rows share one control column and fill the row: Mode, the bit depth and
+    /// Fill line up on both edges after the label column, and the second column (X, Y) ends where they end.
+    #[test]
+    fn canvas_rows_share_the_control_column_and_fill_the_row() {
+        use egui::accesskit::Role;
+        let h = harness(300.0);
+        let mode = h.get_by_role_and_label(Role::ComboBox, "Color Mode").rect();
+        let depth = h.get_by_role_and_label(Role::ComboBox, "Depth").rect();
+        let fill = h.get_by_role_and_label(Role::ComboBox, "Fill").rect();
+        for (name, r) in [("Depth", depth), ("Fill", fill)] {
+            assert!((r.left() - mode.left()).abs() < 0.5, "{name} starts at {} but Mode at {}", r.left(), mode.left());
+            assert!((r.right() - mode.right()).abs() < 0.5, "{name} ends at {} but Mode at {}", r.right(), mode.right());
+        }
+        let fact = h.get_by_label("Resolution: 72 pixels/inch").rect();
+        assert!(mode.left() > fact.left(), "Mode starts at the inset ({}), with no label column before it", mode.left());
+        let y = h.get_all_by_label("Y").map(|n| n.rect()).max_by(|a, b| a.right().total_cmp(&b.right())).expect("the Y field");
+        assert!((y.right() - mode.right()).abs() < 0.5, "Y ends at {} but Mode at {}", y.right(), mode.right());
+        // A wider panel widens the rows instead of leaving room after them.
+        let wide = harness(420.0).get_by_role_and_label(Role::ComboBox, "Color Mode").rect();
+        assert!(wide.width() > mode.width(), "Mode stays {} wide in a wider panel", mode.width());
+    }
+
+    /// #20811: orientation, rulers, grids and guides are icon buttons, not text buttons whose width follows their words.
+    #[test]
+    fn panel_buttons_are_icon_buttons() {
+        use egui::accesskit::Role;
+        let h = harness(300.0);
+        let sections = ["Canvas", "Rulers & Grids", "Guides"];
+        let buttons: Vec<_> =
+            h.query_all_by_role(Role::Button).filter(|n| !sections.contains(&n.accesskit_node().label().unwrap_or_default().as_str())).collect();
+        assert!(buttons.len() >= 9, "{} buttons", buttons.len());
+        for b in buttons {
+            let r = b.rect();
+            assert!(r.width() <= r.height() + 1.0, "{:?} is {} wide: a text button, not an icon", b.accesskit_node().label(), r.width());
+        }
     }
 
     #[test]

@@ -52,7 +52,8 @@ restarts or moves to another port.
 - **`--bridge` (or `PHOTOCRAFT_CONTROL_PORT`):** a `photocraft --control` app, as before.
 
 A session that went headless stays headless until the MCP client restarts it, so documents don't
-move under the agent. In the Flatpak the connection needs
+move under the agent. Save any headless work you want to keep before restarting the session.
+In the Flatpak the connection needs
 `flatpak override --user --share=network ai.storyteller.photocraft`.
 
 When `mcp` starts the app, macOS goes through LaunchServices (`open -a`) and Windows through
@@ -171,17 +172,20 @@ flags on `photocraft-cli mcp --bridge` are rejected. Explicit `--control-token` 
 `--control-token-file` flags require `--bridge` (or `PHOTOCRAFT_CONTROL_PORT`) and are mutually
 exclusive. Bridge credentials can also come from `PHOTOCRAFT_CONTROL_TOKEN` or `PHOTOCRAFT_CONTROL_TOKEN_FILE`.
 
-MCP and `serve` launch options (all but `--help`/`-h`) take one non-empty value each and cannot
-be repeated. Missing values, stray positional arguments and options for the wrong mode are
+MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu` and `--help`/`-h` take no
+value. Value options take one non-empty value each; `--automation-read-root` may repeat to
+add ordered read directories, while other launch options cannot be repeated. Missing values, stray positional arguments and options for the wrong mode are
 usage errors (exit 2), reported on stderr before the server starts; stdout stays available for
 protocol messages. For `serve`, explicit credential flags require `--port` (or
 `PHOTOCRAFT_CONTROL_PORT`); stdio needs no control token.
 
 ## Tools and resources
 
-- `command_list`: discover engine ids, parameter docs and current enabled state; accepts
-  `filter` and `enabled_only`. Returns a bare JSON array of
-  `{id, label, menu, shortcut, params, enabled, disabledReason, needsDocument}` objects (see
+- `command_list`: start with `{"compact": true}` for `{id, label, enabled}` rows, then
+  request `{"id": "layer.new.layer"}` for one full row with its parameter docs and disabled
+  reason. Every mode returns a bare JSON array. An exact id with no match returns `[]`.
+  The default still returns `{id, label, menu, shortcut, params, enabled, disabledReason,
+  needsDocument}` rows. `filter` and `enabled_only` work with either row format (see
   [Command list replies](control-protocol.md#command-list-replies)).
 - `command_run`: `id`, optional `params` and `wait`. Command parameters remain engine-defined.
 - `command_batch`: ordered `steps`, optional `stop_on_error` (default true); stops at the first

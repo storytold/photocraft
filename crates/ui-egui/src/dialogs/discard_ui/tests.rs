@@ -5,13 +5,13 @@ use craft::ui::dialog::DialogId;
 use egui::Key;
 use std::sync::Arc;
 
-fn app_with_docs(n: usize) -> PhotocraftApp {
+fn app_with_docs(n: usize) -> Box<PhotocraftApp> {
     app_with_docs_over(n, None)
 }
 
 /// `n` new documents in an app whose host serves `files`: the host takes them when the app is made, so a
 /// later `services.files` assignment would not reach the pickers.
-fn app_with_docs_over(n: usize, files: Option<Arc<dyn Files>>) -> PhotocraftApp {
+fn app_with_docs_over(n: usize, files: Option<Arc<dyn Files>>) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files, ..Default::default() });
     for _ in 0..n {
         app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
@@ -192,11 +192,11 @@ fn exit_is_held_back_until_confirmed() {
     assert!(app.allow_close);
 }
 
-type Prompted = egui_kittest::Harness<'static, PhotocraftApp>;
+type Prompted = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
 /// The unsaved-changes prompt for `command` over `app`'s dirty documents, as `os` draws it (with
 /// the file dialogs answered at the end of each frame, as the app does).
-fn prompt_for(app: PhotocraftApp, command: &str, os: craft::host::target::Os) -> Prompted {
+fn prompt_for(app: Box<PhotocraftApp>, command: &str, os: craft::host::target::Os) -> Prompted {
     let mut h = egui_kittest::Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(800.0, 600.0)).build_ui_state(
         |ui, app| {
             // As `ui_frame` starts: a pass carrying injected input acts for the automation client.
@@ -228,7 +228,7 @@ fn docs_left(h: &Prompted) -> Option<usize> {
 
 /// Whether the question is on the dialog host.
 fn question_open(h: &Prompted) -> bool {
-    h.state().framework.dialogs.is_open::<UnsavedChangesDialog>()
+    h.state().framework.dialogs.is_open::<HostedUnsavedChangesDialog>()
 }
 
 /// The open question's host id.
@@ -268,6 +268,28 @@ fn control(h: &mut Prompted, method: &str, params: Value) -> Value {
 fn listed_id(h: &mut Prompted) -> Value {
     let listed = control(h, "ui.inspect", json!({}))["result"]["dialogs"].clone();
     listed.as_array().and_then(|dialogs| dialogs.last()).map(|d| d["id"].clone()).expect("ui.inspect lists the question")
+}
+
+#[test]
+fn unsaved_changes_buttons_name_the_actions() {
+    use craft::host::target::Os;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    for os in [Os::Linux, Os::Windows] {
+        for command in ["file.close", "file.closeAll", EXIT] {
+            let mut app = app_with_docs(2);
+            make_dirty(&mut app, 0);
+            make_dirty(&mut app, 1);
+            let h = prompt_for(app, command, os);
+            for label in ["Save", "Don't Save", "Cancel"] {
+                assert!(h.query_by_role_and_label(Role::Button, label).is_some(), "{os:?} {command}: missing {label}");
+            }
+            for label in ["Yes", "No"] {
+                assert!(h.query_by_role_and_label(Role::Button, label).is_none(), "{os:?} {command}: still shows {label}");
+            }
+        }
+    }
 }
 
 /// "Apply to All" (a checkbox, as in Photoshop) gives the answer to every document still to ask about.
@@ -601,7 +623,7 @@ fn saving_from_the_prompt_closes_after_an_unconfirmed_write() {
     assert!(h.state().session.documents().is_empty(), "closed after one write");
 }
 
-/// Synthetic input pressing the prompt's Save key (Y) reaches the hosted question and is judged
+/// Synthetic input pressing the prompt's Save key (S) reaches the hosted question and is judged
 /// as `file.save`: a policy that refuses it writes nothing, keeps the prompt and the document,
 /// and reports the refusal in the status bar.
 #[test]
@@ -620,10 +642,10 @@ fn a_synthetic_save_press_on_the_hosted_prompt_is_refused_and_reported() {
     app.services.automation_command =
         Some(Box::new(|id: &str, _: &Value| if id == "file.save" { Err(format!("automation command `{id}` is disabled")) } else { Ok(()) }));
     let mut h = prompt_for(app, "file.close", craft::host::target::Os::Windows);
-    // Y as synthetic input: the window host injects it, and the passes carrying it act for the
+    // S as synthetic input: the window host injects it, and the passes carrying it act for the
     // automation client.
     let ctx = h.ctx.clone();
-    let (req, _rx) = crate::control::ControlRequest::new("ui.key", serde_json::json!({"key": "Y"}));
+    let (req, _rx) = crate::control::ControlRequest::new("ui.key", serde_json::json!({"key": "S"}));
     assert!(matches!(crate::control::handle(h.state_mut(), &ctx, &req), crate::control::Reply::AfterInput));
     h.run_steps(4);
     assert!(written.borrow().is_empty(), "nothing is written: {:?}", written.borrow());

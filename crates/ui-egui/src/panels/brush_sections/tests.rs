@@ -9,7 +9,7 @@ use egui_kittest::{
 
 /// What a trial draws: the app (preset library, open curves), the working brush and the active tool.
 struct State {
-    app: PhotocraftApp,
+    app: Box<PhotocraftApp>,
     brush: BrushSettings,
     tool: Tool,
 }
@@ -71,22 +71,26 @@ fn transfer_mixer_brush() -> BrushSettings {
     b
 }
 
-/// #3825: Mixer-only blocks follow the tool, including sliders, minimums and Fade steps; changing the tool changes
-/// only availability.
+/// #3825 and #17769: Transfer blocks follow the tool, including sliders, minimums and Fade steps.
 #[test]
-fn transfer_mixer_controls_follow_the_tool() {
+fn transfer_controls_follow_the_tool() {
     let mut h = harness(6, transfer_mixer_brush(), Tool::Brush);
     let before = h.state().brush.clone();
     for tool in Tool::ALL {
         h.state_mut().tool = tool;
         h.run_steps(2);
-        for (mixer_only, values) in [(false, [13.0, 17.0, 119.0, 27.0, 29.0, 229.0]), (true, [41.0, 43.0, 339.0, 63.0, 67.0, 449.0])] {
+        let blocks = [
+            (false, [13.0, 17.0, 119.0]),
+            (tool == Tool::Pencil, [27.0, 29.0, 229.0]),
+            (tool != Tool::MixerBrush, [41.0, 43.0, 339.0]),
+            (tool != Tool::MixerBrush, [63.0, 67.0, 449.0]),
+        ];
+        for (index, (disabled, values)) in blocks.into_iter().enumerate() {
             for value in values {
-                assert_eq!(spin(&h, value).accesskit_node().is_disabled(), mixer_only && tool != Tool::MixerBrush, "{tool:?}, {value}");
+                assert_eq!(spin(&h, value).accesskit_node().is_disabled(), disabled, "{tool:?}, {value}");
             }
-        }
-        for (index, node) in h.query_all_by_role(Role::ComboBox).enumerate() {
-            assert_eq!(node.accesskit_node().is_disabled(), index >= 2 && tool != Tool::MixerBrush, "{tool:?}: controller {index}");
+            let control = h.query_all_by_role(Role::ComboBox).nth(index).expect("each Transfer block has a Control");
+            assert_eq!(control.accesskit_node().is_disabled(), disabled, "{tool:?}: controller {index}");
         }
         assert_eq!(h.state().brush, before, "changing tool context only changes availability");
     }
@@ -190,3 +194,6 @@ fn percent_fields_store_whole_percents_as_fractions_in_range() {
         }
     }
 }
+
+#[path = "../brush_transfer_pencil_flow_tests.rs"]
+mod brush_transfer_pencil_flow_tests;

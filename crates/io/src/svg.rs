@@ -10,7 +10,6 @@
 //! stops and direction in the layer's own gradient fill, with a warning that the exact geometry
 //! is not kept.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use craft_svg::tree::draw::{self, tiny_skia};
@@ -24,6 +23,9 @@ use photocraft_geom::{Point, Rect, Size};
 use photocraft_raster::Surface;
 
 use crate::{ImportResult, IoError};
+
+#[cfg(test)]
+mod xml_reuse_tests;
 
 /// Hard caps on the memory resvg needs to draw a subtree, checked before it draws: craft-svg's
 /// `tree::draw`, within this crate's peak pixel budget.
@@ -300,18 +302,25 @@ fn fallback_face(c: char, used: &[usvg::fontdb::ID], db: &usvg::fontdb::Database
         .map(|f| f.id)
 }
 
-/// usvg's font choice, with the chosen faces read from memory ([`in_memory`]).
-fn font_resolver() -> usvg::FontResolver<'static> {
+/// Load the same fonts for top-level and embedded text. usvg requests them only
+/// when it shapes text, including text hidden inside an encoded image URL.
+fn font_resolver(loaded: &OnceLock<Arc<usvg::fontdb::Database>>, load: fn() -> Arc<usvg::fontdb::Database>) -> usvg::FontResolver<'_> {
+    let mut resolver = usvg::FontResolver::default();
+    let select = resolver.select_font;
+    resolver.select_font = Box::new(move |font, db| {
+        if db.faces().next().is_none() {
+            *db = Arc::clone(loaded.get_or_init(load));
+        }
+        let id = select(font, db)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let id = in_memory(id, db);
+        Some(id)
+    });
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let select = usvg::FontResolver::default_font_selector();
-        usvg::FontResolver {
-            select_font: Box::new(move |font, db| select(font, db).map(|id| in_memory(id, db))),
-            select_fallback: Box::new(|c, used, db| fallback_face(c, used, db).map(|id| in_memory(id, db))),
-        }
+        resolver.select_fallback = Box::new(|c, used, db| fallback_face(c, used, db).map(|id| in_memory(id, db)));
     }
-    #[cfg(target_arch = "wasm32")]
-    usvg::FontResolver::default()
+    resolver
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -361,17 +370,17 @@ impl From<ParseFailure> for IoError {
 
 /// Native parsing always reuses the complete-operation worker, including private probes.
 /// WASM has no worker stack, so shared outer/embedded XML depth is guarded inline.
-fn parse_at_depth<T: Send>(depth: usize, isolated: bool, parse: impl FnOnce(bool) -> Result<T, IoError> + Send) -> Result<T, ParseFailure> {
+fn parse_at_depth<T: Send>(depth: usize, parse: impl FnOnce() -> Result<T, IoError> + Send) -> Result<T, ParseFailure> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (depth, isolated);
+        let _ = depth;
         // The nested Result distinguishes a worker failure from a normal parser error.
-        on_svg_stack(|| Ok(parse(true))).map_err(ParseFailure::Isolation)?.map_err(ParseFailure::Decode)
+        on_svg_stack(|| Ok(parse())).map_err(ParseFailure::Isolation)?.map_err(ParseFailure::Decode)
     }
     #[cfg(target_arch = "wasm32")]
     {
-        if isolated || depth <= INLINE_XML_DEPTH {
-            return parse(isolated).map_err(ParseFailure::Decode);
+        if depth <= INLINE_XML_DEPTH {
+            return parse().map_err(ParseFailure::Decode);
         }
         Err(ParseFailure::Isolation(IoError::Svg(format!(
             "SVG parsing deeper than {INLINE_XML_DEPTH} levels requires the native app's isolated parser; simplify the drawing or open it in PhotoCraft desktop"
@@ -379,24 +388,19 @@ fn parse_at_depth<T: Send>(depth: usize, isolated: bool, parse: impl FnOnce(bool
     }
 }
 
-/// Supplies bounded parsing options to direct resolver tests without changing their existing interface.
-#[cfg(test)]
-fn options(fontdb: Arc<usvg::fontdb::Database>, depth_left: usize) -> usvg::Options<'static> {
-    options_with_isolation(fontdb, depth_left, false, Arc::new(craft_svg::tree::ImageResolver::new(tree_limits(depth_left, MAX_RASTER_PIXELS))))
-}
-
-/// Parse options for an untrusted drawing. `<image href>` resolves only `data:` URLs: a file path
-/// or relative href is never read, so opening an SVG cannot pull local files (`/etc/...`,
-/// `~/.ssh/...`) into the document. Embedded SVG images get no `<image>` resolution at all
-/// (`usvg` already blanks it for sub-SVGs). An embedded SVG may nest `depth_left` levels: it is
-/// parsed on top of the drawing's own recursion, so the two depths share [`MAX_XML_DEPTH`].
-fn options_with_isolation(
-    fontdb: Arc<usvg::fontdb::Database>,
-    _depth_left: usize,
-    _isolated: bool,
-    image_resolver: Arc<craft_svg::tree::ImageResolver>,
-) -> usvg::Options<'static> {
-    usvg::Options { resources_dir: None, image_href_resolver: image_resolver.resolver(), fontdb, font_resolver: font_resolver(), ..usvg::Options::default() }
+/// Font and resource options for untrusted drawings. The shared validated context
+/// installs its own bounded data-only image resolver during conversion.
+fn parse_checked_svg(
+    text: &str,
+    resolver: &craft_svg::tree::ValidatedImageResolver,
+    load_fonts: fn() -> Arc<usvg::fontdb::Database>,
+) -> Result<(usvg::Tree, bool), IoError> {
+    let checked = craft_svg::tree::preflight(text, &resolver.limits()).map_err(svg_parse_error)?;
+    let loaded = OnceLock::new();
+    let options = usvg::Options { resources_dir: None, font_resolver: font_resolver(&loaded, load_fonts), ..usvg::Options::default() };
+    let tree = resolver.parse_preflight(checked, options).map_err(svg_parse_error)?;
+    let fontless_text = loaded.get().is_some_and(|db| db.faces().next().is_none());
+    Ok((tree, fontless_text))
 }
 
 /// A parsed drawing.
@@ -414,8 +418,8 @@ struct Parsed {
 
 /// Parses a drawing, `.svgz` included. The XML is inflated and checked here, before the parser
 /// sees it: deeper nesting than [`MAX_XML_DEPTH`] is an error, not a stack overflow. The font
-/// database (and its one-off scan of the system fonts) is only loaded when the drawing may
-/// contain text.
+/// database (and its one-off scan of the system fonts) is loaded only when the drawing requests
+/// a text font.
 fn parse(bytes: &[u8]) -> Result<Parsed, IoError> {
     parse_with(bytes, fonts)
 }
@@ -426,10 +430,14 @@ fn tree_limits(depth: usize, raster_pixels: u64) -> craft_svg::tree::Limits {
         // PhotoCraft's stack guard counts open tags; the shared SVG preflight counts every
         // element, including a self-closing leaf. Allow that leaf at the same guarded depth.
         depth: depth.saturating_add(1),
-        // The shared default is intentionally conservative for general consumers. PhotoCraft
-        // already guards XML nesting and reference expansion against its 512-level parser
-        // budget, so pass that same explicit limit through instead of inheriting 256.
-        tree_depth: depth.saturating_add(1),
+        // Expanded references consume parser stack even when the source XML is
+        // shallow. Native parsing owns the larger worker; WASM must keep both
+        // reference expansion and lexical nesting within its inline allowance.
+        tree_depth: {
+            #[cfg(target_arch = "wasm32")]
+            let depth = depth.min(INLINE_XML_DEPTH);
+            depth.saturating_add(1)
+        },
         embedded_bytes: usize::try_from(MAX_BOUNDED_SVG_BYTES).unwrap_or(usize::MAX),
         embedded_depth: MAX_EMBEDDED_SVG_DEPTH,
         embedded_raster_pixels: raster_pixels.min(MAX_RASTER_PIXELS),
@@ -448,23 +456,16 @@ fn parse_with_image_limit(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Databas
     if depth > MAX_XML_DEPTH {
         return Err(IoError::Svg(format!("elements are nested more than {MAX_XML_DEPTH} levels deep")));
     }
-    let has_text = xml.windows(4).any(|w| w == b"text");
-    let fontdb = if has_text { fonts() } else { Arc::new(usvg::fontdb::Database::new()) };
-    let fontless_text = has_text && fontdb.faces().next().is_none();
-    // Parse the already-bounded-and-decoded text with from_str, not from_data: from_data
+    // Convert the already-bounded-and-decoded text through checked XML, never from_data:
     // re-checks the gzip magic and would decompress a second time without our size limit if
     // the inflated content happened to start with a nested gzip stream.
     let text = std::str::from_utf8(&xml).map_err(|_| IoError::Svg("the SVG is not valid UTF-8".into()))?;
-    let image_resolver = Arc::new(craft_svg::tree::ImageResolver::new(tree_limits(MAX_XML_DEPTH, max_image_pixels)));
-    image_resolver.set_document_depth(depth);
-    parse_at_depth(depth, false, |isolated| {
-        image_resolver.check_document(text).map_err(svg_parse_error)?;
-        let opt = options_with_isolation(fontdb, MAX_XML_DEPTH.saturating_sub(depth), isolated, Arc::clone(&image_resolver));
-        let tree = guarded_parse(|| craft_svg::tree::parse_text(text, &tree_limits(MAX_XML_DEPTH, max_image_pixels), &opt))?;
-        let tree = tree.map_err(svg_parse_error)?;
-        // The resolver already rejects each over-budget optional image before decode.
-        // Ordinary Open keeps the usable outer drawing, as before the shared-parser
-        // migration; strict stored previews enforce completeness in their separate path.
+    let limits = tree_limits(MAX_XML_DEPTH, max_image_pixels);
+    let image_resolver = craft_svg::tree::ValidatedImageResolver::new(limits);
+    parse_at_depth(depth, || {
+        let (tree, fontless_text) = guarded_parse(|| parse_checked_svg(text, &image_resolver, fonts))??;
+        // Ordinary Open retains usable artwork and discloses optional omissions.
+        // Strict stored previews enforce completeness in their separate path.
         Ok(Parsed { tree, fontless_text, image_usage: image_resolver.usage() })
     })
     .map_err(IoError::from)
@@ -513,7 +514,7 @@ struct ImageBudget {
     /// stored display preview must draw completely, or it isn't used.
     strict: bool,
     error: Option<String>,
-    resolver: Arc<craft_svg::tree::ImageResolver>,
+    resolver: Arc<craft_svg::tree::ValidatedImageResolver>,
 }
 
 /// Record the first budget or decoding failure seen while usvg resolves images. Resolver
@@ -529,40 +530,28 @@ fn image_error(budget: &Mutex<ImageBudget>, error: impl Into<String>) {
 fn parse_image_bounded_with(
     bytes: &[u8],
     budget: Arc<Mutex<ImageBudget>>,
-    xml_left: usize,
     fonts: fn() -> Arc<usvg::fontdb::Database>,
-    isolated: bool,
+    source_limit: u64,
 ) -> Result<usvg::Tree, IoError> {
     let overrun = |error: IoError| {
         image_error(&budget, error.to_string());
         error
     };
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BOUNDED_SVG_BYTES {
-        return Err(overrun(IoError::Svg("embedded SVG source exceeds the 16 MiB byte limit".into())));
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > source_limit {
+        return Err(overrun(IoError::Svg(format!("SVG source exceeds the {} MiB byte limit", source_limit >> 20))));
     }
-    let xml = inflate_with_limit(bytes, MAX_BOUNDED_SVG_BYTES).map_err(overrun)?;
-    let nesting = nesting_depth(&xml, xml_left)?;
-    if nesting > xml_left {
-        return Err(IoError::Svg(format!("elements are nested more than {xml_left} levels deep")));
+    let xml = inflate_with_limit(bytes, source_limit).map_err(overrun)?;
+    let depth = nesting_depth(&xml, MAX_XML_DEPTH)?;
+    if depth > MAX_XML_DEPTH {
+        return Err(IoError::Svg(format!("elements are nested more than {MAX_XML_DEPTH} levels deep")));
     }
-    let shared_depth = MAX_XML_DEPTH.saturating_sub(xml_left).saturating_add(nesting);
-    budget.lock().unwrap_or_else(PoisonError::into_inner).resolver.set_document_depth(nesting);
-    parse_at_depth(shared_depth, isolated, |isolated| {
-        let has_text = xml.windows(4).any(|w| w == b"text");
-        let fontdb = if has_text { fonts() } else { Arc::new(usvg::fontdb::Database::new()) };
-        if has_text && fontdb.faces().next().is_none() {
-            budget.lock().unwrap_or_else(PoisonError::into_inner).fontless_text = true;
-        }
+    parse_at_depth(depth, || {
         let resolver = Arc::clone(&budget.lock().unwrap_or_else(PoisonError::into_inner).resolver);
         let text = std::str::from_utf8(&xml).map_err(|_| IoError::Svg("the SVG is not valid UTF-8".into()))?;
-        resolver.check_document(text).map_err(svg_parse_error)?;
-        let refusals = Arc::new(SvgRefusals::default());
-        let mut opt = options_with_isolation(fontdb, xml_left, isolated, Arc::clone(&resolver));
-        opt.image_href_resolver = noting_refusals(opt.image_href_resolver, resolver, Arc::clone(&refusals));
-        let limits = tree_limits(xml_left, MAX_RASTER_PIXELS);
-        let tree = guarded_parse(|| craft_svg::tree::parse_text(text, &limits, &opt))?;
-        let tree = tree.map_err(svg_parse_error)?;
+        let (tree, fontless_text) =
+            guarded_parse(|| parse_checked_svg(text, &resolver, fonts)).inspect_err(|error| image_error(&budget, error.to_string()))??;
         let mut counter = budget.lock().unwrap_or_else(PoisonError::into_inner);
+        counter.fontless_text |= fontless_text;
         let usage = counter.resolver.usage();
         counter.pixels = counter.pixels.saturating_sub(usage.raster_pixels);
         counter.xml_bytes = counter.xml_bytes.saturating_sub(u64::try_from(usage.embedded_svg_bytes).unwrap_or(u64::MAX));
@@ -571,8 +560,8 @@ fn parse_image_bounded_with(
         // Resource overruns fail bounded renders; non-strict renders may omit a child
         // whose XML depth exceeds the allowance left by the outer drawing.
         if usage.raster_limit_images > 0 {
-            counter.error.get_or_insert_with(|| "embedded SVG raster images exceed the decoded pixel budget".into());
-        } else if usage.svg_limit_images > 0 && (counter.strict || refusals.over_budget.load(Ordering::Relaxed)) {
+            counter.error.get_or_insert_with(|| "embedded SVG raster images exceed the encoded byte or decoded pixel budget".into());
+        } else if usage.svg_resource_limit_images > 0 || (counter.strict && usage.svg_limit_images > 0) {
             counter.error.get_or_insert_with(|| "embedded SVG images exceed the byte or nesting budget".into());
         } else if counter.strict && (usage.invalid_raster_images > 0 || usage.invalid_svg_images > 0) {
             counter.error.get_or_insert_with(|| "can't parse an embedded SVG image".into());
@@ -596,116 +585,6 @@ fn parse_image_bounded_with(
         }
         ParseFailure::Decode(error) => error,
     })
-}
-
-/// Why craft-svg left embedded SVG images out of one bounded parse. Its usage counts every
-/// refused SVG image together, but an image past [`MAX_EMBEDDED_SVG_DEPTH`] or the byte budget
-/// fails even a non-strict parse, as the bounded path did before craft-svg, while one nested
-/// too deeply in XML or that can't be unpacked (gzip inside gzip, a damaged stream, an unknown
-/// encoding) only leaves itself out.
-#[derive(Default)]
-struct SvgRefusals {
-    /// Embedded SVG images being resolved around the current one.
-    depth: AtomicUsize,
-    /// An image was refused for the chain depth or the byte budget.
-    over_budget: AtomicBool,
-    /// Bytes craft-svg charged images that couldn't be unpacked: it charges such an image
-    /// everything the byte budget had left, and so does a readable image that fits the budget
-    /// only without those charges. Neither is the drawing's content.
-    unread_charges: AtomicUsize,
-    /// Bytes unpacked again to tell those images apart, at most one byte budget per drawing.
-    rechecked: AtomicUsize,
-    /// Source bytes decoded during refusal rechecks, at most one byte budget per drawing.
-    text_rechecked: AtomicUsize,
-}
-
-/// Note in `refusals` what craft-svg will do with an embedded SVG's `data` when its images have
-/// `used` bytes of the budget: it unpacks the data within what is left, accepts it and charges
-/// its text (decoded Latin-1 can be longer), or refuses it and charges everything left. Refused
-/// for size after unreadable images were charged, the data is unpacked once more within the
-/// budget less only the drawing's content; past that, or past what may be unpacked again, the
-/// drawing is over budget.
-fn note_byte_refusal(data: &[u8], used: usize, refusals: &SvgRefusals) {
-    let budget = usize::try_from(MAX_BOUNDED_SVG_BYTES).unwrap_or(usize::MAX);
-    let left = budget.saturating_sub(used);
-    let unread = refusals.unread_charges.load(Ordering::Relaxed);
-    match craft_svg::svgz::text(data, left) {
-        Ok(text) if text.len() > left => refusals.over_budget.store(true, Ordering::Relaxed),
-        Ok(_) => {}
-        Err(craft_svg::svgz::Error::TooLarge(_)) if unread == 0 => refusals.over_budget.store(true, Ordering::Relaxed),
-        Err(craft_svg::svgz::Error::TooLarge(_)) => {
-            let content_left = budget.saturating_sub(used.saturating_sub(unread));
-            // Rechecks may inflate or allocate text for a legacy encoding.
-            let compressed = data.starts_with(&[0x1f, 0x8b]);
-            let limit = if compressed { content_left.min(budget.saturating_sub(refusals.rechecked.load(Ordering::Relaxed))) } else { content_left };
-            // Bound inflation and text-conversion work independently from content size.
-            let (unpacked, too_large) = match craft_svg::svgz::inflate(data, limit) {
-                Ok(xml) => {
-                    // Inflation and text conversion have separate work allowances: a fitting
-                    // Latin-1 document must not spend its UTF-8 size against inflation bytes.
-                    // Charge source bytes before decoding, including invalid encodings. The
-                    // supported encodings expand by at most 2x, so conversion work stays bounded
-                    // even for plain children that do not require inflation.
-                    let text_left = budget.saturating_sub(refusals.text_rechecked.load(Ordering::Relaxed));
-                    let too_large = if xml.len() > text_left {
-                        true
-                    } else {
-                        refusals.text_rechecked.fetch_add(xml.len(), Ordering::Relaxed);
-                        craft_svg::svgz::decode(&xml).is_ok_and(|text| text.len() > content_left)
-                    };
-                    (if compressed { xml.len() } else { 0 }, too_large)
-                }
-                Err(craft_svg::svgz::Error::Nested(len)) => (len, false),
-                Err(craft_svg::svgz::Error::TooLarge(_)) => (if compressed { limit } else { 0 }, true),
-                Err(_) => (limit, false),
-            };
-            refusals.rechecked.fetch_add(unpacked, Ordering::Relaxed);
-            if too_large {
-                refusals.over_budget.store(true, Ordering::Relaxed);
-            } else {
-                refusals.unread_charges.fetch_add(left, Ordering::Relaxed);
-            }
-        }
-        Err(_) => {
-            refusals.unread_charges.fetch_add(left, Ordering::Relaxed);
-        }
-    }
-}
-
-/// `resolve`, also noting in `refusals` why craft-svg is about to refuse each embedded SVG. It
-/// repeats craft-svg's first two checks in their order: the chain depth, then unpacking within
-/// what the byte budget has left (`text/plain` data is an SVG unless it is a raster craft-svg
-/// draws).
-fn noting_refusals(
-    resolve: usvg::ImageHrefResolver<'static>,
-    resolver: Arc<craft_svg::tree::ImageResolver>,
-    refusals: Arc<SvgRefusals>,
-) -> usvg::ImageHrefResolver<'static> {
-    let usvg::ImageHrefResolver { resolve_data, resolve_string } = resolve;
-    usvg::ImageHrefResolver {
-        resolve_data: Box::new(move |mime, data, options| {
-            let raster = matches!(
-                photocraft_codecs::detect(&data),
-                Some(photocraft_codecs::Format::Png | photocraft_codecs::Format::Jpeg | photocraft_codecs::Format::Gif | photocraft_codecs::Format::WebP)
-            );
-            if !(mime == "image/svg+xml" || (mime == "text/plain" && !raster)) {
-                return resolve_data(mime, data, options);
-            }
-            // Once over budget the drawing fails whatever follows, so nothing more is unpacked.
-            if !refusals.over_budget.load(Ordering::Relaxed) {
-                if refusals.depth.load(Ordering::Relaxed) >= MAX_EMBEDDED_SVG_DEPTH {
-                    refusals.over_budget.store(true, Ordering::Relaxed);
-                } else {
-                    note_byte_refusal(&data, resolver.usage().embedded_svg_bytes, &refusals);
-                }
-            }
-            refusals.depth.fetch_add(1, Ordering::Relaxed);
-            let image = resolve_data(mime, data, options);
-            refusals.depth.fetch_sub(1, Ordering::Relaxed);
-            image
-        }),
-        resolve_string,
-    }
 }
 
 /// Used paint/effect resources can decode an image once per use. Ordinary paths, gradients,
@@ -768,10 +647,14 @@ struct ParsedWork {
 /// scratch surfaces its embedded SVG images need at the drawing's own size count against the
 /// same limit.
 fn parse_bounded(bytes: &[u8], max_pixels: u64) -> Result<Parsed, IoError> {
-    let (parsed, chain) = parse_bounded_inner(bytes, max_pixels)?;
-    let area = canvas(&parsed.tree, &mut Vec::new()).size.area();
-    check_scratch_surfaces(area, chain, max_pixels)?;
-    Ok(parsed)
+    parse_bounded_with_source_limit(bytes, max_pixels, MAX_BOUNDED_SVG_BYTES)
+}
+
+fn parse_bounded_with_source_limit(bytes: &[u8], max_pixels: u64, source_limit: u64) -> Result<Parsed, IoError> {
+    let work = parse_bounded_work_with_source_limit(bytes, max_pixels, false, fonts, source_limit)?;
+    let area = canvas(&work.parsed.tree, &mut Vec::new()).size.area();
+    check_scratch_surfaces(area, work.svg_chain, max_pixels)?;
+    Ok(work.parsed)
 }
 
 /// [`parse_bounded`] without the scratch-surface check, also returning the deepest chain of
@@ -798,6 +681,16 @@ fn check_scratch_surfaces(area: u64, chain: u64, max_pixels: u64) -> Result<(), 
 
 /// The decoder's charged pixels, including raster images inside nested SVG images.
 fn parse_bounded_work_with(bytes: &[u8], max_pixels: u64, strict: bool, fonts: fn() -> Arc<usvg::fontdb::Database>) -> Result<ParsedWork, IoError> {
+    parse_bounded_work_with_source_limit(bytes, max_pixels, strict, fonts, MAX_BOUNDED_SVG_BYTES)
+}
+
+fn parse_bounded_work_with_source_limit(
+    bytes: &[u8],
+    max_pixels: u64,
+    strict: bool,
+    fonts: fn() -> Arc<usvg::fontdb::Database>,
+    source_limit: u64,
+) -> Result<ParsedWork, IoError> {
     let budget = Arc::new(Mutex::new(ImageBudget {
         pixels: max_pixels.min(MAX_RASTER_PIXELS),
         xml_bytes: MAX_BOUNDED_SVG_BYTES,
@@ -809,9 +702,9 @@ fn parse_bounded_work_with(bytes: &[u8], max_pixels: u64, strict: bool, fonts: f
         fontless_text: false,
         strict,
         error: None,
-        resolver: Arc::new(craft_svg::tree::ImageResolver::new(tree_limits(MAX_XML_DEPTH, max_pixels.min(MAX_RASTER_PIXELS)))),
+        resolver: Arc::new(craft_svg::tree::ValidatedImageResolver::new(tree_limits(MAX_XML_DEPTH, max_pixels.min(MAX_RASTER_PIXELS)))),
     }));
-    let tree = parse_image_bounded_with(bytes, budget.clone(), MAX_XML_DEPTH, fonts, false)?;
+    let tree = parse_image_bounded_with(bytes, budget.clone(), fonts, source_limit)?;
     let counter = budget.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let decoded = max_pixels.min(MAX_RASTER_PIXELS).saturating_sub(counter.pixels);
     Ok(ParsedWork {
@@ -1050,15 +943,25 @@ pub fn import_svg_bounded_images(name: &str, bytes: &[u8], max_decoded_pixels: u
 }
 
 /// The bounded layered import for callers without an omission-warning channel. Reject missing
-/// embedded images before rendering or caching any layers; keep the same decode and retained-
-/// pixel budgets as [`import_svg_bounded_images`].
+/// embedded images and artwork lost during conversion, with the same decode and retained-pixel
+/// budgets as [`import_svg_bounded_images`]. Skipping an optional shape cache preserves the artwork.
 pub fn import_svg_bounded_images_strict(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
+    import_svg_bounded_images_strict_with_source_limit(name, bytes, max_decoded_pixels, MAX_BOUNDED_SVG_BYTES)
+}
+
+/// For SVGZ recognized by Smart Object source admission. The already inflated
+/// outer XML uses Open's SVGZ allowance. Embedded resources keep their budgets.
+pub(super) fn import_inflated_svgz_bounded_images_strict(name: &str, xml: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
+    import_svg_bounded_images_strict_with_source_limit(name, xml, max_decoded_pixels, MAX_INFLATED_BYTES)
+}
+
+fn import_svg_bounded_images_strict_with_source_limit(name: &str, bytes: &[u8], max_decoded_pixels: u64, source_limit: u64) -> Result<ImportResult, IoError> {
     on_svg_stack(|| {
-        let parsed = parse_bounded(bytes, max_decoded_pixels)?;
+        let parsed = parse_bounded_with_source_limit(bytes, max_decoded_pixels, source_limit)?;
         if omitted_image_count(parsed.image_usage) != 0 {
             return Err(IoError::Svg("embedded images were unreadable or exceeded image limits; cannot import incomplete smart object contents".into()));
         }
-        import_parsed(name, parsed, MAX_GROUP_DEPTH, None, false)
+        import_parsed_with_limits(name, parsed, MAX_GROUP_DEPTH, None, false, MAX_PIXEL_BYTES, OmissionPolicy::Reject)
     })
 }
 
@@ -1102,12 +1005,17 @@ fn import_parsed(
     max_cached_pixels: Option<u64>,
     reject_cache_overflow: bool,
 ) -> Result<ImportResult, IoError> {
-    import_parsed_with_limits(name, parsed, max_group_depth, max_cached_pixels, reject_cache_overflow, MAX_PIXEL_BYTES)
+    import_parsed_with_limits(name, parsed, max_group_depth, max_cached_pixels, reject_cache_overflow, MAX_PIXEL_BYTES, OmissionPolicy::Warn)
 }
 
 #[cfg(test)]
 fn import_parsed_with_budget(name: &str, parsed: Parsed, max_group_depth: usize, pixel_budget: u64) -> Result<ImportResult, IoError> {
-    import_parsed_with_limits(name, parsed, max_group_depth, None, false, pixel_budget)
+    import_parsed_with_limits(name, parsed, max_group_depth, None, false, pixel_budget, OmissionPolicy::Warn)
+}
+
+enum OmissionPolicy {
+    Warn,
+    Reject,
 }
 
 /// Convert a parsed tree into a document. With `max_cached_pixels`, a canvas over the budget is
@@ -1121,6 +1029,7 @@ fn import_parsed_with_limits(
     max_cached_pixels: Option<u64>,
     reject_cache_overflow: bool,
     pixel_budget: u64,
+    omission_policy: OmissionPolicy,
 ) -> Result<ImportResult, IoError> {
     let Parsed { tree, fontless_text, image_usage } = parsed;
     let mut warnings = Vec::new();
@@ -1155,8 +1064,18 @@ fn import_parsed_with_limits(
     let fmt = doc.pixel_format();
     let global = tiny_skia::Transform::from_scale(cv.scale, cv.scale);
     let max_group_depth = (max_group_depth != 0).then_some(max_group_depth.clamp(1, MAX_GROUP_DEPTH));
-    let mut conv =
-        Conv { fmt, canvas: doc.bounds(), global, max_group_depth, warnings, noted: Vec::new(), counts: [0; 4], pixel_budget, retained_pixel_bytes: 0 };
+    let mut conv = Conv {
+        fmt,
+        canvas: doc.bounds(),
+        global,
+        max_group_depth,
+        warnings,
+        noted: Vec::new(),
+        content_omitted: fontless_text,
+        counts: [0; 4],
+        pixel_budget,
+        retained_pixel_bytes: 0,
+    };
     if nodes > MAX_NODES || over_cache_budget {
         if over_cache_budget {
             conv.warnings.push("SVG: combined layer caches exceed the clipboard cache budget; opened as one pixel layer instead of editable shapes".into());
@@ -1169,11 +1088,16 @@ fn import_parsed_with_limits(
             if let Some(Ok(rendered)) = rendered {
                 doc.layers.push(Layer::new("Background", LayerContent::Raster(surface(&rendered, doc.bounds(), fmt))));
             } else {
-                conv.note("raster-panic", "SVG: the drawing could not be rendered".to_string());
+                conv.note_omission("raster-panic", "SVG: the drawing could not be rendered".to_string());
             }
+        } else {
+            conv.content_omitted = true;
         }
     } else {
-        doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform());
+        doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform()).into();
+    }
+    if conv.content_omitted && matches!(omission_policy, OmissionPolicy::Reject) {
+        return Err(IoError::Svg("SVG conversion omitted drawing content; cannot import incomplete smart object contents".into()));
     }
     if doc.layers.is_empty() && !conv.noted.contains(&"raster-panic") {
         conv.warnings.push("SVG: nothing to draw (an empty drawing)".to_string());
@@ -1441,6 +1365,8 @@ struct Conv {
     warnings: Vec<String>,
     /// Features already warned about (one warning each).
     noted: Vec<&'static str>,
+    /// Artwork was lost, independent of diagnostic text or optional shape caches.
+    content_omitted: bool,
     /// Unnamed shapes, groups, images and texts so far, for "Shape 3"-style names.
     counts: [usize; 4],
     /// Remaining budget for retained rasterised surfaces, in actual sample bytes.
@@ -1455,6 +1381,11 @@ impl Conv {
             self.noted.push(what);
             self.warnings.push(msg);
         }
+    }
+
+    fn note_omission(&mut self, what: &'static str, msg: String) {
+        self.content_omitted = true;
+        self.note(what, msg);
     }
 
     /// Check both retained and transient memory before rendering; charge only retained output.
@@ -1569,7 +1500,7 @@ impl Conv {
                 let abs = t.abs_transform().pre_concat(t.flattened().transform());
                 let children = self.convert_children(t.flattened().children(), depth + 1, rec + 1, abs);
                 if children.is_empty() {
-                    self.note("text", "SVG: text needs a font the drawing can use; none matched, so it was dropped".to_string());
+                    self.note_omission("text", "SVG: text needs a font the drawing can use; none matched, so it was dropped".to_string());
                     return;
                 }
                 let name = if t.id().is_empty() {
@@ -1701,6 +1632,7 @@ impl Conv {
             offset: (0.0, 0.0),
             dither: false,
             align: true,
+            interpolation: None,
         };
         match paint {
             usvg::Paint::Color(c) => Fill::Solid(color(*c, opacity)),
@@ -1747,24 +1679,25 @@ impl Conv {
         let pixels = u64::from(w) * u64::from(h);
         // Preflight the pixmap limit first, without charging the shared allowance.
         if pixels > MAX_RASTER_PIXELS {
-            self.note("raster-size", "SVG: an element too large to rasterise was dropped".to_string());
+            self.note_omission("raster-size", "SVG: an element too large to rasterise was dropped".to_string());
             return None;
         }
         // The layer keeps whole tiles over its box, however narrow the box.
         let logical = pixels;
         let pixels = Rect::new(x0, y0, x1, y1).tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2);
         if !self.can_retain_pixels(pixels, logical) {
+            self.content_omitted = true;
             return None;
         }
         let Some(mut pixmap) = pixmap(w, h) else {
-            self.note("raster-alloc", "SVG: a rasterised element could not be allocated".to_string());
+            self.note_omission("raster-alloc", "SVG: a rasterised element could not be allocated".to_string());
             return None;
         };
         let canvas = tiny_skia::Transform::from_row(k, 0.0, 0.0, k, -(x0 as f32), -(y0 as f32));
         let ts = canvas.pre_concat(parent).pre_translate(shift.x(), shift.y());
         // The shared renderer charges this element's scratch buffers on top of already retained layers.
         let Some(rendered) = guarded(|| draw::render_node(node, ts, &mut pixmap, self.retained_pixel_bytes, MAX_PEAK_PIXEL_BYTES)) else {
-            self.note("raster-panic", "SVG: an element that could not be rendered was dropped".to_string());
+            self.note_omission("raster-panic", "SVG: an element that could not be rendered was dropped".to_string());
             return None;
         };
         let rendered = match rendered {
@@ -1785,7 +1718,7 @@ impl Conv {
                 } else {
                     "raster-scratch-limit"
                 };
-                self.note(key, format!("SVG: an element was dropped because it {why}: {}", refusal.message));
+                self.note_omission(key, format!("SVG: an element was dropped because it {why}: {}", refusal.message));
                 return None;
             }
         };

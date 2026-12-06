@@ -2,6 +2,7 @@ use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use photocraft_engine::color_cmds::ColorExt;
 
 use super::*;
 
@@ -9,7 +10,7 @@ const COLOR_LOOKUP: &str = "image.adjustments.colorLookup";
 const LENS_BLUR: &str = "filter.blur.lensBlur";
 const REPLACE_COLOR: &str = "image.adjustments.replaceColor";
 
-fn new_app() -> PhotocraftApp {
+fn new_app() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
 }
 
@@ -66,14 +67,48 @@ fn history(app: &PhotocraftApp) -> usize {
 }
 
 /// The app drawn through `dialogs::run`, as the window shows its dialogs.
-fn harness(app: PhotocraftApp, size: egui::Vec2) -> Harness<'static, PhotocraftApp> {
-    let h = Harness::builder().with_context(app.ctx().clone()).with_size(size).build_ui_state(|ui, app: &mut PhotocraftApp| crate::dialogs::run(app, ui), app);
+fn harness(app: Box<PhotocraftApp>, size: egui::Vec2) -> Harness<'static, Box<PhotocraftApp>> {
+    let h =
+        Harness::builder().with_context(app.ctx().clone()).with_size(size).build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
     h
 }
 
 fn top_dialog(app: &PhotocraftApp) -> DialogId {
     app.framework.dialogs.stack().top().expect("a dialog is open")
+}
+
+#[test]
+fn open_exr_parts_shows_import_warnings_after_confirmation() -> Result<(), String> {
+    use photocraft_codecs::{ChannelLayout, Format, Image, SampleType};
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let image = Image::from_f32(1, 1, ChannelLayout::Rgb, &[0.25, 0.5, 0.75]).map_err(|e| e.to_string())?;
+    let warning = "16-bit float samples are stored as 32-bit float";
+    for (name, depth, warns) in [("half.exr", SampleType::F16, true), ("full.exr", SampleType::F32, false)] {
+        let path = dir.path().join(name);
+        let image = image.convert(ChannelLayout::Rgb, depth);
+        let bytes = photocraft_codecs::encode(&image, Format::OpenExr, &Default::default()).map_err(|e| e.to_string())?;
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+
+        let mut app = new_app();
+        let ctx = app.ctx().clone();
+        let path = path.to_str().ok_or("EXR fixture path is not UTF-8")?;
+        crate::menus::invoke(&mut app, &ctx, "file.openExrParts", json!({"path": path}))?;
+        let id = top_dialog(&app);
+        assert!(try_set(&mut app, id, "path", json!("another.exr")).is_err(), "the selected file is read-only");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (_, params) = crate::control::dialogs::hosted_command(&app, id).ok_or("missing command for EXR Parts dialog")?;
+            assert_eq!(params["path"], path, "authorization sees the same source as confirmation");
+        }
+        assert!(ok(&mut app, id), "{name}: the form closes after opening");
+        let doc = &app.session.active().ok_or_else(|| format!("{name}: Open EXR Parts did not open a document: {}", app.ui.status))?.doc;
+        assert_eq!(doc.depth, photocraft_color::SampleType::F32);
+        assert_eq!(app.ui.status.contains(warning), warns, "{name}");
+        assert_eq!(app.ui.notices.iter().filter(|notice| notice.lines.iter().any(|line| line == warning)).count(), usize::from(warns), "{name}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -98,6 +133,7 @@ fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
     let paths = |key: &str| rows::installed_choices("edit.colorSettings", key, &installed).into_iter().map(|(path, _)| path).collect::<Vec<_>>();
     assert_eq!(paths("workingCmyk"), ["gracol.icc"]);
     assert_eq!(paths("workingRgb"), ["monitor.icc"]);
+    assert_eq!(paths("monitorProfile"), ["monitor.icc"]);
     assert_eq!(paths("workingGray"), ["gray.icc"]);
     assert!(paths("policyCmyk").is_empty() && paths("intent").is_empty());
     assert_eq!(rows::installed_choices("edit.colorSettings", "workingCmyk", &installed)[0].1, "GRACOL.ICC", "listed by description");
@@ -107,11 +143,25 @@ fn color_settings_working_spaces_list_installed_profiles_of_their_space() {
 }
 
 #[test]
+fn load_selects_a_working_space_only_when_photoshop_would() {
+    assert!(offers_profile_load("edit.colorSettings") && offers_profile_load("view.proofSetup"));
+    assert!(!offers_profile_load("edit.assignProfile") && !offers_profile_load("filter.blur.gaussianBlur"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "input"), None);
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "output"), None);
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "display"), Some("workingRgb"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "rgb", "colorSpace"), Some("workingRgb"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "cmyk", "output"), Some("workingCmyk"));
+    assert_eq!(imported_profile_field("edit.colorSettings", "gray", "output"), Some("workingGray"));
+    assert_eq!(imported_profile_field("view.proofSetup", "rgb", "input"), Some("profile"));
+    assert_eq!(imported_profile_field("edit.convertToProfile", "cmyk", "output"), None);
+}
+
+#[test]
 fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
     use craft::cms::Transform;
 
     let mut session = photocraft_engine::Session::new();
-    session.color.settings.working_rgb = "display-p3".into();
+    session.color_mut().settings.working_rgb = "display-p3".into();
     session.execute("file.new", json!({"width": 2, "height": 2, "background": "transparent"})).unwrap();
     session.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
     let mut app = PhotocraftApp::new(session, crate::Services::default());
@@ -120,9 +170,9 @@ fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
     let colors = rows::indexed_matte_defaults(&app);
 
     let doc = app.session.active().unwrap().doc.clone();
-    let source = app.session.color.working(photocraft_doc::ColorMode::Rgb);
+    let source = app.session.color().working(photocraft_doc::ColorMode::Rgb);
     let destination = photocraft_engine::color_cmds::document_profile(&doc);
-    let transform = Transform::new(&source, &destination, app.session.color.settings.intent(), app.session.color.settings.bpc).unwrap();
+    let transform = Transform::new(&source, &destination, app.session.color().settings.intent(), app.session.color().settings.bpc).unwrap();
     for (value, input) in [("foreground", [0.2, 0.4, 0.8]), ("background", [0.8, 0.4, 0.2])] {
         let mut output = [0.0; 16];
         transform.eval(&input, &mut output).unwrap();
@@ -217,6 +267,29 @@ fn remembering_dialogs_never_persists_paths_or_document_indices() {
     assert_ne!(f.int("mapDocument"), Some(0), "a document index is never remembered");
 }
 
+/// #14465 review: the Rotate Canvas dialog's resampling follows Preferences › General › Image
+/// Interpolation on every run. The reference application has no Interpolation row (#14462), so
+/// the dialog files no interpolation, before or after an OK, and the command reads the
+/// preference (`rotate_canvas_interpolation_pref_tests` in the engine). The other rows of the
+/// dialog keep opening from the document (angle and direction are the ruler's, #12035).
+#[test]
+fn arbitrary_rotation_interpolation_reopens_at_the_preference() {
+    const CMD: &str = "image.rotation.arbitrary";
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+
+    let id = open(&mut app, CMD).unwrap();
+    assert_eq!(field_json(&app, id, "interpolation"), Value::Null, "no interpolation value: the preference decides");
+    set(&mut app, id, "angle", json!(30.0));
+    assert!(ok(&mut app, id), "OK rotates and files its values");
+
+    // A later opening files none either, whatever the preference says.
+    app.session.edit_prefs(|p| p.general.image_interpolation = photocraft_engine::prefs::Interpolation::Nearest);
+    let id = open(&mut app, CMD).unwrap();
+    assert_eq!(field_json(&app, id, "interpolation"), Value::Null, "a reopened dialog files no interpolation");
+    cancel(&mut app, id);
+}
+
 /// A layer-id param has no number field: the Auto-Align dialog used to write `reference: 0`
 /// back, which the engine rejects as not a selected layer (#674).
 #[test]
@@ -230,6 +303,26 @@ fn layer_id_params_stay_out_of_the_dialog() {
     assert!(!fields_of(&app, id).contains("reference"), "no reference field");
 }
 
+#[test]
+fn convert_to_shape_dialog_only_offers_tolerance() {
+    const CMD: &str = "select.convertToShape";
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 40, "height": 40})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 10, "width": 18, "height": 20})).unwrap();
+    let spec = photocraft_engine::commands::find(CMD).unwrap().params;
+    let rows = params(&mut app, CMD, spec);
+    assert_eq!(rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["tolerance"]);
+
+    let layers = app.session.active().unwrap().doc.layers.len();
+    let id = open(&mut app, CMD).expect("Convert to Shape opens with a selection");
+    set(&mut app, id, "tolerance", json!(1.5));
+    assert!(ok(&mut app, id));
+    let state = app.session.active().unwrap();
+    assert_eq!(state.doc.layers.len(), layers + 1);
+    let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.content, photocraft_doc::LayerContent::Shape(_)));
+}
+
 /// Layer › Layer Style › Global Light (#3054): the dialog opens with the active document's
 /// shared lighting, keeps it on an unchanged OK, never takes a stale remembered value, tracks
 /// document switching, applies edits and leaves the document alone on Cancel.
@@ -238,6 +331,8 @@ fn global_light_dialog_reflects_active_document_light() {
     const CMD: &str = "layer.layerStyle.globalLight";
     let mut app = new_app();
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    // A document holding only the Background greys Global Light (#14681).
+    app.run("layer.new.layer", json!({})).unwrap();
     let doc1_id = app.session.active().unwrap().doc.id;
     let light = |app: &PhotocraftApp| {
         let gl = app.session.active().unwrap().doc.global_light;
@@ -279,6 +374,8 @@ fn global_light_dialog_reflects_active_document_light() {
 
     // 5. Each document opens the dialog at its own light.
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    // A document holding only the Background greys Global Light (#14681).
+    app.run("layer.new.layer", json!({})).unwrap();
     let doc2_id = app.session.active().unwrap().doc.id;
     assert_ne!(doc1_id, doc2_id);
     app.run(CMD, json!({"angle": -45.0, "altitude": 15.0})).unwrap();
@@ -314,12 +411,12 @@ fn proof_setup_dialog_reflects_active_document_proof_condition() {
     let d_fresh = open(&mut app, "view.proofSetup").unwrap();
     assert_eq!(fields_of(&app, d_fresh).text("profile"), Some("working-cmyk"));
     ok(&mut app, d_fresh);
-    assert_eq!(app.session.color.proof(doc1_id).setup.name, "working-cmyk");
+    assert_eq!(app.session.color().proof(doc1_id).setup.name, "working-cmyk");
 
     // 1. A preset sets sRGB and turns Proof Colors on.
     crate::menus::invoke(&mut app, &ctx, "view.proofSetup.internetStandardRgb", Value::Null).unwrap();
-    assert_eq!(app.session.color.proof(doc1_id).setup.name, "srgb");
-    assert!(app.session.color.proof(doc1_id).enabled);
+    assert_eq!(app.session.color().proof(doc1_id).setup.name, "srgb");
+    assert!(app.session.color().proof(doc1_id).enabled);
 
     // 2. The dialog starts with the document's condition; an unchanged OK keeps it and Proof Colors on.
     let d_id = open(&mut app, "view.proofSetup").unwrap();
@@ -329,7 +426,7 @@ fn proof_setup_dialog_reflects_active_document_proof_condition() {
     assert_eq!(f.bool("bpc"), Some(true));
     assert_eq!(f.bool("simulatePaper"), Some(false));
     ok(&mut app, d_id);
-    let pv = app.session.color.proof(doc1_id);
+    let pv = app.session.color().proof(doc1_id);
     assert_eq!(pv.setup.name, "srgb");
     assert!(pv.enabled);
 
@@ -344,7 +441,7 @@ fn proof_setup_dialog_reflects_active_document_proof_condition() {
     // 4. Cancel keeps the document.
     set(&mut app, d_id, "profile", json!("display-p3"));
     cancel(&mut app, d_id);
-    assert_eq!(app.session.color.proof(doc1_id).setup.name, "srgb");
+    assert_eq!(app.session.color().proof(doc1_id).setup.name, "srgb");
 
     // 5. Each document opens the dialog at its own condition.
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
@@ -365,8 +462,8 @@ fn proof_setup_dialog_reflects_active_document_proof_condition() {
     // 6. An edit in the dialog updates the active document only.
     set(&mut app, d_id1, "profile", json!("adobe-rgb-compat"));
     ok(&mut app, d_id1);
-    assert_eq!(app.session.color.proof(doc1_id).setup.name, "adobe-rgb-compat");
-    assert_eq!(app.session.color.proof(doc2_id).setup.name, "display-p3");
+    assert_eq!(app.session.color().proof(doc1_id).setup.name, "adobe-rgb-compat");
+    assert_eq!(app.session.color().proof(doc2_id).setup.name, "display-p3");
 }
 
 /// The Color Lookup dialog's own fields run the command: `fileName` used to be filled with `0`
@@ -1117,6 +1214,78 @@ fn proxy_previews_scale_only_lengths() {
     assert!(is_pixel_param_of("filter.stylize.extrude", "size"));
 }
 
+#[test]
+fn median_preview_retains_a_stripe_that_the_applied_median_keeps() {
+    let mut doc = Document::with_background(
+        "Median stripe",
+        photocraft_doc::Size::new(48, 48),
+        photocraft_doc::ColorMode::Rgb,
+        photocraft_doc::SampleType::U8,
+        photocraft_doc::Color::BLACK,
+    );
+    let layer = doc.layers[0].id;
+    doc.layers[0].surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(21, 0, 28, 48), &[1.0, 1.0, 1.0, 1.0]);
+    let command = "filter.noise.median";
+    let params = json!({"radius": 6.0});
+    let k = median_preview_factor(&params, 4);
+    assert_eq!(k, 3);
+    let center = |factor| {
+        let filtered = preview_document(&doc, Some(layer), command, &params, factor).unwrap();
+        let at = 24 / factor as i32;
+        filtered.layers[0].surface().unwrap().rgba(at, at)[0]
+    };
+    assert_eq!(center(1), 1.0, "applying Median keeps the stripe");
+    assert_eq!(center(k), center(1), "the selected proxy keeps it too");
+    assert_eq!(center(4), 0.0, "the old proxy removes the stripe");
+    assert_eq!(median_preview_factor(&json!({"radius": 500.0}), 4), 4);
+    assert_eq!(median_preview_factor(&json!({}), 4), 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn median_proxy_preserves_radius_under_the_final_canvas_view_limit() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.preview_test_area_multiplier = 33_000;
+    app.ui.views[0].zoom = 0.25;
+    let doc = &app.session.active().unwrap().doc;
+    let limit = crate::proxy::app_factor(&app, doc);
+    assert_eq!(limit, 6);
+    assert_eq!(crate::proxy::view_factor(limit, app.current_zoom(), crate::proxy::planning_area(&app, doc)), 4);
+    let params = json!({"radius": 18.0});
+    assert_eq!(median_preview_factor(&params, limit), 6);
+    assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, doc, "filter.noise.median", &params), 3);
+}
+
+#[test]
+fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.noise.median", json!({"radius": 6.0})).unwrap();
+    app.session.execute("filter.blur.gaussianBlur", json!({"radius": 12.0})).unwrap();
+    app.preview_test_area_multiplier = 12_000;
+    app.ui.views[0].zoom = 0.25;
+    let st = app.session.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let filters = st
+        .doc
+        .layer(layer)
+        .and_then(|layer| match &layer.content {
+            photocraft_doc::LayerContent::Smart(object) => Some(&object.smart_filters),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(filters.len(), 2);
+    let index = filters.iter().position(|filter| filter.command == "filter.noise.median").unwrap();
+    let params = json!({"layer": layer.0, "index": index, "params": {"radius": 6.0}});
+    assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "layer.smartFilter.setParams", &params), 4);
+    let direct = json!({"layer": layer.0, "radius": 6.0});
+    assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
+}
+
 /// #218: Warp Text renders the type again from the layer model, which a reduced proxy doesn't
 /// scale: the preview showed the text k times too large. It is the full-size result, reduced.
 #[test]
@@ -1834,3 +2003,66 @@ fn indexed_matte_other_shows_the_color_row_and_none_hides_it() {
     assert_eq!(fields_of(harness.state(), id).text("matte"), Some("none"));
     assert!(try_set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0])).is_err(), "None hides the colour row");
 }
+
+/// An alpha channel chosen as Lens Blur's depth map reaches the command as the `channel` source and its index: the
+/// menu's own `channel:N` id was sent as is, and the engine refused it at OK and in the preview.
+#[test]
+fn lens_blur_alpha_channel_source_runs() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
+    for name in ["Mask", "Depth"] {
+        app.run("select.all", json!({})).unwrap();
+        app.run("select.saveSelection", json!({"name": name})).unwrap();
+    }
+    app.run("select.deselect", json!({})).unwrap();
+    let id = open(&mut app, LENS_BLUR).unwrap();
+    passes(&mut app, 2);
+    set(&mut app, id, "depthMap", json!("channel:1"));
+    passes(&mut app, 2);
+    let params = command_params(LENS_BLUR, &fields_of(&app, id));
+    assert_eq!((&params["depthMap"], &params["depthChannel"]), (&json!("channel"), &json!(1)), "{params}");
+    app.run(LENS_BLUR, params).expect("the command takes the channel source");
+    // The other sources pass through.
+    set(&mut app, id, "depthMap", json!("transparency"));
+    let params = command_params(LENS_BLUR, &fields_of(&app, id));
+    assert_eq!((&params["depthMap"], params.get("depthChannel")), (&json!("transparency"), None));
+}
+
+/// A Lens Blur depth channel is an index into the document the dialog opened on: when the control channel makes another
+/// document active under the open dialog, preview and OK refuse the channel instead of blurring by that document's
+/// channel at the same index; back on the first document, OK applies it there.
+#[test]
+fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
+    let mut app = new_app();
+    for _ in 0..2 {
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        for name in ["Mask", "Depth"] {
+            app.run("select.all", json!({})).unwrap();
+            app.run("select.saveSelection", json!({"name": name})).unwrap();
+        }
+        app.run("select.deselect", json!({})).unwrap();
+    }
+    let ctx = app.ctx().clone();
+    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    let id = open(&mut app, LENS_BLUR).unwrap();
+    passes(&mut app, 2);
+    set(&mut app, id, "depthMap", json!("channel:1"));
+    passes(&mut app, 2);
+    let steps: Vec<_> = app.session.documents().iter().map(|st| st.history.past_len()).collect();
+
+    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 1}));
+    assert!(crate::canvas::ensure_filter_preview(&mut app, 1, &ctx).is_none(), "no preview with the other document's channel");
+    assert!(!ok(&mut app, id), "OK is refused and the dialog stays open");
+    assert_eq!(app.session.documents().iter().map(|st| st.history.past_len()).collect::<Vec<_>>(), steps, "nothing was blurred");
+    // Sources that name no channel are not bound to a document.
+    let opened = crate::dialogs::params::captured(&app, LENS_BLUR);
+    assert!(validate_lens_blur_document(&app, LENS_BLUR, &opened, Some("transparency")).is_ok());
+
+    match_color_control(&mut app, &ctx, "ui.window.open", json!({"document": 0}));
+    assert!(ok(&mut app, id), "on the document it opened on, the channel is accepted");
+    assert_eq!(app.session.documents()[0].history.past_len(), steps[0] + 1, "Lens Blur ran on the first document");
+    assert_eq!(app.session.documents()[1].history.past_len(), steps[1], "the second document is untouched");
+}
+
+#[path = "lens_correction_defaults_tests.rs"]
+mod lens_correction_defaults_tests;

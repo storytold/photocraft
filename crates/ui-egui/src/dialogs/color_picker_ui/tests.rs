@@ -1,5 +1,6 @@
 use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
 use craft::theme::Srgba;
+use craft::ui::style::{StyleCx, SurroundLook};
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -13,11 +14,11 @@ fn dialog_color(app: &PhotocraftApp, id: DialogId) -> String {
 }
 
 /// A harness running the app's dialog pass on the app's own context, so a key or a click reaches the hosted picker.
-fn harness(app: PhotocraftApp) -> Harness<'static, PhotocraftApp> {
+fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     Harness::builder()
         .with_context(app.ctx().clone())
         .with_size(vec2(760.0, 480.0))
-        .build_ui_state(|ui, app: &mut PhotocraftApp| crate::dialogs::run(app, ui), app)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app)
 }
 
 /// The one place a picker's result reaches the app is `take` → `commit`: OK and Enter set only the colour the picker
@@ -105,9 +106,8 @@ fn sample_at(app: &mut PhotocraftApp, x: f64, y: f64) {
     crate::canvas::testing::click(app, [x, y], egui::Modifiers::NONE);
 }
 
-/// The top picker takes the colour under a canvas press, and nothing off the image, over transparency or at a point
-/// that is not finite; `ui.pointer` samples instead of driving the Brush; a dialog opened over the picker takes the
-/// input.
+/// The top picker samples the image and its visible pasteboard. Transparent pixels and points outside the view
+/// do not sample. `ui.pointer` samples instead of driving the Brush, and a dialog opened over the picker takes the input.
 #[test]
 fn the_top_picker_samples_the_image() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -120,10 +120,18 @@ fn the_top_picker_samples_the_image() {
     assert_eq!(dialog_color(&app, id), "#00ff00");
     let opening = app.framework.dialogs.get_by_id::<ColorPickerDialog>(id).and_then(|d| d.opening()).expect("the picker remembers its opening colour");
     assert_eq!(rgb_hex(opening.color), "#000000", "the current colour stays");
-    // Off the image or over transparency nothing changes.
-    for (x, y) in [(35.0, 5.0), (-3.0, 5.0), (5.0, 20.0), (1e12, -1e12), (f64::NAN, f64::INFINITY)] {
+    // Transparent pixels, remote points and nonfinite points leave the current sample alone.
+    for (x, y) in [(35.0, 5.0), (1e12, -1e12), (f64::NAN, f64::INFINITY)] {
         sample_at(&mut app, x, y);
         assert_eq!(dialog_color(&app, id), "#00ff00", "({x}, {y})");
+    }
+    let fill = StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill);
+    let pasteboard = format!("#{:02x}{:02x}{:02x}", fill.r(), fill.g(), fill.b());
+    for (x, y) in [(-3.0, 5.0), (5.0, 21.0)] {
+        sample_at(&mut app, 25.5, 5.5);
+        assert_eq!(dialog_color(&app, id), "#00ff00");
+        sample_at(&mut app, x, y);
+        assert_eq!(dialog_color(&app, id), pasteboard, "({x}, {y})");
     }
 
     // Agents: `ui.pointer` samples into the picker instead of driving the tool. The events queue and are delivered on

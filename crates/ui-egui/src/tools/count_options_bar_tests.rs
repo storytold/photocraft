@@ -11,11 +11,13 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 
 const EYE: &str = "Toggle visibility of count group";
+const HIDE: &str = "Hide count group";
+const SHOW: &str = "Show count group";
 const FOLDER: &str = "Create a new count group";
 const TRASH: &str = "Delete the currently selected count group";
 
 /// A 100 × 100 document with the Count tool and `groups` count groups (the first with a marker).
-fn app(groups: usize) -> PhotocraftApp {
+fn app(groups: usize) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
     app.ui.tool = Tool::Count;
@@ -31,9 +33,9 @@ fn app(groups: usize) -> PhotocraftApp {
     app
 }
 
-fn harness(app: PhotocraftApp) -> Harness<'static, PhotocraftApp> {
+fn harness(app: Box<PhotocraftApp>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1400.0, 120.0)).build_ui_state(
-        |ui, app: &mut PhotocraftApp| {
+        |ui, app: &mut Box<PhotocraftApp>| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 return;
             }
@@ -46,11 +48,11 @@ fn harness(app: PhotocraftApp) -> Harness<'static, PhotocraftApp> {
     h
 }
 
-fn disabled(h: &Harness<'static, PhotocraftApp>, label: &str) -> bool {
+fn disabled(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> bool {
     h.get_by_label(label).accesskit_node().is_disabled()
 }
 
-fn combo_disabled(h: &Harness<'static, PhotocraftApp>) -> bool {
+fn combo_disabled(h: &Harness<'static, Box<PhotocraftApp>>) -> bool {
     h.get_all_by_role(egui::accesskit::Role::ComboBox).next().expect("the group dropdown").accesskit_node().is_disabled()
 }
 
@@ -88,12 +90,32 @@ fn count_bar_greys_what_cannot_act() {
         assert_eq!(combo_disabled(&h), row.combo_disabled, "{}", at("group dropdown"));
         assert_eq!(disabled(&h, TRASH), row.trash_disabled, "{}", at("trash"));
         assert_eq!(disabled(&h, "Clear"), row.clear_disabled, "{}", at("Clear"));
-        assert!(!disabled(&h, EYE) && !disabled(&h, FOLDER), "{}", at("eye and folder"));
+        let eye = match (row.groups, row.hide_current) {
+            (0, _) => EYE,
+            (_, true) => SHOW,
+            _ => HIDE,
+        };
+        assert!(!disabled(&h, eye) && !disabled(&h, FOLDER), "{}", at("eye and folder"));
     }
 }
 
+#[test]
+fn count_group_visibility_button_names_its_next_action() -> Result<(), String> {
+    let mut h = harness(app(1));
+    for (label, visible) in [(HIDE, false), (SHOW, true)] {
+        h.get_by_label(label).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let doc = &h.state().session.active().ok_or("missing count document")?.doc;
+        assert_eq!(doc.measurement.count_groups[0].visible, visible, "{label}");
+    }
+    assert!(!disabled(&h, HIDE));
+    Ok(())
+}
+
 /// Drags the visible "Marker Size" caption `dx` points right in four moves.
-fn scrub_marker_size(h: &mut Harness<'static, PhotocraftApp>, dx: f32) {
+fn scrub_marker_size(h: &mut Harness<'static, Box<PhotocraftApp>>, dx: f32) {
     let from = h
         .query_all(egui_kittest::kittest::by().label("Marker Size").include_labels())
         .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Label)
@@ -116,7 +138,7 @@ fn scrub_marker_size(h: &mut Harness<'static, PhotocraftApp>, dx: f32) {
 #[test]
 fn one_size_scrub_is_one_history_step() {
     let mut h = harness(app(1));
-    let steps = |h: &Harness<'static, PhotocraftApp>| h.state().session.active().unwrap().history.past_len();
+    let steps = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.active().unwrap().history.past_len();
     let before = steps(&h);
     scrub_marker_size(&mut h, 24.0);
     let size = h.state().session.active().unwrap().doc.measurement.count_groups[0].marker_size;

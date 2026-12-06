@@ -9,7 +9,7 @@ use crate::canvas::cursor_policy::pencil_tip_is_round;
 use crate::canvas::{ToolEvent, tool_event};
 use crate::state::Tool;
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 120, "height": 80, "background": "transparent"})).unwrap();
     app.run("tools.setColors", json!({"foreground": "#000000", "background": "#ffffff"})).unwrap();
@@ -246,6 +246,32 @@ fn erase_to_history_in_pencil_mode_ignores_the_brush_modes_flow() {
     assert_eq!(crate::retouch_ui::history_brush_params(&app)["flow"], json!(100.0));
 }
 
+#[test]
+fn an_eraser_stroke_from_another_color_mode_opens_one_alert() {
+    for (mode, option, modifiers) in [("image.mode.cmyk", true, Modifiers::NONE), ("image.mode.indexedColor", false, Modifiers::ALT)] {
+        let mut app = app();
+        app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+        app.run("history.setSource", json!({"state": 1})).unwrap();
+        app.run(mode, json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        app.ui.tool = Tool::Eraser;
+        app.ui.tool_options.erase_to_history = option;
+        let before = app.session.active().unwrap().doc.clone();
+        let steps = app.session.active().unwrap().history.past_len();
+        drag(&mut app, &[(55.0, 40.0), (65.0, 40.0)], modifiers);
+        let dialogs = app.framework.dialogs.open_dialogs();
+        assert_eq!(dialogs.len(), 1, "{mode}");
+        let dialog = &dialogs[0];
+        assert!(dialog.fields.as_ref().unwrap()["message"].as_str().unwrap().contains("current color mode"));
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+        assert!(app.session.active().unwrap().doc == before);
+        let id = dialog.id;
+        let ctx = app.ctx().clone();
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert!(app.framework.dialogs.is_empty());
+    }
+}
+
 /// ⌥ at the press reverses Erase to History for that stroke, and the option itself stays as it was.
 #[test]
 fn alt_at_the_press_reverses_erase_to_history_for_one_eraser_stroke() {
@@ -416,6 +442,10 @@ fn history_stroke_pixels(mode: &str, pressed: &serde_json::Value, switched: Opti
     tool_event(&mut app, ToolEvent::Up { x: pts[4].0, y: pts[4].1 }, Modifiers::NONE);
     let (id, p) = last(&app);
     assert_eq!(id, "paint.historyBrush", "{mode}: {p}");
+    // The mode's own flags: the pixel comparisons can't see one go, as both strokes would lose it.
+    for flag in ["pencil", "block"] {
+        assert_eq!(p.get(flag) == Some(&json!(true)), mode == flag, "{mode}: {flag} in {p}");
+    }
     let st = app.session.active().unwrap();
     layer(&app).surface().unwrap().read_region(st.doc.bounds())
 }
@@ -434,15 +464,15 @@ fn a_tool_key_mid_stroke_paints_what_the_stroke_paints_without_it() {
         ("no dynamics, then size jitter", round.clone(), json!({"shapeDynamics": {"enabled": true, "size": {"jitter": 1.0}}})),
         ("no smoothing, then 90 %", round.clone(), json!({"smoothing": {"enabled": true, "amount": 0.9}})),
     ];
-    for mode in ["", "brush", "pencil", "block"] {
-        for (what, pressed, switched) in &cases {
-            let plain = history_stroke_pixels(mode, pressed, None);
-            assert!(history_stroke_pixels(mode, pressed, Some(switched)) == plain, "{mode} {what}: the switch changed the stroke");
-            // The switched-to brush paints differently, so the comparison means something; Block
-            // mode keeps only the brush's smoothing.
-            if mode != "block" || what.contains("smoothing") {
-                assert!(history_stroke_pixels(mode, switched, None) != plain, "{mode} {what}: both brushes paint alike");
-            }
-        }
+    // Each choice, not every mode with every case (#16041): the brush is captured once, at the
+    // press, whatever the mode, so History Brush takes every case and each Erase to History mode
+    // one, for its own flags: Brush and Pencil with the sampled tip, Block with smoothing (the only
+    // brush setting Block keeps).
+    let runs = cases.iter().map(|c| ("", c)).chain([("brush", &cases[2]), ("pencil", &cases[2]), ("block", &cases[4])]);
+    for (mode, (what, pressed, switched)) in runs {
+        let plain = history_stroke_pixels(mode, pressed, None);
+        assert!(history_stroke_pixels(mode, pressed, Some(switched)) == plain, "{mode} {what}: the switch changed the stroke");
+        // The switched-to brush paints differently, so the comparison means something.
+        assert!(history_stroke_pixels(mode, switched, None) != plain, "{mode} {what}: both brushes paint alike");
     }
 }

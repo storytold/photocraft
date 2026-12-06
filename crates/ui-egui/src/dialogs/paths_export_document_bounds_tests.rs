@@ -9,7 +9,7 @@ use crate::PhotocraftApp;
 
 const COMMAND: &str = "file.export.pathsToIllustrator";
 
-fn app() -> PhotocraftApp {
+fn app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 300, "height": 200})).unwrap();
     app
@@ -48,7 +48,8 @@ fn document_bounds_comes_before_the_paths() {
     app.run("path.set", json!({"name": "work", "path": path})).unwrap();
     app.ui.selected_path = None;
     let (names, paths) = open(&mut app);
-    assert_eq!(names, ["documentBounds", "all", "work", "Rect A"]);
+    // The saved paths come before the Work Path (#13776).
+    assert_eq!(names, ["documentBounds", "all", "Rect A", "work"]);
     assert_eq!(paths, "all", "the default stays All Paths (#13777)");
 }
 
