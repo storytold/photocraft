@@ -10,7 +10,7 @@ build = "build.rs"
 [features]
 # Open HEIC/HEIF photos (the optional craft-heif crate). Not default so distributors choose
 # it; official builds (CI, packaging/, release) build with `--features heif`.
-heif = ["photocraft-codecs/heif"]
+heif = ["photocraft-io/heif"]
 # AVIF export only: the shared format registry enables the matching image encoder.
 avif = ["craft/file-formats-avif"]
 
