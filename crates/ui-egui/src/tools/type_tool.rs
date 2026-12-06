@@ -158,10 +158,10 @@ pub(crate) fn select_find_match(app: &mut PhotocraftApp, id: LayerId, range: std
     let text = text_layer(&st.doc, id)?;
     text.text.get(range.clone())?;
     if app.ui.text_edit.as_ref().is_some_and(|edit| {
-        // An edit of another document (the same file opened twice repeats layer ids) does not block this one.
-        edit.layer == id.0
-            && edit.document.is_none_or(|doc| doc == document.0)
-            && (edit.mask || edit.created && photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text))
+        // An edit of another document (the same file opened twice repeats layer ids) does not block this one. A Type
+        // Mask edit on any layer stays open: committing it would write a selection and a history state.
+        edit.document.is_none_or(|doc| doc == document.0)
+            && (edit.mask || edit.layer == id.0 && edit.created && photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, text))
     }) {
         return None;
     }

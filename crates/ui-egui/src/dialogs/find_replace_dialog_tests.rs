@@ -393,9 +393,36 @@ fn a_switch_away_and_back_between_passes_ends_the_window_round() {
     assert_eq!(command(&mut app, "find").unwrap()["found"]["start"], 0);
     app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
     assert!(app.session.set_active(0));
+    assert!(inspect(&app).is_none(), "the window the next pass closes is not reported");
     // Back in the window's document, but the switch closed the window as one seen in a pass does.
     assert!(command(&mut app, "find").is_err());
     assert!(inspect(&app).is_none());
     open(&mut app).unwrap();
     assert_eq!(command(&mut app, "find").unwrap()["found"]["start"], 0, "a new round starts at the first match");
+}
+
+#[test]
+fn an_outside_edit_of_the_match_text_starts_a_new_round() {
+    let mut app = app();
+    let layer = type_layer(&mut app, "----cat");
+    open(&mut app).unwrap();
+    set_field(&mut app, "find", json!("cat")).unwrap();
+    assert_eq!(command(&mut app, "find").unwrap()["found"]["start"], 4);
+    app.run("type.edit", json!({"layer": layer, "replace": {"start": 0, "end": 4, "text": ""}})).unwrap();
+    assert_eq!(command(&mut app, "find").unwrap()["found"]["start"], 0, "the old offsets no longer point into the text");
+}
+
+#[test]
+fn a_window_search_keeps_a_headless_round_and_its_layer_scope_together() {
+    let mut app = app();
+    let a = type_layer(&mut app, "cat a");
+    let b = type_layer(&mut app, "cat b");
+    app.run("layer.select", json!({"layer": a})).unwrap();
+    app.run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+    let headless = json!({"find": "cat", "action": "find", "allLayers": false});
+    assert_eq!(app.run(COMMAND, headless.clone()).unwrap()["found"]["layer"], a);
+    open(&mut app).unwrap();
+    set_field(&mut app, "find", json!("absent")).unwrap();
+    assert_eq!(command(&mut app, "find").unwrap()["found"], Value::Null);
+    assert_eq!(app.run(COMMAND, headless).unwrap()["found"]["layer"], b, "the headless round goes on over both selected layers");
 }

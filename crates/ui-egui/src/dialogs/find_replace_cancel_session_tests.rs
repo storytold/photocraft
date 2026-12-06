@@ -177,3 +177,28 @@ fn the_command_without_the_window_records_one_state_per_call() {
     assert_eq!(history(&app)[before..], ["Find Replace"; 4]);
     assert_eq!(text(&app, doc.t1), "cat one");
 }
+
+#[test]
+fn cancel_takes_nothing_back_when_an_edit_came_between_two_replacements() {
+    let mut app = app();
+    let t1 = type_layer(&mut app, "T1", "cat one");
+    let t2 = type_layer(&mut app, "T2", "cat two");
+    let hidden = type_layer(&mut app, "H", "cat hidden");
+    app.run("layer.setProps", json!({"layer": hidden, "visible": false})).unwrap();
+    app.run("layer.select", json!({"layer": t1})).unwrap();
+    open(&mut app).unwrap();
+    set_field(&mut app, "find", json!("cat")).unwrap();
+    set_field(&mut app, "replace", json!("dog")).unwrap();
+    assert_eq!(command(&mut app, "find").unwrap()["found"]["layer"], t1);
+    command(&mut app, "change").unwrap();
+    // A rename between the two replacements splits them into two history states.
+    app.run("layer.setProps", json!({"layer": hidden, "name": "Renamed"})).unwrap();
+    assert_eq!(command(&mut app, "find").unwrap()["found"]["layer"], t2);
+    command(&mut app, "change").unwrap();
+    command(&mut app, "find").unwrap();
+    assert_eq!(inspect(&app).unwrap()["warning"]["layer"], hidden);
+    let before = history(&app);
+    assert_eq!(command(&mut app, "cancelSearch").unwrap()["rolledBack"], false);
+    assert_eq!((text(&app, t1), text(&app, t2)), ("dog one", "dog two"), "no replacement is half taken back");
+    assert_eq!(history(&app), before);
+}

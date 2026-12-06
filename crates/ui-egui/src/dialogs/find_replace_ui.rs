@@ -203,6 +203,11 @@ struct Open {
     /// The session's active-document generation when the window opened: a switch away and back between two passes
     /// changes it, and closes the window as a switch seen in a pass does.
     generation: u64,
+    /// The text of the cursor's layer when the window stored its cursor: an outside edit of that text makes the
+    /// cursor's byte offsets meaningless, and the next search starts a new round.
+    cursor_text: Option<String>,
+    /// History states the window's replacements started: one while nothing else came between them.
+    states: usize,
     layer: Option<LayerId>,
     selected: Vec<LayerId>,
     anchor: Option<LayerId>,
@@ -243,12 +248,17 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
     if let Some(window) = app.ui.find_replace.open.as_mut() {
         window.focus = Some(FocusField::Find);
     } else {
+        // A type edit left in another document commits by switching to it and back; settle it before the window
+        // records the active document's generation, so that commit does not count as a switch after opening.
+        crate::type_tool::end_if_left(app);
         let st = app.session.active().ok_or("no document open")?;
         app.ui.find_replace.fields = Fields::remembered(app.ctx());
         app.ui.find_replace.sessions += 1;
         app.ui.find_replace.open = Some(Open {
             doc: st.doc.id,
             generation: app.session.active_generation(),
+            cursor_text: None,
+            states: 0,
             layer: st.active_layer,
             selected: st.selected_layers.clone(),
             anchor: st.layer_anchor,
@@ -309,14 +319,20 @@ pub(crate) fn close(app: &mut PhotocraftApp) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+/// The window belongs to the active document and no switch away and back came since it opened.
+fn current(app: &PhotocraftApp, window: &Open) -> bool {
+    window.generation == app.session.active_generation() && app.session.active().is_some_and(|st| st.doc.id == window.doc)
+}
+
+fn layer_text(app: &PhotocraftApp, layer: LayerId) -> Option<&str> {
+    match &app.session.active()?.doc.layer(layer)?.content {
+        LayerContent::Text(text) => Some(&text.text),
+        _ => None,
+    }
+}
+
 fn sync(app: &mut PhotocraftApp) {
-    if app
-        .ui
-        .find_replace
-        .open
-        .as_ref()
-        .is_some_and(|window| window.generation != app.session.active_generation() || app.session.active().is_none_or(|st| st.doc.id != window.doc))
-    {
+    if app.ui.find_replace.open.as_ref().is_some_and(|window| !current(app, window)) {
         let _ = close(app);
     }
 }
@@ -382,14 +398,17 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     if from_control && let Some(authorize) = app.services.automation_command.as_ref() {
         authorize(COMMAND, &params)?;
     }
-    let cursor = window.cursor.clone();
+    // An outside edit of the cursor's text ends the window's round.
+    let stale = window.cursor.as_ref().is_some_and(|c| layer_text(app, c.layer) != window.cursor_text.as_deref());
+    let (cursor, start) = if stale { (None, None) } else { (window.cursor.clone(), window.start) };
+    let joins = app.session.active().is_some_and(|st| st.coalesce.as_deref() == Some(window.history_key.as_str()));
     // Enter starts a new round at the layer it leaves; Find Next goes on with the current one.
-    if action == Action::Find {
+    if action == Action::Find && !stale {
         skips.kinds.hidden |= window.round_skips.hidden;
         skips.kinds.locked |= window.round_skips.locked;
     }
     if matches!(action, Action::Find | Action::NextLayer | Action::ChangeAll) {
-        let warning = find_replace_warning(&app.session, &params, cursor.as_ref(), window.start, |id, reason| {
+        let warning = find_replace_warning(&app.session, &params, cursor.as_ref(), start, |id, reason| {
             skips.contains(id, reason) || super::alerts::dismissed(app, warning_pref(reason))
         })
         .map_err(|err| err.to_string())?;
@@ -408,17 +427,21 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     // a text edit replaces the document snapshot.
     let before = app.session.active().map(|st| st.doc.clone());
     let outside_cursor = std::mem::replace(&mut app.session.edit_state.find_cursor, cursor);
-    let outside_start = std::mem::replace(&mut app.session.edit_state.find_start, window.start);
+    let outside_start = std::mem::replace(&mut app.session.edit_state.find_start, start);
+    // A headless round's saved multi-selection goes with its cursor: both come back or neither does.
+    let outside_selection = app.session.edit_state.find_selection.take();
     let result = app.run(COMMAND, params);
     let unchanged = before.as_ref().zip(app.session.active()).is_some_and(|(before, after)| std::sync::Arc::ptr_eq(before, &after.doc));
     let restore = if unchanged { outside_cursor } else { None };
     let cursor = std::mem::replace(&mut app.session.edit_state.find_cursor, restore);
     let start = std::mem::replace(&mut app.session.edit_state.find_start, if unchanged { outside_start } else { None });
+    app.session.edit_state.find_selection = if unchanged { outside_selection } else { None };
     let mut reply = result?;
     let mut window = app.ui.find_replace.open.take().ok_or("Find and Replace Text is closed")?;
     if owns_edit(app, &window) {
         crate::type_tool::end_find_match(app);
     }
+    window.cursor_text = cursor.as_ref().and_then(|c| layer_text(app, c.layer)).map(str::to_owned);
     window.cursor = cursor;
     window.start = start;
     if window.cursor.is_none() {
@@ -433,11 +456,15 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     if window.canvas_match.is_some() && action != Action::NextLayer {
         window.focus = Some(FocusField::Replace);
     }
-    window.replacements += match action {
+    let replaced = match action {
         Action::Change | Action::ChangeFind => usize::from(reply["changed"].is_object()),
         Action::ChangeAll => reply["count"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
         _ => 0,
     };
+    window.replacements += replaced;
+    if replaced > 0 && !joins {
+        window.states += 1;
+    }
     // Find Next and Change/Find running past the round's last match, and every Change All, end the search with a
     // message (#14665). Enter's step to the next layer is not measured and goes on without one.
     let ended = matches!(action, Action::Find | Action::ChangeFind | Action::ChangeAll) && reply["searchEnded"] == true;
@@ -507,13 +534,14 @@ fn answer(app: &mut PhotocraftApp, choice: WarningChoice, from_control: bool) ->
 /// history state goes, as if the window had never changed anything. Done and Escape keep the changes.
 fn cancel_session(app: &mut PhotocraftApp) -> Result<Value, String> {
     let window = app.ui.find_replace.open.as_ref().ok_or("Find and Replace Text is closed")?;
-    let (doc, key) = (window.doc, window.history_key.clone());
+    let (doc, key, states) = (window.doc, window.history_key.clone(), window.states);
     if owns_edit(app, window) {
         crate::type_tool::end_find_match(app);
     }
-    // The session's state is still the last one only while no other edit, undo or redo came after it. Otherwise its
-    // replacements stay, and the reply and the status bar say so instead of reporting them taken back.
-    let rolled_back = app.session.active().is_some_and(|st| st.doc.id == doc && st.coalesce.as_deref() == Some(key.as_str()));
+    // The session's replacements are one state, and the last one, only while no other edit, undo or redo came after
+    // or between them. Otherwise they all stay (taking back only the last part would leave the rest), and the reply
+    // and the status bar say so instead of reporting them taken back.
+    let rolled_back = states == 1 && app.session.active().is_some_and(|st| st.doc.id == doc && st.coalesce.as_deref() == Some(key.as_str()));
     if rolled_back {
         app.session.rollback();
     }
@@ -564,7 +592,8 @@ pub(crate) fn field_focused(app: &PhotocraftApp) -> bool {
 }
 
 pub(crate) fn inspect(app: &PhotocraftApp) -> Option<Value> {
-    let window = app.ui.find_replace.open.as_ref()?;
+    // A window the next pass closes (its document is no longer active) is not reported.
+    let window = app.ui.find_replace.open.as_ref().filter(|window| current(app, window))?;
     let warning = window
         .pending
         .as_ref()
