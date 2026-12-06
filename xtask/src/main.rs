@@ -46,7 +46,7 @@ commands:
   ci [lint | archive [--gpu-shard] | build | tests [--from <dir> [--shard <k>]] [--gpu | --no-gpu] | <step>]
                   the CI gate: fmt --check, egui-fork, clippy -D warnings, layers, panel-commands, script-hosts, scorecard --check,
                   tests (nextest --profile ci), panic_hunt, doctests, wasm and the i18n-report, with --locked
-                  --features heif (stops at first failure). The gate splits it over its jobs: `lint` runs the
+                  --features heif,jxl (stops at first failure). The gate splits it over its jobs: `lint` runs the
                   steps that need no test build; `archive` builds the tests into the nextest archive at
                   $NEXTEST_ARCHIVE_FILE (the gate's build job, which then runs `doctest`), or with $NEXTEST_ARCHIVE_DIR one
                   archive per gate shard ($GATE_SHARDS of them, at $NEXTEST_ARCHIVE_DIR/<k>/$NEXTEST_ARCHIVE_NAME), each
@@ -241,7 +241,7 @@ fn wasm_set() -> Result<Vec<String>, String> {
 
 /// Optional features that official builds enable and the web app ships, also checked for wasm32:
 /// (package, feature).
-const WASM_FEATURES: &[(&str, &str)] = &[("photocraft-io", "heif")];
+const WASM_FEATURES: &[(&str, &str)] = &[("photocraft-io", "heif"), ("photocraft-io", "jxl")];
 
 /// One `cargo check` for the whole set: each crate is checked once, and `--keep-going` still
 /// reports every failing crate. Features unify across the set, so each crate is checked with the
@@ -379,7 +379,7 @@ fn step_fmt(_: &CiOptions) -> Result<(), String> {
 fn step_clippy(_: &CiOptions) -> Result<(), String> {
     let mut c = cargo();
     c.arg("clippy").args(gate_args(&[], false)).args(["--all-targets", "--keep-going", "--", "-D", "warnings"]);
-    run(c, "cargo clippy --workspace --locked --features heif --all-targets --keep-going -- -D warnings")
+    run(c, "cargo clippy --workspace --locked --features heif,jxl --all-targets --keep-going -- -D warnings")
 }
 
 fn step_doctest(o: &CiOptions) -> Result<(), String> {
@@ -400,8 +400,8 @@ fn step_i18n(_: &CiOptions) -> Result<(), String> {
     Ok(())
 }
 
-/// Workspace packages that expose the optional decoder used by official builds.
-const HEIF_PACKAGES: [&str; 4] = ["photocraft", "photocraft-cli", "photocraft-io", "photocraft-web"];
+/// Workspace packages that expose the optional decoders used by official builds.
+const DECODER_PACKAGES: [&str; 4] = ["photocraft", "photocraft-cli", "photocraft-io", "photocraft-web"];
 
 /// The archive's real-file tests require the corpus fetched by scripts/ci-test-shard.sh.
 const CORPUS_FEATURES: [(&str, &str); 2] = [("photocraft-io", "photocraft-io/corpus"), ("photocraft-engine", "photocraft-engine/corpus")];
@@ -409,9 +409,9 @@ const CORPUS_FEATURES: [(&str, &str); 2] = [("photocraft-io", "photocraft-io/cor
 fn gate_args(exclude: &[String], corpus: bool) -> Vec<String> {
     let selected = |package: &str| !exclude.iter().any(|excluded| excluded == package);
     let mut features = Vec::new();
-    // Cargo rejects --features heif when all packages exposing it are excluded.
-    if HEIF_PACKAGES.into_iter().any(selected) {
-        features.push("heif");
+    // Cargo rejects --features heif,jxl when all packages exposing them are excluded.
+    if DECODER_PACKAGES.into_iter().any(selected) {
+        features.extend(["heif", "jxl"]);
     }
     if corpus {
         features.extend(CORPUS_FEATURES.into_iter().filter_map(|(package, feature)| selected(package).then_some(feature)));
@@ -522,8 +522,19 @@ fn step_tests(o: &CiOptions, panic_hunt: bool) -> Result<(), String> {
     if o.partition.is_none() && o.selection == Selection::All && !nextest_available() {
         if panic_hunt {
             // `-- --ignored` across the workspace would run every ignored test, not only the hunt. The
-            // engine has no `heif` feature of its own; it reaches the decoder through photocraft-io.
-            c.args(["test", "-p", "photocraft-engine", "--locked", "--features", "photocraft-io/heif", "--test", "panic_hunt", "--", "--ignored"]);
+            // engine has no `heif` or `jxl` feature of its own; it reaches the decoders through photocraft-io.
+            c.args([
+                "test",
+                "-p",
+                "photocraft-engine",
+                "--locked",
+                "--features",
+                "photocraft-io/heif,photocraft-io/jxl",
+                "--test",
+                "panic_hunt",
+                "--",
+                "--ignored",
+            ]);
         } else {
             eprintln!("note: cargo-nextest is not installed, running cargo test (cargo install cargo-nextest --locked)");
             c.arg("test").args(test_build_args(&o.exclude, o.corpus));
@@ -903,7 +914,7 @@ mod ci_tests {
             exclude: vec!["photocraft-web".into()],
             corpus: false,
         };
-        let build = "--workspace --locked --features heif --exclude photocraft-web --lib --bins --tests";
+        let build = "--workspace --locked --features heif,jxl --exclude photocraft-web --lib --bins --tests";
         let args = nextest_args(&options, false, Some("package(g)"), None).join(" ");
         assert_eq!(args, format!("nextest run --profile ci {build} --partition hash:2/3 -E not (package(g))"));
         let gpu = CiOptions { selection: Selection::Gpu, partition: None, ..options.clone() };
@@ -916,11 +927,11 @@ mod ci_tests {
         assert_eq!(test_build_args(&here.exclude, false).join(" "), build);
         assert_eq!(
             test_build_args(&here.exclude, true).join(" "),
-            "--workspace --locked --features heif,photocraft-io/corpus,photocraft-engine/corpus --exclude photocraft-web --lib --bins --tests"
+            "--workspace --locked --features heif,jxl,photocraft-io/corpus,photocraft-engine/corpus --exclude photocraft-web --lib --bins --tests"
         );
         // A package the build leaves out cannot get a feature.
         let args = test_build_args(&["photocraft-io".to_string()], true).join(" ");
-        assert!(args.contains("--features heif,photocraft-engine/corpus ") && !args.contains("photocraft-io/corpus"), "{args}");
+        assert!(args.contains("--features heif,jxl,photocraft-engine/corpus ") && !args.contains("photocraft-io/corpus"), "{args}");
     }
 
     #[test]

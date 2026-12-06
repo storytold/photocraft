@@ -1922,6 +1922,7 @@ dependencies = [
  "craft-dds",
  "craft-heif",
  "craft-jpeg",
+ "craft-jxl",
  "craft-metadata",
  "craft-tiff",
  "crc32fast",
@@ -1970,6 +1971,16 @@ name = "craft-jpeg"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=a7fb3c3cd8e88628bf9edaf9ec07fb38c66b210e#a7fb3c3cd8e88628bf9edaf9ec07fb38c66b210e"
 dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-jxl"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=26ea14b755616bd184fa65709db5017f8d9c4e75#26ea14b755616bd184fa65709db5017f8d9c4e75"
+dependencies = [
+ "brotli-decompressor 5.0.3",
+ "jxl-oxide",
  "thiserror 2.0.21",
 ]
 
