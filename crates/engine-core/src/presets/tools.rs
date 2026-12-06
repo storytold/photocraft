@@ -51,8 +51,8 @@ pub(crate) fn checked_name(name: &str, cmd: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
-/// Read saved tool presets entry by entry, so a damaged entry (wrong type, empty or overlong name,
-/// a duplicate name) is skipped without discarding the others.
+/// Read saved tool presets entry by entry, skipping malformed or duplicate names without discarding the others.
+/// An exactly empty name created by inline rename survives reload, once; whitespace-only names still do not.
 pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
     let Some(entries) = value.as_array() else { return Vec::new() };
     let mut presets: Vec<ToolPreset> = Vec::new();
@@ -61,7 +61,12 @@ pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
             break;
         }
         let Ok(mut preset) = serde_json::from_value::<ToolPreset>(entry.clone()) else { continue };
-        let Ok(name) = checked_name(&preset.name, "") else { continue };
+        let name = if preset.name.is_empty() {
+            String::new()
+        } else {
+            let Ok(name) = checked_name(&preset.name, "") else { continue };
+            name
+        };
         if preset.tool.trim().is_empty() || presets.iter().any(|p| p.name == name) {
             continue;
         }
@@ -178,7 +183,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
-    let name = req_str(p, "preset", CMD)?;
+    let name = preset_key(p, CMD)?;
     let t = s
         .presets()
         .tool_presets
@@ -204,6 +209,22 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"name": t.name, "tool": t.tool, "options": t.options}))
 }
 
+/// Empty is a real tool-preset identity. Whitespace-only keys must not alias it; non-empty keys keep their existing parsing.
+fn preset_key<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
+    match p.get("preset").and_then(Value::as_str) {
+        Some("") => Ok(""),
+        _ => req_str(p, "preset", cmd),
+    }
+}
+
+fn rename_index(presets: &[ToolPreset], from: &str, to: &str, cmd: &str) -> Result<usize> {
+    let at = presets.iter().position(|preset| preset.name == from).ok_or_else(|| bad(cmd, format!("no preset \"{from}\"")))?;
+    if presets.iter().enumerate().any(|(other, preset)| other != at && preset.name == to) {
+        return Err(bad(cmd, format!("a preset named \"{to}\" already exists")));
+    }
+    Ok(at)
+}
+
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.edit";
     let action = req_str(p, "action", CMD)?.to_string();
@@ -211,10 +232,30 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "tool presets support rename and delete"));
     }
     if action == "rename" {
-        checked_name(req_str(p, "name", CMD)?, CMD)?;
+        let from = preset_key(p, CMD)?;
+        let allow_empty = p.get("allowEmptyName").and_then(Value::as_bool) == Some(true);
+        let name = match p.get("name").and_then(Value::as_str) {
+            Some("") if allow_empty => String::new(),
+            _ => checked_name(req_str(p, "name", CMD)?, CMD)?,
+        };
+        // Tool presets have only the unnamed store: preserve the shared edit path's refusal of a named group.
+        if str_param(p, "group").is_some() {
+            return Err(bad(CMD, format!("no preset \"{from}\"")));
+        }
+        let at = rename_index(&s.presets().tool_presets, from, &name, CMD)?;
+        let Some(preset) = s.presets_mut().tool_presets.get_mut(at) else { return Err(bad(CMD, "the tool preset no longer exists")) };
+        preset.name = name.clone();
+        presets_changed(s);
+        return Ok(json!({"name": name}));
     }
+    // The shared scalar-name parser rejects empty names. Its array delete already addresses exact names, including empty.
+    let exact_empty = (p.get("preset").and_then(Value::as_str) == Some("")).then(|| {
+        let mut params = p.clone();
+        params["preset"] = json!([""]);
+        params
+    });
     let mut groups = vec![Group::new("", std::mem::take(&mut s.presets_mut().tool_presets))];
-    let r = edit_groups(&mut groups, &action, p, CMD);
+    let r = edit_groups(&mut groups, &action, exact_empty.as_ref().unwrap_or(p), CMD);
     s.presets_mut().tool_presets = groups.pop().map(|g| g.items).unwrap_or_default();
     let r = r?;
     presets_changed(s);
@@ -264,7 +305,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":"rename|delete","preset":name|[names],"name":str (rename)}"##,
+            params: r##"{"action":"rename|delete","preset":name|[names] (exact empty name is addressable),"name":str (rename),"allowEmptyName":bool=false (rename only; accepts an exactly empty inline name)}"##,
             enabled: always,
             run: edit,
             journal: true,

@@ -259,6 +259,9 @@ fn show(
         footer = footer.leading(leading);
     }
     let mut browser = PresetBrowser::new(tl!(panel.label), Bind::bound(&mut state), source);
+    if panel.id == TOOL_PRESETS.id {
+        browser = browser.allow_empty_inline_rename(true);
+    }
     if let Some(key) = selected.clone() {
         browser = browser.selection(Bind::given(Selection::single(key)));
     }
@@ -908,8 +911,8 @@ fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<Pre
     presets
         .iter()
         .map(|(name, tool)| {
-            let tool = Tool::from_name(tool);
-            let icon = tool.map_or_else(|| IconId::new("settings"), crate::icons::tool_icon);
+            let kind = Tool::from_name(tool);
+            let icon = kind.map_or_else(|| IconId::new("settings"), crate::icons::tool_icon);
             let mut key = DefaultHasher::new();
             icon.hash(&mut key);
             let face = FacePaint::new(key.finish(), move |cx, rect| {
@@ -917,8 +920,13 @@ fn tool_preset_rows(presets: &&[(String, String)], _: &Env) -> Vec<PresetRow<Pre
             });
             // The preset browser draws list thumbnails from their preview face.
             let row = PresetRow::item(PresetKey::Item(name.clone()), name.clone(), 0).preview_face(ThumbAspect::SQUARE, face);
-            match tool {
-                Some(tool) => row.accessible_name(crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", name), ("tool", tl!(tool.label()))])),
+            match kind {
+                Some(tool) => row.accessible_name(if name.is_empty() {
+                    tl!(tool.label()).to_string()
+                } else {
+                    crate::i18n::fmt(tl!("{preset}, {tool}"), &[("preset", name), ("tool", tl!(tool.label()))])
+                }),
+                None if name.is_empty() => row.accessible_name(tool.clone()),
                 None => row,
             }
             .tooltip(name.clone())
@@ -986,7 +994,13 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
         if panel.id == TOOL_PRESETS.id { Some(Act::ConfirmToolPresetDelete(key.to_owned())) } else { run(json!({"action": "delete", "preset": key})) }
     };
     match event {
-        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } => run(json!({"action": "rename", "preset": key, "name": text})),
+        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } => {
+            let mut params = json!({"action": "rename", "preset": key, "name": text});
+            if panel.id == TOOL_PRESETS.id {
+                params["allowEmptyName"] = json!(true);
+            }
+            run(params)
+        }
         PresetEvent::Rename { key: PresetKey::Group(group), text, .. } => run(json!({"action": "renameGroup", "group": group, "name": text})),
         PresetEvent::Delete(PresetKey::Item(key)) => delete(key),
         PresetEvent::Delete(PresetKey::Group(group)) => run(json!({"action": "deleteGroup", "group": group})),
@@ -1292,3 +1306,7 @@ mod gradients_panel_thumbnail_tests;
 #[cfg(test)]
 #[path = "gradients_panel_double_click_tests.rs"]
 mod gradients_panel_double_click_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_inline_rename_empty_tests.rs"]
+mod tool_presets_inline_rename_empty_tests;
