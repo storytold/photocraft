@@ -526,6 +526,14 @@ pub(super) fn split_runs(doc: &Document, ids: &[LayerId]) -> Option<SplitRuns> {
             _ => return None,
         }
     };
+    // A group's own opacity or mask applies once to what is inside it: split across textures it would apply to each,
+    // and overlapping pixels would take it twice.
+    for depth in 1..=parent.len() {
+        let group = doc.layer_at(parent.get(..depth)?)?;
+        if group.opacity < 1.0 || group.mask.is_some() {
+            return None;
+        }
+    }
     let low = paths.iter().filter_map(|p| p.last().copied()).min()?;
     let high = paths.iter().filter_map(|p| p.last().copied()).max()?;
     if siblings.get(low)?.clipped {
@@ -543,6 +551,11 @@ pub(super) fn split_runs(doc: &Document, ids: &[LayerId]) -> Option<SplitRuns> {
         let unit = siblings.get(start..end)?;
         let moving = unit.iter().filter(|l| ids.contains(&l.id)).count();
         if moving == unit.len() {
+            // A selected layer that is not plain (a blend mode) blends with the other selected layers, which only one
+            // texture computes.
+            if !unit.iter().all(plain) {
+                return None;
+            }
             if !pending.is_empty() {
                 runs.push(std::mem::take(&mut run));
                 between.push(std::mem::take(&mut pending));

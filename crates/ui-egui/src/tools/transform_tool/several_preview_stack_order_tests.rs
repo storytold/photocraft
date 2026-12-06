@@ -160,3 +160,36 @@ fn adjacent_selected_layers_keep_one_texture() {
     commit(&mut app);
     assert_same(at(&preview), |p| committed_at(&app, p), "adjacent");
 }
+
+/// The box keeps one texture where the layers blend with each other or sit in a group that composes as a whole: a
+/// selected Multiply layer is not drawn on its own, and a group's opacity is not applied once per texture.
+#[test]
+fn split_runs_keeps_one_texture_for_blends_and_group_opacity() {
+    let (mut app, [a, m, t]) = app_with_stack();
+    let split = |app: &PhotocraftApp| super::preview::split_runs(&app.session.active().unwrap().doc, &[a, t]).is_some();
+    assert!(split(&app), "plain layers around a visible one are split");
+    app.session
+        .edit("blend", |doc, _| {
+            doc.layer_mut(a).unwrap().blend = photocraft_color::BlendMode::Multiply;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!split(&app), "a selected Multiply layer keeps the single texture");
+    app.session
+        .edit("normal", |doc, _| {
+            doc.layer_mut(a).unwrap().blend = photocraft_color::BlendMode::Normal;
+            Ok(())
+        })
+        .unwrap();
+    select(&mut app, &[a, m, t]);
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    assert!(split(&app), "inside an opaque group the layers are still split");
+    app.session
+        .edit("fade", |doc, _| {
+            let path = doc.path_of(a).unwrap();
+            doc.layer_at_mut(&path[..path.len() - 1]).unwrap().opacity = 0.5;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!split(&app), "a group at half opacity keeps the single texture");
+}
