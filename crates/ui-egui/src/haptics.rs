@@ -83,10 +83,11 @@ fn job_pulses(command: &str, outcome: &JobOutcome) -> bool {
     }
 }
 
-/// Whether a selection command's reply selected something: it didn't go to the background and
-/// didn't report `changed: false` (nothing found).
+/// Whether a selection command's reply selected something: it didn't go to the background, and
+/// reported neither `changed: false` (nothing found) nor `selected: false` (no selection left).
 fn selected_now(v: &Value) -> bool {
-    !pending(v) && v.get("changed").and_then(Value::as_bool) != Some(false)
+    let is_false = |key: &str| v.get(key).and_then(Value::as_bool) == Some(false);
+    !pending(v) && !is_false("changed") && !is_false("selected")
 }
 
 /// A command's reply when it was started as a background job (`jobs_ui::run`).
@@ -130,7 +131,9 @@ mod tests {
     fn only_a_selection_that_found_something_now_pulses() {
         assert!(selected_now(&json!({"changed": true})));
         assert!(selected_now(&json!({})));
+        assert!(selected_now(&json!({"selected": true})));
         assert!(!selected_now(&json!({"changed": false})));
+        assert!(!selected_now(&json!({"selected": false})), "a lasso that intersected to nothing");
         assert!(!selected_now(&json!({"job": 4, "pending": true})), "a background job hasn't selected yet");
     }
 

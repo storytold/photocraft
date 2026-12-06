@@ -107,8 +107,9 @@ pub(crate) struct CanvasTools {
     /// The document and canvas a running gesture began on: the canvas pass ends it with `tool_changed` once another
     /// document is the one shown.
     gesture_on: Option<(u64, CanvasHost)>,
-    /// The snap lines of the document's own canvas's last pass: an alignment that wasn't there pulses a haptic mouse.
-    snapped_before: Vec<crate::haptics::Alignment>,
+    /// The snap lines of each document's own canvas's last pass: an alignment that wasn't there pulses a haptic mouse.
+    /// One history per canvas, since every document shown at once has its own canvas.
+    snapped_before: std::collections::HashMap<CanvasHost, Vec<crate::haptics::Alignment>>,
     /// The app context's frame loop for the canvas test driver (`canvas::testing`).
     #[cfg(test)]
     pub(crate) frames: Option<craft::ui::testing::Frames>,
@@ -142,7 +143,7 @@ impl Default for CanvasTools {
             perspective: Default::default(),
             crop: Default::default(),
             gesture_on: None,
-            snapped_before: Vec::new(),
+            snapped_before: Default::default(),
             #[cfg(test)]
             frames: None,
             #[cfg(test)]
@@ -773,7 +774,12 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     }
     after_run(app, &mut tools, &response);
     if primary {
-        crate::haptics::on_snap_lines(app, &mut tools.snapped_before, &response.snapped);
+        let before = tools.snapped_before.entry(host).or_default();
+        crate::haptics::on_snap_lines(app, before, &response.snapped);
+        // A canvas with no alignment keeps no history: a closed document's canvas leaves nothing behind.
+        if before.is_empty() {
+            tools.snapped_before.remove(&host);
+        }
     }
     #[cfg(test)]
     if primary {
