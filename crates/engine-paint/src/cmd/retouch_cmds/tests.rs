@@ -2370,7 +2370,7 @@ fn live_dab_batches_match_the_accumulating_renderer() {
     // 8 bits (integers, and the measured Smudge mode only 8-bit RGB gets in `dab.rs`) and 32 bits (floats): 16 bits
     // differs from 8 only in the raster's shared encode, which the live and the reference renderer both use (#15652).
     for depth in [8, 32] {
-        let mut s = session(200, 90, depth, "rgb");
+        let mut s = session(100, 45, depth, "rgb");
         s.execute("layer.new.layer", json!({})).unwrap();
         paint_layer(&mut s, |x, y| {
             let mut c = texture(x, y);
@@ -2379,6 +2379,9 @@ fn live_dab_batches_match_the_accumulating_renderer() {
         });
         let id = s.active().unwrap().active_layer.unwrap();
         let pre = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
+
+        // A fixed region containing all dabs plus their read neighbourhoods.
+        let orig = Region::read(&pre, Rect::new(-64, -64, 192, 128));
         for case in ["soft", "hard", "sampled", "dynamics", "smoothing", "smoothing_catch_up"] {
             *s.tools.brush = BrushSettings::default();
             match case {
@@ -2392,7 +2395,7 @@ fn live_dab_batches_match_the_accumulating_renderer() {
                     b.shape_dynamics.angle.jitter = 0.7;
                     b.shape_dynamics.size.jitter = 0.3;
                     b.dual_brush.enabled = true;
-                    b.dual_brush.size = 12.0;
+                    b.dual_brush.size = 6.0;
                     b.wet_edges = true;
                     b.noise = true;
                     b.texture.enabled = true;
@@ -2407,23 +2410,22 @@ fn live_dab_batches_match_the_accumulating_renderer() {
                 _ => {}
             }
             let points = [
-                StrokePoint::new(-5.0, 30.0, 0.3),
-                StrokePoint::new(70.0, 40.0, 1.0),
-                StrokePoint::new(150.0, 55.0, 0.6),
-                StrokePoint::new(60.0, 35.0, 0.8),
-                StrokePoint::new(61.0, 35.5, 0.2),
+                StrokePoint::new(-2.5, 15.0, 0.3),
+                StrokePoint::new(35.0, 20.0, 1.0),
+                StrokePoint::new(75.0, 27.5, 0.6),
+                StrokePoint::new(30.0, 17.5, 0.8),
+                StrokePoint::new(30.5, 17.75, 0.2),
             ];
             for (cmd, extra) in dab_cases() {
-                let mut p = dab_opts(&[[-5.0, 30.0]], if case == "hard" { 100 } else { 0 }, &extra);
-                p["points"] = json!([[-5.0, 30.0, 0.3]]);
+                let mut p = dab_opts(&[[-2.5, 15.0]], if case == "hard" { 100 } else { 0 }, &extra);
+                p["points"] = json!([[-2.5, 15.0, 0.3]]);
+                p["size"] = json!(20);
                 p["opacity"] = json!(57);
                 p["flow"] = json!(63);
                 let (stroke, _) = parse_brush(&s, &p, cmd).unwrap();
                 let (tool, _) = DabTool::parse(&s, cmd, &p, &stroke).unwrap();
                 let mut effect = tool.effect(pre.format(), stroke.brush.spacing);
                 let mut reference = StrokeRenderer::new(&stroke.brush, None, 1.0).record_dabs();
-                // A fixed region containing all dabs plus their read neighbourhoods.
-                let orig = Region::read(&pre, Rect::new(-128, -128, 384, 256));
                 let mut work = orig.clone();
                 let mut shown = pre.clone();
                 let mut done = 0;
