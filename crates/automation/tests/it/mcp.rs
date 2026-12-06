@@ -189,6 +189,35 @@ async fn command_list_filters() {
     client.cancel().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn command_list_supports_compact_discovery_and_exact_lookup() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    let all = json_of(&call(&client, "command_list", json!({})).await);
+    let compact = json_of(&call(&client, "command_list", json!({"compact": true})).await);
+    assert!(compact.to_string().len() < all.to_string().len());
+    let full_rows = all.as_array().unwrap();
+    let compact_rows = compact.as_array().unwrap();
+    assert_eq!(compact_rows.len(), full_rows.len());
+    for (short, full) in compact_rows.iter().zip(full_rows) {
+        assert_eq!(*short, json!({"id": full["id"], "label": full["label"], "enabled": full["enabled"]}));
+    }
+
+    let id = "layer.new.layer";
+    let row = full_rows.iter().find(|row| row["id"] == id).unwrap();
+    assert!(row["params"].is_string() && row["disabledReason"].is_string());
+    let exact = json_of(&call(&client, "command_list", json!({"id": id})).await);
+    assert_eq!(exact, json!([row]));
+    let enabled = json_of(&call(&client, "command_list", json!({"id": id, "enabled_only": true})).await);
+    assert_eq!(enabled, json!([]));
+    let denied = json_of(&call(&client, "command_list", json!({"id": "file.openAs"})).await);
+    assert_eq!(denied, json!([]));
+    let partial = json_of(&call(&client, "command_list", json!({"id": "layer.new"})).await);
+    assert_eq!(partial, json!([]));
+    let filtered = json_of(&call(&client, "command_list", json!({"filter": "ellipse", "compact": true})).await);
+    assert!(filtered.as_array().unwrap().iter().any(|row| row["id"] == "select.rect"));
+    client.cancel().await.unwrap();
+}
+
 /// Constructs strict tool-schema validators reject: a `$ref` / `$defs`, or a boolean in a schema
 /// position (`items: true`), anywhere in `schema`.
 fn strict_schema_problems(path: &str, schema: &Value, out: &mut Vec<String>) {
