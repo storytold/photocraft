@@ -1,0 +1,148 @@
+name: SDK cache readiness pilot
+
+# Publishing the proposal does not start the pilot. The fork owner must push its
+# reviewed commit to this separate run ref to opt in.
+on:
+  push:
+    branches: [codex/run-photo-sdk-cache-readiness-pilot]
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    if: >-
+      github.repository == 'yoriswind/photocraft' &&
+      github.actor == github.repository_owner &&
+      github.ref == 'refs/heads/codex/run-photo-sdk-cache-readiness-pilot' &&
+      github.ref_name != github.event.repository.default_branch &&
+      github.event.created &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_NET_RETRY: "10"
+      RUST_BACKTRACE: "1"
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify trusted source and fork cache headroom
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: 35d5defc5e71f543ab62021a26cec10568e3e558
+          LOCK: d897becd69f46ba4cf0792907a042c38addfab44
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "$SOURCE^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 https://github.com/storytold/photocraft.git "$SOURCE"
+          fi
+          test "$(git rev-parse HEAD:Cargo.lock)" = "$LOCK"
+          test "$(git diff --name-only "$SOURCE" HEAD)" = .github/workflows/sdk-cache-readiness-pilot.yml
+          gh api "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" | jq -e '
+            .total_count == (.actions_caches | length) and
+            ([.actions_caches[].size_in_bytes] | (add // 0) <= 2000000000)
+          ' >/dev/null
+          printf 'source=%s lock=%s runner=%s %s\n' "$SOURCE" "$LOCK" "$ImageOS" "$ImageVersion"
+
+      - name: Prepare the ordinary Linux build environment
+        uses: storytold/craft-common-actions/actions/gate-setup@622531908d6663cddd95375afd2b9ded8125e458
+        with:
+          craft-fonts-ref: cc9269cd8d8258785dac603fba3122e5d2556795
+          packages: >-
+            libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+            libgtk-3-dev mesa-vulkan-drivers libvulkan1
+          dev-debug: "0"
+          targets: wasm32-unknown-unknown
+          tools: cargo-nextest@0.9.150
+          cache-version: pilot-sdk-ready-${{ github.run_id }}-${{ github.run_attempt }}
+          cache-job: gate
+          cache-save: "true"
+          cache-workspace-crates: "false"
+          sccache: "false"
+          env: |
+            PHOTOCRAFT_FULL_SWEEP=0
+            PHOTOCRAFT_NO_PRINT=1
+            LPDEST=photocraft-no-such-printer
+            CARGO_PROFILE_TEST_STRIP=symbols
+            PHOTOCRAFT_CI_EXCLUDE=
+            PHOTOCRAFT_CORPUS_TESTS=1
+
+      - name: Compile the ordinary Linux test targets
+        run: |
+          set -euo pipefail
+          cargo xtask-gate build
+          git diff --exit-code -- Cargo.lock
+
+  ready:
+    needs: seed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Verify the finalized dependency cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prefix="pilot-sdk-ready-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-rust-"
+          # A run-scoped prefix prevents fallback to an earlier experiment.
+          entry=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" -f ref="$GITHUB_REF" -f key="$prefix" |
+            jq -ce --arg prefix "$prefix" --arg ref "$GITHUB_REF" '
+              [.actions_caches[] | select(.ref == $ref and (.key | startswith($prefix)) and
+                (.key | endswith("-828e02fd")) and (.version | test("^[0-9a-f]{64}$")) and .size_in_bytes > 0)] |
+              if length == 1 then .[0] else error("Expected one finalized cache for the pinned lock") end
+            ')
+          printf '%s\n' "$entry" | jq '{id, key, ref, version, size_in_bytes, created_at}'
+          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          created=$(printf '%s\n' "$entry" | jq -r .created_at)
+          printf 'trigger_to_cache_created_seconds=%s\n' "$(( $(date -d "$created" +%s) - $(date -d "$started" +%s) ))"
+          printf 'trigger_to_cache_verified_seconds=%s\n' "$(( $(date +%s) - $(date -d "$started" +%s) ))"
+
+  linux-gate:
+    needs: ready
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@622531908d6663cddd95375afd2b9ded8125e458
+    with:
+      os: '["ubuntu-24.04"]'
+      sccache: false
+      packages: >-
+        libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+        libgtk-3-dev mesa-vulkan-drivers libvulkan1
+      craft-fonts-ref: cc9269cd8d8258785dac603fba3122e5d2556795
+      unreached-rs-mode: strict
+      dev-debug: "0"
+      targets: wasm32-unknown-unknown
+      tools: cargo-nextest@0.9.150
+      env: |
+        PHOTOCRAFT_FULL_SWEEP=0
+        PHOTOCRAFT_NO_PRINT=1
+        LPDEST=photocraft-no-such-printer
+        CARGO_PROFILE_TEST_STRIP=symbols
+        PHOTOCRAFT_CI_EXCLUDE=
+        PHOTOCRAFT_CORPUS_TESTS=1
+      timeout-minutes: 100
+      cache-version: pilot-sdk-ready-${{ github.run_id }}-${{ github.run_attempt }}
+      cache-workspace-crates: false
+      cache-save-on-dispatch: false
+      lint-cache: false
+      lint-command: python3 scripts/test-ci-gpu-lavapipe.py && python3 scripts/test-ci-windows-gpu-tests.py && python3 scripts/test-ci-test-times.py && python3 scripts/test-ci-toolchain-bump.py && python3 scripts/test-ci-clear-rolling-cache.py && cargo xtask ci lint
+      archive-command: |
+        set -euo pipefail
+        deps="${CARGO_TARGET_DIR:-target}/debug/deps"
+        test -d "$deps"
+        test -n "$(find "$deps" -maxdepth 1 -type f -name 'libserde-*.rlib' -size +0c -print -quit)"
+        cargo xtask-gate archive --gpu-shard
+      after-archive-command: cargo xtask-gate doctest
+      test-shards: 4
+      shard-archives: true
+      shard-command: bash scripts/ci-test-shard.sh --gpu-shard
