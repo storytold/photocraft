@@ -109,6 +109,25 @@ fn gzipped_svg_stack_retains_ordinary_import_for_misnamed_sources() {
     }
 }
 
+/// A newly placed and an older SVGZ Smart Object can hold the same bytes under the same name; in a 32-bit document
+/// both decode their Stack Mode source at the same format, the older one by ordinary import and the newer one by the
+/// strict SVG path. The older one's cached source must not stand in for the newer one's.
+#[test]
+fn svgz_stack_source_is_cached_per_decode_path() {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&incomplete_svg()).unwrap();
+    let bytes = Arc::new(encoder.finish().unwrap());
+    let session = session(32);
+    let doc = &session.active().unwrap().doc;
+    let mut legacy = SmartObject::new(SmartSource::Embedded { file_name: "Stack key review.svgz".into(), bytes }, Affine::IDENTITY, None);
+    legacy.stack_mode = Some(photocraft_doc::StackMode::Mean);
+    let mut vector = legacy.clone();
+    vector.svgz_as_vector = true;
+    assert_eq!(render(doc, &legacy).unwrap().unwrap().rgba(1, 1), [1., 0., 0., 1.], "ordinary import keeps the readable pixels");
+    assert!(render(doc, &vector).is_err(), "the strict SVG path still refuses the incomplete source");
+}
+
 #[test]
 fn reset_transform_keeps_existing_svgz_with_an_omitted_image() {
     let bytes = Arc::new(gzip(&incomplete_svg()));

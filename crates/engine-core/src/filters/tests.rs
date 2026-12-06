@@ -438,6 +438,7 @@ fn smart_object_records_smart_filter() {
                 cache: Some(cache),
                 psd_raw: None,
                 vector_preview: None,
+                svgz_as_vector: false,
                 filters_enabled: true,
                 filter_mask: None,
                 warp: None,

@@ -724,6 +724,8 @@ impl Ctx<'_> {
             contents_id,
             source: SmartSource::Linked { path: id },
             vector_preview,
+            // Any `pcVz` block may be the marker: an unknown payload can be stored ahead of it.
+            svgz_as_vector: rec.blocks.iter().any(|b| b.key == crate::svg::PSD_VECTOR_SVGZ && b.data.as_slice() == crate::svg::PSD_VECTOR_SVGZ_V1),
             transform,
             smart_filters: stack.filters,
             cache: Some(cache),

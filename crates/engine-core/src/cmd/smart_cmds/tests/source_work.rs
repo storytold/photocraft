@@ -22,6 +22,40 @@ fn object(name: &str, bytes: Arc<Vec<u8>>) -> SmartObject {
 }
 
 #[test]
+fn new_svgz_placement_preserves_svg_pixels_and_the_encoded_source() {
+    // Synthetic fractional artwork makes native-size resampling visibly different.
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><path fill="tomato" fill-opacity=".65" d="M.3 7Q4 -1 7.7 7Z"/></svg>"#;
+    let encoded = gzip(svg);
+    let place = |name, bytes| {
+        let mut session = crate::session();
+        session.execute("file.new", serde_json::json!({"width":24,"height":24,"background":"transparent"})).unwrap();
+        crate::file_cmds::place_bytes(&mut session, name, bytes, None, &serde_json::json!({"smartObject":true,"scale":175})).unwrap();
+        let state = session.active().unwrap();
+        (state.doc.clone(), state.active_layer.unwrap())
+    };
+    let (plain, plain_id) = place("path.svg", svg.to_vec());
+    let (compressed, compressed_id) = place("path.svgz", encoded.clone());
+    let smart = |doc: &Document, id| match &doc.layer(id).unwrap().content {
+        LayerContent::Smart(sm) => sm.clone(),
+        _ => panic!("placed smart object"),
+    };
+    let expected = smart(&plain, plain_id);
+    let actual = smart(&compressed, compressed_id);
+    assert_eq!(actual.cache, expected.cache, "new placements render the same vector at the chosen scale");
+    let SmartSource::Embedded { file_name, bytes } = &actual.source else { panic!("embedded source") };
+    assert_eq!(file_name, "path.svgz");
+    assert_eq!(bytes.as_slice(), encoded);
+
+    for name in ["placed.pcraft", "placed.psd", "placed.psb"] {
+        let saved = photocraft_io::export(&compressed, name, &Default::default()).unwrap();
+        let reopened = photocraft_io::import(name, &saved.bytes).unwrap().document;
+        let LayerContent::Smart(mut restored) = reopened.layers.last().unwrap().content.clone() else { panic!("saved smart object") };
+        restored.cache = None;
+        assert_eq!(render(&reopened, &restored).unwrap(), expected.cache, "the saved {name} uses the same vector path when refreshed");
+    }
+}
+
+#[test]
 fn saved_svgz_refresh_keeps_native_size_pixels_and_place_reports_omissions() {
     // The fractional edge distinguishes native-size import and resampling from
     // rasterizing the vector again at the enlarged placement resolution.
@@ -35,7 +69,11 @@ fn saved_svgz_refresh_keeps_native_size_pixels_and_place_reports_omissions() {
     assert!(warnings.iter().any(|warning| warning.as_str().is_some_and(|warning| warning.contains("embedded image was omitted"))));
     let state = session.active().unwrap();
     let layer = state.active_layer.unwrap();
-    let saved = photocraft_format::save_to_bytes(&state.doc, &Default::default()).unwrap();
+    // A document saved before the vector flag existed did not opt in.
+    let mut legacy = (*state.doc).clone();
+    let LayerContent::Smart(sm) = &mut legacy.layer_mut(layer).unwrap().content else { panic!("placed SVGZ smart object") };
+    sm.svgz_as_vector = false;
+    let saved = photocraft_format::save_to_bytes(&legacy, &Default::default()).unwrap();
     let mut doc = photocraft_format::load_from_bytes(&saved).unwrap();
     let format = doc.pixel_format();
     let mut changed = doc.layer(layer).unwrap().clone();
