@@ -498,13 +498,28 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     if matching.is_empty() {
         return Err(bad(cmd, "no matching layer comps"));
     }
+    // Index off: two comps can end up with one name, and the second file would replace the first, so the run is refused
+    // before anything is written.
+    let with_index = flag(p, "index", true);
+    let names: Vec<String> = matching
+        .iter()
+        .map(|(i, c)| {
+            let comment = if c.comment.trim().is_empty() { String::new() } else { part(&c.comment) };
+            comp_file_name(&sanitize(&prefix), with_index.then_some(*i), &part(&c.name), &comment, ext)
+        })
+        .collect();
+    if !with_index {
+        let mut seen = std::collections::HashSet::new();
+        if let Some(name) = names.iter().find(|name| !seen.insert(name.to_lowercase())) {
+            return Err(bad(cmd, format!("more than one layer comp would be written to `{name}`: turn the index on, or rename a comp")));
+        }
+    }
     let mut files = Vec::new();
-    for (i, c) in matching.iter().copied() {
+    for ((_, c), name) in matching.iter().copied().zip(&names) {
         let mut one = (*doc).clone();
         apply_comp(&mut one, c, false);
         one.last_applied_comp = Some(c.id);
-        let comment = if c.comment.trim().is_empty() { String::new() } else { part(&c.comment) };
-        let path = join(&dir, &comp_file_name(&sanitize(&prefix), i, &part(&c.name), &comment, ext));
+        let path = join(&dir, name);
         match png_kind {
             PngKind::Plain => {
                 save_doc(&one, &path, save)?;
@@ -554,8 +569,9 @@ const MAX_FILE_NAME_BYTES: usize = 255;
 /// doesn't fit loses the end of its comment first (the whole comment, with its `_`, when none of it
 /// fits), then of the comp name, then of the prefix, and a part that is cut leaves out the parts
 /// after it; the index and extension always stay. Each cut falls between characters.
-fn comp_file_name(prefix: &str, index: usize, name: &str, comment: &str, ext: &str) -> String {
-    let index = format!("_{index:04}_");
+/// Without an `index` (the dialog's index checkbox off, #13941) the name is `<prefix>_<name>[_<comment>].<ext>`.
+fn comp_file_name(prefix: &str, index: Option<usize>, name: &str, comment: &str, ext: &str) -> String {
+    let index = index.map_or_else(|| "_".to_owned(), |index| format!("_{index:04}_"));
     let room = MAX_FILE_NAME_BYTES.saturating_sub(index.len() + 1 + ext.len());
     // Once a part is cut, the parts after it are left out, even where a few bytes are still free.
     let kept_prefix = clip_bytes(prefix, room);
@@ -647,7 +663,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"selectedOnly":bool=false (without comps, only the last applied comp; the dialog sends the comp selected in the Layer Comps panel as comps),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (without comps, only the last applied comp; the dialog sends the comp selected in the Layer Comps panel as comps),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),
@@ -677,3 +693,7 @@ mod layer_comps_to_files_types_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_destination_tests.rs"]
 mod layer_comps_to_files_destination_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_index_tests.rs"]
+mod layer_comps_to_files_index_tests;
