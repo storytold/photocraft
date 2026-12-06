@@ -78,10 +78,12 @@ fn manage(app: &mut PhotocraftApp) {
 pub(crate) fn answer(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
     let Some(ask) = answer.take_tag::<MissingFontEdit>() else { return false };
     // The click's document and layer must still be there: the answer can come after the user switched documents.
-    let same = active_doc_id(app) == ask.document && app.session.active().and_then(|st| text_layer(&st.doc, ask.layer)).is_some();
+    let same_document = active_doc_id(app) == ask.document;
+    let same = same_document && app.session.active().and_then(|st| text_layer(&st.doc, ask.layer)).is_some();
     match answer.choice {
         PromptChoice::Proceed if same && app.ui.text_edit.is_none() => start_edit_at(app, ctx, ask.layer, ask.at.0, ask.at.1, true),
-        PromptChoice::Alternate => manage(app),
+        // Manage names the clicked document's fonts: another active document's list would answer a different question.
+        PromptChoice::Alternate if same_document => manage(app),
         _ => {}
     }
     true
