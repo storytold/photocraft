@@ -174,3 +174,19 @@ async fn a_layer_of_a_multichannel_document_previews_without_the_channels_behind
     assert_eq!(in_multichannel, on_transparency, "the emptied Background layer shows nothing, not the channels");
     client.cancel().await.unwrap();
 }
+
+/// Two channels with one name are not told apart by it: the name is refused, the position still works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_name_two_channels_share_is_an_error_and_a_position_still_works() {
+    let client = connect().await;
+    call(&client, "doc_new", json!({"width": 32, "height": 32, "background": "white"})).await;
+    run(&client, "layer.new.layer", json!({"name": "Ink"})).await;
+    run(&client, "channel.new", json!({"name": "Matte"})).await;
+    run(&client, "channel.new", json!({"name": "Matte"})).await;
+    let r = call(&client, "doc_render_preview", json!({"target": "channel", "channel": "Matte"})).await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(text(&r).contains("channel"), "{}", text(&r));
+    assert_eq!(color_type(&preview(&client, json!({"target": "channel", "channel": 0})).await), 0);
+    assert_eq!(color_type(&preview(&client, json!({"target": "channel", "channel": 1})).await), 0);
+    client.cancel().await.unwrap();
+}

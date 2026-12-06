@@ -315,7 +315,18 @@ pub fn find_channel<'a>(doc: &'a Document, channel: &Ref) -> Result<&'a photocra
             .ok()
             .and_then(|i| doc.channels.get(i))
             .ok_or_else(|| bad(format!("no channel at index {i}; the document has {}", doc.channels.len()))),
-        Ref::Name(name) => doc.channels.iter().find(|c| &c.name == name).ok_or_else(|| bad(format!("no channel named `{name}`"))),
+        Ref::Name(name) => {
+            let found: Vec<(usize, &photocraft_doc::AlphaChannel)> = doc.channels.iter().enumerate().filter(|(_, c)| &c.name == name).collect();
+            match found.as_slice() {
+                [(_, one)] => Ok(one),
+                [] => Err(bad(format!("no channel named `{name}`"))),
+                many => Err(bad(format!(
+                    "{} channels are named `{name}` (positions {}); pass `channel` as a position",
+                    many.len(),
+                    many.iter().map(|(i, _)| i.to_string()).collect::<Vec<_>>().join(", ")
+                ))),
+            }
+        }
     }
 }
 
@@ -354,6 +365,14 @@ pub fn render_part_png(doc: &Document, part: &PreviewPart<'_>, max_side: u32) ->
     photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).map_err(|e| other(&e))
 }
 
+/// The most source rows `gray_image` holds at once.
+const BAND_ROWS: usize = 64;
+
+/// The rows `y0..y1` as consecutive bands of at most [`BAND_ROWS`] rows.
+fn row_bands(y0: usize, y1: usize) -> impl Iterator<Item = (usize, usize)> {
+    (y0..y1).step_by(BAND_ROWS).map(move |start| (start, (start + BAND_ROWS).min(y1)))
+}
+
 /// The first channel of `surface` over `area`, box-averaged down to `side` on the longest side,
 /// as an 8-bit grayscale image. Source rows are read in bands, so a large document never needs
 /// its whole plane in memory at once.
@@ -366,24 +385,47 @@ fn gray_image(surface: &photocraft_raster::Surface, doc: &Document, side: u32) -
     let scale = (side as f64 / w.max(h) as f64).min(1.0);
     let (ow, oh) = (((w as f64 * scale).round() as usize).max(1), ((h as f64 * scale).round() as usize).max(1));
     let channels = surface.channels().max(1);
+    let span = |o: usize, n: usize, full: usize| (o * full / n, ((o + 1) * full / n).max(o * full / n + 1).min(full));
     let mut out = Vec::with_capacity(ow * oh);
     for oy in 0..oh {
-        let (y0, y1) = (oy * h / oh, ((oy + 1) * h / oh).max(oy * h / oh + 1).min(h));
-        let mut band = area;
-        band.y0 = area.y0 + y0 as i32;
-        band.y1 = area.y0 + y1 as i32;
-        let samples = surface.read_region(band);
-        for ox in 0..ow {
-            let (x0, x1) = (ox * w / ow, ((ox + 1) * w / ow).max(ox * w / ow + 1).min(w));
-            let mut sum = 0.0f64;
-            for row in 0..(y1 - y0) {
-                for x in x0..x1 {
-                    sum += f64::from(samples[(row * w + x) * channels]);
+        let (y0, y1) = span(oy, oh, h);
+        // A tall document scaled to one row would make this output row's rows the whole plane: read them in bands.
+        let mut sums = vec![0.0f64; ow];
+        for (b0, b1) in row_bands(y0, y1) {
+            let mut band = area;
+            band.y0 = area.y0 + b0 as i32;
+            band.y1 = area.y0 + b1 as i32;
+            let samples = surface.read_region(band);
+            for (ox, sum) in sums.iter_mut().enumerate() {
+                let (x0, x1) = span(ox, ow, w);
+                for row in 0..(b1 - b0) {
+                    for x in x0..x1 {
+                        *sum += f64::from(samples[(row * w + x) * channels]);
+                    }
                 }
             }
+        }
+        for (ox, sum) in sums.iter().enumerate() {
+            let (x0, x1) = span(ox, ow, w);
             let mean = sum / ((y1 - y0) * (x1 - x0)) as f64;
             out.push((mean.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
         }
     }
     photocraft_codecs::Image::from_u8(ow as u32, oh as u32, photocraft_codecs::ChannelLayout::Gray, out).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_row_taller_than_a_band_is_read_in_bands_that_cover_it_once() {
+        let rows = BAND_ROWS * 5 + 7;
+        let bands: Vec<_> = row_bands(3, 3 + rows).collect();
+        assert!(bands.len() > 1, "more than one read");
+        assert!(bands.iter().all(|(a, b)| b - a <= BAND_ROWS), "no band is more than the limit");
+        assert_eq!(bands.first().map(|b| b.0), Some(3));
+        assert_eq!(bands.last().map(|b| b.1), Some(3 + rows));
+        assert!(bands.windows(2).all(|pair| pair[0].1 == pair[1].0), "no gap or overlap");
+    }
 }
