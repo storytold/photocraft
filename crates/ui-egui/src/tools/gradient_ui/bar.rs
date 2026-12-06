@@ -31,10 +31,12 @@ const COLOUR_MODES: [BlendMode; 6] =
 /// The modes the Classic gradient lists, with a rule above each group: `None` is Behind, third
 /// after Normal and Dissolve, and greyed where `behind_enabled` is false (the Background, as the
 /// Paint Bucket's). The list has no Clear (#12011). With `on_mask` (a layer mask targeted) the
-/// [`COLOUR_MODES`] are greyed too.
-fn blend_modes(behind_enabled: bool, on_mask: bool) -> Vec<Entry<Option<BlendMode>>> {
-    static CACHE: crate::i18n::LangCache<(bool, bool), Vec<Entry<Option<BlendMode>>>> = crate::i18n::LangCache::new();
-    CACHE.get_or_build((behind_enabled, on_mask), || {
+/// [`COLOUR_MODES`] are greyed too. In an Indexed Color document (#17537) Normal reads Threshold,
+/// and only Threshold and Dissolve stay enabled (Behind and the rest are greyed).
+fn blend_modes(behind_enabled: bool, on_mask: bool, indexed: bool) -> Vec<Entry<Option<BlendMode>>> {
+    type ModeList = Vec<Entry<Option<BlendMode>>>;
+    static CACHE: crate::i18n::LangCache<(bool, bool, bool), ModeList> = crate::i18n::LangCache::new();
+    CACHE.get_or_build((behind_enabled, on_mask, indexed), || {
         let mut keys: Vec<BlendKeyEntry<Option<BlendMode>>> = crate::blend_keys::tool_modes(Tool::Gradient)
             .unwrap_or_default()
             .into_iter()
@@ -43,14 +45,22 @@ fn blend_modes(behind_enabled: bool, on_mask: bool) -> Vec<Entry<Option<BlendMod
             .collect();
         let at = keys.iter().position(|k| k.key == Some(BlendMode::Dissolve)).map_or(keys.len(), |i| i + 1);
         keys.insert(at, BlendKeyEntry::behind(None));
-        blend_entries(&keys, |entry| Label::from(tl!(entry.key.map_or("Behind", BlendMode::label)).to_string()))
-            .into_iter()
-            .map(|entry| match entry.value().copied() {
-                Some(None) => entry.enabled(behind_enabled),
-                Some(Some(mode)) if on_mask && COLOUR_MODES.contains(&mode) => entry.enabled(false),
-                _ => entry,
-            })
-            .collect()
+        blend_entries(&keys, |entry| {
+            let label = match entry.key {
+                Some(BlendMode::Normal) if indexed => "Threshold",
+                Some(mode) => BlendMode::label(mode),
+                None => "Behind",
+            };
+            Label::from(tl!(label).to_string())
+        })
+        .into_iter()
+        .map(|entry| match entry.value().copied() {
+            Some(None) => entry.enabled(behind_enabled && !indexed),
+            Some(Some(mode)) if indexed => entry.enabled(matches!(mode, BlendMode::Normal | BlendMode::Dissolve)),
+            Some(Some(mode)) if on_mask && COLOUR_MODES.contains(&mode) => entry.enabled(false),
+            _ => entry,
+        })
+        .collect()
     })
 }
 
@@ -59,7 +69,8 @@ pub(crate) fn mode_entries(app: &PhotocraftApp) -> Vec<Entry<Option<BlendMode>>>
     // Behind paints under a layer's pixels: greyed on a mask, a channel or Quick Mask, as the engine refuses it there.
     let target = crate::canvas::paint_target(app);
     let pixels = target == serde_json::json!("pixels");
-    blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), target == serde_json::json!("mask"))
+    let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed);
+    blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), target == serde_json::json!("mask"), indexed)
 }
 
 /// `add` captioned `label` as a field of the bar.
@@ -230,6 +241,10 @@ mod gradient_mask_target_greyed_modes_tests;
 #[cfg(test)]
 #[path = "../gradient_bar_mask_target_tests.rs"]
 mod gradient_bar_mask_target_tests;
+
+#[cfg(test)]
+#[path = "../../gradient_indexed_mode_list_tests.rs"]
+mod gradient_indexed_mode_list_tests;
 
 #[cfg(test)]
 #[path = "../../gradient_opacity_text_filter_tests.rs"]
