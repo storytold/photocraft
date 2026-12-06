@@ -2041,7 +2041,7 @@ pub fn choose(app: &mut PhotocraftApp, ctx: &Context, command: &str) {
                 app.run(&id, params).map(|_| ())
             }
             MenuKind::Tool if is_eyedropper(&menu) => choose_eyedropper(app, ctx, &menu, command),
-            MenuKind::Tool if is_wand(&menu) && is_wand_row(command) => choose_wand(app, command),
+            MenuKind::Tool if is_wand(&menu) && is_wand_row(command) => choose_wand(app, ctx, command),
             // A Patch mode row sets the options bar's Source / Destination choice (#12122).
             MenuKind::Tool if patch_mode(command).is_some() => {
                 app.ui.tool_options.patch_mode = patch_mode(command).unwrap_or("source").into();
@@ -2069,7 +2069,7 @@ fn is_wand_row(command: &str) -> bool {
 /// A Magic Wand row of [`is_wand_row`]: a size sets the Sample Size and a selection-mode row the
 /// mode, both shared with the options bar; Grow / Similar run with the wand's Tolerance and Sample
 /// All Layers.
-fn choose_wand(app: &mut PhotocraftApp, command: &str) -> Result<(), String> {
+fn choose_wand(app: &mut PhotocraftApp, ctx: &Context, command: &str) -> Result<(), String> {
     if let Some(size) = wand_size(command) {
         app.ui.tool_options.magic_wand_sample_size = size;
         return Ok(());
@@ -2081,7 +2081,8 @@ fn choose_wand(app: &mut PhotocraftApp, command: &str) -> Result<(), String> {
         _ => {
             let o = &app.ui.tool_options;
             let p = json!({"tolerance": o.tolerance, "sampleAllLayers": o.sample_all.magic_wand});
-            return app.run(command, p).map(|_| ());
+            // Through `invoke`, as every other row runs, so the command palette lists it among the recent commands (#13058).
+            return crate::menus::invoke(app, ctx, command, p).map(|_| ());
         }
     };
     Ok(())
