@@ -138,6 +138,16 @@ pub fn info_once(app: &mut PhotocraftApp, message: impl Into<String>, pref: &'st
     open_prompt(app, prompt).ok().or_else(|| prompt_tagged::<AlertOnce>(app))
 }
 
+/// Whether the warning reset restored the question remembered as `pref`: its box then starts ticked, once. For the
+/// questions drawn outside the dialog host, which [`feed_restored_warning`] does not reach.
+pub(crate) fn take_restored(app: &mut PhotocraftApp, pref: &str) -> bool {
+    let restored = app.session.prefs().dialogs.get(pref).and_then(|value| value.get(WARNING_DIALOG_RESTORED)).and_then(Value::as_bool) == Some(true);
+    if restored {
+        app.session.edit_prefs(|prefs| prefs.dialogs.remove(pref));
+    }
+    restored
+}
+
 /// Keeps "Don't show again" for the question remembered as `pref`, with the other dialog preferences.
 pub fn remember_skip(app: &mut PhotocraftApp, pref: &str) {
     remember_skip_or(app, pref, tl!("The preference could not be saved: {error}"));

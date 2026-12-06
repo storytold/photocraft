@@ -169,7 +169,10 @@ fn find_next_skip_all_applies_to_the_rest_of_the_round() {
     assert_eq!(command(&mut app, "skipAll").unwrap()["found"]["layer"], middle);
     assert_eq!(command(&mut app, "find").unwrap()["found"]["layer"], last);
     assert!(command(&mut app, "find").unwrap()["found"].is_null());
+    // The end-of-search message closes the window (#14665); the next opening is a new round.
+    command(&mut app, "ok").unwrap();
     app.run("layer.select", json!({"layer": first})).unwrap();
+    open(&mut app).unwrap();
     assert_eq!(command(&mut app, "find").unwrap()["found"]["layer"], first);
     command(&mut app, "find").unwrap();
     assert_eq!(inspect(&app).unwrap()["warning"]["layer"], hidden);

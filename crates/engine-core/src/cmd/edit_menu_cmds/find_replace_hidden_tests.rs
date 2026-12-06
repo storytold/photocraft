@@ -86,7 +86,7 @@ fn change_all_counts_only_visible_unlocked_text() {
         let reply = s
             .execute(FIND_REPLACE, json!({"action": "changeAll", "find": "cat", "replace": "dog", "caseSensitive": case_sensitive, "wholeWord": whole_word}))
             .unwrap();
-        assert_eq!(reply, json!({"count": expected, "layers": 4}));
+        assert_eq!(reply, json!({"count": expected, "layers": 4, "searchEnded": true}));
         assert_eq!(text(&s, hidden), "cat hidden");
         assert_eq!(text(&s, nested), "cat in hidden group");
         assert_eq!(text(&s, locked), "cat locked");
@@ -109,7 +109,7 @@ fn find_and_change_all_in_a_hidden_only_document_are_no_ops() {
             assert_eq!(reply["found"], Value::Null);
         }
         let reply = s.execute(FIND_REPLACE, json!({"action": "changeAll", "find": "cat", "replace": "dog", "allLayers": all_layers})).unwrap();
-        assert_eq!(reply, json!({"count": 0, "layers": 0}));
+        assert_eq!(reply, json!({"count": 0, "layers": 0, "searchEnded": true}));
     }
     assert_eq!(text(&s, id), "cat");
     assert_eq!(s.active().unwrap().history.past_len(), history);
