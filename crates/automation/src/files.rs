@@ -263,6 +263,63 @@ pub fn render_png_with_warnings(doc: &Document, max_side: u32, mut renderer: Opt
     Ok((png, warnings))
 }
 
+/// A region of the document plane in integer document pixels, for a preview of just that part
+/// of a document too large to preview whole (#2582).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewRect {
+    /// Left edge.
+    pub x: u32,
+    /// Top edge.
+    pub y: u32,
+    /// Width, at least 1.
+    pub width: u32,
+    /// Height, at least 1.
+    pub height: u32,
+}
+
+impl PreviewRect {
+    /// The region as a document rectangle, once it is known to lie inside `doc`'s canvas.
+    pub fn within(self, doc: &Document) -> Result<photocraft_doc::Rect, AutomationError> {
+        let bad = |m: String| AutomationError::BadRequest(m);
+        if self.width == 0 || self.height == 0 {
+            return Err(bad("`rect` needs a width and height of at least 1".into()));
+        }
+        let canvas = doc.bounds();
+        let (x1, y1) = (u64::from(self.x) + u64::from(self.width), u64::from(self.y) + u64::from(self.height));
+        if x1 > canvas.width() as u64 || y1 > canvas.height() as u64 {
+            return Err(bad(format!(
+                "`rect` {}x{} at {},{} does not fit the {}x{} document",
+                self.width,
+                self.height,
+                self.x,
+                self.y,
+                canvas.width(),
+                canvas.height()
+            )));
+        }
+        Ok(photocraft_doc::Rect::new(canvas.x0 + self.x as i32, canvas.y0 + self.y as i32, canvas.x0 + x1 as i32, canvas.y0 + y1 as i32))
+    }
+}
+
+/// Region `rect` of the flattened document as PNG, scaled to fit `max_side` (0 = the region's full
+/// size). Only that region is composited, through [`photocraft_compose::render_reduced_rect`], so
+/// a document past the whole-document source budget can still be looked at part by part. The
+/// compositor, not the GPU renderer, makes it; `renderer_present` adds the warning that says so.
+pub fn render_rect_png_with_warnings(doc: &Document, rect: PreviewRect, max_side: u32, renderer_present: bool) -> Result<(Vec<u8>, Vec<String>), AutomationError> {
+    let area = rect.within(doc)?;
+    let side = if max_side == 0 { rect.width.max(rect.height) } else { max_side }.max(1);
+    let scale = (side as f32 / rect.width.max(rect.height) as f32).min(1.0);
+    let w = ((rect.width as f32 * scale).round() as u32).max(1);
+    let h = ((rect.height as f32 * scale).round() as u32).max(1);
+    let warnings = if renderer_present { vec!["region previews use the CPU compositor; GPU rendering applies to full-size whole-document previews".to_string()] } else { Vec::new() };
+    let img = photocraft_compose::render_reduced_rect(doc, area, w, h).to_rgba8();
+    let image = photocraft_codecs::Image::from_u8(img.width, img.height, photocraft_codecs::ChannelLayout::Rgba, img.pixels)
+        .map_err(|e| AutomationError::Other(e.to_string()))?;
+    let png = photocraft_codecs::encode(&image, photocraft_codecs::Format::Png, &Default::default()).map_err(|e| AutomationError::Other(e.to_string()))?;
+    Ok((png, warnings))
+}
+
 /// A layer or channel named by its id (or index) or by its name.
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]

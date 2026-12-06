@@ -456,7 +456,7 @@ How each MCP tool maps onto control methods in bridge mode:
 | `doc_open {path}` | `app.open {path}` |
 | `doc_place`, `doc_replace_smart_object`, `doc_import_data_sets`, `doc_export_layers`, `doc_export_data_sets` | Headless only. Bridge calls return a tool error. |
 | `doc_save {path?, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` / `doc_export {path, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` | `app.save {path?, tgaBits?, ddsCompression?, ddsMipmaps?, maximizeCompatibility?}` |
-| `doc_render_preview {max_side?}` | `ui.screenshot`, returned directly as PNG image content |
+| `doc_render_preview {max_side?}` | `ui.screenshot`, returned directly as PNG image content (`rect` is an error: bridge previews capture the app window) |
 | `session_list`, `ui_inspect` | `ui.inspect` |
 | `ui_screenshot {max_side?}` | `ui.screenshot`, returned as PNG image content |
 | `ui_pointer {events, modifiers?, button?}` | `ui.pointer` (other arguments are an error) |
@@ -478,7 +478,18 @@ Headless `doc_render_preview` (and `render_preview`) takes an optional `target`,
 
 The image is downscaled to `max_side` like the composite preview (same ceilings) and `index` still picks the document. A name shared by several layers is an error that lists their ids. The call changes nothing: no active layer, selection or history entry. Bridge mode refuses `target` because it captures the app window. `layer` and `channel` without a `target` that needs them are an error.
 
-Bridge previews capture the app window; passing `index` or `target` is an error. Headless `doc_render_preview` supports `index` without changing the active document.
+### Previewing a region
+
+Headless `doc_render_preview` (and `render_preview`) and `doc.render` take an optional `rect`, `{x, y, width, height}` in unsigned integer document pixels, so an agent can look at a document that is over the 64 Mi pixel source limit one part at a time (a 24 x 36 in poster at 300 ppi is 7200 x 10800 = 77.76 MP):
+
+- Only the region is composited, through the compositor's reduced-region render, and the source limit below is checked against the region's area (`width` x `height`), not the document's. Without `rect` nothing changes: the whole-document limit and its error stay.
+- The region must lie inside the canvas (`x + width` and `y + height` at most the document's size) and be at least 1 x 1. Anything else, a negative or fractional value, a missing or unknown key, or a `rect` that is not an object, is an error. `"rect": null` is the same as no `rect`.
+- `maxSide` (MCP `max_side`) scales the region, not the document: the longest side of the region becomes `maxSide` (never enlarged), and `0` means the region's own size within the 2048 ceiling.
+- The region comes from the CPU compositor even when a GPU renderer is configured; the reply carries a warning saying so. Layer-effect intermediates may still span their whole layer, so memory is not strictly proportional to the region.
+- `rect` previews the flattened composite: with MCP `target` it is an error. Bridge mode rejects `rect` because bridge previews are window screenshots.
+- The call changes nothing: no active layer, selection or history entry.
+
+Bridge previews capture the app window; passing `index`, `target` or `rect` is an error. Headless `doc_render_preview` supports `index` without changing the active document.
 
 The five headless file tools are omitted from bridge catalogs and from plain MCP discovery until
 it resolves to a headless session. Listing tools never starts the app or selects a session. Plain
@@ -582,7 +593,7 @@ stdio, and a value that is not a port is a usage error naming the variable. Impl
 | `doc.importDataSets` | `{path, delimiter? (,), index?}` → `{imported}`: the capability-scoped `file.import.variableDataSets`; the CSV is read beneath the read root |
 | `doc.save` | `{path?, format?, quality?, index?, tiffLayers?, tiffCompression?, tiffTransparency?, tiffPyramid?, tgaBits?, dpxBits?, ddsCompression?, ddsMipmaps?, pdfSpotPlates?, pcraftFullComposite?, maximizeCompatibility?}` (`.pcraft` native, else export by extension; set `tiffLayers: true` to preserve TIFF layers rather than exporting a flattened TIFF; `tiffCompression` (`none`, `lzw`, `zip`), `tiffTransparency` (bool: Save Transparency; unset, kept unless the document has alpha or spot channels) and `tiffPyramid` (bool) are TIFF Options; `dpxBits` selects 8, 10, 12 or 16 bits per sample for DPX (unset: 8 for an 8-bit document, otherwise 16); `tgaBits` 24 or 32 sets a TGA's bits per pixel, `ddsCompression`/`ddsMipmaps` a DDS texture's compression and mip chain, and `maximizeCompatibility: false` writes a layered PSD/PSB with Photoshop's placeholder instead of the merged image, except for Bitmap, Indexed Color and Duotone documents, as `app.save` does; `pdfSpotPlates: false` leaves a PDF's spot plates out, which are written by default, and refuses a Multichannel document, which has no image to write without them; `pcraftFullComposite: true` also writes the flattened document at its canvas size into a `.pcraft` file as `composite/full.png`; the save may leave it out in the cases listed in [the format guide](../book/src/formats/pcraft.md), and the manifest's `full_composite` member names it when written). Without `path` only a PSD, PSB or `.pcraft` document is written back to its own file, in its own format; anything else is an error and the file is left unchanged. A successful layered save (PSD, PSB or `.pcraft`) records the current revision as saved and makes the file the document's path, so `session.list` reports `dirty: false`; a flat export is a copy and leaves the document dirty |
 | `doc.inspect` | `{index?}`: same JSON as `document.inspect` |
-| `doc.render` | `{index?, maxSide? (1024; 0 = full), path?}`: PNG to `path`, else `{mime, base64}` |
+| `doc.render` | `{index?, maxSide? (1024; 0 = full), path?, rect?: {x, y, width, height}}`: PNG to `path`, else `{mime, base64}`; `rect` previews one region (see "Previewing a region") |
 | `doc.select` / `doc.close` | `{index}` / `{index?}` |
 | `batch` | `{steps: [{command, params?, wait?} \| {method, params?}], stopOnError? (true)}` → `{completed, failed, results}` (a step with `wait: false` starts a long command as a background job, like `engine.execute`) |
 | `methods` | the list above |
@@ -638,7 +649,8 @@ the text content, so the reply still lists `completed`, `failed` and every resul
 with the budget error.
 
 Headless automation previews (`doc.render` / MCP `doc_render_preview`) allow a maximum requested
-edge of 2048 pixels and a source document of at most 67,108,864 pixels. `maxSide: 0` (MCP
+edge of 2048 pixels and a source document of at most 67,108,864 pixels (the region's area when
+`rect` is given). `maxSide: 0` (MCP
 `max_side: 0`) still means full size, but fails if the document's longest edge exceeds 2048.
 PNG results are capped at 5 MiB before base64 encoding or writing a rendered file. Preview
 dimension/source checks run before compositing; the encoded-PNG check runs after encoding.

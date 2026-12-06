@@ -495,6 +495,25 @@ impl Headless {
         Ok(png)
     }
 
+    /// Region `rect` of the flattened document `index` as a bounded PNG (#2582). The source
+    /// budget is checked against the region's area, not the document's, so a document over
+    /// [`crate::budgets::MAX_RENDER_SOURCE_PIXELS`] can be previewed part by part.
+    pub fn render_rect_png(&mut self, index: Option<usize>, rect: files::PreviewRect, max_side: u32) -> Result<Vec<u8>, AutomationError> {
+        let i = self.doc_index(index)?;
+        let doc = &self.session.documents()[i].doc;
+        // A region that is empty or off the canvas is reported as such before any budget speaks.
+        rect.within(doc)?;
+        if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
+            crate::budgets::check_preview(rect.width, rect.height, max_side)?;
+        }
+        let (png, warnings) = files::render_rect_png_with_warnings(doc, rect, max_side, self.renderer.is_some())?;
+        self.pending_diagnostics.extend(warnings);
+        if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
+            crate::budgets::check_png(png.len())?;
+        }
+        Ok(png)
+    }
+
     /// A layer, a layer's mask, a channel or the selection of document `index` as a bounded PNG.
     /// Nothing is made active, selected or recorded in the history.
     pub fn render_part_png(

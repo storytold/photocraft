@@ -271,6 +271,13 @@ pub struct PreviewParams {
     /// For `channel`: the channel's position or exact name.
     #[serde(default)]
     pub channel: Option<crate::files::Ref>,
+    /// Headless mode only: preview just this region of the flattened document (`x`, `y`, `width`,
+    /// `height` in integer document pixels, inside the canvas). Only the region is composited, and
+    /// the source-size limit is checked against its area, so a document over 64 Mi pixels can be
+    /// looked at part by part. `max_side` scales the region. Without `rect` nothing changes. Not
+    /// combined with `target`; bridge previews capture the app window and reject it.
+    #[serde(default)]
+    pub rect: Option<crate::files::PreviewRect>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -997,13 +1004,36 @@ impl PhotocraftMcp {
     }
 
     #[tool(
-        description = "Render the flattened document and return it as a PNG image (bridge mode: window screenshot). Headless mode: `target` shows one `layer`, a layer's `mask`, a `channel` or the `selection` instead (masks, channels and the selection as grayscale); the document is not changed."
+        description = "Render the flattened document and return it as a PNG image (bridge mode: window screenshot). Headless mode: `target` shows one `layer`, a layer's `mask`, a `channel` or the `selection` instead (masks, channels and the selection as grayscale); `rect` previews only that region of the flattened document, which makes a document over 64 Mi pixels viewable part by part; the document is not changed."
     )]
     async fn doc_render_preview(&self, Parameters(p): Parameters<PreviewParams>) -> Result<CallToolResult, McpError> {
         let max = p.max_side.unwrap_or(1024);
         let part = p.target.as_deref().filter(|t| *t != "composite").map(str::to_owned);
         if part.is_none() && (p.layer.is_some() || p.channel.is_some()) {
             return Ok(fail("`layer` and `channel` need a `target` of layer, mask or channel"));
+        }
+        if let Some(rect) = p.rect {
+            if part.is_some() {
+                return Ok(fail("`rect` previews the flattened composite; it can't be combined with `target`"));
+            }
+            let index = p.index;
+            return Ok(
+                match self
+                    .headless_op(move |h| {
+                        let res = h.render_rect_png(index, rect, max);
+                        for d in h.drain_diagnostics() {
+                            // Ignore a failed stderr write: the completed render must still be returned.
+                            let _ = writeln!(std::io::stderr(), "warning: {d}");
+                        }
+                        res
+                    })
+                    .await
+                {
+                    Some(Ok(png)) => png_result(&png, format!("region preview {}x{} at {},{} (max side {max})", rect.width, rect.height, rect.x, rect.y)),
+                    Some(Err(e)) => fail(e),
+                    None => fail("`rect` is only supported in headless mode; bridge previews capture the app window"),
+                },
+            );
         }
         if let Some(target) = part {
             let (index, layer, channel) = (p.index, p.layer.clone(), p.channel.clone());
