@@ -9,10 +9,15 @@ use craft::ui::layout_components::{Grid, Stack};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::runtime::env::{Env, Label};
 use egui::Ui;
+use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::{Unit, UnitsAndRulers};
 
 use super::{PhotocraftApp, Value, json};
 use crate::canvas::document_display::CanvasHost;
+
+#[cfg(test)]
+#[path = "info_cmyk_values_tests.rs"]
+mod info_cmyk_values_tests;
 
 /// A missing Info readout value, as craft's Info panel draws it.
 const DASH: &str = "–";
@@ -126,6 +131,20 @@ fn byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+/// Resolve a custom ICC file only when its working-space setting changes, not every pointer frame.
+fn working_cmyk_converter(app: &PhotocraftApp) -> craft::cms::convert::CmykConverter {
+    let spec = &app.session.color().settings.working_cmyk;
+    let key = egui::Id::unique("Info working CMYK converter");
+    if let Some((stored, converter)) = app.ctx().data(|data| data.get_temp::<(String, craft::cms::convert::CmykConverter)>(key))
+        && stored == *spec
+    {
+        return converter;
+    }
+    let converter = photocraft_engine::sampler_cmds::working_cmyk(&app.session);
+    app.ctx().data_mut(|data| data.insert_temp(key, (spec.clone(), converter.clone())));
+    converter
+}
+
 /// The Quick Mask channel under the pointer as an 8-bit K value, or `None` out of Quick Mask or off the image.
 pub(crate) fn quick_mask_k(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8> {
     let mask = app.session.active()?.doc.quick_mask.as_ref()?;
@@ -151,17 +170,24 @@ pub(crate) fn first_color_readout(app: &PhotocraftApp, color: Option<InfoColor>)
     }
 }
 
-/// CMYK percent for the pointer sample `c`, through the same path as out of Quick Mask.
+/// CMYK percent for the pointer sample `c`, through the same path as out of Quick Mask. With `working_cmyk` (an RGB
+/// document) the selected working CMYK converts it, as in the Color Picker.
 fn pointer_cmyk(
     app: &mut PhotocraftApp,
     pointer: Option<(i32, i32)>,
     c: [f32; 4],
     cmyk_space: Option<&std::sync::Arc<photocraft_color::convert::CmykSpace>>,
+    working_cmyk: bool,
 ) -> [u8; 4] {
     let native = pointer.and_then(|point| pointer_cmyk_sample(app, point));
-    let cmyk = native
-        .map(|inks| inks.map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as i32))
-        .unwrap_or_else(|| photocraft_color::convert::with_cmyk_space(cmyk_space, || photocraft_engine::sampler_cmds::device_cmyk(c[0], c[1], c[2])));
+    let cmyk = native.map(|inks| inks.map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as i32)).unwrap_or_else(|| {
+        if !working_cmyk {
+            photocraft_color::convert::with_cmyk_space(cmyk_space, || photocraft_engine::sampler_cmds::device_cmyk(c[0], c[1], c[2]))
+        } else {
+            let working = working_cmyk_converter(app);
+            photocraft_engine::sampler_cmds::device_cmyk_in(&working, [c[0], c[1], c[2]])
+        }
+    });
     cmyk.map(|v| v.clamp(0, 100) as u8)
 }
 
@@ -175,6 +201,7 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
     let in_quick_mask = st.doc.quick_mask.is_some();
     let (size, origin, dpi, idx) = (st.doc.size, st.doc.ruler_origin, f64::from(st.doc.resolution_dpi), app.session.active_index());
     let cmyk_space = photocraft_compose::cmyk_space(&st.doc);
+    let working_cmyk = st.doc.mode == photocraft_doc::ColorMode::Rgb;
     let selection = st.doc.selection.as_ref().map(photocraft_compose::bounds::content_bounds).map(|r| [r.width() as f64, r.height() as f64]);
     // Positions and sizes in the ruler unit (Preferences › Units & Rulers).
     let units = app.session.prefs().units_and_rulers.clone();
@@ -192,7 +219,7 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         match pointer.and_then(|p| quick_mask_k(app, p)) {
             Some(k) => {
                 let cmyk = match rgba {
-                    Some(c) => pointer_cmyk(app, pointer, c, cmyk_space.as_ref()),
+                    Some(c) => pointer_cmyk(app, pointer, c, cmyk_space.as_ref(), working_cmyk),
                     None => [0, 0, 0, 0],
                 };
                 Some(InfoColor::from_parts([k, k, k], cmyk))
@@ -203,7 +230,7 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         rgba.map(|c| {
             // Colour-managed CMYK in percent like Photoshop's readout, through the same conversion as the Color
             // Picker (#8101) and the Color Sampler readout (`sampler_cmds::device_cmyk`).
-            InfoColor::from_parts([byte(c[0]), byte(c[1]), byte(c[2])], pointer_cmyk(app, pointer, c, cmyk_space.as_ref()))
+            InfoColor::from_parts([byte(c[0]), byte(c[1]), byte(c[2])], pointer_cmyk(app, pointer, c, cmyk_space.as_ref(), working_cmyk))
         })
     };
     // Measured from the rulers' zero point (#2955).
@@ -365,9 +392,9 @@ fn show_quick_mask_info(ui: &mut Ui, readings: &InfoReadings<'_>, first_readout:
     });
 }
 
-/// The Info panel's Color Sampler readouts and the (document, revision, Sample Size) they were
+/// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK) they were
 /// composited for.
-pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32), std::sync::Arc<Vec<Value>>);
+pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String), std::sync::Arc<Vec<Value>>);
 
 /// The Color Sampler readouts of the active document, composited once per revision (#4528):
 /// adding, moving or deleting a sampler and every pixel edit bump the revision, so between them
@@ -376,7 +403,10 @@ pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32), std::sync:
 /// key, so changing it re-reads every sampler at once.
 pub(crate) fn sampler_readouts(app: &mut PhotocraftApp) -> std::sync::Arc<Vec<Value>> {
     let size = app.ui.tool_options.eyedropper.size.pixels();
-    let Some(key) = app.session.active().map(|s| (s.doc.id, s.revision, size)) else { return std::sync::Arc::default() };
+    let Some(st) = app.session.active() else { return std::sync::Arc::default() };
+    // Working-space edits leave document revision unchanged, but must refresh the CMYK cells.
+    let working = if st.doc.mode == photocraft_doc::ColorMode::Rgb { app.session.color().settings.working_cmyk.clone() } else { String::new() };
+    let key = (st.doc.id, st.revision, size, working);
     if let Some((k, v)) = &app.info_samplers
         && *k == key
     {

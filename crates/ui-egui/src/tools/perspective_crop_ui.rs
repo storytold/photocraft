@@ -42,6 +42,12 @@ pub fn pending(app: &PhotocraftApp) -> bool {
     app.canvas_tools.perspective.tool.pending()
 }
 
+/// Nothing is pending: no quad, no clicked corner and no press. Only then is ⌘ (Ctrl off the Mac) the temporary Move
+/// tool, as in the reference application (#18083); a quad or clicked corners keep ⌘ for the tool.
+pub(crate) fn hands_command_to_move(state: &PerspectiveCrop) -> bool {
+    !state.tool.pending()
+}
+
 /// The pending quad's corners (TL, TR, BR, BL; document px), for the control route.
 pub(crate) fn quad(app: &PhotocraftApp) -> Option<[[f64; 2]; 4]> {
     let quad = *app.canvas_tools.perspective.tool.quad();
@@ -284,6 +290,10 @@ mod perspective_crop_mirrored_tests;
 #[cfg(test)]
 #[path = "perspective_crop_snap_tests.rs"]
 mod perspective_crop_snap_tests;
+
+#[cfg(test)]
+#[path = "perspective_crop_ctrl_move_tests.rs"]
+mod perspective_crop_ctrl_move_tests;
 
 #[cfg(test)]
 mod tests {
