@@ -110,6 +110,9 @@ mod contact_sheet_subfolders_tests;
 mod droplet_play_options_tests;
 
 #[cfg(test)]
+mod droplet_sticky_settings_tests;
+
+#[cfg(test)]
 mod web_playback_tests {
     use std::sync::Arc;
 

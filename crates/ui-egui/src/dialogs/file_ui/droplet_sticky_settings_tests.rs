@@ -1,0 +1,115 @@
+//! #13716: Create Droplet remembers only successful form settings, keeping panel Set/Action defaults.
+
+use crate::PhotocraftApp;
+use craft::automation::actions::{Action, ActionStep};
+use craft::automation::ui::actions::ActionSelection;
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
+use craft::ui::runtime::memory::{SaveKey, set_saved_value};
+use photocraft_engine::actions_cmds::ActionsExt;
+use serde_json::{Value, json};
+
+const COMMAND: &str = "file.automate.createDroplet";
+
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    for (name, set) in [("First action", "First set"), ("Second action", "Second set")] {
+        let mut action = Action::new(name, vec![ActionStep::new("image.adjustments.invert", json!({}))]);
+        action.set = Some(set.into());
+        app.session.actions_mut().list.push(action).unwrap();
+    }
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(0));
+    app
+}
+
+fn open(app: &mut PhotocraftApp) -> DialogId {
+    let id = crate::dialogs::file_forms::open_create_droplet(app).unwrap();
+    for _ in 0..3 {
+        crate::dialogs::testing::show(app);
+    }
+    id
+}
+
+fn field(app: &PhotocraftApp, id: DialogId, key: &str) -> Value {
+    serde_json::to_value(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields()).unwrap().get(key).cloned().unwrap_or(Value::Null)
+}
+
+fn set(app: &mut PhotocraftApp, id: DialogId, key: &str, value: Value) {
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, key, value).unwrap();
+}
+
+fn saved_settings(path: &std::path::Path, output: &std::path::Path) -> Value {
+    json!({"path": path.to_string_lossy(), "name": "Remembered droplet", "output": output.to_string_lossy(),
+        "format": "png", "destination": "folder", "overrideSaveAs": true,
+        "overrideOpen": true, "includeSubfolders": true, "suppressOpenOptions": true, "suppressWarnings": true})
+}
+
+fn save(app: &mut PhotocraftApp, values: &Value) {
+    let id = open(app);
+    for (key, value) in values.as_object().unwrap() {
+        set(app, id, key, value.clone());
+    }
+    crate::dialogs::testing::confirm(app, id).unwrap();
+    assert!(app.framework.dialogs.is_empty(), "successful OK closes Create Droplet");
+    assert!(std::path::Path::new(values["path"].as_str().unwrap()).is_file(), "the command actually saved the droplet");
+}
+
+fn assert_settings(app: &PhotocraftApp, id: DialogId, values: &Value) {
+    for (key, value) in values.as_object().unwrap() {
+        assert_eq!(&field(app, id, key), value, "remembered {key}");
+    }
+}
+
+#[test]
+fn successful_ok_remembers_existing_settings_but_set_and_action_follow_the_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let values = saved_settings(&dir.path().join("saved.pcdroplet"), &dir.path().join("output"));
+    let mut app = app();
+    save(&mut app, &values);
+    app.ui.actions.panel.selected = Some(ActionSelection::Action(1));
+    let id = open(&mut app);
+    assert_settings(&app, id, &values);
+    assert_eq!(field(&app, id, "set"), json!("Second set"));
+    assert_eq!(field(&app, id, "action"), json!("Second action"));
+}
+
+#[test]
+fn cancel_keeps_the_last_successful_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let values = saved_settings(&dir.path().join("saved.pcdroplet"), &dir.path().join("output"));
+    let mut app = app();
+    save(&mut app, &values);
+    let id = open(&mut app);
+    set(&mut app, id, "path", json!(dir.path().join("cancelled.pcdroplet").to_string_lossy()));
+    set(&mut app, id, "name", json!("Cancelled name"));
+    set(&mut app, id, "output", json!("cancelled-output"));
+    set(&mut app, id, "format", json!("jpg"));
+    set(&mut app, id, "overrideOpen", json!(false));
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    let id = open(&mut app);
+    assert_settings(&app, id, &values);
+    assert!(!dir.path().join("cancelled.pcdroplet").exists());
+}
+
+#[test]
+fn cancel_before_ok_and_wrong_typed_memory_keep_field_defaults() {
+    let mut app = app();
+    let id = open(&mut app);
+    let defaults: Vec<_> = ["path", "name", "output", "format", "destination", "overrideOpen"].map(|key| (key, field(&app, id, key))).into();
+    set(&mut app, id, "path", json!("cancelled.pcdroplet"));
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    let id = open(&mut app);
+    for (key, value) in &defaults {
+        assert_eq!(field(&app, id, key), *value, "Cancel preserves default {key}");
+    }
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    let corrupt: DialogFields = serde_json::from_value(json!({"path": true, "name": 12, "output": [1,2,3], "format": "missing-format", "destination": false, "overrideOpen": "true", "set": "Second set", "action": "Second action"})).unwrap();
+    set_saved_value::<Option<DialogFields>>(app.ctx(), &SaveKey::named(crate::dialogs::params::memory_scope(COMMAND)), Some(corrupt));
+    let id = open(&mut app);
+    for (key, value) in &defaults {
+        assert_eq!(field(&app, id, key), *value, "wrong type defaults {key}");
+    }
+    assert_eq!(field(&app, id, "set"), json!("First set"));
+    assert_eq!(field(&app, id, "action"), json!("First action"));
+}
