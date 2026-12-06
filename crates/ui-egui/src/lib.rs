@@ -911,6 +911,9 @@ mod dialog_title_ellipsis_tests;
 mod profile_open_tests;
 
 #[cfg(test)]
+mod type_missing_font_brackets_tests;
+
+#[cfg(test)]
 mod input_tests;
 
 #[cfg(test)]
