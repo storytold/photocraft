@@ -1325,7 +1325,7 @@ fn covered_selection(comp: &Surface, canvas: Rect) -> Option<Surface> {
     }
     let rect = Rect::new(x0, y0, x1, y1);
     let mut sel = Surface::new(PixelFormat::GRAY8);
-    sel.write_region(rect, &vec![1.0f32; (rect.width() as usize) * (rect.height() as usize)]);
+    sel.fill_rect(rect, &[1.0]);
     Some(sel)
 }
 
