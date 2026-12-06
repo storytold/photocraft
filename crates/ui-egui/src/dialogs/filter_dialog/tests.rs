@@ -157,6 +157,45 @@ fn load_selects_a_working_space_only_when_photoshop_would() {
 }
 
 #[test]
+fn color_settings_reports_profiles_it_installed_without_selecting() {
+    let mut app = new_app();
+    let id = open(&mut app, "edit.colorSettings").unwrap();
+    let previous = field_json(&app, id, "workingRgb");
+
+    for (class, path, description) in [
+        ("input", "scanner.icc", "Scanner RGB"),
+        ("output", "printer.icc", "Printer RGB"),
+        // Classified as RGB by the import result, but it cannot satisfy working RGB validation.
+        ("display", "gray-gamma-2.2", "Unusable display profile"),
+    ] {
+        app.ui.status_error = true;
+        finish_profile_load(&mut app, id, "edit.colorSettings", &json!({"class": class, "colorSpace": "rgb", "path": path, "description": description}));
+        assert_eq!(field_json(&app, id, "workingRgb"), previous);
+        assert!(!app.ui.status_error, "the file was successfully copied");
+        assert_eq!(app.ui.status, format!("Imported {description}. It cannot be selected as a working space in Color Settings."));
+    }
+
+    finish_profile_load(
+        &mut app,
+        id,
+        "edit.colorSettings",
+        &json!({"class": "display", "colorSpace": "rgb", "path": "display-p3", "description": "Display P3"}),
+    );
+    assert_eq!(field_json(&app, id, "workingRgb"), json!("display-p3"));
+    assert_eq!(app.ui.status, "Display P3");
+}
+
+#[test]
+fn proof_setup_still_selects_the_installed_profile() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let id = open(&mut app, "view.proofSetup").unwrap();
+    finish_profile_load(&mut app, id, "view.proofSetup", &json!({"class": "input", "colorSpace": "rgb", "path": "scanner.icc", "description": "Scanner RGB"}));
+    assert_eq!(field_json(&app, id, "profile"), json!("scanner.icc"));
+    assert_eq!(app.ui.status, "Scanner RGB");
+}
+
+#[test]
 fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
     use craft::cms::Transform;
 

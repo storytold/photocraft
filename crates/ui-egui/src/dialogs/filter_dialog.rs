@@ -752,7 +752,7 @@ pub(crate) fn offers_profile_load(cmd: &str) -> bool {
 ///
 /// Proof Setup selects any imported destination, including a scanner. Color Settings selects a
 /// CMYK or Gray working space, and an RGB working space only for a display or colour-space
-/// profile: a scanner or printer stays in the folder for proof and print and is not the working RGB.
+/// profile. An RGB scanner or printer profile stays in the folder without changing the working RGB.
 pub(crate) fn imported_profile_field(cmd: &str, space: &str, class: &str) -> Option<&'static str> {
     if cmd == "view.proofSetup" {
         return Some("profile");
@@ -790,19 +790,7 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
         let name = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         // The command reads the selected path with the profile byte limit before allocating.
         let imported = app.run("edit.importProfile", json!({"path": path, "name": name}))?;
-        let path = imported.get("path").and_then(Value::as_str).unwrap_or("").to_owned();
-        let space = imported.get("colorSpace").and_then(Value::as_str).unwrap_or("").to_owned();
-        let class = imported.get("class").and_then(Value::as_str).unwrap_or("").to_owned();
-        let description = imported.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path.as_str()).to_owned();
-        if let Some(key) = imported_profile_field(&cmd, &space, &class)
-            && !path.is_empty()
-            && (key != "workingRgb" || usable_working_rgb(app, id, &path))
-            && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
-        {
-            dialog.set_field(key, FieldValue::Text(path));
-        }
-        app.ui.status_error = false;
-        app.ui.status = description;
+        finish_profile_load(app, id, &cmd, &imported);
         Ok(Value::Null)
     });
     if let Err(e) = load
@@ -810,6 +798,30 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
     {
         crate::dialogs::alerts::report_error(app, e);
     }
+}
+
+/// Apply the dialog selection after the profile has already been copied into the Profiles folder.
+fn finish_profile_load(app: &mut PhotocraftApp, id: DialogId, cmd: &str, imported: &Value) {
+    let path = imported.get("path").and_then(Value::as_str).unwrap_or("");
+    let space = imported.get("colorSpace").and_then(Value::as_str).unwrap_or("");
+    let class = imported.get("class").and_then(Value::as_str).unwrap_or("");
+    let description = imported.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path);
+    let selected = if let Some(key) = imported_profile_field(cmd, space, class)
+        && !path.is_empty()
+        && (key != "workingRgb" || usable_working_rgb(app, id, path))
+        && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id)
+    {
+        dialog.set_field(key, FieldValue::Text(path.to_owned()));
+        true
+    } else {
+        false
+    };
+    app.ui.status_error = false;
+    app.ui.status = if cmd == "edit.colorSettings" && !selected {
+        crate::i18n::fmt(tl!("Imported {profile}. It cannot be selected as a working space in Color Settings."), &[("profile", description)])
+    } else {
+        description.to_owned()
+    };
 }
 
 /// Whether the imported `path` can be the working RGB space for the rendering intent the Color Settings dialog `id`
