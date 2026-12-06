@@ -94,6 +94,7 @@ fn edit_toolbar_from_the_edit_menu_leaves_the_tool_and_the_empty_slot_alone() {
     h.run_steps(4);
 
     assert!(reply["dialog"].is_string(), "Edit > Toolbar opens the Edit Toolbar dialog");
+    assert!(!h.state().framework.dialogs.is_empty(), "Edit > Toolbar leaves a dialog open");
     assert_eq!(h.state().ui.tool, Tool::Move, "the current tool stays");
     assert!(rows(&h).is_empty(), "the menu opens no slot flyout");
     cell(&h);
