@@ -167,7 +167,8 @@ fn the_leash_is_not_part_of_the_document() {
     assert!((0..200).all(|y| (0..400).all(|x| !magenta(surface.rgba(x, y)))), "no leash pixel in the document");
 }
 
-/// The unfilled circles in the leash colour painted this frame, as (centre, radius) on screen.
+/// The rings in the leash colour painted this frame (closed outlines or unfilled circles), as (centre, smaller half
+/// extent) on screen.
 fn leash_rings(h: &H) -> Vec<(Pos2, f32)> {
     let mut all = Vec::new();
     for clipped in &h.output().shapes {
@@ -175,6 +176,10 @@ fn leash_rings(h: &H) -> Vec<(Pos2, f32)> {
     }
     all.iter()
         .filter_map(|shape| match shape {
+            Shape::Path(p) if p.closed && p.stroke.color == egui::epaint::ColorMode::Solid(MAGENTA) => {
+                let bounds = egui::Rect::from_points(&p.points);
+                Some((bounds.center(), bounds.width().min(bounds.height()) / 2.0))
+            }
             Shape::Circle(c) if c.fill.a() == 0 && c.stroke.color == MAGENTA => Some((c.center, c.radius)),
             _ => None,
         })
