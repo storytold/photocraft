@@ -10,18 +10,18 @@ use crate::shortcut_dispatch::tests::app_harness;
 
 const GROUP: &str = "layer.new.groupFromLayers";
 
-fn app() -> Box<PhotocraftApp> {
+fn app() -> Result<Box<PhotocraftApp>, String> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
-    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
-    let a = app.run("layer.new.layer", json!({"name": "A"})).unwrap()["layer"].as_u64().unwrap();
-    app.run("layer.new.layer", json!({"name": "B"})).unwrap();
-    app.run("layer.select", json!({"layer": a, "mode": "add"})).unwrap();
-    app
+    app.run("file.new", json!({"width": 64, "height": 48}))?;
+    let a = app.run("layer.new.layer", json!({"name": "A"}))?["layer"].as_u64().ok_or("new layer A has an id")?;
+    app.run("layer.new.layer", json!({"name": "B"}))?;
+    app.run("layer.select", json!({"layer": a, "mode": "add"}))?;
+    Ok(app)
 }
 
 #[test]
-fn a_belongs_only_to_group_from_layers_in_the_new_submenu() {
-    let app = app();
+fn a_belongs_only_to_group_from_layers_in_the_new_submenu() -> Result<(), String> {
+    let app = app()?;
     let rows: Vec<_> = crate::menus::menu_rows(&app).into_iter().filter(|row| row.path == ["Layer", "New"] && row.label != "---").collect();
     let labels: Vec<_> = rows.iter().map(|row| row.label.as_str()).collect();
     let preferred = super::mnemonic_letters("en");
@@ -55,6 +55,7 @@ fn a_belongs_only_to_group_from_layers_in_the_new_submenu() {
             assert_eq!(*mark, Some(('B', Some(11))), "Background keeps its upstream priority");
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -68,17 +69,18 @@ fn translated_menus_keep_the_existing_top_level_preferences() {
 
 /// The rendered submenu exposes the intended access keys; actual mnemonic dispatch remains unresolved.
 #[test]
-fn the_rendered_new_submenu_assigns_a_to_group_from_layers() {
-    let _english = crate::i18n::language_scope(crate::i18n::Lang::from_code("en").unwrap());
-    let app = app();
+fn the_rendered_new_submenu_assigns_a_to_group_from_layers() -> Result<(), String> {
+    let _english = crate::i18n::language_scope(crate::i18n::Lang::from_code("en").ok_or("English is a language")?);
+    let app = app()?;
     craft::ui::testing::windows::set_os(app.ctx(), Os::Windows);
     let mut h = app_harness(app);
     h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Layer").click();
     h.run_steps(4);
-    h.query_by_label("New").expect("Layer contains New").click();
+    h.query_by_label("New").ok_or("Layer contains New")?.click();
     h.run_steps(4);
-    let group = h.query_by_label("Group from Layers…").expect("New submenu is open");
+    let group = h.query_by_label("Group from Layers…").ok_or("New submenu is open")?;
     assert_eq!(group.accesskit_node().data().access_key(), Some("A"));
-    let artboard = h.query_by_label("Artboard…").expect("Artboard is in the same submenu");
+    let artboard = h.query_by_label("Artboard…").ok_or("Artboard is in the same submenu")?;
     assert_ne!(artboard.accesskit_node().data().access_key(), Some("A"));
+    Ok(())
 }
