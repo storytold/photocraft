@@ -30,6 +30,13 @@ fn released_on_origin(origin: Rect, release: Option<egui::Pos2>) -> bool {
     release.is_some_and(|position| origin.contains(position))
 }
 
+fn canvas_drop_action(panel: &str, canvas: Rect, release: Option<egui::Pos2>, item: &RecentPickerItem) -> Option<BrowserAction> {
+    if panel != "shapes" {
+        return None;
+    }
+    release.filter(|pointer| canvas.contains(*pointer)).map(|pointer| BrowserAction::Drop(item.key.clone(), pointer))
+}
+
 fn insertion_index(strip: Rect, remaining: &[Rect], pointer: egui::Pos2) -> usize {
     if pointer.y >= strip.bottom() - END_DROP_HEIGHT { remaining.len() } else { remaining.iter().take_while(|rect| pointer.x > rect.center().x).count() }
 }
@@ -213,6 +220,10 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut PresetUi, adapter: &mut Browse
             if options.allow_arranging {
                 state.reorder_recent_items(panel, from, to);
             }
+        } else if let Some(identity) = recent.get(from)
+            && let Some(action) = canvas_drop_action(panel, adapter.options.canvas, release, identity)
+        {
+            events.push(action);
         }
         ui.ctx().data_mut(|data| data.remove::<RecentDrag>(drag_id));
     }
@@ -221,7 +232,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut PresetUi, adapter: &mut Browse
 
 #[cfg(test)]
 mod tests {
-    use crate::pickers::browser::asset_browser::{GroupView, ItemView};
+    use crate::pickers::browser::asset_browser::{BrowserAction, GroupView, ItemView};
     use crate::pickers::state::PresetUi;
     use egui::{Rect, pos2, vec2};
 
@@ -252,6 +263,19 @@ mod tests {
         assert!(!super::released_on_origin(source, Some(away)));
         assert!(super::released_on_origin(source, Some(source.center())));
         assert!(!super::released_on_origin(source, None));
+    }
+
+    #[test]
+    fn dragging_a_recent_shape_onto_the_canvas_emits_the_browser_placement_action() {
+        let item = crate::pickers::state::RecentPickerItem { group: "Shapes".into(), group_path: Vec::new(), key: "Heart".into() };
+        let canvas = Rect::from_min_size(pos2(100.0, 80.0), vec2(400.0, 300.0));
+        let pointer = pos2(240.0, 180.0);
+
+        assert!(
+            matches!(super::canvas_drop_action("shapes", canvas, Some(pointer), &item), Some(BrowserAction::Drop(key, position)) if key == "Heart" && position == pointer)
+        );
+        assert!(super::canvas_drop_action("patterns", canvas, Some(pointer), &item).is_none());
+        assert!(super::canvas_drop_action("shapes", canvas, Some(pos2(20.0, 20.0)), &item).is_none());
     }
 
     #[test]
@@ -311,13 +335,13 @@ mod tests {
         // but now belongs to a different root group and nested folder.
         let groups = [
             GroupView {
-            label: String::new(),
+                label: String::new(),
                 name: "Destination group".into(),
                 root_only: false,
                 items: vec![ItemView { key: "stable-asset-id".into(), name: "Moved asset".into(), group_path: vec!["Destination folder".into()] }],
             },
             GroupView {
-            label: String::new(),
+                label: String::new(),
                 name: "Other group".into(),
                 root_only: false,
                 items: vec![ItemView { key: "another-asset-id".into(), name: "Other asset".into(), group_path: Vec::new() }],

@@ -184,7 +184,10 @@ pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             ui,
             &mut st,
             &mut adapter,
-            ShellOptions { footer: Some(FooterOptions::standard(tl!("Create new style from the selected layer"))), ..Default::default() },
+            ShellOptions {
+                footer: Some(FooterOptions { new_item: false, ..FooterOptions::standard(tl!("Create new style from the selected layer")) }),
+                ..Default::default()
+            },
         )
     };
     app.ui.presets_ui = st;
@@ -261,12 +264,7 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             },
             paint_list_item: None,
         };
-        picker_shell(
-            ui,
-            &mut st,
-            &mut adapter,
-            ShellOptions::default(),
-        )
+        picker_shell(ui, &mut st, &mut adapter, ShellOptions::default())
     };
     app.ui.presets_ui = st;
     let fill = shape_fill(app);
@@ -654,13 +652,13 @@ mod tests {
     fn shape_custom_source_has_distinct_identity_even_when_names_overlap() {
         let groups = vec![
             GroupView {
-            label: String::new(),
+                label: String::new(),
                 name: "Custom Shapes".into(),
                 root_only: false,
                 items: vec![ItemView { key: "Star".into(), name: "Star".into(), group_path: Vec::new() }],
             },
             GroupView {
-            label: String::new(),
+                label: String::new(),
                 name: "Custom Shapes".into(),
                 root_only: false,
                 items: vec![ItemView { key: "Star".into(), name: "Star".into(), group_path: Vec::new() }],
@@ -680,7 +678,8 @@ mod tests {
         let (mut app, _) = app();
         let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
         let group_names = groups.iter().map(|group| group.name.clone()).collect::<Vec<_>>();
-        let shape_name = groups.iter().find_map(|group| group.items.first().map(|shape| shape.name.clone())).expect("built-in Shapes library contains a preview");
+        let shape_name =
+            groups.iter().find_map(|group| group.items.first().map(|shape| shape.name.clone())).expect("built-in Shapes library contains a preview");
         expand_panel_groups(&mut app, "shapes", group_names);
 
         let mut harness = Harness::builder().with_size(vec2(520.0, 900.0)).build_ui_state(
@@ -695,7 +694,10 @@ mod tests {
         for theme in [crate::theme::ThemeKind::ProMedium, crate::theme::ThemeKind::ProLight] {
             PhotocraftApp::setup_context(&harness.ctx, theme);
             harness.run_steps(4);
-            assert!(harness.query_by_label("Create new shape from the current path").is_none(), "Shapes panel must not show a creation action in its bottom bar");
+            assert!(
+                harness.query_by_label("Create new shape from the current path").is_none(),
+                "Shapes panel must not show a creation action in its bottom bar"
+            );
             let card_rect = harness.get_by_label(&shape_name).rect();
             let expected_background = egui::Color32::BLACK;
             let background_is_painted = harness.output().shapes.iter().any(|clipped| match &clipped.shape {

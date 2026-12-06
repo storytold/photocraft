@@ -469,8 +469,11 @@ mod tests {
         let mut harness = Harness::builder().with_size(vec2(300.0, 300.0)).build_ui_state(|ui, app: &mut PhotocraftApp| panel_after_font_setup(ui, app), app);
         PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
         harness.run_steps(2);
-
-        assert_eq!(harness.state().ui.presets_ui.custom_item_sizes.get(PANEL), Some(&egui::vec2(11.0, 11.0)), "Tiny Thumbnail allocates 11px square swatch cells");
+        assert_eq!(
+            harness.state().ui.presets_ui.custom_item_sizes.get(PANEL),
+            Some(&egui::vec2(11.0, 11.0)),
+            "Tiny Thumbnail allocates 11px square swatch cells"
+        );
     }
 
     /// Clicking a swatch while characters are selected recolours them, not just the foreground.

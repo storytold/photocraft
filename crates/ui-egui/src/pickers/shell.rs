@@ -253,6 +253,24 @@ mod display_menu_tests {
     }
 
     #[test]
+    fn swatches_menu_places_tiny_thumbnail_before_small_thumbnail() {
+        let mut harness = Harness::builder().with_size(vec2(420.0, 260.0)).build_ui_state(
+            |ui, state: &mut PresetUi| {
+                picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
+                    picker_menu_contents(ui, state, "swatches", PickerMenuOptions { display: true, ..Default::default() }, None);
+                });
+            },
+            PresetUi::default(),
+        );
+        crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        harness.run_steps(2);
+        harness.get_by_label("Panel menu").click();
+        harness.run_steps(2);
+
+        assert!(harness.get_by_label("Tiny Thumbnail").rect().top() < harness.get_by_label("Small Thumbnail").rect().top());
+    }
+
+    #[test]
     fn panel_menu_popup_aligns_its_left_edge_to_the_buttons_top_right_or_bottom_right() {
         for (height, spacer, aligns_top) in [(500.0, 0.0, true), (260.0, 220.0, false)] {
             let mut harness = Harness::builder().with_size(vec2(420.0, height)).build_ui_state(

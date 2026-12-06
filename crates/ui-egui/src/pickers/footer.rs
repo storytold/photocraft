@@ -7,6 +7,7 @@ use crate::pickers::state::PresetUi;
 /// Optional standard-picker footer controls, configured by the shell's consumer.
 pub(crate) struct FooterOptions<'a> {
     pub(crate) new_tip: &'a str,
+    pub(crate) new_item_enabled: bool,
     pub(crate) size_slider: bool,
     pub(crate) new_group: bool,
     pub(crate) new_item: bool,
@@ -16,7 +17,7 @@ pub(crate) struct FooterOptions<'a> {
 impl<'a> FooterOptions<'a> {
     /// Enable the standard new-item, new-group, and delete controls for a picker footer.
     pub(crate) fn standard(new_tip: &'a str) -> Self {
-        Self { new_tip, size_slider: false, new_group: true, new_item: true, delete: true }
+        Self { new_tip, new_item_enabled: true, size_slider: false, new_group: true, new_item: true, delete: true }
     }
 }
 
@@ -66,8 +67,11 @@ pub(crate) fn draw(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str, footer: Fo
                     }
                 }
             }
-            if footer.new_item && crate::icons::button(ui, "plus", 24.0, false, footer.new_tip).clicked() {
-                actions.push(FooterAction::New);
+            if footer.new_item {
+                let new_item = ui.add_enabled_ui(footer.new_item_enabled, |ui| crate::icons::button(ui, "plus", 24.0, false, footer.new_tip)).inner;
+                if new_item.clicked() {
+                    actions.push(FooterAction::New);
+                }
             }
             if footer.new_group && crate::icons::button(ui, "folder-plus", 24.0, false, tl!("Create new group")).clicked() {
                 actions.push(FooterAction::NewGroup);
@@ -79,9 +83,42 @@ pub(crate) fn draw(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str, footer: Fo
 
 #[cfg(test)]
 mod tests {
-    use super::{FooterAction, delete_action};
+    use super::{FooterAction, FooterOptions, delete_action};
     use crate::pickers::browser::path_identity_model::PickerId;
     use crate::pickers::state::PresetUi;
+    use egui::vec2;
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+
+    #[test]
+    fn pattern_new_footer_button_is_disabled_and_styles_new_button_is_absent() {
+        let mut patterns = Harness::builder().with_size(vec2(320.0, 100.0)).build_ui_state(
+            |ui, state: &mut PresetUi| {
+                super::draw(
+                    ui,
+                    state,
+                    "patterns",
+                    FooterOptions { new_item_enabled: false, ..FooterOptions::standard("Create new pattern from the selection") },
+                );
+            },
+            PresetUi::default(),
+        );
+        crate::PhotocraftApp::setup_context(&patterns.ctx, crate::theme::ThemeKind::ProMedium);
+        patterns.run_steps(2);
+        assert!(patterns.get_by_label("Create new pattern from the selection").accesskit_node().is_disabled());
+
+        let mut styles = Harness::builder().with_size(vec2(320.0, 100.0)).build_ui_state(
+            |ui, state: &mut PresetUi| {
+                super::draw(ui, state, "styles", FooterOptions { new_item: false, ..FooterOptions::standard("Create new style from the selected layer") });
+            },
+            PresetUi::default(),
+        );
+        crate::PhotocraftApp::setup_context(&styles.ctx, crate::theme::ThemeKind::ProMedium);
+        styles.run_steps(2);
+        assert!(styles.query_by_label("Create new style from the selected layer").is_none());
+    }
 
     #[test]
     fn footer_delete_prefers_the_complete_browser_selection() {

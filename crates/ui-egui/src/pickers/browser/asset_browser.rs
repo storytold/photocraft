@@ -988,14 +988,16 @@ fn paint_browser_item(
     } else {
         asset_browser_item_info(response, name, selected);
         painters.item(ui, rect, group_index, item_index, ItemPaintState::Item { selected });
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::ZERO,
-            Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { tokens.picker_selection() } else { tokens.card_border }),
-            // Keep the entire border inside the allocated card rect: it consumes card dimensions
-            // and cannot overlap neighbours.
-            egui::StrokeKind::Inside,
-        );
+        if !(panel == "swatches" && display_mode == crate::pickers::state::PickerDisplayMode::TinyThumbnail) {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::ZERO,
+                Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { tokens.picker_selection() } else { tokens.card_border }),
+                // Keep the entire border inside the allocated card rect: it consumes card dimensions
+                // and cannot overlap neighbours.
+                egui::StrokeKind::Inside,
+            );
+        }
     }
     None
 }
