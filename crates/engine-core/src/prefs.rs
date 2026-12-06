@@ -1989,6 +1989,10 @@ impl Preferences {
         {
             validate::check_gridline_range(&next.guides_grid_and_slices)?;
         }
+        // Checked on the decoded result, so setting the list, `rawDefaults` or the whole store is covered alike.
+        if next.raw_defaults.workflow_presets != self.raw_defaults.workflow_presets {
+            validate::check_workflow_presets(&next.raw_defaults.workflow_presets)?;
+        }
         *self = next;
         Ok(())
     }

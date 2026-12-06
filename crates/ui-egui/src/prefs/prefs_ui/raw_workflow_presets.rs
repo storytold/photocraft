@@ -31,6 +31,12 @@ struct Prompt {
     name: String,
 }
 
+/// Forgets an unfinished name prompt. Preferences can close while the prompt is open (automation closes it without
+/// the prompt's Cancel), so a newly opened window calls this to start without the prompt or its typed name.
+pub(in super::super) fn forget_prompt(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<Prompt>(prompt_id()));
+}
+
 fn prompt_id() -> egui::Id {
     egui::Id::unique("photocraft.preferences.raw-workflow-preset-prompt")
 }

@@ -168,3 +168,24 @@ fn settings_without_presets_load_as_custom_and_prefs_set_reaches_them() {
     s.execute("prefs.set", json!({ "values": values })).unwrap();
     assert_eq!(shown(&s.prefs().raw_defaults).map(|p| p.name.as_str()), Some("Saved"));
 }
+
+/// Preferences closed while the prompt is open, here by the dialog host as automation does, opens again without it.
+#[test]
+fn a_reopened_window_starts_without_the_prompt() {
+    let (_, files) = super::super::tests::app_with_store();
+    let mut h = window(&files, |_| {});
+    pick(&mut h, "New Workflow Preset…");
+    h.event(egui::Event::Text("Unfinished".into()));
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().framework.dialogs.cancel_by_id(&ctx, craft::ui::dialog::dialog_id("photocraft.preferences")));
+    h.run_steps(4);
+    assert!(!window_open(h.state()));
+    assert!(h.query_by_role_and_label(Role::Dialog, PROMPT).is_none(), "the prompt goes with the window");
+
+    super::super::open_preferences(h.state_mut(), "rawDefaults");
+    h.run_steps(4);
+    assert!(window_open(h.state()));
+    assert!(h.query_by_role_and_label(Role::Dialog, PROMPT).is_none(), "the reopened window has no prompt");
+    assert_eq!(preset_shown(&h), "Custom");
+}
