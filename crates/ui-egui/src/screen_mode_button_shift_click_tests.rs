@@ -1,5 +1,5 @@
 //! #16845: the toolbar's primary Shift click takes the existing reverse command.
-//! The current shared pin lacks that mapping; this test awaits the merged shared fix.
+//! The mapping lives in craft-libs' `ScreenModeButton` (storytold/craft-libs#4809).
 
 use crate::PhotocraftApp;
 use craft::ui::shell::ScreenMode;
