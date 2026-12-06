@@ -15,6 +15,16 @@ const COMMAND: &str = "layer.frame.convert";
 type H = Harness<'static, Box<PhotocraftApp>>;
 
 fn dialog(text: bool) -> (H, DialogId, LayerId) {
+    dialog_with(text, false)
+}
+
+/// `selected`: a selection smaller than the layer is active, which narrows its transform box.
+fn dialog_with(text: bool, selected: bool) -> (H, DialogId, LayerId) {
+    dialog_for(text, selected, [200, 60, 80, 60])
+}
+
+/// `rect`: the shape's rectangle, when the dialog is for a shape.
+fn dialog_for(text: bool, selected: bool, rect: [i32; 4]) -> (H, DialogId, LayerId) {
     let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
@@ -24,8 +34,11 @@ fn dialog(text: bool) -> (H, DialogId, LayerId) {
             app.run("type.create", json!({"x": 100, "y": 100, "text": "Text", "size": 28})).unwrap();
             app.run("layer.setProps", json!({"name": "Text"})).unwrap();
         } else {
-            app.run("shape.create", json!({"kind": "rect", "rect": [200, 60, 80, 60], "fill": "#e07020"})).unwrap();
+            app.run("shape.create", json!({"kind": "rect", "rect": rect, "fill": "#e07020"})).unwrap();
             app.run("layer.setProps", json!({"name": "Rect"})).unwrap();
+        }
+        if selected {
+            app.run("select.rect", json!({"x": 210, "y": 70, "width": 30, "height": 20})).unwrap();
         }
         app
     });
@@ -62,13 +75,80 @@ fn rect_dialog_opens_with_its_name_size_and_plain_fields() {
 }
 
 #[test]
-fn text_dialog_uses_the_existing_transform_bounds() {
+fn text_dialog_uses_the_outline_the_frame_is_sized_from() {
     let (h, id, layer) = dialog(true);
     let st = h.state().session.active().unwrap();
-    let bounds = photocraft_engine::transform_cmds::transform_frame(&st.doc, st.doc.layer(layer).unwrap());
+    let (w, h_) = photocraft_engine::frame_cmds::convert_size(&st.doc, st.doc.layer(layer).unwrap()).unwrap();
     assert_eq!(fields(h.state(), id).text("name"), Some("Text"));
-    assert_eq!(fields(h.state(), id).number("width"), Some(f64::from(bounds.width().max(1))));
-    assert_eq!(fields(h.state(), id).number("height"), Some(f64::from(bounds.height().max(1))));
+    assert_eq!(fields(h.state(), id).number("width"), Some(w.round().max(1.0)));
+    assert_eq!(fields(h.state(), id).number("height"), Some(h_.round().max(1.0)));
+}
+
+/// #19453: OK with the opening Width and Height converts exactly as no size does, with a selection
+/// narrowing the layer's transform box and for type, whose glyph outline is not whole pixels.
+#[test]
+fn ok_with_the_defaults_converts_as_no_size_does() {
+    for (text, selected) in [(false, true), (true, false), (true, true)] {
+        let (mut h, _, layer) = dialog_with(text, selected);
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.is_empty());
+        let from_dialog = frame(h.state(), layer).frame.as_ref().expect("converted").transform.m;
+        h.state_mut().session.undo();
+        h.state_mut().run(COMMAND, json!({"layer": layer.0})).unwrap();
+        let no_size = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+        assert_eq!(from_dialog, no_size, "text {text}, selection {selected}");
+    }
+}
+
+/// #19453: an outline outside the range the fields take (their 4..32000 clamp) shows the clamped
+/// size, and OK with it unchanged still converts as no size does: the frame is neither resized nor moved.
+#[test]
+fn ok_with_defaults_converts_as_no_size_does_for_outlines_outside_the_field_range() {
+    for rect in [[200, 60, 2, 2], [0, 0, 40_000, 40_000]] {
+        let (mut h, id, layer) = dialog_for(false, false, rect);
+        let shown = fields(h.state(), id).number("width").unwrap();
+        assert_ne!(shown, f64::from(rect[2]), "the field clamps the outline's size {rect:?}");
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(h.state().framework.dialogs.is_empty());
+        let from_dialog = frame(h.state(), layer).frame.as_ref().expect("converted").transform.m;
+        h.state_mut().session.undo();
+        h.state_mut().run(COMMAND, json!({"layer": layer.0})).unwrap();
+        let no_size = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+        assert_eq!(from_dialog, no_size, "rect {rect:?}");
+    }
+}
+
+/// A dialog that opens on recorded params (an action step's dialog) sends its Width and Height as
+/// they are, even when they are the outline's whole pixels: only the menu's own defaults drop.
+#[test]
+fn ok_on_recorded_sizes_sends_them_unchanged() {
+    let (mut h, menu_dialog, layer) = dialog(true);
+    let (width, height) = {
+        let fields = fields(h.state(), menu_dialog);
+        // Recorded sizes are whole numbers; the fields ignore a float seed.
+        (fields.number("width").unwrap() as i64, fields.number("height").unwrap() as i64)
+    };
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty());
+    let recorded = json!({"layer": layer.0, "name": "Text", "width": width, "height": height});
+    let fixed = recorded.as_object().unwrap().clone();
+    crate::filter_dialog::open_with_spec(h.state_mut(), COMMAND, "Add Frame to Layer", r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty());
+    let from_dialog = frame(h.state(), layer).frame.as_ref().expect("converted").transform.m;
+    h.state_mut().session.undo();
+    h.state_mut().run(COMMAND, recorded).unwrap();
+    let sized = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+    h.state_mut().session.undo();
+    h.state_mut().run(COMMAND, json!({"layer": layer.0})).unwrap();
+    let no_size = frame(h.state(), layer).frame.as_ref().unwrap().transform.m;
+    assert_ne!(sized, no_size, "the type outline is not whole pixels, so the recorded size differs from none");
+    assert_eq!(from_dialog, sized, "the recorded Width and Height reach the command");
 }
 
 #[test]

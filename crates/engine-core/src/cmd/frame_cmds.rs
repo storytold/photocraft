@@ -409,16 +409,25 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
 fn step_unchanged(st: &crate::DocState) -> bool {
     st.history.undo_label() == Some(SET_FRAME_STROKE) && st.history.recorded_before().is_some_and(|before| *before == *st.doc)
 }
+/// The outline Convert to Frame clips with: a shape's path or the type's glyphs.
+fn outline(doc: &Document, layer: &Layer) -> Option<Path> {
+    match &layer.content {
+        LayerContent::Shape(sh) => Some(sh.path.clone()),
+        LayerContent::Text(t) => Some(crate::type_extra_cmds::text_path(doc, t)),
+        _ => None,
+    }
+}
+/// The width and height Convert to Frame gives `layer` when it is sent no size.
+pub fn convert_size(doc: &Document, layer: &Layer) -> Option<(f64, f64)> {
+    let (_, t) = normalized(&outline(doc, layer)?).ok()?;
+    Some((t.m[0], t.m[3]))
+}
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = crate::vector_cmds::layer_id(s, p)?;
     s.edit("Convert to Frame", |doc, active| {
         check_lock(doc, id)?;
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        let outline = match &l.content {
-            LayerContent::Shape(sh) => sh.path.clone(),
-            LayerContent::Text(t) => crate::type_extra_cmds::text_path(doc, t),
-            _ => return Err(bad("select a shape or type layer")),
-        };
+        let outline = outline(doc, l).ok_or_else(|| bad("select a shape or type layer"))?;
         let (path, transform) = normalized(&outline)?;
         let mut f = Frame { path, transform, stroke: None };
         if p.get("width").is_some() || p.get("height").is_some() {
