@@ -298,7 +298,9 @@ pub(crate) fn secondary_takes(app: &PhotocraftApp, tool: Tool, mods: Mods) -> Se
         return SecondaryUse::None;
     }
     let layer_menu = crate::layer_pick_ui::is_gesture(tool, mods);
-    if crate::brush_resize::PaintResize::takes(tool, craft::behavior::PointerButton::Secondary, mods) {
+    // Block mode still takes Alt+right as Resize so the paint tool claims the press; the resize
+    // itself is a no-op there (`brush_resize`, #17696).
+    if crate::brush_resize::PaintResize::takes(app, craft::behavior::PointerButton::Secondary, mods) {
         return SecondaryUse::Resize;
     }
     // Cmd beats Erase: the layer list is `layer_pick_ui::is_gesture`'s.
