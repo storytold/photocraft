@@ -225,3 +225,28 @@ fn sponge_on_an_explicit_colour_channel_keeps_the_grey_where_pixels_change() {
         assert!((got - f32::from(GREYS[0])).abs() <= 0.51, "colour target {target} moved the grey to {got}");
     }
 }
+
+#[test]
+fn live_sponge_on_the_targeted_alpha_channel_follows_the_commit_without_a_target_param() {
+    // The Channels panel targets an alpha channel and the stroke names no `target`: the commit
+    // keeps the colour path (the grey stays), so the live stroke must too.
+    let mut s = doc("gray", 8);
+    s.execute("channel.new", json!({})).unwrap();
+    s.edit("bands", |doc, _| {
+        let b = doc.bounds();
+        bands(&mut doc.channels[0].surface, b);
+        Ok(())
+    })
+    .unwrap();
+    s.active_mut().unwrap().channel_view.target = crate::channel_cmds::ChannelTarget::Alpha(0);
+    s.tools.brush.smoothing.enabled = false;
+    let (x, y) = (15, SIDE / 2);
+    let all = [[x, y], [x + 10, y], [x + 20, y]];
+    let opts = |p: &[[i32; 2]]| json!({"points": p, "size": 20, "hardness": 100, "flow": 50});
+    let mut live = LiveDab::begin(&s, "paint.sponge", &opts(&all[..1])).unwrap();
+    live.push(&all[1..].iter().map(|q| photocraft_paint::StrokePoint::new(f64::from(q[0]), f64::from(q[1]), 1.0)).collect::<Vec<_>>()).unwrap();
+    let shown = live.doc.channels[0].surface.rgba(x, y)[0] * 255.0;
+    s.execute("paint.sponge", opts(&all)).unwrap();
+    let committed = s.active().unwrap().doc.channels[0].surface.rgba(x, y)[0] * 255.0;
+    assert_eq!(shown, committed, "live against commit");
+}
