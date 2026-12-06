@@ -6706,6 +6706,7 @@ version = "0.24.1"
 dependencies = [
  "arboard",
  "async-io",
+ "async-signal",
  "base64 0.22.1",
  "blake3",
  "chrono",
