@@ -11,7 +11,7 @@ pub(super) fn app() -> Box<PhotocraftApp> {
     app
 }
 
-fn work_path(app: &mut PhotocraftApp) {
+pub(super) fn work_path(app: &mut PhotocraftApp) {
     app.run(
         "path.set",
         json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [
