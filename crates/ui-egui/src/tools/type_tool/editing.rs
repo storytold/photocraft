@@ -267,6 +267,13 @@ pub fn commit_with(app: &mut PhotocraftApp, _mods: egui::Modifiers) {
     commit_ending(app, true);
 }
 
+/// End the session a Find and Replace Text match opened. Showing a match is a view operation, so ending it records no
+/// state of its own, unlike a commit the user makes in the type tool (#12050); a replacement made meanwhile keeps its
+/// own state (#18261, #18270).
+pub(crate) fn end_find_match(app: &mut PhotocraftApp) {
+    commit_ending(app, false);
+}
+
 /// A Layers panel row click commits the edit before selecting the row (#19595), whether or not
 /// it was the edited layer. A multi-row selection still behaves as a layer switch when it leaves
 /// the edited layer out.

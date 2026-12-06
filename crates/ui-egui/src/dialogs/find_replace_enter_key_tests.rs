@@ -1,7 +1,8 @@
 //! #18261: Enter in Find What or Change To steps to the first match of the next type layer and never replaces.
 
-use egui::{Event, Key, vec2};
+use egui::{Key, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::LayerContent;
 use photocraft_engine::Session;
 
@@ -44,6 +45,10 @@ fn enter(h: &mut Harness<'static, Box<PhotocraftApp>>) {
     h.run_steps(4);
 }
 
+fn focused(h: &Harness<'static, Box<PhotocraftApp>>) -> String {
+    h.query_by(|node| node.is_focused()).and_then(|node| node.accesskit_node().label()).unwrap_or_default()
+}
+
 fn selected(h: &Harness<'static, Box<PhotocraftApp>>) -> (LayerId, usize) {
     let edit = h.state().ui.text_edit.as_ref().expect("a match is selected");
     assert_eq!(inspect(h.state()).unwrap()["hasMatch"], true);
@@ -82,7 +87,8 @@ fn enter_selects_the_first_match_of_the_next_layer_wraps_and_never_replaces() {
     assert_eq!(selected(&h), (second, 4), "not the next match in the same layer");
 
     assert!(inspect(h.state()).is_some(), "the window stays open");
-    assert_eq!(h.state().session.active().unwrap().history.past_len(), history, "no history state");
+    let entries = h.state().session.active().unwrap().history.entries();
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), history, "no history state: {entries:?}");
     for (layer, original) in [(first, "cat Cat CAT cats"), (second, "the cat sat"), (no_match, "dog"), (last, "concatenate cat")] {
         assert_eq!(text(h.state(), layer), original);
     }
@@ -99,21 +105,17 @@ fn enter_keeps_the_focus_in_the_field_it_was_pressed_in() {
 
     enter(&mut h);
     assert_eq!(selected(&h).0, second);
-    h.event(Event::Text("s".into()));
-    h.run_steps(2);
-    assert_eq!(inspect(h.state()).unwrap()["fields"]["find"], "cats", "Find What keeps the focus and its text");
+    assert_eq!(focused(&h), "Find What:");
 
-    set_field(h.state_mut(), "find", json!("cat")).unwrap();
     command(h.state_mut(), "find").unwrap();
     h.run_steps(3);
-    assert_eq!(selected(&h), (second, 0), "a new query starts at the active layer");
+    assert_eq!(selected(&h).0, third, "Find Next goes on from the match Enter selected");
     // Find Next moves the focus to Change To; Enter there steps on and keeps it there.
+    assert_eq!(focused(&h), "Change To:");
     enter(&mut h);
-    assert_eq!(selected(&h).0, third);
-    assert_eq!(text(h.state(), second), "cat two", "Enter in Change To does not replace either");
-    h.event(Event::Text("!".into()));
-    h.run_steps(2);
-    assert_eq!(inspect(h.state()).unwrap()["fields"]["replace"], "dog!");
+    assert_eq!(selected(&h).0, first, "the search wraps");
+    assert_eq!(focused(&h), "Change To:");
+    assert_eq!((text(h.state(), first), text(h.state(), third)), ("cat one", "cat three"), "Enter in Change To does not replace either");
 }
 
 #[test]

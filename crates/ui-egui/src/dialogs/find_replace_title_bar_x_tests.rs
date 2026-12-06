@@ -52,7 +52,8 @@ fn x_after_a_change_keeps_it_and_restores_the_opening_layer_and_tool() {
     close_by_x(&mut h);
     let app = h.state();
     assert_eq!(text(app, layers[1]), "the dog sat", "the change is kept");
-    assert_eq!(app.session.active().unwrap().history.past_len(), history + 1, "one history state, as with Done");
+    let entries = app.session.active().unwrap().history.entries();
+    assert_eq!(app.session.active().unwrap().history.past_len(), history + 1, "one history state, as with Done: {entries:?}");
     assert!(app.ui.text_edit.is_none(), "type-edit mode is left");
     assert_eq!(app.session.active().unwrap().active_layer, Some(layers[0]));
     assert_eq!(app.ui.tool, Tool::Move);

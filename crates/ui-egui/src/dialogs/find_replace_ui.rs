@@ -1,7 +1,8 @@
 //! Modeless Edit › Find and Replace Text. The engine owns matching and replacements.
 
 use craft::behavior::DocKey;
-use craft::ui::contract::{Bind, EditResponse, Props as _, Show as _};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, EditResponse, LeastWidth, Props as _, Show as _, clicked};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::text::TextField;
 use photocraft_doc::{DocId, LayerId};
@@ -75,6 +76,13 @@ impl Action {
     fn needs_match(self) -> bool {
         matches!(self, Self::Change | Self::ChangeFind)
     }
+}
+
+/// An end of the window's Tab order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TabEnd {
+    First,
+    Last,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,8 +173,11 @@ struct Open {
     round_skips: SkippedKinds,
     canvas_match: Option<CanvasMatch>,
     focus: Option<FocusField>,
-    /// The field Enter was pressed in keeps the focus, with its text as it was.
+    /// The field Enter was pressed in keeps the focus.
     refocus: Option<FocusField>,
+    /// The end of the Tab order that held the focus after the last pass. Tab and Shift+Tab wrap between the ends,
+    /// so the focus stays in the window and never lands on the title-bar X (#18267).
+    tab_end: Option<TabEnd>,
     pending: Option<PendingSearch>,
     /// Find What or Change To had the keyboard focus in the last pass.
     field_focused: bool,
@@ -198,6 +209,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
             canvas_match: None,
             focus: Some(FocusField::Find),
             refocus: None,
+            tab_end: None,
             pending: None,
             field_focused: false,
         });
@@ -221,7 +233,7 @@ fn has_match(app: &PhotocraftApp, window: &Open) -> bool {
 pub(crate) fn close(app: &mut PhotocraftApp) -> Result<Value, String> {
     let window = app.ui.find_replace.open.take().ok_or("Find and Replace Text is closed")?;
     if owns_edit(app, &window) {
-        crate::type_tool::commit(app);
+        crate::type_tool::end_find_match(app);
     }
     let current = app.session.active_index();
     if let Some(home) = app.session.documents().iter().position(|st| st.doc.id == window.doc) {
@@ -247,7 +259,7 @@ fn update_fields(app: &mut PhotocraftApp, fields: Fields) {
         && let Some(mut window) = app.ui.find_replace.open.take()
     {
         if owns_edit(app, &window) {
-            crate::type_tool::commit(app);
+            crate::type_tool::end_find_match(app);
         }
         window.cursor = None;
         window.start = None;
@@ -321,7 +333,7 @@ fn apply(app: &mut PhotocraftApp, action: Action, mut skips: Skips, from_control
     let reply = result?;
     let mut window = app.ui.find_replace.open.take().ok_or("Find and Replace Text is closed")?;
     if owns_edit(app, &window) {
-        crate::type_tool::commit(app);
+        crate::type_tool::end_find_match(app);
     }
     window.cursor = cursor;
     window.start = start;
@@ -440,12 +452,15 @@ fn field(ui: &mut egui::Ui, label: &'static str, key: DocKey, buffer: &mut Strin
 }
 
 /// A checkbox a click toggles. Space on the focused box leaves it as it is, as in the reference (#18267).
-fn checkbox(ui: &mut egui::Ui, value: &mut bool, label: &str) {
+fn checkbox(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Id {
     let before = *value;
     let response = ui.checkbox(value, label);
-    if *value != before && response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Space) && !i.pointer.any_click()) {
+    let space =
+        ui.input(|i| !i.pointer.any_click() && i.raw.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Space, pressed: true, .. })));
+    if *value != before && response.has_focus() && space {
         *value = before;
     }
+    response.id
 }
 
 pub(crate) fn escape(app: &mut PhotocraftApp, ctx: &egui::Context) -> bool {
@@ -474,6 +489,9 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
     let focus = window.focus;
     // A layer warning keeps the keyboard until it is answered.
     let refocus = window.refocus.filter(|_| !warning_was_open);
+    let mut find_focused = false;
+    // The checkboxes' and enabled buttons' ids, in Tab order.
+    let mut stops = Vec::new();
     let mut fields = app.ui.find_replace.fields.clone();
     let mut action = None;
     let mut focused = false;
@@ -502,6 +520,7 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
                 let replace =
                     field(ui, tl!("Change To:"), REPLACE_FIELD, &mut fields.replace, focus == Some(FocusField::Replace), refocus == Some(FocusField::Replace));
                 focused = !ui.is_sizing_pass();
+                find_focused = focus::has(ui.ctx(), find.response.id);
                 field_focused = [&find, &replace].iter().any(|f| focus::has(ui.ctx(), f.response.id));
                 // A field keeps its text on Escape and takes that Escape; it closes the window too.
                 let escaped = find.escaped || replace.escaped;
@@ -523,25 +542,32 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
                 ui.add_space(8.0);
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        checkbox(ui, &mut fields.all_layers, tl!("Search All Layers"));
-                        checkbox(ui, &mut fields.forward, tl!("Forward"));
+                        stops.push(checkbox(ui, &mut fields.all_layers, tl!("Search All Layers")));
+                        stops.push(checkbox(ui, &mut fields.forward, tl!("Forward")));
                     });
                     ui.vertical(|ui| {
-                        checkbox(ui, &mut fields.case_sensitive, tl!("Case Sensitive"));
-                        checkbox(ui, &mut fields.whole_word, tl!("Whole Word Only"));
-                        checkbox(ui, &mut fields.ignore_accents, tl!("Ignore Accents"));
+                        stops.push(checkbox(ui, &mut fields.case_sensitive, tl!("Case Sensitive")));
+                        stops.push(checkbox(ui, &mut fields.whole_word, tl!("Whole Word Only")));
+                        stops.push(checkbox(ui, &mut fields.ignore_accents, tl!("Ignore Accents")));
                     });
                 });
             });
             ui.add_space(12.0);
             ui.vertical(|ui| {
-                if ui.add_sized([button_width, 24.0], egui::Button::new(buttons[0])).clicked() {
+                // The framework's buttons: Enter and Space press a focused one (#18267).
+                let done = Button::new(buttons[0]).least_width(LeastWidth::DialogSideButton).show(ui);
+                if clicked(&done) {
                     action = Some(Action::Done);
                 }
+                stops.push(done.id);
                 ui.add_space(8.0);
                 for (button, label) in [Action::Find, Action::Change, Action::ChangeAll, Action::ChangeFind].into_iter().zip(buttons.into_iter().skip(1)) {
                     let enabled = !fields.find.is_empty() && (!button.needs_match() || (can_change && app.ui.find_replace.fields.same_search(&fields)));
-                    if ui.add_enabled_ui(enabled, |ui| ui.add_sized([button_width, 24.0], egui::Button::new(label))).inner.clicked() {
+                    let response = Button::new(label).least_width(LeastWidth::DialogSideButton).enabled(enabled).show(ui);
+                    if enabled {
+                        stops.push(response.id);
+                    }
+                    if clicked(&response) {
                         action = Some(button);
                     }
                 }
@@ -559,6 +585,9 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
             }
         }
         window.field_focused = field_focused;
+        if !warning_was_open && !stops.is_empty() {
+            wrap_tab(ctx, window, &stops, field_focused, find_focused);
+        }
     }
     update_fields(app, fields);
     if let Some(action) = action
@@ -574,6 +603,39 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<egui:
         ctx.request_repaint();
     }
     show_warning(app, ctx, warning_was_open).or_else(|| response.map(|r| r.response.rect))
+}
+
+/// Tab on the last stop and Shift+Tab on the first move egui's focus out of the window's stops, onto the title-bar X
+/// or another panel. The text fields take the Tab key itself, so the move is seen after it happened: the focus goes
+/// on to the other end instead, Find What with its text selected as a Tab gives it (#18267). A click that moves the
+/// focus elsewhere is left alone.
+fn wrap_tab(ctx: &egui::Context, window: &mut Open, stops: &[egui::Id], field_focused: bool, find_focused: bool) {
+    let now = ctx.memory(|memory| memory.focused());
+    let last = stops.last().copied();
+    let left = !field_focused && now.is_some_and(|id| !stops.contains(&id)) && !ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_click());
+    let mut now_end = if find_focused {
+        Some(TabEnd::First)
+    } else if now.is_some() && now == last {
+        Some(TabEnd::Last)
+    } else {
+        None
+    };
+    if left {
+        match window.tab_end {
+            Some(TabEnd::Last) => {
+                window.focus = Some(FocusField::Find);
+                ctx.request_repaint();
+            }
+            Some(TabEnd::First) => {
+                if let Some(last) = last {
+                    ctx.memory_mut(|memory| memory.request_focus(last));
+                    now_end = Some(TabEnd::Last);
+                }
+            }
+            None => {}
+        }
+    }
+    window.tab_end = now_end;
 }
 
 fn show_warning(app: &mut PhotocraftApp, ctx: &egui::Context, accepts_submit: bool) -> Option<egui::Rect> {

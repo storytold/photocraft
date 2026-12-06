@@ -2,7 +2,7 @@
 
 use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable, by};
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_engine::Session;
 
 use super::*;
@@ -31,7 +31,7 @@ fn harness() -> Harness<'static, Box<PhotocraftApp>> {
 }
 
 fn focused(h: &Harness<'static, Box<PhotocraftApp>>) -> String {
-    h.query_by(by().predicate(|node| node.is_focused())).and_then(|node| node.accesskit_node().label()).unwrap_or_default()
+    h.query_by(|node| node.is_focused()).and_then(|node| node.accesskit_node().label()).unwrap_or_default()
 }
 
 fn walk(h: &mut Harness<'static, Box<PhotocraftApp>>, modifiers: Modifiers, steps: usize) -> Vec<String> {
