@@ -848,6 +848,10 @@ impl PanelSet {
             writes.push(Box::new(move |app| app.ui.actions.panel.settings = settings));
         }
         writes.extend(preset_browsers_param(app, p)?);
+        // The options bar's tool preset picker (#16796): true opens it under the tool icon, false closes it.
+        if let Some(open) = bool_field(p, "toolPresetPicker")? {
+            writes.push(Box::new(move |app| app.ui.tool_preset_picker = open));
+        }
         // The toolbar's width in tool columns: its dock column's steps, from one to the cells of its grid.
         if let Some(columns) = uint_field(p, "toolbarColumns")? {
             // With the "…" slot hidden and every tool in the extras the grid has no cell of its own

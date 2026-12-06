@@ -315,6 +315,9 @@ pub struct UiState {
     /// The Brush Preset picker's list: search, collapsed groups, view, size and the parts shown.
     #[serde(skip)]
     pub(crate) brush_picker_state: Tracked<BrushPickerState<BrushKey>>,
+    /// The tool preset picker under the options bar's tool icon is open (#16796). Never restored into another session.
+    #[serde(skip)]
+    pub tool_preset_picker: bool,
     /// Photoshop's HUD Color Picker (#6098), open while Shift+Alt+right-click is held on the
     /// canvas with a painting tool (`crate::color_hud`).
     #[serde(default)]
@@ -559,6 +562,7 @@ impl Default for UiState {
             properties_layer: None,
             brush_picker: None,
             brush_picker_state: Tracked::default(),
+            tool_preset_picker: false,
             color_hud: None,
             canvas_tool_menu: None,
             selected_guide: None,
