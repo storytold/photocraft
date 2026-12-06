@@ -276,9 +276,9 @@ pub fn find_replace_warning(
 ) -> Result<Option<FindReplaceWarning>> {
     let query = Query::parse(params)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    // Several selected layers search those, from the lowest up (#18272); otherwise the one layer.
+    // Given layers search those, from the lowest up (#18272), however many there are; otherwise the one layer.
     let scope = match layers_param(params)? {
-        Some(ids) if ids.len() > 1 && params.get("layer").is_none() => ids,
+        Some(ids) if params.get("layer").is_none() => ids,
         _ => layer_param(s, params).ok().into_iter().collect(),
     };
     let multi = !query.all_layers && scope.len() > 1;
@@ -359,8 +359,8 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
         (None, Some(saved)) => saved.selected.clone(),
         (None, None) => st.selected_layers().to_vec(),
     };
-    // Several selected layers and no `layer` param: the selected type layers, from the lowest up.
-    let multi = edit.is_none() && !all_layers && p.get("layer").is_none() && selected.len() > 1;
+    // Given layers (any number), or several selected ones, and no `layer` param: those type layers, from the lowest up.
+    let multi = edit.is_none() && !all_layers && p.get("layer").is_none() && (given.is_some() || selected.len() > 1);
     if let Some(edit) = &edit {
         layers.retain(|id| *id == edit.layer);
     } else if multi {
@@ -417,8 +417,11 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
             }
             let cursor = s.edit_state.find_cursor.as_ref().map(|c| (c.layer, c.start, c.end));
             let mut changed = None;
+            // Only a match inside the searched layers is replaced: a match remembered on another layer
+            // (another edited layer, a narrower scope) is not the current one.
             if matches!(action.as_str(), "change" | "changeFind")
                 && let Some((id, a, b)) = cursor
+                && layers.contains(&id)
                 && text_of(&doc, id).is_some_and(|t| matches(&t).contains(&(a, b)))
             {
                 crate::type_cmds::check_text_unlocked(&doc, id)?;

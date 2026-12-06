@@ -200,6 +200,9 @@ fn warning_message(warning: &FindReplaceWarning) -> String {
 #[derive(Clone, Debug, PartialEq)]
 struct Open {
     doc: DocId,
+    /// The session's active-document generation when the window opened: a switch away and back between two passes
+    /// changes it, and closes the window as a switch seen in a pass does.
+    generation: u64,
     layer: Option<LayerId>,
     selected: Vec<LayerId>,
     anchor: Option<LayerId>,
@@ -245,6 +248,7 @@ pub(crate) fn open(app: &mut PhotocraftApp) -> Result<Value, String> {
         app.ui.find_replace.sessions += 1;
         app.ui.find_replace.open = Some(Open {
             doc: st.doc.id,
+            generation: app.session.active_generation(),
             layer: st.active_layer,
             selected: st.selected_layers.clone(),
             anchor: st.layer_anchor,
@@ -306,7 +310,13 @@ pub(crate) fn close(app: &mut PhotocraftApp) -> Result<Value, String> {
 }
 
 fn sync(app: &mut PhotocraftApp) {
-    if app.ui.find_replace.open.as_ref().is_some_and(|window| app.session.active().is_none_or(|st| st.doc.id != window.doc)) {
+    if app
+        .ui
+        .find_replace
+        .open
+        .as_ref()
+        .is_some_and(|window| window.generation != app.session.active_generation() || app.session.active().is_none_or(|st| st.doc.id != window.doc))
+    {
         let _ = close(app);
     }
 }
@@ -501,12 +511,18 @@ fn cancel_session(app: &mut PhotocraftApp) -> Result<Value, String> {
     if owns_edit(app, window) {
         crate::type_tool::end_find_match(app);
     }
-    // The session's state is still the last one only while no other edit, undo or redo came after it.
-    if app.session.active().is_some_and(|st| st.doc.id == doc && st.coalesce.as_deref() == Some(key.as_str())) {
+    // The session's state is still the last one only while no other edit, undo or redo came after it. Otherwise its
+    // replacements stay, and the reply and the status bar say so instead of reporting them taken back.
+    let rolled_back = app.session.active().is_some_and(|st| st.doc.id == doc && st.coalesce.as_deref() == Some(key.as_str()));
+    if rolled_back {
         app.session.rollback();
     }
+    let replaced = app.ui.find_replace.open.as_ref().is_some_and(|window| window.replacements > 0);
     close(app)?;
-    Ok(json!({"cancelled": true}))
+    if !rolled_back && replaced {
+        app.ui.status = tl!("Cancel could not take back the replacements: other changes came after them.").into();
+    }
+    Ok(json!({"cancelled": true, "rolledBack": rolled_back || !replaced}))
 }
 
 pub(crate) fn warning_open(app: &PhotocraftApp) -> bool {

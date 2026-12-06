@@ -108,3 +108,15 @@ fn bad_carets_are_refused() {
     // The caret at the very end is in range.
     assert!(run(&mut s, json!({"find": "cat", "action": "find", "layer": t1.0, "caret": chars}))["found"].is_null());
 }
+
+/// A match remembered in one edited layer is not replaced by a Change made while editing another layer.
+#[test]
+fn change_in_text_edit_mode_ignores_a_match_of_another_layer() {
+    let (mut s, t1, [below, _]) = session();
+    let found = run(&mut s, json!({"find": "cat", "action": "find", "layer": t1.0, "caret": 0}))["found"].clone();
+    assert_eq!(found["layer"].as_u64(), Some(t1.0));
+    let r = run(&mut s, json!({"find": "cat", "replace": "dog", "action": "change", "layer": below.0, "caret": 0}));
+    assert!(r["changed"].is_null(), "{r}");
+    assert_eq!(text_of(&s, t1), T1);
+    assert_eq!(text_of(&s, below), "cat below");
+}

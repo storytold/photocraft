@@ -383,3 +383,19 @@ fn the_ignore_accents_checkbox_reaches_the_command() {
         assert_eq!(text(&app, layer), expected, "ignoreAccents={ignore}");
     }
 }
+
+#[test]
+fn a_switch_away_and_back_between_passes_ends_the_window_round() {
+    let mut app = app();
+    type_layer(&mut app, "cat cat");
+    open(&mut app).unwrap();
+    set_field(&mut app, "find", json!("cat")).unwrap();
+    assert_eq!(command(&mut app, "find").unwrap()["found"]["start"], 0);
+    app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
+    assert!(app.session.set_active(0));
+    // Back in the window's document, but the switch closed the window as one seen in a pass does.
+    assert!(command(&mut app, "find").is_err());
+    assert!(inspect(&app).is_none());
+    open(&mut app).unwrap();
+    assert_eq!(command(&mut app, "find").unwrap()["found"]["start"], 0, "a new round starts at the first match");
+}

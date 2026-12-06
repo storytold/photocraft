@@ -255,3 +255,22 @@ fn the_warning_walk_covers_only_the_given_layers() {
     let params = json!({"find": "cat", "action": "find", "allLayers": false, "layers": [l2.0, l4.0]});
     assert_eq!(find_replace_warning(&s, &params, None, None, |_, _| false).unwrap(), None);
 }
+
+/// A given `layers` list is the scope whatever its length: one layer that is not the active one is searched instead
+/// of the active layer, and an empty list searches nothing.
+#[test]
+fn one_or_no_given_layers_never_fall_back_to_the_active_layer() {
+    let (mut s, [l1, l2, _, _, _, l6]) = doc();
+    select(&mut s, &[l6]);
+    let r = s.execute(COMMAND, json!({"find": "cat", "replace": "X", "allLayers": false, "layers": [l2.0]})).unwrap();
+    assert_eq!(r["count"].as_u64(), Some(1), "{r}");
+    assert!(text(&s, l2).ends_with('X') && text(&s, l6).ends_with("cat"), "only the given layer changes");
+    let r = s.execute(COMMAND, json!({"find": "cat", "replace": "X", "allLayers": false, "layers": []})).unwrap();
+    assert_eq!(r["count"].as_u64(), Some(0), "{r}");
+    assert!(text(&s, l6).ends_with("cat"));
+
+    s.execute("layer.setProps", json!({"layer": l1.0, "visible": false})).unwrap();
+    select(&mut s, &[l6]);
+    let params = json!({"find": "cat", "action": "find", "allLayers": false, "layers": [l1.0]});
+    assert_eq!(find_replace_warning(&s, &params, None, None, |_, _| false).unwrap().map(|w| w.layer), Some(l1));
+}

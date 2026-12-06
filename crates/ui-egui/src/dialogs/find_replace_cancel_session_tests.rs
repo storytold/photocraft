@@ -158,7 +158,9 @@ fn cancel_leaves_an_edit_made_after_the_session_state_alone() {
     app.run("layer.setProps", json!({"layer": doc.t2, "name": "Renamed"})).unwrap();
     let before = history(&app);
     command(&mut app, "find").unwrap();
-    command(&mut app, "cancelSearch").unwrap();
+    // The replacement cannot be taken back without the rename: Cancel says so instead of reporting it gone.
+    assert_eq!(command(&mut app, "cancelSearch").unwrap()["rolledBack"], false);
+    assert!(app.ui.status.contains("could not take back"), "{}", app.ui.status);
     assert_eq!(history(&app), before);
     assert_eq!(app.session.active().unwrap().doc.layer(LayerId(doc.t2)).unwrap().name, "Renamed");
 }

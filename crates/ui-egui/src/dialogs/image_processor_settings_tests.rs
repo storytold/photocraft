@@ -267,7 +267,7 @@ fn malformed_and_cancelled_picks_leave_the_form_unchanged() {
     assert_eq!(fields(&h, id), &original);
     let alert = h.state().framework.dialogs.stack().top().unwrap();
     assert_ne!(alert, id, "an error is shown over the form");
-    assert!(h.state().ui.status.starts_with("Could not read Image Processor settings"), "the status says the file was not read: {}", h.state().ui.status);
+    assert!(h.state().ui.status.contains("unescaped ampersand"));
 }
 
 #[test]
