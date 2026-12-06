@@ -4,7 +4,7 @@ use super::{
     Region, Result, Session, Smudge, Stroke, StrokePoint, Surface, ToneRange, Value, alpha_index, apply_dab_stroke, bad, damage_json, dodge_burn, flag,
     from_rgba_into, has_pixel_layer, json, local_sharpen, num, parse_blend, parse_brush, run_stroke, sponge, string, to_rgba,
 };
-use photocraft_algo::retouch::{local_blur3x3, luma, single_channel_midtones, sponge_rgb, tone_curve};
+use photocraft_algo::retouch::{SPONGE_SINGLE_CHANNEL_FLOW, local_blur3x3, luma, single_channel_midtones, sponge_rgb, sponge_single_channel, tone_curve};
 use photocraft_color::{ColorMode, SampleType};
 
 // ---------------------------------------------------------------------------------------------
@@ -109,6 +109,21 @@ fn color_dab(fmt: &PixelFormat, work: &mut Region, fp: &Footprint, strength: imp
                 if Some(c) != a {
                     px[c] = enc[c];
                 }
+            }
+        }
+    }
+}
+
+/// Apply `f(value, strength)` to the first channel of each covered pixel of a dab on a one-channel
+/// surface (Grayscale, a layer mask), leaving any alpha channel as it is.
+fn grey_dab(work: &mut Region, fp: &Footprint, f: impl Fn(f32, f32) -> f32) {
+    let r = fp.rect.intersect(&work.rect);
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let k = fp.at(x, y);
+            if k > 0.0 {
+                let px = work.px_mut(x, y);
+                px[0] = f(px[0], k);
             }
         }
     }
@@ -244,7 +259,7 @@ fn tone_range(p: &Value, cmd: &str) -> Result<ToneRange> {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum DabTool {
     Tone { burn: bool, range: ToneRange, exposure: f32, protect: bool, single: bool },
-    Sponge { saturate: bool, vibrance: bool },
+    Sponge { saturate: bool, vibrance: bool, flow: f32, single: bool },
     Focus { sharpen: bool, strength: f32, protect: bool, sigma: f32, canvas: Rect },
     Smudge { strength: f32, finger: Option<[f32; 4]>, max_size: f32, mode: BlendMode },
 }
@@ -318,7 +333,15 @@ impl DabTool {
                     "saturate" => true,
                     o => return Err(bad(cmd, format!("unknown mode `{o}` (desaturate|saturate)"))),
                 };
-                (Self::Sponge { saturate, vibrance: flag(p, "vibrance", true) }, "Sponge Tool")
+                // The layer's pixels or its layer mask: there a Grayscale surface takes the
+                // reference's single-channel response (#13034). An alpha channel, the Quick Mask
+                // and a filter mask weren't measured.
+                // An explicit colour-channel target (`color`/`colors`) is reported as Pixels but keeps
+                // the colour path.
+                let colour_target = p.get("target").and_then(|t| t.get("color").or_else(|| t.get("colors"))).is_some();
+                let single =
+                    !colour_target && matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::Mask);
+                (Self::Sponge { saturate, vibrance: flag(p, "vibrance", true), flow: stroke.brush.flow, single }, "Sponge Tool")
             }
             "paint.blur" | "paint.sharpen" => {
                 let sharpen = cmd == "paint.sharpen";
@@ -379,12 +402,21 @@ impl DabTool {
                 tone_stroke(fmt, move |c| dodge_burn_float(c, exposure, range, burn, protect))
             }
             Self::Tone { burn, range, exposure, protect, .. } => tone_stroke(fmt, move |c| dodge_burn(c, exposure, range, burn, protect)),
+            // A grey has no saturation, so an 8-bit Grayscale document or layer mask has its own
+            // response in the reference (#13034), measured at Flow 50 % with Vibrance on. Other
+            // depths, flows, Vibrance off and the other single-channel targets weren't measured
+            // and keep the colour path, which leaves a grey as it is.
+            Self::Sponge { saturate, vibrance: true, flow, single: true }
+                if fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8 && (flow - SPONGE_SINGLE_CHANNEL_FLOW).abs() < 1e-4 =>
+            {
+                Box::new(move |work, fp| grey_dab(work, fp, |v, k| sponge_single_channel(v, k, saturate)))
+            }
             // Flow is already in the dab's coverage. The reference RGB response applies to integer
             // RGB surfaces, including 16-bit. Float RGB and the other models use the legacy curve.
-            Self::Sponge { saturate, vibrance } if fmt.mode == ColorMode::Rgb && fmt.sample != SampleType::F32 => {
+            Self::Sponge { saturate, vibrance, .. } if fmt.mode == ColorMode::Rgb && fmt.sample != SampleType::F32 => {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| k, |c, k| sponge_rgb(c, k, sp, saturate, vibrance)))
             }
-            Self::Sponge { saturate, vibrance } => {
+            Self::Sponge { saturate, vibrance, .. } => {
                 Box::new(move |work, fp| color_dab(&fmt, work, fp, |k| per_dab(k * 0.5, sp), |c, k| sponge(c, k, saturate, vibrance)))
             }
             Self::Focus { sharpen: false, strength, canvas, .. } => blur_effect(&fmt, strength, canvas),
@@ -683,6 +715,9 @@ impl LiveDab {
         if sample_all_layers(p) {
             return Err(bad(cmd, "Sample All Layers strokes aren't previewed live"));
         }
+        // The stroke's target when the params name none: the tool is chosen by it, as in the command.
+        let captured = crate::channel_cmds::inject_target(s, cmd, p.clone());
+        let p = &captured;
         let (stroke, id) = parse_brush(s, p, cmd)?;
         let (tool, _) = DabTool::parse(s, cmd, p, &stroke)?;
         let (neighborhood, spacing, brush) = (tool.neighborhood(), stroke.brush.spacing, Box::new(stroke.brush.clone()));
@@ -985,6 +1020,10 @@ mod sharpen_alpha_tests;
 #[cfg(test)]
 #[path = "burn_grayscale_tests.rs"]
 mod burn_grayscale_tests;
+
+#[cfg(test)]
+#[path = "sponge_grayscale_tests.rs"]
+mod sponge_grayscale_tests;
 
 #[cfg(test)]
 #[path = "dodge_grayscale_tests.rs"]

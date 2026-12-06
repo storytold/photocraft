@@ -54,12 +54,11 @@ fn chrome_views(h: &H) -> Vec<(&'static str, MemoRun)> {
 }
 
 /// The shell's slots of the harness's window, in the order the shell shows them (`AppShell`): the title bar, the
-/// options bar, the status bar.
+/// options bar. The document status bar has its own memo inside the dock.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ShellSlot {
     Title,
     Options,
-    Status,
 }
 
 /// How the shell's view of `slot` took part in `runs`: `(ran, replayed)`. The shell's slot views share one props type,
@@ -131,9 +130,11 @@ fn a_hover_over_the_canvas_replays_the_bars_and_the_panel_bodies() {
     for step in 1..=3 {
         h.event(Event::PointerMoved(at + vec2(step as f32, 0.0)));
         h.run_steps(1);
-        for slot in [ShellSlot::Title, ShellSlot::Options, ShellSlot::Status] {
+        for slot in [ShellSlot::Title, ShellSlot::Options] {
             assert_eq!(slot_views(&h, slot), (0, 1), "hover step {step}: the {slot:?} slot's view replays");
         }
+        let status = "status_bar::StatusRegion";
+        assert_eq!((views_ran(&h, status), views(&h, status, MemoRun::Replayed)), (0, 1), "hover step {step}: the document status pane replays");
         assert!(views_ran(&h, "region_versions::PanelBody<") == 0 && columns_replay(&h), "hover step {step}: every panel body replays with its column");
     }
 }
