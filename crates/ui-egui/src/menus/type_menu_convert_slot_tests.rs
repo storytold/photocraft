@@ -89,3 +89,21 @@ fn the_keyboard_shortcuts_catalog_has_one_toggle_entry() {
     assert_eq!(catalog[0].3, "type.convertTextShape");
     assert!(catalog[0].2.is_none());
 }
+
+/// The slot must re-enter the shared dispatch with the engine id, so a guard on that id (such as the Point Text
+/// overflow warning) applies to the menu row too; a direct `app.run` would skip it.
+#[test]
+fn the_slot_dispatches_the_engine_id_through_the_shared_path() {
+    for (setup_paragraph, engine) in [(false, "type.convertToParagraphText"), (true, "type.convertToPointText")] {
+        let mut a = app(true);
+        a.run("type.create", json!({"x": 10, "y": 30, "text": "Hi", "size": 20})).unwrap();
+        if setup_paragraph {
+            a.run("type.convertToParagraphText", json!({})).unwrap();
+        }
+        let ctx = a.ctx().clone();
+        super::invoke::DISPATCHED.with(|log| log.borrow_mut().clear());
+        invoke(&mut a, &ctx, "type.convertTextShape", json!({})).unwrap();
+        let log = super::invoke::DISPATCHED.with(|log| log.borrow().clone());
+        assert_eq!(log, ["type.convertTextShape", engine], "the slot did not re-enter the shared dispatch: {log:?}");
+    }
+}
