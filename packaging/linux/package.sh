@@ -7,7 +7,7 @@
 #   $DIST/photocraft-<version>-linux-<arch>.rpm       Fedora, openSUSE, RHEL, ...
 #   $DIST/photocraft-<version>-linux-<arch>.tar.gz    plain FHS-style tree (bin/, share/)
 #
-# Usage: packaging/linux/package.sh [--skip-build] [--formats "appimage deb rpm tar"]
+# Usage: packaging/linux/package.sh [--skip-build] [--formats "appimage deb rpm tar"] [--arch-tar-dir DIRECTORY]
 #
 # Needs: cargo; nfpm for deb/rpm (https://nfpm.goreleaser.com). By default AppImage tooling
 # is downloaded at verified pins into $CARGO_TARGET_DIR. Build on an old distro (CI: Ubuntu 22.04,
@@ -27,10 +27,16 @@ APP_ID=ai.storyteller.photocraft
 
 SKIP_BUILD=0
 FORMATS="appimage deb rpm tar"
+ARCH_TAR_DIR=
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
     --formats) FORMATS="$2"; shift 2 ;;
+    --arch-tar-dir)
+      [[ -n "${2:-}" ]] || { echo "error: --arch-tar-dir needs a directory" >&2; exit 2; }
+      ARCH_TAR_DIR="$2"
+      shift 2
+      ;;
     -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -48,9 +54,15 @@ IS_NIGHTLY=0
 if [[ "${PHOTOCRAFT_BUILD_CHANNEL:-}" == nightly-v1 || "$VERSION" == *-nightly* ]]; then
   IS_NIGHTLY=1
   export PHOTOCRAFT_BUILD_CHANNEL=nightly-v1
+  export PHOTOCRAFT_VERSION="$VERSION"
   export PHOTOCRAFT_OVERRIDE_VERSION="$VERSION"
 fi
 BASENAME="photocraft-$VERSION-linux-$ARCH"
+
+if [[ -n "$ARCH_TAR_DIR" && "$IS_NIGHTLY" != 1 ]]; then
+  echo "error: --arch-tar-dir is only for Nightly builds" >&2
+  exit 2
+fi
 
 echo "==> PhotoCraft $VERSION for Linux $ARCH ($FORMATS, channel=${PHOTOCRAFT_BUILD_CHANNEL:-stable})"
 
@@ -130,6 +142,17 @@ if has tar; then
   echo "wrote $DIST/$BASENAME.tar.gz"
 fi
 
+# The Arch handoff keeps the same basename as the plain tarball in a separate directory.
+# Flatpak, OCI and direct tar consumers still get the original binary, not this launcher.
+if [[ -n "$ARCH_TAR_DIR" ]]; then
+  mkdir -p "$ARCH_TAR_DIR"
+  if [[ "$(cd "$ARCH_TAR_DIR" && pwd -P)" == "$(cd "$DIST" && pwd -P)" ]]; then
+    echo "error: the Arch tar directory must differ from the release directory" >&2
+    exit 2
+  fi
+  bash "$HERE/nightly-arch-tar.sh" "$STAGE/usr" "$WORK/arch-tar" "$ARCH_TAR_DIR" "$BASENAME"
+fi
+
 # ---- .deb / .rpm --------------------------------------------------------------------------------
 if has deb || has rpm; then
   command -v nfpm >/dev/null || { echo "error: nfpm not found (https://nfpm.goreleaser.com/install/)" >&2; exit 1; }
@@ -150,19 +173,37 @@ if has deb || has rpm; then
     install -Dm755 "$NFPM_STAGE/usr/bin/photocraft" "$NFPM_STAGE/usr/lib/photocraft-nightly/photocraft"
     cat >"$NFPM_STAGE/usr/bin/$NFPM_BIN" <<'WRAPPER'
 #!/bin/sh
+# Start the Nightly GUI the flavor's way: this channel's own launch profile, so an installed
+# nightly never reads or writes stable's settings, window state or recovery files.
 set -eu
-if [ "${1:-}" = "--version" ] || [ "${1:-}" = "-V" ] || [ "${1:-}" = "--launch-profile" ]; then
-  exec /usr/lib/photocraft-nightly/photocraft "$@"
-fi
+case "${1-}" in
+  # The Launcher already named the profile (its version query does too); never pass it twice. A
+  # plain version query answers without touching any profile.
+  --launch-profile | --version | -V) exec /usr/lib/photocraft-nightly/photocraft "$@" ;;
+esac
 profile_base="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}"
-exec /usr/lib/photocraft-nightly/photocraft --launch-profile nightly-v1 --profile-root "$profile_base/photocraft-nightly" -- "$@"
+exec /usr/lib/photocraft-nightly/photocraft \
+  --launch-profile nightly-v1 --profile-root "$profile_base/photocraft-nightly" -- "$@"
 WRAPPER
     chmod 755 "$NFPM_STAGE/usr/bin/$NFPM_BIN"
     rm -f "$NFPM_STAGE/usr/bin/photocraft"
-    mv "$NFPM_STAGE/usr/bin/photocraft-cli" "$NFPM_STAGE/usr/bin/$NFPM_CLI"
+    install -m755 "$NFPM_STAGE/usr/bin/photocraft-cli" "$NFPM_STAGE/usr/lib/photocraft-nightly/photocraft-cli"
+    cat >"$NFPM_STAGE/usr/bin/$NFPM_CLI" <<'CLI_WRAPPER'
+#!/bin/sh
+# The Nightly CLI keeps its settings in the same channel folder as the GUI. An explicitly empty
+# PHOTOCRAFT_CONFIG_DIR still means "no settings folder".
+set -eu
+if [ "${PHOTOCRAFT_CONFIG_DIR+x}" != x ]; then
+  profile_base="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}"
+  PHOTOCRAFT_CONFIG_DIR="$profile_base/photocraft-nightly"
+  export PHOTOCRAFT_CONFIG_DIR
+fi
+exec /usr/lib/photocraft-nightly/photocraft-cli "$@"
+CLI_WRAPPER
+    chmod 755 "$NFPM_STAGE/usr/bin/$NFPM_CLI"
+    rm -f "$NFPM_STAGE/usr/bin/photocraft-cli"
     mv "$NFPM_STAGE/usr/share/doc/photocraft" "$NFPM_STAGE/usr/share/doc/$NFPM_NAME"
-    sed -e "s|^Exec=photocraft\([[:space:]]\)|Exec=$NFPM_BIN\1|" \
-        -e "s|^Exec=photocraft$|Exec=$NFPM_BIN|" \
+    sed -e "s#^Exec=photocraft\([[:space:]]\|$\)#Exec=$NFPM_BIN\1#" \
         -e "s|^TryExec=photocraft$|TryExec=$NFPM_BIN|" \
         -e "s|^Icon=$APP_ID$|Icon=$NIGHTLY_DESK_ID|" \
         -e "s|^Name=PhotoCraft$|Name=PhotoCraft Nightly|" \
@@ -178,7 +219,9 @@ WRAPPER
     rm -f "$NFPM_STAGE/usr/share/metainfo/$APP_ID.metainfo.xml"
     rm -rf "$NFPM_STAGE/usr/share/mime"
     rm -rf "$NFPM_STAGE/usr/share/icons/hicolor"
-    install -Dm644 "$ROOT/assets/app-icon/photocraft-nightly.png" \
+    NIGHTLY_ICON="$ROOT/assets/app-icon/photocraft-nightly.png"
+    [[ -f "$NIGHTLY_ICON" ]] || NIGHTLY_ICON="$ROOT/assets/app-icon/hicolor/256x256/apps/$APP_ID.png"
+    install -Dm644 "$NIGHTLY_ICON" \
       "$NFPM_STAGE/usr/share/icons/hicolor/256x256/apps/$NIGHTLY_DESK_ID.png"
     if [[ -d "$NFPM_STAGE/usr/share/man/man1" ]]; then
       for man_file in "$NFPM_STAGE/usr/share/man/man1"/photocraft-cli*.1; do
@@ -210,7 +253,6 @@ WRAPPER
   # Without the completions (a cross build with no EMULATOR) the deb's zsh symlink would dangle,
   # so its entry is dropped too.
   DROP_LIB_TREE=
-  # Match the literal ${STAGE} token in nfpm.yaml before substituting it.
   # shellcheck disable=SC2016
   [[ -d "$NFPM_STAGE/usr/lib" ]] || DROP_LIB_TREE='\|^  - src: \${STAGE}/usr/lib/|,+2d;'
   DROP_ZSH_LINK=
@@ -228,27 +270,23 @@ if has appimage; then
   cp -R "$STAGE" "$APPDIR"
   # Preserve the sctk-adwaita MIT notice in the packaged AppImage.
   install -Dm644 "$ROOT/NOTICE" "$APPDIR/usr/share/doc/photocraft/NOTICE"
-  # AppRun is a script, not a symlink: it installs the .desktop entry and icons into
-  # $XDG_DATA_HOME before launching, so Wayland compositors can resolve the window's
-  # app_id to our icon instead of the generic Wayland logo (#593; opt-out env in the
-  # script header). Logic is covered by packaging/linux/apprun-test.sh.
-  install -Dm755 "$HERE/AppRun" "$APPDIR/AppRun"
   if [[ "$IS_NIGHTLY" = 1 ]]; then
     APPIMAGE_ID="$APP_ID.nightly-v1"
-    # shellcheck disable=SC2016
-    awk -v old_id="$APP_ID" -v new_id="$APPIMAGE_ID" '
-      $0 == "DESK_ID=" old_id { print "DESK_ID=" new_id; next }
-      $0 == "exec \"$APPDIR/usr/bin/photocraft\" \"$@\"" {
-        print "if [ \"${1:-}\" = \"--version\" ] || [ \"${1:-}\" = \"-V\" ] || [ \"${1:-}\" = \"--launch-profile\" ]; then"
-        print "  exec \"$APPDIR/usr/bin/photocraft\" \"$@\""
-        print "fi"
-        print "profile_base=\"${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}\""
-        print "exec \"$APPDIR/usr/bin/photocraft\" --launch-profile nightly-v1 --profile-root \"$profile_base/photocraft-nightly\" -- \"$@\""
-        next
-      }
-      { print }
-    ' "$APPDIR/AppRun" >"$APPDIR/AppRun.tmp"
-    mv "$APPDIR/AppRun.tmp" "$APPDIR/AppRun"
+    cat >"$APPDIR/AppRun" <<'APPRUN'
+#!/bin/sh
+# The nightly AppImage runs this launcher rather than the stable desktop-integrating AppRun,
+# so an extracted or integrated AppImage starts with this channel's own launch profile too.
+set -eu
+APPDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+case "${1-}" in
+  # The Launcher already named the profile (its version query does too); never pass it twice. A
+  # plain version query answers without touching any profile.
+  --launch-profile | --version | -V) exec "$APPDIR/usr/bin/photocraft" "$@" ;;
+esac
+profile_base="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}"
+exec "$APPDIR/usr/bin/photocraft" \
+  --launch-profile nightly-v1 --profile-root "$profile_base/photocraft-nightly" -- "$@"
+APPRUN
     chmod 755 "$APPDIR/AppRun"
     sed -e "s|^Icon=$APP_ID$|Icon=$APPIMAGE_ID|" \
         -e "s|^Name=PhotoCraft$|Name=PhotoCraft Nightly|" \
@@ -256,12 +294,25 @@ if has appimage; then
         "$APPDIR/usr/share/applications/$APP_ID.desktop" >"$APPDIR/usr/share/applications/$APPIMAGE_ID.desktop"
     rm -f "$APPDIR/usr/share/applications/$APP_ID.desktop"
     cp "$APPDIR/usr/share/applications/$APPIMAGE_ID.desktop" "$APPDIR/$APPIMAGE_ID.desktop"
+    sed -e "s|<id>$APP_ID</id>|<id>$APPIMAGE_ID</id>|g" \
+        -e "s|<name>PhotoCraft</name>|<name>PhotoCraft Nightly</name>|g" \
+        -e "s|<launchable type=\"desktop-id\">$APP_ID.desktop</launchable>|<launchable type=\"desktop-id\">$APPIMAGE_ID.desktop</launchable>|g" \
+        -e "s|<icon type=\"stock\">$APP_ID</icon>|<icon type=\"stock\">$APPIMAGE_ID</icon>|g" \
+        "$APPDIR/usr/share/metainfo/$APP_ID.metainfo.xml" >"$APPDIR/usr/share/metainfo/$APPIMAGE_ID.metainfo.xml"
+    rm -f "$APPDIR/usr/share/metainfo/$APP_ID.metainfo.xml"
     rm -rf "$APPDIR/usr/share/icons/hicolor"
-    install -Dm644 "$ROOT/assets/app-icon/photocraft-nightly.png" \
+    NIGHTLY_ICON="$ROOT/assets/app-icon/photocraft-nightly.png"
+    [[ -f "$NIGHTLY_ICON" ]] || NIGHTLY_ICON="$ROOT/assets/app-icon/hicolor/256x256/apps/$APP_ID.png"
+    install -Dm644 "$NIGHTLY_ICON" \
       "$APPDIR/usr/share/icons/hicolor/256x256/apps/$APPIMAGE_ID.png"
-    cp "$ROOT/assets/app-icon/photocraft-nightly.png" "$APPDIR/$APPIMAGE_ID.png"
+    cp "$NIGHTLY_ICON" "$APPDIR/$APPIMAGE_ID.png"
     ln -s "$APPIMAGE_ID.png" "$APPDIR/.DirIcon"
   else
+    # AppRun is a script, not a symlink: it installs the .desktop entry and icons into
+    # $XDG_DATA_HOME before launching, so Wayland compositors can resolve the window's
+    # app_id to our icon instead of the generic Wayland logo (#593; opt-out env in the
+    # script header). Logic is covered by packaging/linux/apprun-test.sh.
+    install -Dm755 "$HERE/AppRun" "$APPDIR/AppRun"
     cp "$HERE/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
     cp "$ROOT/assets/app-icon/hicolor/256x256/apps/$APP_ID.png" "$APPDIR/$APP_ID.png"
     ln -s "$APP_ID.png" "$APPDIR/.DirIcon"
@@ -310,21 +361,18 @@ if has appimage; then
   # next to each AppImage on GitHub Releases. `latest` is the newest published release that is
   # not a pre-release. A fork's builds point at its own releases through GITHUB_REPOSITORY.
   REPO="${GITHUB_REPOSITORY:-storytold/photocraft}"
-  UPDATE_ARGS=()
   if [[ "$IS_NIGHTLY" = 0 ]]; then
     UPDATE_INFO="gh-releases-zsync|${REPO%%/*}|${REPO#*/}|latest|photocraft-*-linux-$ARCH.AppImage.zsync"
-    UPDATE_ARGS=(-u "$UPDATE_INFO")
   else
     # Nightly releases are GitHub pre-releases (`latest` only selects stable releases), so point
-    # zsync update metadata at pre-release tags matching `-nightly` rather than stable `latest`.
-    UPDATE_INFO="gh-releases-zsync|${REPO%%/*}|${REPO#*/}|latest-pre|photocraft-*-nightly*-linux-$ARCH.AppImage.zsync"
-    UPDATE_ARGS=(-u "$UPDATE_INFO")
+    # zsync update metadata at pre-release tags rather than stable `latest`.
+    UPDATE_INFO="gh-releases-zsync|${REPO%%/*}|${REPO#*/}|latest-pre|photocraft-*-linux-$ARCH.AppImage.zsync"
   fi
   # Extract-and-run: works without FUSE (containers, CI). The output embeds the static runtime,
   # so users don't need libfuse2 either. With zsyncmake on the host (CI installs the zsync
   # package) appimagetool also writes the .zsync, into its working directory, hence the cd.
   (cd "$DIST" && ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream \
-    --runtime-file "$RUNTIME" "${UPDATE_ARGS[@]}" "$APPDIR" "$OUT")
+    --runtime-file "$RUNTIME" -u "$UPDATE_INFO" "$APPDIR" "$OUT")
   echo "wrote $OUT"
   if [[ -s "$OUT.zsync" ]]; then
     echo "wrote $OUT.zsync"

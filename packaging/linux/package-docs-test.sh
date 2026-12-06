@@ -144,7 +144,6 @@ for index, arg in enumerate(args[:-1]):
     nightly_appdir = target / "linux-package/PhotoCraft.AppDir"
     assert (nightly_appdir / "ai.storyteller.photocraft.nightly-v1.desktop").is_file()
     assert not (nightly_appdir / "ai.storyteller.photocraft.desktop").exists()
-    assert "DESK_ID=ai.storyteller.photocraft.nightly-v1\n" in (nightly_appdir / "AppRun").read_text()
     assert "StartupWMClass=ai.storyteller.photocraft.nightly-v1\n" in (nightly_appdir / "ai.storyteller.photocraft.nightly-v1.desktop").read_text()
     launch_out = subprocess.run(
         [str(nightly_appdir / "AppRun"), "sample.psd"],

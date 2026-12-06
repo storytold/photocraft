@@ -18,10 +18,10 @@ set -euo pipefail
 HERE="$ROOT/packaging/linux"
 APP_ID=ai.storyteller.photocraft
 FLATPAK_ID="$APP_ID"
+# The remote indexes both app IDs on the stable ref branch; IDs isolate installations.
 FLATPAK_BRANCH=stable
 if [[ "${PHOTOCRAFT_BUILD_CHANNEL:-}" == nightly-v1 || "$VERSION" == *-nightly* ]]; then
   FLATPAK_ID="$APP_ID.nightly"
-  FLATPAK_BRANCH=nightly
 fi
 FLATHUB=https://dl.flathub.org/repo/flathub.flatpakrepo
 
@@ -62,12 +62,17 @@ if [[ "$FLATPAK_ID" != "$APP_ID" ]]; then
   mv "$WORK/stage/bin/photocraft" "$WORK/stage/bin/photocraft-bin"
   cat >"$WORK/stage/bin/photocraft" <<'WRAPPER'
 #!/bin/sh
+# The bundled nightly starts the GUI with this channel's own launch profile. The sandbox's own
+# data folder belongs to the nightly app id, so the profile stays inside it.
 set -eu
-if [ "${1:-}" = "--version" ] || [ "${1:-}" = "-V" ] || [ "${1:-}" = "--launch-profile" ]; then
-  exec /app/libexec/photocraft "$@"
-fi
+case "${1-}" in
+  # The Launcher already named the profile (its version query does too); never pass it twice. A
+  # plain version query answers without touching any profile.
+  --launch-profile | --version | -V) exec /app/libexec/photocraft-bin "$@" ;;
+esac
 profile_base="${XDG_DATA_HOME:-${HOME:?HOME is required}/.var/app/ai.storyteller.photocraft.nightly/data}"
-exec /app/libexec/photocraft --launch-profile nightly-v1 --profile-root "$profile_base/profile" -- "$@"
+exec /app/libexec/photocraft-bin \
+  --launch-profile nightly-v1 --profile-root "$profile_base/photocraft-nightly" -- "$@"
 WRAPPER
   chmod 755 "$WORK/stage/bin/photocraft"
   sed -e "s|^Icon=$APP_ID$|Icon=$FLATPAK_ID|" \
@@ -84,10 +89,12 @@ WRAPPER
   rm -f "$WORK/stage/share/metainfo/$APP_ID.metainfo.xml"
   mv "$WORK/stage/share/mime/packages/$APP_ID.xml" "$WORK/stage/share/mime/packages/$FLATPAK_ID.xml"
   rm -rf "$WORK/stage/share/icons/hicolor"
-  install -Dm644 "$ROOT/assets/app-icon/photocraft-nightly.png" \
+  NIGHTLY_ICON="$ROOT/assets/app-icon/photocraft-nightly.png"
+  [[ -f "$NIGHTLY_ICON" ]] || NIGHTLY_ICON="$ROOT/assets/app-icon/hicolor/256x256/apps/$APP_ID.png"
+  install -Dm644 "$NIGHTLY_ICON" \
     "$WORK/stage/share/icons/hicolor/256x256/apps/$FLATPAK_ID.png"
   sed -e "s|ai\.storyteller\.photocraft|$FLATPAK_ID|g" \
-      -e 's|- install -Dm755 bin/photocraft /app/bin/photocraft|- install -Dm755 bin/photocraft-bin /app/libexec/photocraft\n      - install -Dm755 bin/photocraft /app/bin/photocraft|' \
+      -e 's|- install -Dm755 bin/photocraft /app/bin/photocraft|- install -Dm755 bin/photocraft-bin /app/libexec/photocraft-bin\n      - install -Dm755 bin/photocraft /app/bin/photocraft|' \
       "$HERE/flatpak/$APP_ID.bundle.yml" >"$WORK/$FLATPAK_ID.yml"
 else
   cp "$HERE/flatpak/$APP_ID.bundle.yml" "$WORK/$FLATPAK_ID.yml"

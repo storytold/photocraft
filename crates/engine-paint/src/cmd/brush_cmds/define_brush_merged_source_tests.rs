@@ -10,6 +10,7 @@ fn tip(s: &Session) -> &GrayTile {
 
 fn source(depth: u32) -> Session {
     let mut s = crate::session();
+    s.execute("edit.colorSettings", json!({"workingGray": craft_cms::Builtin::SGray.id()})).unwrap();
     s.execute("file.new", json!({"width": 200, "height": 150, "depth": depth, "background": "#ffffff"})).unwrap();
     s.execute("layer.new.layer", json!({"name": "Tip"})).unwrap();
     s.edit("Two visible squares", |doc, active| {
@@ -83,6 +84,7 @@ fn selection_limits_the_visible_composite_even_with_background_active() {
 fn visible_group_children_and_occlusion_count_but_hidden_layers_and_groups_do_not() {
     for command in COMMANDS {
         let mut s = crate::session();
+        s.execute("edit.colorSettings", json!({"workingGray": craft_cms::Builtin::SGray.id()})).unwrap();
         s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
         s.edit("Visible and hidden composite contributors", |doc, active| {
             let mut black = Layer::raster("Nested visible black", doc.pixel_format());
@@ -116,6 +118,7 @@ fn composite_transparency_and_selection_coverage_are_applied_once() {
     for command in COMMANDS {
         for depth in [8, 16, 32] {
             let mut s = crate::session();
+            s.execute("edit.colorSettings", json!({"workingGray": craft_cms::Builtin::SGray.id()})).unwrap();
             s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "background": "transparent"})).unwrap();
             s.edit("Nested translucent source", |doc, active| {
                 let mut black = Layer::raster("Half black", doc.pixel_format());
@@ -153,6 +156,7 @@ fn a_hidden_black_source_over_white_or_transparency_is_empty_and_does_not_replac
     for command in COMMANDS {
         for background in ["white", "transparent"] {
             let mut s = crate::session();
+            s.execute("edit.colorSettings", json!({"workingGray": craft_cms::Builtin::SGray.id()})).unwrap();
             s.execute("file.new", json!({"width": 8, "height": 8, "background": background})).unwrap();
             s.execute("layer.new.layer", json!({"name": "Hidden ink"})).unwrap();
             s.edit("Hide all ink", |doc, active| {
@@ -184,6 +188,7 @@ fn a_hidden_black_source_over_white_or_transparency_is_empty_and_does_not_replac
 fn merged_rgb_retains_the_document_profile_before_gray_conversion() {
     for command in COMMANDS {
         let mut s = crate::session();
+        s.execute("edit.colorSettings", json!({"workingGray": craft_cms::Builtin::SGray.id()})).unwrap();
         s.execute("file.new", json!({"width": 8, "height": 8, "depth": 32, "background": "transparent"})).unwrap();
         s.edit("Linear gray nested under active group", |doc, active| {
             doc.icc_profile = Some(craft_cms::Builtin::LinearSrgb.profile().to_bytes());
@@ -204,6 +209,7 @@ fn merged_rgb_retains_the_document_profile_before_gray_conversion() {
 
 fn sparse_budget_source(width: u32, height: u32, selected: bool) -> Session {
     let mut s = crate::session();
+    s.execute("edit.colorSettings", json!({"workingGray": craft_cms::Builtin::SGray.id()})).unwrap();
     s.execute("file.new", json!({"width": width, "height": height, "background": "transparent"})).unwrap();
     s.edit("Sparse composite budget fixture", |doc, active| {
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
@@ -223,33 +229,33 @@ fn sparse_budget_source(width: u32, height: u32, selected: bool) -> Session {
     s
 }
 
+// Areas over MAX_DEFINED_TIP disable both commands, so the budget tests below reach the
+// guard through the handler directly.
 #[test]
 fn composite_storage_is_counted_with_density_and_mask_before_any_allocation() {
     const WIDTH: u32 = 32768;
-    for command in COMMANDS {
-        for selected in [false, true] {
-            // Density plus optional mask fit exactly; the simultaneously live RGBA band
-            // must also count, even though the document itself is sparse.
-            let bytes = if selected { 8 } else { 4 };
-            let height = (crate::allocation::MAX_DENSE_BYTES / (bytes * u64::from(WIDTH))) as u32;
-            let mut s = sparse_budget_source(WIDTH, height, selected);
-            let doc = s.active().unwrap().doc.clone();
-            let brush = (*s.tools.brush).clone();
-            let presets = (*s.tools.presets).clone();
-            let current = s.tools.current_preset.clone();
-            let history = s.active().unwrap().history.past_len();
-            crate::allocation::fail_next_for_test();
-            let result = s.execute(command, json!({"name": "Composite over budget"}));
-            let unspent = crate::allocation::capacity::<u8>(0, "consume composite budget failpoint");
-            let err = result.unwrap_err();
-            assert!(err.to_string().contains("working memory"), "{err}");
-            assert!(unspent.is_err(), "budget refusal must precede the first allocation");
-            assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
-            assert_eq!(s.active().unwrap().history.past_len(), history);
-            assert_eq!(*s.tools.brush, brush);
-            assert_eq!(*s.tools.presets, presets);
-            assert_eq!(s.tools.current_preset, current);
-        }
+    for selected in [false, true] {
+        // Density plus optional mask fit exactly; the simultaneously live RGBA band
+        // must also count, even though the document itself is sparse.
+        let bytes = if selected { 8 } else { 4 };
+        let height = (crate::allocation::MAX_DENSE_BYTES / (bytes * u64::from(WIDTH))) as u32;
+        let mut s = sparse_budget_source(WIDTH, height, selected);
+        let doc = s.active().unwrap().doc.clone();
+        let brush = (*s.tools.brush).clone();
+        let presets = (*s.tools.presets).clone();
+        let current = s.tools.current_preset.clone();
+        let history = s.active().unwrap().history.past_len();
+        crate::allocation::fail_next_for_test();
+        let result = define_from_selection(&mut s, &json!({"name": "Composite over budget"}));
+        let unspent = crate::allocation::capacity::<u8>(0, "consume composite budget failpoint");
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("working memory"), "{err}");
+        assert!(unspent.is_err(), "budget refusal must precede the first allocation");
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+        assert_eq!(*s.tools.brush, brush);
+        assert_eq!(*s.tools.presets, presets);
+        assert_eq!(s.tools.current_preset, current);
     }
 }
 
@@ -285,28 +291,26 @@ fn a_banded_capture_that_fits_the_budget_is_not_charged_for_a_full_rgba_canvas()
     const WIDTH: u32 = 32768;
     let band_rows = photocraft_compose::band_rows_for(WIDTH, 0) as u64;
     let band_bytes = u64::from(WIDTH) * band_rows * 16;
-    for command in COMMANDS {
-        for selected in [false, true] {
-            let sample_bytes = if selected { 8 } else { 4 };
-            let height = ((crate::allocation::MAX_DENSE_BYTES - band_bytes) / (sample_bytes * u64::from(WIDTH))) as u32;
-            let pixels = u64::from(WIDTH) * u64::from(height);
-            assert!(pixels * sample_bytes + band_bytes <= crate::allocation::MAX_DENSE_BYTES);
-            assert!(pixels * (sample_bytes + 16) > crate::allocation::MAX_DENSE_BYTES, "a full-plane estimate would incorrectly reject this fixture");
-            let mut s = sparse_budget_source(WIDTH, height, selected);
-            let doc = s.active().unwrap().doc.clone();
-            let brush = (*s.tools.brush).clone();
-            let presets = (*s.tools.presets).clone();
-            // Refuse the first real allocation, after verifying that the budget allowed it.
-            crate::allocation::fail_next_for_test();
-            let result = s.execute(command, json!({"name": "Fits with bands"}));
-            let unspent = crate::allocation::capacity::<u8>(0, "consume band acceptance failpoint");
-            let err = result.unwrap_err().to_string();
-            assert!(err.contains("not enough memory") && !err.contains("working memory"), "{err}");
-            assert!(unspent.is_ok(), "the accepted budget must reach the first allocation");
-            assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
-            assert_eq!(*s.tools.brush, brush);
-            assert_eq!(*s.tools.presets, presets);
-        }
+    for selected in [false, true] {
+        let sample_bytes = if selected { 8 } else { 4 };
+        let height = ((crate::allocation::MAX_DENSE_BYTES - band_bytes) / (sample_bytes * u64::from(WIDTH))) as u32;
+        let pixels = u64::from(WIDTH) * u64::from(height);
+        assert!(pixels * sample_bytes + band_bytes <= crate::allocation::MAX_DENSE_BYTES);
+        assert!(pixels * (sample_bytes + 16) > crate::allocation::MAX_DENSE_BYTES, "a full-plane estimate would incorrectly reject this fixture");
+        let mut s = sparse_budget_source(WIDTH, height, selected);
+        let doc = s.active().unwrap().doc.clone();
+        let brush = (*s.tools.brush).clone();
+        let presets = (*s.tools.presets).clone();
+        // Refuse the first real allocation, after verifying that the budget allowed it.
+        crate::allocation::fail_next_for_test();
+        let result = define_from_selection(&mut s, &json!({"name": "Fits with bands"}));
+        let unspent = crate::allocation::capacity::<u8>(0, "consume band acceptance failpoint");
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("not enough memory") && !err.contains("working memory"), "{err}");
+        assert!(unspent.is_ok(), "the accepted budget must reach the first allocation");
+        assert!(std::sync::Arc::ptr_eq(&doc, &s.active().unwrap().doc));
+        assert_eq!(*s.tools.brush, brush);
+        assert_eq!(*s.tools.presets, presets);
     }
 }
 
@@ -354,6 +358,7 @@ fn selected_visible_capture_is_identical_with_background_tip_group() {
 fn visible_composite_keeps_occlusion_and_ignores_hidden_source() {
     for command in COMMANDS {
         let mut s = crate::session();
+        s.execute("edit.colorSettings", json!({"workingGray": craft_cms::Builtin::SGray.id()})).unwrap();
         s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
         s.edit("Visible composite with hidden source", |doc, active| {
             let mut black = Layer::raster("Visible black", doc.pixel_format());
