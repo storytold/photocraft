@@ -760,17 +760,19 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
 }
 
 /// Preference key for the Convert to Point Text overflow warning (#18341).
-const POINT_OVERFLOW_PREF: &str = "type.convertToPointText.overflow";
+pub(crate) const POINT_OVERFLOW_PREF: &str = "type.convertToPointText.overflow";
 
 /// Held while the overflow warning is open.
 struct PointOverflowAsk {
     params: Value,
 }
 
-/// Whether the active paragraph type layer's box hides any of its text.
-fn paragraph_overflows(app: &PhotocraftApp) -> bool {
+/// Whether the paragraph type layer the command targets (`params.layer`, else the active layer) has a box that hides
+/// any of its text.
+fn paragraph_overflows(app: &PhotocraftApp, params: &Value) -> bool {
     let Some(st) = app.session.active() else { return false };
-    let Some(layer) = st.active_layer.and_then(|id| st.doc.layer(id)) else { return false };
+    let target = params.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId).or(st.active_layer);
+    let Some(layer) = target.and_then(|id| st.doc.layer(id)) else { return false };
     let photocraft_doc::LayerContent::Text(text) = &layer.content else { return false };
     if !matches!(text.shape, photocraft_doc::text::TextShape::Box { .. }) {
         return false;
@@ -781,7 +783,7 @@ fn paragraph_overflows(app: &PhotocraftApp) -> bool {
 
 /// Opens the overflow warning; returns true when the caller should stop (dialog open or already open).
 fn ask_point_overflow(app: &mut PhotocraftApp, params: &Value) -> bool {
-    if !paragraph_overflows(app) || crate::dialogs::alerts::dismissed(app, POINT_OVERFLOW_PREF) {
+    if !paragraph_overflows(app, params) || crate::dialogs::alerts::dismissed(app, POINT_OVERFLOW_PREF) {
         return false;
     }
     use craft::behavior::IconId;

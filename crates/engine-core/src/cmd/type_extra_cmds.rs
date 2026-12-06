@@ -250,9 +250,24 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
         // Vertical type: columns run along the box height.
         let (x, width) = if l.vertical { (y, height) } else { (x, width) };
         let baseline = l.lines.first().map_or(0.0, |ln| ln.baseline);
+        // A hard return at every soft wrap: when the wrap falls on a space, replace that space so
+        // the text length is unchanged (#18340); otherwise insert a return (not measured for
+        // mid-word / after-hyphen wraps keeps today's insert). Collected from this layout, before the hidden text is
+        // dropped: every wrap sits before the first hidden byte, so the deletion moves none of them. Offsets are
+        // moved back to a character boundary, since a shaped cluster (ß as SS) can end inside a character.
+        let boundary = |text: &str, mut at: usize| {
+            at = at.min(text.len());
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| boundary(&t.text, w[1].range.start)).collect();
+        breaks.sort_unstable();
+        breaks.dedup();
         // Lines the box hides are dropped (#18341); automation and OK follow this path.
         let dropped = if l.overflows(&t.text) {
-            let end = l.lines.last().map_or(0, |ln| ln.range.end);
+            let end = boundary(&t.text, l.lines.last().map_or(0, |ln| ln.range.end));
             let gone = t.text[end..].chars().count();
             replace_text(t, end, t.text.len(), "");
             gone
@@ -260,12 +275,6 @@ fn to_point(s: &mut Session, p: &Value) -> Result<Value> {
             0
         };
         let l = layout_at(dpi, t);
-        // A hard return at every soft wrap: when the wrap falls on a space, replace that space so
-        // the text length is unchanged (#18340); otherwise insert a return (not measured for
-        // mid-word / after-hyphen wraps keeps today's insert).
-        let mut breaks: Vec<usize> = l.lines.windows(2).filter(|w| w[0].paragraph == w[1].paragraph).map(|w| w[1].range.start).collect();
-        breaks.sort_unstable();
-        breaks.dedup();
         for at in breaks.iter().rev() {
             if *at > 0 && t.text.as_bytes().get(*at - 1) == Some(&b' ') {
                 replace_text(t, *at - 1, *at, "\n");
