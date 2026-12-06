@@ -119,7 +119,13 @@ fn app() -> (Box<PhotocraftApp>, [u64; 2]) {
 fn harness(app: Box<PhotocraftApp>) -> H {
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |_cc| app);
     crate::panel_docking::show_panel(h.state_mut(), "properties", Some(true)).unwrap();
+    // The default stack is short and scrolls. Combine Shapes now precedes Transform, so give
+    // this field-editing fixture enough visible room instead of clicking below the panel.
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "ui.dock", json!({"operation": "resizeStack", "panel": "properties", "height": 500})).unwrap();
     h.run_steps(8);
+    let panel = crate::panel_docking::probe::group_rect(&h, "properties").expect("the Properties panel");
+    assert!(panel.height() >= 400.0, "the resized field-editing fixture has enough visible room: {panel:?}");
     h
 }
 
