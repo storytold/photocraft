@@ -77,12 +77,20 @@ fn legs(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<[Pos2; 2]> {
 fn assert_horizontal_measure(h: &Harness<'static, Box<PhotocraftApp>>, from: Pos2, to: Pos2) {
     let rules = segments(h);
     let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
-    let line = rules.iter().any(|[a, b]| near(a.y, from.y) && near(b.y, from.y) && near(a.x.min(b.x), from.x) && near(a.x.max(b.x), to.x));
-    assert!(line, "missing measuring line from {from:?} to {to:?}: {rules:?}");
+    let line = rules.iter().find(|[a, b]| near(a.y, from.y) && near(b.y, from.y) && near(a.x.min(b.x), from.x) && near(a.x.max(b.x), to.x));
+    let Some([left, right]) = line else { panic!("missing measuring line from {from:?} to {to:?}: {rules:?}") };
+    let line_y = (left.y + right.y) * 0.5;
     for end in [from, to] {
         let cap = rules.iter().any(|[a, b]| {
             let (top, bottom) = (a.y.min(b.y), a.y.max(b.y));
-            near(a.x, end.x) && near(b.x, end.x) && top < end.y - 1.0 && bottom > end.y + 1.0 && bottom - top <= 12.0 && near((top + bottom) * 0.5, end.y)
+            // Compact density draws a two-point cap centered on the line.
+            let half_minimum = 1.0 - 0.01;
+            near(a.x, end.x)
+                && near(b.x, end.x)
+                && top <= line_y - half_minimum
+                && bottom >= line_y + half_minimum
+                && bottom - top <= 12.0
+                && near((top + bottom) * 0.5, line_y)
         });
         // The long box outlines must not count as caps, even when they share the same column.
         assert!(cap, "missing end cap at {end:?}: {rules:?}");
