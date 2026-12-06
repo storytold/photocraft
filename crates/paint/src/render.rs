@@ -17,7 +17,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 
 use crate::brush::{BrushSettings, MaskMode, Pattern, TipShape};
-use crate::dynamics::{DabGenerator, grid_cell};
+use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies};
 use crate::retouch::{Footprint, alpha_index, over_native};
 use crate::rng::hash2;
 use crate::tile::{Mips, PatternImage};
@@ -532,7 +532,10 @@ impl BrushContext {
         });
         let r = d.radius;
         let ro = d.roundness.max(0.5 / r).min(1.0);
-        let float_round = aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0;
+        // The measured float-tip shrink must not undo an enlarged light-pressure footprint.
+        // Unfloored dabs keep the existing #17560 radius, including full-pressure tips.
+        let float_round =
+            aliased && self.float_target && mips.is_none() && !b.square && ro >= 1.0 && d.angle == 0.0 && !pencil_pressure_floor_applies(b, d.pressure);
         let rm = float_round.then(|| float_aliased_radius(r)).flatten().unwrap_or_else(|| (r * ro).max(0.5));
         let profile = if b.erase && b.build_up && !dual && self.u8_target {
             TipProfile::eraser_build_up(rm.max(0.5), hardness)
