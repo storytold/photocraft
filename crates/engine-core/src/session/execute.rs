@@ -330,8 +330,11 @@ impl Session {
             samplers_removed = n - st.color_samplers.len();
         }
         // The painting symmetry stays on its pixels too (Photoshop keeps it as a path).
+        let mut symmetry_before = None;
         if let Some(a) = symmetry_map {
+            let before = st.symmetry.clone();
             st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
+            symmetry_before = Some(before).filter(|before| *before != st.symmetry);
         }
         // The pixels the edit can have changed, as its undo would report them: nothing for a
         // selection, guides or a layer's name (a new lasso selection used to recomposite a large
@@ -345,6 +348,7 @@ impl Session {
         let key = self.coalesce_request.clone();
         let st = self.active_mut().ok_or(EngineError::NoDocument)?;
         let layers = st.layer_target();
+        let from = st.history.row_id(st.history.past_len());
         if !record {
             // Nothing to coalesce with: the next recorded step starts a state of its own.
             st.coalesce = None;
@@ -360,6 +364,11 @@ impl Session {
             let changes = visibility_changes(&before, &st.doc);
             st.history.add_current_visibility(&changes);
             st.coalesce = key;
+        }
+        // Undo of the edit puts the symmetry it moved back, and Redo moves it again.
+        if let Some(before) = symmetry_before {
+            let after = st.symmetry.clone();
+            crate::symmetry_cmds::remember_step(st, from, before, after);
         }
         st.bump_revision(keep_clean);
         st.last_damage = damage;

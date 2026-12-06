@@ -306,7 +306,8 @@ pub(crate) fn follow_shift(s: &mut Session, (dx, dy): (i32, i32)) {
         *p = [p[0] + f64::from(dx), p[1] + f64::from(dy)];
     }
     let a = photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy));
-    st.symmetry = st.symmetry.take().and_then(|sym| sym.transform(&a));
+    let moved = st.symmetry.take().and_then(|sym| sym.transform(&a));
+    crate::symmetry_cmds::set_here(st, moved);
 }
 
 fn next_artboard_name(doc: &Document) -> String {

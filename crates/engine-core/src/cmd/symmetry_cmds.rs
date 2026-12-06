@@ -1,7 +1,7 @@
 //! Per-document painting symmetry: straight presets or a sampled Bézier path.
 //! Path samples reflect across their nearest segment, including curved paths.
 
-use photocraft_doc::{LayerContent, vector::Path};
+use photocraft_doc::{LayerContent, LayerId, vector::Path};
 use photocraft_paint::{
     StrokePoint,
     symmetry::{MAX_COORDINATE, PresetSymmetry, SymmetryMode},
@@ -17,6 +17,9 @@ const SAMPLES_PER_CURVE: usize = 12;
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct SymmetryAxis {
     pub source: String,
+    /// For a `"layer"` source, the layer it was taken from: the symmetry stays on that layer when
+    /// another one becomes active.
+    pub layer: Option<LayerId>,
     pub segments: Vec<[[f64; 2]; 2]>,
 }
 
@@ -69,7 +72,7 @@ impl PaintingSymmetry {
         match self {
             Self::Path(axis) => {
                 let segments = axis.segments.iter().map(|&[p, q]| Some([map(p)?, map(q)?])).collect::<Option<_>>()?;
-                Some(Self::Path(SymmetryAxis { source: axis.source.clone(), segments }))
+                Some(Self::Path(SymmetryAxis { segments, ..axis.clone() }))
             }
             Self::Preset(p) => {
                 // The first axis' direction through the map's linear part gives the new angle; a
@@ -128,7 +131,7 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
         let before = s.active().and_then(|st| st.symmetry.clone());
         symmetry_step(s, NEW_SYMMETRY_PATH, before, Some(symmetry))?;
     } else {
-        s.active_mut().ok_or(EngineError::NoDocument)?.symmetry = Some(symmetry);
+        set_here(s.active_mut().ok_or(EngineError::NoDocument)?, Some(symmetry));
     }
     Ok(result)
 }
@@ -138,9 +141,9 @@ pub const NEW_SYMMETRY_PATH: &str = "New Symmetry Path";
 /// The history state committing a moved symmetry box adds.
 pub const TRANSFORM_PATH: &str = "Transform Path";
 
-/// What a history step did to the painting symmetry: the ids of the history states it started from
-/// and made, the symmetry before it (Undo puts it back) and after it (Redo sets it again).
-pub type SymmetryStep = (u64, u64, Option<PaintingSymmetry>, Option<PaintingSymmetry>);
+/// The painting symmetry a history state has: the state's id and the symmetry in force there.
+/// Kept for the states a step that changed the symmetry started from or made.
+pub type StateSymmetry = (u64, Option<PaintingSymmetry>);
 
 /// Records `label` as a history state that changes the symmetry from `before` to `after` and
 /// leaves the document as it is.
@@ -153,14 +156,42 @@ fn symmetry_step(s: &mut Session, label: &str, before: Option<PaintingSymmetry>,
     Ok(())
 }
 
-/// Ties the symmetry change `before` to `after` to the step just recorded, which started from the
-/// state `from`. The entries of steps history no longer holds are dropped.
-fn remember_step(st: &mut DocState, from: Option<u64>, before: Option<PaintingSymmetry>, after: Option<PaintingSymmetry>) {
-    let Some(from) = from else { return };
-    let Some(to) = st.history.row_id(st.history.past_len()) else { return };
+/// A step from the state `from` to the current one changed the symmetry from `before` to `after`:
+/// each of the two states keeps its symmetry, which any move through the history to it brings back
+/// ([`restore_state_symmetry`]). A coalesced step (`from` is the current state) keeps the
+/// symmetry the state it merged into started from. The entries of states history no longer holds
+/// are dropped.
+pub(crate) fn remember_step(st: &mut DocState, from: Option<u64>, before: Option<PaintingSymmetry>, after: Option<PaintingSymmetry>) {
     let history = &st.history;
-    st.undo_symmetry.retain(|(kept_from, kept_to, _, _)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
-    st.undo_symmetry.push((from, to, before, after));
+    st.state_symmetry.retain(|(id, _)| history.row_of(*id).is_some());
+    let to = st.history.row_id(st.history.past_len());
+    for (id, symmetry) in [(from, before), (to, after)] {
+        let Some(id) = id else { continue };
+        match st.state_symmetry.iter_mut().find(|(kept, _)| *kept == id) {
+            Some(entry) => entry.1 = symmetry,
+            None => st.state_symmetry.push((id, symmetry)),
+        }
+    }
+}
+
+/// Sets the symmetry without a history step (a tool setting, not an edit): the current state
+/// keeps it, so stepping back to that state doesn't bring an older one back.
+pub(crate) fn set_here(st: &mut DocState, symmetry: Option<PaintingSymmetry>) {
+    let current = st.history.row_id(st.history.past_len());
+    if let Some(entry) = st.state_symmetry.iter_mut().find(|(id, _)| Some(*id) == current) {
+        entry.1.clone_from(&symmetry);
+    }
+    st.symmetry = symmetry;
+}
+
+/// The history just moved one state (Undo, Redo, a step of a History panel jump, a rollback): a
+/// state that keeps a symmetry brings it back. Any other state keeps the symmetry in force, as no
+/// step between it and its neighbour changed it.
+pub(crate) fn restore_state_symmetry(st: &mut DocState) {
+    let Some(current) = st.history.row_id(st.history.past_len()) else { return };
+    if let Some((_, symmetry)) = st.state_symmetry.iter().find(|(id, _)| *id == current) {
+        st.symmetry = symmetry.clone();
+    }
 }
 
 /// The affine map a symmetry box gives a straight symmetry: `matrix` as it is, or for a Distort or
@@ -228,15 +259,20 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
                 fields.remove(key);
             }
             fields.insert("name".into(), json!(source));
-            if source == "layer" {
+            // A layer's path moves on the layer the symmetry was taken from, whichever is active.
+            let layer = match source.as_str() {
+                "layer" => Some(source_layer(s, axis.layer)?),
+                _ => None,
+            };
+            if let Some(id) = layer {
                 let st = s.active().ok_or(EngineError::NoDocument)?;
-                let id = st.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
                 let shape = st.doc.layer(id).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)));
                 fields.insert("layer".into(), json!(id.0));
                 fields.insert("vectorMask".into(), json!(!shape));
             }
             s.execute("path.transform", q)?;
-            let axis = match active_path(s, &source).and_then(|path| SymmetryAxis::from_path(source.clone(), &path)) {
+            let sampled = source_path(s, &source, layer).and_then(|path| SymmetryAxis::from_path(source.clone(), &path));
+            let axis = match sampled.map(|axis| SymmetryAxis { layer, ..axis }) {
                 Ok(axis) => axis,
                 Err(e) => {
                     s.rollback();
@@ -254,17 +290,23 @@ fn transform(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The path a symmetry box frames and draws: a straight symmetry's axes across the canvas, or a path
-/// symmetry's source path. `None` with no symmetry (or a straight one wholly off the canvas).
+/// symmetry's source path. A straight symmetry moved off the canvas gets axes as long as the
+/// canvas' larger side, centred on its centre. `None` with no symmetry.
 pub fn box_path(s: &Session) -> Option<Path> {
     let st = s.active()?;
     match st.symmetry.as_ref()? {
         PaintingSymmetry::Preset(p) => {
             let size = [f64::from(st.doc.size.width), f64::from(st.doc.size.height)];
-            let subpaths: Vec<_> =
-                p.segments(size).into_iter().map(|[a, b]| photocraft_doc::vector::Subpath::polyline(&[(a[0], a[1]), (b[0], b[1])])).collect();
+            let mut segments = p.segments(size);
+            if segments.is_empty() {
+                let half = size[0].max(size[1]).max(1.0) / 2.0;
+                let [cx, cy] = p.center;
+                segments = p.directions().into_iter().map(|[dx, dy]| [[cx - dx * half, cy - dy * half], [cx + dx * half, cy + dy * half]]).collect();
+            }
+            let subpaths: Vec<_> = segments.into_iter().map(|[a, b]| photocraft_doc::vector::Subpath::polyline(&[(a[0], a[1]), (b[0], b[1])])).collect();
             (!subpaths.is_empty()).then(|| Path::new(subpaths))
         }
-        PaintingSymmetry::Path(axis) => active_path(s, &axis.source).ok(),
+        PaintingSymmetry::Path(axis) => source_path(s, &axis.source, axis.layer).ok(),
     }
 }
 
@@ -298,7 +340,7 @@ impl SymmetryAxis {
         if segments.is_empty() {
             return Err(EngineError::Other("symmetry path needs at least one nonzero segment".into()));
         }
-        Ok(Self { source, segments })
+        Ok(Self { source, layer: None, segments })
     }
 
     pub fn reflect(&self, point: StrokePoint) -> StrokePoint {
@@ -339,17 +381,27 @@ impl SymmetryAxis {
     }
 }
 
-fn active_path(s: &Session, name: &str) -> Result<Path> {
+/// The layer a `"layer"` symmetry was taken from (`bound`), or the active layer for one that
+/// names none.
+fn source_layer(s: &Session, bound: Option<LayerId>) -> Result<LayerId> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let id = bound.or(st.active_layer).ok_or_else(|| EngineError::Other("no active layer".into()))?;
+    st.doc.layer(id).map(|_| id).ok_or(EngineError::NoLayer(id))
+}
+
+/// The path a symmetry named `name` is taken from; for `"layer"`, the path of `layer` (the active
+/// layer when `None`).
+fn source_path(s: &Session, name: &str, layer: Option<LayerId>) -> Result<Path> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     if name == "work" {
         return st.doc.work_path.clone().ok_or_else(|| EngineError::Other("no work path".into()));
     }
     if name == "layer" {
-        let id = st.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
+        let id = source_layer(s, layer)?;
         let layer = st.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         return match &layer.content {
             LayerContent::Shape(shape) => Ok(shape.path.clone()),
-            _ => layer.vector_mask.as_ref().map(|mask| mask.path.clone()).ok_or_else(|| EngineError::Other("active layer has no vector path".into())),
+            _ => layer.vector_mask.as_ref().map(|mask| mask.path.clone()).ok_or_else(|| EngineError::Other("the layer has no vector path".into())),
         };
     }
     st.doc.paths.iter().find(|path| path.name == name).map(|path| path.path.clone()).ok_or_else(|| EngineError::Other(format!("no path named `{name}`")))
@@ -357,16 +409,15 @@ fn active_path(s: &Session, name: &str) -> Result<Path> {
 
 fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     let name = p.get("name").and_then(Value::as_str).unwrap_or("work");
-    let axis = SymmetryAxis::from_path(name.to_owned(), &active_path(s, name)?)?;
+    let layer = if name == "layer" { Some(source_layer(s, None)?) } else { None };
+    let axis = SymmetryAxis { layer, ..SymmetryAxis::from_path(name.to_owned(), &source_path(s, name, layer)?)? };
     let count = axis.segments.len();
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    st.symmetry = Some(PaintingSymmetry::Path(axis));
+    set_here(s.active_mut().ok_or(EngineError::NoDocument)?, Some(PaintingSymmetry::Path(axis)));
     Ok(json!({"enabled": true, "source": name, "segments": count}))
 }
 
 fn disable(s: &mut Session) -> Result<Value> {
-    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
-    st.symmetry = None;
+    set_here(s.active_mut().ok_or(EngineError::NoDocument)?, None);
     Ok(json!({"enabled": false}))
 }
 
@@ -390,23 +441,6 @@ pub(crate) fn path_deleted(s: &mut Session, before: Option<(u64, PaintingSymmetr
     remember_step(st, Some(from), Some(symmetry), None);
 }
 
-/// Undo just left the state `left` for the current one: when that undid a step that changed the
-/// symmetry (Delete Path of its source, New Symmetry Path, Transform Path), bring the one before it back.
-pub(crate) fn restore_symmetry_after_undo(st: &mut DocState, left: Option<u64>) {
-    let Some(left) = left else { return };
-    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some((_, _, before, _)) = st.undo_symmetry.iter().find(|(from, to, _, _)| *from == id && *to == left) else { return };
-    st.symmetry = before.clone();
-}
-
-/// Redo of a step that changed the symmetry sets the symmetry it left again (Delete Path turns it off again).
-pub(crate) fn clear_symmetry_after_redo(st: &mut DocState) {
-    let Some(current) = st.history.row_id(st.history.past_len()) else { return };
-    if let Some((_, _, _, after)) = st.undo_symmetry.iter().find(|(_, to, _, _)| *to == current) {
-        st.symmetry = after.clone();
-    }
-}
-
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -424,7 +458,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Transform Symmetry",
             menu: &[],
             shortcut: None,
-            params: r#"{"matrix":[a,b,c,d,e,f]} | {"rect":[x0,y0,x1,y1],"quad":[[x,y],[x,y],[x,y],[x,y]]} | a path symmetry also takes path.transform's warp and translate/scale/angle params — moves the painting symmetry, one Transform Path state"#,
+            params: r##"{"matrix":[a,b,c,d,e,f]?,"rect":[x0,y0,x1,y1]?,"quad":[[x,y]×4]?,"style"|"mesh"|"warp":…?,"translateX":px?,"translateY":px?,"scaleX":factor?,"scaleY":factor?,"angle":degrees?} — moves the painting symmetry, one Transform Path state. A straight symmetry takes `matrix`, or `rect` and `quad` (Distort/Perspective); a path symmetry takes these as path.transform does, Warp included"##,
             enabled: |s| s.active().filter(|st| st.symmetry.is_some()).map(|_| ()).ok_or_else(|| "no active painting symmetry".into()),
             run: transform,
             journal: true,
@@ -522,3 +556,6 @@ mod tests {
 
 #[cfg(test)]
 mod preset_tests;
+
+#[cfg(test)]
+mod history_tests;
