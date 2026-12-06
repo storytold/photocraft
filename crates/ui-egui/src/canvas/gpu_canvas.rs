@@ -222,6 +222,7 @@ impl GpuCanvas {
         res.separate_mip_targets = separate_mip_targets(info.backend, info.vendor, std::env::var("PHOTOCRAFT_SEPARATE_MIPS").ok().as_deref());
         let vram = video_memory(&info);
         res.canvas_budget.store(canvas_budget(physical_memory(), vram), Ordering::Relaxed);
+        res.card_memory_known = vram.is_some();
         let budget = res.canvas_budget.clone();
         let defer_px = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(DEFER_PX));
         let redraw_block = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(crate::canvas::background_redraw::BLOCK));
