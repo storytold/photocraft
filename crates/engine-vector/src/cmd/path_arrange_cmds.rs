@@ -99,9 +99,9 @@ fn arrange(path: &mut Path, sel: &[usize], by: &str) -> Result<()> {
         _ => return Err(bad(CMD, "unknown `by`")),
     };
     // A "join" as the path's first subpath continues no component: it is drawn as a "combine"
-    // anyway. Moving it would make it join its new predecessor, so it keeps the "combine" it
-    // always had — the rendering stays the same and its component stays whole.
-    if chosen.contains(&0) && path.subpaths[0].op == PathOp::Join {
+    // anyway. When it leaves the first place, it would join its new predecessor, so it keeps
+    // the "combine" it always had — the rendering stays the same and its component stays whole.
+    if order.first() != Some(&0) && path.subpaths[0].op == PathOp::Join {
         path.subpaths[0].op = PathOp::Combine;
     }
     // The components in their new order, each with the subpaths it holds.
@@ -132,7 +132,7 @@ pub fn specs() -> Vec<CommandSpec> {
         menu: &[],
         shortcut: None,
         params: leak(
-            r#"{"name":"work"|"layer"|saved-name="work","layer":id? (with "layer": the layer's shape path or vector mask),"subpaths":[i,…],"by":"front"|"forward"|"backward"|"back"} → {name,path} (the addressed components move as a group, keeping their order; a component is never split; an error at the boundary leaves the path untouched)"#.to_string(),
+            r#"{"name":"work"|"layer"|saved-name="work","layer":id? (with "layer": the layer's shape path or vector mask),"typePath":bool=false (with "layer": the Type Path even when the type layer has a vector mask),"subpaths":[i,…],"by":"front"|"forward"|"backward"|"back"} → {name,path} (the addressed components move as a group, keeping their order; a component is never split; an error at the boundary leaves the path untouched)"#.to_string(),
         ),
         enabled: has_doc,
         run: path_arrange,
@@ -381,5 +381,37 @@ mod tests {
             [photocraft_geom::Point::new(60.0, 60.0), photocraft_geom::Point::new(10.0, 10.0), photocraft_geom::Point::new(100.0, 100.0),],
             "the group moved behind the component between them"
         );
+    }
+
+    #[test]
+    /// A "join" as the path's first subpath continues no component. When another component moves
+    /// in front of it, it must not join its new neighbour: it keeps the "combine" it was drawn
+    /// with.
+    fn a_leading_join_does_not_join_a_new_neighbour() {
+        let mut s = session();
+        let k = |x: f64, y: f64| json!({"anchor": [x, y]});
+        s.execute(
+            "path.set",
+            json!({"name": "Sister", "path": {"subpaths": [
+                {"closed": true, "op": "join", "knots": [k(10.0, 10.0), k(50.0, 10.0), k(50.0, 50.0), k(10.0, 50.0)]},
+                {"closed": true, "knots": [k(60.0, 60.0), k(90.0, 60.0), k(90.0, 90.0), k(60.0, 90.0)]},
+            ]}}),
+        )
+        .unwrap();
+        // Sending the second component to the back puts it in front of the leading "join".
+        s.execute("path.arrange", json!({"name": "Sister", "subpaths": [1], "by": "back"})).unwrap();
+        let path = &s.active().unwrap().doc.paths.iter().find(|q| q.name == "Sister").unwrap().path;
+        assert_eq!(path.components(), vec![0..1, 1..2], "the leading subpath is its own component again");
+        assert_eq!(path.subpaths[1].op, photocraft_doc::PathOp::Combine, "the moved subpath keeps the combine it was drawn with");
+    }
+
+    #[test]
+    /// The Path Selection tool sends "typePath":true for a selected Type Path. The command must
+    /// accept the parameter instead of refusing it as unknown.
+    fn the_type_path_parameter_is_accepted() {
+        let mut s = session();
+        two_rects_saved(&mut s);
+        s.execute("path.arrange", json!({"name": "Sister", "typePath": true, "subpaths": [0], "by": "front"})).unwrap();
+        assert_eq!(saved_anchors(&s)[0], photocraft_geom::Point::new(100.0, 20.0), "the component moved to the end");
     }
 }
