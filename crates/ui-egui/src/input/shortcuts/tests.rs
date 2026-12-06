@@ -185,3 +185,55 @@ fn a_clipboard_shortcut_leaves_its_letter_free() {
         assert_eq!(h.state().ui.tool, tool, "{key:?} after its clipboard shortcut");
     }
 }
+
+/// #21320: egui-winit ignores winit's repeat flag and sends a Copy, Cut or Paste event for every
+/// auto-repeat while the shortcut is held, so a held Ctrl+V used to paste on every repeat. One
+/// hold runs the command once: the repeats of the same key add no press, until a real key event
+/// or a change of modifiers re-arms the next one.
+#[test]
+fn a_held_clipboard_shortcut_fires_once() {
+    let ctx = egui::Context::default();
+    let cmd = Modifiers::COMMAND;
+    let paste = || egui::Event::Paste("x".into());
+    let presses = |r: &egui::RawInput, k| r.events.iter().filter(|e| matches!(e, egui::Event::Key { key, pressed: true, .. } if *key == k)).count();
+    // The hold: its first Paste fires, the auto-repeats that follow with no key event add nothing.
+    let mut r = egui::RawInput { events: vec![egui::Event::ModifiersChanged(cmd), paste(), paste(), paste()], ..Default::default() };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(presses(&r, Key::V), 1, "one paste per hold");
+    // The next hold starts with its Ctrl press, a real key event: its first Paste fires again.
+    let mut r = egui::RawInput {
+        events: vec![egui::Event::Key { key: Key::ControlLeft, physical_key: None, pressed: true, repeat: false, modifiers: cmd }, paste()],
+        ..Default::default()
+    };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(presses(&r, Key::V), 1, "a real key event re-arms the next hold");
+    // Another clipboard key is no repeat of this one: ⌘C still fires after the held paste.
+    let mut r = egui::RawInput { events: vec![egui::Event::Copy], ..Default::default() };
+    clipboard_keys(&ctx, false, &mut r);
+    assert_eq!(presses(&r, Key::C), 1, "another clipboard key is not a repeat");
+}
+
+/// #21320 end to end: holding Ctrl+V pastes one layer, not one per auto-repeat. The repeats of
+/// the held shortcut arrive as more Paste events with no key event between them.
+#[test]
+fn a_held_paste_key_pastes_one_layer() {
+    let mut h = app_harness(PhotocraftApp::new(photocraft_engine::Session::new(), Default::default()));
+    h.state_mut().session.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    h.state_mut().session.execute("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+    h.state_mut().session.execute("edit.copy", json!({})).unwrap();
+    let (layers, history) = {
+        let st = h.state().session.active().unwrap();
+        (st.doc.layers.len(), st.history.past_len())
+    };
+    h.run_steps(2);
+    // The hold: ⌘ down, then the paste event and the auto-repeats that follow it.
+    h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+    for _ in 0..6 {
+        h.event(egui::Event::Paste(String::new()));
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    let st = h.state().session.active().unwrap();
+    assert_eq!(st.doc.layers.len(), layers + 1, "one paste, not one per repeat");
+    assert_eq!(st.history.past_len(), history + 1, "one undo step");
+}

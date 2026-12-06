@@ -166,6 +166,11 @@ fn plain_copy(e: &egui::Event, mods: Modifiers) -> bool {
 /// Every press made here comes with its release: egui-winit sends none for a key it turned into a
 /// clipboard event, and a letter left down reads as held, so its next press would be a repeat that
 /// runs no shortcut (C picked no Crop tool after a copy, V no Move tool after a paste).
+///
+/// Holding a clipboard shortcut runs its command once, not on every auto-repeat: egui-winit ignores
+/// winit's repeat flag and sends a new Copy, Cut or Paste event for each repeat while the shortcut
+/// is held, so the key the last fire ran for is remembered, and its repeated events add nothing
+/// until a real key event or a change of modifiers re-arms it (#21320).
 pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInput) {
     let text_selected = label_text_selected(ctx);
     let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
@@ -218,6 +223,9 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
     let plain_v = egui::Id::unique("pc-plain-v-down");
     // ⌘ was held since the last key press without it: a swallowed ⌘V can be under way.
     let command_lately = egui::Id::unique("pc-paste-command-lately");
+    // The clipboard key the last fire ran for (#21320): a held shortcut's auto-repeats arrive as
+    // more clipboard events with no key event between them, and add nothing while this matches.
+    let last_clipboard = egui::Id::unique("pc-last-clipboard-key");
     // The modifiers held at each event: last frame's, updated as the events report changes.
     let mut mods = ctx.input(|i| i.modifiers);
     if mods.command {
@@ -232,20 +240,28 @@ pub fn clipboard_keys(ctx: &egui::Context, typing: bool, raw: &mut egui::RawInpu
             if mods.command {
                 ctx.data_mut(|d| d.insert_temp(command_lately, true));
             }
+            // A real key event or a change of modifiers ends the hold the last fire ran for.
+            ctx.data_mut(|d| d.remove::<Key>(last_clipboard));
         }
         if text_selected && plain_copy(&e, mods) {
             out.push(egui::Event::Copy);
             continue;
         }
         if let Some((key, held)) = clipboard_press(&e, mods, cfg!(target_os = "windows")) {
-            if key == Key::V {
-                ctx.data_mut(|d| {
-                    d.insert_temp(seen, true);
-                    d.remove_temp::<bool>(plain_v);
-                });
-            }
-            if unpaired.take_if(|k| *k == key).is_none() {
-                out.extend([press(key, held), release(key, held)]);
+            // One fire per hold (#21320): the auto-repeats of a held shortcut are more clipboard
+            // events of the same key, and no key event between them re-arms the press.
+            let repeated = ctx.data(|d| d.get_temp::<Key>(last_clipboard)) == Some(key);
+            if !repeated {
+                ctx.data_mut(|d| d.insert_temp(last_clipboard, key));
+                if key == Key::V {
+                    ctx.data_mut(|d| {
+                        d.insert_temp(seen, true);
+                        d.remove_temp::<bool>(plain_v);
+                    });
+                }
+                if unpaired.take_if(|k| *k == key).is_none() {
+                    out.extend([press(key, held), release(key, held)]);
+                }
             }
             continue;
         }
