@@ -152,8 +152,11 @@ pub fn apply_raw_color_space(s: &mut Session, defaults: &RawDefaults) -> Result<
         // Use the installed RGB and CMYK destination lists, never a free-form preference path. A
         // gated session does not acquire native profile reads through a saved preference.
         let trusted = s.authorize.is_none() && !crate::jobs::authorization_installed();
-        let found = if trusted { RawColorSpace::installed_rgb().into_iter().chain(RawColorSpace::installed_cmyk()).find(|p| &p.path == path) } else { None };
-        if let Some(profile) = found
+        let listed = trusted && RawColorSpace::installed_rgb().into_iter().chain(RawColorSpace::installed_cmyk()).any(|p| &p.path == path);
+        // The listing is cached, so the Intent follows the file as it reads now, as the
+        // conversion reads it, not the colour space it had when it was listed.
+        if listed
+            && let Ok(profile) = crate::color_cmds::resolve_profile(path, None, None)
             && convert_profile(s, path, cmyk_intent(profile.color_space == craft_cms::ColorSpace::Cmyk)).is_ok()
         {
             return Ok(None);
