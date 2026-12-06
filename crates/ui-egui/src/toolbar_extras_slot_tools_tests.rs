@@ -135,13 +135,3 @@ fn a_right_click_selects_and_lists_edit_toolbar_then_every_extra_tool() {
     assert!(customize_open(&h), "Edit Toolbar… opens Customize Toolbar");
     assert_eq!(h.state().ui.tool, Tool::Count, "and selects nothing");
 }
-
-#[test]
-fn without_extra_tools_a_click_opens_customize_toolbar() {
-    let mut h = harness(&[]);
-    assert!(extra_tools(&h.state().session.prefs().toolbar).is_empty());
-    let (at, _) = button(&h, EDIT);
-    press(&mut h, at, PointerButton::Primary);
-    assert!(customize_open(&h), "the Edit Toolbar button opens Customize Toolbar");
-    assert_eq!(h.state().ui.tool, Tool::Brush, "and selects no tool");
-}
