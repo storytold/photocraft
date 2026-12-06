@@ -94,3 +94,51 @@ fn texture_scale_two_doubles_the_pattern() {
     assert!(r[15].0 > 0.05 && r[16].0 > 0.05, "{:?}", &r[14..18]);
     assert!(r[7] == (0.0, 0.0) && r[8] == (0.0, 0.0), "{:?} {:?}", r[7], r[8]);
 }
+
+#[test]
+fn stroke_emboss_keeps_the_older_texture_gain() {
+    // A Stroke Emboss band covering the whole shape shades as the bevel it is built on does: its
+    // texture is not measured, so the gain stays the older scale, not the Inner Bevel's.
+    use super::{Effect, FxPaint, GlobalLight, Layer, StrokePosition, build_maps};
+    let stroke = Effect::Stroke(photocraft_doc::StrokeFx {
+        common: FxCommon::new(BlendMode::Normal, 1.0),
+        size: 40.0,
+        position: StrokePosition::Inside,
+        paint: FxPaint::Color(Color::BLACK),
+        overprint: false,
+    });
+    let mut b = bevel(1.0, 1.0, false);
+    b.style = BevelStyle::StrokeEmboss;
+    let mut layer = Layer::new("L", photocraft_doc::LayerContent::Raster(photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8)));
+    layer.effects.items = vec![stroke, Effect::BevelEmboss(b.clone())];
+    let (n, rect) = (100usize, Rect::new(0, 0, 100, 100));
+    let mut shape = Map::new(n, n, 0.0);
+    for y in 20..80 {
+        shape.v[y * n + 20..y * n + 80].fill(1.0);
+    }
+    let pats = [checker16()];
+    let tex = TextureCtx { rect, patterns: &pats, anchor: (0.0, 0.0) };
+    let built = build_maps(&layer, shape.v.clone(), rect, &GlobalLight::default(), &tex);
+    let direct = bevel_maps(&shape, &b, &GlobalLight::default(), &tex, &PreparedPatterns::new(&pats, PREPARED_BYTES)).0;
+    let mut shaded = 0;
+    for (a, d) in built.per[1].iter().zip(&direct) {
+        for y in 22..78 {
+            for x in 22..78 {
+                let (got, want) = (a.get(x, y), d.get(x, y));
+                assert!((got - want).abs() < 1e-5, "({x}, {y}): {got} against {want}");
+                shaded += usize::from(want > 0.0);
+            }
+        }
+    }
+    assert!(shaded > 0, "the texture shades something");
+}
+
+#[test]
+fn only_an_inner_bevel_takes_the_measured_gain() {
+    let gain = |style| {
+        let b = Bevel { style, ..bevel(1.0, 1.0, false) };
+        super::bevel_texture_gain(&b, &super::bevel_geom(&b))
+    };
+    assert!(gain(BevelStyle::InnerBevel) < 0.0);
+    assert!(gain(BevelStyle::StrokeEmboss) > 0.0);
+}

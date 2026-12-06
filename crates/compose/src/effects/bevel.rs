@@ -128,10 +128,11 @@ fn bevel_height(shape: &Map, b: &Bevel, g: &BevelGeom, tex: &TextureCtx, pattern
 /// the full Multiply shadow where the dark side faces the light, and gets a 10 % highlight on the
 /// opposite edge; Depth +1000 % tips that highlight into a slight shadow). So a full-contrast step
 /// slopes `depth × width` there, downwards: gain -1. Other styles, techniques, Contour and Soften
-/// with a texture are not measured and keep the older scale (a step sloping like the bevel at its
+/// with a texture, and Stroke Emboss, are not measured and keep the older scale (a step sloping like the bevel at its
 /// depth, light areas raised). The GPU builder calls this too.
 pub fn bevel_texture_gain(b: &Bevel, g: &BevelGeom) -> f32 {
-    let measured = g.paint == BevelPaint::Inner && b.technique == BevelTechnique::Smooth && b.contour.is_none() && b.soften < 1.0;
+    let measured =
+        b.style == BevelStyle::InnerBevel && g.paint == BevelPaint::Inner && b.technique == BevelTechnique::Smooth && b.contour.is_none() && b.soften < 1.0;
     if measured {
         -1.0
     } else if b.depth.abs() > 1e-6 {
