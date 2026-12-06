@@ -56,6 +56,30 @@ impl AuthorizedWorkspace {
         Ok(Self { read, write })
     }
 
+    /// This workspace with `path` as its only read root (the write authority stays). A path
+    /// spelled like the write root shares its capability, as [`Self::with_read_roots`] does, so
+    /// an implicit save can still write where a file was read.
+    pub fn with_read_root(&self, path: &Path) -> Result<Self, AutomationError> {
+        let opened: Vec<RootCapability> = self.write.iter().cloned().collect();
+        Ok(Self { read: vec![open_root(path, "read", &opened)?], write: self.write.clone() })
+    }
+
+    /// This workspace with `path` as its write root (the read authority stays), sharing the
+    /// capability of a read root spelled the same.
+    pub fn with_write_root(&self, path: &Path) -> Result<Self, AutomationError> {
+        Ok(Self { read: self.read.clone(), write: Some(open_root(path, "write", &self.read)?) })
+    }
+
+    /// The read roots as configured at launch, in the order files are looked up.
+    pub fn read_folders(&self) -> Vec<PathBuf> {
+        self.read.iter().map(|root| root.configured_path.clone()).collect()
+    }
+
+    /// The write root as configured at launch, if any.
+    pub fn write_folder(&self) -> Option<PathBuf> {
+        self.write.as_ref().map(|root| root.configured_path.clone())
+    }
+
     /// Read the first matching regular file, trying roots in their configured order.
     /// Only an open that reports NotFound tries the next root. Once opened, errors
     /// (including a non-regular file or a failed bounded read) never select another file.
@@ -77,6 +101,18 @@ impl AuthorizedWorkspace {
         let bytes = read_to_observed_length(&mut file, metadata.len())?;
         let save_path = self.write.as_ref().filter(|write| Arc::ptr_eq(&root.dir, &write.dir)).map(|_| path.to_owned());
         Ok((bytes, save_path))
+    }
+
+    /// Where the file or `.pcraft` folder that `path` names is on disk: below the first read
+    /// root that holds it (the root `read` and `open_pcraft` pick), as that root was configured
+    /// at launch. Open Recent lists this, since the person reopens the file outside automation,
+    /// where a root-relative request path names nothing. It grants no access.
+    pub fn location(&self, path: &str) -> Option<PathBuf> {
+        self.read.iter().find_map(|root| {
+            let relative = scoped_path(path, root).ok()??;
+            root.dir.metadata(&relative).ok()?;
+            Some(root.configured_path.join(relative))
+        })
     }
 
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
@@ -234,21 +270,25 @@ impl Drop for TempRemoval<'_> {
     }
 }
 
-/// Whether `name`'s extension is one of the formats PhotoCraft saves or exports.
+/// Whether `name`'s extension is one of the formats PhotoCraft saves or exports. The image codec
+/// registry, not `photocraft_formats`: that one also names text and office files PhotoCraft only
+/// reads (`txt`, `md`, `csv`, `rtf`…), and notes must never be replaced (#14355). A codec counts
+/// only if this build writes it: PCX, XPM, DICOM and HEIF are read-only.
 fn written_kind(name: &str) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else { return false };
     let ext = ext.to_ascii_lowercase();
-    ["psd", "psb", "ora", "pdf", photocraft_format::EXTENSION].contains(&ext.as_str()) || photocraft_codecs::from_extension(&ext).is_some()
+    ["psd", "psb", "ora", "pdf", photocraft_format::EXTENSION].contains(&ext.as_str())
+        || photocraft_codecs::from_extension(&ext).is_some_and(|format| format.caps().write)
 }
 
-/// Whether the file at `relative` starts like an image PhotoCraft reads (PSD/PSB or a codec's
-/// magic). Containers that also hold other things (zip, PDF) are judged by name only.
+/// Whether the file at `relative` starts like an image PhotoCraft writes (PSD/PSB or a writable
+/// codec's magic). Containers that also hold other things (zip, PDF) are judged by name only.
 fn holds_image(dir: &Dir, relative: &Path) -> bool {
     let mut head = [0u8; 64];
     let Ok(mut file) = dir.open(relative) else { return false };
     let Ok(n) = file.read(&mut head) else { return false };
     let head = &head[..n];
-    head.starts_with(b"8BPS") || photocraft_codecs::detect(head).is_some()
+    photocraft_io::is_psd(head) || photocraft_codecs::detect(head).is_some_and(|format| format.caps().write)
 }
 
 fn read_to_observed_length(reader: &mut impl Read, observed_length: u64) -> Result<Vec<u8>, AutomationError> {
@@ -626,6 +666,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
     }
     // Contents commands re-check the resolved source in the engine before any disk read.
     // Photoshop's embedded linked-layer blocks count as in-memory sources too.
+    // Stack Mode renders from layers already in the smart object; it never opens a path (#18298).
     let in_memory_smart_command = matches!(
         id,
         "layer.smartObjects.convertToSmartObject"
@@ -634,18 +675,18 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "layer.smartObjects.saveContents"
             | "layer.smartObjects.exportSvg"
             | "layer.smartObjects.updateSvg"
-    );
+    ) || id.starts_with("layer.smartObjects.stackMode.");
     if (id.starts_with("layer.smartObjects.") && !in_memory_smart_command)
         || matches!(
             id,
             "pattern.import"
                 | "pattern.export"
                 | "edit.presets.migratePresets"
-                | "measurementLog.export"
                 | "layer.videoLayers.newVideoLayerFromFile"
                 | "layer.videoLayers.replaceFootage"
                 | "layer.videoLayers.reloadFrame"
         )
+        || (id == "measurementLog.export" && params.get("path").is_some())
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)
@@ -660,9 +701,10 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// paths. Commands which implicitly resolve those settings are denied even
 /// when their request parameters contain no path. Fresh headless sessions
 /// cannot acquire such settings through the automation interface.
+/// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    if id.starts_with("image.mode.") {
+    if id.starts_with("image.mode.") || id == "measurementLog.export" {
         return Err(command_error(id));
     }
     Ok(())
@@ -683,6 +725,7 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
     let keys: &[&str] = match id {
         "image.adjustments.colorLookup" | "layer.newAdjustmentLayer.colorLookup" | "layer.setAdjustment" => &["file"],
         "filter.distort.displace" => &["mapPath"],
+        "filter.lensCorrection" => &["profilePath"],
         "layer.quickExportAsPng"
         | "layer.exportAs"
         | "image.applyDataSet"
@@ -690,6 +733,8 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
         | "layer.smartObjects.convertToLayers"
         | "layer.smartObjects.exportSvg"
         | "layer.smartObjects.updateSvg" => &["path"],
+        // The engine passes a linked smart object's file here before Stack Mode re-renders it (#18298).
+        id if id.starts_with("layer.smartObjects.stackMode.") => &["path"],
         "image.mode.rgb" | "image.mode.grayscale" | "image.mode.cmyk" | "image.mode.lab" => &["profile"],
         "edit.assignProfile" | "edit.convertToProfile" | "edit.profileInfo" | "view.proofSetup" | "view.gamutWarning" => &["profile"],
         // New Document's Color Profile (#321) can name an .icc file.
@@ -701,13 +746,13 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
         params
             .get(*key)
             .and_then(Value::as_str)
-            .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "path") { !value.is_empty() } else { looks_like_path(value) })
+            .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "profilePath" | "path") { !value.is_empty() } else { looks_like_path(value) })
     })
 }
 
 fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {
     // Installed profiles scan OS and user directories even without a request path.
-    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.installedProfiles" | "view.proofSetup") {
+    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles" | "view.proofSetup") {
         return true;
     }
     // New Document skips exact `working` and `none`; the other working aliases resolve
@@ -738,13 +783,18 @@ fn preference_uses_ambient_filesystem(path: &str) -> bool {
     let mut segments = path.split('.').filter(|segment| !segment.is_empty());
     let Some(section) = segments.next() else { return true };
     // File Handling's LUT folder (#6558) is listed from disk; the rest of that section is not.
+    // Integrations' automation roots are what this policy grants (applied at once): an agent must
+    // not widen its own file access.
+    let key = segments.next();
     matches!(section, "colorSettings" | "scriptEvents" | "historyLog" | "plugIns" | "scratchDisks")
-        || (section == "fileHandling" && segments.next().is_none_or(|key| key == "lutFolder"))
+        || (section == "fileHandling" && key.is_none_or(|key| key == "lutFolder"))
+        || (section == "integrations" && key.is_none_or(|key| matches!(key, "readRoot" | "writeRoot")))
 }
 
 fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
     match id {
         "actions.load"
+        | "actions.replace"
         | "brush.presets.importAbr"
         | "brush.presets.importImage"
         | "gradient.presets.importGrd"
@@ -752,12 +802,15 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "plugin.install"
         | "swatches.import"
         | "style.presets.importAsl"
-        | "layer.layerStyle.contours.load" => {
+        | "layer.layerStyle.contours.load"
+        | "curves.presets.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" => params.get("path").is_some(),
+        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" => {
+            params.get("path").is_some()
+        }
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
@@ -851,3 +904,7 @@ impl Drop for ExportSequence {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "workspace/stack_mode_allowed_tests.rs"]
+mod stack_mode_allowed_tests;

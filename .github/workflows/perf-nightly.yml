@@ -51,13 +51,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
-          toolchain: stable
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
 
-      - uses: step-security/rust-cache@v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
-          key: perf-release
+          prefix-key: v1-rust
+          shared-key: perf-release
 
       - name: Run benchmarks
         id: perf

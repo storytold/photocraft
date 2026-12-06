@@ -1,8 +1,9 @@
+use photocraft_engine::actions_cmds::ActionsExt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use photocraft_automation::Headless;
-use photocraft_engine::actions_cmds::Action;
+use photocraft_engine::actions_cmds::{Action, ActionList, ActionsFile};
 use photocraft_io::ExportOptions;
 use serde_json::json;
 
@@ -21,10 +22,13 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 pub(crate) fn is_input(p: &Path) -> bool {
     let known = |e: &str| {
-        matches!(e, "pcraft" | "psd" | "psb" | "pdn" | "ora" | "kra" | "krz" | "af" | "afdesign" | "afphoto" | "afpub")
+        // `.tx` textures are TIFFs the codecs read but deliberately don't list (they can't write one).
+        matches!(e, "pcraft" | "psd" | "psb" | "pdn" | "ora" | "kra" | "krz" | "af" | "afdesign" | "afphoto" | "afpub" | "xcf" | "xcfgz" | "tx")
             || photocraft_codecs::from_extension(e).is_some_and(|f| photocraft_codecs::caps(f).read)
     };
-    p.is_file() && p.extension().is_some_and(|e| known(&e.to_string_lossy().to_ascii_lowercase()))
+    // Only GIMP's compound suffix is an image; an arbitrary .gz is not a batch input.
+    let gzipped_xcf = p.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".xcf.gz"));
+    p.is_file() && (gzipped_xcf || p.extension().is_some_and(|e| known(&e.to_string_lossy().to_ascii_lowercase())))
 }
 
 /// Drops the Save and view steps the desktop records from `action` (Batch saves each result
@@ -32,8 +36,8 @@ pub(crate) fn is_input(p: &Path) -> bool {
 fn strip_shell_steps(action: &mut Action) {
     use photocraft_engine::actions_cmds::{shell_save_command, shell_view_command};
     let (mut steps, mut disabled, mut dialogs) = (Vec::new(), std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
-    for (i, (id, p)) in std::mem::take(&mut action.steps).into_iter().enumerate() {
-        if shell_save_command(&id) || shell_view_command(&id) {
+    for (i, step) in std::mem::take(&mut action.steps).into_iter().enumerate() {
+        if shell_save_command(&step.command) || shell_view_command(&step.command) {
             continue;
         }
         if action.disabled.contains(&i) {
@@ -42,7 +46,7 @@ fn strip_shell_steps(action: &mut Action) {
         if action.dialogs.contains(&i) {
             dialogs.insert(steps.len());
         }
-        steps.push((id, p));
+        steps.push(step);
     }
     (action.steps, action.disabled, action.dialogs) = (steps, disabled, dialogs);
 }
@@ -70,7 +74,8 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
         for entry in entries {
             let path = entry.map_err(|source| CliError::ReadDir { path: in_dir.to_path_buf(), source })?.path();
             if is_input(&path) {
-                images.push(photocraft_engine::file_cmds::BatchInput { path: path.to_string_lossy().into_owned(), rel_dir: String::new() });
+                let input = path.to_str().ok_or_else(|| CliError::BatchOption(format!("batch input path must be valid UTF-8: {path:?}")))?;
+                images.push(photocraft_engine::file_cmds::BatchInput { path: input.to_owned(), rel_dir: String::new() });
             }
         }
         // The tree listing already holds the engine's order (each folder's files, then its
@@ -104,13 +109,16 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
     photocraft_engine::file_cmds::validate_flat_outputs(&plan).map_err(|error| CliError::Naming(error.to_string()))?;
     if let Some(log) = &a.error_log {
         let same = |path: &Path| photocraft_engine::file_cmds::same_destination(log, path);
+        if same(&a.actions) {
+            return Err(CliError::BatchOption("--error-log must not replace the --actions file".into()));
+        }
         if inputs.iter().any(|input| same(Path::new(&input.path))) || targets.iter().any(|target| same(target)) {
             return Err(CliError::BatchOption("--error-log must not replace an input or batch output".into()));
         }
     }
     std::fs::create_dir_all(out_dir)?;
     let mut failures = Vec::new();
-    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu).map_err(CliError::Other)?;
+    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
     let mut renderer = policy.create_renderer();
     for (input, target) in inputs.iter().zip(targets) {
         let input = Path::new(&input.path);
@@ -120,14 +128,19 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
         let ext = format.map_or_else(|| photocraft_engine::file_cmds::batch_same_format(&input.to_string_lossy()), str::to_owned);
         let mut h = Headless::trusted_local();
         h.set_renderer(renderer.take());
+        let mut import_warnings = Vec::<String>::new();
         let r = (|| -> Result<Vec<String>> {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             // Steps that play another action find it in the set; the session's playback stack
             // stops an action that calls itself.
-            h.session.actions.list = set.clone();
-            h.open_with_approval(input, a.approve_high_memory)?;
+            h.session.actions_mut().list = ActionList::from_file(ActionsFile::new(set.clone(), Vec::new()));
+            let opened = h.open_with_approval(input, a.approve_high_memory)?;
+            import_warnings = serde_json::from_value(opened["warnings"].clone()).unwrap_or_default();
+            for warning in &import_warnings {
+                let _ = writeln!(err, "warning: {}: {warning}", input.display());
+            }
             for (id, p) in &actions {
                 if photocraft_engine::actions_cmds::shell_view_command(id)
                     || photocraft_engine::actions_cmds::shell_save_command(id)
@@ -144,7 +157,8 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             let r = h.save(None, Some(&target), Some(&ext), &opts)?;
             Ok(serde_json::from_value(r["warnings"].clone()).unwrap_or_default())
         })();
-        let diags = h.drain_diagnostics();
+        let mut diags = h.drain_diagnostics();
+        diags.retain(|warning| !import_warnings.contains(warning));
         // Release the item's GPU caches before the renderer moves on to the next file.
         if h.session.active_index().is_some() {
             let _ = h.close(None);
@@ -153,11 +167,12 @@ pub(crate) fn batch(a: &BatchArgs, out: &mut dyn Write, err: &mut dyn Write) -> 
             renderer = Some(recovered);
         }
         match r {
-            Ok(ws) => {
+            Ok(mut ws) => {
                 ok += 1;
                 let _ = writeln!(out, "ok    {} -> {}", input.display(), target.display());
                 // Each file's own export warnings (e.g. transparency composited over white) are
                 // reported for that file, even when an earlier file had the same warning.
+                ws.retain(|warning| !import_warnings.contains(warning));
                 warn_all(err, &ws);
                 // A fallback diagnostic can also be in this file's export warnings; report it
                 // once, through the per-file warnings above, not twice.
@@ -213,6 +228,55 @@ mod batch_action_set_tests {
     use super::*;
     use crate::test_support::{Invoke, invoke};
     use serde_json::Value;
+
+    #[test]
+    fn batch_plays_transitive_actions_captured_in_a_droplet() {
+        use photocraft_engine::actions_cmds::ActionStep;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir(dir.path().join("in")).unwrap();
+        let Invoke { code, stderr, .. } = invoke(&["run", "--new", r#"{"width":8,"height":6}"#, "--out", &path("in/a.png")]);
+        assert_eq!(code, 0, "{stderr}");
+
+        let mut maker = photocraft_engine::Session::new();
+        let list = &mut maker.actions_mut().list;
+        list.push(Action::new("Middle", vec![ActionStep::new("actions.play", json!({"action": "Rotate"}))])).unwrap();
+        list.push(Action::new("Rotate", vec![ActionStep::new("image.imageRotation.90cw", json!({}))])).unwrap();
+        maker
+            .execute("file.automate.createDroplet", json!({"path": path("turn.pcdroplet"), "steps": [["actions.play", {"action": "Middle"}]], "shim": false}))
+            .unwrap();
+
+        let Invoke { code, stdout, stderr } = invoke(&["batch", "--actions", &path("turn.pcdroplet"), "--in", &path("in"), "--out", &path("out")]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        let Invoke { code, stdout: info, stderr } = invoke(&["info", &path("out/a.png"), "--compact"]);
+        assert_eq!(code, 0, "{stderr}");
+        let info: Value = serde_json::from_str(&info).unwrap();
+        assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(6), Some(8)), "the captured leaf rotated the input");
+    }
+
+    /// A folder of `.tx` textures (tiled MIP-mapped TIFFs the codecs read but can't write) is picked
+    /// up by `batch`, and each one is written in the format asked for.
+    #[test]
+    fn batch_picks_up_tx_textures_and_writes_the_chosen_format() {
+        let dir = std::env::temp_dir().join(format!("photocraft-cli-tx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        let Invoke { code, stderr, .. } = invoke(&["run", "--new", r#"{"width":8,"height":6}"#, "--out", &path("in/wall.tif")]);
+        assert_eq!(code, 0, "{stderr}");
+        std::fs::rename(dir.join("in/wall.tif"), dir.join("in/wall.tx")).unwrap();
+        std::fs::write(dir.join("steps.json"), r#"["image.adjustments.invert"]"#).unwrap();
+        let Invoke { code, stdout, stderr } =
+            invoke(&["batch", "--actions", &path("steps.json"), "--in", &path("in"), "--out", &path("out"), "--format", "png"]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(dir.join("out/wall.png").is_file(), "{stdout}{stderr}");
+        // Without `--format` a texture is saved as PSD, as other formats PhotoCraft only reads.
+        let Invoke { code, stdout, stderr } = invoke(&["batch", "--actions", &path("steps.json"), "--in", &path("in"), "--out", &path("same")]);
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(dir.join("same/wall.psd").is_file(), "{stdout}{stderr}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A batched action that plays another action of its set finds it in every file's session; a
     /// failure inside the called action fails the file, and a self-call stops instead of looping.
@@ -294,6 +358,59 @@ mod tests {
     use photocraft_io::{BandRenderer, IoError, RenderBand, RenderError};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn batch_inputs_recognize_gimp_xcf_names_but_not_arbitrary_gzip() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["plain.xcf", "upper.XCF", "alias.xcfgz", "upper-alias.XCFGZ", "compressed.xcf.gz", "upper-compressed.XCF.GZ", "ordinary.PNG"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"").unwrap();
+            assert!(is_input(&path), "{name} should be selected");
+        }
+        for name in ["notes.txt.gz", "archive.tar.gz", "backup.xcf.gz.tmp", "notes.txt"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"").unwrap();
+            assert!(!is_input(&path), "{name} should be skipped");
+        }
+        let directory = dir.path().join("folder.xcf.gz");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(!is_input(&directory), "a directory is not an input image");
+        assert!(!is_input(&dir.path().join("missing.xcf.gz")), "a missing file is not an input image");
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let path = dir.path().join(std::ffi::OsString::from_vec(b"non-utf8-\xff.XCF.GZ".to_vec()));
+            std::fs::write(&path, b"").unwrap();
+            assert!(is_input(&path), "a non-UTF8 filename can still have the compound suffix");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flat_batch_rejects_non_utf8_input_before_writing_output() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        std::fs::create_dir(&input).unwrap();
+        let original = input.join(std::ffi::OsString::from_vec(b"photo-\xff.xcf".to_vec()));
+        let alias = input.join("photo-\u{fffd}.xcf");
+        std::fs::write(&original, b"original file").unwrap();
+        std::fs::write(&alias, b"replacement-character file").unwrap();
+        let actions = dir.path().join("actions.json");
+        std::fs::write(&actions, "[]").unwrap();
+        let output = dir.path().join("out");
+        let crate::test_support::Invoke { code, stdout, stderr } =
+            crate::test_support::invoke(&["batch", "--actions", actions.to_str().unwrap(), "--in", input.to_str().unwrap(), "--out", output.to_str().unwrap()]);
+
+        assert_eq!(code, 1, "{stdout}{stderr}");
+        assert!(stderr.contains("batch input path must be valid UTF-8"), "{stderr}");
+        assert!(stderr.contains(&format!("{original:?}")), "the diagnostic must distinguish the invalid bytes from the valid alias: {stderr}");
+        assert!(stdout.is_empty(), "discovery must fail before processing any input: {stdout}");
+        assert!(!output.exists(), "discovery must fail before creating the output directory");
+        assert_eq!(std::fs::read(&original).unwrap(), b"original file");
+        assert_eq!(std::fs::read(&alias).unwrap(), b"replacement-character file");
+    }
 
     struct RecordingRenderer {
         calls: Arc<AtomicUsize>,
