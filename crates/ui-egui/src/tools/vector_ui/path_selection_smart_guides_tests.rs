@@ -129,6 +129,51 @@ fn a_centre_line_runs_from_the_outline_to_the_target_s_far_end() {
 }
 
 #[test]
+fn separated_layer_centres_are_joined_without_crossing_either_shape() {
+    let (mut app, s) = test_document();
+    let b = app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "B").unwrap().id;
+    app.run("layer.hideLayers", json!({"layer": b.0})).unwrap();
+    app.run("layer.select", json!({"layer": s.0})).unwrap();
+    let target = centre(C);
+    let lines = drag_lines(&mut app, centre(S), [target[0] - centre(S)[0] + 2.0, 0.0], Modifiers::NONE);
+    let moved = centre(shape_bounds(&app, s));
+    assert!((moved[0] - target[0]).abs() < 0.01, "the two centres snap: {moved:?}");
+    let span = line(&lines, Axis::Y, target[0]).and_then(|l| l.span).expect("a vertical centre guide");
+    assert!((span.0 - target[1]).abs() < 0.01 && (span.1 - moved[1]).abs() < 0.01, "the guide joins the two centres: {span:?}");
+}
+
+#[test]
+fn a_centre_guide_ends_on_the_centre_a_fractional_drag_commits() {
+    let (mut app, s) = test_document();
+    let b = app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "B").unwrap().id;
+    app.run("layer.hideLayers", json!({"layer": b.0})).unwrap();
+    app.run("layer.select", json!({"layer": s.0})).unwrap();
+    let target = centre(C);
+    // A quarter pixel down: the outline lands on whole pixels, so the guide's end must too.
+    let lines = drag_lines(&mut app, centre(S), [target[0] - centre(S)[0] + 2.0, 30.25], Modifiers::NONE);
+    let moved = centre(shape_bounds(&app, s));
+    let span = line(&lines, Axis::Y, target[0]).and_then(|l| l.span).expect("a vertical centre guide");
+    assert!(
+        (span.0 - target[1]).abs() < 0.01 && (span.1 - moved[1]).abs() < 0.01,
+        "the guide joins the target centre and the committed centre {moved:?}: {span:?}"
+    );
+}
+
+#[test]
+fn an_ellipse_edge_snapped_to_a_layer_centre_still_reaches_the_outline() {
+    let (mut app, s) = test_document();
+    let b = app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "B").unwrap().id;
+    app.run("layer.hideLayers", json!({"layer": b.0})).unwrap();
+    app.run("layer.select", json!({"layer": s.0})).unwrap();
+    let target = centre(C);
+    let lines = drag_lines(&mut app, centre(S), [target[0] - S[0] + 2.0, 0.0], Modifiers::NONE);
+    let bounds = shape_bounds(&app, s);
+    assert!((bounds[0] - target[0]).abs() < 0.01, "the ellipse edge snaps to the layer centre: {bounds:?}");
+    let span = line(&lines, Axis::Y, target[0]).and_then(|l| l.span).expect("a vertical guide");
+    assert!((span.0 - C[1]).abs() < 0.01 && (span.1 - centre(bounds)[1]).abs() < 0.01, "from the target's far edge to the outline: {span:?}");
+}
+
+#[test]
 fn a_canvas_centre_or_edge_line_runs_over_the_canvas_height() {
     let (mut app, _) = test_document();
     let lines = drag_lines(&mut app, centre(S), [W / 2.0 - 3.0 - centre(S)[0], 0.0], Modifiers::NONE);
