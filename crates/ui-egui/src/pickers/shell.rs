@@ -196,7 +196,7 @@ mod display_menu_tests {
     };
 
     #[test]
-    fn panel_menu_trigger_exposes_all_six_display_modes_and_wrap_list() {
+    fn panel_menu_trigger_exposes_shared_display_modes_and_wrap_list() {
         assert!(crate::icons::exists("align-justify") && crate::icons::exists("ellipsis"), "the shared trigger uses each theme's panel-menu glyph");
         let mut harness = Harness::builder().with_size(vec2(420.0, 260.0)).build_ui_state(
             |ui, state: &mut PresetUi| {
@@ -218,7 +218,7 @@ mod display_menu_tests {
         harness.get_by_label("Panel menu").click();
         harness.run_steps(2);
 
-        let modes = ["Text Only", "Tiny Thumbnail", "Small Thumbnail", "Large Thumbnail", "Small List", "Large List"];
+        let modes = ["Text Only", "Small Thumbnail", "Large Thumbnail", "Small List", "Large List"];
         let mut previous_bottom = None;
         for label in modes {
             let rect = harness.get_by_label(label).rect();
@@ -231,6 +231,25 @@ mod display_menu_tests {
         assert!(wrap_rect.top() > previous_bottom.unwrap() + 4.0, "Wrap List must follow a menu separator after the display modes");
         let search_rect = harness.get_by_label("Show Search Bar").rect();
         assert!(search_rect.top() > wrap_rect.bottom() + 4.0, "search visibility must follow Wrap List in its own section");
+    }
+
+    #[test]
+    fn tiny_thumbnail_is_offered_only_by_the_swatches_menu() {
+        for (panel, expected) in [("test-picker", false), ("swatches", true)] {
+            let mut harness = Harness::builder().with_size(vec2(420.0, 260.0)).build_ui_state(
+                |ui, state: &mut PresetUi| {
+                    picker_menu_popup(ui, "Panel menu", egui::Vec2::ZERO, |ui| {
+                        picker_menu_contents(ui, state, panel, PickerMenuOptions { display: true, ..Default::default() }, None);
+                    });
+                },
+                PresetUi::default(),
+            );
+            crate::PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+            harness.run_steps(2);
+            harness.get_by_label("Panel menu").click();
+            harness.run_steps(2);
+            assert_eq!(harness.query_by_label("Tiny Thumbnail").is_some(), expected, "panel {panel}");
+        }
     }
 
     #[test]

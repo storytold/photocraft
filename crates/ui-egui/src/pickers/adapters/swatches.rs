@@ -24,7 +24,7 @@ use crate::pickers::browser::context_menu::SelectionMenuModel;
 use crate::pickers::browser::identity::{PickerIdentityKey, PickerNodeIdentity, PickerProjectionKeys, ProjectionNodeRef};
 use crate::pickers::footer::FooterOptions;
 use crate::pickers::shell::{ShellOptions, picker_shell};
-use crate::pickers::state::PresetUi;
+use crate::pickers::state::{PickerDisplayMode, PresetUi};
 
 /// The browser's panel key (selection, group state and thumbnail size live under it).
 pub const PANEL: &str = "swatches";
@@ -112,6 +112,12 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         st.search_visible.insert(PANEL.into(), false);
     }
     st.sizes.entry(PANEL.to_string()).or_insert(DEFAULT_SIZE);
+    let tiny_thumbnail = st.display_mode(PANEL) == PickerDisplayMode::TinyThumbnail;
+    if tiny_thumbnail {
+        st.custom_item_sizes.insert(PANEL.into(), egui::vec2(11.0, 11.0));
+    } else {
+        st.custom_item_sizes.remove(PANEL);
+    }
     let events = {
         let mut commit_item_move = |source_group: &str, key: &str, destination_group: &str, index: usize| {
             run(app, "swatches.move", json!({"swatch": key, "group": source_group, "to": destination_group, "position": index}))
@@ -145,6 +151,11 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             paint_item: &mut |ui, rect: Rect, group_index, item_index, _paint_state: ItemPaintState| {
                 let color = table.get(group_index).and_then(|items| items.get(item_index)).copied().unwrap_or(Color32::GRAY);
                 ui.painter().rect_filled(rect, CornerRadius::ZERO, color);
+                if tiny_thumbnail {
+                    let border = crate::theme::Tokens::get(ui.ctx()).card_border;
+                    ui.painter().rect_filled(Rect::from_min_size(rect.min, egui::vec2(rect.width(), 1.0)), CornerRadius::ZERO, border);
+                    ui.painter().rect_filled(Rect::from_min_size(rect.min, egui::vec2(1.0, rect.height())), CornerRadius::ZERO, border);
+                }
             },
             paint_list_item: None,
         };
@@ -449,6 +460,17 @@ mod tests {
         assert!((second_rect.left() - first_rect.right()).abs() <= 0.5, "adjacent swatches share an edge: first={first_rect:?}, second={second_rect:?}");
         click(&mut h, egui::pos2(second_rect.left() + 1.0, second_rect.center().y), Modifiers::NONE);
         assert_eq!(h.state().ui.presets_ui.selected.get(PANEL), Some(&second), "the second swatch, not a gap");
+    }
+
+    #[test]
+    fn tiny_thumbnail_uses_eleven_pixel_swatches() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.ui.presets_ui.display_modes.insert(PANEL.into(), PickerDisplayMode::TinyThumbnail);
+        let mut harness = Harness::builder().with_size(vec2(300.0, 300.0)).build_ui_state(|ui, app: &mut PhotocraftApp| panel_after_font_setup(ui, app), app);
+        PhotocraftApp::setup_context(&harness.ctx, crate::theme::ThemeKind::ProMedium);
+        harness.run_steps(2);
+
+        assert_eq!(harness.state().ui.presets_ui.custom_item_sizes.get(PANEL), Some(&egui::vec2(11.0, 11.0)), "Tiny Thumbnail allocates 11px square swatch cells");
     }
 
     /// Clicking a swatch while characters are selected recolours them, not just the foreground.

@@ -56,7 +56,8 @@ pub(crate) fn picker_menu_popup(ui: &mut egui::Ui, label: &str, anchor_offset: e
 /// Render the shared display controls without owning section boundaries; the composer owns them.
 fn display_mode_items(ui: &mut egui::Ui, st: &mut PresetUi, panel: &str) {
     let selected = st.display_mode(panel);
-    for mode in PickerDisplayMode::ALL {
+    let modes = PickerDisplayMode::ALL.into_iter().chain((panel == "swatches").then_some(PickerDisplayMode::TinyThumbnail));
+    for mode in modes {
         let label = match mode {
             PickerDisplayMode::TextOnly => tl!("Text Only"),
             PickerDisplayMode::TinyThumbnail => tl!("Tiny Thumbnail"),

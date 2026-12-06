@@ -23,7 +23,7 @@ pub(crate) enum PickerDisplayMode {
 }
 
 impl PickerDisplayMode {
-    pub(crate) const ALL: [Self; 6] = [Self::TextOnly, Self::TinyThumbnail, Self::SmallThumbnail, Self::LargeThumbnail, Self::SmallList, Self::LargeList];
+    pub(crate) const ALL: [Self; 5] = [Self::TextOnly, Self::SmallThumbnail, Self::LargeThumbnail, Self::SmallList, Self::LargeList];
 
     pub(crate) fn uses_list_layout(self) -> bool {
         matches!(self, Self::TextOnly | Self::SmallList | Self::LargeList)
@@ -1426,7 +1426,8 @@ mod tests {
     fn shared_picker_display_modes_use_the_exact_outer_dimensions_and_widths() {
         use super::PickerDisplayMode as Mode;
 
-        assert_eq!(Mode::ALL.len(), 6);
+        assert_eq!(Mode::ALL.len(), 5);
+        assert!(!Mode::ALL.contains(&Mode::TinyThumbnail), "Tiny Thumbnail is a Swatches-only mode");
         assert_eq!(Mode::TextOnly.item_height(), 20.0);
         assert_eq!(Mode::SmallThumbnail.item_height(), 32.0);
         assert_eq!(Mode::TinyThumbnail.item_height(), 24.0);

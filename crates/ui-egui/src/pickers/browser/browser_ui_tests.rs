@@ -145,7 +145,6 @@ fn all_display_modes_allocate_the_exact_requested_card_height() {
     for (mode, expected_height) in
         [
             (Mode::TextOnly, 20.0),
-            (Mode::TinyThumbnail, 24.0),
             (Mode::SmallThumbnail, 32.0),
             (Mode::LargeThumbnail, 64.0),
             (Mode::SmallList, 20.0),
