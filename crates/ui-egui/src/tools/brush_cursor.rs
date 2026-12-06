@@ -144,6 +144,10 @@ const DARK_RING_LUMA: f32 = 102.1 / 255.0;
 /// document pixels: a 10 px light square centred under the pointer on black is too small to turn the ring black, a
 /// 60 px one is not.
 const BACKDROP_REACH: f32 = 32.0;
+/// How soon a pass looks again for the answer of a read still running, in seconds. The canvas is a memoized view: a
+/// repaint the worker thread asks for replays its last run, so the run that takes the answer is asked for from inside
+/// the canvas while a read runs.
+const READ_POLL_SECONDS: f64 = 0.03;
 
 /// What the last [`ring_tone`] read: the document, its revision, the hotspot's pixel, the reach in document pixels and
 /// the luma transparency shows.
@@ -212,8 +216,8 @@ fn read_tone(doc: &photocraft_doc::Document, shown: photocraft_geom::Rect, side:
 /// (`stroking`: the tool's own stroke state, which is out of the app while the tool runs) keeps the look it started
 /// with. The answer is kept until the pointer reaches another pixel or the document changes,
 /// so a move within one pixel composites nothing. The composite runs on a worker thread (a layer with effects can
-/// take seconds to build its maps after each stroke): until it arrives the ring keeps the look it had, and the
-/// arrival repaints.
+/// take seconds to build its maps after each stroke): until it arrives the ring keeps the look it had, and the canvas
+/// runs again every [`READ_POLL_SECONDS`] to take it.
 pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking: bool) -> RingTone {
     // A finished read is taken first, whichever pixel it was for: it is the newest answer there is.
     let done = app
@@ -252,8 +256,9 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     {
         return tone;
     }
-    // One read at a time: the look stays as it was until the running one arrives, which repaints.
+    // One read at a time: the look stays as it was until the running one arrives.
     if app.ring_backdrop.pending.is_some() {
+        craft::ui::runtime::frame::request_repaint_after(app.ctx(), READ_POLL_SECONDS);
         return held;
     }
     let side = i64::from(reach) * 2 + 1;
@@ -274,11 +279,9 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
     let doc = st.doc.clone();
     let result = std::sync::Arc::new(std::sync::Mutex::new(None));
     let shared = result.clone();
-    let repaint = app.ctx().clone();
     let started = std::thread::Builder::new().name("brush-ring-backdrop".into()).spawn(move || {
         let tone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_tone(&doc, shown, side, clear))).unwrap_or(RingTone::Light);
         *shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tone);
-        repaint.request_repaint();
     });
     if started.is_err() {
         // No thread to read on (the web build): read here.
@@ -287,6 +290,7 @@ pub(crate) fn ring_tone(app: &mut PhotocraftApp, cx: &ToolContext<'_>, stroking:
         return tone;
     }
     app.ring_backdrop.pending = Some((key, result));
+    craft::ui::runtime::frame::request_repaint_after(app.ctx(), READ_POLL_SECONDS);
     held
 }
 
