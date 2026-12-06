@@ -22,7 +22,6 @@ use photocraft_compose::effects::{self, TextureCtx};
 use photocraft_doc::{Document, Effect, Layer, LayerContent, LayerId};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::PhotocraftApp;
@@ -154,14 +153,14 @@ fn compose(
     // content band by band, in parallel, as the compositor does tile by tile.
     let shown = rect(plan.shown);
     let width = shown.width() as usize;
+    let stationary = (!matches!(work.blend, BlendMode::Normal | BlendMode::PassThrough))
+        .then(|| scaled_backdrop_with_cache(preview, shown, plan.scale, backdrop_cache, preview_revision));
     let mut out = Buffer::transparent(shown);
     bands(&mut out.px, width * BAND_ROWS, |i, px| {
         let y0 = shown.y0.saturating_add((i * BAND_ROWS) as i32);
         let band = Rect::new(shown.x0, y0, shown.x1, y0.saturating_add((px.len() / width.max(1)) as i32));
-        let blended = !matches!(work.blend, BlendMode::Normal | BlendMode::PassThrough);
-        let mut over =
-            if !blended { Buffer::transparent(band) } else { scaled_backdrop_with_cache(preview, band, plan.scale, backdrop_cache, preview_revision) };
-        let backdrop = blended.then(|| over.clone());
+        let backdrop = stationary.as_ref().map(|source| crop(source, band));
+        let mut over = backdrop.clone().unwrap_or_else(|| Buffer::transparent(band));
         effects::composite_with_effects(work, &crop(&content, band), &mut over, &maps, bounds, &doc.patterns);
         if let Some(backdrop) = backdrop.as_ref() {
             for (result, backdrop) in over.px.iter_mut().zip(&backdrop.px) {
@@ -176,71 +175,63 @@ fn compose(
     Some(out)
 }
 
-/// Render the stationary document in document coordinates, then map it into the work-pixel
-/// coordinates used by the styled preview. Rendering `shown` directly would sample the wrong
-/// document pixels whenever the style budget lowers `plan.scale` below one.
-/// A small LRU-like tile cache shared by one open transform. It is deliberately bounded: moving
-/// the box can visit many tiles, but retaining a handful is enough to avoid re-rendering the
-/// stationary backdrop on every geometry update without growing with document size.
+/// The last stationary backdrop in work coordinates. A moving box reuses the overlap,
+/// even when its edges no longer fall on the same tile boundaries.
 #[derive(Default)]
 pub(crate) struct BackdropCache {
     revision: u64,
     scale: u64,
-    tiles: HashMap<Rect, Buffer>,
+    pixels: Option<Arc<Buffer>>,
 }
 
-fn scaled_backdrop_with_cache(doc: &Document, shown: Rect, scale: f64, cache: Option<&Arc<Mutex<BackdropCache>>>, revision: u64) -> Buffer {
-    const TILE_WIDTH: i32 = 128;
-    const TILE_HEIGHT: i32 = 64;
+fn scaled_backdrop_with_cache(doc: &Document, shown: Rect, scale: f64, cache: Option<&Arc<Mutex<BackdropCache>>>, revision: u64) -> Arc<Buffer> {
+    let mut cache = cache.map(|c| c.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let previous = cache.as_ref().filter(|c| c.revision == revision && c.scale == scale.to_bits()).and_then(|c| c.pixels.as_ref());
+    if let Some(previous) = previous.filter(|p| p.rect.contains_rect(&shown)) {
+        return Arc::clone(previous);
+    }
     let mut out = Buffer::transparent(shown);
-    let mut y = shown.y0;
-    while y < shown.y1 {
-        let y1 = y.saturating_add(TILE_HEIGHT).min(shown.y1);
-        let mut x = shown.x0;
-        while x < shown.x1 {
-            let tile = Rect::new(x, y, x.saturating_add(TILE_WIDTH).min(shown.x1), y1);
-            let part = if let Some(cache) = cache {
-                let mut cache = match cache.lock() {
-                    Ok(cache) => cache,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                let scale_key = scale.to_bits();
-                if cache.revision != revision || cache.scale != scale_key {
-                    cache.revision = revision;
-                    cache.scale = scale_key;
-                    cache.tiles.clear();
-                }
-                if let Some(part) = cache.tiles.get(&tile) {
-                    part.clone()
-                } else {
-                    let part = scaled_backdrop_tile(doc, tile, scale);
-                    if cache.tiles.len() >= 32
-                        && let Some(key) = cache.tiles.keys().next().copied()
-                    {
-                        cache.tiles.remove(&key);
-                    }
-                    cache.tiles.insert(tile, part.clone());
-                    part
-                }
-            } else {
-                scaled_backdrop_tile(doc, tile, scale)
-            };
-            copy_into(&mut out, &part);
-            x = tile.x1;
+    if let Some((previous, overlap)) = previous.map(|p| (p, p.rect.intersect(&shown))).filter(|(_, r)| !r.is_empty()) {
+        copy_into(&mut out, previous);
+        for area in [
+            Rect::new(shown.x0, shown.y0, shown.x1, overlap.y0),
+            Rect::new(shown.x0, overlap.y1, shown.x1, shown.y1),
+            Rect::new(shown.x0, overlap.y0, overlap.x0, overlap.y1),
+            Rect::new(overlap.x1, overlap.y0, shown.x1, overlap.y1),
+        ] {
+            render_backdrop_area(doc, area, scale, &mut out);
+        }
+    } else {
+        render_backdrop_area(doc, shown, scale, &mut out);
+    }
+    let pixels = Arc::new(out);
+    if let Some(cache) = cache.as_mut() {
+        **cache = BackdropCache { revision, scale: scale.to_bits(), pixels: Some(Arc::clone(&pixels)) };
+    }
+    pixels
+}
+
+fn render_backdrop_area(doc: &Document, area: Rect, scale: f64, out: &mut Buffer) {
+    // Limit each render in source pixels. At very small scales a single work pixel needs
+    // only its four bilinear neighbours, however distant the next sample is.
+    let step = ((256.0 * scale).floor() as i32).clamp(1, 256);
+    let mut y = area.y0;
+    while y < area.y1 {
+        let y1 = y.saturating_add(step).min(area.y1);
+        let mut x = area.x0;
+        while x < area.x1 {
+            let x1 = x.saturating_add(step).min(area.x1);
+            copy_into(out, &scaled_backdrop_tile(doc, Rect::new(x, y, x1, y1), scale));
+            x = x1;
         }
         y = y1;
     }
-    out
 }
 
 fn scaled_backdrop_tile(doc: &Document, shown: Rect, scale: f64) -> Buffer {
-    let scale = scale.max(f64::EPSILON);
-    let source_rect = Rect::new(
-        (f64::from(shown.x0) / scale).floor() as i32,
-        (f64::from(shown.y0) / scale).floor() as i32,
-        (f64::from(shown.x1) / scale).ceil() as i32,
-        (f64::from(shown.y1) / scale).ceil() as i32,
-    );
+    let sample_start = |p: i32| ((f64::from(p) + 0.5) / scale - 0.5).floor() as i32;
+    let source_rect =
+        Rect::new(sample_start(shown.x0), sample_start(shown.y0), sample_start(shown.x1 - 1).saturating_add(2), sample_start(shown.y1 - 1).saturating_add(2));
     let source = photocraft_compose::render(doc, source_rect);
     let mut out = Buffer::transparent(shown);
     if source.rect.is_empty() {
@@ -494,6 +485,25 @@ mod tests {
         // Screen black over an opaque white backdrop contributes no overlay pixels: the canvas
         // already paints that backdrop underneath the styled texture.
         assert_eq!(at(&out, &plan, 100.0, 100.0).a(), 0);
+    }
+
+    #[test]
+    fn moving_the_box_reuses_the_stationary_backdrop_until_the_document_changes() {
+        let mut doc = doc();
+        let mut layer = Layer::raster("backdrop", PixelFormat::RGBA8);
+        layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 200, 200), &[1.0; 4]);
+        doc.layers.push(layer);
+        let cache = Arc::new(Mutex::new(BackdropCache::default()));
+        let first = scaled_backdrop_with_cache(&doc, Rect::new(0, 0, 12, 12), 0.5, Some(&cache), 1);
+        let inside = scaled_backdrop_with_cache(&doc, Rect::new(2, 2, 10, 10), 0.5, Some(&cache), 1);
+        assert!(Arc::ptr_eq(&first, &inside));
+        // An empty source exposes exactly which pixels the next call renders.
+        doc.layers.clear();
+        let moved = Rect::new(3, 4, 15, 16);
+        let partial = scaled_backdrop_with_cache(&doc, moved, 0.5, Some(&cache), 1);
+        assert!(partial.px.first().unwrap()[3] > partial.px.last().unwrap()[3]);
+        let refreshed = scaled_backdrop_with_cache(&doc, moved, 0.5, Some(&cache), 2);
+        assert!(refreshed.px.iter().all(|px| px[3] == 0.0));
     }
 
     #[test]
