@@ -313,8 +313,8 @@ async fn command_ids_in_tool_schemas_exist() {
 /// Anchored on the declaration, not on the doc comment that mentions it first, and checked against
 /// the declared array length so a mis-parse fails loudly instead of testing the wrong names.
 fn ui_set_fields() -> Vec<String> {
-    let src =
-        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui-egui/src/control/params.rs")).expect("ui-egui control/params.rs");
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    let src = std::fs::read_to_string(std::path::Path::new(&manifest_dir).join("../ui-egui/src/control/params.rs")).expect("ui-egui control/params.rs");
     let (_, rest) = src.split_once("UI_SET_FIELDS: [&str; ").expect("UI_SET_FIELDS is declared");
     let declared: usize = rest.split_once(']').expect("declared length").0.parse().expect("declared length");
     let body = rest.split_once('[').expect("field array").1.split_once("];").expect("terminated array").0;
