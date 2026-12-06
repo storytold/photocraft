@@ -1961,6 +1961,14 @@ impl Preferences {
         }
         // The pre-id single-theme preference inside the section object, applied after the rest of it.
         let mut value = value;
+        // Hover layer bounds › width behaves like the reference's field: a number outside 0.5-3 is
+        // held to the closest end instead of refused, and the row says so. Text that is no number
+        // still fails, which is how the field restores the last valid value.
+        if path == validate::HOVER_WIDTH
+            && let Some(typed) = value.as_f64().filter(|t| t.is_finite())
+        {
+            value = serde_json::json!(typed.clamp(validate::HOVER_WIDTH_RANGE.0, validate::HOVER_WIDTH_RANGE.1));
+        }
         let legacy_theme = if path == "interface" { value.as_object_mut().and_then(|interface| interface.remove("theme")) } else { None }
             .filter(|theme| self.interface.section_theme_changes(theme));
         check_value(path, &value)?;

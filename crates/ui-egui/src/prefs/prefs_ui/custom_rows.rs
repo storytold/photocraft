@@ -55,6 +55,9 @@ const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 const GRID_SUBDIVISIONS: &str = "guidesGridAndSlices.subdivisions";
+const HOVER_LINE: &str = "guidesGridAndSlices.hoverLineColor";
+const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
+const HOVER_PANEL: &str = "guidesGridAndSlices.hoverPanelColor";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -135,6 +138,9 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
+            HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
+            HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
+            HOVER_PANEL => hover_panel_row(ui, draft),
             _ => {}
         }
         false
@@ -455,6 +461,115 @@ fn grid_number(ui: &mut egui::Ui, label: &str, value: f64, (lo, hi): (f64, f64),
         ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
     }
     shown.edit.events.landed().cloned().flatten()
+}
+
+/// The colours the two Hover layer bounds dropdowns list. `artboard_guides` keeps its own copy
+/// private and adds Custom…, which Panel Color must not offer, so the list lives here too.
+const HOVER_COLORS: [(&str, &str); 9] = [
+    ("Light Blue", "#4a84ff"),
+    ("Light Red", "#ff4a4a"),
+    ("Green", "#4aff4a"),
+    ("Medium Blue", "#4a4aff"),
+    ("Yellow", "#ffff4a"),
+    ("Magenta", "#ff4aff"),
+    ("Cyan", "#4affff"),
+    ("Light Gray", "#e6e6e6"),
+    ("Black", "#000000"),
+];
+
+/// Hover layer bounds › width: the five values the reference's combo lists.
+pub(crate) const HOVER_WIDTH_PRESETS: [f64; 5] = [0.5, 0.75, 1.0, 2.0, 3.0];
+
+/// The colour choices of both Hover layer bounds dropdowns.
+pub(crate) fn hover_color_entries(with_custom: bool) -> Vec<Entry<Option<&'static str>>> {
+    let mut entries = Vec::new();
+    if with_custom {
+        entries.push(Entry::new(None, tl!("Custom…")));
+        entries.push(Entry::separator());
+    }
+    entries.extend(HOVER_COLORS.iter().map(|(label, hex)| Entry::new(Some(*hex), tl!(label))));
+    entries
+}
+
+/// Hover layer bounds › Line Color: the colour dropdown with Custom… and the current swatch.
+fn hover_line_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
+    let hex: String = draft.get(HOVER_LINE).unwrap_or_default();
+    let rgb = prefs::parse_hex(&hex);
+    let selected = HOVER_COLORS.iter().find(|(_, color)| prefs::parse_hex(color) == rgb).map(|(_, color)| *color);
+    Row::new().show(ui, |ui, _| {
+        let choice = Select::new(tl!("Line Color"), Bind::given(selected), &hover_color_entries(true)).id_salt(HOVER_LINE).show(ui).events.committed().cloned();
+        if let Some(Some(color)) = choice {
+            draft.set(HOVER_LINE, &color);
+        }
+        if let Some([r, g, b]) = rgb {
+            let swatch = Swatch::new(tl!("Line Color"), craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b))).picker(HOVER_LINE).show(ui);
+            let request = swatch.pick_color.or_else(|| {
+                (choice == Some(None)).then(|| ColorRequest::new(HOVER_LINE, craft::theme::Srgba::from(craft::theme::Rgba::rgb(0x4a, 0x84, 0xff))))
+            });
+            if let Some(request) = request {
+                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+            }
+        }
+    });
+}
+
+/// Hover layer bounds › Panel Color: the colour dropdown without Custom… and without a swatch.
+fn hover_panel_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let hex: String = draft.get(HOVER_PANEL).unwrap_or_default();
+    let rgb = prefs::parse_hex(&hex);
+    let selected = HOVER_COLORS.iter().find(|(_, color)| prefs::parse_hex(color) == rgb).map(|(_, color)| *color);
+    let entries = hover_color_entries(false);
+    let choice = Select::new(tl!("Panel Color"), Bind::given(selected), &entries).id_salt(HOVER_PANEL).show(ui).events.committed().cloned();
+    if let Some(Some(color)) = choice {
+        draft.set(HOVER_PANEL, &color);
+    }
+}
+
+/// One width end as the reference words it in the alert: "0.5000 Pixels".
+fn hover_width_end(lang: crate::i18n::Lang, units: &craft::ui::runtime::env::Units, n: f64) -> String {
+    format!("{} {}", units.number_ungrouped(n, 4..=4), crate::i18n::tr(lang, &choice_label("pixels")))
+}
+
+/// Hover layer bounds › width: the editable combo of the five measured values, held to 0.5-3 px. A
+/// typed number outside the range lands on the closest end and says so; text that is no number
+/// keeps the stored value and says that too.
+fn hover_width_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, lang: crate::i18n::Lang) {
+    let (lo, hi) = prefs::HOVER_WIDTH_RANGE;
+    let stored: f64 = draft.get(HOVER_WIDTH).unwrap_or_else(|| prefs::GuidesGridAndSlices::default().hover_line_width);
+    let env = Env::of(ui);
+    let units = env.units();
+    let presets: Vec<Entry<craft::ui::text::NumberPick>> =
+        HOVER_WIDTH_PRESETS.iter().map(|n| Entry::new(craft::ui::text::NumberPick::Number(*n), format!("{n} px"))).collect();
+    let shown = NumberField::new(tl!("width"), Bind::given(Some(stored)))
+        .range(lo..=hi)
+        .step(0.25)
+        .presets(&presets)
+        .codec(NumberCodec::new(units.reader(None), 2))
+        .unit(tl!("px"))
+        .show(ui);
+    if let Some(next) = shown.edit.events.landed().cloned().flatten() {
+        draft.set(HOVER_WIDTH, &next.clamp(lo, hi));
+    }
+    let ends = || (hover_width_end(lang, &units, lo), hover_width_end(lang, &units, hi));
+    if shown.out_of_range.is_some() {
+        let (low, high) = ends();
+        let message = env.words::<TextWords>().range_value.fill(&[("low", &low), ("high", &high)]);
+        ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
+    } else {
+        // Text that is no number ends with the field restoring the stored value, as the Angle field's
+        // alert does: the pass that leaves the field reports the end, not the pass that typed.
+        let id = shown.edit.response.id.with("hover_width_invalid_entry");
+        let was_unparsed = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+        ui.data_mut(|data| data.insert_temp(id, shown.edit.unparsed));
+        if (was_unparsed && shown.edit.text_lost_focus) || (shown.edit.unparsed && shown.edit.submitted) {
+            let (low, high) = ends();
+            let message = crate::i18n::fmt(
+                tl!("Invalid numeric entry. A number between {low} and {high} is required. Restored last valid value."),
+                &[("low", &low), ("high", &high)],
+            );
+            ui.data_mut(|data| data.insert_temp(range_alert_id(), RangeNotice { title: tl!("Preferences").into(), message, ..Default::default() }));
+        }
+    }
 }
 
 /// A checkbox enabling a 1–95 % field; off stores no value.

@@ -44,10 +44,6 @@ pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
     "plugIns.allowScriptsToConnect",
     "type.textEngine",
     "enhancedControls.scrubbySliderAcceleration",
-    // #18994: the width and the Panel Color tint are stored and validated, but nothing draws with
-    // them yet - the shared outline takes no host line width and the Layers row no host tint colour.
-    "guidesGridAndSlices.hoverLineWidth",
-    "guidesGridAndSlices.hoverPanelColor",
 ];
 
 /// Is the preference at `path` (`"section.key"`) hidden from the Preferences dialog?
@@ -64,6 +60,7 @@ pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
 
 /// Hover layer bounds › width: the px range the reference's field takes.
 pub const HOVER_WIDTH_RANGE: (f64, f64) = (0.5, 3.0);
+pub(super) const HOVER_WIDTH: &str = "guidesGridAndSlices.hoverLineWidth";
 
 /// Gridline Every bounds depend on the grid unit, independently of the ruler unit.
 pub fn gridline_range(unit: Unit) -> (f64, f64) {
