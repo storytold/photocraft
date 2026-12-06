@@ -39,6 +39,7 @@ fn print_one_copy_still_prints_one() {
 
 #[test]
 fn the_params_doc_names_the_range() {
+    let _ = crate::install();
     let specs = crate::commands::find("file.print").expect("file.print is registered");
     assert!(specs.params.contains(&format!("\"copies\":1..{MAX_COPIES}=1")), "{}", specs.params);
 }
