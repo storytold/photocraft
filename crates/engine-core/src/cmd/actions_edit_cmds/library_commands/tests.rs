@@ -75,6 +75,31 @@ fn any_later_edit_ends_the_library_undo() {
     assert!(s.execute("actions.undoLibrary", json!({})).is_err());
 }
 
+/// Reset (OK) leaves exactly the default library; Append adds the same library after the sets
+/// already there, and every default action has steps of its own.
+#[test]
+fn reset_restores_the_default_library_in_both_modes() {
+    let mut s = crate::session();
+    s.actions_mut().list.push(Action { set: Some("Mine".into()), ..Action::new("Mine", Vec::new()) }).unwrap();
+    let reply = s.execute("actions.reset", json!({"confirm":true,"mode":"replace"})).unwrap();
+    assert_eq!(reply["sets"].as_array().unwrap().len(), 6);
+    assert_eq!(s.actions().list.sets().len(), 6);
+    assert_eq!(s.actions().list.actions().len(), 36);
+    assert!(!names(&s).contains(&"Mine"), "OK replaces what was there");
+    assert!(s.actions().list.actions().iter().all(|action| !action.steps.is_empty() && action.set.is_some()));
+    let mut unique = names(&s);
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), 36, "action names are distinct");
+
+    s.execute("actions.clearAll", json!({"confirm":true})).unwrap();
+    s.actions_mut().list.push(Action { set: Some("Mine".into()), ..Action::new("Mine", Vec::new()) }).unwrap();
+    s.execute("actions.reset", json!({"confirm":true,"mode":"append"})).unwrap();
+    assert_eq!(s.actions().list.sets().len(), 1 + 6);
+    assert_eq!(s.actions().list.actions().len(), 1 + 36);
+    assert_eq!(s.actions().list.sets()[0], "Mine");
+}
+
 #[test]
 fn reset_appends_a_numbered_set_and_persists_it() {
     let store = MemBackend::default();
@@ -84,8 +109,12 @@ fn reset_appends_a_numbered_set_and_persists_it() {
     assert!(s.execute("actions.reset", json!({"confirm":true,"mode":"bad"})).is_err());
     assert_eq!(s.execute("actions.reset", json!({"confirm":true,"mode":"append"})).unwrap()["set"], "PhotoCraft Basics");
     assert_eq!(s.execute("actions.reset", json!({"confirm":true,"mode":"append"})).unwrap()["set"], "PhotoCraft Basics 2");
-    assert_eq!(s.actions().list.sets(), ["Existing", "PhotoCraft Basics", "PhotoCraft Basics 2"], "sets in the order they were made");
-    assert_eq!(names(&s), ["Invert Colors", "Desaturate", "Invert Colors 2", "Desaturate 2"]);
+    let sets = s.actions().list.sets();
+    assert_eq!(sets.len(), 1 + 2 * 6, "{sets:?}");
+    assert_eq!(&sets[..3], ["Existing", "PhotoCraft Basics", "Flips and Canvas"], "sets in the order they were made");
+    assert!(sets.contains(&"PhotoCraft Basics 2") && sets.contains(&"Looks 2"), "{sets:?}");
+    assert_eq!(names(&s).len(), 2 * 36);
+    assert_eq!(&names(&s)[..2], ["Invert Colors", "Desaturate"]);
     assert_eq!(s.actions().list.actions()[0].steps[0].command, "image.adjustments.invert");
     assert_eq!(s.actions().list.actions()[1].steps[0].command, "image.adjustments.desaturate");
     s.sync_preset_store();
@@ -94,7 +123,7 @@ fn reset_appends_a_numbered_set_and_persists_it() {
     assert_eq!(reopened.actions().list.actions(), s.actions().list.actions());
     assert_eq!(reopened.actions().list.sets(), s.actions().list.sets());
     s.execute("actions.reset", json!({"confirm":true,"mode":"replace"})).unwrap();
-    assert_eq!(s.actions().list.sets(), ["PhotoCraft Basics"]);
+    assert_eq!(s.actions().list.sets().len(), 6);
     s.execute("actions.undoLibrary", json!({})).unwrap();
     assert_eq!(s.actions().list.sets(), reopened.actions().list.sets());
     assert!(s.execute("actions.undoLibrary", json!({})).is_err());
@@ -236,8 +265,8 @@ fn pre_attachment_replacement_persists_without_reloading_disk_and_keeps_undo() {
             continue;
         }
 
-        assert_eq!(s.actions().list.sets(), ["PhotoCraft Basics"]);
-        assert_eq!(names(&s), ["Invert Colors", "Desaturate"]);
+        assert_eq!(s.actions().list.sets().len(), 6);
+        assert_eq!(names(&s).len(), 36);
         let mut reopened = crate::session();
         assert!(reopened.attach_preset_store(open(Box::new(store.clone()))).is_empty());
         assert_eq!(reopened.actions().list.actions(), s.actions().list.actions());
