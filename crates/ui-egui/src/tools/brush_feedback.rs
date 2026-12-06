@@ -65,16 +65,26 @@ fn show_clone_overlay(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: Option<Poi
 }
 
 /// The brush leash: the line from the brush end to the pointer's end, in the Brush Leash colour with
-/// no halo, while a stroke's live preview lags and Show Brush Leash While Smoothing is on.
+/// no halo, while a stroke's live preview lags and Show Brush Leash While Smoothing is on. In Pulled
+/// String Mode the brush end is ringed with the string's reach from the press on, leash or not, so
+/// a stroke that has not pulled the string taut yet still shows why it paints nothing (#21276).
 fn show_smoothing_string(ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rect) {
-    let cursors = &app.session.prefs().cursors;
-    if !cursors.show_brush_leash_while_smoothing {
-        return;
-    }
     let Some(idx) = app.session.active_index() else { return };
-    let Some((brush_end, pointer_end)) = crate::canvas::strokes::live_stroke(app, idx).and_then(|l| l.smoothing_string()) else { return };
+    let Some(live) = crate::canvas::strokes::live_stroke(app, idx) else { return };
+    let cursors = &app.session.prefs().cursors;
+    let leash = live.smoothing_string().filter(|_| cursors.show_brush_leash_while_smoothing);
+    let pulled = live.pulled_string();
+    let (brush_end, pointer_end) = match (leash, pulled) {
+        (Some(ends), _) => ends,
+        // No leash: a line of no length draws only the ring.
+        (None, Some((brush_end, _))) => (brush_end, brush_end),
+        (None, None) => return,
+    };
     let [r, g, b] = crate::color_picker_ui::parse_hex(&cursors.brush_leash_color).map_or([255, 74, 255], |c| c.map(|v| (v * 255.0).round() as u8));
-    StraightLinePreview::new(tl!("Brush Leash"), Point::new(brush_end[0], brush_end[1]), Point::new(pointer_end[0], pointer_end[1]))
-        .color(DataColor::new(egui::Color32::from_rgb(r, g, b)))
-        .show_at(ui, rect);
+    let mut line = StraightLinePreview::new(tl!("Brush Leash"), Point::new(brush_end[0], brush_end[1]), Point::new(pointer_end[0], pointer_end[1]))
+        .color(DataColor::new(egui::Color32::from_rgb(r, g, b)));
+    if let Some((_, reach)) = pulled {
+        line = line.ring(reach);
+    }
+    line.show_at(ui, rect);
 }
