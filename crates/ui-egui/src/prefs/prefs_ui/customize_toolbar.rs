@@ -203,7 +203,7 @@ pub(crate) struct CustomizeToolbarDialog {
     /// The plain letters that commands other than tools hold, with the command's name.
     taken: HashMap<char, String>,
     editor: Option<Editor>,
-    /// A refused letter's message, which the result pump shows as an alert over the dialog.
+    /// A refused letter's or preset file's message, which the result pump shows as an alert over the dialog.
     alert: Option<String>,
     ask: Option<PresetAsk>,
 }
@@ -974,7 +974,17 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let ask = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()).and_then(|dialog| dialog.ask.take());
     let asked = match ask {
         Some(PresetAsk::Save) => app.pick_save(PRESET_NAME, |app, path| save_preset(app, &path)),
-        Some(PresetAsk::Load) => app.pick_file_bytes_filtered(&["tbr"], |app, _name, bytes| load_preset(app, &bytes)),
+        // The file usually comes after this pump returns, when an error would only reach the status bar: a refused
+        // file waits as the dialog's alert instead.
+        Some(PresetAsk::Load) => app.pick_file_bytes_filtered(&["tbr"], |app, _name, bytes| {
+            load_preset(app, &bytes).or_else(|error| match app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()) {
+                Some(dialog) => {
+                    dialog.alert = Some(error);
+                    Ok(Value::Null)
+                }
+                None => Err(error),
+            })
+        }),
         None => Ok(Value::Null),
     };
     if let Err(error) = asked
@@ -1024,8 +1034,13 @@ pub(super) fn save_preset(app: &mut PhotocraftApp, path: &str) -> Result<Value, 
     let mut params = dialog.lists.params();
     params["apply"] = json!(false);
     params["savePreset"] = json!(true);
-    let letters: serde_json::Map<String, Value> =
-        Tool::ALL.into_iter().map(|tool| (tool.id().to_string(), json!(dialog.letters.get(&tool).map_or("", String::as_str)))).collect();
+    // A `.tbr` holds only the letters A-Z: a tool on another key (F2) is left out, so it is saved without a letter.
+    let letter = |tool| dialog.letters.get(&tool).map_or("", String::as_str);
+    let letters: serde_json::Map<String, Value> = Tool::ALL
+        .into_iter()
+        .filter(|&tool| matches!(letter(tool).as_bytes(), [] | [b'A'..=b'Z' | b'a'..=b'z']))
+        .map(|tool| (tool.id().to_string(), json!(letter(tool))))
+        .collect();
     params["letters"] = Value::Object(letters);
     let reply = app.run("edit.toolbar", params)?;
     let bytes = reply["preset"].as_str().and_then(photocraft_engine::paint::tile::b64_decode).ok_or("the toolbar command returned no preset")?;

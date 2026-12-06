@@ -1,11 +1,14 @@
 //! #14624: the Customize Toolbar dialog's Save Preset… and Load Preset…. A loaded `.tbr` fills both
 //! lists and the letters in the dialog only; Done keeps it with its letters and Show flags, Cancel
-//! drops it. A damaged file changes nothing. Save Preset… writes what the dialog shows, not what is
-//! stored. The file format itself is tested in the engine (`prefs/toolbar_presets_tests.rs`).
+//! drops it. A damaged file changes nothing and gives an alert. Save Preset… writes what the dialog
+//! shows, not what is stored. The file format itself is tested in the engine
+//! (`prefs/toolbar_presets_tests.rs`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use craft::host::{Picked, ScriptedFiles};
 use craft::ui::dialog::DialogId;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -13,9 +16,9 @@ use egui_kittest::kittest::Queryable;
 use photocraft_engine::paint::tile::b64_decode;
 use serde_json::json;
 
-use super::{CustomizeToolbarDialog, ToolLists, load_preset, save_preset};
-use crate::PhotocraftApp;
+use super::{CustomizeToolbarDialog, PresetAsk, ToolLists, load_preset, save_preset};
 use crate::state::Tool;
+use crate::{PhotocraftApp, Services};
 
 const MOVE: &str = "tools.select.move";
 
@@ -123,14 +126,52 @@ fn a_damaged_preset_changes_nothing_in_the_dialog() {
 }
 
 #[test]
-fn save_preset_writes_what_the_dialog_shows() {
+fn a_damaged_file_picked_with_load_preset_gives_an_alert() {
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services { files: Some(files.clone()), ..Default::default() });
+    let id = open(&mut app);
+    let before = lists(&app, id);
+    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().ask = Some(PresetAsk::Load);
+    let ctx = app.ctx().clone();
+    super::take(&mut app, &ctx);
+    // The file comes after the pump that asked for it, as from the system dialog.
+    files.answer(Picked::Contents(vec![("Broken.tbr".into(), vec![b'x'; 100])])).expect("the Open dialog is up");
+    app.poll_file_dialog();
+    super::take(&mut app, &ctx);
+    assert!(!crate::dialogs::alerts::alerts(&app).is_empty(), "the refused file gives an alert");
+    assert_eq!(lists(&app, id), before, "and the dialog stays as it was");
+}
+
+#[test]
+fn save_preset_leaves_out_a_tool_on_a_key_that_is_not_a_letter() {
     let mut app = app();
+    let written = capture_writes(&mut app);
+    app.run("edit.keyboardShortcuts", json!({"set": {"tools.select.zoom": "F2"}, "removeConflicts": false})).unwrap();
+    let id = open(&mut app);
+    app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap().set_letter(Tool::Move, "J").unwrap();
+    save_preset(&mut app, "My Tools.tbr").expect("a tool on F2 doesn't stop the save");
+
+    let (_, bytes) = written.borrow_mut().take().expect("the preset was written");
+    let mut fresh = photocraft_engine::Session::new();
+    let r = fresh.execute("edit.toolbar", json!({"loadPreset": {"data": photocraft_engine::paint::tile::b64_encode(&bytes)}})).unwrap();
+    assert_eq!(r["letters"]["Move"], "J", "the other tools' letters are saved");
+}
+
+/// Keeps the path and bytes of each file the app writes, the last one in the cell returned.
+fn capture_writes(app: &mut PhotocraftApp) -> Written {
     let written: Written = Rc::default();
     let sink = written.clone();
     app.services.write = Some(Box::new(move |path: &str, bytes: &[u8]| {
         *sink.borrow_mut() = Some((path.to_string(), bytes.to_vec()));
         Ok(())
     }));
+    written
+}
+
+#[test]
+fn save_preset_writes_what_the_dialog_shows() {
+    let mut app = app();
+    let written = capture_writes(&mut app);
     let id = open(&mut app);
     let shown = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(id).unwrap();
     shown.lists.clear_tools();
