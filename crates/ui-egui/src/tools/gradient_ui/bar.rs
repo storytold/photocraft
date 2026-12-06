@@ -54,12 +54,17 @@ fn blend_modes(behind_enabled: bool, on_mask: bool) -> Vec<Entry<Option<BlendMod
     })
 }
 
+/// Whether Behind can paint here: it paints under a layer's pixels, so it is greyed on a mask, channel, Quick Mask,
+/// Background, Lock All / locked transparent or image pixels, and a solid colour fill (#18633).
+fn behind_ok(app: &PhotocraftApp) -> bool {
+    crate::canvas::paint_target(app) == serde_json::json!("pixels")
+        && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind)
+        && crate::brush_mode_menu::gradient_behind_enabled(app)
+}
+
 /// The Classic gradient's Mode list for the current target.
 pub(crate) fn mode_entries(app: &PhotocraftApp) -> Vec<Entry<Option<BlendMode>>> {
-    // Behind paints under a layer's pixels: greyed on a mask, a channel or Quick Mask, as the engine refuses it there.
-    let target = crate::canvas::paint_target(app);
-    let pixels = target == serde_json::json!("pixels");
-    blend_modes(pixels && crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), target == serde_json::json!("mask"))
+    blend_modes(behind_ok(app), crate::canvas::paint_target(app) == serde_json::json!("mask"))
 }
 
 /// `add` captioned `label` as a field of the bar.
@@ -80,7 +85,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let styles: Vec<Entry<GradientStyle>> = GradientStyle::ALL.iter().map(|style| Entry::new(*style, style.label(&words)).icon(style.icon())).collect();
     let modes = [Entry::new(false, tl!("Gradient").to_owned()), Entry::new(true, tl!("Classic gradient").to_owned())];
     let target = crate::canvas::paint_target(app);
-    let pixels = target.as_str() == Some("pixels");
+    let behind_ok = behind_ok(app);
     // A hidden Gradient Fill still has a targetable mask, but keeps its Gradient-mode layout.
     let mask_controls = target.as_str() == Some("mask")
         && app.session.active().is_some_and(|st| {
@@ -115,7 +120,7 @@ pub(crate) fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let fill_opacity = app.ui.tool_options.fill_opacity;
             {
                 let o = &app.ui.tool_options;
-                let shown = if o.gradient_behind && pixels { None } else { Some(o.gradient_blend_mode) };
+                let shown = if o.gradient_behind && behind_ok { None } else { Some(o.gradient_blend_mode) };
                 let mut mode = shown;
                 labelled(ui, tl!("Mode"), |ui| {
                     Select::new(tl!("Blend Mode").to_owned(), Bind::bound(&mut mode), &blends).show(ui);
