@@ -29,9 +29,9 @@ pub use color_panel::ColorPanelState;
 pub use panel_state::{CurvesEditorState, PointCurveDrag, PointCurveState};
 pub use text_edit::{TextEdit, TypeInsertionStyle, TypeTransform};
 pub use tool::Tool;
-pub use tool_options::{ObjectFinderMode, SampleAllLayers, ToolOptions};
+pub use tool_options::{ObjectFinderMode, SampleAllLayers, SelectionOverlayColor, ToolOptions};
 use tool_options::{default_brush_tool, yes};
-pub use transform::{CamTransform, ContentAwareOptions, Extras, FreeTransform, MadeLayer, SessionWarp};
+pub use transform::{CamTransform, ContentAwareOptions, DocMap, Extras, FreeTransform, MadeLayer, Placed, SessionWarp, placed_state};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Panels {
@@ -67,6 +67,12 @@ pub enum TaskBarContext {
     Frame { doc: u64, layer: u64 },
     /// A shape layer's bar for that layer.
     Shape { doc: u64, layer: u64 },
+    /// The Type tool's bar for one text layer being edited.
+    Text { doc: u64, layer: u64 },
+    /// The image layer Quick Actions bar for one pixel layer or smart object.
+    Image { doc: u64, layer: u64 },
+    /// The Adjustment Brush's bar for one document (#17621).
+    AdjustmentBrush { doc: u64 },
 }
 
 /// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
@@ -203,9 +209,28 @@ pub struct DocWindow {
     pub position: Option<[f32; 2]>,
 }
 
+/// The Snap master is shared by every window of an open document. The last
+/// actual toggle supplies the initial value when no document is active.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DocumentSnap {
+    pub(crate) active: Option<DocId>,
+    pub(crate) generation: u64,
+    pub(crate) values: HashMap<DocId, bool>,
+    pub(crate) last_toggle: bool,
+}
+
+impl Default for DocumentSnap {
+    fn default() -> Self {
+        Self { active: None, generation: 0, values: HashMap::new(), last_toggle: Extras::default().snap }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
     pub tool: Tool,
+    /// Session-only Import Data Set settings and the current opening.
+    #[serde(skip)]
+    pub import_data_set_dialog: crate::import_data_set_dialog::State,
     /// The tools used so far, most recent first and each one once. The first tool of a shortcut
     /// group (the tools sharing a key, [`Tool::key`]) is the one its key brings back, and the first
     /// tool of a toolbar slot is the one the slot shows, as in Photoshop (#2608, #3569). One list
@@ -232,6 +257,10 @@ pub struct UiState {
     /// Read by automation while a session edits that box; never written to settings.
     #[serde(skip)]
     pub type_box_overflow: bool,
+    /// Enter with the Selection Brush and no stroke (#20341): the options bar's Opacity field takes
+    /// the keyboard, its value selected, the next time the bar shows. Never saved.
+    #[serde(skip)]
+    pub focus_selection_brush_opacity: bool,
     /// Font for subsequent typing at this caret, separate from existing character runs.
     #[serde(default)]
     pub type_insertion_style: Option<TypeInsertionStyle>,
@@ -395,6 +424,8 @@ pub struct UiState {
     /// View extras: rulers (⌘R), grid (⌘'), guides (⌘;), snapping (⇧⌘;), locked guides (⌥⌘;).
     #[serde(default)]
     pub extras: Extras,
+    #[serde(skip)]
+    pub(crate) document_snap: DocumentSnap,
     /// View / Window / Type preferences: screen mode, Extras, Show and Snap To, flip, arrangement.
     #[serde(default)]
     pub view: crate::view_cmds::ViewOptions,
@@ -449,9 +480,6 @@ pub struct UiState {
     /// The History row to scroll into view on the next pass (`history::reveal`).
     #[serde(skip)]
     pub history_reveal: Option<craft::ui::patterns::panels::HistoryKey>,
-    /// The toolbar's Edit Toolbar drawer is open.
-    #[serde(skip)]
-    pub toolbar_drawer: bool,
     /// The Properties panel's Transform link: W and H change together. On at start; not saved.
     #[serde(skip, default = "yes")]
     pub properties_linked: bool,
@@ -514,12 +542,14 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             tool: Tool::Move,
+            import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
             spring: None,
             recent_files: Default::default(),
             recent_fonts: Vec::new(),
             text_edit: None,
             type_box_overflow: false,
+            focus_selection_brush_opacity: false,
             type_insertion_style: None,
             text_edit_return_tool: None,
             type_transform: None,
@@ -543,6 +573,7 @@ impl Default for UiState {
             clone_offset: None,
             pattern_stamp_phase: None,
             extras: Extras::default(),
+            document_snap: Default::default(),
             view: Default::default(),
             actions: Default::default(),
             layer_comp_selected: None,
@@ -587,7 +618,6 @@ impl Default for UiState {
             histogram: ScopePanelState::default(),
             history_snapshot: None,
             history_reveal: None,
-            toolbar_drawer: false,
             properties_linked: true,
             brush_section: 0,
             brush_curves_open: BTreeSet::new(),
@@ -676,7 +706,7 @@ mod tests {
         assert!(!Tool::RedEye.is_brushlike());
         assert_eq!(Tool::from_name("patternStamp"), Some(Tool::PatternStamp));
         assert_eq!(Tool::from_name("Pattern Stamp Tool"), Some(Tool::PatternStamp));
-        assert_eq!(Tool::ALL.len(), 70);
+        assert_eq!(Tool::ALL.len(), 71);
     }
 
     fn vector_tool_names_parse() {

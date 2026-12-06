@@ -933,6 +933,19 @@ pub fn warp_mesh_gray(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), 
 /// [`warp_mesh_gray`] with folds stacked as `fold` says: a layer's mask and its selection follow
 /// the layer's pixels, the part on top of a fold included.
 pub fn warp_mesh_gray_with(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp) -> Surface {
+    gray_mesh(s, f, fold, interp, &Interrupt::NONE)
+}
+
+/// [`warp_mesh_gray_with`], reporting progress per destination tile to `ctl`; `None` once it is
+/// cancelled.
+pub fn warp_mesh_gray_ctl(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Option<Surface> {
+    let out = gray_mesh(s, f, fold, interp, ctl);
+    (!ctl.cancelled()).then_some(out)
+}
+
+/// The mask warp behind [`warp_mesh_gray_with`] and [`warp_mesh_gray_ctl`]; stops after the mesh,
+/// unflattened, once `ctl` is cancelled.
+fn gray_mesh(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync), fold: Fold, interp: Interp, ctl: &Interrupt) -> Surface {
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
     let fmt = s.format();
     let src = s.content_bounds();
@@ -944,7 +957,10 @@ pub fn warp_mesh_gray_with(s: &Surface, f: &(dyn Fn(f64, f64) -> (f64, f64) + Sy
     let mut tmp = Surface::new(with_alpha);
     let v = s.read_region(src);
     tmp.write_region(src, &v.iter().flat_map(|g| [*g, 1.0]).collect::<Vec<f32>>());
-    let w = mesh(&tmp, src, f, fold, interp, &Interrupt::NONE);
+    let w = mesh(&tmp, src, f, fold, interp, ctl);
+    if ctl.cancelled() {
+        return out;
+    }
     // Clear the old region and write the warped one separately, as `warp_gray` does: one dense
     // `src ∪ warped` buffer grows with the square of how far a mesh moves the content (#995).
     // `Surface` is tile-sparse, so a distant region costs only its own tiles.
@@ -966,6 +982,18 @@ mod smooth_kernel_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cancelled `ctl` stops a mask warp: no result, rather than a full warp to throw away.
+    #[test]
+    fn a_cancelled_gray_mesh_warp_returns_nothing() {
+        let mut m = Surface::with_default(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), &[0.0]);
+        m.write_region(Rect::new(0, 0, 8, 8), &[1.0; 64]);
+        let shift = |x: f64, y: f64| (x + 3.0, y);
+        let (yes, no, progress) = (|| true, || false, |_: f32| {});
+        assert!(warp_mesh_gray_ctl(&m, &shift, Fold::Rows, Interp::Bilinear, &Interrupt::new(&yes, &progress)).is_none());
+        let done = warp_mesh_gray_ctl(&m, &shift, Fold::Rows, Interp::Bilinear, &Interrupt::new(&no, &progress)).expect("not cancelled");
+        assert_eq!(done.read_region(done.content_bounds()), warp_mesh_gray(&m, &shift, Interp::Bilinear).read_region(done.content_bounds()));
+    }
 
     /// Edit › Transform › Warp folding the picture over itself (#8927): the layers stack as the
     /// preview draws them, the part dragged furthest on top, and composite, so a transparent part on top
@@ -1318,25 +1346,36 @@ mod tests {
     /// another folded tile (it would wait on itself, and every tile after it for ever): a warp
     /// that folds some of its tiles, with a mesh big enough to be worth sorting on several
     /// threads, finishes every time.
+    ///
+    /// A stall is one warp that never ends, so the time limit is per warp: it does not depend on
+    /// how many warps run or how loaded the machine is.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_fold_never_stalls_the_thread_pool() {
+        const WARPS: usize = 12;
         let mut src = Surface::new(PixelFormat::RGBA8);
         src.fill_rect(Rect::new(0, 0, 64, 64), &[1.0, 0.0, 0.0, 1.0]);
         let r = Rect::new(0, 0, 2048, 2048);
         // The left quarter folded over the next: a quarter of the tiles hold two layers.
         let fold = |x: f64, y: f64| (if x < 512.0 { 1024.0 - x } else { x }, y);
         let (tx, rx) = std::sync::mpsc::channel();
+        let pools = [8, 16];
         // Pools of its own, so a stall can't take the other tests' pool with it.
         std::thread::spawn(move || {
-            for threads in [8, 16] {
+            for threads in pools {
                 let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else { return };
-                for _ in 0..12 {
+                for _ in 0..WARPS {
                     pool.install(|| warp_mesh_surface_with(&src, r, &fold, Fold::IN_PLACE, Interp::Nearest, &Interrupt::NONE));
+                    let _ = tx.send(());
                 }
             }
-            let _ = tx.send(());
         });
-        assert!(rx.recv_timeout(std::time::Duration::from_secs(120)).is_ok(), "the warp never finished");
+        for n in 0..pools.len() * WARPS {
+            match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+                Ok(()) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("warp {n} stalled"),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the warp thread ended before warp {n}"),
+            }
+        }
     }
 }

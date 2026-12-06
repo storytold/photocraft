@@ -32,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         cmd!("select.inverse", "Inverse", ["Select"], Some("Cmd+Shift+I"), "{}", has_selection, |s, _| {
-            s.edit("Inverse", |doc, _| {
+            s.edit("Select Inverse", |doc, _| {
                 let old = doc.selection.take().unwrap_or_else(|| Surface::new(photocraft_color::PixelFormat::GRAY8));
                 doc.selection = Some(photocraft_algo::selection::inverse_surface(&old, doc.bounds()));
                 Ok(())
@@ -113,8 +113,50 @@ pub fn specs() -> Vec<CommandSpec> {
                     doc.selection = has_on_canvas_pixels.then_some(combined);
                     Ok(())
                 })?;
-                Ok(Value::Null)
+                if ellipse && s.active().is_some_and(|st| st.doc.selection.as_ref().is_some_and(|mask| no_pixels_above_half(mask, st.doc.bounds()))) {
+                    Ok(serde_json::json!({"noPixelsAbove50Percent": true}))
+                } else {
+                    Ok(Value::Null)
+                }
             }
         ),
     ]
 }
+
+/// The final selection is nonempty but has no GRAY8 level at least 128 (#18107).
+/// Called once after a marquee command, never while painting its preview. Selections produced
+/// here are GRAY8 regardless of document depth; other mask formats keep their existing behavior.
+fn no_pixels_above_half(mask: &Surface, canvas: Rect) -> bool {
+    if mask.format() != photocraft_color::PixelFormat::GRAY8 || canvas.is_empty() {
+        return false;
+    }
+    let default = mask.default_bytes().first().copied().unwrap_or(0);
+    let has_missing_tiles = default > 0 && (mask.tiles().filter(|(coord, _)| !coord.rect().intersect(&canvas).is_empty()).count() as u64) < canvas.tile_count();
+    if has_missing_tiles && default >= 128 {
+        return false;
+    }
+    let mut nonempty = has_missing_tiles;
+    for (coord, tile) in mask.tiles() {
+        let bounds = coord.rect();
+        let overlap = bounds.intersect(&canvas);
+        if overlap.is_empty() {
+            continue;
+        }
+        let (x0, x1) = ((overlap.x0 - bounds.x0) as usize, (overlap.x1 - bounds.x0) as usize);
+        let bytes = tile.bytes();
+        for y in overlap.y0 - bounds.y0..overlap.y1 - bounds.y0 {
+            let row = y as usize * TILE_SIZE as usize;
+            if let Some(values) = bytes.get(row + x0..row + x1) {
+                if values.iter().any(|&value| value >= 128) {
+                    return false;
+                }
+                nonempty |= values.iter().any(|&value| value > 0);
+            }
+        }
+    }
+    nonempty
+}
+
+#[cfg(test)]
+#[path = "../../../select_inverse_history_name_tests.rs"]
+mod select_inverse_history_name_tests;

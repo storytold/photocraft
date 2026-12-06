@@ -33,7 +33,7 @@ fn size_step(size: f32, up: bool) -> f32 {
 
 /// ⇧[ / ⇧]: to the largest quarter (0, 25, 50, 75, 100 %) below the hardness, or the smallest one
 /// above it (#17694). A hardness within a hair of a quarter counts as that quarter.
-fn hardness_step(hardness: f32, up: bool) -> f32 {
+pub fn hardness_step(hardness: f32, up: bool) -> f32 {
     let quarters = hardness * 4.0;
     let quarters = if (quarters - quarters.round()).abs() < 1e-3 { quarters.round() } else { quarters };
     let next = if up { quarters.floor() + 1.0 } else { quarters.ceil() - 1.0 };
@@ -105,9 +105,9 @@ enum Step {
     Last,
 }
 
-/// `,` / `.` / ⇧, / ⇧.: pick the previous, next, first or last brush preset (wrapping around), as
-/// a click in the Brushes panel would (`tools.setBrush` with the preset). With no preset picked
-/// yet, Previous and Next leave the brush unchanged; First and Last still pick their endpoint.
+/// Pick the previous, next, first or last preset as a click in the Brushes panel would.
+/// Previous and Next stop at the first and last preset (#17633) and leave an unselected
+/// brush unchanged. First and Last still select their respective endpoints.
 fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
     if s.tools.current_preset.is_none() && matches!(step, Step::Previous | Step::Next) {
         return Ok(json!({ "unchanged": true }));
@@ -121,8 +121,9 @@ fn step_preset(s: &mut Session, step: Step) -> Result<Value> {
     let k = match (step, at) {
         (Step::First, _) | (Step::Next, None) => 0,
         (Step::Last, _) | (Step::Previous, None) => n - 1,
-        (Step::Next, Some(k)) => (k + 1) % n,
-        (Step::Previous, Some(k)) => (k + n - 1) % n,
+        (Step::Next, Some(k)) if k + 1 < n => k + 1,
+        (Step::Previous, Some(k)) if k > 0 => k - 1,
+        (Step::Next | Step::Previous, Some(_)) => return Ok(json!({ "preset": s.tools.current_preset.clone(), "unchanged": true })),
     };
     let name = order.get(k).and_then(|&i| s.tools.presets.get(i)).map(|p| p.name.clone()).ok_or_else(|| EngineError::Other("no such brush preset".into()))?;
     crate::brush_cmds::set_brush(s, &json!({ "preset": name }))?;
@@ -192,6 +193,10 @@ mod bracket_steps_tests;
 #[cfg(test)]
 #[path = "brush_hardness_keys_sampled_tests.rs"]
 mod brush_hardness_keys_sampled_tests;
+
+#[cfg(test)]
+#[path = "brush_preset_keys_wrap_tests.rs"]
+mod brush_preset_keys_wrap_tests;
 
 #[cfg(test)]
 #[path = "brush_key_cmds/hardness_snap_tests.rs"]
@@ -283,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn previous_and_next_brush_walk_the_presets_and_wrap() {
+    fn previous_and_next_brush_walk_the_presets() {
         let mut s = crate::session();
         *s.tools.presets = std::sync::Arc::new(vec![preset("One", "", &[], 11.0), preset("Two", "", &[], 22.0), preset("Three", "", &[], 33.0)]);
         s.tools.current_preset = None;
@@ -294,10 +299,6 @@ mod tests {
         assert_eq!(picked(&s), ("Two".into(), 22.0));
         s.execute("tools.lastBrush", Value::Null).unwrap();
         assert_eq!(picked(&s), ("Three".into(), 33.0));
-        s.execute("tools.nextBrush", Value::Null).unwrap();
-        assert_eq!(picked(&s).0, "One", "wraps past the last");
-        s.execute("tools.previousBrush", Value::Null).unwrap();
-        assert_eq!(picked(&s).0, "Three", "wraps before the first");
         s.execute("tools.firstBrush", Value::Null).unwrap();
         assert_eq!(picked(&s).0, "One");
         let sc = |id: &str| crate::commands::find(id).and_then(|c| c.shortcut);
