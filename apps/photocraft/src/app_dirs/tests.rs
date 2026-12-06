@@ -562,3 +562,35 @@ fn a_copied_sidecar_is_shut_to_classes_a_folder_above_it_did_not_let_search() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The umask can only tighten: a group bit it takes from new files is not given back to a copy
+/// whose group matches. The umask is process-wide, so the copy runs in a child under `umask 077`.
+#[cfg(unix)]
+#[test]
+fn a_copied_sidecar_keeps_the_umask_on_group_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "PHOTOCRAFT_TEST_UMASK_CHILD";
+    const NAME: &str = "app_dirs::tests::a_copied_sidecar_keeps_the_umask_on_group_bits";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new("sh")
+            .args(["-c", "umask 077 && exec \"$0\" --exact \"$1\" --nocapture"])
+            .arg(std::env::current_exe().unwrap())
+            .arg(NAME)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+    let root = temp("copy-umask");
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    // Searchable by the group, so only the umask can keep the group out of the copy.
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let from = root.join("a.meta");
+    std::fs::write(&from, b"x").unwrap();
+    std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o640)).unwrap();
+    copy_file(&from, &root.join("copy")).unwrap();
+    assert_eq!(mode(&root.join("copy")), 0o600);
+    let _ = std::fs::remove_dir_all(&root);
+}

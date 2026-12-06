@@ -465,8 +465,16 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if mode & 0o070 != 0 && dst.metadata()?.gid() == gid {
+            // Only the group bits the umask lets a new file have: std can't read the umask (and
+            // unsafe is forbidden), so a throwaway file created with every bit shows them. If the
+            // probe fails, the group stays out.
+            let allowed = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o777))
+                .tempfile()
+                .and_then(|probe| probe.as_file().metadata())
+                .map_or(0, |m| m.mode());
             // The rest as `open` left it, under the umask.
-            dst.set_permissions(std::fs::Permissions::from_mode((dst.metadata()?.mode() & 0o777) | (mode & 0o070)))?;
+            dst.set_permissions(std::fs::Permissions::from_mode((dst.metadata()?.mode() & 0o777) | (mode & allowed & 0o070)))?;
         }
     }
     std::io::copy(&mut src, &mut dst)?;
