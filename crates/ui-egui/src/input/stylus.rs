@@ -153,6 +153,12 @@ pub struct Stylus {
     pub(crate) stroke: Vec<[f32; 3]>,
     /// Whether each drag point carried pen pressure, independent of its numeric value.
     pressure_present: Vec<bool>,
+    /// Whether each drag point carried a reported tilt (see `tilt_seen`).
+    tilt_present: Vec<bool>,
+    /// Whether the pen has reported any nonzero tilt so far. The runtime's pen reading has no
+    /// "tilt reported" marker and Windows Ink gives tilt 0,0, so a pen that never leans off 0,0
+    /// counts as one without tilt data and keeps Pen Tilt controls at their full value (#16714).
+    tilt_seen: bool,
     /// Time in milliseconds of each point of the current drag (parallel to its points), from the
     /// pointers' times. Speed spacing, airbrush build-up and smoothing catch-up use it.
     pub(crate) times: Vec<f64>,
@@ -180,6 +186,8 @@ impl Stylus {
             pen_contacts: PenContacts::default(),
             stroke: Vec::new(),
             pressure_present: Vec::new(),
+            tilt_present: Vec::new(),
+            tilt_seen: false,
             times: Vec::new(),
         }
     }
@@ -195,6 +203,7 @@ impl Stylus {
         self.pose = sample.map(PenSample::of_pointer);
         if let Some(p) = self.pose {
             self.peak = self.peak.max(p.pressure);
+            self.tilt_seen |= p.tilt_x != 0.0 || p.tilt_y != 0.0;
         }
     }
 
@@ -304,6 +313,7 @@ impl Stylus {
         self.peak = self.pose.map_or(0.0, |p| p.pressure);
         self.stroke.clear();
         self.pressure_present.clear();
+        self.tilt_present.clear();
         self.times.clear();
         self.record_point();
     }
@@ -312,6 +322,7 @@ impl Stylus {
     pub(crate) fn record_point(&mut self) {
         let sample = self.sample();
         self.pressure_present.push(sample.is_some());
+        self.tilt_present.push(sample.is_some() && self.tilt_seen);
         let s = sample.unwrap_or_default();
         self.stroke.push([s.tilt_x, s.tilt_y, s.rotation]);
         self.times.push(self.time_ms);
@@ -337,6 +348,7 @@ impl Stylus {
     pub(crate) fn stroke_point(&self, i: usize, p: &[f64; 3]) -> photocraft_paint::StrokePoint {
         let mut sp = photocraft_paint::StrokePoint::new(p[0], p[1], p[2] as f32);
         sp.pressure_present = self.pressure_present.get(i).or(self.pressure_present.last()).copied().unwrap_or(true);
+        sp.tilt_present = self.tilt_present.get(i).or(self.tilt_present.last()).copied().unwrap_or(sp.pressure_present && self.tilt_seen);
         let t = self.stroke.get(i).or(self.stroke.last()).copied().unwrap_or_default();
         (sp.tilt_x, sp.tilt_y, sp.rotation) = (t[0], t[1], t[2]);
         sp.time = self.point_ms(i) - self.point_ms(0);
@@ -356,6 +368,7 @@ impl Stylus {
             .enumerate()
             .map(|(i, p)| {
                 let mut v = vec![p[0], p[1], p[2]];
+                let point = self.stroke_point(i, p);
                 if has_pose || has_time {
                     let t = self.stroke.get(i).or(self.stroke.last()).copied().unwrap_or_default();
                     v.extend(t.map(f64::from));
@@ -363,14 +376,21 @@ impl Stylus {
                 if has_time {
                     v.push(self.point_ms(i) - t0);
                 }
-                if !self.stroke_point(i, p).pressure_present {
+                // The reader takes tilt as reported when the point has pen pressure or a nonzero
+                // tilt; a point that differs says so in the tenth value.
+                let implied = point.pressure_present || point.tilt_x != 0.0 || point.tilt_y != 0.0;
+                let tilt_marker = point.tilt_present != implied;
+                if !point.pressure_present || tilt_marker {
                     // Preserve the first eight legacy fields; the ninth records provenance.
                     if v.len() < 6 {
                         v.resize(6, 0.0);
                     }
                     v.resize(7, self.point_ms(i) - t0);
                     v.push(1.0);
-                    v.push(0.0);
+                    v.push(if point.pressure_present { 1.0 } else { 0.0 });
+                    if tilt_marker {
+                        v.push(if point.tilt_present { 1.0 } else { 0.0 });
+                    }
                 }
                 v
             })
