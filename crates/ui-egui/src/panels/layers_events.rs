@@ -747,10 +747,17 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
             }
             continue;
         }
-        if let Some(key) = p.get("coalesce").and_then(Value::as_str).and_then(|pending| crate::history_keys::layer_field(&app.session, pending)) {
+        let field = p
+            .get("coalesce")
+            .and_then(Value::as_str)
+            .and_then(|pending| crate::history_keys::layer_field(&app.session, pending, app.ui.layer_field_commit.as_ref()));
+        if let Some(key) = &field {
             p["coalesce"] = json!(key);
         }
-        let _ = app.run(&id, p);
+        let ran = app.run(&id, p).is_ok();
+        if let Some(key) = field {
+            app.ui.layer_field_commit = ran.then(|| app.session.active().map(|st| (key, st.revision))).flatten();
+        }
     }
 }
 
