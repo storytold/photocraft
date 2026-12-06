@@ -87,11 +87,17 @@ This refresh is an explicit base update; merge conflicts alone were not treated 
 to restart checks while waiting for maintainer review.
 
 During validation upstream merged [#21312](https://github.com/storytold/photocraft/pull/21312).
-The final refresh includes `6e72c64a87fe0fdb25a427615bc512bc5684abca`, still version 0.24.1,
+The first verified refresh includes `6e72c64a87fe0fdb25a427615bc512bc5684abca`, still version 0.24.1,
 including the accepted craft-libs `fa00c191` and egui `079906a4` pins, icon-atlas test adaptations,
 Artboard hand-over and crop-layer panel corrections. These upstream changes merge unchanged;
-this feature does not independently move dependency pins or alter CI. The resulting brush
+this feature does not independently move dependency pins or alter CI. That brush
 source is `7feabbc8ed20501eb20439926af77cd77e373d40`.
+
+The final refresh includes the subsequent upstream 0.24.2 release,
+`ab4c265ce33a025f7d626637372aa9e31ee3fff5`, including the accepted Delete/Fill,
+Brushes-panel ordering, export-type and Layers-menu changes. This merge was clean and required
+no additional brush implementation changes. The resulting application source is
+`f034e1224852c8dc3efebfe28bb6b4c70d34fed1`.
 
 - Painting commands now live in `crates/engine-paint`; live Mixer Brush and sequential retouch
   paths retain their explicit polyline generators there.
@@ -112,9 +118,21 @@ source is `7feabbc8ed20501eb20439926af77cd77e373d40`.
   unchanged. The sequential regression now checks the working-region budget's `Result`.
 
 The [monitor review](https://github.com/storytold/photocraft/pull/9587#discussion_r4497767688)
-was confirmed addressed and resolved by CodeRabbit on November 6. There were no new actionable
-review comments when checked on December 6. The older SonarCloud, CI and documentation runs
-expired while awaiting maintainer approval; that is not a completed analysis of the brush code.
+was confirmed addressed and resolved by CodeRabbit on November 6. A later December 6 review
+raised two comments about the same airbrush backlog defect
+([correctness](https://github.com/storytold/photocraft/pull/9587#discussion_r4818652861),
+[excessive work](https://github.com/storytold/photocraft/pull/9587#discussion_r4818652867)).
+Subdivision could turn a stalled timestamp interval into many small intervals that each evaded
+`PathWalker`'s existing catch-up limit. The new regression reproduced 3,018 dabs on a curved
+input versus 19 on the straight reference. Commit `533b1420921e755b07fbde27eb6f50dbd8b92703`
+leaves segments exceeding that airbrush limit unsplit, allowing the existing recovery guard
+to see the complete interval. Ordinary intervals still reconstruct; stationary intervals retain
+their existing accumulation and recovery. The regression passes after the fix and checks all
+three behaviors. This is the final application source, superseding the initial 0.24.2 build.
+
+The older SonarCloud, CI and documentation runs expired while awaiting maintainer approval;
+that is not a completed analysis of the brush code. New fork workflow runs require maintainer
+approval as well; this PR does not change the workflows to bypass it.
 
 Other open approaches were checked: [#6131](https://github.com/storytold/photocraft/pull/6131)
 fits curves before smoothing when Smoothing is enabled, and
@@ -125,6 +143,48 @@ keeps stateful sequential effects immediate. These are alternatives for maintain
 none is claimed merged or closed by this refresh.
 
 ## Validation and remaining work
+
+### Final December 6 verification — PhotoCraft 0.24.2
+
+Final application source: `533b1420921e755b07fbde27eb6f50dbd8b92703`, including the airbrush
+review fix, on upstream `ab4c265ce33a025f7d626637372aa9e31ee3fff5`. Checks ran locally on
+macOS arm64 with Rust 1.100 and the same verified 21-font craft-fonts input listed below.
+
+| Check | Final result |
+|---|---|
+| Paint | 374 passed, 1 ignored, including the new airbrush backlog regression |
+| Engine paint | 1,151 passed, 6 ignored, including the unchanged Selection Brush closing-edge test |
+| Tablet | 21 unit tests plus the native monitor lifecycle harness passed |
+| Interface library | 7,000 passed, 19 failed, 5 ignored; all 18 canvas stroke tests passed |
+| Baseline comparison | Every final failure matched the saved exact-upstream production executable in isolation: 18 fail on both; the perspective-crop menu-state test passes alone on both |
+| Causal canvas regression | Repeated on the final executable: passes with the fix, fails its original arc-pixel assertion on upstream production code |
+| Strict Clippy | All targets of all four affected packages and their dependencies passed with `-D warnings`, without allowances |
+| Adversarial commands | All eight ignored `panic_hunt` shards passed |
+| Architecture/routing | 30 crates, no layer violations; no direct panel-command mutations |
+| WebAssembly | 22 crates plus optional HEIF support passed |
+| Formatting and feature-diff whitespace | Passed |
+| Final native bundle | 0.24.2 arm64, HEIF and bundled fonts; signature, plist, system-library dependencies and ZIP integrity verified; startup, sparse-arc painting at 0% smoothing and clean quit passed |
+
+The selected native command has 8,547 distinct passing tests, including the native monitor
+harness; repeated isolated checks are not added to that total. Its exit status remains failing
+because of the 19 interface failures. The compiled interface integration binary was not executed
+because that command stopped at the failing interface library. No new test ignores, skipped
+assertions or lint allowances were introduced.
+
+The final comparison reuses the upstream executable built for the preceding 0.24.2 comparison
+(exact upstream production sources, retaining only this PR's canvas regression file), then runs
+every final failure and the curve assertion against both executables. The isolated results all
+match. The empty-layer-cache test, which failed in the earlier full-suite run, passes in this
+final full-suite run as well as both earlier isolated runs.
+
+The final local bundle and archive identify source `533b14209` and build date 2026-12-06.
+They use the same local release-profile overrides described below. The optional shortcut-import
+offer was declined in a disposable test profile; no external shortcut set was imported. The
+sparse-arc pixel reached alpha 254/255 after queued pointer events committed to the actual canvas.
+No new latency/throughput benchmark, manual side-by-side image or physical-tablet/Windows/Linux
+check is claimed for this refresh. The PR's comparison image remains dated November 6.
+
+### Earlier validation
 
 The original October 25 comparison used the same seven samples on a radius-140 px arc at 0%
 smoothing: maximum radial dab error fell from 4.7704 px to 0.1522 px. Three alternating release
@@ -175,7 +235,7 @@ full-size performance budgets are met. A fresh current-renderer arc/S-curve comp
 rendered and visually checked: the same sparse input follows curves with reconstruction and
 straight chords with the explicit polyline generator, both at 0% smoothing.
 
-Validation on the December 6 final base (`6e72c64a8`, integrated brush source
+Validation on the December 6 first verified 0.24.1 base (`6e72c64a8`, integrated brush source
 `7feabbc8e`), using Rust 1.100 and all 21 verified fonts from craft-fonts
 `cc9269cd8d8258785dac603fba3122e5d2556795`:
 
@@ -215,6 +275,35 @@ app's sparse arc reached alpha 254/255 at the tested pixel after queued pointer 
 the canvas. No new manual side-by-side image, latency benchmark, throughput benchmark or
 Windows/Linux/physical-tablet check was performed for this base. The PR's November 6 image and
 the earlier timing measurements remain historical evidence.
+
+The first 0.24.2 integration (`f034e1224`) passed 8,545 distinct native tests, including all
+18 canvas stroke tests; the interface library reported 6,999 passed, 20 failed and 5 ignored.
+Rebuilding exact upstream production code at `ab4c265ce` with only the canvas regression file
+retained again made that regression fail its arc-pixel assertion. Running all 20 interface
+failures individually on both versions produced the same 18 persistent failures; the
+perspective-crop menu-state and empty-layer-cache tests passed alone on both. The new
+empty-layer-cache failure was at its cache-reuse assertion, before its painting step.
+This comparison predates the narrow airbrush follow-up. The first 0.24.2 bundle also passed
+signature, bundle, ZIP and native startup/curve/quit checks; it is preserved with its source hash
+in the filename rather than presented as the final build.
+
+To repeat the affected-package checks with the pinned toolchain and a verified craft-fonts
+checkout supplied through `CRAFT_FONTS_DIR` (`CRAFT_FONTS_REQUIRED=1`):
+
+```sh
+cargo test --locked -p photocraft-paint -p photocraft-tablet -p photocraft-engine-paint -p photocraft-ui-egui --lib --tests
+cargo clippy --locked -p photocraft-paint -p photocraft-tablet -p photocraft-engine-paint -p photocraft-ui-egui --all-targets -- -D warnings
+cargo test --locked -p photocraft-engine --test panic_hunt -- --ignored
+cargo xtask layers
+cargo xtask panel-commands
+cargo xtask wasm
+cargo fmt --all --check
+```
+
+The baseline procedure keeps the same toolchain/fonts and canvas test file, replaces production
+Rust sources with the named upstream commit, rebuilds, and runs the unchanged arc assertion and
+each full-suite failure separately. Restore the integrated sources afterward. This separates
+persistent failures from full-suite-only failures without changing assertions or adding ignores.
 
 Current regression locations:
 

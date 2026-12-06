@@ -514,7 +514,7 @@ what an agent can't finish alone.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-06 | minor | G4: integrated the brush fix onto 0.24.1, retaining native monitor shared ownership and newer painting behavior; no readiness percentage or estimate changed. See [integration notes](brush-path-reconstruction.md). |
+| 2026-12-06 | minor | G4: integrated the brush fix onto 0.24.2, retaining native monitor shared ownership and newer painting behavior; no readiness percentage or estimate changed. See [integration notes](brush-path-reconstruction.md). |
 | 2026-11-06 | minor | G4: sparse brush curve fix reapplied on the current base; overlapping macOS monitors share restoration of the original coalescing setting. See [integration notes](brush-path-reconstruction.md); no readiness percentage or estimate changed. |
 | 2026-11-08 | minor | G9: Units & Rulers › Column Size takes effect as the Columns width unit of Image Size and Canvas Size (#6214); preferences that do nothing 10 → 8 of 199 |
 | 2026-10-27 | minor | G5: Warp mode edits Photoshop's Cylinder warp (#4112): the Warp menu lists it after the presets, five handles set its silhouettes, edges, ellipse depths and wrap as in the reference (Bend, H and V stay greyed), and a smart object's stored cylinder opens in Warp mode as a cylinder and commits back as one; no estimate changed |

@@ -126,7 +126,7 @@ Architecture, issue links and base-refresh notes: [sparse brush path reconstruct
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-06 | minor | Integrated sparse-curve reconstruction onto 0.24.1, preserving newer smoothing, pressure, sampled-tip anchors, streaming dabs and sequential-effect budgets; no readiness estimate changed. See [integration notes](brush-path-reconstruction.md). |
+| 2026-12-06 | minor | Integrated sparse-curve reconstruction onto 0.24.2, preserving newer smoothing, pressure, sampled-tip anchors, streaming dabs and sequential-effect budgets; no readiness estimate changed. See [integration notes](brush-path-reconstruction.md). |
 | 2026-11-06 | minor | Reapplied sparse curve reconstruction on the updated base; retained packed coverage keys and sequential live/replay paths. Shared macOS coalescing ownership restores the original setting after the final monitor drops in either order. [Integration notes](brush-path-reconstruction.md); no readiness estimate changed. |
 | 2026-11-06 | minor | Eraser end of the pen switches to the Eraser on Windows with Windows Ink on (#2285); row stays partial (X11, web); no estimate changed |
 | 2026-10-30 | minor | Art History Brush Opacity on the options bar, #10263; no estimate changed |
