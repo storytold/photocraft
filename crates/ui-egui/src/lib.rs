@@ -1206,6 +1206,8 @@ mod export_quality_tests;
 #[cfg(test)]
 mod select_and_mask_button_tests;
 #[cfg(test)]
+mod select_mask_wheel_zoom_tests;
+#[cfg(test)]
 mod wand_tolerance_field_tests;
 
 #[cfg(test)]
