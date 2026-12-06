@@ -115,6 +115,15 @@ impl AuthorizedWorkspace {
         })
     }
 
+    /// Where the file that a write to `path` replaces or creates is on disk: below the write
+    /// root, as that root was configured at launch. Nothing is read or written; the file need not
+    /// exist yet. `None` without a write root or when `path` is outside it.
+    pub fn write_location(&self, path: &str) -> Option<PathBuf> {
+        let root = self.write.as_ref()?;
+        let relative = scoped_path(path, root).ok()??;
+        Some(root.configured_path.join(relative))
+    }
+
     fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
         if self.read.is_empty() {
             return Err(AutomationError::BadRequest(format!("{DENIED}: read authority is absent")));

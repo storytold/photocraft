@@ -143,15 +143,22 @@ async fn headless_edit_render_save_roundtrip() {
     assert!(photocraft_codecs::decode(&std::fs::read(&png_path).unwrap()).is_ok());
     assert!(std::fs::metadata(&jpg_path).unwrap().len() > 100);
 
-    // Re-open the native file: identical layer tree.
+    // Re-open the native file: the open document is that file now, so this returns it (#19193). The layer tree is
+    // the one that was saved.
     let o = json_of(&call(&client, "doc_open", json!({"path": "agent.pcraft"})).await);
-    assert_eq!(o["index"], 1);
-    let doc2 = json_of(&call(&client, "doc_inspect", json!({"index": 1})).await);
+    assert_eq!((o["index"].as_u64(), o["alreadyOpen"].as_bool()), (Some(0), Some(true)));
+    let doc2 = json_of(&call(&client, "doc_inspect", json!({})).await);
+    assert_eq!(doc2["layers"].as_array().unwrap().len(), 2);
+
+    // Closing and opening it from disk still reads the native file, with the same layer tree.
+    json_of(&call(&client, "doc_close", json!({"index": 0})).await);
+    let o = json_of(&call(&client, "doc_open", json!({"path": "agent.pcraft"})).await);
+    assert_eq!(o["index"], 0);
+    assert_ne!(o["alreadyOpen"], true);
+    let doc2 = json_of(&call(&client, "doc_inspect", json!({"index": 0})).await);
     assert_eq!(doc2["layers"].as_array().unwrap().len(), 2);
     let sess = json_of(&call(&client, "session_list", json!({})).await);
-    assert_eq!(sess["documents"].as_array().unwrap().len(), 2);
-    json_of(&call(&client, "doc_close", json!({"index": 1})).await);
-    json_of(&call(&client, "doc_select", json!({"index": 0})).await);
+    assert_eq!(sess["documents"].as_array().unwrap().len(), 1);
     client.cancel().await.unwrap();
     cleanup(&dir);
 }
@@ -628,6 +635,59 @@ async fn open_png_and_inspect() {
     assert_eq!((o["width"].as_u64(), o["height"].as_u64()), (Some(8), Some(4)));
     let px = json_of(&call(&client, "command_run", json!({"id": "document.pixel", "params": {"x": 1, "y": 1}})).await);
     assert!(px.to_string().contains("0.78"), "{px}");
+    client.cancel().await.unwrap();
+    cleanup(&dir);
+}
+
+/// #19193: `doc_open` of a file that is already open returns that document, unsaved edits
+/// included, instead of a second, clean copy. Also from a read-only root, where the document
+/// has no save path, and when the path is spelled another way.
+#[tokio::test(flavor = "multi_thread")]
+async fn doc_open_of_an_open_file_returns_that_document() {
+    let dir = tmp("open-again");
+    write_image(&dir, "in.png", photocraft_codecs::Format::Png);
+    write_image(&dir, "other.png", photocraft_codecs::Format::Png);
+    let read_only = AuthorizedWorkspace::with_read_roots([dir.as_path()], None).unwrap();
+    for mcp in [headless_in(&dir), PhotocraftMcp::headless_with_workspace(read_only)] {
+        let client = connect(mcp).await;
+        let first = json_of(&call(&client, "doc_open", json!({"path": "in.png"})).await);
+        assert_eq!(first["index"], 0);
+        assert_ne!(first["alreadyOpen"], true);
+        json_of(&call(&client, "command_run", json!({"id": "layer.new.layer", "params": {"name": "Unsaved edit"}})).await);
+        assert_eq!(json_of(&call(&client, "doc_open", json!({"path": "other.png"})).await)["index"], 1);
+
+        let absolute = dir.join("in.png").to_string_lossy().into_owned();
+        for spelling in ["in.png", absolute.as_str()] {
+            let again = json_of(&call(&client, "doc_open", json!({"path": spelling})).await);
+            assert_eq!((again["index"].as_u64(), again["alreadyOpen"].as_bool()), (Some(0), Some(true)), "{spelling}: {again}");
+            let list = json_of(&call(&client, "session_list", json!({})).await);
+            assert_eq!(list["documents"].as_array().map(Vec::len), Some(2), "{spelling}: {list}");
+            assert_eq!(list["documents"][0]["dirty"], true, "{spelling}");
+            let layers = json_of(&call(&client, "doc_inspect", json!({})).await)["layers"].to_string();
+            assert!(layers.contains("Unsaved edit"), "{spelling}: the open document is active again: {layers}");
+            json_of(&call(&client, "doc_open", json!({"path": "other.png"})).await);
+        }
+        client.cancel().await.unwrap();
+    }
+    cleanup(&dir);
+}
+
+/// #19193: after Save As to a layered file the document is that file. The original path opens
+/// afresh as a second document, and the new file's path returns the saved document.
+#[tokio::test(flavor = "multi_thread")]
+async fn doc_open_follows_a_save_as() {
+    let dir = tmp("open-after-save-as");
+    write_image(&dir, "in.png", photocraft_codecs::Format::Png);
+    let client = connect(headless_in(&dir)).await;
+    assert_eq!(json_of(&call(&client, "doc_open", json!({"path": "in.png"})).await)["index"], 0);
+    json_of(&call(&client, "doc_save", json!({"path": "renamed.pcraft"})).await);
+
+    let original = json_of(&call(&client, "doc_open", json!({"path": "in.png"})).await);
+    assert_eq!((original["index"].as_u64(), original["alreadyOpen"].as_bool()), (Some(1), None), "{original}");
+    let saved = json_of(&call(&client, "doc_open", json!({"path": "renamed.pcraft"})).await);
+    assert_eq!((saved["index"].as_u64(), saved["alreadyOpen"].as_bool()), (Some(0), Some(true)), "{saved}");
+    let list = json_of(&call(&client, "session_list", json!({})).await);
+    assert_eq!(list["documents"].as_array().map(Vec::len), Some(2), "{list}");
     client.cancel().await.unwrap();
     cleanup(&dir);
 }
