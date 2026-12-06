@@ -66,6 +66,19 @@ fn without_a_view_the_label_is_name_layer_mode_and_depth() {
 }
 
 #[test]
+fn the_headless_multichannel_label_names_the_composite_or_targeted_ink() {
+    let mut s = session(false);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let st = s.active_mut().unwrap();
+    st.saved_revision = st.revision;
+    for (target, ink) in [(json!("composite"), "Cyan"), (json!(1), "Magenta")] {
+        s.execute("channel.target", json!({"channel": target})).unwrap();
+        let content = printed(&mut s, json!({"labels": true}));
+        assert!(content.contains(&format!("{} Tj", pdf_string(&format!("oracle ({ink}/8)")))), "{content}");
+    }
+}
+
+#[test]
 fn labels_off_prints_no_label() {
     let content = printed(&mut session(false), json!({"labels": false, "labelText": "oracle @ 50% (Blue, RGB/8)"}));
     assert!(!content.contains("oracle"), "{content}");

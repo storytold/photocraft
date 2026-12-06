@@ -60,6 +60,20 @@ pub enum ColorMode {
 }
 
 impl ColorMode {
+    /// The short document-mode name used in workspace labels.
+    pub const fn short_name(self) -> &'static str {
+        match self {
+            Self::Rgb => "RGB",
+            Self::Grayscale => "Gray",
+            Self::Cmyk => "CMYK",
+            Self::Lab => "Lab",
+            Self::Indexed => "Indexed",
+            Self::Bitmap => "Bitmap",
+            Self::Duotone => "Duotone",
+            Self::Multichannel => "Multichannel",
+        }
+    }
+
     /// Number of colour (non-alpha) channels used for pixel storage.
     /// Indexed and Bitmap documents are stored expanded (RGB / Gray) for editing.
     pub const fn color_channels(self) -> usize {

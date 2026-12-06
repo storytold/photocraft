@@ -118,6 +118,34 @@ impl std::ops::Deref for DocState {
 }
 
 impl DocState {
+    /// The mode or selected-channel text a document tab shows, with the sample depth when applicable.
+    /// The desktop supplies its own text for temporary views such as Quick Mask or a crop preview.
+    pub fn tab_mode_and_depth(&self) -> String {
+        use crate::channel_cmds::ChannelTarget;
+        use photocraft_doc::ColorMode;
+
+        let mode = self.doc.mode;
+        match mode {
+            ColorMode::Indexed => return "Index".into(),
+            ColorMode::Bitmap => return "Bitmap".into(),
+            _ => {}
+        }
+        let multichannel = mode == ColorMode::Multichannel;
+        let named_layer = self.active_layer.and_then(|id| self.doc.layer(id)).is_some_and(|layer| !self.doc.is_background(layer.id));
+        // A composite Multichannel title names the first ink. Outside Multichannel, a Background
+        // title names the document mode, as does a selection of more than one colour component.
+        let channel = match self.channel_view.target {
+            ChannelTarget::Composite if multichannel => self.doc.channels.iter().find(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str()),
+            _ if !named_layer && !multichannel => None,
+            ChannelTarget::Alpha(index) => self.doc.channels.get(index).map(|channel| channel.name.as_str()),
+            ChannelTarget::Color(index) if self.channel_view.selected_colors.iter().all(|&color| color == index) => {
+                channel_cmds::color_names(mode).get(index).copied()
+            }
+            _ => None,
+        };
+        format!("{}/{}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
+    }
+
     /// Trim the history to its budget, counting the tiles only History panel snapshots hold
     /// against it too (#4530). Returns how many states were dropped.
     pub fn trim_history(&mut self) -> usize {

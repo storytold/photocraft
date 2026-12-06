@@ -1113,21 +1113,9 @@ fn driver_printable(p: &Value) -> Option<Value> {
 /// The document's tab title without a view (#14142): "name (Layer 1, RGB/8)", the name, the active layer unless it
 /// is the Background, and the mode and depth, as the tab shows them for a document at the given zoom.
 fn headless_title(d: &crate::DocState) -> String {
-    use photocraft_doc::ColorMode;
     let doc = &d.doc;
     let layer = d.active_layer.and_then(|id| doc.layer(id)).filter(|l| !doc.is_background(l.id)).map(|l| format!("{}, ", l.name)).unwrap_or_default();
-    let bits = doc.depth.bits();
-    let mode = match doc.mode {
-        ColorMode::Rgb => format!("RGB/{bits}"),
-        ColorMode::Grayscale => format!("Gray/{bits}"),
-        ColorMode::Cmyk => format!("CMYK/{bits}"),
-        ColorMode::Lab => format!("Lab/{bits}"),
-        ColorMode::Duotone => format!("Duotone/{bits}"),
-        ColorMode::Multichannel => format!("Multichannel/{bits}"),
-        ColorMode::Indexed => "Index".to_string(),
-        ColorMode::Bitmap => "Bitmap".to_string(),
-    };
-    format!("{} ({layer}{mode})", doc.name)
+    format!("{} ({layer}{})", doc.name, d.tab_mode_and_depth())
 }
 
 /// The text of the page label (#14142): the document window's title, then the unsaved mark. A shell that has the
