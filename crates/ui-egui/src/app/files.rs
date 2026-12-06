@@ -875,7 +875,7 @@ impl PhotocraftApp {
     /// The size of the image on the clipboard, which File › New offers as its Clipboard preset.
     /// Opening the dialog is an explicit request, so the OS clipboard is read here, as for a paste.
     pub(crate) fn new_document_clipboard(&mut self) -> Option<PixelSize> {
-        self.import_os_clipboard().ok()?;
+        self.import_os_clipboard(None).ok()?;
         self.session.clipboard.as_ref().filter(|c| !c.bounds.is_empty()).map(|c| PixelSize::new(c.bounds.width(), c.bounds.height()))
     }
 }

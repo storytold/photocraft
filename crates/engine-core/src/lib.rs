@@ -202,6 +202,19 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
     d.active_layer.and_then(|id| d.doc.layer(id)).ok_or_else(|| "no active layer".into())
 }
 
+/// The path component clipboard (Edit › Copy/Cut with Path Selection's components selected):
+/// the copied components and the path they came from, so a paste without an explicit target
+/// returns them there, in place, as Photoshop pastes path components.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathClip {
+    pub path: photocraft_doc::Path,
+    /// The source path's document and the parameters the path commands address it with
+    /// (`name`/`layer`, without `subpaths`): a paste without `name` or `center` appends there
+    /// while that document is active and the path still resolves; otherwise the paste becomes
+    /// a new saved "Pasted Path".
+    pub source: Option<(photocraft_doc::DocId, serde_json::Value)>,
+}
+
 #[derive(Default)]
 pub struct Session {
     /// The open documents, each in a `Tracked`: views key on its revision, which every write moves.
@@ -252,6 +265,10 @@ pub struct Session {
     batch_history_observer: Option<fn(&Session)>,
     /// Pixels copied with Edit › Copy / Cut (shared by all documents, like Photoshop).
     pub clipboard: craft_tracked::Tracked<Option<state::Clip>>,
+    /// Path components copied with Edit › Copy / Cut while the Path Selection tool has a
+    /// component selected (`path.copy` / `path.cut`): like one real clipboard, a path clip
+    /// replaces the pixel clipboard and is replaced by it (`path_clip_cmds`).
+    pub path_clipboard: Option<PathClip>,
     /// Layer › Layer Style › Copy Layer Style: the effects and the Blending Options
     /// ([`CopiedStyle`]: layer opacity, blend mode, fill opacity, Advanced Blending, Blend If, channels).
     pub style_clipboard: craft_tracked::Tracked<Option<CopiedStyle>>,

@@ -627,8 +627,9 @@ pub struct PhotocraftApp {
     pub(crate) after_transform_commit: Option<(String, serde_json::Value)>,
     /// The file Raw Options waits to have checked for a camera raw before it opens.
     pub(crate) raw_options_check: Option<crate::dialogs::raw_options_ui::Check>,
-    /// Last mirrored or imported OS image; this can predate the current internal copy.
-    os_clip_sig: Option<u64>,
+    /// Last mirrored or imported OS image; this can predate the current internal copy. An SVG
+    /// import records `Unknown` when no bitmap signature could be read.
+    os_clip_sig: Option<app::OsClipSignature>,
     /// Last observed SVG bytes, to distinguish an unchanged OS source from a newer internal copy.
     os_clip_svg: Option<std::sync::Arc<Vec<u8>>>,
     /// The session copy, if any, need not track the OS clipboard. An older OS signature is kept

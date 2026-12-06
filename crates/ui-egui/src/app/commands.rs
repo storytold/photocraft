@@ -1,6 +1,6 @@
 use super::{
-    DocId, PhotocraftApp, Value, actions, canvas, delete_layer_prompt, gpu_canvas, jobs_ui, json, mask_trash_prompt, notices, panel_docking, smart_svg_ui,
-    state, transform_tool, type_transform, vector_ui,
+    DocId, PhotocraftApp, SvgImport, Value, actions, canvas, delete_layer_prompt, gpu_canvas, jobs_ui, json, mask_trash_prompt, notices, panel_docking,
+    smart_svg_ui, state, transform_tool, type_transform, vector_ui,
 };
 
 impl PhotocraftApp {
@@ -72,13 +72,20 @@ impl PhotocraftApp {
         result
     }
 
+    /// Run a command through the app shell (prompts, intercepts, status reporting), counting
+    /// the nesting depth so a nested run doesn't prompt or catch panics twice.
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        // One-shot state must not survive an early intercept/authorization return either.
+        self.clip_read_for_paste = false;
         r
     }
 
+    /// [`run_command`]'s body at the current depth: stale-gesture cancellation, automation
+    /// authorization, the UI intercepts (prompts, tool routing, the action library and path
+    /// clipboard), the engine dispatch and the post-command state fixes.
     fn run_command_at_depth(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.sync_document_snap();
         // Commands never see Apply Data Set's Preview: it is not the document (a Save would write
@@ -90,7 +97,6 @@ impl PhotocraftApp {
         if matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable") {
             self.ui.symmetry_transform = None;
         }
-        let clip_read = std::mem::take(&mut self.clip_read_for_paste);
         if self.automation_input
             && let Some(authorize) = self.services.automation_command.as_ref()
         {
@@ -140,9 +146,17 @@ impl PhotocraftApp {
         if let Some(r) = crate::crop_ui::intercept(self, id) {
             return r;
         }
+        // Action-library edits keep their own history beside the document's.
         if id == "edit.undo" && actions::library::edit_undo_label(self).is_some() {
             return actions::library::undo(self);
         }
+        // Path Selection's component clipboard: Edit › Copy/Cut take the selected components,
+        // Edit › Paste lays the path clipboard down (before the OS-clipboard import below).
+        if let Some(r) = vector_ui::path_clip_intercept(self, id, &params) {
+            return r;
+        }
+        // After the intercepts: a refresh there (or the menu) read the OS clipboard already.
+        let clip_read = std::mem::take(&mut self.clip_read_for_paste);
         let t0 = gpu_canvas::now_ms();
         // Reject an ordinary Paste with no target before reading the operating system clipboard.
         if id == "edit.paste" && self.session.active().is_none() {
@@ -162,16 +176,35 @@ impl PhotocraftApp {
                 None
             };
             if let Some(mode) = paste_as {
+                // Reject options the engine's explicit-mode validation rejects before an OS
+                // import can replace the current clip and then have the command fail.
+                if ["inPlace", "clampToCanvas", "document", "layer", "layers", "path"].iter().any(|key| params.get(key).is_some()) {
+                    return Err("explicit Paste modes do not support these placement or target options".into());
+                }
+                if params.get("target").is_some_and(|target| target.as_str() != Some("pixels")) {
+                    return Err("explicit Paste requires the layer composite target".into());
+                }
                 // Pixels can come from the bitmap when the SVG can't be read; vectors can't.
-                let (imported, svg_error) = match self.import_os_svg_clipboard() {
-                    Ok(imported) => (imported, None),
-                    Err(error) if mode == "pixels" => (false, Some(error)),
-                    Err(error) => return Err(error),
+                // A refresh above (the path clipboard's intercept or the menu) already read the
+                // OS clipboard: for pixels its import stands, and an unchanged older SVG must
+                // not replace the clip it installed. Vectors still read the OS SVG — a changed
+                // OS bitmap installed by the refresh carries none, while the clipboard may
+                // still hold the vector source this mode asks for.
+                //
+                // The SVG import reads the OS bitmap before the SVG (the freshness guard needs
+                // that order) and hands that read on: the pixel import below uses it, so one
+                // paste reads and hashes the clipboard image once, not twice.
+                let import =
+                    if clip_read && mode == "pixels" { SvgImport { imported: true, error: None, bitmap: None } } else { self.import_os_svg_clipboard() };
+                let (imported, svg_error) = match import.error {
+                    Some(error) if mode == "pixels" => (false, Some(error)),
+                    Some(error) => return Err(error),
+                    None => (import.imported, None),
                 };
                 if mode == "pixels"
                     && !imported
                     && !clip_read
-                    && let Err(error) = self.import_os_clipboard()
+                    && let Err(error) = self.import_os_clipboard(import.bitmap)
                 {
                     return Err(svg_error.unwrap_or(error));
                 }
@@ -183,7 +216,7 @@ impl PhotocraftApp {
                     self.ui.status_error = false;
                 }
             } else if !clip_read {
-                self.import_os_clipboard()?;
+                self.import_os_clipboard(None)?;
             }
             if paste_as.is_none() && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
                 if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {

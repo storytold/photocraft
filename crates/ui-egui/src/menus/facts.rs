@@ -75,6 +75,8 @@ struct SessionFacts {
     style_clipboard: Revision,
     /// The path fill and stroke clipboards: Paste Shape Fill and Stroke.
     path_clipboards: (bool, bool),
+    /// The path component clipboard: Edit › Paste lays it down (ahead of the pixel clipboard).
+    path_component_clipboard: bool,
     presets: Revision,
     no_patterns: bool,
     type_defaults: bool,
@@ -111,6 +113,10 @@ struct UiRuleFacts<'a> {
     transform: Option<(u64, bool, usize, bool, bool)>,
     /// The typed text being edited: Cut and Copy follow its selection, the Type menu its style.
     text_edit: Option<&'a crate::state::TextEdit>,
+    /// Path/Direct Selection's component selection: Cut and Copy take the components. UI state,
+    /// so no document revision moves with it — without this fact the native menu's items stay
+    /// stale and macOS swallows their key equivalents (a physical ⌘C never dispatched).
+    component_selection: bool,
     /// The Pen draft's and the Crop tool's own Undo and Redo, and whether a crop is pending.
     pen: (Option<bool>, Option<bool>),
     crop: (Option<bool>, Option<bool>, bool),
@@ -234,6 +240,7 @@ impl<'a> RuleFacts<'a> {
                 clipboard: s.clipboard.revision(),
                 style_clipboard: s.style_clipboard.revision(),
                 path_clipboards: (s.path_fill_clipboard.is_some(), s.path_stroke_clipboard.is_some()),
+                path_component_clipboard: s.path_clipboard.is_some(),
                 presets: s.presets().revision(),
                 no_patterns: s.patterns.items.is_empty(),
                 type_defaults: s.type_defaults.is_some(),
@@ -255,6 +262,7 @@ impl<'a> RuleFacts<'a> {
                     )
                 }),
                 text_edit: ui.text_edit.as_ref(),
+                component_selection: crate::vector_ui::live_selection(app).is_some(),
                 pen: (crate::vector_ui::pen_history_enabled(app, "edit.undo"), crate::vector_ui::pen_history_enabled(app, "edit.redo")),
                 crop: (crate::crop_ui::is_enabled(app, "edit.undo"), crate::crop_ui::is_enabled(app, "edit.redo"), crate::crop_ui::pending(app)),
                 perspective_crop: crate::perspective_crop_ui::menu_document(app).is_some(),

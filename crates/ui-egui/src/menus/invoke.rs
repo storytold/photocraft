@@ -627,10 +627,16 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
         "select.transformSelection" if params.as_object().is_none_or(|o| o.is_empty()) => {
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
+        // A path component clip pastes in place into its source path (Photoshop): the path-clip
+        // intercept owns this paste — it refreshes the OS clipboard with its own freshness guard,
+        // and no view-centre goes in (that is the pixel rule below).
+        "edit.paste" if params.as_object().is_none_or(|o| o.is_empty()) && app.session.path_clipboard.is_some() && app.session.active().is_some() => {
+            app.run("edit.paste", json!({}))
+        }
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
             // Photoshop: paste in place when the copied area is visible, else centred in the view;
             // images from other apps are always centred.
-            app.import_os_clipboard()?;
+            app.import_os_clipboard(None)?;
             app.clip_read_for_paste = true;
             let external = app.clip_external;
             let visible = !external
