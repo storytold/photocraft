@@ -343,13 +343,11 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // its drags and its release reach no tool. `ctrl` is the Control key on macOS only, so the
     // Command stand-in's press (`cmd`) is excluded here too.
     if button == PointerButton::Primary && alt_loads_mixer(tool, mods) && !mods.cmd {
-        let pen = app.stylus.sample().unwrap_or_default();
-        let pressure = app.stylus.pressure();
         // Load Solid Colors Only loads the one colour under the hotspot (#11952).
         let (id, p) = if app.session.tools.brush.mixer.solid_colors_only {
             ("paint.mixerLoad", json!({"x": at[0], "y": at[1]}))
         } else {
-            ("brush.mixer.sample", json!({"points": [[at[0], at[1], pressure, pen.tilt_x, pen.tilt_y, pen.rotation]], "target": paint_target(app)}))
+            ("brush.mixer.sample", json!({"points": [app.stylus.sample_point(at)], "target": paint_target(app)}))
         };
         if let Err(e) = app.run(id, p) {
             app.ui.status = e;

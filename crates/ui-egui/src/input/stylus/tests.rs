@@ -324,3 +324,25 @@ fn native_mouse_and_full_pressure_pen_keep_distinct_live_and_command_samples() {
     s.begin_stroke();
     assert!(!s.stroke_point(0, &points[0]).pressure_present, "disabled tablet pressure follows the mouse path");
 }
+
+#[test]
+fn a_mixer_sample_carries_the_same_provenance_as_the_stroke_it_stands_for() {
+    let parse = |s: &Stylus| {
+        photocraft_engine::brush_cmds::parse_points(&serde_json::json!({"points": [s.sample_point([10.0, 20.0])]}), "brush.mixer.sample").unwrap()[0]
+    };
+    // A mouse has no pen reading: no pressure, no tilt.
+    let mut s = Stylus::default();
+    s.record_pointer(0.0, None);
+    let p = parse(&s);
+    assert!(!p.pressure_present && !p.tilt_present, "a mouse sample has no pen data");
+    // A pen without tilt: pressure, but its zero tilt is no reading.
+    s.record_pointer(16.0, Some(reading(pen(0.7))));
+    let p = parse(&s);
+    assert!(p.pressure_present && !p.tilt_present, "an upright pen that never leaned reports no tilt");
+    // Once it has leaned, even an upright reading counts, as in the stroke path.
+    s.record_pointer(32.0, Some(reading(PenSample { tilt_x: 30.0, ..pen(0.7) })));
+    s.record_pointer(48.0, Some(reading(pen(0.7))));
+    s.begin_stroke();
+    assert_eq!(parse(&s).tilt_present, s.stroke_point(0, &[10.0, 20.0, 0.7]).tilt_present);
+    assert!(parse(&s).tilt_present);
+}

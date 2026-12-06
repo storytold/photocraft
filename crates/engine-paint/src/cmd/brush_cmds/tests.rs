@@ -1841,6 +1841,26 @@ fn invalid_object_pressure_presence_rejects_the_whole_stroke_without_document_ch
 }
 
 #[test]
+fn invalid_tilt_presence_markers_reject_the_whole_stroke() {
+    for cmd in ["paint.stroke", "paint.pencil", "paint.mixerBrush"] {
+        let mut s = session(80, 40);
+        let journal = s.journal.len();
+        for marker in [json!(2), json!(-1), json!("1"), json!(null), json!(0.5)] {
+            let points = json!([[10, 20, 0.5, 0, 0, 0, 0, 1, 1, marker.clone()], [40, 20]]);
+            assert!(s.execute(cmd, json!({"points": points, "size": 8})).is_err(), "{cmd}: array marker {marker}");
+        }
+        for marker in [json!("yes"), json!(1), json!(null), json!([])] {
+            let points = json!([{"x": 10, "y": 20, "pressure": 0.5, "tiltPresent": marker.clone()}, {"x": 40, "y": 20}]);
+            assert!(s.execute(cmd, json!({"points": points, "size": 8})).is_err(), "{cmd}: object marker {marker}");
+        }
+        assert_eq!(s.journal.len(), journal, "rejected metadata must not enter replay");
+        // An absent marker still infers, and a valid one is accepted.
+        let ok = json!({"points": [[10, 20, 0.5, 0, 0, 0, 0, 1, 1, 0], {"x": 40, "y": 20, "tiltPresent": true}], "size": 8});
+        s.execute(cmd, ok).unwrap_or_else(|e| panic!("{cmd}: {e:?}"));
+    }
+}
+
+#[test]
 fn sampled_even_tip_symmetry_preserves_mirrored_geometry_in_live_and_committed_strokes() {
     for depth in [8, 16] {
         for mode in ["vertical", "horizontal", "dual"] {

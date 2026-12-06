@@ -454,7 +454,7 @@ impl LiveRetouch {
 
     fn push_inner(&mut self, pts: &[StrokePoint]) -> Result<Rect> {
         crate::brush_cmds::check_coords(pts, &self.cmd)?;
-        let pts: Vec<_> = pts.iter().map(|q| StrokePoint::new(q.x, q.y, q.pressure)).collect();
+        let pts: Vec<_> = pts.iter().map(|q| StrokePoint { tilt_present: false, ..StrokePoint::new(q.x, q.y, q.pressure) }).collect();
         self.points.extend_from_slice(&pts);
         self.renderer.push(&pts);
         if self.wraps() {
