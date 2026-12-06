@@ -5,7 +5,20 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_COORDINATE: f64 = 1_000_000.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The Diagonal preset's starting direction, in clockwise degrees over +x (document Y points
+/// down). The centred 75 % box has the canvas' own aspect, so its diagonal runs at
+/// `atan2(height, width)`: 45° only on a square canvas. `None` when a dimension is zero, which
+/// leaves no diagonal to follow.
+#[must_use = "the Diagonal preset needs the canvas angle to start on the canvas diagonal"]
+pub fn diagonal_start_angle(canvas: [u32; 2]) -> Option<f64> {
+    let (width, height) = (f64::from(canvas[0]), f64::from(canvas[1]));
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some(height.atan2(width).to_degrees())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "lowercase")]
 pub enum SymmetryMode {
     Vertical,
@@ -29,7 +42,7 @@ impl SymmetryMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, craft_ui_macros::PlainData)]
 pub struct PresetSymmetry {
     pub mode: SymmetryMode,
     pub center: [f64; 2],
@@ -43,6 +56,17 @@ impl PresetSymmetry {
             return None;
         }
         Some(Self { mode, center, rotation: rotation.rem_euclid(360.0) })
+    }
+    /// The preset for a canvas of `canvas` pixels. Diagonal starts along that canvas' diagonal
+    /// instead of the fixed 45° line [`Self::directions`] gives it, so the canvas angle is folded
+    /// into `rotation`, which still means "turned away from the mode's start". Every other mode,
+    /// and every `canvas` other than a degenerate one, is [`Self::new`].
+    pub fn for_canvas(mode: SymmetryMode, center: [f64; 2], rotation: f64, canvas: [u32; 2]) -> Option<Self> {
+        let start = match mode {
+            SymmetryMode::Diagonal => diagonal_start_angle(canvas)? - 45.0,
+            _ => 0.0,
+        };
+        Self::new(mode, center, rotation + start)
     }
     pub fn directions(self) -> Vec<[f64; 2]> {
         let initial: f64 = match self.mode {

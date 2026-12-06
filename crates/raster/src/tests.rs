@@ -1,3 +1,45 @@
+/// Encoded exports preserve sparse defaults and allocated pixels, including float bit patterns.
+#[test]
+fn sparse_encoded_exports_preserve_default_and_tile_bytes() {
+    for mode in [
+        ColorMode::Bitmap,
+        ColorMode::Grayscale,
+        ColorMode::Indexed,
+        ColorMode::Rgb,
+        ColorMode::Cmyk,
+        ColorMode::Lab,
+        ColorMode::Multichannel,
+        ColorMode::Duotone,
+    ] {
+        for sample in SampleType::ALL {
+            for alpha in [false, true] {
+                let fmt = PixelFormat::new(mode, sample, alpha);
+                for default in [0.0, 0.25, -0.0, f32::from_bits(0x7fc12345)] {
+                    let mut surface = Surface::with_default(fmt, &vec![default; fmt.channels()]);
+                    let pixel: Vec<_> = (0..fmt.channels()).map(|c| (c + 1) as f32 / 8.0).collect();
+                    let written = [(-259, -1), (-1, 0), (0, 0), (255, 1), (256, 256)];
+                    for (x, y) in written {
+                        surface.write_pixel(x, y, &pixel);
+                    }
+                    let mut encoded = vec![0; fmt.bytes_per_pixel()];
+                    encode_pixel(&fmt, &pixel, &mut encoded);
+                    for r in [Rect::EMPTY, Rect::new(-270, -2, 270, 3), Rect::new(255, 255, 258, 258), Rect::new(800, 800, 803, 802)] {
+                        let mut expected = surface.default_pixel.repeat(r.width() as usize * r.height() as usize);
+                        for (x, y) in written {
+                            if r.contains(x, y) {
+                                let offset = ((y - r.y0) as usize * r.width() as usize + (x - r.x0) as usize) * fmt.bytes_per_pixel();
+                                expected[offset..offset + encoded.len()].copy_from_slice(&encoded);
+                            }
+                        }
+                        assert_eq!(surface.to_interleaved(r), expected, "{fmt:?}, default {default:?}, {r:?}");
+                        assert_eq!(surface.try_to_interleaved(r).expect("small export"), expected, "{fmt:?}, default {default:?}, {r:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Manually compare allocating reads with the previous implementation.
 #[test]
 #[ignore = "manual 24 MP release benchmark"]
@@ -141,6 +183,30 @@ fn write_region_reference(surface: &mut Surface, r: Rect, data: &[f32]) {
                 }
             }
         }
+    }
+}
+
+/// Consumers identify tiles by their `Arc` pointer (e.g. ui-egui's histogram cache keys), so a
+/// write through COW must hand the written copy a *new* tile, never keep the shared pointer:
+/// mutating in place would make two different surfaces hash alike. This pins that invariant
+/// for both `tile_mut` and `try_tile_mut`.
+#[test]
+fn writing_a_shared_surface_replaces_the_tile_not_its_bytes() {
+    let fmt = PixelFormat::GRAY8;
+    let mut a = Surface::with_default(fmt, &[0.0]);
+    a.write_pixel(10, 10, &[0.5]);
+    let coord = a.tiles().next().map(|(c, _)| *c).expect("the write allocated a tile");
+    let before = Arc::as_ptr(a.tile(coord).expect("tile exists")) as usize;
+    for mutate in ["tile_mut", "try_tile_mut"] {
+        let mut b = a.clone();
+        let ptr = Arc::as_ptr(b.tile(coord).expect("clone shares the tile")) as usize;
+        assert_eq!(ptr, before, "{}: the clone shares the tile before writing", mutate);
+        match mutate {
+            "tile_mut" => b.tile_mut(coord).bytes_mut().fill(255),
+            _ => b.try_tile_mut(coord).expect("allocation of a modest tile cannot fail").bytes_mut().fill(128),
+        }
+        let after = Arc::as_ptr(b.tile(coord).expect("tile exists")) as usize;
+        assert_ne!(after, ptr, "{}: a COW write must allocate a new tile", mutate);
     }
 }
 
@@ -585,6 +651,88 @@ fn convert_depths_and_models() {
     assert_eq!(back.pixel(1, 1), vec![1.0, 1.0, 1.0, 1.0]);
 }
 
+/// Reusing the pixel buffer preserves the allocating converter's exact floating-point results.
+#[test]
+fn reusable_conversion_matches_allocating_pixels() {
+    let modes = [
+        ColorMode::Bitmap,
+        ColorMode::Grayscale,
+        ColorMode::Indexed,
+        ColorMode::Rgb,
+        ColorMode::Cmyk,
+        ColorMode::Lab,
+        ColorMode::Multichannel,
+        ColorMode::Duotone,
+    ];
+    for from_mode in modes {
+        for to_mode in modes {
+            for from_alpha in [false, true] {
+                for to_alpha in [false, true] {
+                    let from = PixelFormat::new(from_mode, SampleType::F32, from_alpha);
+                    let to = PixelFormat::new(to_mode, SampleType::F32, to_alpha);
+                    let mut out = vec![0.0; to.channels()];
+                    for values in [[0.2, 0.4, 0.6, 0.3, 0.7], [-0.0, 1.5, -0.25, 0.5, 0.0], [f32::NAN, 0.1, f32::INFINITY, 0.0, 1.0]] {
+                        let expected = convert_pixel(&from, &to, &values);
+                        convert_pixel_into(&from, &to, &values, &mut out);
+                        assert_eq!(
+                            out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                            "{from:?} -> {to:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Both surface paths preserve encoded pixels, sparse defaults and shared tile ownership.
+#[test]
+fn reusable_surface_conversion_preserves_defaults_pixels_and_sharing() {
+    for mode in [
+        ColorMode::Bitmap,
+        ColorMode::Grayscale,
+        ColorMode::Indexed,
+        ColorMode::Rgb,
+        ColorMode::Cmyk,
+        ColorMode::Lab,
+        ColorMode::Multichannel,
+        ColorMode::Duotone,
+    ] {
+        for (depth, next) in [(SampleType::U8, SampleType::U16), (SampleType::U16, SampleType::F32), (SampleType::F32, SampleType::U8)] {
+            for alpha in [false, true] {
+                let from = PixelFormat::new(mode, depth, alpha);
+                let mut source = Surface::with_default(from, &[0.2, 0.4, 0.6, 0.3, 0.7]);
+                source.write_pixel(-1, 0, &[0.7, 0.5, 0.3, 0.1, 0.9]);
+                if depth == SampleType::F32 {
+                    source.write_pixel(-2, 0, &[f32::from_bits(0x7fc1_2345), -0.0, f32::INFINITY, f32::NEG_INFINITY, 1.5]);
+                }
+                let tile = source.tile(TileCoord::new(-1, 0)).unwrap().clone();
+                source.put_tiles([(TileCoord::new(1, 1), tile.clone())]);
+                let before = tile.bytes().to_vec();
+                for to in [from, PixelFormat::new(mode, next, !alpha), PixelFormat::RGBA8.with_sample(next)] {
+                    let default = convert_pixel(&from, &to, &source.default_pixel());
+                    let mut encoded = vec![0; to.bytes_per_pixel()];
+                    encode_pixel(&to, &default, &mut encoded);
+                    let mut expected = encoded.repeat((TILE_SIZE * TILE_SIZE) as usize);
+                    for x in [-2, -1] {
+                        let at = (TILE_SIZE + x) as usize * to.bytes_per_pixel();
+                        encode_pixel(&to, &convert_pixel(&from, &to, &source.pixel(x, 0)), &mut expected[at..at + to.bytes_per_pixel()]);
+                    }
+                    for out in [source.convert(to), source.try_convert(to).unwrap()] {
+                        assert_eq!(out.tile_count(), 2);
+                        assert_eq!(out.to_interleaved(Rect::new(0, 0, 1, 1)), encoded);
+                        let first = out.tile(TileCoord::new(-1, 0)).unwrap();
+                        assert_eq!(&*first.bytes(), expected.as_slice(), "{from:?} -> {to:?}");
+                        assert!(Arc::ptr_eq(first, out.tile(TileCoord::new(1, 1)).unwrap()));
+                    }
+                }
+                assert_eq!(&*tile.bytes(), before.as_slice(), "conversion must not modify the source");
+            }
+        }
+    }
+}
+
 #[test]
 fn rgba_from_gray_and_cmyk() {
     let mut g = Surface::new(PixelFormat::GRAYA8);
@@ -1001,6 +1149,59 @@ fn content_bounds_with_tile_skipping() {
 }
 
 #[test]
+fn covered_bounds_ignores_the_colour_of_clear_pixels() {
+    for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        // Clear white over 3x3 tiles, with an opaque square in the middle tile.
+        let mut s = Surface::new(fmt);
+        let filled = Rect::new(0, 0, 3 * TILE_SIZE, 3 * TILE_SIZE);
+        s.fill_rect(filled, &[1.0, 1.0, 1.0, 0.0]);
+        let square = Rect::new(TILE_SIZE + 10, TILE_SIZE + 20, TILE_SIZE + 14, TILE_SIZE + 24);
+        s.fill_rect(square, &[0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(s.covered_bounds(), square, "{fmt:?}");
+        assert_eq!(s.content_bounds(), filled, "{fmt:?}");
+    }
+}
+
+#[test]
+fn covered_bounds_equals_content_bounds_without_a_clear_default() {
+    let mut rgb = Surface::new(PixelFormat::new(photocraft_color::ColorMode::Rgb, SampleType::U8, false));
+    rgb.fill_rect(Rect::new(5, 6, 300, 400), &[1.0, 0.5, 0.0]);
+    assert_eq!(rgb.covered_bounds(), rgb.content_bounds());
+    assert_eq!(rgb.covered_bounds(), Rect::new(5, 6, 300, 400));
+    let mut opaque = Surface::with_default(PixelFormat::RGBA8, &[0.0, 0.0, 0.0, 1.0]);
+    opaque.fill_rect(Rect::new(-40, 3, 70, 90), &[1.0, 1.0, 1.0, 0.0]);
+    assert_eq!(opaque.covered_bounds(), opaque.content_bounds());
+    assert_eq!(opaque.covered_bounds(), Rect::new(-40, 3, 70, 90));
+}
+
+#[test]
+fn covered_bounds_skips_interior_tiles() {
+    // Interior content only; ring tiles present but all-default (unpruned).
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 1024, 1024), &[0.0, 0.0, 0.0, 0.0]);
+    s.fill_rect(Rect::new(300, 310, 700, 720), &[1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(s.covered_bounds(), Rect::new(300, 310, 700, 720));
+    // Full-canvas content plus a far-away speck.
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 2000, 1500), &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(-700, 4000, -699, 4001), &[1.0, 1.0, 1.0, 0.5]);
+    assert_eq!(s.covered_bounds(), Rect::new(-700, 0, 2000, 4001));
+}
+
+#[test]
+fn alpha_bounds_with_a_bad_layout_keeps_the_whole_tile() {
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 4, 4), &[1.0, 1.0, 1.0, 0.0]);
+    let whole = Some((0, 0, TILE_SIZE as u16, TILE_SIZE as u16));
+    for (_, t) in s.tiles() {
+        assert_eq!(t.alpha_bounds(4, 1), None);
+        for (bpp, alpha) in [(0, 1), (4, 0), (4, 5), (3, 1), (usize::MAX, 1)] {
+            assert_eq!(t.alpha_bounds(bpp, alpha), whole, "{bpp} {alpha}");
+        }
+    }
+}
+
+#[test]
 fn fallible_interleaved_writes_match_encoded_pixels_and_reject_bad_lengths() {
     for sample in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let format = PixelFormat::new(ColorMode::Rgb, sample, true);
@@ -1017,6 +1218,17 @@ fn fallible_interleaved_writes_match_encoded_pixels_and_reject_bad_lengths() {
         assert_eq!(surface.to_interleaved(rect), bytes);
         assert_eq!(shared.to_interleaved(rect), replacement);
     }
+}
+
+#[test]
+fn tile_storage_counts_whole_tiles() {
+    let fmt = PixelFormat::RGBA8;
+    let tile = (TILE_SIZE as u64).pow(2) * 4;
+    assert_eq!(tile_storage_bytes(Rect::new(0, 0, 1, 1), &fmt), tile);
+    // A one-pixel column down four tiles keeps four whole tiles; straddling an edge, five.
+    assert_eq!(tile_storage_bytes(Rect::new(0, 0, 1, TILE_SIZE * 4), &fmt), 4 * tile);
+    assert_eq!(tile_storage_bytes(Rect::new(0, -1, 1, TILE_SIZE * 4), &fmt), 5 * tile);
+    assert_eq!(tile_storage_bytes(Rect::EMPTY, &fmt), 0);
 }
 
 /// The byte a row-callback test writes at pixel (x, y).
@@ -1305,4 +1517,62 @@ fn benchmark_u16_rgba_reads() {
             }
         }
     }
+}
+
+#[test]
+fn generations_follow_mutations_and_remain_shared_by_unmodified_clones() {
+    let mut original = Surface::new(PixelFormat::RGBA8);
+    let initial = original.generation();
+    let copy = original.clone();
+    assert_eq!(copy.generation(), initial);
+    let region = Rect::new(0, 0, 1, 1);
+    let _ = original.read_region(region);
+    assert_eq!(original.generation(), initial);
+    original.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
+    assert_ne!(original.generation(), initial);
+    assert_eq!(copy.generation(), initial);
+    assert_ne!(original.read_region(region), copy.read_region(region));
+    let changed = original.generation();
+    original.map_color(|v| v * 0.5);
+    assert_ne!(original.generation(), changed);
+    let mapped = original.generation();
+    original.prune();
+    assert_ne!(original.generation(), mapped);
+    let before_tile = original.generation();
+    let old_copy = original.clone();
+    original.tile_mut(TileCoord { tx: 0, ty: 0 }).bytes_mut()[0] ^= 0xff;
+    assert_ne!(original.generation(), before_tile);
+    assert_eq!(old_copy.generation(), before_tile);
+    assert_ne!(original.read_region(region), old_copy.read_region(region));
+}
+
+#[test]
+fn a_fresh_solid_selection_proof_survives_clone_and_invalidates_on_mutation() {
+    let r = Rect::new(-8, 3, 300, 280);
+    let mut surface = Surface::new(PixelFormat::GRAY8);
+    surface.fill_rect(r, &[1.0]);
+    assert_eq!(surface.known_solid_selection(), Some(r));
+    let saved = surface.clone();
+    assert_eq!(saved.known_solid_selection(), Some(r));
+    surface.write_pixel(5, 5, &[0.0]);
+    assert_eq!(surface.known_solid_selection(), None, "a hole invalidates the proof");
+    assert_eq!(saved.known_solid_selection(), Some(r), "the unchanged snapshot keeps its proof");
+    surface = saved;
+    assert_eq!(surface.known_solid_selection(), Some(r), "restoring the snapshot restores the proof");
+    surface.fill_rect(Rect::new(0, 0, 1, 1), &[1.0]);
+    assert_eq!(surface.known_solid_selection(), None, "another fill is not assumed to preserve shape");
+}
+
+#[test]
+fn a_solid_selection_proof_is_not_inferred_for_other_surfaces() {
+    for (format, default, fill) in
+        [(PixelFormat::GRAY8, 0.0, 0.5), (PixelFormat::GRAY8, 1.0, 1.0), (PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false), 0.0, 1.0)]
+    {
+        let mut surface = Surface::with_default(format, &[default]);
+        surface.fill_rect(Rect::new(0, 0, 8, 8), &[fill]);
+        assert_eq!(surface.known_solid_selection(), None);
+    }
+    let mut surface = Surface::new(PixelFormat::GRAY8);
+    surface.fill_rect(Rect::EMPTY, &[1.0]);
+    assert_eq!(surface.known_solid_selection(), None);
 }
