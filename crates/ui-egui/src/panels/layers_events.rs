@@ -9,7 +9,7 @@ use craft::layers::ui::panel::{
 };
 use craft::layers::ui::rows::LayerPropertyEdit;
 use craft::layers::ui::tree::{LayerPart, LayerRowKey, LockKind, SubRowGroup};
-use photocraft_doc::{Layer, LayerContent, LayerId};
+use photocraft_doc::{Layer, LayerContent, LayerId, VideoSource};
 use serde_json::{Value, json};
 
 use super::layers_tree::{self, PhotoLayers};
@@ -139,6 +139,8 @@ fn toggle_actions(doc: &photocraft_doc::Document, toggle: LayerToggle<LayerId>, 
     }
 }
 
+const LOAD_BLANK_VIDEO_SELECTION: &str = "ui.loadBlankVideoSelection";
+
 /// The commands a click on a layer's thumbnail makes.
 fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerPart, mods: Mods, actions: &mut Vec<Action>) {
     let Some(l) = doc.layer(id) else { return };
@@ -155,7 +157,10 @@ fn thumb_click_actions(doc: &photocraft_doc::Document, id: LayerId, part: LayerP
             _ => None,
         };
         if let Some(p) = params {
-            actions.push(("select.loadSelection".into(), p));
+            let blank_video =
+                part == LayerPart::Pixels && !mods.shift && !mods.alt && l.video.as_ref().is_some_and(|video| matches!(video.source, VideoSource::Blank));
+            let action = if blank_video { LOAD_BLANK_VIDEO_SELECTION } else { "select.loadSelection" };
+            actions.push((action.into(), p));
         }
         return;
     }
@@ -701,6 +706,12 @@ pub(crate) fn run_actions(app: &mut PhotocraftApp, ctx: &egui::Context, actions:
         if id == "layer.select" && app.ui.text_edit.is_some() {
             crate::type_tool::commit_before_selecting(app, &select_param_ids(&p));
         }
+        if id == LOAD_BLANK_VIDEO_SELECTION {
+            if app.run("select.loadSelection", p).is_ok_and(|result| result["selected"] == false) {
+                let _ = crate::dialogs::alerts::alert_once(app, tl!("No pixels are selected."), "layer.blankVideo.noPixelsSelected");
+            }
+            continue;
+        }
         if id == "ui.maskTarget" {
             app.end_filter_mask_view();
             app.ui.mask_target = p.as_bool().unwrap_or(false);
@@ -780,3 +791,7 @@ mod layers_mask_menu_tests;
 #[cfg(test)]
 #[path = "layers_lock_board_tool_tests.rs"]
 mod layers_lock_board_tool_tests;
+
+#[cfg(test)]
+#[path = "../layers_blank_video_ctrl_click_tests.rs"]
+mod layers_blank_video_ctrl_click_tests;
