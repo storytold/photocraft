@@ -48,9 +48,14 @@ pub(crate) struct PaintResize {
     opacity_changed: bool,
 }
 
-/// Tools the gesture resizes: every painting tool, and Quick Selection (it has a brush too).
-fn applies(tool: Tool) -> bool {
-    tool.is_brushlike() || tool == Tool::QuickSelection
+/// Tools that have a brush the gesture can resize: every painting tool, Quick Selection and the Selection Brush.
+fn brushlike(tool: Tool) -> bool {
+    tool.is_brushlike() || matches!(tool, Tool::QuickSelection | Tool::SelectionBrush)
+}
+
+/// Tools the gesture resizes. The Eraser's Block mode has no size or hardness to change (#17696).
+fn applies(app: &PhotocraftApp) -> bool {
+    !crate::eraser_ui::block_mode(app, app.ui.tool) && brushlike(app.ui.tool)
 }
 
 /// Whether "Vary Round Brush Hardness on HUD" is on: the vertical movement takes the hardness, else the opacity.
@@ -82,16 +87,21 @@ fn options(app: &PhotocraftApp) -> BrushResizeOptions {
 }
 
 impl PaintResize {
-    /// Whether the painting `tool` takes a press of `button` with `mods` held: the gesture's buttons and chords, on a
-    /// tool the gesture resizes.
-    pub(crate) fn takes(tool: Tool, button: PointerButton, mods: Mods) -> bool {
-        applies(tool) && BrushResize::takes(button, mods)
+    /// Whether the current painting tool takes a press of `button` with `mods` held: the gesture's buttons and chords
+    /// on a tool it resizes. The Eraser's Block mode still takes the chord so the paint tool claims the press without
+    /// resizing, erasing or opening a menu (#17696).
+    pub(crate) fn takes(app: &PhotocraftApp, button: PointerButton, mods: Mods) -> bool {
+        if crate::eraser_ui::block_mode(app, app.ui.tool) {
+            return BrushResize::chord(button, mods);
+        }
+        applies(app) && BrushResize::takes(button, mods)
     }
 
     /// Whether a press of `button` with `mods` on the painting `tool` is the resize gesture's chord (Ctrl+Alt with the
-    /// primary button): the tool takes that press even where it would hand the press to the ⌘ stand-in.
+    /// primary button): the tool takes that press even where it would hand the press to the ⌘ stand-in. Block mode
+    /// stays a chord here so the press reaches [`press`](Self::press), which claims it without resizing (#17696).
     pub(crate) fn chord(tool: Tool, button: PointerButton, mods: Mods) -> bool {
-        applies(tool) && BrushResize::chord(button, mods)
+        brushlike(tool) && BrushResize::chord(button, mods)
     }
 
     /// Whether a resize runs.
@@ -100,9 +110,15 @@ impl PaintResize {
     }
 
     /// A press: begins a resize when it is the gesture's chord on a tool it resizes, and says whether it did, so the
-    /// tool paints nothing.
+    /// tool paints nothing. In the Eraser's Block mode the chord is claimed without beginning a resize (#17696).
     pub(crate) fn press(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
-        if !applies(app.ui.tool) || !BrushResize::chord(pointer.button, pointer.mods) {
+        if !BrushResize::chord(pointer.button, pointer.mods) {
+            return false;
+        }
+        if crate::eraser_ui::block_mode(app, app.ui.tool) {
+            return true;
+        }
+        if !applies(app) {
             return false;
         }
         let Some(space) = cx.space() else { return false };
@@ -155,7 +171,8 @@ impl PaintResize {
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
     /// The Background Eraser shows its Tolerance on the third row labeled Opacity (#18053).
-    /// The Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their opacity.
+    /// The round-tip Brush (#16792), the Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their
+    /// opacity.
     /// Color Replacement shows its tolerance (#17760).
     pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
         if !self.resize.active() {
@@ -173,7 +190,8 @@ impl PaintResize {
                 // This tool has no opacity: the reference shows its Tolerance, including 0 and 100 % (#18053).
                 Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
                 Tool::ArtHistoryBrush => Some(stored_opacity),
-                Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
+                // A sampled tip's readout is #17617's, so only the round tip gets the row (#16792, #17736).
+                Tool::Brush | Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
                 _ => None,
             };
             if let Some(opacity) = opacity {
@@ -286,5 +304,13 @@ mod brush_resize_opacity_rate_tests;
 mod mixer_hud_opacity_row_tests;
 
 #[cfg(test)]
+#[path = "brush_resize_brush_opacity_row_tests.rs"]
+mod brush_opacity_row_tests;
+
+#[cfg(test)]
 #[path = "brush_resize_opacity_zero_tests.rs"]
 mod brush_resize_opacity_zero_tests;
+
+#[cfg(test)]
+#[path = "eraser_block_mode_resize_tests.rs"]
+mod eraser_block_mode_resize_tests;
