@@ -300,6 +300,7 @@ layer.removeBackground
 paint.setSymmetry
 paint.symmetryFromPath
 paint.symmetryDisable
+paint.symmetryLastUsed
 edit.cut
 edit.copy
 edit.copyMerged
