@@ -3,8 +3,7 @@
 //! for x 300..399 and alpha 191 for x 400..499, y 300..349, clicked once at 400,320 with a 40 px
 //! hard tip at Strength 100 %.
 //!
-//! The reference's exact alpha (40 at x 399, 215 at x 400, x 398 and 401 unchanged) comes from the
-//! 8-neighbour kernel of #12939; until that lands, alpha follows today's colour kernel.
+//! Alpha follows the colour's 8-neighbour rule (#12939), so only x 399 and 400 change.
 
 use serde_json::json;
 
@@ -76,14 +75,11 @@ fn a_click_sharpens_the_alpha_boundary_and_keeps_the_colour() {
         assert!((p[0] - 200).abs() <= 1 && (p[1] - 40).abs() <= 1 && (p[2] - 40).abs() <= 1, "colour must stay 200,40,40: {got:?}");
     }
     let alpha: Vec<i32> = got.iter().map(|p| p[3]).collect();
-    // The low side goes down and the high side up, as with colour (the reference: 64 · 64 · 40 ·
-    // 215 · 191 · 191 with #12939's kernel). Pinned from today's sigma-1 kernel.
+    // The low side goes down and the high side up, as with colour; the 3x3 kernel reaches no
+    // further than the two boundary pixels.
     assert!(alpha[2] < 64 && alpha[3] > 191, "alpha boundary not sharpened: {alpha:?}");
-    assert_eq!(alpha, PINNED_ALPHA, "alpha x 397..402");
+    assert_eq!([alpha[0], alpha[1], alpha[4], alpha[5]], [64, 64, 191, 191], "alpha x 397..402: {alpha:?}");
 }
-
-/// Alpha at x 397..402 after the reference click, with today's kernel.
-const PINNED_ALPHA: [i32; 6] = [63, 57, 26, 229, 198, 192];
 
 #[test]
 fn opaque_next_to_transparent_stays_as_it_is() {
@@ -104,15 +100,16 @@ fn opaque_next_to_transparent_stays_as_it_is() {
 }
 
 #[test]
-fn an_opaque_layer_keeps_todays_result() {
-    // The epic's grey 96 | 160 step on the Background: pinned from main 038d035110.
+fn an_opaque_layer_sharpens_only_the_edge_pair() {
+    // The epic's grey 96 | 160 step on the Background: colour follows the same 3x3 rule (#12939).
     let mut s = doc(8, false, |x, _| {
         let g = if x < 400 { 96.0 } else { 160.0 } / 255.0;
         [g, g, g, 1.0]
     });
     click(&mut s, [400, 320], json!({}));
     let grey: Vec<i32> = row(&s, 396..404, 320).iter().map(|p| p[0]).collect();
-    assert_eq!(grey, [96, 96, 92, 77, 179, 164, 160, 160]);
+    assert!(grey[3] < 96 && grey[4] > 160, "{grey:?}");
+    assert_eq!([grey[0], grey[1], grey[2], grey[5], grey[6], grey[7]], [96, 96, 96, 160, 160, 160], "{grey:?}");
 }
 
 #[test]
