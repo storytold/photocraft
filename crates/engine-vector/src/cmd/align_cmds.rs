@@ -265,7 +265,23 @@ fn blend_bytes_per_pixel(layers: u64, channels: u64, fuse: bool) -> u64 {
 /// Auto-Blend's buffers, for allocation errors.
 const BLEND_BUFFERS: &str = "Auto-Blend Layers";
 
+/// Auto-Blend Layers. The blend and Fill Transparent Areas are separate History states, but the
+/// command is one: when the fill fails, the blend goes too, and the document, its History and
+/// the journal are as they were before the call (#21279).
 fn auto_blend(s: &mut Session, p: &Value) -> Result<Value> {
+    let checkpoint = if p.get("contentAwareFill").and_then(Value::as_bool) == Some(true) { Some(crate::analysis_cmds::Checkpoint::of(s)?) } else { None };
+    match auto_blend_steps(s, p) {
+        Err(e) => {
+            if let Some(checkpoint) = checkpoint {
+                checkpoint.restore(s)?;
+            }
+            Err(e)
+        }
+        ok => ok,
+    }
+}
+
+fn auto_blend_steps(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.autoBlendLayers";
     if has_type_or_smart_object(s) {
         return Err(EngineError::Other(BLEND_UNAVAILABLE.into()));

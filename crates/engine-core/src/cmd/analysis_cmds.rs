@@ -171,7 +171,7 @@ fn set_quiet(s: &mut Session, f: impl FnOnce(&mut Document)) -> Result<()> {
 /// fails: the document, its history with the symmetry its states keep, the layer and channel
 /// targets, coalescing, view state a step may move, and the journal, so an action being recorded
 /// does not replay an edit that was taken back.
-pub(crate) struct Checkpoint {
+pub struct Checkpoint {
     before: Arc<Document>,
     history: crate::symmetry_cmds::SavedHistory,
     prior: photocraft_ops::LayerTarget,
@@ -186,7 +186,7 @@ pub(crate) struct Checkpoint {
 }
 
 impl Checkpoint {
-    pub(crate) fn of(s: &Session) -> Result<Self> {
+    pub fn of(s: &Session) -> Result<Self> {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         Ok(Self {
             before: st.doc.clone(),
@@ -211,7 +211,7 @@ impl Checkpoint {
     }
 
     /// Puts the document back as [`Self::of`] found it.
-    pub(crate) fn restore(self, s: &mut Session) -> Result<()> {
+    pub fn restore(self, s: &mut Session) -> Result<()> {
         s.journal.truncate(self.journal);
         let st = s.active_mut().ok_or(EngineError::NoDocument)?;
         self.history.restore(st);
