@@ -209,12 +209,36 @@ pub fn mask_combine(mode: MaskMode, v: f32, t: f32, d: f32) -> f32 {
     r.clamp(0.0, 1.0)
 }
 
+/// Combine stroke coverage `v` with the Dual Brush tip's coverage `t` (Brush Settings › Dual
+/// Brush). Where it differs from [`mask_combine`] it follows the reference application as measured
+/// on a stroke through a soft dual tip (#17315):
+/// - Hard Mix keeps a fully covered pixel even where the dual tip is absent, so a hard main dab
+///   stays solid.
+/// - Linear Height shows the main tip at twice its coverage, less a small dip where the dual tip's
+///   edge crosses a soft main tip; a hard main dab stays solid.
+fn dual_combine(mode: MaskMode, v: f32, t: f32) -> f32 {
+    if v <= 0.0 {
+        return 0.0;
+    }
+    match mode {
+        MaskMode::HardMix => {
+            if v + t >= 1.0 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        MaskMode::LinearHeight => ((2.0 * v).min(1.0) - t * (1.0 - t) * (1.0 - v).max(0.0).sqrt()).clamp(0.0, 1.0),
+        _ => mask_combine(mode, v, t, 1.0),
+    }
+}
+
 /// How far a Height-mode dab at full depth and coverage reaches into the pattern, in pattern
 /// ranges (measured against Photoshop, #3340).
 const HEIGHT_REACH: f32 = 12.0;
 
 /// Combine brush coverage `v` with a Texture pattern value `t` at `depth` (Brush Settings ›
-/// Texture). Where it differs from [`mask_combine`] (still used for the Dual Brush) it follows
+/// Texture). Where it differs from [`mask_combine`] it follows
 /// Photoshop as measured with single dabs over a grey ramp (#3340):
 /// - Subtract takes `depth × t` away, so a white pattern removes the most paint.
 /// - Color Dodge and Color Burn move the pattern toward their neutral colour as depth falls.
@@ -713,7 +737,7 @@ impl BrushContext {
             None => c,
         };
         if let Some(dv) = dual {
-            m = mask_combine(b.dual_brush.mode, m, dv, 1.0);
+            m = dual_combine(b.dual_brush.mode, m, dv);
         }
         if self.texture.is_some() && !b.texture.each_tip {
             m = texture_combine_for_tip(
