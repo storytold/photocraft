@@ -44,6 +44,13 @@ fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
 
+/// Exports that write a folder of files create that folder on purpose (#6606 keeps a plain
+/// save from creating a folder tree): it appears only when the export is about to write.
+fn create_export_folder(dir: &str) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("mkdir `{dir}`: {e}")))?;
+    Ok(())
+}
+
 fn has_artboards(s: &Session) -> std::result::Result<(), String> {
     let d = s.active().ok_or("no document open")?;
     if d.doc.has_artboards() { Ok(()) } else { Err("the document has no artboards".into()) }
@@ -1198,6 +1205,7 @@ fn artboards_to_files(s: &mut Session, p: &Value) -> Result<Value> {
             let name = if prefix.is_empty() { stem(&doc.name) } else { prefix };
             let path = join(&dir, &format!("{}.pdf", sanitize(&name)));
             guard.check()?;
+            create_export_folder(&dir)?;
             write_file(&path, &raster_pdf(&pages))?;
             return Ok(json!({"files": [path], "warnings": []}));
         }
@@ -1224,6 +1232,7 @@ fn artboards_to_files(s: &mut Session, p: &Value) -> Result<Value> {
             None => (png8(&one, cmd)?, Vec::new()),
         };
         guard.check()?;
+        create_export_folder(&dir)?;
         write_file(&path, &bytes)?;
         warnings.extend(warned.into_iter().map(|w| format!("{name}.{extension}: {w}")));
         files.push(path);
@@ -1518,6 +1527,10 @@ fn artboards_to_pdf(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"path": path, "pages": pages.len(), "files": [path]}));
     }
     let mut files = Vec::new();
+    // Document Per Artboard writes one PDF per artboard into `dir`: the folder is created on
+    // purpose (#6606), once every page rendered. A single multi-page PDF keeps the save's own
+    // rule: a missing folder is an error, not a created tree.
+    create_export_folder(&dir)?;
     for (page, name) in pages.iter().zip(pdf_file_stems(&prefix, &names)) {
         let file = join(&dir, &format!("{name}.pdf"));
         write_file(&file, &raster_pdf_masked(std::slice::from_ref(page)))?;

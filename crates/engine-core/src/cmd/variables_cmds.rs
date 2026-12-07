@@ -472,11 +472,18 @@ fn export_as_files(s: &mut Session, p: &Value) -> Result<Value> {
     // rejected for colliding names still leaves no directory behind.
     let mut made_dir = false;
     let report = export_data_sets_report_with(s, p, |name, bytes| {
+        let path = format!("{dir}/{name}");
         if !made_dir {
             std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("mkdir `{dir}`: {e}")))?;
             made_dir = true;
         }
-        crate::file_cmds::write_file(&format!("{dir}/{name}"), bytes)
+        // A naming template can turn `{document}` or `{name}` into a folder (`{document}/{name}`
+        // writes `_/b.psd`), so the file's own parent folder is created with it (#6606 keeps
+        // atomic_write from creating a folder tree).
+        if let Some(parent) = std::path::Path::new(&path).parent() {
+            std::fs::create_dir_all(parent).map_err(|e| EngineError::Other(format!("mkdir `{}`: {e}", parent.display())))?;
+        }
+        crate::file_cmds::write_file(&path, bytes)
     })?;
     let files: Vec<String> = report.files.iter().map(|name| format!("{dir}/{name}")).collect();
     Ok(report.json(files))

@@ -311,6 +311,15 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
         dir.map(str::to_string).or_else(|| single.and_then(|f| std::path::Path::new(f).parent().map(|d| d.to_string_lossy().into_owned()))).unwrap_or_default();
     let html = p.get("html").and_then(Value::as_bool).unwrap_or(false);
     let images = web_images_folder(p.get("imagesFolder").and_then(Value::as_str).unwrap_or("images"), cmd)?;
+    // The slice export writes a small tree (the images folder and the HTML page) on purpose:
+    // its folders are created once every slice and setting resolved, and before the first write
+    // (#6606 keeps atomic_write from creating a folder tree of a plain save).
+    if !dir.is_empty() {
+        std::fs::create_dir_all(&dir).map_err(other)?;
+    }
+    if !images.is_empty() {
+        std::fs::create_dir_all(join(&dir, &images)).map_err(other)?;
+    }
     let trusted_slice_html = p.get("trustedSliceHtml").and_then(Value::as_bool).unwrap_or(false);
     let base = portable_generated_stem(single.map(stem).unwrap_or_else(|| slices::base_name(&doc)));
     let piece_for = |r: &ResolvedSlice| scale_rect(r.rect, sx, sy).intersect(&wdoc.bounds());

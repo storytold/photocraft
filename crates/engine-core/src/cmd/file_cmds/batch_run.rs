@@ -400,6 +400,16 @@ struct ProcessOptions<'a> {
     unique: bool,
 }
 
+/// Batch output creates the destination folder on purpose (#6606 keeps a plain save from
+/// creating a folder tree). The folder appears only when a result is about to be written, so a
+/// batch that fails before its first write leaves no folder behind.
+fn create_output_folder(out: &str) -> std::result::Result<(), EngineError> {
+    if let Some(parent) = std::path::Path::new(out).parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| EngineError::Other(format!("mkdir `{}`: {e}", parent.display())))?;
+    }
+    Ok(())
+}
+
 /// Open and process one scratch input, collecting opening diagnostics even on failure.
 /// All destination writes retain the worker's cancellation checkpoint.
 fn process_one(
@@ -438,6 +448,9 @@ fn process_one(
             }
         }
         let d = scratch.active().ok_or(EngineError::NoDocument)?;
+        // The result is about to be written: its folder is created here, not before the action
+        // ran, so an input that fails to process leaves no folder behind.
+        create_output_folder(out)?;
         if options.unique {
             let (bytes, warnings) = encode(&d.doc, out, save)?;
             let actual = save_unique_output(out, &bytes)?;
@@ -563,6 +576,11 @@ fn write_error_log(path: &str, errors: &[Value]) -> Result<()> {
     let bytes = encode_batch_error_log(errors.iter().map(|error| {
         (error.get("file").or_else(|| error.get("document")).and_then(Value::as_str).unwrap_or("?"), error.get("error").and_then(Value::as_str).unwrap_or("?"))
     }));
+    // The log is batch bookkeeping, not a plain save: the folder it writes into is created on
+    // purpose (#6606 keeps atomic_write from creating a folder tree).
+    if let Some(parent) = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|error| EngineError::Other(format!("error log: {error}")))?;
+    }
     super::paths::write_file(path, &bytes).map_err(|error| EngineError::Other(format!("error log: {error}")))
 }
 
@@ -1240,6 +1258,9 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     match saved {
                         Some(doc) if scratch.active().is_none_or(|d| d.doc.id != doc.id) => {
                             validate_result(scratch, &doc)?;
+                            // The result is about to be written: its folder is created on purpose
+                            // (#6606 keeps a plain save from creating a folder tree).
+                            create_output_folder(out)?;
                             let warnings = save_batch_doc(&doc, out, &encode_format, save, ctx)?;
                             record_export_warnings(scratch, out, warnings);
                             Ok(true)
@@ -1391,6 +1412,9 @@ fn batch_open_documents(
                 None => s.documents().iter().find(|state| state.doc.id.0 == *id).ok_or(EngineError::NoDocument)?.doc.clone(),
             };
             let ext = if format == "same" { same_format(path) } else { format.trim_start_matches('.').to_ascii_lowercase() };
+            // The result is about to be written: its folder is created on purpose (#6606 keeps a
+            // plain save from creating a folder tree).
+            create_output_folder(out)?;
             save_doc_as(&doc, out, &ext, save)?;
             written.record(out, path);
             files.push(out.clone());
