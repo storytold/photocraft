@@ -62,27 +62,35 @@ fn open_list(tool: Tool, mode: &str) -> Vec<(&'static str, bool)> {
     open_list_at(&mut bar(tool, mode, 8))
 }
 
-/// The open list of an existing harness.
+/// The open list of an existing harness; afterwards the list is closed again, so the next
+/// `open_list_at` or mode change starts from a clean state.
 fn open_list_at(h: &mut H) -> Vec<(&'static str, bool)> {
     mode_combo(h).expect("the Mode dropdown").click();
     h.run_steps(3);
-    ROWS.iter().map(|l| (*l, disabled_row(h, l))).collect()
+    let rows = ROWS.iter().map(|l| (*l, disabled_row(h, l))).collect();
+    h.key_press(egui::Key::Escape);
+    h.run_steps(1);
+    rows
 }
 
-/// Whether the open list's row `label` reports disabled in the accessibility tree. The popup shows
-/// only the rows that fit its height; for a row below that fold, close the list, reopen it and
-/// type the row's name — the picker's type-ahead filters the list to that row (as the gradient
-/// bar's test does). Afterwards the list is open with the row on screen.
+/// Whether the open list's row `label` reports disabled in the accessibility tree. The popup
+/// renders only the rows that fit its height; for a row below that fold, scroll the open list
+/// with the wheel over one of its visible rows. Afterwards the list is open with the row shown.
 fn disabled_row(h: &mut H, label: &str) -> bool {
     if let Some(node) = h.query_all_by_label(label).next() {
         return node.accesskit_node().is_disabled();
     }
-    h.key_press(egui::Key::Escape);
+    let at = h.query_all_by_label("Multiply").next().expect("a visible row of the list").rect().center();
+    h.hover_at(at);
     h.run_steps(1);
-    mode_combo(h).expect("the Mode dropdown").click();
-    h.run_steps(2);
-    h.event(egui::Event::Text(label.into()));
-    h.run_steps(2);
+    h.event(egui::Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -30.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
     h.get_by_label(label).accesskit_node().is_disabled()
 }
 
@@ -133,8 +141,10 @@ fn the_bar_reads_normal_while_a_greyed_mode_is_stored() {
     for mode in [BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 64, "height": 48, "mode": "grayscale", "depth": 8})).unwrap();
-        // The bar keeps one brush per tool: pick the tool first, then store its mode.
+        // The bar keeps one brush per tool: pick the tool, let the brush swap land on it, then
+        // store its mode — a swap on the first frame would otherwise start a fresh Normal brush.
         app.ui.tool = Tool::ArtHistoryBrush;
+        crate::paint_mouse::sync_tool_brush(&mut app);
         app.run("tools.setBrush", json!({"brush": {"mode": mode}})).unwrap();
         assert_eq!(app.session.tools.brush.mode, mode, "the command stores the mode as given");
         let h = bar_in(app);
@@ -150,6 +160,7 @@ fn a_stored_lab_darken_reads_normal_too() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48, "mode": "lab", "depth": 8})).unwrap();
     app.ui.tool = Tool::ArtHistoryBrush;
+    crate::paint_mouse::sync_tool_brush(&mut app);
     app.run("tools.setBrush", json!({"brush": {"mode": BlendMode::Darken}})).unwrap();
     assert_eq!(app.session.tools.brush.mode, BlendMode::Darken, "the command stores the mode as given");
     let h = bar_in(app);
