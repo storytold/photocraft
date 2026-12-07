@@ -628,8 +628,8 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
             crate::transform_tool::begin_selection(app, ctx).map(|_| transform_reply(app))
         }
         "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
-            // Photoshop: paste in place when the copied area is visible, else centred in the view;
-            // images from other apps are always centred.
+            // Retain a visible in-app copy's origin. When it needs centering, the engine can
+            // use an active selection before falling back to the view center.
             app.import_os_clipboard()?;
             app.clip_read_for_paste = true;
             let external = app.clip_external;
@@ -643,7 +643,7 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
                     !clip.bounds.intersect(&r).is_empty()
                 });
             let p = match app.session.active_index() {
-                Some(i) if !visible => json!({"center": app.ui.views[i].center}),
+                Some(i) if !visible => json!({"viewportCenter": app.ui.views[i].center}),
                 _ => json!({}),
             };
             app.run("edit.paste", p)

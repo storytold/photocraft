@@ -57,6 +57,30 @@ fn paste_centres_pixels_from_another_document() {
 }
 
 #[test]
+fn ordinary_raster_paste_centers_cross_document_pixels_on_selection_without_a_mask() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.new", json!({"width": 100, "height": 80})).unwrap();
+    for (source_is_external, id, params, offset, masked) in [
+        (false, "edit.paste", json!({}), [32, 21], false),
+        (true, "edit.paste", json!({"center": [70, 60]}), [64, 56], false),
+        (true, "edit.pasteSpecial.pasteInto", json!({}), [32, 21], true),
+    ] {
+        if source_is_external {
+            *s.clipboard = s.clipboard.take().map(|clip| Clip { source: None, ..clip });
+        }
+        s.execute("select.rect", json!({"x": 32, "y": 21, "width": 12, "height": 8})).unwrap();
+        let result = s.execute(id, params).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        assert_eq!(layer.mask.is_some(), masked, "{id}");
+        assert_eq!(layer.surface().unwrap().content_bounds(), Rect::from_xywh(offset[0], offset[1], 12, 8), "{id}: {result}");
+    }
+}
+
+#[test]
 fn paste_centers_clipboard_bounds_near_coordinate_limits() {
     for origin in [i32::MAX - 512, i32::MIN + 512] {
         let clip = Clip {
