@@ -133,6 +133,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         "scratch": photocraft_raster::spill::stats(),
         "memory": photocraft_raster::memory::stats(),
         "tool": app.ui.tool,
+        "selectionMode": app.ui.selection_mode(),
         "toolOptions": tool_options,
         "artboardTool": app.ui.artboard_tool,
         "perspectiveCrop": crate::perspective_crop_ui::quad(app),
