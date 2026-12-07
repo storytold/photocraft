@@ -353,6 +353,11 @@ fn a_page_that_is_one_image_opens_as_that_image() {
     let d = &r.document;
     assert_eq!((d.size.width, d.size.height), (100, 50), "the image's own pixels");
     assert_eq!(d.name, "scan.pdf", "named like an image file, extension kept");
+    // Open hands the importer the file's whole path; the folders aren't part of the name.
+    for path in ["/home/me/scans/scan.pdf", r"C:\scans\scan.pdf"] {
+        let named = import_pdf(path, &bytes, &PdfOpenOptions::default(), &Interrupt::NONE).unwrap().document.name;
+        assert_eq!(named, "scan.pdf", "{path}");
+    }
     assert_eq!(d.resolution_dpi, 36.0, "100 px over 200 pt");
     assert_eq!(d.mode, ColorMode::Rgb);
     assert_eq!(d.layers[0].name, "Background");
@@ -506,7 +511,7 @@ fn an_oversized_image_refuses_the_page_before_decoding() {
     assert!(image_thumbnail(&bytes, 1, 64, None).is_err());
     // At the limit it is allowed by the declaration (the data then decides).
     let edge = "/Type /XObject /Subtype /Image /Width 8000 /Height 8000 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode";
-    assert!(preflight(page_of(&load(&declared_pdf(&[edge], 1, "q 200 0 0 200 0 0 cm /X0 Do Q"), None).unwrap(), 1).unwrap()).is_ok());
+    assert!(preflight(page_of(&load(&declared_pdf(&[edge], 1, "q 200 0 0 200 0 0 cm /X0 Do Q"), None).unwrap(), 1).unwrap(), &Interrupt::NONE).is_ok());
 }
 
 #[test]
@@ -629,7 +634,7 @@ const JPX_10: &str = "/Type /XObject /Subtype /Image /Width 10 /Height 10 /Color
 const DRAW_X0: &[u8] = b"q 200 0 0 200 0 0 cm /X0 Do Q";
 
 fn passes(bytes: &[u8]) -> bool {
-    preflight(page_of(&load(bytes, None).unwrap(), 1).unwrap()).is_ok()
+    preflight(page_of(&load(bytes, None).unwrap(), 1).unwrap(), &Interrupt::NONE).is_ok()
 }
 
 #[test]
@@ -711,7 +716,7 @@ fn an_inline_stencil_is_sized_by_its_own_stream() {
     let stencil = "q 8 0 0 8 0 0 cm BI /W 8 /H 8 /IM true /BPC 1 /F /AHx ID FF00FF00FF00FF00> EI Q
 ";
     let bytes = declared_pdf(&[], 0, stencil);
-    assert!(passes(&bytes), "{:?}", preflight(page_of(&load(&bytes, None).unwrap(), 1).unwrap()));
+    assert!(passes(&bytes), "{:?}", preflight(page_of(&load(&bytes, None).unwrap(), 1).unwrap(), &Interrupt::NONE));
 }
 
 #[test]
@@ -796,6 +801,76 @@ fn direct_type3_fonts_keep_their_own_form_children() {
         assert!(e.contains("Form XObjects more than"), "{e}");
     }
     assert!(import_pdf("fonts.pdf", &shared_glyph_fonts(7, 7), &PdfOpenOptions::default(), &Interrupt::NONE).is_ok());
+}
+
+/// Objects `first..first + 18`: forms each drawing the next twice, 2^18 draws in all.
+fn doubling_forms(first: usize) -> Vec<Vec<u8>> {
+    let levels = 18;
+    (0..levels)
+        .map(|i| {
+            let (res, content) =
+                if i + 1 < levels { (format!("/Resources << /XObject << /C {} 0 R >> >>", first + i + 1), "/C Do\n/C Do\n") } else { (String::new(), "") };
+            stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] {res}"), content.as_bytes())
+        })
+        .collect()
+}
+
+/// A form's own resources hold content the renderer runs whenever the form uses it, as the page's
+/// do: a Type 3 glyph or a soft-mask group there that draws the 2^18 chain is counted with the
+/// form, and so is a chain behind an appearance stream's own tiling pattern.
+#[test]
+fn forms_behind_a_streams_own_glyphs_masks_and_patterns_are_counted() {
+    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [0.1 0 0 0.1 0 0] /CharProcs << /a 7 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [10] /Resources << /XObject << /C 8 0 R >> >> >>";
+    let mut glyph = vec![
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /T 6 0 R >> >>", b"0 0 10 10 re f"),
+        font.as_bytes().to_vec(),
+        stream("", b"10 0 d0 /C Do"),
+    ];
+    glyph.extend(doubling_forms(8));
+    let mut mask = vec![stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /ExtGState << /M << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>",
+        b"0 0 10 10 re f",
+    )];
+    mask.extend(doubling_forms(6));
+    for (what, objs) in [("a form's Type 3 glyph", glyph), ("a form's soft mask", mask)] {
+        let e = refused(&objects_pdf("/XObject << /F 5 0 R >>", "", "", b"/F Do", objs), what);
+        assert!(e.contains("Form XObjects more than"), "{what}: {e}");
+    }
+    let mut annotated = vec![
+        b"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /AP << /N 6 0 R >> >>".to_vec(),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Pattern << /P 7 0 R >> >>", b"/Pattern cs /P scn 0 0 10 10 re f"),
+        stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << /XObject << /C 8 0 R >> >>", b"/C Do"),
+    ];
+    annotated.extend(doubling_forms(8));
+    let e = refused(&objects_pdf("", "/Annots [5 0 R]", "", b"", annotated), "an appearance's own pattern");
+    assert!(e.contains("Form XObjects more than") || e.contains("per fill"), "{e}");
+}
+
+/// Import PDF forwards cancellation into craft-pdf: a page of a million strokes takes far longer to
+/// read than the watcher's polling interval, so an interrupt that fires a few polls in stops it
+/// part-way, and the import reports Cancelled rather than a page read in part.
+#[test]
+fn a_dense_page_stops_when_import_pdf_is_cancelled() {
+    use std::fmt::Write as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut content = String::from("0 0 1 RG 0.5 w\n");
+    for i in 0..1_000_000 {
+        let (x, y) = ((i % 200) as f32 * 0.5, ((i / 200) % 100) as f32 * 0.5);
+        let _ = writeln!(content, "{x:.1} {y:.1} m {:.1} {y:.1} l S", x + 0.4);
+    }
+    let bytes = objects_pdf("", "", "", content.as_bytes(), Vec::new());
+    let polls = AtomicUsize::new(0);
+    let cancel = || polls.fetch_add(1, Ordering::SeqCst) >= 9;
+    let ctl = Interrupt::cancel_only(&cancel);
+    let r = import_pdf("dense.pdf", &bytes, &PdfOpenOptions::default(), &ctl);
+    assert!(matches!(r, Err(IoError::Cancelled)), "{:?}", r.map(|r| r.document.name));
+    assert!(polls.load(Ordering::SeqCst) >= 10, "the watcher must keep polling the interrupt");
+    // The read itself stops part-way, not only the steps around it.
+    polls.store(0, Ordering::SeqCst);
+    let pdf = load(&bytes, None).expect("loads");
+    let mut device = Marks { clips: Vec::new(), bounds: None, paths: 0, glyphs: 0, stencils: 0, decode: None, images: Vec::new(), placements: Vec::new() };
+    let _ = read_marks(page_of(&pdf, 1).expect("one page"), &mut device, &ctl);
+    assert!(device.paths < 1_000_000, "the cancelled read reached all {} strokes", device.paths);
 }
 
 /// The interpreter bounds how deep forms nest, not how often they're drawn: a form drawing its

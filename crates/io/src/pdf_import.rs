@@ -30,6 +30,12 @@
 //! base-14 stand-ins; Anti-aliased off settles coverage and opacity under one half as out.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 use craft_cms::{Builtin, Intent, Transform};
 use craft_pdf::OpenError;
@@ -311,7 +317,7 @@ pub fn opens_as_image(bytes: &[u8], password: Option<&str>) -> bool {
     if codec_check(page).is_err() {
         return false;
     }
-    let Ok(m) = marks(page, None) else { return false };
+    let Ok(m) = marks(page, None, &Interrupt::NONE) else { return false };
     m.paths == 0 && m.glyphs == 0 && m.stencils == 0 && m.images.len() == 1
 }
 
@@ -334,7 +340,7 @@ pub fn bounding_box(bytes: &[u8], page: usize, password: Option<&str>) -> Result
     let p = page_of(&pdf, page)?;
     let info = page_info(p);
     codec_check(p)?;
-    Ok(marks(p, None)?.bounds_within(info.crop))
+    Ok(marks(p, None, &Interrupt::NONE)?.bounds_within(info.crop))
 }
 
 /// Page `page` (from 1) rendered to fit `max_side` pixels on its longer side, on nothing (the
@@ -348,8 +354,8 @@ pub fn thumbnail(bytes: &[u8], page: usize, max_side: u32, password: Option<&str
     let side = |v: f32| ((v * k).round() as u32).clamp(1, 2048);
     let (w, h) = (side(dw), side(dh));
     // A small thumbnail still decodes the page's images at their own size: within budget first.
-    preflight(p)?;
-    let rgba = render_page(p, info.crop, (w, h), true)?;
+    preflight(p, &Interrupt::NONE)?;
+    let rgba = render_page(p, info.crop, (w, h), true, &Interrupt::NONE)?;
     Ok(Thumbnail { width: w, height: h, rgba })
 }
 
@@ -373,16 +379,17 @@ fn import_pdf_inner(name: &str, bytes: &[u8], opts: &PdfOpenOptions, ctl: &Inter
     let mut warnings = Vec::new();
     ctl.progress(0.05);
     // Every image the page can decode is sized from the file before any of it is decoded.
-    preflight(page)?;
-    // A one-page PDF that is nothing but one picture opens as that picture.
+    preflight(page, ctl)?;
+    // A one-page PDF that is nothing but one picture opens as that picture, named like an image
+    // file: `name` may be the file's whole path.
     if count == 1
-        && let Some(document) = image_only(name, page)?
+        && let Some(document) = image_only(file_name_of(name), page, ctl)?
     {
         return Ok(ImportResult { document, warnings, source_read_only: false, preview_only: false });
     }
     let info = page_info(page);
     let bx = match opts.crop {
-        CropTo::BoundingBox => marks(page, None)?.bounds_within(info.crop),
+        CropTo::BoundingBox => marks(page, None, ctl)?.bounds_within(info.crop),
         c => info.box_for(c),
     };
     ctl.check().map_err(|_| IoError::Cancelled)?;
@@ -399,7 +406,7 @@ fn import_pdf_inner(name: &str, bytes: &[u8], opts: &PdfOpenOptions, ctl: &Inter
         w = ((f64::from(w) * fit).floor() as u32).max(1);
         h = ((f64::from(h) * fit).floor() as u32).max(1);
     }
-    let rgba = render_page(page, bx, (w, h), opts.anti_alias)?;
+    let rgba = render_page(page, bx, (w, h), opts.anti_alias, ctl)?;
     ctl.check().map_err(|_| IoError::Cancelled)?;
     ctl.progress(0.8);
     let mode = match opts.mode {
@@ -438,8 +445,13 @@ pub fn image_name(file: &str, chosen: Option<&str>, index: usize) -> String {
     format!("{stem}-{index}")
 }
 
+/// `file`'s name without its folders, extension kept.
+fn file_name_of(file: &str) -> &str {
+    file.rsplit(['/', '\\']).next().unwrap_or(file)
+}
+
 fn stem_of(file: &str) -> String {
-    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    let name = file_name_of(file);
     name.rsplit_once('.').map_or(name.to_string(), |(s, _)| s.to_string())
 }
 
@@ -459,7 +471,7 @@ pub fn images(bytes: &[u8], password: Option<&str>) -> Result<Vec<PdfImage>, IoE
     let mut out = Vec::new();
     for (p, page) in pdf.pages().iter().enumerate() {
         codec_check(page)?;
-        let m = marks(page, None)?;
+        let m = marks(page, None, &Interrupt::NONE)?;
         for placed in m.images {
             out.push(PdfImage { index: out.len() + 1, page: p + 1, width: placed.size.0, height: placed.size.1 });
         }
@@ -477,12 +489,12 @@ pub fn import_image(name: &str, bytes: &[u8], index: usize, chosen: Option<&str>
     for page in pdf.pages().iter() {
         // Count this page's images first (no image decoding), then decode the one asked for.
         codec_check(page)?;
-        let n = marks(page, None)?.images.len();
+        let n = marks(page, None, ctl)?.images.len();
         if index > seen && index <= seen + n {
             ctl.progress(0.3);
             // The one image decodes only within the page's budgets.
-            preflight(page)?;
-            let placed = marks(page, Some(index - seen - 1))?.images.into_iter().nth(index - seen - 1);
+            preflight(page, ctl)?;
+            let placed = marks(page, Some(index - seen - 1), ctl)?.images.into_iter().nth(index - seen - 1);
             let doc = placed
                 .and_then(|p| image_document(&image_name(name, chosen, index), &p))
                 .ok_or_else(|| IoError::Pdf(format!("image {index} couldn't be decoded")))?;
@@ -588,8 +600,39 @@ fn page_info(p: &Page) -> PdfPage {
     PdfPage { media, crop, bleed: get(b"BleedBox"), trim: get(b"TrimBox"), art: get(b"ArtBox"), rotation }
 }
 
-fn settings() -> InterpreterSettings {
-    InterpreterSettings::default()
+/// Runs `f` with interpreter settings whose cancellation follows `ctl`.
+///
+/// craft-pdf checks `InterpreterSettings::cancelled` between content operators, so a dense page
+/// (CAD, maps) can be stopped part-way through its interpretation or render. `Interrupt` is a
+/// borrowed callback while the setting needs an owned flag, so a scoped watcher thread copies one
+/// into the other every few milliseconds until `f` returns, and is woken at once when it does.
+/// wasm32 has no threads: there only the checks around each call apply.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn watched<R>(ctl: &Interrupt, f: impl FnOnce(&InterpreterSettings) -> R) -> R {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let finished = AtomicBool::new(false);
+    let settings = InterpreterSettings { cancelled: Some(Arc::clone(&cancelled)), ..InterpreterSettings::default() };
+    std::thread::scope(|scope| {
+        let ctl = *ctl;
+        let (flag, done) = (&cancelled, &finished);
+        let watcher = scope.spawn(move || {
+            while !done.load(Ordering::Acquire) {
+                if ctl.cancelled() {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                std::thread::park_timeout(Duration::from_millis(5));
+            }
+        });
+        let out = f(&settings);
+        finished.store(true, Ordering::Release);
+        watcher.thread().unpark();
+        out
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn watched<R>(_: &Interrupt, f: impl FnOnce(&InterpreterSettings) -> R) -> R {
+    f(&InterpreterSettings::default())
 }
 
 // ---------------------------------------------------------------------------------- rendering
@@ -602,7 +645,7 @@ fn settings() -> InterpreterSettings {
 /// applied), clipped to the crop box: the box is placed in that space by the page's own initial
 /// transform, then scaled and offset into `w × h`. A media or bleed box larger than the crop box
 /// is transparent outside the crop box.
-fn render_page(page: &Page, bx: [f32; 4], (w, h): (u32, u32), anti_alias: bool) -> Result<Vec<u8>, IoError> {
+fn render_page(page: &Page, bx: [f32; 4], (w, h): (u32, u32), anti_alias: bool, ctl: &Interrupt) -> Result<Vec<u8>, IoError> {
     let (w, h) = (w.clamp(1, MAX_SIDE), h.clamp(1, MAX_SIDE));
     let shown =
         page.initial_transform(true).to_kurbo().transform_rect_bbox(PtRect::new(f64::from(bx[0]), f64::from(bx[1]), f64::from(bx[2]), f64::from(bx[3])));
@@ -614,8 +657,11 @@ fn render_page(page: &Page, bx: [f32; 4], (w, h): (u32, u32), anti_alias: bool) 
     rgba.try_reserve_exact((w as usize) * (h as usize) * 4).map_err(|_| IoError::Pdf("there isn't enough memory to render the page".to_string()))?;
     rgba.resize((w as usize) * (h as usize) * 4, 0);
     // The page renders on this thread; PhotoCraft's own parallelism runs around it.
-    raster::render_into(page, &RenderCache::new(), &settings(), &viewport, &mut rgba)
-        .map_err(|e| IoError::Pdf(format!("PDF: the page can't be rendered ({e})")))?;
+    watched(ctl, |settings| raster::render_into(page, &RenderCache::new(), settings, &viewport, &mut rgba)).map_err(|e| match e {
+        raster::Error::Cancelled => IoError::Cancelled,
+        e => IoError::Pdf(format!("PDF: the page can't be rendered ({e})")),
+    })?;
+    ctl.check().map_err(|_| IoError::Cancelled)?;
     for px in rgba.as_chunks_mut::<4>().0 {
         // The renderer's output is premultiplied.
         let a = px[3];
@@ -1279,12 +1325,12 @@ impl Budget {
 /// whose headers can't be read or a JBIG2 image in symbol or halftone coding (so its decoding
 /// can't be bounded), a stream other than an image that an image codec would decode, a stencil
 /// drawn from a stream the walk didn't reach, and a resource tree too deep or too large to walk.
-fn preflight(page: &Page) -> Result<(), IoError> {
+fn preflight(page: &Page, ctl: &Interrupt) -> Result<(), IoError> {
     codec_check(page)?;
     let mut walk = Walk::default();
     // What the content places, once per drawing.
     let mut unsourced = Vec::new();
-    for p in marks(page, None)?.placements {
+    for p in marks(page, None, ctl)?.placements {
         walk.placed.insert(p.key);
         match p.parts {
             Some(parts) => walk.budget.charge(&parts?)?,
@@ -1316,25 +1362,17 @@ fn preflight(page: &Page) -> Result<(), IoError> {
 fn form_draws(page: &Page) -> Result<(), IoError> {
     let mut forms = Forms::default();
     let page_scope = Scope { x: page.resources().x_objects.clone(), id: ScopeId::Page };
-    let mut drawn = 0u64;
-    let top = forms.children(page.typed_operations(), &page_scope.x);
-    for child in top {
-        forms.draw(&child, &page_scope, 1, &mut drawn)?;
+    let mut total = Cost::default();
+    for child in forms.children(page.typed_operations(), &page_scope.x) {
+        total = total.then(forms.draw(&child, &page_scope, 1)?)?;
     }
-    // The other content the renderer interprets on its own, on the same count: annotation
-    // appearances, and the page's tiling patterns, Type 3 glyphs and soft-mask groups.
-    for name in page.resources().patterns.keys() {
-        if let Some(p) = page.resources().patterns.get::<Stream<'_>>(&name) {
-            forms.pattern(&p, &page_scope, 1, &mut drawn)?;
-        }
-    }
-    for (stream, inherited) in other_contents(page, &page_scope) {
-        let scope = Scope::of(&stream, &inherited);
-        let Ok(data) = stream.decoded() else { continue };
-        let kids = forms.children(TypedIter::new(&data), &scope.x);
-        for child in kids {
-            forms.draw(&child, &scope, 1, &mut drawn)?;
-        }
+    // The other content the renderer interprets on its own, on the same count: the page's tiling
+    // patterns, Type 3 glyphs and soft-mask groups, and annotation appearances (each with
+    // whatever its own resources reach in turn).
+    total = total.then(forms.extras(&Sub::page(page.resources()), &page_scope, 1)?)?;
+    let none = Scope { x: Dict::default(), id: ScopeId::Empty };
+    for stream in appearance_streams(page) {
+        total = total.then(forms.content(&stream, &none, 1)?)?;
     }
     Ok(())
 }
@@ -1349,15 +1387,16 @@ struct Scope<'a> {
 }
 
 /// Which `/Resources` a [`Scope`] came from, unique within one page: a font dictionary is often
-/// direct (no object number), so fonts are told apart by their name in the page's `/Font`.
+/// direct (no object number), so fonts are told apart by their name in their owner's `/Font`.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum ScopeId {
     /// The page's own resources.
     Page,
     /// No resources (an annotation appearance without its own).
     Empty,
-    /// The `/Resources` of the page's Type 3 font with this name.
-    Font(Vec<u8>),
+    /// The `/Resources` of the Type 3 font with this name in the resources of this owner (the
+    /// page, or a stream with its own `/Resources`).
+    Font(Box<ScopeId>, Vec<u8>),
     /// The `/Resources` of this stream.
     Stream(ObjectIdentifier),
 }
@@ -1392,36 +1431,6 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// The content streams of a page the renderer interprets besides its own content, each with the
-/// `/XObject` dictionary it falls back on when it has no `/Resources`: annotation normal
-/// appearances (none), and the page's tiling patterns (the page's), Type 3 glyph procedures (the
-/// font's resources, else the page's) and `/ExtGState` soft-mask groups (the page's).
-fn other_contents<'a>(page: &Page<'a>, page_scope: &Scope<'a>) -> Vec<(Stream<'a>, Scope<'a>)> {
-    let res = page.resources();
-    let none = Scope { x: Dict::default(), id: ScopeId::Empty };
-    let mut out: Vec<(Stream<'a>, Scope<'a>)> = appearance_streams(page).into_iter().map(|s| (s, none.clone())).collect();
-    for name in res.fonts.keys() {
-        let Some(font) = res.fonts.get::<Dict<'a>>(&name) else { continue };
-        let Some(procs) = font.get::<Dict<'a>>(b"CharProcs") else { continue };
-        let scope = match font.get::<Dict<'a>>(b"Resources") {
-            Some(r) => Scope { x: Sub::of(&r).x_objects, id: ScopeId::Font(name.as_ref().to_vec()) },
-            None => page_scope.clone(),
-        };
-        for glyph in procs.keys() {
-            if let Some(s) = procs.get::<Stream<'a>>(&glyph) {
-                out.push((s, scope.clone()));
-            }
-        }
-    }
-    for name in res.ext_g_states.keys() {
-        let group = res.ext_g_states.get::<Dict<'a>>(&name).and_then(|gs| gs.get::<Dict<'a>>(b"SMask")).and_then(|sm| sm.get::<Stream<'a>>(b"G"));
-        if let Some(s) = group {
-            out.push((s, page_scope.clone()));
-        }
-    }
-    out
-}
-
 /// The appearance streams the interpreter draws for the page's annotations: the normal
 /// appearance, in the state `/AS` selects; hidden annotations are skipped.
 fn appearance_streams<'a>(page: &Page<'a>) -> Vec<Stream<'a>> {
@@ -1444,13 +1453,39 @@ fn appearance_streams<'a>(page: &Page<'a>) -> Vec<Stream<'a>> {
     out
 }
 
-/// The Form XObjects each form draws, read once per form for [`form_draws`].
+/// What interpreting a content stream once costs: the Form XObject draws it makes, everything
+/// they draw included, and how many levels of forms they nest below it.
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    draws: u64,
+    depth: usize,
+}
+
+impl Cost {
+    /// This cost followed by `next`'s, refused past [`MAX_FORM_DRAWS`].
+    fn then(self, next: Cost) -> Result<Cost, IoError> {
+        let draws = self.draws.saturating_add(next.draws);
+        if draws > MAX_FORM_DRAWS {
+            return Err(IoError::Pdf(format!("PDF: the page draws Form XObjects more than {MAX_FORM_DRAWS} times, so it can't be opened")));
+        }
+        Ok(Cost { draws, depth: self.depth.max(next.depth) })
+    }
+}
+
+fn too_deep() -> IoError {
+    IoError::Pdf(format!("PDF: Form XObjects nest deeper than {MAX_FORM_DEPTH}, so the page can't be opened"))
+}
+
+/// The Form XObject draws of a page's content streams for [`form_draws`]: each stream is read and
+/// costed once per [`Scope`], so a count past the cap costs no more than the streams it reads.
 #[derive(Default)]
 struct Forms<'a> {
     /// A content stream's children, by the stream's object and the [`Scope`] its names
     /// resolved in.
     children: HashMap<(ObjectIdentifier, ScopeId), Vec<Stream<'a>>>,
-    /// The forms being drawn right now (a form among them that draws itself loops).
+    /// What a content stream costs, by the same key.
+    costs: HashMap<(ObjectIdentifier, ScopeId), Cost>,
+    /// The streams being costed right now (one among them that draws itself loops).
     open: HashSet<ObjectIdentifier>,
 }
 
@@ -1469,37 +1504,76 @@ impl<'a> Forms<'a> {
         out
     }
 
-    /// One draw of `form` (its `/Resources`, or `inherited` without them), and everything it
-    /// draws in turn, counted into `drawn`.
-    fn draw(&mut self, form: &Stream<'a>, inherited: &Scope<'a>, depth: usize, drawn: &mut u64) -> Result<(), IoError> {
-        *drawn = drawn.saturating_add(1);
-        if *drawn > MAX_FORM_DRAWS {
-            return Err(IoError::Pdf(format!("PDF: the page draws Form XObjects more than {MAX_FORM_DRAWS} times, so it can't be opened")));
-        }
+    /// One draw of `form`, at nesting level `depth`, from content whose names resolve in
+    /// `inherited`.
+    fn draw(&mut self, form: &Stream<'a>, inherited: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
         if depth > MAX_FORM_DEPTH {
-            return Err(IoError::Pdf(format!("PDF: Form XObjects nest deeper than {MAX_FORM_DEPTH}, so the page can't be opened")));
+            return Err(too_deep());
         }
-        let id = form.obj_id();
+        let inner = self.content(form, inherited, depth + 1)?;
+        Cost { draws: 1, depth: 1 }.then(Cost { draws: inner.draws, depth: inner.depth + 1 })
+    }
+
+    /// One interpretation of a content stream (a form's, a tiling cell's, a Type 3 glyph's, a
+    /// soft-mask group's or an appearance's) whose children draw at level `depth`: the forms it
+    /// draws, and what its own `/Resources` reach (the renderer runs that content too). Without
+    /// `/Resources`, its names resolve in `inherited`, whose own extras its owner counts.
+    fn content(&mut self, stream: &Stream<'a>, inherited: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
+        let scope = Scope::of(stream, inherited);
+        let key = (stream.obj_id(), scope.id.clone());
+        if let Some(&cost) = self.costs.get(&key) {
+            // Costed before at another level: its forms nest as deep below this one.
+            if depth.saturating_sub(1).saturating_add(cost.depth) > MAX_FORM_DEPTH {
+                return Err(too_deep());
+            }
+            return Ok(cost);
+        }
+        let id = stream.obj_id();
         if !self.open.insert(id) {
             return Err(IoError::Pdf("PDF: a Form XObject draws itself, so the page can't be opened".into()));
         }
-        let own = form.dict().get::<Dict<'a>>(b"Resources").map(|r| Sub::of(&r));
-        let scope = Scope::of(form, inherited);
-        let kids = self.kids(form, &scope);
-        for kid in &kids {
-            self.draw(kid, &scope, depth + 1, drawn)?;
+        let mut cost = Cost::default();
+        for kid in self.kids(stream, &scope) {
+            cost = cost.then(self.draw(&kid, &scope, depth)?)?;
         }
-        // The tiling patterns in the form's own resources, counted on every draw of the form (a
-        // form without resources uses its parent's, whose patterns are counted there).
-        if let Some(r) = own {
-            for name in r.patterns.keys() {
-                if let Some(p) = r.patterns.get::<Stream<'a>>(&name) {
-                    self.pattern(&p, &scope, depth + 1, drawn)?;
+        if let Some(own) = stream.dict().get::<Dict<'a>>(b"Resources") {
+            cost = cost.then(self.extras(&Sub::of(&own), &scope, depth)?)?;
+        }
+        self.open.remove(&id);
+        self.costs.insert(key, cost);
+        Ok(cost)
+    }
+
+    /// The content resources `r` (resolved in `scope`) give the renderer to interpret on its own,
+    /// each counted once per interpretation of their owner: tiling pattern cells, Type 3 glyph
+    /// procedures (in the font's resources, else `scope`) and `/ExtGState` soft-mask groups.
+    fn extras(&mut self, r: &Sub<'a>, scope: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
+        let mut cost = Cost::default();
+        for name in r.patterns.keys() {
+            if let Some(p) = r.patterns.get::<Stream<'a>>(&name) {
+                cost = cost.then(self.pattern(&p, scope, depth)?)?;
+            }
+        }
+        for name in r.fonts.keys() {
+            let Some(font) = r.fonts.get::<Dict<'a>>(&name) else { continue };
+            let Some(procs) = font.get::<Dict<'a>>(b"CharProcs") else { continue };
+            let font_scope = match font.get::<Dict<'a>>(b"Resources") {
+                Some(res) => Scope { x: Sub::of(&res).x_objects, id: ScopeId::Font(Box::new(scope.id.clone()), name.as_ref().to_vec()) },
+                None => scope.clone(),
+            };
+            for glyph in procs.keys() {
+                if let Some(g) = procs.get::<Stream<'a>>(&glyph) {
+                    cost = cost.then(self.content(&g, &font_scope, depth)?)?;
                 }
             }
         }
-        self.open.remove(&id);
-        Ok(())
+        for name in r.ext_g_states.keys() {
+            let group = r.ext_g_states.get::<Dict<'a>>(&name).and_then(|gs| gs.get::<Dict<'a>>(b"SMask")).and_then(|sm| sm.get::<Stream<'a>>(b"G"));
+            if let Some(g) = group {
+                cost = cost.then(self.content(&g, scope, depth)?)?;
+            }
+        }
+        Ok(cost)
     }
 
     /// The Form XObjects `stream`'s content draws with its names resolved in `scope`, read once
@@ -1515,23 +1589,19 @@ impl<'a> Forms<'a> {
         k
     }
 
-    /// One interpretation of a tiling pattern's cell (its `/Resources`, or `inherited`), counted
-    /// into `drawn`; a cell drawing more than [`MAX_PATTERN_FORM_DRAWS`] forms is refused.
-    fn pattern(&mut self, pattern: &Stream<'a>, inherited: &Scope<'a>, depth: usize, drawn: &mut u64) -> Result<(), IoError> {
+    /// One interpretation of a tiling pattern's cell at nesting level `depth` (its `/Resources`,
+    /// or `inherited`); a cell drawing more than [`MAX_PATTERN_FORM_DRAWS`] forms is refused.
+    fn pattern(&mut self, pattern: &Stream<'a>, inherited: &Scope<'a>, depth: usize) -> Result<Cost, IoError> {
         if depth > MAX_FORM_DEPTH {
-            return Err(IoError::Pdf(format!("PDF: Form XObjects nest deeper than {MAX_FORM_DEPTH}, so the page can't be opened")));
+            return Err(too_deep());
         }
-        let scope = Scope::of(pattern, inherited);
-        let before = *drawn;
-        for kid in self.kids(pattern, &scope) {
-            self.draw(&kid, &scope, depth + 1, drawn)?;
-            if drawn.saturating_sub(before) > MAX_PATTERN_FORM_DRAWS {
-                return Err(IoError::Pdf(format!(
-                    "PDF: a tiling pattern draws Form XObjects more than {MAX_PATTERN_FORM_DRAWS} times per fill, so the page can't be opened"
-                )));
-            }
+        let cell = self.content(pattern, inherited, depth + 1)?;
+        if cell.draws > MAX_PATTERN_FORM_DRAWS {
+            return Err(IoError::Pdf(format!(
+                "PDF: a tiling pattern draws Form XObjects more than {MAX_PATTERN_FORM_DRAWS} times per fill, so the page can't be opened"
+            )));
         }
-        Ok(())
+        Ok(Cost { draws: cell.draws, depth: cell.depth + 1 })
     }
 }
 
@@ -1952,13 +2022,26 @@ fn image_key(stream: &Stream<'_>) -> u128 {
     state.finish128().as_u128()
 }
 
-fn marks(page: &Page, decode: Option<usize>) -> Result<Marks, IoError> {
+/// What `page` draws, from one interpretation of it. A cancelled interpretation stops part-way, so
+/// its marks are incomplete: that is reported as cancelled, never as the page's marks.
+fn marks(page: &Page, decode: Option<usize>, ctl: &Interrupt) -> Result<Marks, IoError> {
+    ctl.check().map_err(|_| IoError::Cancelled)?;
     let mut device = Marks { clips: Vec::new(), bounds: None, paths: 0, glyphs: 0, stencils: 0, decode, images: Vec::new(), placements: Vec::new() };
+    let read = read_marks(page, &mut device, ctl);
+    ctl.check().map_err(|_| IoError::Cancelled)?;
+    read?;
+    Ok(device)
+}
+
+/// Interprets `page` into `device`, stopping part-way when `ctl` is cancelled.
+fn read_marks(page: &Page, device: &mut Marks, ctl: &Interrupt) -> Result<(), IoError> {
     let cache = InterpreterCache::new();
     let media = to_pt(norm(page.media_box()));
-    let mut context = Context::new(Affine::IDENTITY, media, &cache, page.xref(), settings());
-    craft_pdf::interpret_page(page, &mut context, &mut device).map_err(|e| IoError::Pdf(format!("PDF: the page can't be read ({e})")))?;
-    Ok(device)
+    watched(ctl, |settings| {
+        let mut context = Context::new(Affine::IDENTITY, media, &cache, page.xref(), settings.clone());
+        craft_pdf::interpret_page(page, &mut context, device)
+    })
+    .map_err(|e| IoError::Pdf(format!("PDF: the page can't be read ({e})")))
 }
 
 impl<'a> Device<'a> for Marks {
@@ -2028,8 +2111,8 @@ impl<'a> Device<'a> for Marks {
 
 /// The image of a page that draws exactly one raster image and nothing else, as the document
 /// Photoshop opens for it (see [`image_document`]). `None` for any other page.
-fn image_only(name: &str, page: &Page) -> Result<Option<Document>, IoError> {
-    let m = marks(page, Some(0))?;
+fn image_only(name: &str, page: &Page, ctl: &Interrupt) -> Result<Option<Document>, IoError> {
+    let m = marks(page, Some(0), ctl)?;
     if m.paths != 0 || m.glyphs != 0 || m.stencils != 0 || m.images.len() != 1 {
         return Ok(None);
     }

@@ -15,8 +15,6 @@
 
 use crate::{ImportOptions, ImportResult, IoError};
 #[cfg(not(target_arch = "wasm32"))]
-use craft_pdf::interpret::InterpreterSettings;
-#[cfg(not(target_arch = "wasm32"))]
 use craft_pdf::raster::{self, RenderCache};
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
@@ -27,12 +25,6 @@ use photocraft_geom::{Rect, Size};
 use photocraft_raster::Interrupt;
 #[cfg(not(target_arch = "wasm32"))]
 use photocraft_raster::Surface;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Arc;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Duration;
 
 /// PDF import is not available in the web build.
 #[cfg(target_arch = "wasm32")]
@@ -233,12 +225,8 @@ pub fn import(name: &str, bytes: &[u8], opts: &ImportOptions, ctl: &Interrupt) -
     Ok(ImportResult { warnings, document: doc, source_read_only: false, preview_only: false })
 }
 
-/// Renders one page, forwarding `ctl`'s cancellation to craft-pdf while it interprets content.
-///
-/// craft-pdf checks `InterpreterSettings::cancelled` between content operators, so a dense
-/// vector page (CAD, maps) can be stopped part-way through. `Interrupt` is a borrowed callback
-/// while the setting needs an owned flag, so a scoped watcher thread copies one into the other
-/// every few milliseconds until the render returns.
+/// Renders one page, forwarding `ctl`'s cancellation to craft-pdf while it interprets content
+/// (see [`super::watched`]), so a dense vector page (CAD, maps) can be stopped part-way through.
 #[cfg(not(target_arch = "wasm32"))]
 fn render_page<'a>(
     page: &'a craft_pdf::syntax::page::Page<'a>,
@@ -249,25 +237,7 @@ fn render_page<'a>(
     if ctl.cancelled() {
         return Err(raster::Error::Cancelled);
     }
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let finished = Arc::new(AtomicBool::new(false));
-    let settings = InterpreterSettings { cancelled: Some(Arc::clone(&cancelled)), ..InterpreterSettings::default() };
-    std::thread::scope(|scope| {
-        let flag = Arc::clone(&cancelled);
-        let done = Arc::clone(&finished);
-        let ctl = *ctl;
-        scope.spawn(move || {
-            while !done.load(Ordering::Relaxed) {
-                if ctl.cancelled() {
-                    flag.store(true, Ordering::Relaxed);
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        });
-        let rendered = raster::render(page, cache, &settings, options);
-        finished.store(true, Ordering::Relaxed);
-        rendered
-    })
+    super::watched(ctl, |settings| raster::render(page, cache, settings, options))
 }
 
 /// One page's raster width or height in pixels at `dpi`, at least one.
@@ -335,7 +305,7 @@ fn render_error(page: usize, dpi: f64, error: raster::Error) -> IoError {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use lopdf::{Document as PdfDocument, Object, Stream, dictionary};
 
