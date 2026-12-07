@@ -8,7 +8,7 @@
 //! journal entry (Rule 1) and, the brush being tool state, no history step. Krita's ⇧+drag (the
 //! request in #231) is not used: ⇧ is Photoshop's straight-line modifier for painting tools.
 
-use craft::behavior::{GesturePhase, PointerButton};
+use craft::behavior::{CancelReason, GesturePhase, PointerButton};
 use craft::keymap::Mods;
 use craft::ui::canvas::{ToolContext, ToolPointer};
 use craft::ui::canvas_controls::CanvasControlWords;
@@ -41,6 +41,10 @@ pub(crate) struct PaintResize {
     resize: BrushResize,
     /// Numbers the drags: the `coalesce` key of one drag's `tools.setBrush` calls.
     key: u64,
+    /// Whether the running resize was started with Ctrl as well as Alt (the primary-button chord).
+    needs_ctrl: bool,
+    /// The screen point of the last movement the resize took: where it ends when the chord is let go.
+    last: Option<egui::Pos2>,
     /// The Color Replacement Tolerance when the drag began, put back as it was on a cancel (#17760).
     start_tolerance: Option<f32>,
     /// The exact starting opacity, restored on cancel only if the drag changed it.
@@ -48,9 +52,9 @@ pub(crate) struct PaintResize {
     opacity_changed: bool,
 }
 
-/// Tools that have a brush the gesture can resize: every painting tool, and Quick Selection.
+/// Tools that have a brush the gesture can resize: every painting tool, Quick Selection and the Selection Brush.
 fn brushlike(tool: Tool) -> bool {
-    tool.is_brushlike() || tool == Tool::QuickSelection
+    tool.is_brushlike() || matches!(tool, Tool::QuickSelection | Tool::SelectionBrush)
 }
 
 /// Tools the gesture resizes. The Eraser's Block mode has no size or hardness to change (#17696).
@@ -139,6 +143,8 @@ impl PaintResize {
             return false;
         }
         self.key += 1;
+        self.needs_ctrl = pointer.button == PointerButton::Primary;
+        self.last = Some(pointer.pos);
         self.start_tolerance = levels_tolerance(app).then_some(tolerance);
         self.start_opacity = brush.opacity;
         self.opacity_changed = false;
@@ -146,32 +152,76 @@ impl PaintResize {
         true
     }
 
+    /// Whether `mods` still hold the chord the resize started with: Alt, and Ctrl too for the primary-button chord
+    /// (#17616). Letting go of either ends the resize.
+    fn chord_held(&self, mods: Mods) -> bool {
+        mods.alt && (!self.needs_ctrl || mods.ctrl)
+    }
+
+    /// Ends the resize where its last movement left it, keeping the values reached: the chord was let go.
+    fn end_at_last(&mut self, app: &mut PhotocraftApp, cx: &mut ToolContext<'_>) {
+        let Some(space) = cx.space() else { return };
+        let step = match self.last.take() {
+            Some(at) => self.resize.finish(&space.view, at),
+            None => self.resize.cancel(),
+        };
+        self.apply(app, step);
+    }
+
+    /// Every pass of a running resize: letting go of the chord ends it even with the pointer still. Before the press
+    /// leaves the click distance the host hands the tool pointer moves only, so a modifier change alone reaches no
+    /// `drag` (#17616). A window that lost focus lets go of every key too; the host cancels the press with a lost
+    /// pointer later in that pass, and that cancel puts the start values back, so the resize is left to it.
+    pub(crate) fn each_pass(&mut self, app: &mut PhotocraftApp, cx: &mut ToolContext<'_>) {
+        let focused = app.ctx().input(|input| input.focused);
+        if self.resize.active() && focused && !self.chord_held(cx.mods) {
+            self.end_at_last(app, cx);
+        }
+    }
+
     /// The pointer moved during a resize. Applies only the movement this call carries: a pass without pointer input
     /// does not call it, so a second pass in a frame sets nothing again.
     pub(crate) fn drag(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if !self.chord_held(pointer.mods) {
+            self.end_at_last(app, cx);
+            return;
+        }
         let Some(space) = cx.space() else { return };
         let step = self.resize.track(&space.view, pointer.pos);
+        self.last = Some(pointer.pos);
         self.apply(app, step);
         self.hud(app, cx);
     }
 
     /// The button came up: the last values stay.
     pub(crate) fn release(&mut self, app: &mut PhotocraftApp, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if !self.chord_held(pointer.mods) {
+            self.end_at_last(app, cx);
+            return;
+        }
+        self.last = None;
         let Some(space) = cx.space() else { return };
         let step = self.resize.finish(&space.view, pointer.pos);
         self.apply(app, step);
     }
 
-    /// Escape or a lost pointer: the values the resize started from go back.
-    pub(crate) fn cancel(&mut self, app: &mut PhotocraftApp, _cx: &mut ToolContext<'_>) {
+    /// Ends the resize. Escape keeps the values the drag reached (#17615); a lost pointer (and every
+    /// other cancel) puts back the values the resize started from. The drag already wrote each step
+    /// into the brush, so Escape only drops the gesture.
+    pub(crate) fn cancel(&mut self, app: &mut PhotocraftApp, reason: CancelReason) {
+        self.last = None;
         let step = self.resize.cancel();
+        if reason == CancelReason::Escape {
+            return;
+        }
         self.apply(app, step);
     }
 
     /// Asks for the diameter and level readout beside the pointer while a resize runs. `hud`, not `readout`: Show
     /// Transformation Values never hides it. The request lasts one pass, so the tool repeats it every pass.
     /// The Background Eraser shows its Tolerance on the third row labeled Opacity (#18053).
-    /// The Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their opacity.
+    /// The round-tip Brush (#16792), the Art History Brush (#18512) and round-tip Mixer Brush (#17736) show their
+    /// opacity.
     /// Color Replacement shows its tolerance (#17760).
     pub(crate) fn hud(&self, app: &PhotocraftApp, cx: &mut ToolContext<'_>) {
         if !self.resize.active() {
@@ -189,7 +239,8 @@ impl PaintResize {
                 // This tool has no opacity: the reference shows its Tolerance, including 0 and 100 % (#18053).
                 Tool::BackgroundEraser => Some(f64::from(app.ui.tool_options.bg_tolerance)),
                 Tool::ArtHistoryBrush => Some(stored_opacity),
-                Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
+                // A sampled tip's readout is #17617's, so only the round tip gets the row (#16792, #17736).
+                Tool::Brush | Tool::MixerBrush => brush.tip.bitmap().is_none().then_some(stored_opacity),
                 _ => None,
             };
             if let Some(opacity) = opacity {
@@ -278,6 +329,10 @@ mod brush_hud_disable_opacity_tests;
 mod tests;
 
 #[cfg(test)]
+#[path = "brush_resize_escape_tests.rs"]
+mod brush_resize_escape_tests;
+
+#[cfg(test)]
 #[path = "brush_resize_background_eraser_opacity_row_tests.rs"]
 mod background_eraser_opacity_row_tests;
 
@@ -290,6 +345,10 @@ mod art_history_opacity_row_tests;
 mod color_replacement_tolerance_tests;
 
 #[cfg(test)]
+#[path = "brush_resize_alt_release_tests.rs"]
+mod brush_resize_alt_release_tests;
+
+#[cfg(test)]
 #[path = "../brush_resize_hardness_rate_tests.rs"]
 mod brush_resize_hardness_rate_tests;
 
@@ -300,6 +359,10 @@ mod brush_resize_opacity_rate_tests;
 #[cfg(test)]
 #[path = "mixer_hud_opacity_row_tests.rs"]
 mod mixer_hud_opacity_row_tests;
+
+#[cfg(test)]
+#[path = "brush_resize_brush_opacity_row_tests.rs"]
+mod brush_opacity_row_tests;
 
 #[cfg(test)]
 #[path = "brush_resize_opacity_zero_tests.rs"]
