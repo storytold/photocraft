@@ -83,7 +83,7 @@ cp "$DESKTOP" "$TMP/custom.desktop"
 before="$(stat -c %i "$DESKTOP")"
 "$APPDIR/AppRun" >/dev/null
 cmp -s "$DESKTOP" "$TMP/custom.desktop" || fail "customized launcher overwritten"
-[ "$before" = "$(stat -c %i "$DESKTOP")" ] || fail "custom launcher rewritten although unchanged"
+[[ "$before" = "$(stat -c %i "$DESKTOP")" ]] || fail "custom launcher rewritten although unchanged"
 mv "$APPIMAGE" "$TMP/new version.AppImage"
 export APPIMAGE="$TMP/new version.AppImage"
 "$APPDIR/AppRun" >/dev/null
@@ -170,25 +170,25 @@ for integration in normal external; do
     rm -f "$link"
     case "$linked" in dangling-*) rm -f "$target" ;; esac
     ln -s "$target" "$link"
-    [ ! -f "$target" ] || cp "$target" "$TMP/linked-target-before"
+    [[ ! -f "$target" ]] || cp "$target" "$TMP/linked-target-before"
     # A packaged metadata change would otherwise cause a symlink to be replaced.
     template="$APPDIR/usr/share/applications/$APP_ID.desktop"
     cp "$template" "$TMP/link-template-before"
     printf '\nX-Link-Refresh=changed\n' >>"$template"
-    if [ "$integration" = external ]; then
+    if [[ "$integration" = external ]]; then
       ext="$XDG_DATA_HOME/applications/external.desktop"
       printf '[Desktop Entry]\nType=Application\nName=External\nExec="%s" %%F\n' "$APPIMAGE" >"$ext"
       DESKTOPINTEGRATION=AppImageLauncher "$APPDIR/AppRun" >/dev/null
     else
       "$APPDIR/AppRun" >/dev/null
     fi
-    [ -L "$link" ] || fail "$integration replaced or removed $linked"
-    [ "$(readlink "$link")" = "$target" ] || fail "$integration retargeted $linked"
+    [[ -L "$link" ]] || fail "$integration replaced or removed $linked"
+    [[ "$(readlink "$link")" = "$target" ]] || fail "$integration retargeted $linked"
     case "$linked" in
-      dangling-*) [ ! -e "$target" ] || fail "$integration created dangling target" ;;
+      dangling-*) [[ ! -e "$target" ]] || fail "$integration created dangling target" ;;
       *) cmp -s "$target" "$TMP/linked-target-before" || fail "$integration changed linked target" ;;
     esac
-    [ -f "$XDG_DATA_HOME/icons/hicolor/256x256/apps/$APP_ID.png" ] || fail "link preservation skipped icons"
+    [[ -f "$XDG_DATA_HOME/icons/hicolor/256x256/apps/$APP_ID.png" ]] || fail "link preservation skipped icons"
     cp "$TMP/link-template-before" "$template"
   done
 done
@@ -280,7 +280,7 @@ rm -f "$am_desktop"
 # 12. `--cli` runs the bundled CLI (MCP clients start `--cli mcp`), without integrating.
 rm -rf "$XDG_DATA_HOME"
 out="$("$APPDIR/AppRun" --cli mcp --headless)" || fail "--cli exited non-zero"
-[ "$out" = "cli stub: mcp --headless" ] || fail "--cli output: $out"
-[ ! -e "$XDG_DATA_HOME" ] || fail "--cli integrated the desktop entry"
+[[ "$out" = "cli stub: mcp --headless" ]] || fail "--cli output: $out"
+[[ ! -e "$XDG_DATA_HOME" ]] || fail "--cli integrated the desktop entry"
 
 echo "AppRun desktop integration ok"
