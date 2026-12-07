@@ -145,12 +145,13 @@ fn zoom_wait_between_events_holds_zoom() {
     let mut app = zoom_app(true, true);
     assert!(app.session.prefs().general.animated_zoom);
     let before = zoom(&app);
-    // HoldZoom delay is 0.3 s; rest longer so continuous zoom surpasses a one-stop click (2×).
+    // The held zoom follows the measured hold curve (about 131 % at 1 s, 386 % at 2 s); rest 2 s so
+    // continuous zoom surpasses a one-stop click (2×).
     let reply = pointer(
         &mut app,
         json!({"tool": "zoom", "events": [
             {"kind": "down", "x": 16, "y": 16},
-            {"kind": "wait", "x": 16, "y": 16, "wait": 1.0},
+            {"kind": "wait", "x": 16, "y": 16, "wait": 2.0},
             {"kind": "up", "x": 16, "y": 16},
         ]}),
     );
@@ -167,7 +168,7 @@ fn zoom_wait_on_down_holds_zoom() {
     let reply = pointer(
         &mut app,
         json!({"tool": "zoom", "events": [
-            {"kind": "down", "x": 16, "y": 16, "wait": 1.0},
+            {"kind": "down", "x": 16, "y": 16, "wait": 2.0},
             {"kind": "up", "x": 16, "y": 16},
         ]}),
     );
