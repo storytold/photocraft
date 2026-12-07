@@ -241,11 +241,12 @@ pub use rendering::{
     apply_smart_filters, object_bounds, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image,
 };
 pub(crate) use rendering::{render_with_warnings, source_box};
+pub(crate) use source::authorize_source;
+use source::authorized_source_bytes;
 #[cfg(test)]
 use source::svg_source_image_in;
 pub use source::vector_scale;
 pub use source::{SourceImage, purge_source_cache, source_bytes, source_cache_bytes, source_decode_count, source_image, svg_source_image};
-use source::{authorize_source, authorized_source_bytes};
 pub(crate) use source::{restore_unrendered, take_caches};
 
 const SO: &[&str] = &["Layer", "Smart Objects"];
