@@ -74,8 +74,11 @@ fn gradient_overlay_on_an_empty_layer_keeps_the_hand_options() {
 #[test]
 fn gradient_overlay_keeps_the_move_options() {
     let mut h = app_with_tool(Tool::Move);
+    h.state_mut().run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
     super::open(h.state_mut(), Some("gradientOverlay")).unwrap();
     h.run_steps(8);
+    let layer = super::open_layer(h.state()).unwrap();
+    assert!(super::gradient_layer_bounds(&h.state().session, layer).is_some(), "the layer paints a gradient, so only the tool check hides the hint");
     assert!(h.query_by_label("Click and drag to reposition the gradient.").is_none());
     assert!(h.query_all_by_label_contains("Auto-Select").next().is_some());
 }
