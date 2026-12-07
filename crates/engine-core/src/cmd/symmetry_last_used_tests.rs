@@ -160,7 +160,7 @@ fn last_used_is_a_symmetry_path_state_that_makes_its_path_active_again() {
 
     s.execute(LAST_USED, json!({})).unwrap();
     let st = s.active().unwrap();
-    assert_eq!(st.history.undo_label().as_deref(), Some(super::SYMMETRY_PATH));
+    assert_eq!(st.history.undo_label(), Some(super::SYMMETRY_PATH));
     assert!(active(&s), "the type's path is the active symmetry path again");
     assert_eq!(symmetry(&s).as_ref().and_then(PaintingSymmetry::bound_path), Some("Vertical Symmetry 1"));
 

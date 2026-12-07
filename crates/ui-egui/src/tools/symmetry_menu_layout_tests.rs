@@ -108,5 +108,5 @@ fn a_refused_last_used_keeps_an_open_transform_symmetry() {
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "ui.symmetryTransform", json!({})).unwrap();
     assert!(app.run("paint.symmetryLastUsed", json!({})).is_err(), "a symmetry is on");
-    assert!(app.ui.symmetry_transform.is_some(), "the session stays open");
+    assert!(crate::symmetry_ui::in_box(&app), "the Transform Symmetry box stays open");
 }
