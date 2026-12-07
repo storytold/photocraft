@@ -58,6 +58,26 @@ fn bitmap_refuses_new_layer() {
     assert_refused(&mut s, "Bitmap");
 }
 
+/// A refused call must not first commit a floating selection (a Move step): the check runs before
+/// dispatch settles it, so the selection stays floating and the history is untouched.
+#[test]
+fn a_refused_new_layer_leaves_a_floating_selection_floating() {
+    let mut bitmap = session("gray", 8);
+    bitmap.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    let mut multichannel = session("rgb", 8);
+    multichannel.execute("image.mode.multichannel", json!({})).unwrap();
+    for (what, mut s) in [("Bitmap", bitmap), ("Multichannel", multichannel)] {
+        s.execute("select.rect", json!({"x": 4, "y": 4, "width": 10, "height": 10})).unwrap();
+        s.execute("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+        let h = steps(&s);
+        assert!(s.active().unwrap().floating.is_some(), "{what}: setup floats");
+        let err = s.execute(CMD, json!({})).expect_err(what);
+        assert!(err.to_string().contains("not available"), "{what}: {err}");
+        assert!(s.active().unwrap().floating.is_some(), "{what}: still floating");
+        assert_eq!(steps(&s), h, "{what}: no history step");
+    }
+}
+
 #[test]
 fn multichannel_refuses_new_layer() {
     let mut s = session("rgb", 8);

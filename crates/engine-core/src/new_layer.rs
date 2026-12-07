@@ -42,10 +42,13 @@ fn check_mode_available(s: &Session, mode: BlendMode) -> Result<()> {
     }
 }
 
-/// Refuse an unavailable mode before dispatch can settle a floating selection or the UI can commit a transform.
+/// Refuse an unavailable document mode or blend mode before dispatch can settle a floating selection or the UI can commit a transform.
 pub(crate) fn precheck_mode(s: &Session, p: &Value) -> Result<()> {
     let _ = footer_origin(p, FOOTER_ORIGIN)?;
     let _ = footer_origin(p, FOOTER_CTRL)?;
+    if let Some(why) = s.active().and_then(|d| mode_refusal(d.doc.mode)) {
+        return Err(EngineError::Other(why.into()));
+    }
     if let Some(mode) = p.get("mode").and_then(Value::as_str).and_then(crate::commands::parse_blend) {
         check_mode_available(s, mode)?;
     }
