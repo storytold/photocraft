@@ -137,10 +137,16 @@ PSD-блоки — для round-trip), `psd_id`, `fill_cache`, `link_group`, `ex
 
 ## 4. Команды
 
-- Единая точка мутации: `Session::execute(id: &str, params: Value)`
+- Вход команд: `Session::execute(id: &str, params: Value)`
   (`crates/engine-core/src/session/execute.rs:14`). Внутри — `dispatch` → `CommandSpec::run`.
   Все фронтенды (UI, CLI, control-канал, MCP) идут через неё
   (`crates/engine-core/src/lib.rs:1-6`).
+- Точка мутации документа: `Session::edit_with`
+  (`crates/engine-core/src/session/execute.rs:239`, `pub(crate)`). Результаты фоновых
+  задач применяются через `Session::edit` (`crates/engine-core/src/jobs.rs:921`) и не
+  проходят через `execute`. Мимо этого шва идут `timeline.*`
+  (`cmd/timeline_cmds.rs:31-45`, прямая замена документа после синка видео-кадров),
+  собственная история undo/redo и перестройка кэшей; адаптеру нужен engine-side hook.
 - Реестр: `CommandSpec { id, label, menu, shortcut, params: &'static str, enabled, run,
   journal }` (`crates/engine-core/src/registry.rs:16-29`); таблицы собираются `Install`
   (`:31-55`), порядок — `crates/engine/src/install/command_ids.txt`, **1 018 id** (измерено
@@ -284,8 +290,8 @@ round-trip неизменённых файлов» заявлен и покры�
 Есть:
 
 - `Session::execute` + `journal` (id+params) — фактически журнал операций;
-- `Session::edit`/`edit_with` — единственный путь мутации документа, с меткой шага и
-  коалесингом;
+- `Session::edit`/`edit_with` — основной шов мутации документа, с меткой шага и
+  коалесингом; `timeline.*` и собственная история идут мимо него (см. §4);
 - `Headless` (`crates/automation/src/headless.rs:40-53`): сессия + `PcraftWriter` +
   `save(index, path, format, opts)` — headless-сервер уже умеет открыть, выполнить
   команду, сохранить `.pcraft`/PSD/PSB/ORA (`:369-450`);
