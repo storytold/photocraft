@@ -403,8 +403,26 @@ fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------- smart object stack modes ----------
 
-fn stack_mode(s: &mut Session, p: &Value, mode: Option<StackMode>) -> Result<Value> {
+/// Re-rendering reads a linked file from disk. An untrusted session's gate judges that path
+/// first, so a refused file refuses the command rather than recording a mode it can't render
+/// (#18298). Embedded contents, including a PSD's embedded linked data, need no read. Dispatch
+/// asks this at admission, so a refusal leaves a floating selection floating, with no History step.
+pub(crate) fn authorize_stack_mode(s: &Session, cmd: &str, p: &Value) -> Result<()> {
+    if !cmd.starts_with("layer.smartObjects.stackMode.") {
+        return Ok(());
+    }
     let id = layer_param(s, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if let Some(LayerContent::Smart(sm)) = st.doc.layer(id).map(|l| &l.content) {
+        crate::smart_cmds::authorize_source(s, cmd, &st.doc, &sm.source)?;
+    }
+    Ok(())
+}
+
+fn stack_mode(s: &mut Session, p: &Value, cmd: &str, mode: Option<StackMode>) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    // The gate also runs at admission (before a floating selection drops); this covers direct calls.
+    authorize_stack_mode(s, cmd, p)?;
     // The History state of a mode is named after the rendering, with the entry's label; None keeps its own (#18295).
     let name = mode.map_or_else(|| "Stack Mode: None".to_string(), |mode| format!("Rendering Image Stack {}", mode.label()));
     s.edit(&name, |doc, _| {
@@ -428,7 +446,7 @@ macro_rules! stack_spec {
             shortcut: None,
             params: r##"{"layer":id?}"##,
             enabled: has_smart,
-            run: |s, p| stack_mode(s, p, $mode),
+            run: |s, p| stack_mode(s, p, concat!("layer.smartObjects.stackMode.", $id), $mode),
             journal: true,
         }
     };

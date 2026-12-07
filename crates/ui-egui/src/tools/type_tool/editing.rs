@@ -35,17 +35,20 @@ pub(super) fn begin_edit(app: &mut PhotocraftApp, ctx: &egui::Context, id: Layer
 }
 
 /// Edit the active type layer from its thumbnail, selecting all text like Photoshop. Reuse the
-/// current session when already editing it, so Cancel and undo still cover the whole edit.
+/// current session when already editing it, so Cancel, undo and tool restoration cover the whole edit.
 pub fn edit_active(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
     app.ui.type_insertion_style = None;
     let st = app.session.active().ok_or("no document open")?;
     let id = st.active_layer.ok_or("no active layer")?;
     let n = text_layer(&st.doc, id).ok_or("active layer is not a type layer")?.text.chars().count();
+    let tool = if is_vertical(app, id) { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
     if app.ui.text_edit.as_ref().is_none_or(|ed| ed.layer != id.0) {
         commit(app);
+        let previous_tool = app.ui.tool;
         let key = session_key(app);
         begin_edit(app, ctx, id, &key)?;
         app.ui.text_edit = Some(TextEdit { layer: id.0, document: active_doc_id(app), caret: n, anchor: 0, session: key, created: false, mask: false });
+        app.ui.text_edit_return_tool = (previous_tool != tool).then_some(previous_tool);
     } else {
         // The editor drops a composition when the selection moves from outside.
         if let Some(ed) = app.ui.text_edit.as_mut() {
@@ -54,9 +57,7 @@ pub fn edit_active(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), S
         }
         focus_editor(ctx);
     }
-    let vertical = is_vertical(app, id);
-    app.ui.text_edit_return_tool = None;
-    app.ui.tool = if vertical { crate::state::Tool::VerticalType } else { crate::state::Tool::Type };
+    app.ui.tool = tool;
     app.ui.mask_target = false;
     app.ui.vector_mask_target = false;
     Ok(())
@@ -317,6 +318,25 @@ pub(super) fn edit_home(app: &PhotocraftApp, ed: &TextEdit) -> Option<usize> {
     }
 }
 
+/// A horizontal point edit in a mode that uses the Type Mask look for ordinary Type.
+pub(crate) fn special_mode_mask_layer(app: &PhotocraftApp, document: usize) -> Option<LayerId> {
+    let ed = app.ui.text_edit.as_ref()?;
+    if ed.mask || !ed.created || app.session.active_index() != Some(document) || edit_home(app, ed) != Some(document) {
+        return None;
+    }
+    let doc = &app.session.documents().get(document)?.doc;
+    let id = LayerId(ed.layer);
+    let text = text_layer(doc, id)?;
+    use photocraft_doc::{
+        ColorMode,
+        text::{Orientation, TextShape},
+    };
+    (matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Multichannel)
+        && text.orientation == Orientation::Horizontal
+        && matches!(text.shape, TextShape::Point))
+    .then_some(id)
+}
+
 /// [`commit_with`] in the active document, which is the edit's own.
 fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
     // Read before the tool and the layer move on below: #12050 measures the commits the user
@@ -350,10 +370,8 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         return;
     }
     // #12041: an Indexed Color or Bitmap document has no type layer to keep. The session's working
-    // layer is still edited and shown while typing, as the reference application shows it, and the
-    // commit makes what a Type Mask tool's commit makes: the glyphs become the selection and the
-    // layer goes, in the typing session's one history step - which keeps the "New Type Layer" name
-    // it was opened with, as Photoshop's state there is named.
+    // layer remains available to the editor while typing. The commit turns the glyphs into the
+    // selection and removes that layer in the typing session's one "New Type Layer" history step.
     // `photocraft_engine::type_cmds::commits_as_selection` holds the ticket's scope - the two modes
     // and the measured horizontal point text - and why the check belongs to the commit and not to
     // the `type.create` command. Three cases are not measured in these modes and keep today's
@@ -365,9 +383,16 @@ fn commit_here(app: &mut PhotocraftApp, by_user: bool) {
         .session
         .active()
         .is_some_and(|st| text_layer(&st.doc, session_layer).is_some_and(|t| photocraft_engine::type_cmds::commits_as_selection(st.doc.mode, t)));
-    let leaves_a_selection = ed.created && !text.trim().is_empty() && converts;
+    // #17919: a Multichannel document prints the glyphs into its active inks as well; the same
+    // conversion runs with `fillInks`, in the same one step.
+    let fills_inks = app.session.active().is_some_and(|st| photocraft_engine::type_cmds::commits_as_ink_fill(st, session_layer));
+    let leaves_a_selection = ed.created && !text.trim().is_empty() && (converts || fills_inks);
     if leaves_a_selection {
-        if let Err(e) = app.run("type.createSelection", json!({"layer": ed.layer, "removeLayer": true, "operation": "new", "coalesce": ed.session})) {
+        let mut params = json!({"layer": ed.layer, "removeLayer": true, "operation": "new", "coalesce": ed.session});
+        if fills_inks {
+            params["fillInks"] = json!(true);
+        }
+        if let Err(e) = app.run("type.createSelection", params) {
             // The refused step left the document alone: keep today's type layer, so what was typed
             // is not lost with a selection that was never made.
             app.ui.status = e;
@@ -600,11 +625,11 @@ mod indexed_commit_tests {
 
     /// #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
     /// Type tool still clicks, types and shows its text on a working layer there; the commit then
-    /// does what it did before (a selection in Indexed Color and Bitmap, today's type layer in
-    /// Multichannel, whose commit was not part of that issue).
+    /// does what it did before (a selection in Indexed Color and Bitmap) or, in Multichannel, makes
+    /// the selection and prints the glyphs into the active inks (#17919).
     #[test]
     fn the_type_tool_still_types_where_new_type_layer_is_refused() {
-        for (mode, keeps_layer) in [("indexed", 0), ("bitmap", 0), ("multichannel", 1)] {
+        for (mode, keeps_layer) in [("indexed", 0), ("bitmap", 0), ("multichannel", 0)] {
             let mut app = app(mode);
             assert!(app.run("type.create", json!({"x": 80, "y": 120, "text": "Hi"})).is_err(), "{mode}: New Type Layer is refused");
             assert_eq!(text_layers(&app), 0, "{mode}: and made nothing");
@@ -657,3 +682,7 @@ mod indexed_commit_tests {
 #[cfg(test)]
 #[path = "edit_session_one_state_tests.rs"]
 mod edit_session_one_state_tests;
+
+#[cfg(test)]
+#[path = "thumbnail_edit_tool_restore_tests.rs"]
+mod thumbnail_edit_tool_restore_tests;

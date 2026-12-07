@@ -104,9 +104,23 @@ fn background_from_layer(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(v) => LayerId(v.as_u64().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "`layer` must be a layer id".into() })?),
     };
+    // Adding a layer mask targets it and swaps the toolbox to the mask's swatches.
+    // The measured RGB/8 conversion paints the layer with the pixel background colour.
+    let masked_pixels = s.tools.mask_targeted
+        && !s.tools.quick_mask_on
+        && s.active().is_some_and(|st| {
+            st.doc.mode == ColorMode::Rgb
+                && st.doc.depth == photocraft_doc::SampleType::U8
+                && st.active_layer == Some(id)
+                && st
+                    .doc
+                    .layer(id)
+                    .is_some_and(|layer| matches!(layer.content, LayerContent::Raster(_)) && layer.mask.as_ref().is_some_and(|mask| mask.enabled))
+        });
+    let swatch = if masked_pixels { s.tools.other_colors[1] } else { s.tools.background };
     // The background colour in the document's mode, as Edit › Fill uses it: a Grayscale
     // document converts it to its grey rather than taking the composite's luma (#17308).
-    let [red, green, blue, _] = crate::color_cmds::swatch_in_doc(s, s.tools.background);
+    let [red, green, blue, _] = crate::color_cmds::swatch_in_doc(s, swatch);
     let background = [red, green, blue];
     // The reference names the state "Convert to Background" however the command runs (#17305).
     s.edit("Convert to Background", |doc, active| {
