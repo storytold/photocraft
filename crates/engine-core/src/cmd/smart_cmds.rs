@@ -69,7 +69,13 @@ pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
 /// Decode an explicitly interpreted embedded source without changing legacy callers.
 pub fn decode_source_with_order(file_name: &str, bytes: &[u8], order: Option<photocraft_doc::HistoricalXcfSampleOrder>) -> Result<Document> {
     // Direct contents decoding (including Replace) has no omission-warning channel.
-        return decode_source(file_name, bytes);
+    // Classified render paths retain their existing ordinary gzip import contract.
+    if let Some(imported) =
+        photocraft_io::try_import_smart_object_svg(file_name, bytes, 24_000_000).map_err(|error| crate::error::io_open_error(file_name, error))?
+    {
+        return Ok(imported.document);
+    }
+    decode_source_classified_with_order(file_name, bytes, false, order)
 }
 
 fn decode_source_classified_with_order(file_name: &str, bytes: &[u8], svg: bool, order: Option<photocraft_doc::HistoricalXcfSampleOrder>) -> Result<Document> {
