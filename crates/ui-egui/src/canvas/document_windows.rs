@@ -185,12 +185,19 @@ pub(crate) fn wrap_baseline(seen: f32, refit: bool) -> f32 {
     if refit { f32::NAN } else { seen }
 }
 
+/// Whether a floating window coming back from a full-screen mode fits its zoom: it is the active window (`focused`)
+/// and `noted`, the document whose zoom moved in it while hidden, is the one it shows. A tab chosen in full screen
+/// whose own zoom did not move keeps the window's size (#18198).
+pub(crate) fn refits(focused: bool, noted: Option<DocId>, shown: DocId) -> bool {
+    focused && noted == Some(shown)
+}
+
 /// The zoom a floating window last drew, with the document it drew it for.
 fn zoom_key(window: u64) -> egui::Id {
     egui::Id::unique(("floating document zoom", window))
 }
 
-/// Whether a floating window's zoom moved while a full-screen mode hid it ([`zoomed_while_hidden`]).
+/// The document whose zoom moved in a floating window while a full-screen mode hid it ([`zoomed_while_hidden`]).
 fn refit_key(window: u64) -> egui::Id {
     egui::Id::unique(("floating document zoomed in full screen", window))
 }
@@ -203,9 +210,9 @@ fn note_hidden_zooms(app: &PhotocraftApp, ctx: &egui::Context) {
         let Some(doc) = crate::canvas::tabs::document_index(app, document) else { continue };
         let Some(zoom) = app.ui.window_views.get(&group.id).or_else(|| app.ui.views.get(doc)).map(|view| view.zoom) else { continue };
         let Some((seen_doc, seen)) = ctx.data(|d| d.get_temp::<(DocId, f32)>(zoom_key(group.id))) else { continue };
-        let already = ctx.data(|d| d.get_temp::<bool>(refit_key(group.id))).unwrap_or(false);
+        let already = ctx.data(|d| d.get_temp::<DocId>(refit_key(group.id))) == Some(document);
         if seen_doc == document && zoomed_while_hidden(already, seen, zoom) {
-            ctx.data_mut(|d| d.insert_temp(refit_key(group.id), true));
+            ctx.data_mut(|d| d.insert_temp(refit_key(group.id), document));
         }
     }
 }
@@ -520,13 +527,14 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let doc_size = Size::new(f64::from(size.width), f64::from(size.height));
         let focused = app.session.active_index() == Some(doc);
         // Back from a full-screen mode in which this window's zoom moved, the active window fits its zoom and the
-        // others keep their size (#18198).
+        // others keep their size (#18198). The note is the document's: a tab the window shows instead, unzoomed,
+        // keeps the window's size.
         let refit_key = refit_key(id);
-        let refit = ui.ctx().data(|d| d.get_temp::<bool>(refit_key)).unwrap_or(false);
-        if refit && !focused {
-            ui.ctx().data_mut(|d| d.remove::<bool>(refit_key));
+        let noted = ui.ctx().data(|d| d.get_temp::<DocId>(refit_key));
+        let refit = refits(focused, noted, document);
+        if noted.is_some() && !refit {
+            ui.ctx().data_mut(|d| d.remove::<DocId>(refit_key));
         }
-        let refit = refit && focused;
         let bar_title = {
             let text = crate::canvas::tabs::tab_title_at(app, doc, start.zoom * 100.0);
             if app.session.documents()[doc].is_dirty() { Title::unsaved(text) } else { Title::new(text) }
@@ -597,7 +605,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // The window now fits this zoom: no later pass wraps it again (#18194).
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(zoom_key, (document, after.zoom));
-                    d.remove::<bool>(refit_key);
+                    d.remove::<DocId>(refit_key);
                 });
             } else if let Some(drawn) = ToolHost::shown_space(ui.ctx(), host.canvas_id()).map(|space| space.view) {
                 // An animated zoom draws the eases between the old zoom and the asked one: the window fits the
@@ -617,7 +625,7 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 if records_zoom(settled, &start, &after) {
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(zoom_key, (document, after.zoom));
-                        d.remove::<bool>(refit_key);
+                        d.remove::<DocId>(refit_key);
                     });
                 }
                 if settled && inverted.is_some_and(|inverted| inverted.ends(frame, after.zoom)) {

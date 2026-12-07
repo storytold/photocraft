@@ -3,7 +3,9 @@
 //! only a pass or two later; the window cannot wrap before that, so the zoom change stays pending
 //! until the pass that can.
 
-use crate::canvas::document_windows::{records_zoom, reported, wants_wrap, wrap_baseline, zoomed_while_hidden};
+use photocraft_doc::DocId;
+
+use crate::canvas::document_windows::{records_zoom, refits, reported, wants_wrap, wrap_baseline, zoomed_while_hidden};
 use crate::state::View;
 
 /// A view at `zoom` with nothing queued: a default view still waits for its first Fit on Screen.
@@ -71,4 +73,14 @@ fn a_zoom_that_comes_back_in_full_screen_still_fits_the_active_window() {
 fn a_full_screen_visit_without_a_zoom_leaves_the_window_alone() {
     let refit = moved_while_hidden(1.0, &[1.0, 1.0]);
     assert!(!wants_wrap(true, wrap_baseline(1.0, refit), &view(1.0), &view(1.0)));
+}
+
+#[test]
+fn only_the_document_zoomed_in_full_screen_refits_its_window() {
+    // Tabs A and B share a window: A was zoomed in full screen, then B, unzoomed, was chosen.
+    let (a, b) = (DocId(1), DocId(2));
+    assert!(refits(true, Some(a), a), "A, active, fits the zoom it returns with");
+    assert!(!refits(true, Some(a), b), "B keeps the window's size");
+    assert!(!refits(false, Some(a), a), "an inactive window keeps its size");
+    assert!(!refits(true, None, a));
 }
