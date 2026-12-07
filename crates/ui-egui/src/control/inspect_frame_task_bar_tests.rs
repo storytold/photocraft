@@ -51,11 +51,19 @@ fn assert_frame_bar(h: &mut AppHarness, variant: &str, buttons: &[&str]) -> [f32
     }
     let rect = widget.rect();
     assert!(rect.is_finite() && rect.is_positive());
+    let popup_details = |node: egui_kittest::Node<'_>| {
+        let access = node.accesskit_node();
+        (access.role(), node.rect(), access.has_popup())
+    };
     // The popup trigger can sit outside the group's AccessKit subtree.
     assert!(
         h.query_all_by_role_and_label(Role::Button, more)
             .any(|button| rect.contains(button.rect().center()) && button.accesskit_node().has_popup() == Some(HasPopup::Menu)),
-        "{more} opens a menu from inside the rendered bar"
+        "{more} opens a menu from inside the rendered bar\nFrame group rect: {rect:?}\nInspector rect: {}\n\
+         Exact-label matches (role, rect, popup) in the Frame group: {:?}\nExact-label matches in the viewport: {:?}",
+        bar["rect"],
+        widget.query_all_by_label(more).map(popup_details).collect::<Vec<_>>(),
+        h.query_all_by_label(more).map(popup_details).collect::<Vec<_>>()
     );
     let inspected: [f32; 4] = serde_json::from_value(bar["rect"].clone()).unwrap();
     assert_eq!(inspected, [rect.min.x, rect.min.y, rect.max.x, rect.max.y]);
