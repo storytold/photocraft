@@ -2,6 +2,35 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.9 — 2026-12-07 — ревью CodeRabbit: 7 тредов разобраны, redo и история наблюдаются
+
+- #16985 `44fe4a6bc9` (от `371e7df260`): redo берёт исходную пару свойств
+  (before → after), не переставленную — иначе `props::apply` видел уже
+  стоящее after-значение и молча оставлял отменённое; redo structural берёт
+  исходные дельты, не inverse. Регрессии: opacity, order, delete→undo→redo.
+- #16985: `undo`/`redo`/`rollback` доставляют наблюдателям пару с меткой шага
+  (`session/history.rs`), зеркало не отстаёт от истории; живая сессия
+  по-прежнему на журнале адаптера (ADR-0010). Тест движка: edit → undo → redo —
+  три наблюдения.
+- #16984: `adapters.md` — хук цитируется по `collab/adapter`/`44fe4a6bc9`, не
+  по `origin/main`; undo/redo убраны из обходов; reset-шаг v1 не попадает в
+  undo-стек (redo чистится), целая замена поверхности как инверсия запрещена —
+  иначе undo сброса стёр бы чужую краску; будущая отмена — `undo-conflict` при
+  изменённом после сброса тайле.
+- #16984: `options.md` — бюджет тайлов = `memory::budgets().tile_bytes`, не
+  1/2 Memory Usage (prefs-значение только при `PHOTOCRAFT_TILE_BUDGET_MB`);
+  спилл — после настройки каталога и бюджета, fresh `Headless::trusted_local`
+  держит 0 до `apply_prefs`.
+- #16984: Next session — engine-core `test`/`clippy` и workspace `cargo fmt --check`.
+- 7 тредов закрыты ответами с коммитами. Повторное ревью открыло 16 тредов по
+  structural-слою: Critical or-pattern `Create`/`Move` не компилировался, redo
+  повторял inverse, `Clone` у `LayerIdIssuer`, `unused_mut` — исправлено в
+  `74cb582da7`; остальные heavy lift (порядок structural-шагов, `resets`,
+  проверка поддерева, память истории) — следующий инкремент, §2 `adapters.md`.
+- Гейты не запускались: `agents` — `Permission denied`; код зелёным не
+  считается, `photocraft-gates-rebase` в очереди. Дрейф `origin/main`
+  `e7bc473d1b`: merge-tree rc0 на обеих ветках.
+
 ## 5.8 — 2026-12-07 — structural-конверт: слои, маска, смарт-объект, id от сервера
 
 - `collab/adapter` `371e7df260`: `ChangeSet::structure` — `Create` (слой с
@@ -201,17 +230,16 @@
 ## Next session
 
 0. Как только `agents` снова доступен: `cargo test -p
-   photocraft-collab-adapter`, `cargo clippy -p photocraft-collab-adapter
-   --all-targets -- -D warnings`, `cargo fmt --check -p
-   photocraft-collab-adapter`, `cargo xtask layers` для #16985 (гейты этого
-   прохода не запускались).
-1. Structural-конверт: создание/удаление слоя, маска, смарт-объект; выдача
-   `LayerId` сервером (ADR-0002). Hook `edit_with` и свойства слоя дельтами
-   сделаны в 5.7 (`collab/adapter` c9be007e9f).
-2. Seam-трейт Session + mock-relay (как `wordcraft-collab-adapter`), затем
-   снапшот `.pcraft` из авторитетного документа и commit-callback.
-3. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
+   photocraft-collab-adapter -p photocraft-engine-core`, `cargo clippy -p
+   photocraft-collab-adapter -p photocraft-engine-core --all-targets -- -D
+   warnings`, `cargo fmt --check` на весь workspace (как CI), `cargo xtask
+   layers` для #16985 (гейты этого прохода не запускались).
+1. Seam-трейт Session + mock-relay (как `wordcraft-collab-adapter`), undo после
+   reconnect, затем снапшот `.pcraft` из авторитетного документа и
+   commit-callback. Structural-конверт сделан в 5.8 (`collab/adapter`
+   `371e7df260`), ревью-фиксы — в 5.9 (`44fe4a6bc9`).
+2. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий, не меняя документную
    половину адаптера.
-4. Измерить на agents: размер `Patch` для реального штриха, `Document::clone`,
+3. Измерить на agents: размер `Patch` для реального штриха, `Document::clone`,
    compose на 100 МП, детерминизм `paint.stroke` между платформами.
