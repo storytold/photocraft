@@ -1,4 +1,5 @@
-//! Brush Settings and Brushes share one tab group in the default workspace (#17659).
+//! Brush Settings and Brushes share one tab group in the default workspace, and the button right of the Brushes
+//! panel's Size field switches to Brush Settings (#17659).
 
 use craft::behavior::dock::{Action, DockPlacement};
 use craft::draw::ui::brush_presets::BrushPick;
@@ -65,4 +66,35 @@ fn a_custom_layout_keeps_the_panels_apart() {
     assert!(probe::group_of(&app, "layers").contains(&"brushSettings".to_owned()), "Settings can leave the Brushes group");
     assert!(!probe::group_of(&app, "brushes").contains(&"brushSettings".to_owned()));
     assert!(is_shown(&app, "brushes"));
+}
+
+/// The button right of the Brushes panel's Size field switches the shared group to Brush Settings.
+#[test]
+fn the_button_right_of_size_switches_to_brush_settings() {
+    use crate::app::framework::BuildApp;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = app();
+    invoke(&mut app, "window.panel.brushes", json!({}));
+    assert!(is_front(&app, "brushes") && !is_shown(&app, "brushSettings"));
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(400.0, 700.0)).with_step_dt(1.0 / 60.0).build_app(
+        |ui, app: &mut PhotocraftApp| {
+            if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                return;
+            }
+            (crate::panels::registry::entry("brushes").expect("the Brushes panel").body)(app, ui);
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    let size = h.query_all(egui_kittest::kittest::by().label("Size")).next().expect("the Size field").rect();
+    let button = h.get_by_label("Brush Settings…");
+    assert!(button.rect().min.x >= size.max.x - 1.0, "the button is right of Size: {size:?} / {:?}", button.rect());
+    button.click();
+    h.run_steps(3);
+    let app = h.state();
+    assert!(is_shown(app, "brushSettings") && is_front(app, "brushSettings"), "the button brings Brush Settings forward");
+    assert_eq!(probe::group_of(app, "brushes"), vec!["brushes".to_owned(), "brushSettings".to_owned()], "in the Brushes group");
 }
