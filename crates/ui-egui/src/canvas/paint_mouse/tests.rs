@@ -8,6 +8,8 @@ use crate::canvas::{ToolEvent, tool_event};
 
 mod right_click;
 
+mod gradient_fill_layer_shift_right_click;
+
 pub(super) fn harness(prefs: Option<&str>) -> Harness<'static, Box<PhotocraftApp>> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
@@ -486,7 +488,7 @@ fn open_tool_menu(h: &mut Harness<'static, Box<PhotocraftApp>>, tool: Tool) -> V
     h.state_mut().ui.tool = tool;
     h.run_steps(1);
     mode_right_click(h, Modifiers::SHIFT);
-    if mode_menu_at(h).is_none() { Vec::new() } else { crate::brush_mode_menu::labels(tool) }
+    if mode_menu_at(h).is_none() { Vec::new() } else { crate::brush_mode_menu::labels(h.state(), tool) }
 }
 
 #[test]
