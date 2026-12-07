@@ -1,6 +1,7 @@
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, accesskit::Role, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
 use crate::control::{ControlRequest, Reply};
@@ -21,6 +22,8 @@ fn panel() -> H {
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Services::default());
         app.run("file.new", json!({"width": 200, "height": 120})).unwrap();
         app.ui.tool = Tool::Crop;
+        // Keep other tools' defaults while making this the only preset for Crop.
+        app.session.presets_mut().tool_presets.retain(|preset| preset.tool != "crop");
         super::remember_current_tool_only(&mut app, true);
         add_preset(&mut app);
         crate::menus::invoke(&mut app, &cc.egui_ctx, "window.panel.toolPresets", json!({})).unwrap();
@@ -88,6 +91,7 @@ fn row_menu_delete_waits_for_ok_and_restores_the_filtered_empty_state() {
     h.run_steps(4);
     assert!(!h.state().dialog_open());
     assert_preset_exists(h.state_mut(), false);
+    assert!(h.state().session.presets().tool_presets.iter().any(|preset| preset.tool != "crop"), "other tools retain their defaults");
     assert!(h.query_by_label_contains(PRESET).is_none());
     assert!(h.query_by_label(EMPTY).is_some());
 }

@@ -54,12 +54,11 @@ fn chrome_views(h: &H) -> Vec<(&'static str, MemoRun)> {
 }
 
 /// The shell's slots of the harness's window, in the order the shell shows them (`AppShell`): the title bar, the
-/// options bar, the status bar.
+/// options bar. The document status bar has its own memo inside the dock.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ShellSlot {
     Title,
     Options,
-    Status,
 }
 
 /// How the shell's view of `slot` took part in `runs`: `(ran, replayed)`. The shell's slot views share one props type,
@@ -82,6 +81,14 @@ fn slot_views(h: &H, slot: ShellSlot) -> (usize, usize) {
     slot_runs(&last_frame_memo_runs(&h.ctx), slot)
 }
 
+/// Whether the dock's columns replayed in the last frame and none ran: each column's view replayed, or the docked tree
+/// that holds them replayed whole (the document area shows apart from it), which replays every column in its record.
+fn columns_replay(h: &H) -> bool {
+    let tree = (views_ran(h, "area::TreeView<"), views(h, "area::TreeView<", MemoRun::Replayed));
+    let columns = (views_ran(h, "area::ColumnView<"), views(h, "area::ColumnView<", MemoRun::Replayed));
+    columns.0 == 0 && (columns.1 >= 1 || tree == (0, tree.1) && tree.1 >= 1)
+}
+
 /// The panel tab strips the last pass ran.
 fn tab_strip_runs(h: &H) -> Vec<(&'static str, u32)> {
     last_pass_runs(&h.ctx).into_iter().filter(|(ty, _)| ty.contains("TabStrip<'_, craft_ui_panels::docking::PanelKey>")).collect()
@@ -99,11 +106,11 @@ fn a_hover_over_the_canvas_replays_the_dock_chrome_and_the_menu_bar() {
         h.run_steps(1);
         // The menu bar sits in the title slot's view: while that replays, the menu bar replays with it.
         let title_replayed = slot_views(&h, ShellSlot::Title).1 == 1;
-        let columns = (views_ran(&h, "area::ColumnView<"), views(&h, "area::ColumnView<", MemoRun::Replayed));
-        assert!(columns.0 == 0 && columns.1 >= 1, "hover step {step}: the dock's columns replay: {columns:?}");
+        let columns = columns_replay(&h);
+        assert!(columns, "hover step {step}: the dock's columns replay");
         let views = chrome_views(&h);
         for kind in ["TabRow", "dock_column::bar::BarProps", "menu::bar::BarProps"] {
-            let replayed_with = if kind == "menu::bar::BarProps" { title_replayed } else { columns.1 >= 1 };
+            let replayed_with = if kind == "menu::bar::BarProps" { title_replayed } else { columns };
             let shown = views.iter().any(|(name, _)| name.contains(kind)) || replayed_with;
             assert!(shown, "hover step {step}: the chrome shows a {kind} view: {views:?}");
         }
@@ -123,14 +130,12 @@ fn a_hover_over_the_canvas_replays_the_bars_and_the_panel_bodies() {
     for step in 1..=3 {
         h.event(Event::PointerMoved(at + vec2(step as f32, 0.0)));
         h.run_steps(1);
-        for slot in [ShellSlot::Title, ShellSlot::Options, ShellSlot::Status] {
+        for slot in [ShellSlot::Title, ShellSlot::Options] {
             assert_eq!(slot_views(&h, slot), (0, 1), "hover step {step}: the {slot:?} slot's view replays");
         }
-        let columns = (views_ran(&h, "area::ColumnView<"), views(&h, "area::ColumnView<", MemoRun::Replayed));
-        assert!(
-            views_ran(&h, "region_versions::PanelBody<") == 0 && columns == (0, columns.1) && columns.1 >= 2,
-            "hover step {step}: every panel body replays with its column: {columns:?}"
-        );
+        let status = "status_bar::StatusRegion";
+        assert_eq!((views_ran(&h, status), views(&h, status, MemoRun::Replayed)), (0, 1), "hover step {step}: the document status pane replays");
+        assert!(views_ran(&h, "region_versions::PanelBody<") == 0 && columns_replay(&h), "hover step {step}: every panel body replays with its column");
     }
 }
 
@@ -144,8 +149,7 @@ fn a_hover_over_the_canvas_replays_the_toolbar_footer() {
     for step in 1..=3 {
         h.event(Event::PointerMoved(at + vec2(step as f32, 0.0)));
         h.run_steps(1);
-        let columns = (views_ran(&h, "area::ColumnView<"), views(&h, "area::ColumnView<", MemoRun::Replayed));
-        assert!(views_ran(&h, "toolbar::FooterProps<") == 0 && columns.0 == 0 && columns.1 >= 1, "hover step {step}: the toolbar footer replays: {columns:?}");
+        assert!(views_ran(&h, "toolbar::FooterProps<") == 0 && columns_replay(&h), "hover step {step}: the toolbar footer replays with its column");
     }
 }
 
@@ -171,9 +175,9 @@ fn a_zoom_runs_only_the_panels_that_show_the_view() {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "view.zoomIn", json!({})).unwrap();
     h.run_steps(1);
-    let columns = views(&h, "area::ColumnView<", MemoRun::Replayed);
     let bodies = views_ran(&h, "region_versions::PanelBody<");
-    assert!(bodies <= 1 && columns >= 1, "only the Navigator's body may run, the other columns replay: {bodies} ran, {columns} columns replayed");
+    let replayed = views(&h, "area::ColumnView<", MemoRun::Replayed) >= 1 || views(&h, "area::TreeView<", MemoRun::Replayed) >= 1;
+    assert!(bodies <= 1 && replayed, "only the Navigator's body may run, the other columns replay: {bodies} ran");
 }
 
 /// The footer runs again when a colour it shows changes without a command (the Color panel's sliders, a Color Picker
@@ -234,6 +238,27 @@ fn the_chrome_runs_when_what_it_shows_changes() {
     h.run_steps(1);
     // The edit's frame takes two passes, and its second replays what the first ran: the frame's views tell.
     assert!(slot_views(&h, ShellSlot::Title).0 > 0, "an unsaved edit runs the title bar");
+}
+
+/// A command that edits the document runs the panels that show it and replays the title bar and the toolbar, which show
+/// nothing of it once the document is unsaved: an opacity scrub runs one command per step, and the title bar alone (its
+/// menu model) and the toolbar column were a quarter of such a frame.
+#[test]
+fn a_document_edit_replays_the_title_bar_and_the_toolbar() {
+    let mut h = harness();
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    for step in 1..=3 {
+        let params = json!({"command": "layer.setProps", "params": {"opacity": 1.0 - f64::from(step) / 10.0}});
+        let (request, _reply) = crate::control::ControlRequest::new("engine.execute", params);
+        let _ = crate::control::handle(h.state_mut(), &ctx, &request);
+        h.run_steps(1);
+        assert!(views_ran(&h, "region_versions::PanelBody<") > 0, "step {step}: the panels that show the layer run");
+        assert_eq!(slot_views(&h, ShellSlot::Title).0, 0, "step {step}: the title bar replays");
+        assert_eq!(views_ran(&h, "toolbar::FooterProps<"), 0, "step {step}: the toolbar footer replays");
+        assert_eq!(views_ran(&h, "Tool>"), 0, "step {step}: the toolbar rail replays");
+    }
 }
 
 /// A dialog closed with Escape runs no command, and the menu bar takes the menu keys again: Alt+F opens the File menu.
@@ -339,6 +364,74 @@ fn an_idle_options_bar_leaves_the_tool_options_revision() {
     let changed = h.state().ui.tool_options.revision();
     h.run_steps(10);
     assert_eq!(h.state().ui.tool_options.revision(), changed, "the bar's run after a change");
+}
+
+/// A hover over the canvas replays the docked tree: the document area shows apart from it (`group_view_apart`), so what
+/// it reads of the pointer is no fact of the tree's record. Before, every move ran the tree's split area and groups.
+#[test]
+fn a_hover_over_the_canvas_replays_the_docked_tree() {
+    let mut h = harness();
+    let at = h.state().last_canvas_rect.center();
+    for step in 1..=3 {
+        h.event(Event::PointerMoved(at + vec2(step as f32, 0.0)));
+        h.run_steps(1);
+        let tree = (views_ran(&h, "area::TreeView<"), views(&h, "area::TreeView<", MemoRun::Replayed));
+        assert_eq!(tree, (0, tree.1), "hover step {step}: the docked tree does not run");
+        assert!(tree.1 >= 1, "hover step {step}: the docked tree replays: {tree:?}");
+        assert!(views_ran(&h, "CanvasSlot<") > 0, "hover step {step}: the document area runs");
+    }
+}
+
+/// Shown apart from the docked tree, the document area keeps its place in Tab order: from no focus, Tab reaches the
+/// canvas after the options bar and before the toolbar's tools, as when the tree showed it.
+#[test]
+fn tab_reaches_the_canvas_before_the_toolbar() {
+    use egui_kittest::kittest::{By, NodeT as _};
+    let mut h = harness();
+    // Tab is the canvas's Hide Panels key unless unbound; unbound, it moves the focus.
+    h.state_mut().session.prefs.edit(|prefs| prefs.shortcuts.insert("window.togglePanels".into(), String::new()));
+    h.run_steps(2);
+    let focused = |h: &H| {
+        h.query_all(By::new().predicate(|node| node.is_focused()))
+            .last()
+            .map(|node| (node.accesskit_node().role(), node.accesskit_node().label().unwrap_or_default()))
+    };
+    let mut order = Vec::new();
+    for _ in 0..30 {
+        h.key_press(Key::Tab);
+        h.run_steps(3);
+        order.push(focused(&h));
+    }
+    let at = |want: &dyn Fn(Role, &str) -> bool| order.iter().position(|stop| stop.as_ref().is_some_and(|(role, label)| want(*role, label)));
+    let canvas = at(&|role, _| role == Role::Canvas);
+    let tool = at(&|_, label| label == "Move Tool");
+    let zoom = at(&|_, label| label == "Zoom");
+    assert!(
+        matches!((zoom, canvas, tool), (Some(zoom), Some(canvas), Some(tool)) if zoom < canvas && canvas < tool),
+        "Tab visits the options bar, then the canvas, then the toolbar: {order:?}"
+    );
+}
+
+/// A press held and dragged on the canvas (a marquee drag) replays the docked tree: the press lies in the rect the tree left
+/// to the document area, so it is the document area's alone. Before, every pass of a stroke ran the tree.
+#[test]
+fn a_stroke_on_the_canvas_replays_the_docked_tree() {
+    let mut h = harness();
+    // The marquee previews its box until the release: the drag changes nothing a panel shows.
+    h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
+    h.run_steps(2);
+    let at = h.state().last_canvas_rect.center();
+    h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=3 {
+        h.event(Event::PointerMoved(at + vec2(6.0 * step as f32, 2.0)));
+        h.run_steps(1);
+        let tree = (views_ran(&h, "area::TreeView<"), views(&h, "area::TreeView<", MemoRun::Replayed));
+        assert_eq!(tree, (0, tree.1), "stroke step {step}: the docked tree does not run");
+        assert!(tree.1 >= 1, "stroke step {step}: the docked tree replays: {tree:?}");
+    }
+    h.event(Event::PointerButton { pos: at + vec2(18.0, 2.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
 }
 
 /// A command that changes nothing the Properties panel's Transform section shows (a layer's opacity) replays the
