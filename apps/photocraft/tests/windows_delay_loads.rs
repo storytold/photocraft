@@ -1,13 +1,18 @@
 //! Print-only Windows components must not be load-time imports of `photocraft.exe`: stripped
 //! Windows images (NTLite, some N/LTSC builds) lack them, and a load-time import stops the app
 //! from starting at all (#5884 Windows.Data.Pdf.dll, #8272 prntvpt.dll). `build.rs` delay-loads
-//! them; this reads the built exe's PE import tables to prove it.
+//! prntvpt.dll and winprint looks Windows.Data.Pdf.dll up at run time; this reads the built exe's
+//! PE import tables to prove it.
 #![cfg(all(target_os = "windows", target_env = "msvc", target_pointer_width = "64",))]
 
 /// Loaded on first use by the print commands, which check them first.
 const PRINT_ONLY: [&str; 2] = ["windows.data.pdf.dll", "prntvpt.dll"];
 
-/// The built exe names each print-only DLL in its delay-load table, never its import table.
+/// Of `PRINT_ONLY`, the ones the exe imports at all; the others are looked up at run time.
+const DELAY_LOADED: [&str; 1] = ["prntvpt.dll"];
+
+/// The built exe never names a print-only DLL in its import table, and names the imported ones in
+/// its delay-load table.
 #[test]
 fn print_only_system_dlls_are_delay_loaded() {
     // The run-time variable first: a run from a nextest archive points it at the extracted exe,
@@ -20,6 +25,8 @@ fn print_only_system_dlls_are_delay_loaded() {
     assert!(imports.iter().any(|d| d == "kernel32.dll"), "the import table parses: {imports:?}");
     for dll in PRINT_ONLY {
         assert!(!imports.iter().any(|d| d == dll), "{dll} is a load-time import: {imports:?}");
+    }
+    for dll in DELAY_LOADED {
         assert!(delayed.iter().any(|d| d == dll), "{dll} is not delay-loaded: {delayed:?}");
     }
 }
