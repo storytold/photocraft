@@ -3,8 +3,8 @@
 
 use serde_json::json;
 
-use super::testing::{control, ctx, shown};
 use crate::PhotocraftApp;
+use crate::canvas::testing::{control, ctx, shown};
 
 fn app(width: u32, height: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

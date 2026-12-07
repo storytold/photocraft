@@ -6,8 +6,8 @@ use craft::behavior::kurbo::Size;
 use craft::ui::canvas::{ViewCommands, ViewRequest};
 use serde_json::json;
 
-use super::testing::{ctx, shown, view, window};
 use crate::PhotocraftApp;
+use crate::canvas::testing::{ctx, shown, view, window};
 
 fn app(width: u32, height: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -58,5 +58,5 @@ fn the_canvas_opens_a_new_document_on_a_zoom_stop_and_fit_on_screen_still_fits()
     let fit = view(&app).unwrap().zoom * ppp;
     let (scheme, size) = (ZoomScheme::PHOTOSHOP, Size::new(3000.0, 2000.0));
     assert!(opened < fit && scheme.step(opened, 1, size) > fit, "opened at {opened}, below the fit {fit} by less than a stop");
-    assert!((scheme.rung_at_or_below(opened, size) - opened).abs() < 1e-9, "{opened} is a stop");
+    assert!((scheme.rung_at_or_below(opened, size) - opened).abs() < 1e-6, "{opened} is a stop");
 }

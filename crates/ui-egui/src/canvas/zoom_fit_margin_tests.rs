@@ -7,8 +7,8 @@ use craft::behavior::kurbo::Point;
 use craft::ui::canvas::{ViewCommands, ViewRequest};
 use serde_json::json;
 
-use super::testing::{ctx, shown, view, window};
 use crate::PhotocraftApp;
+use crate::canvas::testing::{ctx, shown, view, window};
 
 /// A pixel either way: the view's centre lands on whole device pixels.
 const PIXEL: f64 = 1.0;
