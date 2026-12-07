@@ -92,13 +92,17 @@ fn a_bare_number_and_a_leading_space_keep_working() {
 
 /// The degree kind was given to the Angle field alone. Tolerance is the neighbouring whole cell with
 /// a unit, and a typed percent sign stays refused there: the shared cell did not start reading units
-/// for everyone.
+/// for everyone. The refused value differs from the committed one, so reading "55%" as 55 would
+/// show (eliets2 on #18710).
 #[test]
 fn the_neighbouring_tolerance_field_still_refuses_a_typed_unit() {
     let mut h = bar();
     type_into(&mut h, "Tolerance", "40");
     assert_eq!(h.state().ui.tool_options.art_history_tolerance, 40.0, "a bare 40 commits");
-    type_into(&mut h, "Tolerance", "40%");
+    type_into(&mut h, "Tolerance", "55");
+    assert_eq!(h.state().ui.tool_options.art_history_tolerance, 55.0, "a bare 55 commits, so 55 is in range");
+    type_into(&mut h, "Tolerance", "40");
+    type_into(&mut h, "Tolerance", "55%");
     assert_eq!(h.state().ui.tool_options.art_history_tolerance, 40.0, "a typed percent sign is refused, as before this change");
     assert!(!alerts(&h).contains(&ART_HISTORY_TOLERANCE_ALERT.to_string()), "a refused commit is not a range alert");
 }
