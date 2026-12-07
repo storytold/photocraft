@@ -107,6 +107,9 @@ pub enum ApplyError {
     Format { addr: SurfaceAddr },
     /// The surface's default pixel differs for the same reason.
     Default { addr: SurfaceAddr },
+    /// The tile's scratch copy could not be reloaded. Writing now would discard the unnamed
+    /// pixels, so the delta is refused instead of landing in the temporary zero buffer.
+    Storage { addr: TileAddr, error: String },
     /// A tile image or patch is the wrong size for the surface.
     Shape { addr: TileAddr },
     /// A patch index lies outside the tile.
@@ -120,6 +123,9 @@ impl std::fmt::Display for ApplyError {
             ApplyError::NoPart(addr) => write!(f, "layer {} has no {:?}", addr.layer.0, addr.part),
             ApplyError::Format { addr } => write!(f, "layer {} {:?}: pixel format differs", addr.layer.0, addr.part),
             ApplyError::Default { addr } => write!(f, "layer {} {:?}: default pixel differs", addr.layer.0, addr.part),
+            ApplyError::Storage { addr, error } => {
+                write!(f, "tile {}x{} of layer {}: scratch copy unreadable ({error})", addr.coord.tx, addr.coord.ty, addr.layer.0)
+            }
             ApplyError::Shape { addr } => write!(f, "tile {}x{} of layer {}: wrong byte length", addr.coord.tx, addr.coord.ty, addr.layer.0),
             ApplyError::Pixel { addr } => write!(f, "tile {}x{} of layer {}: pixel index outside the tile", addr.coord.tx, addr.coord.ty, addr.layer.0),
         }
@@ -346,16 +352,25 @@ fn apply_patch(doc: &mut Document, addr: TileAddr, patch: &TilePatch) -> Result<
     if patch.pixels.len() != patch.indices.len() * bpp {
         return Err(ApplyError::Shape { addr });
     }
+    // Validate every index before the multiply and before touching the tile: on a 32-bit target
+    // `index * bpp` can wrap, and a bad index later in the list must not leave earlier pixels
+    // written.
+    let pixels = len / bpp;
+    if patch.indices.iter().any(|&index| index as usize >= pixels) {
+        return Err(ApplyError::Pixel { addr });
+    }
     let tile = surface.tile_mut(addr.coord);
+    // `bytes_mut` falls back to a temporary zero buffer when the scratch copy cannot reload;
+    // writes land there and are lost. Refuse the patch instead, so the unnamed pixels stay.
+    if let Err(error) = tile.scratch_health() {
+        return Err(ApplyError::Storage { addr, error });
+    }
     let mut bytes = tile.bytes_mut();
     if bytes.len() != len {
         return Err(ApplyError::Shape { addr });
     }
     for (i, &index) in patch.indices.iter().enumerate() {
         let at = index as usize * bpp;
-        if at + bpp > len {
-            return Err(ApplyError::Pixel { addr });
-        }
         bytes[at..at + bpp].copy_from_slice(&patch.pixels[i * bpp..(i + 1) * bpp]);
     }
     Ok(())
@@ -374,6 +389,11 @@ fn apply_image(doc: &mut Document, addr: TileAddr, image: &TileImage) -> Result<
         return Err(ApplyError::Shape { addr });
     }
     let tile = surface.tile_mut(addr.coord);
+    // Same fallback as `apply_patch`: a scratch reload failure must not accept a write that
+    // lands in the temporary zero buffer and disappears.
+    if let Err(error) = tile.scratch_health() {
+        return Err(ApplyError::Storage { addr, error });
+    }
     let mut bytes = tile.bytes_mut();
     if bytes.len() != image.bytes.len() {
         return Err(ApplyError::Shape { addr });

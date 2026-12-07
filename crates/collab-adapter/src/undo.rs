@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use photocraft_doc::Document;
 
-use crate::delta::{ApplyError, ChangeSet, DiffError, TileDelta, TileImage, apply, changed_indices, image_patch, images, tile_image};
+use crate::delta::{ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, apply, changed_indices, image_patch, images, tile_image};
 use crate::ids::TileAddr;
 
 /// One participant, as the server names it (`sub` from the JWT, ADR-0008 §7). The adapter does
@@ -207,6 +207,15 @@ fn verify(doc: &Document, step: &UndoStep, side: Side) -> Result<(), UndoRefusal
             Side::Before => &tile.before,
             Side::After => &tile.after,
         };
+        // Check the surface metadata in the same pass, before any tile is written: otherwise a
+        // later `ApplyError::Default` would leave earlier tiles reverted and the step consumed.
+        let surface = SurfaceAddr { layer: tile.addr.layer, part: tile.addr.part };
+        if current.format != expected.format {
+            return Err(UndoRefusal::Apply(ApplyError::Format { addr: surface }));
+        }
+        if current.default != expected.default {
+            return Err(UndoRefusal::Apply(ApplyError::Default { addr: surface }));
+        }
         let bpp = current.format.bytes_per_pixel();
         for &index in &tile.changed {
             let at = index as usize * bpp;

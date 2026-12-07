@@ -214,6 +214,57 @@ fn a_mask_delta_is_separate_from_pixels() {
     assert!(l.surface().unwrap().tile(TileCoord::new(0, 0)).is_some());
 }
 
+/// A pixel index at or above the tile's pixel count is refused before the byte offset is
+/// computed: on a 32-bit target `index * bpp` would otherwise wrap and write pixel zero.
+#[test]
+fn apply_refuses_an_out_of_range_pixel_before_multiplying() {
+    let doc = document();
+    let a = layer(&doc, 0);
+    let before = doc.clone();
+    let mut after = doc.clone();
+    paint(&mut after, a, 10, 10, [1.0, 0.0, 0.0, 1.0]);
+    let set = diff(&before, &after).unwrap();
+    let TileDelta::Patch { addr, .. } = &set.tiles[0] else {
+        panic!("expected one patch, got {:?}", set.tiles);
+    };
+    for bad in [65_536u32, u32::MAX] {
+        let mut broken = set.clone();
+        let TileDelta::Patch { patch, .. } = &mut broken.tiles[0] else { unreachable!() };
+        patch.indices.push(bad);
+        patch.pixels.extend_from_slice(&[0, 0, 0, 255]);
+        let mut target = before.clone();
+        assert_eq!(apply(&mut target, &broken), Err(ApplyError::Pixel { addr: *addr }));
+        assert!(diff(&target, &before).unwrap().tiles.is_empty());
+    }
+}
+
+/// Undo checks surface metadata in the same pass as the changed pixels, so a mismatch refuses
+/// before the first tile is written and leaves both the document and the history untouched.
+#[test]
+fn undo_refuses_a_metadata_change_before_writing_any_tile() {
+    let mut doc = document();
+    let (a, b) = (layer(&doc, 0), layer(&doc, 1));
+    let actor = Actor(1);
+    let mut log = UndoLog::default();
+    let before = doc.clone();
+    paint(&mut doc, a, 10, 10, [1.0, 0.0, 0.0, 1.0]);
+    paint(&mut doc, b, 20, 20, [1.0, 0.0, 0.0, 1.0]);
+    let change = diff(&before, &doc).unwrap();
+    log.record(actor, 1, &before, &change, &doc).unwrap();
+
+    // B gets a different default while the pixels the step changed keep their values.
+    let format = doc.pixel_format();
+    *doc.layer_mut(b).unwrap().surface_mut().unwrap() = photocraft_raster::Surface::with_default(format, &[0.0, 0.0, 0.0, 1.0]);
+    paint(&mut doc, b, 20, 20, [1.0, 0.0, 0.0, 1.0]);
+
+    let snapshot = doc.clone();
+    let refused = log.undo(actor, &mut doc).unwrap_err();
+    assert!(matches!(refused, UndoRefusal::Apply(ApplyError::Default { addr }) if addr.layer == b));
+    // A, which sorts first, was not reverted before the refusal.
+    assert!(diff(&doc, &snapshot).unwrap().tiles.is_empty());
+    assert!(log.history(actor).unwrap().can_undo());
+}
+
 /// Applying a delta to a document whose layer is gone is a typed refusal, not a panic.
 #[test]
 fn apply_refuses_a_missing_layer() {

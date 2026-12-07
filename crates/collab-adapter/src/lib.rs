@@ -25,11 +25,12 @@
 //! ## The undo log
 //!
 //! [`undo::UndoLog`] holds a stack per actor. A step keeps the before and after images of every
-//! tile it touched plus the after image's fingerprint; undoing verifies the fingerprint first, so
-//! a tile another actor changed after the step is refused with [`undo::UndoRefusal::Changed`]
-//! instead of being silently overwritten (ADR-0010 §3). Undo and redo produce a delta that goes
-//! back through the session as a new operation; the document's own snapshot history
-//! (`photocraft-ops`) is not used for this and is not changed.
+//! tile it touched plus the pixels it changed; undoing verifies those pixels first, so an edit
+//! another actor made elsewhere in the same tile does not block the undo, while an edit to the
+//! step's own pixels is refused with [`undo::UndoRefusal::Conflict`] instead of being silently
+//! overwritten (ADR-0010 §3). Undo and redo produce a delta that goes back through the session as
+//! a new operation; the document's own snapshot history (`photocraft-ops`) is not used for this
+//! and is not changed.
 //!
 //! The first increment covers pixels and masks. Layer properties, structure, presence, transport
 //! and commit are listed in `docs/collab/adapters.md`.
