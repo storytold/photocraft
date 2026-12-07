@@ -33,7 +33,7 @@ fn size_step(size: f32, up: bool) -> f32 {
 
 /// ⇧[ / ⇧]: to the largest quarter (0, 25, 50, 75, 100 %) below the hardness, or the smallest one
 /// above it (#17694). A hardness within a hair of a quarter counts as that quarter.
-fn hardness_step(hardness: f32, up: bool) -> f32 {
+pub fn hardness_step(hardness: f32, up: bool) -> f32 {
     let quarters = hardness * 4.0;
     let quarters = if (quarters - quarters.round()).abs() < 1e-3 { quarters.round() } else { quarters };
     let next = if up { quarters.floor() + 1.0 } else { quarters.ceil() - 1.0 };
