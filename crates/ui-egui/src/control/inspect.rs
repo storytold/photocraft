@@ -1,4 +1,4 @@
-use super::{PhotocraftApp, Value, json};
+use super::{PhotocraftApp, Tool, Value, json};
 use crate::canvas_tool_menu::{CanvasToolMenu, MenuKind};
 use craft::ui::contract::Entry;
 
@@ -42,7 +42,7 @@ fn brush_mode_menu(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Value {
         "pos": menu.pos,
         "tool": tool,
         "mode": current.and_then(m::Item::label),
-        "choices": m::labels(tool),
+        "choices": m::labels(app, tool),
         "items": m::entries(app, tool, plain).iter().map(entry_json).collect::<Vec<_>>(),
     })
 }
@@ -107,6 +107,7 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         crate::state::TaskBarContext::Crop { .. } => crop,
         crate::state::TaskBarContext::Text { .. } => text,
         crate::state::TaskBarContext::Image { .. } => image,
+        crate::state::TaskBarContext::AdjustmentBrush { .. } => crate::tools::adjustment_brush::task_bar_eligible(app),
         _ => crop || text || image,
     };
     let task_bar_rect = app
@@ -219,10 +220,31 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
             "slowFrames": app.slow_frames,
         },
         "brush": {"size": app.session.tools.brush.size, "hardness": app.session.tools.brush.hardness, "opacity": app.session.tools.brush.opacity},
+        "selectionBrush": selection_brush(app),
         "distort": app.distort.describe(),
         "jobs": crate::jobs_ui::inspect(app),
         "agentLink": agent_link_json(app),
         "histogram": crate::histogram_panel::inspect(app),
         "cameraRaw": crate::camera_raw_ui::describe(app),
+    })
+}
+
+/// The Selection Brush's options bar (#16848): the mode it shows, whether Subtract can be chosen (a
+/// selection exists), Opacity, Size and Hardness of the tool's own brush, also while another
+/// tool's brush is live, in the bar's units, and the Overlay Option colour's id (#16849).
+fn selection_brush(app: &PhotocraftApp) -> Value {
+    let brush = if app.ui.brush_tool == Tool::SelectionBrush {
+        Some((*app.session.tools.brush).clone())
+    } else {
+        app.ui.tool_brushes.iter().find(|(t, _)| *t == Tool::SelectionBrush).map(|(_, b)| b.clone())
+    };
+    let brush = brush.unwrap_or_else(|| crate::paint_mouse::fresh_brush(Tool::SelectionBrush, &app.session.tools.brush));
+    json!({
+        "mode": if crate::retouch_ui::selection_brush_subtracts(app) { "subtract" } else { "add" },
+        "subtractEnabled": crate::tool_feedback::has_selection(app),
+        "opacity": (brush.opacity * 100.0).round(),
+        "size": brush.size.round(),
+        "hardness": (brush.hardness * 100.0).round(),
+        "overlayColor": app.ui.tool_options.selection_brush_overlay.id(),
     })
 }
