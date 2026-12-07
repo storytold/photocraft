@@ -712,6 +712,7 @@ fn canvas_controls(
         let bounds = Rect64::from_origin_size(Point::ZERO, Size::new(f64::from(size.width), f64::from(size.height)));
         CanvasScrollbars::new("Scroll bars", Bind::bound(&mut shown), bounds)
             .overscroll(app.session.prefs().tools.overscroll)
+            .covered(CoveredEdges::new(0.0, 0.0, thickness, thickness))
             .document_chrome()
             .show_at(ui, rect);
     }
