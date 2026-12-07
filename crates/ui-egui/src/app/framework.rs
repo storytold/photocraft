@@ -13,6 +13,7 @@ use photocraft_engine::actions_cmds::ActionsExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::file_dialog::history::FileDialogHistory;
 use craft::host::target::{Backend, ShellInfo};
 use craft::host::{AppInfo, Files, Host, SectionStore};
 use craft::i18n::Direction;
@@ -146,7 +147,7 @@ pub struct Framework {
     pub(crate) held_states: HeldStates,
     /// The file services the host gives components (pickers, reads and writes); `None` keeps the
     /// host's own default.
-    files: Option<Arc<dyn Files>>,
+    files: Option<Arc<FileDialogHistory>>,
     /// The commands the runtime's keys and surfaces fired since `shortcuts::handle` last ran.
     pub(crate) fired: Vec<Fired>,
     /// Whether a component refused its input in the frames since the last alert: the frame plays
@@ -315,14 +316,14 @@ impl Default for Framework {
     }
 }
 
-fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<dyn Files>>) -> Host {
+fn build_host(sections: &Arc<PrefSections>, lang: &str, files: Option<&Arc<FileDialogHistory>>) -> Host {
     let i18n = i18n::framework_i18n();
     let mut builder = Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: env!("CARGO_PKG_VERSION") })
         .i18n(Arc::clone(i18n))
         .settings(Arc::clone(sections) as Arc<dyn SectionStore>)
         .jobs(craft::host::default_jobs());
     if let Some(files) = files {
-        builder = builder.files(Arc::clone(files));
+        builder = builder.files(files.clone());
     }
     if let Some(lang) = i18n.from_code(lang) {
         builder = builder.lang(lang);
@@ -339,6 +340,7 @@ impl Framework {
 
     /// The framework state of a new app, its host serving `files` where the app has file services.
     pub(crate) fn new(files: Option<Arc<dyn Files>>) -> Self {
+        let files = files.map(|files| Arc::new(FileDialogHistory::new(files)));
         let sections = Arc::new(PrefSections::default());
         let lang = "en";
         Framework {
@@ -379,6 +381,10 @@ impl Framework {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn files(&self) -> &dyn Files {
         self.host.files()
+    }
+
+    pub(crate) fn last_file_dialog_dir(&self) -> Option<std::path::PathBuf> {
+        self.files.as_ref()?.last_dir()
     }
 
     /// Moves the dialogs' last-used values the preferences still hold into the framework's saved

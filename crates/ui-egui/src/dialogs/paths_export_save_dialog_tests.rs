@@ -9,6 +9,9 @@ use craft::ui::dialog::DialogId;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[path = "paths_export_save_title_folder_tests.rs"]
+mod save_title_folder_tests;
+
 const COMMAND: &str = "file.export.pathsToIllustrator";
 
 /// A document `name` with the saved path `Rect A`, whose file dialogs stay open until the test answers them.
