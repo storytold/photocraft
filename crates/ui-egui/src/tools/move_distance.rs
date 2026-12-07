@@ -336,5 +336,9 @@ mod move_distance_ctrl_alt_tests;
 mod move_distance_outline_tests;
 
 #[cfg(test)]
+#[path = "move_distance_one_axis_tests.rs"]
+mod move_distance_one_axis_tests;
+
+#[cfg(test)]
 #[path = "smart_guides_canvas_edge_arrowheads_tests.rs"]
 mod smart_guides_canvas_edge_arrowheads_tests;
