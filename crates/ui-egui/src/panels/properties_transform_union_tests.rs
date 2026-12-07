@@ -319,10 +319,10 @@ impl egui::Plugin for AccessAudit {
         let mut reached = std::collections::HashSet::new();
         let mut pending: Vec<_> = self.root.into_iter().collect();
         while let Some(id) = pending.pop() {
-            if reached.insert(id) {
-                if let Some(node) = self.live.get(&id) {
-                    pending.extend(node.children().iter().copied());
-                }
+            if reached.insert(id)
+                && let Some(node) = self.live.get(&id)
+            {
+                pending.extend(node.children().iter().copied());
             }
         }
         for (id, node) in &update.nodes {
