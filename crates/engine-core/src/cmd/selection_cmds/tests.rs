@@ -828,27 +828,30 @@ fn windowed_tool_feather_matches_full_canvas() {
         Rect::new(75, 65, 75, 80),
         Rect::new(-5, -5, 200, 170),
     ];
+    let mut soft_selection = Surface::new(photocraft_color::PixelFormat::GRAY8);
+    soft_selection.fill_rect(Rect::new(3, 4, 180, 150), &[0.6]);
+    soft_selection.fill_rect(Rect::new(70, 60, 90, 80), &[1.0]);
     for (case, r) in shapes.into_iter().enumerate() {
         for tool in ["rect", "ellipse", "lasso"] {
             for aa in [false, true] {
-                for radius in [0.05, 0.2, 0.5, 2.5, 7.0] {
-                    let pts = [
-                        (r.x0 as f32 + 0.125, r.y0 as f32 + 0.375),
-                        (r.x1 as f32, r.y0 as f32),
-                        (r.x1 as f32 - 0.25, r.y1 as f32 + 0.125),
-                        (r.x0 as f32, r.y1 as f32),
-                    ];
-                    let input = if tool == "lasso" {
-                        sel::polygon(&pts, area, aa)
+                let pts = [
+                    (r.x0 as f32 + 0.125, r.y0 as f32 + 0.375),
+                    (r.x1 as f32, r.y0 as f32),
+                    (r.x1 as f32 - 0.25, r.y1 as f32 + 0.125),
+                    (r.x0 as f32, r.y1 as f32),
+                ];
+                let input = if tool == "lasso" {
+                    sel::polygon(&pts, area, aa)
+                } else {
+                    let mut shape = Surface::new(photocraft_color::PixelFormat::GRAY8);
+                    if tool == "ellipse" {
+                        shape = sel::ellipse_surface(r, area, aa);
                     } else {
-                        let mut shape = Surface::new(photocraft_color::PixelFormat::GRAY8);
-                        if tool == "ellipse" {
-                            shape = sel::ellipse_surface(r, area, aa);
-                        } else {
-                            shape.fill_rect(r.intersect(&area), &[1.0]);
-                        }
-                        sel::mask_from_surface(Some(&shape), area)
-                    };
+                        shape.fill_rect(r.intersect(&area), &[1.0]);
+                    }
+                    sel::mask_from_surface(Some(&shape), area)
+                };
+                for radius in [0.05, 0.2, 0.5, 2.5, 7.0] {
                     let mask = sel::feather(&input, area.width() as usize, area.height() as usize, radius);
                     for m in ["replace", "add", "subtract", "intersect"] {
                         for has_old in [false, true] {
@@ -856,10 +859,7 @@ fn windowed_tool_feather_matches_full_canvas() {
                             s.execute("file.new", json!({"width": area.width(), "height": area.height()})).unwrap();
                             if has_old {
                                 s.edit("soft selection", |doc, _| {
-                                    let mut old = Surface::new(photocraft_color::PixelFormat::GRAY8);
-                                    old.fill_rect(Rect::new(3, 4, 180, 150), &[0.6]);
-                                    old.fill_rect(Rect::new(70, 60, 90, 80), &[1.0]);
-                                    doc.selection = Some(old);
+                                    doc.selection = Some(soft_selection.clone());
                                     Ok(())
                                 })
                                 .unwrap();
