@@ -361,7 +361,9 @@ fn begin(app: &mut PhotocraftApp, state: &mut PaintState, pointer: &ToolPointer,
     // A background job on the document (a filter, say) refuses the stroke's commit: refuse the
     // press and say why, rather than drawing a live stroke the release then drops (#17591). Every
     // stroke command is a journaled document edit, so `paint.stroke` stands in for them all.
-    if let Some(reason) = app.session.job_conflict_reason("paint.stroke") {
+    // A Remove stroke that only adds to the pending brushed area edits nothing and stays allowed.
+    let pending_only = tool == Tool::Remove && crate::retouch_ui::remove_stays_pending(&app.ui.tool_options, mods);
+    if let Some(reason) = app.session.job_conflict_reason("paint.stroke").filter(|_| !pending_only) {
         app.ui.status = reason;
         app.ui.status_error = true;
         return ToolAction::Done;

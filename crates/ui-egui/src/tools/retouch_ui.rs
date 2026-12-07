@@ -227,6 +227,12 @@ pub fn finish_stroke(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], m
     finish_stroke_with(app, tool, points, mods, line, None)
 }
 
+/// A Remove stroke that only adds to (or subtracts from) the pending brushed area and runs no
+/// command: Remove after each stroke is off, Subtract is on, or Alt is held.
+pub(crate) fn remove_stays_pending(o: &crate::state::ToolOptions, mods: Mods) -> bool {
+    !o.remove_after_each_stroke || o.remove_subtract || mods.alt
+}
+
 /// [`finish_stroke`], with a History Brush stroke's options as they were at the press.
 pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool, history: Option<Value>) -> bool {
     let o = app.ui.tool_options.clone();
@@ -241,7 +247,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             // stroke's footprint out of the pending area instead of adding to it. That holds with
             // Remove after each stroke on too: such a stroke never removes pixels itself.
             let subtract = o.remove_subtract || mods.alt;
-            if !o.remove_after_each_stroke || subtract {
+            if remove_stays_pending(&o, mods) {
                 remove_pending_stroke(app, points, subtract);
                 if subtract && o.remove_after_each_stroke && app.remove_pending.is_empty() {
                     app.ui.status = tl!("No brushed area to subtract from. Turn off Remove after each stroke to brush one first.").into();

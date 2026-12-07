@@ -118,3 +118,19 @@ fn a_stroke_released_while_a_job_runs_says_why_it_was_not_kept() {
     assert!(app.ui.status.contains("Radial Blur"), "the status names the job: {}", app.ui.status);
     end(&mut app, &gate, job);
 }
+
+/// A Remove stroke that only adds to the pending brushed area runs no command, so a running job
+/// doesn't refuse it; the pending area grows and nothing is journaled.
+#[test]
+fn a_pending_remove_stroke_still_works_while_a_job_runs() {
+    let mut app = app(Tool::Remove);
+    app.ui.tool_options.remove_after_each_stroke = false;
+    let before = steps(&app);
+    let gate = Arc::new(AtomicBool::new(false));
+    let job = hold(&mut app, &gate);
+    stroke(&mut app);
+    assert!(!app.remove_pending.is_empty(), "the stroke joined the pending area");
+    assert!(!app.ui.status_error, "no refusal: {}", app.ui.status);
+    assert_eq!(steps(&app), before, "no history step");
+    end(&mut app, &gate, job);
+}
