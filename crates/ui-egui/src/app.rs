@@ -263,6 +263,7 @@ impl PhotocraftApp {
         // The workspace set reads the loaded preferences (and moves the earlier saves into it).
         crate::workspace_ui::load(&mut app);
         layers_panel_ui::restore_options(&mut app);
+        crate::brush_panel::brushes::restore_options(&mut app);
         histogram_panel::restore_options(&mut app);
         // The dialogs' last-used values the preferences still hold move to the framework's saved
         // memory before the first frame.

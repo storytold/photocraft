@@ -43,6 +43,57 @@ pub(crate) enum BrushKey {
     },
 }
 
+const OPTIONS_PREF: &str = "ui.brushesPanelOptions";
+
+fn rename_saved_groups(state: &mut Tracked<PresetState<BrushKey>>) -> bool {
+    use photocraft_paint::presets::renamed_builtin_group;
+
+    let mut keys = Vec::new();
+    for key in &state.toggled {
+        if let BrushKey::Folder { group, folder } = key
+            && let Some(renamed) = renamed_builtin_group(group)
+        {
+            keys.push((key.clone(), BrushKey::Folder { group: renamed.into(), folder: folder.clone() }));
+        }
+    }
+    if keys.is_empty() {
+        return false;
+    }
+    for (old, new) in keys {
+        state.toggled.remove(&old);
+        state.toggled.insert(new);
+    }
+    true
+}
+
+/// Restores serialized panel state and moves folder keys saved with the original default names.
+pub(crate) fn deserialize_state<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Tracked<PresetState<BrushKey>>, D::Error> {
+    let mut state = Tracked::deserialize(deserializer)?;
+    rename_saved_groups(&mut state);
+    Ok(state)
+}
+
+/// Restores the panel settings at startup, saving canonical group keys if any were renamed.
+pub(crate) fn restore_options(app: &mut PhotocraftApp) {
+    if let Some(value) = app.session.prefs().dialogs.get(OPTIONS_PREF)
+        && let Ok(mut state) = serde_json::from_value::<Tracked<PresetState<BrushKey>>>(value.clone())
+    {
+        let renamed = rename_saved_groups(&mut state);
+        app.ui.brushes_panel = state;
+        if renamed {
+            persist_options(app);
+        }
+    }
+}
+
+fn persist_options(app: &mut PhotocraftApp) {
+    if let Ok(value) = serde_json::to_value(&app.ui.brushes_panel) {
+        app.session.prefs.edit(|p| {
+            p.dialogs.insert(OPTIONS_PREF.into(), value);
+        });
+    }
+}
+
 fn group_label(p: &BrushPreset) -> &str {
     if p.group.is_empty() { UNGROUPED } else { &p.group }
 }
@@ -184,6 +235,7 @@ enum BrushesEvent {
 /// presets, the current preset, the size or its list state change, or when input reaches it.
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let mut sent = Vec::new();
+    let revision = app.ui.brushes_panel.revision();
     let props = BrushesProps {
         presets: &app.session.tools.presets,
         current: current_key(&app.session.tools),
@@ -192,6 +244,9 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         out: Outbox::new(&mut sent),
     };
     let _ = MemoView::new("brushes", props, show_panel).show(ui);
+    if app.ui.brushes_panel.revision() != revision {
+        persist_options(app);
+    }
     for event in sent {
         match event {
             BrushesEvent::Size(events) => {

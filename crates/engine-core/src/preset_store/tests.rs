@@ -138,6 +138,56 @@ fn group_with_sampled_8_and_16_bit_tips_round_trips() {
 }
 
 #[test]
+fn old_default_brush_groups_join_the_renamed_groups_on_restart() {
+    let mem = MemBackend::default();
+    let mut s = crate::session();
+    assert!(s.attach_preset_store(open(Box::new(mem.clone()))).is_empty());
+    let mut old = sampled("Saved pencil", "Dry Media", tip8(16, 16, 1));
+    old.folder = vec!["Sketching".into()];
+    let custom = sampled("Another pencil", "Dry Media Extras", tip8(16, 16, 2));
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend([old, custom]);
+    s.brush_presets_changed();
+    s.sync_preset_store();
+
+    for _ in 0..2 {
+        let opened = open(Box::new(mem.clone()));
+        assert!(opened.warnings.is_empty());
+        let mut loaded = crate::session();
+        assert!(loaded.attach_preset_store(opened).is_empty());
+        let brushes = user(&loaded);
+        let pencil = brushes.iter().find(|p| p.name == "Saved pencil").unwrap();
+        assert_eq!(pencil.group, "Dry Media Brushes");
+        assert_eq!(pencil.folder, ["Sketching"]);
+        assert!(brushes.iter().any(|p| p.group == "Dry Media Extras" && p.name == "Another pencil"));
+    }
+    assert!(mem.read(&group_file_name("Dry Media Brushes"), MAX_GROUP_BYTES).is_ok());
+    assert!(mem.read(&group_file_name("Dry Media"), MAX_GROUP_BYTES).is_err());
+}
+
+#[test]
+fn a_failed_default_brush_group_migration_keeps_the_original_presets() {
+    let mem = MemBackend::default();
+    let mut s = crate::session();
+    assert!(s.attach_preset_store(open(Box::new(mem.clone()))).is_empty());
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Saved brush", "General", tip8(16, 16, 3)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let legacy_file = group_file_name("General");
+    let original = mem.read(&legacy_file, MAX_GROUP_BYTES).unwrap();
+
+    let backend = MigrationFail { mem: mem.clone(), fail_name: group_file_name("General Brushes") };
+    let mut s = crate::session();
+    let warnings = s.attach_preset_store(open(Box::new(backend)));
+    assert!(warnings.iter().any(|w| w.contains("injected migration write failure")), "{warnings:?}");
+    assert!(user(&s).iter().any(|p| p.group == "General Brushes" && p.name == "Saved brush"));
+    assert_eq!(mem.read(&legacy_file, MAX_GROUP_BYTES).unwrap(), original);
+
+    let mut retry = crate::session();
+    assert!(retry.attach_preset_store(open(Box::new(mem))).is_empty());
+    assert!(user(&retry).iter().any(|p| p.group == "General Brushes" && p.name == "Saved brush"));
+}
+
+#[test]
 fn startup_with_many_groups_loads_them_all() {
     let dir = TempDir::new("many");
     let (mut s, _) = session(&dir);
