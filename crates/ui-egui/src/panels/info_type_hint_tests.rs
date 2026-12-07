@@ -28,8 +28,8 @@ const GRADIENT: &str = "Drag to fill with a gradient.";
 
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
-/// The Info panel open, a document with one horizontal type layer in it, and `tool` selected.
-fn info_harness(tool: Tool) -> AppHarness {
+/// A document with one horizontal type layer in it, the Info panel open, and `tool` selected.
+fn info_app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.run("type.create", json!({"text": "Hello", "x": 50.0, "y": 80.0, "size": 24.0})).unwrap();
@@ -39,6 +39,12 @@ fn info_harness(tool: Tool) -> AppHarness {
     }
     app.run("window.panel.iconic", json!({"panel": "info", "iconic": false})).unwrap();
     panel_docking::show_panel(&mut app, "info", Some(true)).unwrap();
+    app
+}
+
+/// The Info panel open, a document with one horizontal type layer in it, and `tool` selected.
+fn info_harness(tool: Tool) -> AppHarness {
+    let mut app = info_app(tool);
     app.sync_views();
     app_harness(app)
 }
@@ -147,4 +153,44 @@ fn the_type_hint_is_there_only_with_an_open_document() {
     assert!(h.state().session.active().is_none());
     assert!(!shown(&h, SPACEBAR), "no document, no hint line");
     assert!(!shown(&h, EDITING));
+}
+
+/// Start a Type Mask session the way the canvas does: a click with the mask tool on the empty
+/// part of the document, away from the type layer. The click runs the app's own frames, so it
+/// happens before the panel harness takes the app.
+fn mask_session_harness(tool: Tool) -> AppHarness {
+    let mut app = info_app(tool);
+    let at = [200.0, 200.0];
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::testing::ToolEvent::Down { x: at[0], y: at[1], pressure: 1.0 }, egui::Modifiers::NONE);
+    crate::canvas::testing::tool_event(&mut app, crate::canvas::testing::ToolEvent::Up { x: at[0], y: at[1] }, egui::Modifiers::NONE);
+    app.sync_views();
+    app_harness(app)
+}
+
+/// Not measured in the reference application: `tool` (a Type Mask tool) keeps today's behaviour of
+/// no hint line, idle and with a mask session open on the canvas.
+fn mask_tool_shows_no_hint(tool: Tool) {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut idle = info_harness(tool);
+    settle(&mut idle);
+    assert_eq!(idle.state().ui.tool, tool, "the mask tool is in hand");
+    assert!(!shown(&idle, SPACEBAR), "{tool:?}, no session yet");
+    assert!(!shown(&idle, EDITING));
+
+    let mut h = mask_session_harness(tool);
+    settle(&mut h);
+    assert_eq!(h.state().ui.tool, tool, "the mask tool stays in hand while the mask is open");
+    assert!(h.state().ui.text_edit.as_ref().is_some_and(|ed| ed.mask), "the mask session is open");
+    assert!(!shown(&h, SPACEBAR), "{tool:?}, mask session open");
+    assert!(!shown(&h, EDITING));
+}
+
+#[test]
+fn the_horizontal_type_mask_tool_shows_no_hint_even_with_a_mask_open() {
+    mask_tool_shows_no_hint(Tool::HorizontalTypeMask);
+}
+
+#[test]
+fn the_vertical_type_mask_tool_shows_no_hint_even_with_a_mask_open() {
+    mask_tool_shows_no_hint(Tool::VerticalTypeMask);
 }
