@@ -96,6 +96,35 @@ fn during_the_drag_the_canvas_shows_the_selection_the_release_commits() {
     }
 }
 
+#[test]
+fn a_connected_click_reaches_the_endpoint_in_preview_and_commit_at_each_zoom() {
+    let endpoint = (500.0, 550.0);
+    let edge = Rect::new(535, 540, 555, 561);
+    for zoom in [0.5, 2.0 / 3.0, 0.75, 13.0 / 15.0, 0.9] {
+        let mut app = app(800, 600, 100.0, 1.0, 1.0);
+        testing::frame(&mut app);
+        let view = &mut app.ui.views[0];
+        (view.zoom, view.center) = (zoom, [400.0, 300.0]);
+        view.clear_pending();
+        testing::frame(&mut app);
+        down(&mut app, (100.0, 550.0), Modifiers::NONE);
+        up(&mut app, (100.0, 550.0), Modifiers::NONE);
+        let steps = app.session.active().unwrap().history.past_len();
+
+        down(&mut app, endpoint, Modifiers::SHIFT);
+        let preview = live(&app, doc_id(&app)).expect("preview at the connected click");
+        let shown = preview.selection().to_interleaved(edge);
+        assert!((preview.selection().content_bounds().x1 - 552).abs() <= 1, "preview at zoom {zoom}");
+
+        up(&mut app, endpoint, Modifiers::SHIFT);
+        let state = app.session.active().unwrap();
+        let selection = state.doc.selection.as_ref().unwrap();
+        assert_eq!(state.history.past_len(), steps + 1, "one selection edit at zoom {zoom}");
+        assert!((selection.content_bounds().x1 - 552).abs() <= 1, "commit at zoom {zoom}");
+        assert_eq!(selection.to_interleaved(edge), shown, "preview and commit agree at zoom {zoom}");
+    }
+}
+
 /// A floating piece drops before the stroke commits, moving the selection: the preview starts from
 /// the moved selection too, also after the piece moves during the drag, so the release changes
 /// nothing it showed.

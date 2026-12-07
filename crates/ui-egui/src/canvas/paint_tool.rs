@@ -453,7 +453,7 @@ impl CanvasTool for PaintTool<'_> {
             // The Selection Brush's preview follows every pass, not only a move: a press that never
             // moves and a size or hardness key during the drag show before the release (#20340).
             if stroke.tool == Tool::SelectionBrush {
-                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt);
+                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt, stroke.line);
             }
             if hold_due(app, now_ms) {
                 let Some(stroke) = state.stroke.as_mut() else { return };
@@ -506,7 +506,7 @@ impl CanvasTool for PaintTool<'_> {
             // paints on release, a live stroke that could not start) shows its footprint trail.
             if stroke.tool == Tool::SelectionBrush {
                 // The selection it will commit, not a trail (#20340).
-                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt);
+                crate::selection_brush_preview::feed(app, &stroke.points, stroke.modifiers.alt, stroke.line);
             } else if !(strokes_live(stroke.tool) && app.live_stroke.is_some()) {
                 crate::stroke_trail::feed(app, stroke.tool, &stroke.points);
             }

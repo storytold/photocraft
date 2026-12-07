@@ -289,7 +289,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             None => return false,
         },
         Tool::SelectionBrush => {
-            selection_brush_stroke(app, points, mods.alt);
+            selection_brush_stroke(app, points, mods.alt, line && points.len() == 2);
             return true;
         }
         Tool::QuickSelection => {
@@ -358,7 +358,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
 /// own brush (Size, Hardness and the options bar's Opacity, #16848). Alt held at the press does the
 /// other of Add and Subtract than the bar shows, as measured. A Bitmap document answers with an
 /// alert and nothing is selected.
-fn selection_brush_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool) {
+fn selection_brush_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool, include_endpoint: bool) {
     use photocraft_engine::selection_brush_cmds::BITMAP_REFUSAL;
     if app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap) {
         let _ = crate::dialogs::alerts::alert(app, tl!(BITMAP_REFUSAL));
@@ -366,13 +366,16 @@ fn selection_brush_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: boo
     }
     let s = selection_brush_settings(app, alt);
     let xy: Vec<[f64; 2]> = points.iter().map(|q| [q[0], q[1]]).collect();
-    let p = json!({
+    let mut p = json!({
         "points": xy,
         "size": s.size,
         "hardness": s.hardness,
         "opacity": s.opacity,
         "mode": if s.subtract { "subtract" } else { "add" },
     });
+    if include_endpoint {
+        p["includeEndpoint"] = Value::Bool(true);
+    }
     if let Err(e) = app.run("select.brush", p) {
         app.ui.status = e;
         app.ui.status_error = true;

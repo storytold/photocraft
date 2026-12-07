@@ -1349,6 +1349,12 @@ impl StrokeRenderer {
         self.generator.smoothing_string()
     }
 
+    /// Finish with a primary dab at the endpoint if distance spacing stopped short.
+    pub fn with_endpoint_dab(mut self) -> Self {
+        self.generator = self.generator.with_endpoint_dab();
+        self
+    }
+
     /// Feed input points (any chunking gives the same result).
     pub fn push(&mut self, pts: &[StrokePoint]) {
         self.generator.push(pts, &mut self.dab_buf, &mut self.dual_buf);
