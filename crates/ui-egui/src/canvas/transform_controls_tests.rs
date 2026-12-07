@@ -257,6 +257,26 @@ fn move_transform_controls_frame_the_selection() {
     assert_eq!(corners(app.ui.transform.as_ref().unwrap().session.rect()), [60.0, 80.0, 160.0, 200.0]);
 }
 
+/// A cropped document whose only layer is the Background: a selection on it gets the box, and a
+/// press on it opens Free Transform on the selected pixels, as in the reference application. With
+/// no selection the lone Background still shows none (#11101).
+#[test]
+fn move_transform_controls_frame_a_selection_on_the_lone_background() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("image.crop", json!({"x": 20, "y": 10, "width": 300, "height": 250})).unwrap();
+    app.ui.tool = Tool::Move;
+    app.ui.tool_options.move_show_transform = true;
+    assert_eq!(frame(&app), None, "no selection: no box on the Background");
+    app.run("select.rect", json!({"x": 60, "y": 80, "width": 100, "height": 120})).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.layers.len() == 1 && doc.is_background(doc.layers[0].id), "the Background is the only layer");
+    assert_eq!(corners(frame(&app).expect("the selection is framed")), [60.0, 80.0, 160.0, 200.0]);
+    let ctx = app.ctx().clone();
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started);
+    assert_eq!(corners(app.ui.transform.as_ref().unwrap().session.rect()), [60.0, 80.0, 160.0, 200.0]);
+}
+
 /// #2585: Free Transform on a position-locked layer is refused before the box opens, with
 /// Photoshop's alert, from ⌘T and from the Move tool's transform controls alike. It used to
 /// open, preview every drag and fail only at commit.
