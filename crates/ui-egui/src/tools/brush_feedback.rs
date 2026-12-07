@@ -6,6 +6,7 @@
 
 use craft::behavior::geometry::Homography;
 use craft::behavior::kurbo::Point;
+use craft::behavior::{Cursor, PaintedCursor};
 use craft::ui::canvas::RasterDisplay;
 use craft::ui::canvas_controls::StraightLinePreview;
 use craft::ui::canvas_controls::brush::SourceMarker;
@@ -81,4 +82,14 @@ fn show_smoothing_string(ui: &mut egui::Ui, app: &PhotocraftApp, rect: egui::Rec
     StraightLinePreview::new(tl!("Brush Leash"), Point::new(brush_end[0], brush_end[1]), Point::new(pointer_end[0], pointer_end[1]))
         .color(DataColor::new(egui::Color32::from_rgb(r, g, b)))
         .show_at(ui, rect);
+}
+
+/// The pixel cell of the Pencil, or the Eraser in Pencil or Block mode, in the place of the pointer the tool's cursor
+/// hid this pass (`brush_cursor::cursor`): without it nothing shows where the pointer is (#21130). Called after the
+/// tools run, with the cursor they asked for; `app.tip_cell` is cleared before they run.
+pub(crate) fn show_tip_cell(ui: &mut egui::Ui, app: &mut PhotocraftApp, rect: egui::Rect, cursor: Option<&Cursor>) {
+    let Some(cell) = app.tip_cell.take() else { return };
+    if cursor == Some(&Cursor::Painted(PaintedCursor::Hidden)) {
+        cell.show_at(ui, rect);
+    }
 }
