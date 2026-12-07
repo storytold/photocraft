@@ -95,7 +95,7 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
     if [path, section].into_iter().flatten().any(|value| !value.is_null() && !value.is_string()) {
         return Err(bad("prefs.reset", "`path` or `section` must be a string"));
     }
-    let path = path.or(section).and_then(Value::as_str);
+    let path = path.and_then(Value::as_str).or_else(|| section.and_then(Value::as_str));
     if !path.is_some_and(|path| path == "colorSettings" || path.starts_with("colorSettings.")) {
         let mut candidate = s.prefs().clone();
         candidate.reset(path).map_err(|e| bad("prefs.reset", e))?;

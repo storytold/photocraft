@@ -275,7 +275,7 @@ fn get_set_reset_by_path() {
 #[test]
 fn reset_rejects_bad_parameters_before_changing_preferences() {
     let mut s = session();
-    s.execute("prefs.set", json!({"values": {"performance.historyStates": 17, "colorSettings.bpc": false}})).unwrap();
+    s.execute("prefs.set", json!({"values": {"performance.historyStates": 17, "general.beepWhenDone": true, "colorSettings.bpc": false}})).unwrap();
     let prefs = s.prefs().clone();
     let color = s.color().settings.clone();
     let revision = s.prefs.rev();
@@ -304,8 +304,17 @@ fn reset_rejects_bad_parameters_before_changing_preferences() {
     assert_eq!(s.color().settings, color);
 
     s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
+    let mut expected = s.prefs().clone();
+    expected.performance = Default::default();
+    s.execute("prefs.reset", json!({"path": null, "section": "performance"})).unwrap();
+    assert_eq!(s.prefs(), &expected);
+    assert!(s.prefs().general.beep_when_done);
+    assert_eq!(s.color().settings, color);
+
+    s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 17})).unwrap();
     s.execute("prefs.reset", json!({"path": null})).unwrap();
     assert_eq!(s.prefs().performance.history_states, 50);
+    assert!(!s.prefs().general.beep_when_done);
     assert_eq!(s.color().settings, crate::color_cmds::ColorSettings::default());
 }
 
