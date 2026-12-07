@@ -209,6 +209,47 @@ fn a_planted_link_at_a_derived_name_is_replaced_not_followed() {
     assert_eq!(image(link.to_str().unwrap()).0, 8);
 }
 
+/// A link at a derived name stays when the export fails: the export is encoded before anything
+/// replaces it (here a JPEG wider than the format holds), and a failed write leaves it as it was.
+#[cfg(unix)]
+#[test]
+fn a_failed_export_keeps_a_planted_link() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 70000, "height": 1, "name": "photo"})).unwrap();
+    s.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg"})).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim.jpg");
+    std::fs::write(&victim, b"victim").unwrap();
+    let link = tmp.path().join("photo.jpg");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    let r = s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()}));
+    s.execute("prefs.reset", json!({"path": "export"})).unwrap();
+    assert!(r.is_err(), "a JPEG 70000 px wide can't be written: {r:?}");
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink(), "the link is still there");
+    assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+}
+
+/// A link where a WebP board's file goes is replaced, not written through: the WebP writer
+/// doesn't follow it either.
+#[cfg(unix)]
+#[test]
+fn a_planted_link_is_replaced_for_webp_too() {
+    let mut s = two_boards();
+    s.execute("file.export.exportPreferences", json!({"quickExportFormat": "webp"})).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim.webp");
+    std::fs::write(&victim, b"victim").unwrap();
+    let link = tmp.path().join("Red Board.webp");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    let r = s.execute("file.export.quickExport", json!({"dir": tmp.path().to_str().unwrap()}));
+    s.execute("prefs.reset", json!({"path": "export"})).unwrap();
+    r.unwrap();
+    assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+    assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+}
+
 /// The byte total counts every file, WebP included.
 #[test]
 fn webp_boards_count_in_the_byte_total() {

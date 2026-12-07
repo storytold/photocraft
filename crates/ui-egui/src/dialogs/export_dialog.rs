@@ -1405,8 +1405,8 @@ fn quick_export(app: &mut PhotocraftApp, p: Value) -> Result<Value, String> {
     let r = app.run("file.export.quickExport", p)?;
     if let Some(files) = r["files"].as_array() {
         // One file per artboard.
-        let template = "Exported {n} files";
-        app.ui.status = crate::i18n::fmt(tl!(template), &[("n", &files.len().to_string())]);
+        let n = u64::try_from(files.len()).unwrap_or(u64::MAX);
+        app.ui.status = crate::i18n::trn(crate::i18n::current(), n, "Exported {n} file", "Exported {n} files");
         return Ok(r);
     }
     let template = "Exported {path}";

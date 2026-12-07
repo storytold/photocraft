@@ -49,3 +49,17 @@ fn quick_export_without_artboards_keeps_the_save_dialog() {
     quick_export_png(&mut app).unwrap();
     assert_ne!(files.requests().last().unwrap().kind, PickKind::Folder);
 }
+
+/// One artboard writes one file, and the status says so in the singular.
+#[test]
+fn quick_export_of_one_artboard_reports_one_file() {
+    let out = tempfile::tempdir().unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = app(&files);
+    app.run("layer.new.artboard", json!({"rect": [0, 0, 40, 30], "name": "Artboard 1"})).unwrap();
+    quick_export_png(&mut app).unwrap();
+    files.answer(Picked::Paths(vec![out.path().to_path_buf()])).unwrap();
+    app.poll_file_dialog();
+    assert!(out.path().join("Artboard 1.png").is_file(), "status: {}", app.ui.status);
+    assert_eq!(app.ui.status, "Exported 1 file");
+}

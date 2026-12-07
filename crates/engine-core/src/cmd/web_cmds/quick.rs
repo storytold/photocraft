@@ -150,10 +150,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
     let fmt = format_of(&path, fmt, cmd)?;
     let doc = d.doc.clone();
     // A link planted at a derived name is replaced, never written through, as for a board's file.
-    if derived {
-        remove_link(&path)?;
-    }
-    let r = write_quick(s, &doc, &fmt, &path)?;
+    let r = write_quick(s, &doc, &fmt, &path, derived)?;
     crate::automate_cmds::fire_event(s, "export");
     Ok(r)
 }
@@ -208,7 +205,7 @@ fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<Str
     for (one, path) in &boards {
         // A board that can't be written ends the export; the error names the files already
         // written, so a partial export is never reported as nothing.
-        let r = remove_link(path).and_then(|()| write_quick(s, one, &fmt, path)).map_err(|e| {
+        let r = write_quick(s, one, &fmt, path, true).map_err(|e| {
             let written = if files.is_empty() { "none".to_string() } else { files.join(", ") };
             other(format!("{e}; already written: {written}"))
         })?;
@@ -224,20 +221,22 @@ fn quick_export_artboards(s: &mut Session, path: Option<String>, dir: Option<Str
 /// The longest file name, in bytes, that common file systems (ext4, APFS, NTFS) take.
 const MAX_FILE_NAME_BYTES: usize = 255;
 
-/// A link where a board's file goes is removed first, so the write lands in the chosen folder
-/// and is never redirected through it (the writer follows links), as Layer › Export As does.
-fn remove_link(path: &str) -> Result<()> {
+/// Writes `bytes` to `path`. With `no_follow` a link at `path` is replaced by the file, never
+/// written through (the plain writer follows links), so a generated name can't carry the export
+/// out of the chosen folder; a write that fails leaves the link as it was.
+fn write_out(path: &str, bytes: &[u8], no_follow: bool) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
-    if std::path::Path::new(path).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
-        std::fs::remove_file(path).map_err(|e| other(format!("{path}: {e}")))?;
+    if no_follow {
+        return photocraft_format::atomic_write_no_follow(std::path::Path::new(path), bytes).map_err(|e| other(format!("{path}: {e}")));
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = path;
-    Ok(())
+    let _ = no_follow;
+    write_file(path, bytes)
 }
 
-/// Writes `doc` to `path` as Quick Export's `fmt` with Export Preferences' settings.
-fn write_quick(s: &Session, doc: &photocraft_doc::Document, fmt: &str, path: &str) -> Result<Value> {
+/// Writes `doc` to `path` as Quick Export's `fmt` with Export Preferences' settings; `no_follow`
+/// as for [`write_out`].
+fn write_quick(s: &Session, doc: &photocraft_doc::Document, fmt: &str, path: &str, no_follow: bool) -> Result<Value> {
     let cmd = "file.export.quickExport";
     let prefs = s.prefs().export.clone();
     if fmt == "exr" {
@@ -245,7 +244,7 @@ fn write_quick(s: &Session, doc: &photocraft_doc::Document, fmt: &str, path: &st
         // light; the web/sRGB pipeline would instead clamp HDR and negative values.
         let opts = photocraft_io::ExportOptions { xmp: photocraft_io::XmpEmbed::None, ..Default::default() };
         let out = photocraft_io::export(doc, "exr", &opts).map_err(other)?;
-        write_file(path, &out.bytes)?;
+        write_out(path, &out.bytes, no_follow)?;
         return Ok(json!({"path": path, "format": fmt, "bytes": out.bytes.len(), "warnings": out.warnings}));
     }
     let metadata = serde_json::to_value(prefs.metadata).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
@@ -289,9 +288,9 @@ fn write_quick(s: &Session, doc: &photocraft_doc::Document, fmt: &str, path: &st
             wdoc.metadata.xmp = web_xmp(doc, st.metadata).map(std::sync::Arc::from);
             wdoc.metadata.exif = web_exif(doc, st.metadata).map(|e| std::sync::Arc::new(e.to_vec()));
             let quality = if prefs.webp_lossless { None } else { Some((f64::from(prefs.webp_quality.clamp(1, 100)) - 1.0) * 12.0 / 99.0) };
-            let warnings = crate::file_cmds::save_doc(&wdoc, path, quality)?;
-            let bytes = std::fs::metadata(path).map(|m| m.len()).ok();
-            return Ok(json!({"path": path, "format": fmt, "bytes": bytes, "warnings": warnings}));
+            let (bytes, warnings) = crate::file_cmds::encode(&wdoc, path, quality)?;
+            write_out(path, &bytes, no_follow)?;
+            return Ok(json!({"path": path, "format": fmt, "bytes": bytes.len(), "warnings": warnings}));
         }
         _ => {
             o.insert("format".into(), json!("png24"));
@@ -326,7 +325,7 @@ fn write_quick(s: &Session, doc: &photocraft_doc::Document, fmt: &str, path: &st
         false,
         WebOutput::QuickExport { linear_jpeg_input: encode_linear_rgb },
     )?;
-    write_file(path, &opt.bytes)?;
+    write_out(path, &opt.bytes, no_follow)?;
     Ok(json!({"path": path, "format": fmt, "bytes": opt.bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))
 }
 
