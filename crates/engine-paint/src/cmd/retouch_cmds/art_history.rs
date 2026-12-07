@@ -658,7 +658,7 @@ mod tests {
             let mut s = session(48, 32, depth, mode);
             paint_layer(&mut s, |_, _| [0.8, 0.8, 0.8, 1.0]);
             paint_layer(&mut s, |_, _| [0.2, 0.2, 0.2, 1.0]);
-            let text = format!("{}", stroke(&mut s, json!({ "state": 1, "mode": blend })).err().expect("refused"));
+            let text = format!("{}", stroke(&mut s, json!({ "state": 1, "mode": blend })).expect_err("refused"));
             assert!(text.contains("only the Normal mode is supported"), "{mode} {depth} {blend}: {text}");
         }
     }
