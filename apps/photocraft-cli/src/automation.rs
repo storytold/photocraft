@@ -4,6 +4,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use serde_json::Value;
 
 use photocraft_automation::{Headless, PhotocraftMcp, security};
+use photocraft_engine::registry;
 
 use crate::{
     Result,
@@ -13,6 +14,21 @@ use crate::{
 
 pub(crate) fn commands(a: &CommandsArgs, out: &mut dyn Write) -> Result {
     let h = Headless::new();
+    if let Some(id) = &a.id {
+        let spec = registry::spec(id)?;
+        if a.json {
+            let entry = registry::list_entry(&h.session, spec, h.session.disabled_reason(id));
+            return print_json(out, &entry, JsonStyle::Pretty);
+        }
+        writeln!(out, "{}  {}", spec.id, spec.label)?;
+        if !spec.menu.is_empty() {
+            writeln!(out, "{}", spec.menu.join(" > "))?;
+        }
+        if !spec.params.is_empty() {
+            writeln!(out, "\nParameters\n{}", spec.params)?;
+        }
+        return Ok(());
+    }
     let list = h.command_list();
     let needle = a.filter.as_deref().map(str::to_lowercase);
     let items: Vec<&Value> = list
@@ -20,7 +36,7 @@ pub(crate) fn commands(a: &CommandsArgs, out: &mut dyn Write) -> Result {
         .map(|v| v.iter().collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
-        .filter(|c| needle.as_ref().is_none_or(|n| photocraft_engine::commands::list_entry_matches(c, n)))
+        .filter(|c| needle.as_ref().is_none_or(|n| registry::list_entry_matches(c, n)))
         .collect();
     if a.json {
         return print_json(out, &Value::Array(items.into_iter().cloned().collect()), JsonStyle::Pretty);

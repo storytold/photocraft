@@ -206,6 +206,7 @@ pub(crate) fn import_layered(name: &str, img: &Image, plan: LayeredPlan, ctl: &p
     let LayeredPlan { model, flatten_warning, mut warnings, required: _, tiles: _ } = plan;
     let Some(model) = model else {
         let mut r = image_to_document(name, img)?;
+        crate::annotations_map::import_scale_resource(&mut r.document, crate::annotations_map::tiff_scale_resource(img.meta.photoshop_resources.as_deref()));
         if let Some(warning) = flatten_warning {
             r.warnings.push(warning);
         }
@@ -742,6 +743,7 @@ pub(crate) fn flat_transparency_and_channels(
         }
     }
     warnings.extend(stamp_flat_channels(doc, img, save_transparency == Some(true), preserve_alpha)?);
+    crate::annotations_map::write_tiff_scale(doc, &mut img.meta.photoshop_resources)?;
     Ok(warnings)
 }
 
