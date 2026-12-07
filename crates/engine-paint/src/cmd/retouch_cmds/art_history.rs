@@ -284,6 +284,13 @@ fn refuse_format(doc: &photocraft_doc::Document, source: &photocraft_doc::Docume
     Err(EngineError::Other(format!("Could not use the art history brush because {why}")))
 }
 
+/// The modes the Art History Brush's Mode list greys in an 8-bit Grayscale document, where a
+/// stored one paints exactly like Normal (#18329, measured).
+const GRAYSCALE_PAINTS_AS_NORMAL: [BlendMode; 4] = [BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity];
+
+/// The modes the Mode list greys in a Lab document; the stroke refuses them (#18329, measured).
+const LAB_REFUSES: [BlendMode; 2] = [BlendMode::Darken, BlendMode::Lighten];
+
 /// Run `paint.artHistoryBrush`.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let _ = object(p)?;
@@ -311,8 +318,22 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let style = style_of(p)?;
     // The stamp mixes the source in by coverage, so only Normal is right; other modes need a
     // stroke buffer (blending each dab with the already-mixed result rings every dab edge).
-    if blend_param(p, CMD)? != BlendMode::Normal {
-        return Err(err("only the Normal mode is supported"));
+    let mode = blend_param(p, CMD)?;
+    if mode != BlendMode::Normal {
+        // #18329, measured: in an 8-bit Grayscale document the Mode list greys the four
+        // colour-only modes, and a stroke stored with one of them gives the same pixels as
+        // Normal. The stamp already mixes by coverage, which is Normal, so the mode is simply
+        // taken as Normal there. In a Lab document the rows the list greys (Darken, Lighten)
+        // are refused with a message that names the mode; what they would paint is not measured.
+        let st = s.active().ok_or(EngineError::NoDocument)?;
+        let eight_bit = st.doc.depth == photocraft_color::SampleType::U8;
+        if eight_bit && st.doc.mode == photocraft_color::ColorMode::Grayscale && GRAYSCALE_PAINTS_AS_NORMAL.contains(&mode) {
+            // Paint as Normal: nothing else to do.
+        } else if st.doc.mode == photocraft_color::ColorMode::Lab && LAB_REFUSES.contains(&mode) {
+            return Err(err(format!("{} is unavailable for the Art History Brush in this color mode", mode.label())));
+        } else {
+            return Err(err("only the Normal mode is supported"));
+        }
     }
     let (stroke, id) = parse_brush(s, p, CMD)?;
     let _ = stroke;
@@ -561,6 +582,85 @@ mod tests {
         assert!((rgba(&s, 24, 16)[0] - 0.5).abs() < 0.01);
         stroke(&mut s, json!({"state": 1, "mode": "normal"})).unwrap();
         assert!(rgba(&s, 24, 16)[0] > 0.9, "{:?}", rgba(&s, 24, 16));
+    }
+
+    /// #18329 (measured): in an 8-bit Grayscale document the four colour-only modes are greyed in
+    /// the tool's Mode list, and a stroke stored with one of them paints exactly like Normal. The
+    /// reference application leaves 199 for a base of 60 with a source of 200 and 129 for a base of
+    /// 70 with a source of 129; this stamp restores the source there, as its Normal stroke does.
+    #[test]
+    fn a_grayscale_stroke_paints_the_four_colour_modes_as_normal() {
+        let row = |mode: &str| {
+            let mut s = session(48, 32, 8, "gray");
+            paint_layer(&mut s, |_, _| [200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 1.0]);
+            paint_layer(&mut s, |_, _| [60.0 / 255.0, 60.0 / 255.0, 60.0 / 255.0, 1.0]);
+            let extra = if mode == "normal" { json!({ "state": 1 }) } else { json!({ "state": 1, "mode": mode }) };
+            stroke(&mut s, extra).unwrap();
+            (8..41).map(|x| (rgba(&s, x, 16)[0] * 255.0).round() as u8).collect::<Vec<u8>>()
+        };
+        let normal = row("normal");
+        for mode in ["hue", "saturation", "color", "luminosity"] {
+            assert_eq!(row(mode), normal, "{mode} paints the same pixels as Normal");
+        }
+        // The reference application's stroke leaves 199 there; this stamp's coverage restores the
+        // source exactly, which is what its Normal stroke does on main and what this change keeps.
+        assert!(normal.iter().take(30).all(|v| *v == 200), "the covered pixels read back the source: {normal:?}");
+    }
+
+    /// #18329 (measured): the same as Normal for a lighter source inside the stroke.
+    #[test]
+    fn a_grayscale_colour_mode_stroke_matches_normal_with_a_milder_source() {
+        let row = |mode: &str| {
+            let mut s = session(48, 32, 8, "gray");
+            paint_layer(&mut s, |_, _| [129.0 / 255.0, 129.0 / 255.0, 129.0 / 255.0, 1.0]);
+            paint_layer(&mut s, |_, _| [70.0 / 255.0, 70.0 / 255.0, 70.0 / 255.0, 1.0]);
+            let extra = if mode == "normal" { json!({ "state": 1 }) } else { json!({ "state": 1, "mode": mode }) };
+            stroke(&mut s, extra).unwrap();
+            (8..41).map(|x| (rgba(&s, x, 16)[0] * 255.0).round() as u8).collect::<Vec<u8>>()
+        };
+        let normal = row("normal");
+        for mode in ["hue", "luminosity"] {
+            assert_eq!(row(mode), normal, "{mode} paints the same pixels as Normal");
+        }
+        assert!(normal.contains(&129), "base 70 with a source of 129 gives 129: {normal:?}");
+    }
+
+    /// #18329 (measured): the automation interface matches the greyed list — in a Lab document
+    /// Darken and Lighten are refused with a message naming the mode.
+    #[test]
+    fn a_lab_document_refuses_darken_and_lighten() {
+        let mut s = session(48, 32, 8, "lab");
+        paint_layer(&mut s, |_, _| [0.6, 0.4, 0.5, 1.0]);
+        paint_layer(&mut s, |_, _| [0.3, 0.2, 0.7, 1.0]);
+        for mode in ["darken", "lighten"] {
+            let r = stroke(&mut s, json!({ "state": 1, "mode": mode }));
+            let e = r.err().unwrap_or_else(|| panic!("{mode} is refused in Lab"));
+            let text = format!("{e}");
+            assert!(text.contains(mode_capitalised(mode)), "{mode} names the refused mode: {text}");
+            assert!(text.contains("color mode"), "{mode} says why: {text}");
+        }
+        // The rows the Lab list keeps enabled are still refused as they are today.
+        assert!(stroke(&mut s, json!({ "state": 1, "mode": "multiply" })).is_err(), "an unpainted mode stays refused");
+    }
+
+    fn mode_capitalised(mode: &str) -> &'static str {
+        match mode {
+            "darken" => "Darken",
+            _ => "Lighten",
+        }
+    }
+
+    /// Not measured cases keep today's refusal: a blend mode the Grayscale list keeps enabled, and a
+    /// Grayscale document that is not 8-bit (its mode check runs before the depth alert).
+    #[test]
+    fn other_documents_and_rows_keep_the_normal_only_message() {
+        for (depth, mode, blend) in [(8u64, "gray", "darken"), (16, "gray", "hue"), (8, "rgb", "luminosity")] {
+            let mut s = session(48, 32, depth, mode);
+            paint_layer(&mut s, |_, _| [0.8, 0.8, 0.8, 1.0]);
+            paint_layer(&mut s, |_, _| [0.2, 0.2, 0.2, 1.0]);
+            let text = format!("{}", stroke(&mut s, json!({ "state": 1, "mode": blend })).err().expect("refused"));
+            assert!(text.contains("only the Normal mode is supported"), "{mode} {depth} {blend}: {text}");
+        }
     }
 
     /// Total absolute difference of the layer from `before` (a row of pixels across the stroke).

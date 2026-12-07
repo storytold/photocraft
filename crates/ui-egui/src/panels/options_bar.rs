@@ -17,6 +17,8 @@ use craft::ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_paint::BrushSettings;
 
+use photocraft_doc::BlendMode;
+
 use super::{PhotocraftApp, Tool, Value, icons, json};
 use paint::PaintMode;
 
@@ -280,6 +282,54 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     navigate::members(app, ui);
 }
 
+/// The modes the Art History Brush's Mode list greys in an 8-bit Grayscale document, where a stroke
+/// stored with one of them paints exactly like Normal (#18329, measured).
+const ART_HISTORY_GRAYSCALE_AS_NORMAL: [BlendMode; 4] = [BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity];
+
+/// The modes the Art History Brush's Mode list greys in a Lab document (#18329, measured).
+const ART_HISTORY_LAB_GREYED: [BlendMode; 2] = [BlendMode::Darken, BlendMode::Lighten];
+
+/// The rows the Art History Brush's Mode list greys for the active document, or `None` when the bar
+/// has no Mode list at all. Only the measured documents have one (#18329): RGB, Grayscale, CMYK and
+/// Lab at 8 bits. Indexed and Bitmap documents and the other depths keep today's bar, which has no
+/// Mode list; the tool refuses their strokes before a mode could paint.
+fn art_history_greyed(app: &PhotocraftApp) -> Option<&'static [BlendMode]> {
+    use photocraft_doc::{ColorMode, SampleType};
+    let st = app.session.active()?;
+    if st.doc.depth != SampleType::U8 {
+        return None;
+    }
+    match st.doc.mode {
+        ColorMode::Rgb | ColorMode::Cmyk => Some(&[]),
+        ColorMode::Grayscale => Some(&ART_HISTORY_GRAYSCALE_AS_NORMAL),
+        ColorMode::Lab => Some(&ART_HISTORY_LAB_GREYED),
+        _ => None,
+    }
+}
+
+/// The Art History Brush's Mode list: the rows the other retouch tools list, with the measured
+/// colour-mode rule applied here, at this tool's own caller, so no other tool's list changes.
+fn art_history_entries(app: &PhotocraftApp) -> Vec<Entry<PaintMode>> {
+    let Some(greyed) = art_history_greyed(app) else { return Vec::new() };
+    fill::mode_entries(Tool::ArtHistoryBrush, false, false)
+        .into_iter()
+        .map(|entry| match entry.value() {
+            Some(PaintMode::Blend(blend)) if greyed.contains(&blend) => entry.enabled(false),
+            _ => entry,
+        })
+        .collect()
+}
+
+/// The mode the Art History Brush's Mode list shows: while a row the list greys is stored, the bar
+/// reads Normal, the mode the stroke actually paints with (#18329, measured). The stored mode stays
+/// as it is.
+fn art_history_shown_mode(app: &PhotocraftApp, mode: BlendMode) -> BlendMode {
+    match art_history_greyed(app) {
+        Some(greyed) if greyed.contains(&mode) => BlendMode::Normal,
+        _ => mode,
+    }
+}
+
 /// Every input of the bar's lead: the Home button's state and the active tool.
 #[derive(MemoProps)]
 struct LeadProps<'a> {
@@ -344,12 +394,14 @@ fn lead_view(props: &mut LeadProps<'_>, ui: &mut egui::Ui) {
 }
 
 /// The Mode, Opacity and Flow of the stamp tools, Healing and Art History: the tool's own brush's, kept per tool like its
-/// size. Art History has no Mode (the engine paints Normal) and no Flow.
+/// size. Art History has no Flow; its Mode list greys rows by the document's colour mode ([`art_history_entries`], #18329).
 fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
     let brush = (*app.session.tools.brush).clone();
     let doc_mode = app.session.active().map(|st| st.doc.mode);
     let entries = if tool == Tool::HistoryBrush {
         fill::history_brush_mode_entries(doc_mode)
+    } else if tool == Tool::ArtHistoryBrush {
+        art_history_entries(app)
     } else {
         let threshold = doc_mode == Some(photocraft_doc::ColorMode::Indexed) && matches!(tool, Tool::CloneStamp | Tool::PatternStamp);
         fill::mode_entries(tool, crate::brush_mode_menu::enabled(app, crate::brush_mode_menu::Item::Behind), threshold)
@@ -359,6 +411,8 @@ fn stamp_members(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) {
             PaintMode::HealingReplace
         } else if tool == Tool::PatternStamp && brush.behind {
             PaintMode::Behind
+        } else if tool == Tool::ArtHistoryBrush {
+            PaintMode::Blend(art_history_shown_mode(app, brush.mode))
         } else {
             PaintMode::Blend(crate::blend_keys::brush_tool_mode(tool, brush.mode))
         };

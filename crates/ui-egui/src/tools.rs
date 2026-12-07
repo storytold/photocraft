@@ -60,6 +60,9 @@ pub mod vector_ui;
 mod art_history_fields_tests;
 
 #[cfg(test)]
+mod art_history_mode_list_colour_mode_tests;
+
+#[cfg(test)]
 mod art_history_default_style_tests;
 #[cfg(test)]
 mod gradient_mode_greyed_tests;
