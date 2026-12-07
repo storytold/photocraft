@@ -277,10 +277,11 @@ fn show_snap_extras_and_screen_modes_are_state() {
     assert_eq!(checked(&app, "view.show.layerEdges"), Some(false));
     menu(&mut app, &ctx, "view.show.layerEdges", json!({})).unwrap();
     assert_eq!(checked(&app, "view.show.layerEdges"), Some(true));
-    // Hiding Extras hides the edges; showing any item turns Extras back on.
+    // Hiding Extras hides the edges; showing any item turns Extras back on. Slices starts
+    // off, so the toggle shows rather than hides (Mesh now starts on, #18535).
     menu(&mut app, &ctx, "view.extras", json!({})).unwrap();
     assert!(!app.ui.view.extras && !app.ui.view.shows(app.ui.view.show.layer_edges));
-    menu(&mut app, &ctx, "view.show.mesh", json!({})).unwrap();
+    menu(&mut app, &ctx, "view.show.slices", json!({})).unwrap();
     assert!(app.ui.view.extras);
     // F cycles the screen modes.
     for want in ["fullScreenWithMenuBar", "fullScreen", "standard"] {
