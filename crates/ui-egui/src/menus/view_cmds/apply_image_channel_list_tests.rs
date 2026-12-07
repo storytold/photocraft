@@ -3,10 +3,12 @@
 //! Merged), then the alpha channels, in that order. "selection" is not offered. The list follows the Layer row; each
 //! layer has its own row, and the chosen one decides the channel the command reads.
 //!
-//! The reference application draws a rule before the alpha channels; the hosted choice row takes no separator
-//! entries (see `calculations_channel_list_tests`), so the group is an order here.
+//! A rule separates the alpha channels from the preceding entries when alpha channels are offered (#21335).
 
+use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind};
+use egui::accesskit::Role;
+use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
 
 use super::*;
@@ -66,6 +68,46 @@ fn the_channel_list_is_the_chosen_layers_in_the_reference_order() {
     assert_eq!(labels(top), ["RGB", "Red", "Green", "Blue", "Transparency", "Alpha 1"], "a layer without a mask");
     let masked = channel_row(&rows, "Masked");
     assert_eq!(labels(masked), ["RGB", "Red", "Green", "Blue", "Layer Mask", "Transparency", "Alpha 1"], "a layer with a mask");
+}
+
+type ChannelHarness = Harness<'static, Box<PhotocraftApp>>;
+
+fn source_channel_harness(app: Box<PhotocraftApp>) -> (ChannelHarness, DialogId) {
+    let ctx = app.ctx().clone();
+    let mut h = Harness::builder().with_context(ctx.clone()).with_size(egui::vec2(1400.0, 900.0)).with_max_steps(64).build_eframe(move |_| app);
+    h.run_steps(3);
+    let reply = crate::menus::invoke(h.state_mut(), &ctx, "image.applyImage", json!({})).unwrap();
+    let want = reply["dialog"].as_str().expect("the reply names a dialog");
+    let id =
+        h.state().framework.dialogs.open_dialogs().into_iter().map(|dialog| dialog.id).find(|id| id.value().to_string() == want).expect("Apply Image is open");
+    h.run_steps(4);
+    (h, id)
+}
+
+fn source_channel_positions<const N: usize>(h: &mut ChannelHarness, dialog: DialogId, layer: &str, choices: [&str; N]) -> [f32; N] {
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, dialog, "sourceLayer", json!(layer)).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Channel").click();
+    h.run_steps(3);
+    let positions = choices.map(|choice| h.get_by_role_and_label(Role::ListBoxOption, choice).rect().center().y);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    positions
+}
+
+#[test]
+fn a_rule_separates_alpha_channels_in_every_source_layer_popup() {
+    let (mut h, dialog) = source_channel_harness(target());
+    for (layer, preceding) in [("merged", "Blue"), ("Top", "Transparency"), ("Masked", "Transparency"), ("Background", "Blue")] {
+        let [red, green, before_alpha, alpha] = source_channel_positions(&mut h, dialog, layer, ["Red", "Green", preceding, "Alpha 1"]);
+        assert!(alpha - before_alpha > green - red + 1.0, "{layer}: a separator before the alpha channel");
+    }
+    let mut app = target();
+    app.run("channel.delete", json!({"channel": "Alpha 1"})).unwrap();
+    let (mut h, dialog) = source_channel_harness(app);
+    let [red, green, blue, transparency] = source_channel_positions(&mut h, dialog, "Top", ["Red", "Green", "Blue", "Transparency"]);
+    assert!((blue - green - (green - red)).abs() < 0.5 && (transparency - blue - (green - red)).abs() < 0.5, "a list without alpha is consecutive");
 }
 
 /// The ids the command reads are the ones it read before.
