@@ -16,12 +16,15 @@ fn kit(name: &str, group: &str) -> paint::BrushPreset {
     paint::BrushPreset { name: name.into(), brush: Default::default(), builtin: false, group: group.into(), folder: Vec::new(), captures: Default::default() }
 }
 
-/// The Brushes panel in `view` over General Brushes: Soft Round, Hard Round and Inks: Pen, with Hard Round loaded.
+/// The Brushes panel in `view` over General Brushes: Soft Round, Hard Round and Inks: Pen, with Hard Round loaded and
+/// every group open.
 fn panel(view: PresetView) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     *app.session.tools.presets = std::sync::Arc::new(vec![kit("Soft Round", "General Brushes"), kit("Hard Round", "General Brushes"), kit("Pen", "Inks")]);
     app.session.tools.current_preset = Some("Hard Round".into());
     app.ui.brushes_panel.view = view;
+    // A fresh panel starts with the built-in groups, General Brushes among them, collapsed (#17654).
+    app.ui.brushes_panel.toggled.clear();
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(400.0, 700.0)).with_step_dt(1.0 / 60.0).build_app(
         move |ui, app: &mut PhotocraftApp| {
             if !ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
