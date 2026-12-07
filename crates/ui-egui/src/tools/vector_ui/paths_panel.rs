@@ -140,11 +140,11 @@ pub(crate) const MAKE_SYMMETRY_PATH: &str = "paint.symmetryFromPath";
 /// The engine command the row menu's Disable Symmetry Path runs.
 pub(crate) const DISABLE_SYMMETRY_PATH: &str = "paint.symmetryDisable";
 
-/// Whether the row `key` is the document's active painting symmetry: a saved path marked as the
-/// active symmetry path, or the work or layer path the symmetry was made from.
+/// Whether the row `key` is the painting symmetry in force: the active symmetry path, or the work or
+/// layer path the symmetry was made from.
 fn is_active_symmetry(st: &photocraft_engine::DocState, key: &PathRef) -> bool {
     match key {
-        PathRef::Saved(i) => st.doc.paths.get(*i).and_then(|p| p.symmetry.as_ref()).is_some_and(|sym| sym.active),
+        PathRef::Saved(i) => st.doc.paths.get(*i).is_some_and(|p| photocraft_engine::symmetry_cmds::is_symmetry_of(st.symmetry.as_ref(), p)),
         _ => name_of(&st.doc, key).is_some_and(|name| st.symmetry.as_ref().and_then(|sym| sym.path_source()) == Some(name.as_str())),
     }
 }

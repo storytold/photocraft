@@ -219,6 +219,25 @@ fn symmetry_of_path(named: &NamedPath) -> Result<PaintingSymmetry> {
     }
 }
 
+/// Whether the saved path `named` is the painting symmetry in force: the active symmetry path whose
+/// symmetry is the one in force. A symmetry set as a tool setting (`paint.setSymmetry` without
+/// `history`) leaves the paths as they were, so the path marked active then is not the symmetry.
+pub fn is_symmetry_of(symmetry: Option<&PaintingSymmetry>, named: &NamedPath) -> bool {
+    if !named.symmetry.as_ref().is_some_and(|sym| sym.active) {
+        return false;
+    }
+    match (symmetry, symmetry_of_path(named)) {
+        (Some(PaintingSymmetry::Path(axis)), _) => axis.source == named.name,
+        (Some(PaintingSymmetry::Preset(now)), Ok(PaintingSymmetry::Preset(drawn))) => {
+            let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1.0);
+            // The axes are lines: a turn of half a circle draws the same ones.
+            let turn = (now.rotation - drawn.rotation).rem_euclid(180.0);
+            now.mode == drawn.mode && close(now.center[0], drawn.center[0]) && close(now.center[1], drawn.center[1]) && (turn < 1e-6 || 180.0 - turn < 1e-6)
+        }
+        _ => false,
+    }
+}
+
 /// The painting symmetry a document opens with: its active symmetry path's, if it has one.
 pub(crate) fn active_in(doc: &Document) -> Option<PaintingSymmetry> {
     doc.paths.iter().find(|p| p.symmetry.as_ref().is_some_and(|sym| sym.active)).and_then(|p| symmetry_of_path(p).ok())
@@ -604,7 +623,7 @@ pub(crate) fn symmetry_before_path_delete(s: &Session, path: &str) -> Option<(u6
     let symmetry = st.symmetry.clone()?;
     // A type's path is the symmetry too while it is the active one, though strokes mirror across
     // its whole axes rather than the path (#17376).
-    let active_path = st.doc.paths.iter().any(|p| p.name == path && p.symmetry.as_ref().is_some_and(|sym| sym.active));
+    let active_path = st.doc.paths.iter().any(|p| p.name == path && is_symmetry_of(Some(&symmetry), p));
     if symmetry.path_source() != Some(path) && !active_path {
         return None;
     }
