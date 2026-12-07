@@ -1557,7 +1557,8 @@ fn apply_tiled_with_impl(
             (None, None) => match *params {
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
                 FilterParams::SmartSharpen { amount, radius, reduce_noise } => {
-                    let fast = preview_scale.and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, (amount, radius, reduce_noise), scale, ctl));
+                    let fast = preview_scale
+                        .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
                 _ => Some(kernel(params, src, *t, &ctx)),

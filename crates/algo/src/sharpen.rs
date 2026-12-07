@@ -48,7 +48,7 @@ pub(crate) fn smart_with(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius:
     exact::run_with(src, out, ctx, radius, ctl, smart_combine(amount, reduce_noise))
 }
 
-fn smart_combine(amount: f32, reduce_noise: f32) -> impl Fn(f32, f32) -> f32 {
+pub(crate) fn smart_combine(amount: f32, reduce_noise: f32) -> impl Fn(f32, f32) -> f32 {
     let k = amount / 100.0;
     let nr = (reduce_noise / 100.0).clamp(0.0, 1.0);
     move |o, b| {

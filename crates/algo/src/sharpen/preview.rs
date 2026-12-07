@@ -1,7 +1,7 @@
 //! Approximate just the low frequencies of a wide Gaussian for interactive sharpening.
 //! The detail signal and the original alpha stay on the full-resolution grid.
 
-use super::{Image, smart_combine};
+use super::{Image, exact};
 use photocraft_geom::Rect;
 use photocraft_raster::Interrupt;
 
@@ -65,10 +65,8 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-pub(crate) fn run(src: &Image, out: Rect, alpha: bool, params: (f32, f32, f32), scale: i32, ctl: &Interrupt) -> Option<Vec<f32>> {
-    let (amount, radius, reduce_noise) = params;
-    let combine = smart_combine(amount, reduce_noise);
-    if ctl.cancelled() || out.is_empty() || !src.rect.contains_rect(&out) {
+pub(crate) fn run(src: &Image, out: Rect, alpha: bool, radius: f32, scale: i32, ctl: &Interrupt, combine: impl Fn(f32, f32) -> f32) -> Option<Vec<f32>> {
+    if ctl.cancelled() || out.is_empty() || !exact::valid_area(out) || !exact::valid_area(src.rect) || !src.rect.contains_rect(&out) {
         return None;
     }
 
