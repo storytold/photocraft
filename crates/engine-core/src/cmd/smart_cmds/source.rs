@@ -54,7 +54,7 @@ pub(super) fn authorized_source_bytes(s: &Session, cmd: &str, meta: &Metadata, s
 
 /// Recheck a source's actual path before an untrusted command reads it: the path lives in the
 /// document, not in the command's params. Embedded PSD UUIDs never reach the filesystem.
-pub(super) fn authorize_source(s: &Session, cmd: &str, doc: &Document, src: &SmartSource) -> Result<()> {
+pub(crate) fn authorize_source(s: &Session, cmd: &str, doc: &Document, src: &SmartSource) -> Result<()> {
     if let (Some(gate), SmartSource::Linked { path }) = (s.authorize, src)
         && embedded_source_bytes(&doc.metadata, src).is_none()
     {

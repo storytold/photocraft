@@ -49,9 +49,10 @@ pub use slices::{Slice, SliceKind, SliceOrigin, Slices};
 pub use text_styles::TextStyles;
 pub use variables::{DataSet, DataValue, PixelAlign, PixelMethod, VarKind, VariableDef, Variables};
 pub use vector::{
-    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, ShapeLayer, ShapeStroke, StrokeAlign, Subpath, VectorMask,
+    ClippingPath, FillRule, Knot, LineCap, LineJoin, LiveShape, NamedPath, Path, PathOp, PathSymmetry, ShapeLayer, ShapeStroke, StrokeAlign, Subpath,
+    VectorMask,
 };
-pub use video::{Timeline, VideoData, VideoSource};
+pub use video::{Timeline, VideoData, VideoSource, VideoTrack, layer_tracks};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -367,6 +368,12 @@ pub enum Fill {
         /// "Align with layer": lay out in the layer's frame (its masks' bounds), else the canvas.
         #[serde(default = "effects::yes")]
         align: bool,
+        /// Photoshop's own gradient (stops, midpoints, Smoothness, method) when the fill keeps
+        /// one (#13557): `stops` (and `opacity_stops`) are then it baked into dense linear stops
+        /// for rendering, with no `midpoints`. Editors show and edit these stops and a PSD save
+        /// writes them; `None` = `stops` are the gradient as edited.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interpolation: Option<Box<effects::GradientInterpolation>>,
     },
     /// A pattern from [`Document::patterns`] (looked up by `id`, then `name`).
     Pattern {
@@ -390,7 +397,19 @@ impl Fill {
     /// A gradient fill with the classic settings: opaque stops at their alpha, 50 % midpoints,
     /// centred, no dither, aligned with the layer.
     pub fn gradient(stops: Vec<(f32, Color)>, angle: f32, scale: f32, style: GradientStyle, reverse: bool) -> Fill {
-        Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops: Vec::new(), midpoints: Vec::new(), offset: (0.0, 0.0), dither: false, align: true }
+        Fill::Gradient {
+            stops,
+            angle,
+            scale,
+            style,
+            reverse,
+            opacity_stops: Vec::new(),
+            midpoints: Vec::new(),
+            offset: (0.0, 0.0),
+            dither: false,
+            align: true,
+            interpolation: None,
+        }
     }
 
     /// This fill with its colours in `mode`'s model (see [`Color::in_mode`]): a fill layer's
@@ -398,7 +417,12 @@ impl Fill {
     pub fn in_mode(mut self, mode: ColorMode) -> Fill {
         match &mut self {
             Fill::Solid(c) => *c = c.in_mode(mode),
-            Fill::Gradient { stops, .. } => stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode)),
+            Fill::Gradient { stops, interpolation, .. } => {
+                stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
+                if let Some(source) = interpolation {
+                    source.stops.iter_mut().for_each(|(_, c)| *c = c.in_mode(mode));
+                }
+            }
             Fill::Pattern { .. } => {}
         }
         self
@@ -422,7 +446,7 @@ impl std::hash::Hash for Fill {
         std::mem::discriminant(self).hash(h);
         match self {
             Fill::Solid(c) => color(h, c),
-            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align } => {
+            Fill::Gradient { stops, angle, scale, style, reverse, opacity_stops, midpoints, offset, dither, align, interpolation } => {
                 stops.len().hash(h);
                 for (at, c) in stops {
                     bits(*at).hash(h);
@@ -435,6 +459,22 @@ impl std::hash::Hash for Fill {
                 opacity_stops.iter().for_each(|(a, b)| [bits(*a), bits(*b)].hash(h));
                 midpoints.len().hash(h);
                 midpoints.iter().for_each(|m| bits(*m).hash(h));
+                interpolation.is_some().hash(h);
+                if let Some(source) = interpolation {
+                    let effects::GradientInterpolation { method, smoothness, stops, midpoints, opacity_stops, opacity_midpoints } = &**source;
+                    (method, bits(*smoothness)).hash(h);
+                    stops.len().hash(h);
+                    for (at, c) in stops {
+                        bits(*at).hash(h);
+                        color(h, c);
+                    }
+                    opacity_stops.len().hash(h);
+                    opacity_stops.iter().for_each(|(a, b)| [bits(*a), bits(*b)].hash(h));
+                    for list in [midpoints, opacity_midpoints] {
+                        list.len().hash(h);
+                        list.iter().for_each(|m| bits(*m).hash(h));
+                    }
+                }
             }
             Fill::Pattern { name, scale, id, angle, link, phase } => {
                 (name, id, link).hash(h);
@@ -939,7 +979,9 @@ pub enum ColorIndicates {
 
 /// An extra (alpha or spot) channel, also used for the temporary Quick Mask channel.
 ///
-/// The surface is grayscale at the document depth; white = selected (1.0), black = masked.
+/// The surface is grayscale at the document depth. A saved alpha channel stores the gray it shows:
+/// white is selected under Masked Areas, black under Selected Areas ([`Self::selection_strength`]).
+/// The Quick Mask always stores selection strength (white = selected).
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct AlphaChannel {
     pub name: String,
@@ -961,10 +1003,23 @@ impl AlphaChannel {
         Self { name: name.into(), surface, spot: None, color: Self::DEFAULT_COLOR, opacity: 0.5, indicates: ColorIndicates::MaskedAreas }
     }
 
-    /// Overlay coverage (0..1, before opacity) for channel value `v`: spot channels show ink
-    /// where the channel is white, alpha channels follow [`ColorIndicates`].
+    /// Overlay coverage (0..1, before opacity) of the Quick Mask, which stores selection strength:
+    /// the colour follows [`ColorIndicates`]. Spot channels show ink where the channel is white.
     pub fn overlay_coverage(&self, v: f32) -> f32 {
         if self.spot.is_some() || self.indicates == ColorIndicates::SelectedAreas { v } else { 1.0 - v }
+    }
+
+    /// Overlay coverage (0..1, before opacity) of a saved channel, which stores the gray it shows:
+    /// the colour covers its black, the masked or the selected areas as [`ColorIndicates`] names
+    /// them. Spot channels show ink where the channel is white.
+    pub fn saved_overlay_coverage(&self, v: f32) -> f32 {
+        if self.spot.is_some() { v } else { 1.0 - v }
+    }
+
+    /// Selection strength (1 = selected) of value `v` of a saved alpha channel: black is selected
+    /// under Selected Areas. Its own inverse, so it also turns a strength into the stored gray.
+    pub fn selection_strength(&self, v: f32) -> f32 {
+        if self.spot.is_none() && self.indicates == ColorIndicates::SelectedAreas { 1.0 - v } else { v }
     }
 }
 
@@ -1310,6 +1365,25 @@ impl Document {
         self.background().is_some_and(|b| b.id == id)
     }
 
+    /// Whether Multichannel image pixels live only in the ink channels. Conversion keeps a
+    /// transparent Background row for the Layers panel; older documents and mode-7 PSDs have no row.
+    /// Real layer pixels must retain their ordinary editing and export paths. Tiles that hold only
+    /// transparent pixels (an edit that wrote nothing) still count as empty.
+    pub fn is_multichannel_inks_only(&self) -> bool {
+        if self.mode != ColorMode::Multichannel {
+            return false;
+        }
+        match self.layers.as_slice() {
+            [] => true,
+            [layer] if self.is_background(layer.id) => layer.surface().is_some_and(|surface| {
+                surface.format() == self.pixel_format()
+                    && surface.default_pixel().iter().all(|&value| value == 0.0)
+                    && (surface.tile_count() == 0 || surface.content_bounds().is_empty())
+            }),
+            _ => false,
+        }
+    }
+
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
         self.layer_at(self.layers.index().path(id)?)
     }
@@ -1422,6 +1496,25 @@ impl Document {
         let names: std::collections::HashSet<&str> = self.walk().into_iter().map(|(_, _, l)| l.name.as_str()).collect();
         // At most `names.len() + 1` candidates are needed, so the search always succeeds.
         (1..=names.len() + 1).map(|n| format!("{base} {n}")).find(|n| !names.contains(n.as_str())).unwrap_or_else(|| base.to_string())
+    }
+
+    /// The "Layer N" a new plain layer is suggested: one above the highest parsed number among
+    /// root layer names and direct children of top-level artboards (#17366, #19650), or 1.
+    /// Plain-group contents stay excluded, including groups inside artboards: their numbering
+    /// was not measured. A group node itself still counts at either eligible position.
+    /// Only Layer > New > Layer and its dialog use this; other callers keep
+    /// [`Self::next_layer_name`]. Parsing and saturation retain the top-level rule: names must
+    /// have the exact "Layer " prefix, and a number too large for u64 is not counted.
+    pub fn next_layer_suggestion(&self) -> String {
+        let layers = self.layers.iter().flat_map(|layer| {
+            let children = match &layer.content {
+                LayerContent::Group(group) if group.artboard.is_some() => group.children.as_slice(),
+                _ => &[],
+            };
+            std::iter::once(layer).chain(children)
+        });
+        let highest = layers.filter_map(|layer| layer.name.strip_prefix("Layer ")).filter_map(|digits| digits.parse::<u64>().ok()).max();
+        format!("Layer {}", highest.unwrap_or(0).saturating_add(1))
     }
 
     /// Name for a copy of a layer named `name`, unique in the document: "Layer 1 copy", then
@@ -1739,6 +1832,12 @@ mod tests {
         assert_eq!(LayerContent::Group(Group { children: Vec::new(), expanded: true, artboard: None, frame_stroke: None }).article(), "a");
     }
 }
+
+#[cfg(test)]
+mod multichannel_ink_image_tests;
+
+#[cfg(test)]
+mod next_layer_name_artboard_tests;
 
 #[cfg(test)]
 mod id_tests {

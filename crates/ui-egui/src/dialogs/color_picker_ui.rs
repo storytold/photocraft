@@ -11,7 +11,7 @@
 use craft::cms::convert::CmykConverter;
 use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult, PickedColor};
 use craft::theme::{ModelValues, Srgba};
-use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
 use craft::ui::runtime::requests::ColorRequest;
 use photocraft_doc::{DocId, LayerId};
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::hash::Hash;
 
 use crate::PhotocraftApp;
+use crate::dialogs::{channel_options_ui, params};
 use crate::shape_fill_ui::ShapeTarget;
 
 /// What a picker's OK sets.
@@ -256,10 +257,12 @@ pub(crate) fn request_inks(fields: &DialogFields, key: &str, color: Srgba) -> Op
 /// Opens the colour child of `parent`'s `request`; its OK waits for [`answer_for`].
 pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, request: ColorRequest) -> DialogId {
     let target = PickTarget::Request { parent, key: request.key.clone() };
-    let inks = request.color.and_then(|color| {
-        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent)?;
-        request_inks(dialog.fields(), &request.key, color)
-    });
+    let parent_dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent);
+    let inks = request.color.and_then(|color| request_inks(parent_dialog?.fields(), &request.key, color));
+    let is_layer_mask_color = request.key == "color"
+        && parent_dialog.and_then(StackDialog::key) == Some(channel_options_ui::COMMAND)
+        && params::captured(app, channel_options_ui::COMMAND)["channel"].as_str() == Some("mask");
+    let request = if is_layer_mask_color { request.title(tl!("Mask Color")) } else { request };
     let mut dialog = ColorPickerDialog::from_request(titled(request));
     if let Some(inks) = inks {
         dialog = dialog.kept(inks_model(inks));
@@ -355,6 +358,8 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             crate::dialogs::canvas_input::arm_dropper(app, id, request.key);
         }
     }
+    // A picker armed during a canvas gesture makes the Eyedropper current once the gesture ends.
+    crate::dialogs::canvas_input::dropper_tool(app);
     live_preview::sync(app);
     for id in ids {
         match app.framework.dialogs.take_by_id::<ColorPickerDialog>(id) {
@@ -422,6 +427,14 @@ fn commit(app: &mut PhotocraftApp, _id: DialogId, target: PickTarget, picked: &P
         PickTarget::NewSolidFill { document } => crate::solid_fill_ui::confirm_new(app, *document, picked),
         PickTarget::Request { parent, key } => {
             if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(*parent) {
+                // The colour goes in with its inks at once, so an OK of the parent right after this one (an agent's next
+                // request, before a dialog pass has taken the answer) fills with it; a row with opacity keeps its own.
+                let [r, g, b] = picked.color.to_rgb_array();
+                let value = match dialog.fields().get(key) {
+                    Some(FieldValue::Rgba([.., a])) => FieldValue::Rgba([r, g, b, *a]),
+                    _ => FieldValue::Color([r, g, b]),
+                };
+                dialog.set_field(key.clone(), value);
                 dialog.set_field(ink_field(key), ink_value(picked.color, inks_of(picked)));
             }
             app.color_answers.push((*parent, key.clone(), picked.color));
@@ -470,6 +483,10 @@ pub(crate) mod testing {
     }
 }
 
+#[cfg(test)]
+#[path = "layer_mask_display_options_picker_title_tests.rs"]
+mod layer_mask_display_options_picker_title_tests;
+
 pub(crate) mod live_preview;
 
 #[cfg(test)]
@@ -481,3 +498,7 @@ mod screen_button_tests;
 #[cfg(test)]
 #[path = "color_picker_swatch_name_tests.rs"]
 mod swatch_name_tests;
+
+#[cfg(test)]
+#[path = "color_picker_eyedropper_tool_tests.rs"]
+mod eyedropper_tool_tests;

@@ -69,13 +69,7 @@ pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
 /// Decode an explicitly interpreted embedded source without changing legacy callers.
 pub fn decode_source_with_order(file_name: &str, bytes: &[u8], order: Option<photocraft_doc::HistoricalXcfSampleOrder>) -> Result<Document> {
     // Direct contents decoding (including Replace) has no omission-warning channel.
-    // Classified render paths retain their existing ordinary gzip import contract.
-    if let Some(imported) =
-        photocraft_io::try_import_smart_object_svg(file_name, bytes, 24_000_000).map_err(|error| crate::error::io_open_error(file_name, error))?
-    {
-        return Ok(imported.document);
-    }
-    decode_source_classified_with_order(file_name, bytes, false, order)
+        return decode_source(file_name, bytes);
 }
 
 fn decode_source_classified_with_order(file_name: &str, bytes: &[u8], svg: bool, order: Option<photocraft_doc::HistoricalXcfSampleOrder>) -> Result<Document> {
@@ -120,6 +114,21 @@ fn active_smart(s: &Session) -> std::result::Result<&SmartObject, String> {
 fn has_smart(s: &Session) -> std::result::Result<(), String> {
     active_smart(s).map(|_| ())
 }
+/// Layer ▸ Smart Objects ▸ Reset Transform: one smart object on its own, not fully locked. Measured
+/// in the reference application (#18287): greyed with Lock All on the object and with two or more
+/// layers selected, whatever their kinds. Lock Position or Lock Image Pixels alone, and a smart
+/// object inside a locked group, were not measured: they keep the transform's own refusal.
+fn can_reset_transform(s: &Session) -> std::result::Result<(), String> {
+    active_smart(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if d.selected_layers().len() > 1 {
+        return Err("several layers are selected; Reset Transform works on one smart object".into());
+    }
+    if d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| l.locks.all) {
+        return Err("the smart object is locked (Lock All)".into());
+    }
+    Ok(())
+}
 fn has_linked(s: &Session) -> std::result::Result<(), String> {
     match active_smart(s)?.source {
         SmartSource::Linked { .. } => Ok(()),
@@ -159,7 +168,7 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
     }
     let parent = doc.id;
     let contents: Vec<SmartContentsId> = ids.iter().map(|id| smart(doc, *id).map(|sm| sm.contents_id)).collect::<Result<_>>()?;
-    s.edit("Embed All Linked", |doc, _| {
+    s.edit("Embed All Linked Smart Objects", |doc, _| {
         for (id, src) in ids.iter().zip(sources) {
             let object = smart_mut(doc, *id)?;
             object.source = src;
@@ -175,6 +184,13 @@ fn embed_all_linked(s: &mut Session, _p: &Value) -> Result<Value> {
 fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
+fn can_update_all_contents(s: &Session) -> std::result::Result<(), String> {
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed) && !doc.walk().iter().any(|(_, _, layer)| matches!(&layer.content, LayerContent::Smart(_))) {
+        return Err("the document has no smart object".into());
+    }
+    Ok(())
+}
 fn has_smart_filters(s: &Session) -> std::result::Result<(), String> {
     if active_smart(s)?.smart_filters.is_empty() { Err("the smart object has no smart filters".into()) } else { Ok(()) }
 }
@@ -186,12 +202,16 @@ fn has_filter_mask(s: &Session) -> std::result::Result<(), String> {
     active_smart(s)?.filter_mask.as_ref().map(|_| ()).ok_or_else(|| "the smart object has no filter mask".into())
 }
 fn convertible(s: &Session) -> std::result::Result<(), String> {
-    let d = s.active().ok_or("no document open")?;
-    let id = d.active_layer.ok_or("no active layer")?;
-    d.doc.layer(id).map(|_| ()).ok_or_else(|| "no active layer".into())
+    let mode = s.active().ok_or("no document open")?.doc.mode;
+    match mode {
+        ColorMode::Bitmap => return Err("Convert to Smart Object is unavailable in Bitmap mode".into()),
+        ColorMode::Indexed => return Err("Convert to Smart Object is unavailable in Indexed Color mode".into()),
+        _ => {}
+    }
+    super::enabled::has_layer(s)
 }
 fn not_smart(s: &Session) -> std::result::Result<(), String> {
-    convertible(s)?;
+    super::enabled::has_layer(s)?;
     if active_smart(s).is_ok() { Err("the layer is already a smart object".into()) } else { Ok(()) }
 }
 
@@ -212,18 +232,20 @@ mod contents;
 mod filters;
 mod placing;
 mod rendering;
+#[cfg(test)]
+mod reset_transform_noop_tests;
 mod source;
 
 pub(crate) use contents::on_close;
 pub use contents::{commit_child, contents_of, replace_contents_bytes, replace_contents_from_bytes, start_replace_contents_bytes};
-use contents::{edit_contents, export_contents, is_smart_child, replace_contents, set_source, update_all};
+use contents::{convert_to_embedded, edit_contents, export_contents, is_smart_child, replace_contents, update_all};
 use filters::smart_mut;
 pub(crate) use filters::{add_smart_filter, add_smart_filter_in, filter_mask_paintable, filter_mask_surface, refresh_after_filter_mask_edit};
 use filters::{blending_options, delete_filter, edit_filters, move_filter, set_filter_params, set_filter_visible, smart, transfer_filters};
 pub use placing::detach_psd;
-pub(crate) use placing::{affine_homography, set_placement, shift_smart, transform_placement};
+pub(crate) use placing::{affine_homography, empty_layer_to_smart, set_placement, shift_smart, transform_placement};
 use placing::{convert, reset_transform, shift_layer, via_copy};
-pub use placing::{layer_to_smart, layers_to_smart, placement};
+pub use placing::{layer_to_smart, layers_to_smart, placed_box, placement};
 pub use rendering::WarningRenderSources;
 pub(crate) use rendering::check_historical_link;
 use rendering::refresh_or_fail;
@@ -232,14 +254,18 @@ pub(crate) use rendering::render_with_warnings;
 pub use rendering::render_with_warnings_using;
 #[cfg(test)]
 use rendering::{NativeDigests, blend_surfaces, place, render_in};
+pub use rendering::{PIN_SPACE, PIN_SPACE_OBJECT, is_blur_gallery, with_pin_space};
 pub use rendering::{SourceCacheStatistics, source_cache_statistics};
-pub use rendering::{apply_smart_filters, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image};
+pub use rendering::{
+    apply_smart_filters, object_bounds, purge_stack_cache, refresh, refresh_layer, render, render_below_filter, stack_cache_bytes, stack_image,
+};
 pub(crate) use rendering::{render_with_warnings_snapshot, source_box};
+pub(crate) use source::authorize_source;
+use source::authorized_source_bytes;
 #[cfg(test)]
 use source::svg_source_image_in;
 pub use source::vector_scale;
 pub use source::{SourceImage, purge_source_cache, source_bytes, source_cache_bytes, source_decode_count, source_image, svg_source_image};
-use source::{authorize_source, authorized_source_bytes};
 pub(crate) use source::{restore_unrendered, take_caches};
 
 const SO: &[&str] = &["Layer", "Smart Objects"];
@@ -269,7 +295,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.editContents",
             "Edit Contents",
             SO,
-            r##"{"layer":id?} → opens the contents as a new document; saving (layer.smartObjects.saveContents) or closing it updates the smart object"##,
+            r##"{"layer":id?} → opens the contents as a new document; saving it (layer.smartObjects.saveContents) updates the smart object; closing it without saving discards the unsaved edits"##,
             has_smart,
             edit_contents
         ),
@@ -278,7 +304,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Reset Transform",
             SO,
             r##"{"layer":id?} (the placement returns to 100 % of the current contents' own size with rotation, skew, Distort, Perspective and the Warp cleared, centred on the average of the placement's four corners; the smart filters stay; refused with nothing changed when the object can't be re-rendered (a visible filter PhotoCraft doesn't have, or contents that can't be read); one undo step)"##,
-            has_smart,
+            can_reset_transform,
             reset_transform
         ),
         spec!("layer.smartObjects.saveContents", "Save Contents", &[], "{} (in an Edit Contents document)", is_smart_child, |s, _| {
@@ -304,7 +330,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("layer.smartObjects.updateModifiedContent", "Update Modified Content", SO, r##"{"layer":id?}"##, has_linked, |s, p| {
             let id = layer_param(s, p)?;
-            s.edit("Update Modified Content", |doc, _| refresh_or_fail(doc, id))?;
+            s.edit("Update Modified Smart Object", |doc, _| refresh_or_fail(doc, id))?;
             Ok(json!({"layer": id.0}))
         }),
         spec!(
@@ -315,14 +341,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             crate::link_watch::update_changed
         ),
-        spec!(
-            "layer.smartObjects.updateAllModifiedContent",
-            "Update All Modified Content",
-            SO,
-            "{}",
-            |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
-            |s, _| update_all(s)
-        ),
+        spec!("layer.smartObjects.updateAllModifiedContent", "Update All Modified Content", SO, "{}", can_update_all_contents, |s, _| update_all(s)),
         spec!(
             "layer.smartObjects.convertToLayers",
             "Convert to Layers",
@@ -331,12 +350,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_smart,
             unpack::convert_to_layers
         ),
-        spec!("layer.smartObjects.convertToEmbedded", "Embed Linked", SO, r##"{"layer":id?}"##, has_linked, |s, p| {
-            set_source(s, p, "Convert to Embedded", true, |meta, src| {
-                let (file_name, bytes) = source_bytes(meta, src).ok_or_else(|| other("the linked file can't be read"))?;
-                Ok(SmartSource::Embedded { file_name, bytes })
-            })
-        }),
+        spec!("layer.smartObjects.convertToEmbedded", "Embed Linked", SO, r##"{"layer":id?}"##, has_linked, convert_to_embedded),
         spec!(
             "layer.smartObjects.embedAllLinked",
             "Embed All Linked",
@@ -428,7 +442,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartFilter.setParams",
             "Edit Smart Filter",
             &[],
-            r##"{"layer":id?,"index":u32?,"params":{…} (merged),"replace":bool=false (params replace the stored ones instead)}"##,
+            r##"{"layer":id?,"index":u32?,"params":{…} (merged),"replace":bool=false (params replace the stored ones instead; a Blur Gallery filter keeps its recorded pinSpace unless they set one; a stored record with none is canvas, so a replacing client sends pinSpace canvas to move a filter to canvas space, and one copying such a record adds it)}"##,
             has_smart_filters,
             set_filter_params
         ),
@@ -448,5 +462,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod stack_cache;
 mod unpack;
 
+#[cfg(test)]
+mod indexed_bitmap_tests;
+#[cfg(test)]
+mod reset_transform_enabled_tests;
 #[cfg(test)]
 mod tests;

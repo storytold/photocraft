@@ -214,23 +214,23 @@ impl Headless {
     /// Open a file with custom import options and make it the active document.
     pub fn open_with_options(&mut self, path: &Path, opts: &photocraft_io::ImportOptions) -> Result<Value, AutomationError> {
         let requested = path.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
-        let (o, save_path) = match &self.filesystem {
+        let (o, save_path, origin) = match &self.filesystem {
             Filesystem::Denied => return Err(AutomationError::BadRequest("automation filesystem access is not granted: read authority is absent".into())),
-            Filesystem::TrustedLocal => (files::open_with_options(path, opts)?, Some(requested.to_string())),
+            Filesystem::TrustedLocal => (files::open_with_options(path, opts)?, Some(requested.to_string()), path.to_path_buf()),
             Filesystem::Workspace(workspace) => {
-                let (bytes, save_path) = workspace.read_with_save_path(requested)?;
+                let (bytes, save_path, origin) = workspace.read_document(requested)?;
                 let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
                 // Rooted acquisition precedes authority. Native XCF stages use
                 // the same session gate as commands, while admission below keeps
                 // this host's existing profile, path and typed-error policies.
                 let opened = self.session.with_native_xcf_import_authority(|| files::open_bytes_with_options(name, &bytes, opts))?;
-                (opened, save_path)
+                (opened, save_path, origin)
             }
         };
-        self.admit_opened(requested, o, save_path)
+        self.admit_opened(requested, o, save_path, &origin)
     }
 
-    fn admit_opened(&mut self, requested: &str, mut o: files::Opened, save_path: Option<String>) -> Result<Value, AutomationError> {
+    fn admit_opened(&mut self, requested: &str, mut o: files::Opened, save_path: Option<String>, origin: &Path) -> Result<Value, AutomationError> {
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
         file_cmds::raw_defaults(&self.session, &o.warnings, &mut o.document);
         let path = match file_cmds::template_name(&self.session, requested) {
@@ -240,10 +240,14 @@ impl Headless {
             }
             None => save_path,
         };
-        let index = self.session.add_document(o.document, path.filter(|_| !o.source_read_only));
-        if let Some(st) = self.session.active_mut() {
-            st.source_read_only = o.source_read_only;
-        }
+        let path = if o.source_read_only {
+            let origin = origin.to_str().ok_or_else(|| AutomationError::BadRequest("automation source paths must be valid UTF-8".into()))?;
+            Some(origin.to_owned())
+        } else {
+            path
+        };
+        let (index, view_warning) = self.session.admit_import_with_initial_view(o.document, path, o.source_read_only, o.initial_view);
+        o.warnings.extend(view_warning);
         let d = &self.session.documents()[index];
         let mut warnings = o.warnings;
         warnings.extend(photocraft_engine::type_extra_cmds::missing_font_warnings(&d.doc));
@@ -338,7 +342,7 @@ impl Headless {
         })
     }
 
-    /// Export each data set of a document as its own flattened file beneath the write root: the
+    /// Export each data set of a document as its own file (a layered PSD unless `format` names another) beneath the write root: the
     /// capability-scoped `file.export.dataSetsAsFiles` (#3216). As in the command, the whole
     /// batch is planned first and colliding names are refused before any file is written; the
     /// directory itself is created before that, so a refused batch can leave it empty behind.
@@ -355,10 +359,24 @@ impl Headless {
                 _ => return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into())),
             };
             let mut outputs = workspace.export_sequence(dir)?;
-            let written = photocraft_engine::export_data_sets_with(&this.session, params, |name, bytes| {
+            let report = photocraft_engine::export_data_sets_report_with(&this.session, params, |name, bytes| {
                 outputs.write(name, bytes).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
             });
-            exported(dir, written, &mut outputs)
+            // The sets a missing replacement image left out or stopped at, as the command says (#13767).
+            let (written, report) = match report {
+                Ok(report) => (Ok(report.files.clone()), Some(report)),
+                Err(error) => (Err(error), None),
+            };
+            let mut result = exported(dir, written, &mut outputs)?;
+            if let Some(report) = report {
+                let full = report.json(Vec::new());
+                for key in ["warnings", "skipped", "stopped"] {
+                    if let Some(value) = full.get(key) {
+                        result[key] = value.clone();
+                    }
+                }
+            }
+            Ok(result)
         })
     }
 
@@ -414,9 +432,11 @@ impl Headless {
             }
         };
         let target_text = target.to_str().ok_or_else(|| AutomationError::BadRequest("automation paths must be valid UTF-8".into()))?;
+        let state = &self.session.documents()[i];
         let mut warnings = match &self.filesystem {
             Filesystem::Denied => return Err(AutomationError::BadRequest("automation filesystem access is not granted: write authority is absent".into())),
             Filesystem::TrustedLocal => {
+                file_cmds::check_import_destination(state, target_text)?;
                 let writer = self.writers.entry(doc.id.0).or_default();
                 // Export warnings of a failed write stay in `pending_diagnostics`, whatever the
                 // renderer does with `push_diagnostic`.
@@ -431,6 +451,12 @@ impl Headless {
                 )?
             }
             Filesystem::Workspace(workspace) => {
+                if state.protected_import_source.is_some() {
+                    let destination = workspace.write_location(target_text)?;
+                    let destination =
+                        destination.to_str().ok_or_else(|| AutomationError::BadRequest("automation destination paths must be valid UTF-8".into()))?;
+                    file_cmds::check_import_destination(state, destination)?;
+                }
                 // Only the target is granted: a linked smart object's stored path is document
                 // data, so PSD export writes that layer as pixels instead of embedding the file.
                 let opts = ExportOptions { read_linked_files: false, ..opts.clone() };

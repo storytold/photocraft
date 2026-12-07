@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use photocraft_algo::transform::Homography;
 use photocraft_doc::{Document, Fill, GradientStyle, Layer, LayerContent, TextLayer};
 use photocraft_geom::{Affine, Point, Rect};
 use photocraft_raster::Surface;
@@ -180,6 +181,10 @@ fn grown(v: f32, k: f64) -> f32 {
 /// the parts Free Transform (`transform_layer`) doesn't move are touched: unlinked vector masks,
 /// gradient fill angles, effect reference points and artboards.
 pub(crate) fn transform_layer_geometry(l: &mut Layer, a: &Affine, content: bool, dpi: f32) {
+    transform_layer_geometry_with_artboards(l, a, content, dpi, &|r| map_rect(a, r));
+}
+
+fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: bool, dpi: f32, artboard_rect: &impl Fn(Rect) -> Rect) {
     if content && let Some(f) = &mut l.frame {
         f.transform = a.mul(&f.transform);
         // Past `Frame::valid`'s bounds it would no longer load; the vector mask, moved below,
@@ -223,10 +228,10 @@ pub(crate) fn transform_layer_geometry(l: &mut Layer, a: &Affine, content: bool,
         LayerContent::Smart(sm) if content => crate::smart_cmds::transform_placement(sm, a),
         LayerContent::Group(g) => {
             if let Some(ab) = &mut g.artboard {
-                ab.rect = map_rect(a, ab.rect);
+                ab.rect = artboard_rect(ab.rect);
             }
             for c in &mut g.children {
-                transform_layer_geometry(c, a, content, dpi);
+                transform_layer_geometry_with_artboards(c, a, content, dpi, artboard_rect);
             }
         }
         _ => {}
@@ -319,9 +324,50 @@ pub(crate) fn keeping_count_points<R>(doc: &mut Document, f: impl FnOnce(&mut Do
 
 /// Applies `a` to all non-pixel geometry of the document (layers and document marks).
 pub(crate) fn transform_geometry(doc: &mut Document, a: &Affine) {
+    transform_geometry_with_artboards(doc, a, &|r| map_rect(a, r));
+}
+
+/// Perspective Crop maps artboard frames with the pixel warp. Other geometry keeps the affine fit.
+pub(crate) fn transform_perspective_crop_geometry(doc: &mut Document, a: &Affine, h: &Homography) {
+    let affine = h.0[6].abs().max(h.0[7].abs()) <= 1e-12 * h.0[8].abs();
+    if affine {
+        transform_geometry(doc, a);
+    } else {
+        transform_geometry_with_artboards(doc, a, &|r| projective_artboard_rect(h, r).unwrap_or_else(|| map_rect(a, r)));
+    }
+}
+
+fn projective_artboard_rect(h: &Homography, r: Rect) -> Option<Rect> {
+    if r.is_empty() {
+        return Some(r);
+    }
+    let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| (f64::from(x), f64::from(y)));
+    let weights = corners.map(|(x, y)| h.w(x, y));
+    // A board crossing the horizon has no finite projective bounding box; keep its affine fit.
+    if !(weights.iter().all(|w| *w > 0.0) || weights.iter().all(|w| *w < 0.0)) {
+        return None;
+    }
+    let mut bounds = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for (x, y) in corners.map(|(x, y)| h.apply(x, y)) {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        bounds = [bounds[0].min(x), bounds[1].min(y), bounds[2].max(x), bounds[3].max(y)];
+    }
+    let bounds = bounds.map(f64::round);
+    let limits = f64::from(i32::MIN / 2)..=f64::from(i32::MAX / 2);
+    if !bounds.iter().all(|v| limits.contains(v)) {
+        return None;
+    }
+    let [x0, y0, x1, y1] = bounds.map(|v| v as i32);
+    let rect = Rect::new(x0, y0, x1, y1);
+    (!rect.is_empty()).then_some(rect)
+}
+
+fn transform_geometry_with_artboards(doc: &mut Document, a: &Affine, artboard_rect: &impl Fn(Rect) -> Rect) {
     let dpi = doc.resolution_dpi;
     for l in &mut doc.layers {
-        transform_layer_geometry(l, a, true, dpi);
+        transform_layer_geometry_with_artboards(l, a, true, dpi, artboard_rect);
     }
     transform_doc_marks(doc, a);
 }
@@ -329,7 +375,7 @@ pub(crate) fn transform_geometry(doc: &mut Document, a: &Affine) {
 /// What to re-render after the geometry moved.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refresh {
-    /// Shapes only (their pixels are clipped to the canvas, which may have grown).
+    /// Redraw editable shape caches for new canvas bounds. Saved pixels have already moved.
     Shapes,
     /// Image Size already resampled authoritative shape pixels with the chosen filter.
     Resampled,
@@ -368,7 +414,7 @@ pub(crate) fn refresh(doc: &mut Document, what: Refresh) {
         for l in layers {
             match &mut l.content {
                 LayerContent::Group(g) => rec(snapshot, &mut g.children, what),
-                LayerContent::Shape(sh) if what != Refresh::Resampled || !sh.cache_preserves_appearance || sh.cache.is_none() => {
+                LayerContent::Shape(sh) if what == Refresh::All || !sh.cache_preserves_appearance || sh.cache.is_none() => {
                     crate::vector_cmds::refresh_shape(snapshot, sh)
                 }
                 LayerContent::Text(t) if matches!(what, Refresh::All | Refresh::Resampled) && !keeps_own_pixels(t) => crate::type_cmds::refresh(snapshot, t),

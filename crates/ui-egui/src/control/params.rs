@@ -34,6 +34,7 @@ pub const UI_SET_FIELDS: [&str; 58] = [
     "brushPickerTip",
     "brushPickerScale",
     "brushSize",
+    "selectionBrush",
     "gradientBlendMode",
     "gradientClassic",
     "eyedropperSampleSize",
