@@ -8,7 +8,7 @@ use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
 use craft::theme::Srgba;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::LayerId;
 use serde_json::json;
 
@@ -271,6 +271,35 @@ fn one_color_in_the_task_bar_swatch_keeps_the_picker_start() {
     let mut h = task_bar_harness(app);
     click(&mut h, "Set text color");
     assert_eq!(opening(&h), "#00ff00", "one colour in the target keeps its picker start on the task bar");
+}
+
+/// The swatch follows the same rule as the picker and the options bar well: a target whose characters differ reads
+/// `Mixed`, not the run at the selection start.
+#[test]
+fn mixed_colors_in_the_task_bar_swatch_read_mixed() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    recolour(&mut app, id, 2, 5, "#0000ff");
+    session(&mut app, id, 4, 1);
+    let h = task_bar_harness(app);
+    assert_eq!(
+        h.get_by_label("Set text color").accesskit_node().value().as_deref(),
+        Some("Mixed"),
+        "the task bar swatch reports Mixed for a selection covering both colours"
+    );
+}
+
+#[test]
+fn one_color_in_the_task_bar_swatch_shows_that_color() {
+    let mut app = new_app();
+    let id = create(&mut app, "#00ff00");
+    session(&mut app, id, 0, 0);
+    let h = task_bar_harness(app);
+    assert_eq!(
+        h.get_by_label("Set text color").accesskit_node().value().as_deref(),
+        Some("#00ff00"),
+        "one colour in the target is the swatch's accessible value"
+    );
 }
 
 /// A target with no type layer is untouched: the well still opens the picker and the type layer keeps its colour.

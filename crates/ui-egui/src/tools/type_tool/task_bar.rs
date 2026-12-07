@@ -168,22 +168,13 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>) 
 
     Divider::vertical().show(ui);
 
-    // 3. Text colour swatch
-    let c = shown
-        .as_ref()
-        .map(|s| s.3)
-        .map(|c| {
-            let v = c.to_rgb();
-            [v[0], v[1], v[2], 1.0]
-        })
-        .unwrap_or(app.session.tools.foreground);
-    let swatch = Swatch::new(label(tl!("Set text color")), Srgba::from_rgb_array([c[0], c[1], c[2]])).tooltip(tl!("Set text color")).show(ui);
+    // 3. Text colour swatch — one rule with the options bar's well (#19548): the colour comes from every targeted
+    // run. Where those differ the swatch shows the framework's mixed face, and `pick_color` opens Color Picker
+    // (Text Color) at white.
+    let color = super::values::character_values(app).color;
+    let swatch = Swatch::new(label(tl!("Set text color")), super::values::shown(color.map(Srgba::from))).tooltip(tl!("Set text color")).show(ui);
     if swatch.clicked {
-        // The picker follows the options bar's well (#19548): the request carries no colour when the target's
-        // characters differ, and `pick_color` then opens Color Picker (Text Color) at white. The well still shows
-        // the style at the target.
-        let color = super::values::character_values(app).color.map(|v| v.to_rgb_array());
-        super::values::pick_color(app, color);
+        super::values::pick_color(app, color.map(|v| v.to_rgb_array()));
     }
 
     Divider::vertical().show(ui);
