@@ -91,3 +91,28 @@ fn one_channel_pixel_layer_at_50_percent_keeps_todays_value() {
     fill_target(&mut layer, gray(0), BlendMode::Normal, 0.5, false);
     assert_eq!(level(&layer, 100, 50), 128, "a pixel layer still rounds 127.5 up");
 }
+
+#[test]
+fn a_partial_selection_times_a_high_opacity_that_makes_half_coverage_keeps_rounding_up() {
+    // Selection 128/255 at opacity 99.609375 % mixes at 0.5 too, but it is not the measured
+    // 50 % Fill: the half keeps rounding up, as today (255 x 0.5 = 127.5 -> 128).
+    let mut sel = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    sel.fill_rect(AREA, &[128.0 / 255.0]);
+    let mut q = quick_mask();
+    let b = Blend { mode: BlendMode::Normal, opacity: 0.996_093_75, keep_alpha: false, restore: false, threshold: false, mask_target: true };
+    blend_into(&mut q, AREA, &Source::Color(gray(0)), Some(&sel), b).unwrap();
+    assert_eq!(level(&q, 100, 50), 128, "inside, over 255");
+}
+
+#[test]
+fn a_color_just_above_black_at_50_percent_is_not_a_tie() {
+    // 0.000004 over 255 at 50 % is 127.5005 before encoding: not an exact half, so it rounds to 128.
+    let mut q = quick_mask();
+    let g = 0.000_004;
+    fill(&mut q, [g, g, g, 1.0], BlendMode::Normal, 0.5);
+    assert_eq!(level(&q, 100, 50), 128, "a near-half that is not a tie");
+    // Black itself is still the tie.
+    let mut q = quick_mask();
+    fill(&mut q, gray(0), BlendMode::Normal, 0.5);
+    assert_eq!(level(&q, 100, 50), 127);
+}

@@ -220,7 +220,13 @@ fn read_tile_rgba(src: &Surface, tr: Rect) -> Result<Vec<[f32; 4]>> {
 /// `src` over `surf` across `area` (Normal, 100 %), each pixel weighted by `limit` when given:
 /// a paste into a layer mask or channel, which keeps the pasted pixels' luminosity (#1035).
 pub fn composite_over(surf: &mut Surface, src: &Surface, area: Rect, limit: Option<&Surface>) -> Result<()> {
-    blend_into(surf, area, &Source::Surface(src), limit, Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false })
+    blend_into(
+        surf,
+        area,
+        &Source::Surface(src),
+        limit,
+        Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false },
+    )
 }
 
 /// [`composite_over`] as it read its source before #9332: the whole area as one straight-RGBA
@@ -600,12 +606,12 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
                 o[3] = d[3];
             }
             let m = from_rgba_into(fmt, o, &mut enc);
-            // An 8-bit mask or channel target (Quick Mask, alpha channel, mask) mixed at 50 %
-            // coverage takes an exact half between two levels down, as the reference application
+            // An 8-bit mask or channel target (Quick Mask, alpha channel, mask) filled at 50 %
+            // opacity and mixed at 50 % coverage takes an exact half between two levels down, as the reference application
             // does: Black at 50 % over 255 is 127, not 128 (#17486). Other coverages and pixel
             // layers (even a one-channel Grayscale layer) were not measured and keep rounding a
             // half up (30 % Black over 255 stays 179).
-            if mask_target && n == 1 && fmt.sample == SampleType::U8 && (k - 0.5).abs() < 1e-6 {
+            if mask_target && n == 1 && fmt.sample == SampleType::U8 && (opacity - 0.5).abs() < 1e-6 && (k - 0.5).abs() < 1e-6 {
                 enc[0] = half_down_u8(enc[0]);
             }
             photocraft_raster::encode_pixel(fmt, enc.get(..m.min(n)).unwrap_or(&[]), pb);
@@ -613,10 +619,14 @@ pub fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin:
     }
 }
 
-/// `v` (0..1) on the 8-bit grid with an exact half rounded down (within float noise).
+/// `v` (0..1) on the 8-bit grid with an exact half rounded down (within float noise: the blend's
+/// rounding error is a few 1e-5 of a level, far under the 5e-4 a near-half colour can sit above one).
 fn half_down_u8(v: f32) -> f32 {
-    ((v * 255.0 - 0.5 - 1e-3).ceil() / 255.0).max(0.0)
+    ((v * 255.0 - 0.5 - HALF_NOISE).ceil() / 255.0).max(0.0)
 }
+
+/// How far above a tie, in 8-bit levels, a blend result still counts as the tie.
+const HALF_NOISE: f32 = 1e-4;
 
 #[cfg(test)]
 mod tests;
