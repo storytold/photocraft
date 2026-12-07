@@ -550,7 +550,8 @@ fn oversized_settings_warn_at_startup_and_preserve_the_file() {
     std::fs::write(&path, b"original").unwrap();
     std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(length).unwrap();
 
-    let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_eframe(move |cc| {
+    // Sample startup at frame spacing so the transient live announcement is still present.
+    let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let options = OpenOptions::new(Location::Dir(settings_dir));
         let services = crate::Services { settings: Some(SettingsStore::<prefs::SavedPrefs>::open_with(options)), ..Default::default() };
