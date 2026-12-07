@@ -48,14 +48,35 @@ pub(crate) fn layer_mode_param(doc: &Document) -> Param {
 
 /// Open the dialog for the active document, with the name the layer would get.
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
+    open_with_origin(app, Value::Null)
+}
+
+/// The Alt-footer markers (with Ctrl held too, [`photocraft_engine::new_layer::FOOTER_CTRL`]) are
+/// per-open captured state, never remembered dialog fields.
+pub(crate) fn from_footer_request(p: &Value) -> bool {
+    use photocraft_engine::new_layer::{FOOTER_CTRL, FOOTER_ORIGIN};
+    p.as_object().is_some_and(|fields| {
+        fields.get(FOOTER_ORIGIN).and_then(Value::as_bool) == Some(true)
+            && fields.iter().all(|(k, v)| (k == FOOTER_ORIGIN || k == FOOTER_CTRL) && v.as_bool() == Some(true))
+    })
+}
+
+/// Opens the dialog for the footer's Alt+click `request` (see [`from_footer_request`]); OK runs
+/// the command with its markers.
+pub(crate) fn open_from_footer(app: &mut PhotocraftApp, request: &Value) -> Result<DialogId, String> {
+    open_with_origin(app, request.clone())
+}
+
+fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, String> {
     let doc = &app.session.active().ok_or("no document open")?.doc;
     let name = doc.next_layer_suggestion();
     let mode_row = layer_mode_param(doc);
-    Ok(params::open_param(app, COMMAND, DialogFields::new(), Value::Null, move |fields: &mut DialogFields| {
+    Ok(params::open_param(app, COMMAND, DialogFields::new(), origin, move |fields: &mut DialogFields| {
         let neutral_modes: Vec<String> =
             BlendMode::LAYER_MODES.into_iter().filter(|m| neutral_color(*m).is_some()).map(|mode| mode.key().to_string()).collect();
         let rows = vec![
-            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())),
+            // Layer names are not limited to the single-line field's default 1024 characters.
+            Param::new("name", tl!("Name:"), ParamKind::text(name.clone())).max_chars(usize::MAX),
             Param::new("clipToPrevious", tl!("Use Previous Layer to Create Clipping Mask"), ParamKind::bool(false)),
             color_param(),
             // Opacity shares the Mode row, as in the reference application.
@@ -69,7 +90,13 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 
 /// OK: makes the layer the values describe.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let result = app.run(COMMAND, params(&result.fields));
+    let mut p = params(&result.fields);
+    if let Value::Object(origin) = params::captured(app, COMMAND) {
+        for (k, v) in origin {
+            p[k] = v;
+        }
+    }
+    let result = app.run(COMMAND, p);
     // PLAN: assumed `dialogs::alerts::report(app, Result<Value, String>)` (dialogs-w21)
     super::alerts::report(app, result);
 }
@@ -141,6 +168,10 @@ pub(crate) mod testing {
 #[cfg(test)]
 #[path = "new_layer_name_trim_tests.rs"]
 mod new_layer_name_trim_tests;
+
+#[cfg(test)]
+#[path = "new_layer_name_length_tests.rs"]
+mod new_layer_name_length_tests;
 
 #[cfg(test)]
 #[path = "new_layer_greyed_modes_tests.rs"]

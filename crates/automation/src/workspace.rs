@@ -1,6 +1,6 @@
 //! Capability-based filesystem policy for untrusted automation paths.
 
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Components, Path, PathBuf, Prefix};
 use std::sync::Arc;
 
@@ -206,7 +206,7 @@ impl AuthorizedWorkspace {
         if exists && root.dir.metadata(&relative).is_ok_and(|m| !m.is_file()) {
             return Err(AutomationError::BadRequest(format!("automation write refused: `{path}` already exists and is not a regular file")));
         }
-        if exists && !written_kind(&leaf) && !holds_image(&root.dir, &relative) {
+        if exists && !written_kind(&leaf) && (opened_kind(&leaf) || !holds_image(&root.dir, &relative)) {
             return Err(AutomationError::BadRequest(format!(
                 "automation write refused: `{path}` already exists and is not an image or document file PhotoCraft writes; save to a new name"
             )));
@@ -270,26 +270,102 @@ impl Drop for TempRemoval<'_> {
     }
 }
 
-/// Whether `name`'s extension is one of the formats PhotoCraft saves or exports. The image codec
-/// registry, not `photocraft_formats`: that one also names text and office files PhotoCraft only
-/// reads (`txt`, `md`, `csv`, `rtf`…), and notes must never be replaced (#14355). A codec counts
-/// only if this build writes it: PCX, XPM, DICOM and HEIF are read-only.
+/// Whether `name`'s extension is one of the formats PhotoCraft saves or exports. Only the
+/// `photocraft_formats` entries with a raster codec count: that registry also names text and office
+/// files PhotoCraft only reads (`txt`, `md`, `csv`, `rtf`…), and notes must never be replaced
+/// (#14355). A codec counts only if this build writes it: PCX, XPM, DICOM and HEIF are read-only.
 fn written_kind(name: &str) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else { return false };
     let ext = ext.to_ascii_lowercase();
-    ["psd", "psb", "ora", "pdf", photocraft_format::EXTENSION].contains(&ext.as_str())
-        || photocraft_codecs::from_extension(&ext).is_some_and(|format| format.caps().write)
+    ["psd", "psb", "ora", "pdf", photocraft_format::EXTENSION].contains(&ext.as_str()) || exported_codec(&ext)
 }
 
-/// Whether the file at `relative` starts like an image PhotoCraft writes (PSD/PSB or a writable
-/// codec's magic). Containers that also hold other things (zip, PDF) are judged by name only.
-fn holds_image(dir: &Dir, relative: &Path) -> bool {
-    let mut head = [0u8; 64];
-    let Ok(mut file) = dir.open(relative) else { return false };
-    let Ok(n) = file.read(&mut head) else { return false };
-    let head = &head[..n];
-    photocraft_io::is_psd(head) || photocraft_codecs::detect(head).is_some_and(|format| format.caps().write)
+/// Whether `name`'s extension names an image format PhotoCraft opens: a codec's or a camera raw's.
+/// A file with such a name that is not a [`written_kind`] is refused whatever its bytes: a camera
+/// raw (`.dng`, `.nef`) starts like a TIFF and is not written.
+fn opened_kind(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else { return false };
+    matches!(photocraft_formats::from_extension(ext), Some(photocraft_formats::Format::Raw)) || photocraft_codecs::from_extension(ext).is_some()
 }
+
+/// Whether export writes files with extension `ext` through an image codec. Export looks the
+/// extension up in `photocraft_formats` and takes that format's raster codec, so a codec the
+/// registry has no entry for is not written even when the codec can encode it.
+fn exported_codec(ext: &str) -> bool {
+    photocraft_formats::from_extension(ext).and_then(photocraft_formats::Format::raster_codec).is_some_and(|format| format.caps().write)
+}
+
+/// Whether the file at `relative` starts like an image PhotoCraft writes (PSD/PSB or a written
+/// codec's magic). Containers that also hold other things (zip, PDF) are judged by name only.
+/// A JPEG-LS file starts like a JPEG and can carry metadata segments ahead of its frame header,
+/// so a file that starts like a JPEG is judged by its frame marker (see [`jpeg_frame_format`]).
+fn holds_image(dir: &Dir, relative: &Path) -> bool {
+    let Ok(file) = dir.open(relative) else { return false };
+    let mut file = BufReader::new(file);
+    let mut head = Vec::new();
+    if (&mut file).take(64).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    if photocraft_io::is_psd(&head) {
+        return true;
+    }
+    let format = match photocraft_codecs::detect(&head) {
+        Some(photocraft_codecs::Format::Jpeg) => jpeg_frame_format(&mut file),
+        format => format,
+    };
+    format.is_some_and(|format| format.extensions().iter().any(|ext| exported_codec(ext)))
+}
+
+/// The format of a file that starts with a JPEG start-of-image marker: JPEG or JPEG-LS, by the
+/// first frame marker after the start of the file. Marker segments ahead of it are skipped by
+/// their length without being read, and stray bytes between segments are skipped as JPEG
+/// decoders skip them. `None` when the frame marker is missing, a scan, the end of the image or
+/// a broken marker comes first, a marker has more than [`MAX_JPEG_PADDING`] stray and fill bytes
+/// ahead of it, or more than [`MAX_JPEG_SEGMENTS`] markers come before it.
+fn jpeg_frame_format(file: &mut BufReader<impl Read + Seek>) -> Option<photocraft_codecs::Format> {
+    file.seek(SeekFrom::Start(2)).ok()?;
+    let mut byte = [0u8; 1];
+    for _ in 0..=MAX_JPEG_SEGMENTS {
+        let mut padding = 0;
+        file.read_exact(&mut byte).ok()?;
+        while byte[0] != 0xFF {
+            padding += 1;
+            if padding > MAX_JPEG_PADDING {
+                return None;
+            }
+            file.read_exact(&mut byte).ok()?;
+        }
+        file.read_exact(&mut byte).ok()?;
+        while byte[0] == 0xFF {
+            padding += 1;
+            if padding > MAX_JPEG_PADDING {
+                return None;
+            }
+            file.read_exact(&mut byte).ok()?;
+        }
+        match byte[0] {
+            0xF7 => return Some(photocraft_codecs::Format::JpegLs),
+            0xC0..=0xCF if !matches!(byte[0], 0xC4 | 0xC8 | 0xCC) => return Some(photocraft_codecs::Format::Jpeg),
+            0x01 | 0xD0..=0xD7 => {}
+            0x00 | 0xD8 | 0xD9 | 0xDA => return None,
+            _ => {
+                let mut length = [0u8; 2];
+                file.read_exact(&mut length).ok()?;
+                let skip = u16::from_be_bytes(length).checked_sub(2)?;
+                file.seek_relative(i64::from(skip)).ok()?;
+            }
+        }
+    }
+    None
+}
+
+/// How many markers [`jpeg_frame_format`] skips before giving up: 4,096 segments of the largest
+/// size cover 256 MiB of metadata.
+const MAX_JPEG_SEGMENTS: usize = 4096;
+
+/// How many stray bytes and `0xFF` fill bytes together [`jpeg_frame_format`] accepts ahead of one
+/// marker.
+const MAX_JPEG_PADDING: usize = 64;
 
 fn read_to_observed_length(reader: &mut impl Read, observed_length: u64) -> Result<Vec<u8>, AutomationError> {
     // Do not reserve from a potentially stale or attacker-controlled metadata length. Read in
@@ -666,6 +742,7 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
     }
     // Contents commands re-check the resolved source in the engine before any disk read.
     // Photoshop's embedded linked-layer blocks count as in-memory sources too.
+    // Stack Mode renders from layers already in the smart object; it never opens a path (#18298).
     let in_memory_smart_command = matches!(
         id,
         "layer.smartObjects.convertToSmartObject"
@@ -674,18 +751,18 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "layer.smartObjects.saveContents"
             | "layer.smartObjects.exportSvg"
             | "layer.smartObjects.updateSvg"
-    );
+    ) || id.starts_with("layer.smartObjects.stackMode.");
     if (id.starts_with("layer.smartObjects.") && !in_memory_smart_command)
         || matches!(
             id,
             "pattern.import"
                 | "pattern.export"
                 | "edit.presets.migratePresets"
-                | "measurementLog.export"
                 | "layer.videoLayers.newVideoLayerFromFile"
                 | "layer.videoLayers.replaceFootage"
                 | "layer.videoLayers.reloadFrame"
         )
+        || (id == "measurementLog.export" && params.get("path").is_some())
         || command_uses_ambient_path(id, params)
         || profile_command_may_read_ambient(id, params)
         || preferences_may_grant_ambient_paths(id, params)
@@ -700,9 +777,10 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
 /// paths. Commands which implicitly resolve those settings are denied even
 /// when their request parameters contain no path. Fresh headless sessions
 /// cannot acquire such settings through the automation interface.
+/// The path-free Measurement Log CSV reply is available only to headless automation.
 pub fn authorize_desktop_engine_command(id: &str, params: &Value) -> Result<(), AutomationError> {
     authorize_engine_command(id, params)?;
-    if id.starts_with("image.mode.") {
+    if id.starts_with("image.mode.") || id == "measurementLog.export" {
         return Err(command_error(id));
     }
     Ok(())
@@ -723,6 +801,7 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
     let keys: &[&str] = match id {
         "image.adjustments.colorLookup" | "layer.newAdjustmentLayer.colorLookup" | "layer.setAdjustment" => &["file"],
         "filter.distort.displace" => &["mapPath"],
+        "filter.lensCorrection" => &["profilePath"],
         "layer.quickExportAsPng"
         | "layer.exportAs"
         | "image.applyDataSet"
@@ -730,6 +809,8 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
         | "layer.smartObjects.convertToLayers"
         | "layer.smartObjects.exportSvg"
         | "layer.smartObjects.updateSvg" => &["path"],
+        // The engine passes a linked smart object's file here before Stack Mode re-renders it (#18298).
+        id if id.starts_with("layer.smartObjects.stackMode.") => &["path"],
         "image.mode.rgb" | "image.mode.grayscale" | "image.mode.cmyk" | "image.mode.lab" => &["profile"],
         "edit.assignProfile" | "edit.convertToProfile" | "edit.profileInfo" | "view.proofSetup" | "view.gamutWarning" => &["profile"],
         // New Document's Color Profile (#321) can name an .icc file.
@@ -741,13 +822,13 @@ fn params_contain_ambient_path(id: &str, params: &Value) -> bool {
         params
             .get(*key)
             .and_then(Value::as_str)
-            .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "path") { !value.is_empty() } else { looks_like_path(value) })
+            .is_some_and(|value| if matches!(*key, "file" | "mapPath" | "profilePath" | "path") { !value.is_empty() } else { looks_like_path(value) })
     })
 }
 
 fn profile_command_may_read_ambient(id: &str, params: &Value) -> bool {
     // Installed profiles scan OS and user directories even without a request path.
-    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.installedProfiles" | "view.proofSetup") {
+    if matches!(id, "color.profileMismatch" | "edit.colorSettings" | "edit.importProfile" | "edit.installedProfiles" | "view.proofSetup") {
         return true;
     }
     // New Document skips exact `working` and `none`; the other working aliases resolve
@@ -797,12 +878,15 @@ fn command_uses_ambient_path(id: &str, params: &Value) -> bool {
         | "plugin.install"
         | "swatches.import"
         | "style.presets.importAsl"
-        | "layer.layerStyle.contours.load" => {
+        | "layer.layerStyle.contours.load"
+        | "curves.presets.load" => {
             // `data` wins over `path` in these commands; any `path` without it reads the filesystem.
             params.get("data").is_none() && params.get("path").is_some()
         }
         // With a `path` the file is written there; without one the bytes come back as `data`.
-        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" => params.get("path").is_some(),
+        "actions.save" | "swatches.export" | "style.presets.exportAsl" | "layer.layerStyle.contours.save" | "curves.presets.save" => {
+            params.get("path").is_some()
+        }
         // Shortcut sets: a .kys read or written by path, or a Summarize page written by path.
         "edit.keyboardShortcuts" => {
             params.get("path").is_some() || ["importKys", "exportKys", "summarize"].iter().any(|k| params.get(*k).and_then(|v| v.get("path")).is_some())
@@ -898,3 +982,7 @@ impl Drop for ExportSequence {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "workspace/stack_mode_allowed_tests.rs"]
+mod stack_mode_allowed_tests;

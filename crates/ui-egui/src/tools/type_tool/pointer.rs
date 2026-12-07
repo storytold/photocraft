@@ -285,7 +285,13 @@ pub(crate) fn create_layer(app: &mut PhotocraftApp, mut p: serde_json::Value, ta
     let n = p.get("text").and_then(serde_json::Value::as_str).unwrap_or("").chars().count();
     let key = session_key(app);
     p["coalesce"] = json!(key);
-    let v = app.run("type.create", p)?;
+    // #17921: `type.create` is refused in Indexed Color, Bitmap and Multichannel documents, but the
+    // tools still edit and show their text on this working layer there; the commit decides what it
+    // becomes. Only this call makes it past the refusal.
+    app.session.type_tool_working_layer = true;
+    let made = app.run("type.create", p);
+    app.session.type_tool_working_layer = false;
+    let v = made?;
     let Some(id) = v.get("layer").and_then(serde_json::Value::as_u64) else {
         return Err("type.create returned no layer".to_string());
     };
