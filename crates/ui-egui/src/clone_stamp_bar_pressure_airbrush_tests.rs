@@ -90,10 +90,12 @@ fn the_toggles_edit_the_clone_stamps_own_brush() {
 
 #[test]
 fn the_healing_brush_bar_keeps_its_members() {
+    // The Healing Brush has its own Pressure for Size since #12106; this PR adds nothing to its bar.
     let h = harness(Tool::Healing);
-    for name in [PRESSURE_OPACITY, AIRBRUSH, PRESSURE_SIZE] {
+    for name in [PRESSURE_OPACITY, AIRBRUSH] {
         assert!(toggle(&h, name).is_none(), "no {name} on the Healing Brush bar");
     }
+    assert!(toggle(&h, PRESSURE_SIZE).is_some(), "the Healing Brush keeps its Pressure for Size (#12106)");
 }
 
 #[test]
