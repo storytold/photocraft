@@ -8,12 +8,32 @@ use photocraft_doc::{Affine, Layer, SampleType, Size};
 
 use super::*;
 
-/// An empty folder of its own, spelt with `/` like command results.
-pub(super) fn tmp(name: &str) -> String {
-    let d = std::env::temp_dir().join(format!("photocraft-pkgenabled-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d.to_string_lossy().replace('\\', "/")
+/// An empty folder of its own, removed when this drops, so a test keeps it in a `let` for as long
+/// as it uses the folder. It reads as the folder's path spelt with `/` like command results (it
+/// derefs to `str` and displays as it).
+pub(super) struct TestDir {
+    path: String,
+    _guard: tempfile::TempDir,
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.path
+    }
+}
+
+impl std::fmt::Display for TestDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.path)
+    }
+}
+
+/// An empty folder of its own; `name` is kept in its name to tell the tests' folders apart.
+pub(super) fn tmp(name: &str) -> TestDir {
+    let guard = tempfile::Builder::new().prefix(&format!("photocraft-pkgenabled-{name}-")).tempdir().unwrap();
+    let path = guard.path().to_string_lossy().replace('\\', "/");
+    TestDir { path, _guard: guard }
 }
 
 /// Writes a 4 x 4 solid PNG at `path` and returns `path`.
