@@ -224,7 +224,7 @@ fn a_cancel_after_the_last_file_or_at_the_commit_point_publishes_nothing() {
 fn a_replaced_pack_left_by_an_interrupted_install_is_put_back() {
     let src = temp("recover-src");
     put(&src, "a.cube", &cube(3));
-    let lib = LutLibrary::new(temp("recover-lib"));
+    let mut lib = LutLibrary::new(temp("recover-lib"));
     go(&lib, &src, Some("My-Pack"), true).unwrap();
     // The install stopped between moving the old pack away and publishing the new one.
     let backup = lib.root().join(".replaced-123-456-My-Pack");
@@ -245,7 +245,10 @@ fn a_replaced_pack_left_by_an_interrupted_install_is_put_back() {
     put(&long_backup, "c.cube", &cube(3));
     lib.recover();
     assert!(lib.root().join(&long).join("c.cube").is_file() && !long_backup.exists());
-    fs::remove_dir_all(lib.root().join(&long)).unwrap();
+    // And it can be used and removed like any other pack.
+    assert!(lib.is_installed(&format!("{long}/c.cube")));
+    lib.remove_pack(&long).unwrap();
+    assert!(!lib.root().join(&long).exists());
 
     // A backup whose pack is installed again is only a leftover, and goes.
     fs::create_dir_all(backup.join("x")).unwrap();

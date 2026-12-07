@@ -290,7 +290,7 @@ impl LutLibrary {
 
     /// Delete the pack `name` (exactly as [`list`](Self::list) returned it).
     pub fn remove_pack(&mut self, name: &str) -> Result<(), String> {
-        if name.is_empty() || clean_component(name) != name || name.starts_with('.') {
+        if !state::is_pack_name(name) {
             return Err(format!("`{name}` is not a pack name"));
         }
         let dir = self.root.join(name);

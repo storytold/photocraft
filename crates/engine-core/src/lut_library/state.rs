@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{LutLibrary, clean_component, is_lut, write_atomic};
+use super::{LutLibrary, is_lut, write_atomic};
 
 const STATE_FILE: &str = ".state.json";
 const MAX_STATE_BYTES: u64 = 1 << 20;
@@ -47,11 +47,23 @@ impl State {
     }
 }
 
+/// Whether `name` can be the name of a pack's directory in the library: one plain path component,
+/// not hidden, that Windows would not read as another name. This is about staying inside the
+/// library, not about what an install names a pack (`clean_component`), so a pack an earlier
+/// build named differently can still be listed, used and removed.
+pub(super) fn is_pack_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    !name.starts_with('.')
+        && !name.ends_with([' ', '.'])
+        && !name.contains(['/', '\\', ':'])
+        && matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(part)), None) if part == name)
+}
+
 impl LutLibrary {
     /// Whether `id` names an installed LUT (`Pack/path.cube`, no way out of the library).
     pub fn is_installed(&self, id: &str) -> bool {
         let Some((pack, file)) = id.split_once('/') else { return false };
-        if pack.is_empty() || clean_component(pack) != pack || pack.starts_with('.') {
+        if !is_pack_name(pack) {
             return false;
         }
         let parts: Vec<&str> = file.split('/').collect();
