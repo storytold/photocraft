@@ -87,6 +87,8 @@ mod line_tool_defaults_tests;
 #[cfg(test)]
 mod magnetic_lasso_alt_segment_cursor_tests;
 #[cfg(test)]
+mod magnetic_lasso_straight_segment_tests;
+#[cfg(test)]
 mod note_import_show_tests;
 #[cfg(test)]
 mod object_selection_gear_tests;

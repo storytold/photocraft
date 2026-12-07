@@ -163,6 +163,17 @@ fn frame_convert_dialog(app: &mut PhotocraftApp, id: &str) -> Result<Value, Stri
     Ok(dialog_reply(dialog))
 }
 
+fn frame_from_layers_dialog(app: &mut PhotocraftApp, id: &str, params: &Value) -> Result<Value, String> {
+    let (name, bounds) = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, params).map_err(|e| e.to_string())?;
+    let mut fixed = params.as_object().cloned().unwrap_or_default();
+    fixed.insert("name".into(), json!(name));
+    fixed.insert("width".into(), json!(bounds.width()));
+    fixed.insert("height".into(), json!(bounds.height()));
+    let dialog =
+        crate::filter_dialog::open_with_spec(app, id, tl!("Add Frame to Layer"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
+    Ok(dialog_reply(dialog))
+}
+
 #[cfg(test)]
 #[path = "invoke/frame_dialog_range_tests.rs"]
 mod frame_dialog_range_tests;
@@ -178,6 +189,11 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     if id == "layer.frame.convert" && params.as_object().is_none_or(|o| o.is_empty()) {
         return Some(frame_convert_dialog(app, id));
+    }
+    // Row menus may name a layer. Confirmed fields and explicit automation/replay continue to
+    // the engine; only the UI's empty or layer-only request asks for the dialog first.
+    if id == "layer.new.frameFromLayers" && (params.is_null() || params.as_object().is_some_and(|p| p.keys().all(|key| key == "layer"))) {
+        return Some(frame_from_layers_dialog(app, id, params));
     }
     if id == crate::panels::QUICK_MASK {
         return Some(crate::panels::run_quick_mask(app, params.clone()));
