@@ -99,6 +99,7 @@ fn aliased_background_eraser_keeps_the_threshold_and_mixed_strokes_intact() {
             let mut expected = input.clone();
             expected.brush.opacity = 1.0;
             expected.brush.erase = false;
+            expected.brush.pencil_pressure_floor_disabled = true;
             assert_eq!(crate::bg_erase::background_eraser_stroke(&input), expected);
         }
         // A single accepted point retains the entire stroke, including its lighter samples.
@@ -109,6 +110,50 @@ fn aliased_background_eraser_keeps_the_threshold_and_mixed_strokes_intact() {
         let mut expected = input.clone();
         expected.brush.opacity = 1.0;
         expected.brush.erase = false;
+        expected.brush.pencil_pressure_floor_disabled = true;
         assert_eq!(crate::bg_erase::background_eraser_stroke(&input), expected);
     }
+}
+
+#[test]
+fn retained_mixed_pressure_eraser_keeps_the_light_dabs_unfloored() {
+    for preset in [false, true] {
+        for format in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+            let mut input = stroke(0.01);
+            input.brush.aliased = true;
+            if preset {
+                input.brush.pressure_size = false;
+                input.brush.shape_dynamics.enabled = true;
+                input.brush.shape_dynamics.size = crate::Dynamic { control: crate::Control::PenPressure, ..Default::default() };
+            }
+            input.points =
+                vec![StrokePoint::new(5.0, Y, 0.01), StrokePoint::new(35.0, Y, 0.01), StrokePoint::new(65.0, Y, 0.5), StrokePoint::new(95.0, Y, 0.5)];
+            let mut surface = Surface::new(format);
+            surface.fill_rect(Rect::new(0, 0, 110, 40), &from_rgba(&format, GREEN));
+            let mut selection = Surface::new(PixelFormat::GRAY8);
+            selection.fill_rect(Rect::new(0, 0, 110, 40), &[1.0]);
+            selection.fill_rect(Rect::new(100, 0, 110, 40), &[0.0]);
+            let delta = apply_background_eraser(&mut surface, &input, &settings(), Some(&selection)).unwrap();
+            assert!(!delta.is_empty(), "one accepted pressure keeps the stroke");
+            let erased_width = |x| (0..40).filter(|&y| surface.rgba(x, y)[3] < 1.0).count();
+            assert_eq!(erased_width(20), 1, "light section: preset={preset}, {format:?}");
+            assert!((18..=22).contains(&erased_width(80)), "accepted section: preset={preset}, {format:?}");
+            assert_eq!(surface.rgba(100, Y as i32)[3], 1.0, "selection still protects pixels within the accepted section's footprint");
+            assert_eq!(input.brush.opacity, 1.0);
+            assert!(!input.brush.pencil_pressure_floor_disabled, "preparation must not change the source brush");
+        }
+    }
+}
+
+#[test]
+fn background_eraser_floor_policy_is_transient_not_a_brush_setting() {
+    let input = stroke(0.5);
+    assert!(!input.brush.pencil_pressure_floor_disabled);
+    let prepared = crate::bg_erase::background_eraser_stroke(&input);
+    assert!(prepared.brush.pencil_pressure_floor_disabled);
+    let saved = serde_json::to_value(&prepared.brush).unwrap();
+    assert_eq!(saved, serde_json::to_value(&input.brush).unwrap());
+    let restored: BrushSettings = serde_json::from_value(saved).unwrap();
+    assert!(!restored.pencil_pressure_floor_disabled);
+    assert_eq!(restored, input.brush, "loading a preset keeps normal Pencil behavior");
 }

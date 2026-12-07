@@ -121,6 +121,9 @@ pub fn background_eraser_stroke(stroke: &Stroke) -> Stroke {
     let mut stroke = stroke.clone();
     stroke.brush.opacity = 1.0;
     stroke.brush.erase = false;
+    // Retained mixed-pressure strokes also contain light dabs: only painted Pencil ink gets
+    // the minimum footprint. Carry this transient policy through both commit and live runners.
+    stroke.brush.pencil_pressure_floor_disabled = true;
     // The reference leaves the layer untouched at the lightest pen pressure (#18060): when every
     // point's tip is narrower than half a pixel the stroke paints nothing. The floor that keeps a
     // painted dab half a pixel wide would otherwise erase a 1 px line. A stroke whose pressure

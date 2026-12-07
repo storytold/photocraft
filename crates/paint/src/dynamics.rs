@@ -673,7 +673,13 @@ pub fn base_diameter(b: &BrushSettings, s: &StepInput) -> f32 {
     let diameter = unfloored_base_diameter(b, s);
     let sd = &b.shape_dynamics;
     let pressure_controlled = b.pressure_size || (sd.enabled && sd.size.control == Control::PenPressure);
-    if pressure_controlled && b.aliased && !b.square && b.hardness >= 1.0 && matches!(&*b.tip, crate::brush::TipShape::Round) {
+    if !b.pencil_pressure_floor_disabled
+        && pressure_controlled
+        && b.aliased
+        && !b.square
+        && b.hardness >= 1.0
+        && matches!(&*b.tip, crate::brush::TipShape::Round)
+    {
         // Light Pencil pressure keeps an opaque footprint instead of collapsing to one pixel.
         // Small tips retain a smaller floor: a 3 px Pencil reaches 2 px, and a 1 px Pencil stays 1 px.
         diameter.max((b.size * 0.5).ceil().min(3.0).min(b.size))
