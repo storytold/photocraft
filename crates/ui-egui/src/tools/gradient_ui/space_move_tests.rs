@@ -6,7 +6,7 @@ use egui::{Modifiers, ViewportId};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::canvas::testing::{frame, move_to, press, release, view};
+use crate::canvas::testing::{frame, key, move_to, press, release, view};
 use crate::state::Tool;
 
 fn app(classic: bool) -> Box<PhotocraftApp> {
@@ -67,10 +67,18 @@ fn live_gradient_resizes_from_the_moved_start_after_space_is_released() {
 #[test]
 fn space_held_before_the_first_move_translates_only_after_that_move() {
     let mut app = app(false);
+    let view = &mut app.ui.views[0];
+    view.zoom = 1.0;
+    view.center = [100.0, 150.0];
+    view.clear_pending();
     let mods = Modifiers::NONE;
     press(&mut app, [60.0, 100.0], mods);
     space(&mut app, true);
+    move_to(&mut app, [63.0, 100.0], mods);
+    assert!(!app.canvas_tools.gradient.started);
+    assert_eq!(app.canvas_tools.gradient.to, [60.0, 100.0]);
     move_to(&mut app, [70.0, 100.0], mods);
+    assert!(app.canvas_tools.gradient.started);
     assert_eq!(app.canvas_tools.gradient.from, Some([60.0, 100.0]));
     move_to(&mut app, [120.0, 150.0], mods);
     release(&mut app, [140.0, 170.0], mods);
@@ -95,6 +103,26 @@ fn live_redraw_translates_and_commits_the_same_layer_with_space_down() {
     space(&mut app, false);
     assert_eq!(app.session.active().unwrap().active_layer, Some(layer));
     assert_geometry(&mut app, [150.0, 170.0], [270.0, 170.0]);
+    assert_eq!(steps(&app), before + 1);
+}
+
+#[test]
+fn escape_after_space_translation_keeps_the_first_new_fill_geometry() {
+    let mut app = app(false);
+    let before = steps(&app);
+    let mods = Modifiers::NONE;
+    press(&mut app, [50.0, 130.0], mods);
+    move_to(&mut app, [170.0, 130.0], mods);
+    space(&mut app, true);
+    move_to(&mut app, [290.0, 130.0], mods);
+    assert_eq!(app.canvas_tools.gradient.from, Some([170.0, 130.0]));
+    assert_eq!(app.canvas_tools.gradient.to, [290.0, 130.0]);
+    space(&mut app, false);
+    key(&mut app, egui::Key::Escape, mods);
+    assert_geometry(&mut app, [50.0, 130.0], [170.0, 130.0]);
+    move_to(&mut app, [320.0, 170.0], mods);
+    release(&mut app, [320.0, 170.0], mods);
+    assert_geometry(&mut app, [50.0, 130.0], [170.0, 130.0]);
     assert_eq!(steps(&app), before + 1);
 }
 

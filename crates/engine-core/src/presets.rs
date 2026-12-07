@@ -176,23 +176,66 @@ struct Persisted {
     curves_preset: Option<Value>,
 }
 
+/// The libraries a new session starts with, built once: [`PresetState::to_saved_json`] compares
+/// against them.
+struct BuiltinLibraries {
+    gradients: Vec<Group<gradients::GradientPreset>>,
+    styles: Vec<Group<styles::StylePreset>>,
+    shapes: Vec<Group<shapes::ShapePreset>>,
+    pattern_groups: Vec<Group<String>>,
+    tool_presets: Vec<tools::ToolPreset>,
+    swatches: Vec<swatches::SwatchGroup>,
+}
+
+fn builtin_libraries() -> &'static BuiltinLibraries {
+    static BUILTIN: std::sync::LazyLock<BuiltinLibraries> = std::sync::LazyLock::new(|| {
+        let d = PresetState::default();
+        BuiltinLibraries {
+            gradients: d.gradients,
+            styles: d.styles,
+            shapes: d.shapes,
+            pattern_groups: d.pattern_groups,
+            tool_presets: d.tool_presets,
+            swatches: d.swatches,
+        }
+    });
+    &BUILTIN
+}
+
 impl PresetState {
-    /// JSON saved with the preferences (`"presets"` key).
+    /// JSON of every preset set (`"presets"` key of `prefs.get`; copying presets between sessions).
     pub fn to_json(&self, s: &Session) -> Value {
+        self.persisted(s, false)
+    }
+
+    /// [`Self::to_json`] for the settings file: a library equal to the set a new session starts
+    /// with is left out, and [`PresetsExt::load_saved_presets_json`] gives that set for it (#20819).
+    /// The built-in shapes, gradients and styles alone were about 97 KB of a fresh `config.toml`,
+    /// which every launch reads twice.
+    pub fn to_saved_json(&self, s: &Session) -> Value {
+        self.persisted(s, true)
+    }
+
+    fn persisted(&self, s: &Session, leave_out_builtin: bool) -> Value {
+        let builtin = leave_out_builtin.then(builtin_libraries);
+        // A library to write: always, or (for the settings file) when it isn't the built-in set.
+        fn keep<T: PartialEq + Clone>(set: &T, builtin: Option<&T>) -> Option<T> {
+            (builtin != Some(set)).then(|| set.clone())
+        }
         let p = Persisted {
-            gradients: Some(self.gradients.clone()),
+            gradients: keep(&self.gradients, builtin.map(|b| &b.gradients)),
             gradient: Some(self.gradient.clone()),
-            styles: Some(self.styles.clone()),
-            shapes: Some(self.shapes.clone()),
-            pattern_groups: Some(self.pattern_groups.clone()),
+            styles: keep(&self.styles, builtin.map(|b| &b.styles)),
+            shapes: keep(&self.shapes, builtin.map(|b| &b.shapes)),
+            pattern_groups: keep(&self.pattern_groups, builtin.map(|b| &b.pattern_groups)),
             pattern: self.pattern.clone(),
-            tool_presets: Some(json!(self.tool_presets)),
+            tool_presets: keep(&self.tool_presets, builtin.map(|b| &b.tool_presets)).map(|t| json!(t)),
             documents: Some(json!(self.documents)),
             recent_documents: Some(json!(self.recent_documents)),
             export_presets: Some(json!(self.export_presets)),
             custom_shapes: Some(s.edit_state.custom_shapes.clone()),
             layer_defaults: Some(self.layer_defaults.clone()),
-            swatches: Some(self.swatches.clone()),
+            swatches: keep(&self.swatches, builtin.map(|b| &b.swatches)),
             contours: Some(crate::contour_lib_cmds::to_json(&self.contours)),
             curves_presets: Some(curves::to_json(&self.curves_presets)),
             curves_preset: self.curves_preset.clone().map(Value::String),
@@ -213,6 +256,10 @@ pub trait PresetsExt {
     /// shell writes back only the keys that changed, so one damaged set would otherwise discard
     /// every other set, saved document presets included, at each launch (#5602).
     fn load_presets_json(&mut self, v: Value);
+    /// Restore the presets of the settings file, written by [`PresetState::to_saved_json`]:
+    /// [`Self::load_presets_json`], except that a library the file leaves out is the built-in set,
+    /// whatever the session held (another instance reset it, say).
+    fn load_saved_presets_json(&mut self, v: Value);
 }
 
 impl PresetsExt for Session {
@@ -221,6 +268,19 @@ impl PresetsExt for Session {
     }
     fn presets_mut(&mut self) -> &mut Tracked<PresetState> {
         self.slot_or_default_mut::<Tracked<PresetState>>()
+    }
+    fn load_saved_presets_json(&mut self, v: Value) {
+        let b = builtin_libraries();
+        let st = &mut **self.presets_mut();
+        st.gradients = b.gradients.clone();
+        st.styles = b.styles.clone();
+        st.shapes = b.shapes.clone();
+        st.pattern_groups = b.pattern_groups.clone();
+        st.tool_presets = b.tool_presets.clone();
+        st.swatches = b.swatches.clone();
+        // The file can't hold the null that selects the Default curve: no key selects it here.
+        st.curves_preset = None;
+        self.load_presets_json(v);
     }
     fn load_presets_json(&mut self, v: Value) {
         let Value::Object(mut m) = v else { return };
