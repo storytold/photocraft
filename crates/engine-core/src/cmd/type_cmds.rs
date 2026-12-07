@@ -1036,6 +1036,17 @@ pub fn commits_as_selection(mode: ColorMode, t: &TextLayer) -> bool {
     measured && matches!(mode, ColorMode::Indexed | ColorMode::Bitmap)
 }
 
+/// Whether committing the Type-tool text on working layer `layer` leaves no type layer in a
+/// Multichannel document (#17919): the glyphs are printed as 100 % ink, anti-aliased, into every
+/// active ink channel and their outline is selected. Only the measured case qualifies: horizontal
+/// point text in an 8-bit document whose channels [`crate::multichannel_cmds::active_inks`] can
+/// name. Paragraph and vertical text, 16-bit documents and other targets keep their type layer.
+/// The Type tool then runs `type.createSelection` with `removeLayer` and `fillInks`.
+pub fn commits_as_ink_fill(st: &crate::DocState, layer: LayerId) -> bool {
+    let Some(LayerContent::Text(t)) = st.doc.layer(layer).map(|l| &l.content) else { return false };
+    matches!(t.shape, TextShape::Point) && t.orientation == Orientation::Horizontal && crate::multichannel_cmds::active_inks(st, Some(layer)).is_some()
+}
+
 /// Name the step the Type tool's commit made in such a document (#12041). The commit runs the Type
 /// Mask tools' `type.createSelection` with `removeLayer` - the same conversion, coalesced into the
 /// one step of the typing session - and that command names the step "Type Mask", while Photoshop's

@@ -448,7 +448,7 @@ fn agent_right_click_with_the_zoom_tool_opens_and_runs_the_view_menu() {
     let inspected = call(&mut app, &ctx, "ui.inspect", json!({}));
     let entries = inspected.pointer("/result/canvasToolMenu/entries").and_then(Value::as_array).unwrap();
     let ids: Vec<_> = entries.iter().filter_map(|row| row.get("id").and_then(Value::as_str)).collect();
-    assert_eq!(ids, ["view.fitOnScreen", "view.fillScreen", "view.actualPixels", "view.twoHundredPercent", "view.printSize", "view.zoomIn", "view.zoomOut"]);
+    assert_eq!(ids, ["view.fitOnScreen", "view.actualPixels", "view.twoHundredPercent", "view.printSize", "view.zoomIn", "view.zoomOut"]);
     assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id":"select.all"}))["ok"], false);
     assert_eq!(call(&mut app, &ctx, "ui.context.choose", json!({"id":"view.twoHundredPercent"}))["ok"], true);
     // The canvas runs the view command the row asked of it in its next frame.
@@ -2349,6 +2349,27 @@ fn shift_right_menu_choose_rejects_bad_choices_and_sets_the_tool() {
     // Magic Eraser has no menu.
     shift_right(&mut app, "magicEraser");
     assert!(inspect(&app, &ctx)["brushModeMenu"].is_null());
+}
+
+/// #13165: `ui.window.open` names a document, which would become the active one under an open modal dialog.
+/// It is refused with an error, and neither the active document nor the windows change.
+#[test]
+fn window_open_is_refused_while_a_modal_dialog_is_open() {
+    use craft::ui::dialog::{PromptKind, StandardPrompt};
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    app.run("file.new", json!({"width": 48, "height": 48, "background": "white"})).unwrap();
+    let active = app.session.active_index();
+    let other = if active == Some(0) { 1 } else { 0 };
+    app.framework.dialogs.open(StandardPrompt::new(PromptKind::TrashMask));
+    let windows = app.ui.windows.len();
+    let reply = call(&mut app, &ctx, "ui.window.open", json!({"document": other}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains("modal dialog")), "{reply}");
+    assert_eq!(app.session.active_index(), active, "the refused open leaves the active document");
+    assert_eq!(app.ui.windows.len(), windows);
+    assert!(app.dialog_open(), "the dialog stays open");
 }
 
 #[test]
