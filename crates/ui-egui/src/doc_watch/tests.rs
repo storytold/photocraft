@@ -245,3 +245,68 @@ fn a_document_automation_opened_asks_and_ignores_the_same_bytes() {
     testing::confirm(&mut app, id).unwrap();
     assert_eq!(width(&app), 40, "Reload reads through the authority");
 }
+
+// After PhotoCraft saves a document automation opened, the saved bytes are what the same bytes
+// again are compared with (here the save's bookkeeping is run as a save runs it).
+#[test]
+fn the_same_bytes_after_a_save_of_a_document_automation_opened_are_not_a_change() {
+    let (mut app, _dir, file, authority) = automation_app();
+    let doc = app.session.active().unwrap().doc.id;
+    *authority.borrow_mut() = Ok(png(24, 12));
+    write_elsewhere(&file, &png(24, 12));
+    app.remember_stamp(doc, &file);
+    app.automation_document_saved(doc);
+    let revision = app.session.active().unwrap().revision;
+    write_elsewhere(&file, &png(24, 12));
+    frames(&mut app);
+    assert_eq!(app.session.active().unwrap().revision, revision, "no reload");
+    assert_eq!(width(&app), 16);
+}
+
+// Saved to another file, a document automation opened is not read through the path it was
+// opened by any more: that path names the old file, and the authority has none for the new one.
+#[test]
+fn a_document_automation_opened_and_saved_elsewhere_is_not_reloaded_from_its_old_file() {
+    let (mut app, dir, _file, authority) = automation_app();
+    let doc = app.session.active().unwrap().doc.id;
+    let other = dir.path().join("other.png").to_string_lossy().into_owned();
+    std::fs::write(&other, png(16, 12)).unwrap();
+    app.session.active_mut().unwrap().path = Some(other.clone());
+    app.remember_stamp(doc, &other);
+    app.automation_document_saved(doc);
+    frames(&mut app);
+    *authority.borrow_mut() = Ok(png(40, 12));
+    write_elsewhere(&other, &png(80, 12));
+    frames(&mut app);
+    assert_eq!(width(&app), 16, "neither the old file's bytes nor the new file's are read");
+    assert!(app.doc_watch.files.is_empty(), "{:?}", app.doc_watch.files);
+}
+
+// A path the agent gave in full is treated the same: the open hands no version of the file to
+// `FileWatch`, which would take a digest of it from the path.
+#[test]
+fn a_full_path_automation_asked_for_gets_no_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("art.png").to_string_lossy().into_owned();
+    std::fs::write(&file, png(16, 12)).unwrap();
+    let save_path = file.clone();
+    let services = Services {
+        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+            photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+        })),
+        automation_read: Some(Box::new(move |_: &str| {
+            Ok(crate::AutomationReadResult { name: "art.png".into(), bytes: png(16, 12), save_path: Some(save_path.clone()) })
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.doc_watch.inline();
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::control::ControlRequest::new("app.open", json!({"path": file}));
+    assert!(matches!(crate::control::handle(&mut app, &ctx, &request), crate::control::Reply::Done(_)), "app.open answers at once");
+    // `FileWatch` takes a digest of each version it is told of, and a file whose version it was
+    // told of differs once it is written again. This one doesn't: it was told of none.
+    let id = app.session.active().unwrap().doc.id.0;
+    write_elsewhere(&file, &png(40, 12));
+    assert!(!app.doc_watch.watch.disk_differs(&id, std::path::Path::new(&file), None), "no version, so no digest, of a file automation opened");
+}

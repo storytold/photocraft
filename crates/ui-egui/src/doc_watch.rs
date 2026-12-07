@@ -21,7 +21,9 @@
 //!   only ever read through that authority again: the watcher looks at the file's size and
 //!   times alone, takes no digest of it, and a new version is read by asking the authority for
 //!   the path the agent asked for. A file the authority refuses (it now leads outside those
-//!   folders, or the agent link is off) is not read, and the status bar says why.
+//!   folders, or the agent link is off) is not read, and the status bar says why. Once such a
+//!   document is saved to another file (Save As), no path of the authority's is known for that
+//!   file, so it is no longer watched.
 //! - **A path that is not a full one** is not watched: relative to an automation root, it
 //!   names no file of the desktop's.
 //!
@@ -60,13 +62,20 @@ pub(crate) struct DocWatch {
     ask: HashMap<u64, Changed<u64>>,
     /// The documents automation opened: their files are read only through its read authority.
     automation: HashMap<u64, Automation>,
+    /// `app.open` is opening a document: the version the open records is not handed to
+    /// [`FileWatch`], which would take a digest of the file from its path.
+    opening_for_automation: bool,
 }
 
 /// A document automation opened.
 struct Automation {
     /// The path the agent asked `app.open` for, which the read authority reads again.
     asked: String,
-    /// The hash of the bytes the document was last read from; `None` once PhotoCraft saved it.
+    /// The document's own file then, which `asked` names to the authority. A document saved to
+    /// another file since is not that file any more.
+    path: String,
+    /// The hash of the bytes the document was last read from or saved as; `None` when the file
+    /// couldn't be read through the authority after a save.
     loaded: Option<u64>,
     /// The version of its file PhotoCraft last wrote: found again, it is not a change.
     own: Option<FileStamp>,
@@ -96,14 +105,23 @@ impl Default for DocWatch {
             checking: HashMap::new(),
             ask: HashMap::new(),
             automation: HashMap::new(),
+            opening_for_automation: false,
         }
     }
 }
 
 impl DocWatch {
-    /// Automation opened `doc` from `bytes`, which its read authority read for the path `asked`.
-    pub(crate) fn opened_by_automation(&mut self, doc: DocId, asked: &str, bytes: &[u8]) {
-        self.automation.insert(doc.0, Automation { asked: asked.to_owned(), loaded: Some(hash(bytes)), own: None });
+    /// `app.open` starts (`true`) or ends opening a document. While it does, the version the
+    /// open records ([`Self::known_now`]) is kept from [`FileWatch`]: the document is not yet
+    /// known to be automation's, and a path the agent gave in full would have its digest taken.
+    pub(crate) fn opening_for_automation(&mut self, opening: bool) {
+        self.opening_for_automation = opening;
+    }
+
+    /// Automation opened `doc`, whose own file is `path`, from `bytes`, which its read authority
+    /// read for the path `asked`.
+    pub(crate) fn opened_by_automation(&mut self, doc: DocId, asked: &str, path: &str, bytes: &[u8]) {
+        self.automation.insert(doc.0, Automation { asked: asked.to_owned(), path: path.to_owned(), loaded: Some(hash(bytes)), own: None });
     }
 
     /// PhotoCraft just read or wrote `doc`'s file at `path`: that version is not a change. A
@@ -112,11 +130,11 @@ impl DocWatch {
     pub(crate) fn known_now(&mut self, doc: DocId, path: &str) {
         self.checking.remove(&doc.0);
         self.ask.remove(&doc.0);
-        if !Path::new(path).is_absolute() {
+        if !Path::new(path).is_absolute() || self.opening_for_automation {
             return;
         }
         if let Some(automation) = self.automation.get_mut(&doc.0) {
-            (automation.own, automation.loaded) = (FileStamp::at(Path::new(path)), None);
+            automation.own = FileStamp::at(Path::new(path));
             return;
         }
         self.watch.known_now(doc.0, Path::new(path));
@@ -157,8 +175,16 @@ impl PhotocraftApp {
         let open: Vec<u64> = self.session.documents().iter().map(|d| d.doc.id.0).collect();
         self.doc_watch.automation.retain(|id, _| open.contains(id));
         // A full path only: one relative to an automation read root names no file of the desktop's.
-        let listed: Vec<(u64, String)> =
-            self.session.documents().iter().filter_map(|d| Some((d.doc.id.0, d.path.clone()?))).filter(|(_, path)| Path::new(path).is_absolute()).collect();
+        // And not a document automation opened that was since saved to another file: the read
+        // authority has no path for that file.
+        let automation = &self.doc_watch.automation;
+        let listed: Vec<(u64, String)> = self
+            .session
+            .documents()
+            .iter()
+            .filter_map(|d| Some((d.doc.id.0, d.path.clone()?)))
+            .filter(|(id, path)| Path::new(path).is_absolute() && automation.get(id).is_none_or(|a| a.path == *path))
+            .collect();
         let mut relist = listed != self.doc_watch.listed;
         if relist {
             let open = |id: &u64| listed.iter().any(|(doc, _)| doc == id);
@@ -250,12 +276,7 @@ impl PhotocraftApp {
     /// the path the agent opened it by. `None`, with the reason in the status bar, when the
     /// authority is off or refuses the file.
     fn read_through_automation(&mut self, change: &Changed<u64>) -> Option<Vec<u8>> {
-        let asked = self.doc_watch.automation.get(&change.key)?.asked.clone();
-        let read = match self.services.automation_read.as_mut() {
-            Some(read) => read(&asked).map(|file| file.bytes),
-            None => Err("automation read authority is not configured".into()),
-        };
-        match read {
+        match self.automation_bytes(change.key) {
             Ok(bytes) => Some(bytes),
             Err(e) => {
                 let name = crate::file_open::display_name(&change.path.to_string_lossy());
@@ -263,6 +284,35 @@ impl PhotocraftApp {
                 self.ui.status_error = true;
                 None
             }
+        }
+    }
+
+    /// The bytes of the file of document `id`, which automation opened, as its read authority
+    /// reads them now for the path the agent opened it by. Not for a document saved to another
+    /// file since.
+    fn automation_bytes(&mut self, id: u64) -> Result<Vec<u8>, String> {
+        let automation = self.doc_watch.automation.get(&id).ok_or("not a document automation opened")?;
+        let moved = !self.session.documents().iter().any(|d| d.doc.id.0 == id && d.path.as_deref() == Some(automation.path.as_str()));
+        if moved {
+            return Err("the document was saved to another file".into());
+        }
+        let asked = automation.asked.clone();
+        match self.services.automation_read.as_mut() {
+            Some(read) => read(&asked).map(|file| file.bytes),
+            None => Err("automation read authority is not configured".into()),
+        }
+    }
+
+    /// PhotoCraft saved `doc` to its own file. For a document automation opened, the saved
+    /// bytes are what the same bytes again are compared with: they are read back through the
+    /// read authority (the save's own bytes don't come this way).
+    pub(crate) fn automation_document_saved(&mut self, doc: DocId) {
+        if !self.doc_watch.automation.contains_key(&doc.0) {
+            return;
+        }
+        let loaded = self.automation_bytes(doc.0).ok().map(|bytes| hash(&bytes));
+        if let Some(automation) = self.doc_watch.automation.get_mut(&doc.0) {
+            automation.loaded = loaded;
         }
     }
 
