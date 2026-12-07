@@ -275,8 +275,13 @@ fn hide(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Rename Path or Save Path gave the path `from` ("work" for the Work Path) the name `to`: the
-/// symmetry taken from it, on or remembered for Last Used Symmetry, follows it.
+/// symmetry taken from it, on or remembered for Last Used Symmetry, follows it. `"layer"` names
+/// the active layer's path, not a saved path of that name, so a rename from or to it leaves the
+/// symmetry's source alone.
 pub(crate) fn path_renamed(st: &mut DocState, from: &str, to: &str) {
+    if from == "layer" || to == "layer" {
+        return;
+    }
     for symmetry in [st.symmetry.as_mut(), st.last_symmetry.as_mut()].into_iter().flatten() {
         if let PaintingSymmetry::Path(axis) = symmetry
             && axis.source == from

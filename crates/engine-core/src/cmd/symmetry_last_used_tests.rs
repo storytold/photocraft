@@ -131,3 +131,20 @@ fn the_remembered_path_symmetry_follows_rename_path_and_save_path() {
     s.execute("path.delete", json!({"name": "Saved"})).unwrap();
     assert!(!s.is_enabled(LAST_USED), "grey once the saved path is deleted");
 }
+
+#[test]
+fn renaming_a_saved_path_from_or_to_layer_leaves_the_layer_symmetry_alone() {
+    let mut s = session();
+    s.execute("shape.create", json!({"kind": "rect", "rect": [100, 50, 120, 80], "fill": "#ff0000"})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "layer"})).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    s.execute("path.set", json!({"name": "layer", "path": {"subpaths": [{"knots": [[10, 10], [10, 200]]}]}})).unwrap();
+    s.execute("path.rename", json!({"name": "layer", "to": "Other"})).unwrap();
+    s.execute(LAST_USED, json!({})).unwrap();
+    assert_eq!(symmetry(&s).as_ref().and_then(PaintingSymmetry::path_source), Some("layer"), "still the active layer's path");
+
+    s.execute("path.set", json!({"name": "Axis", "path": {"subpaths": [{"knots": [[10, 10], [10, 200]]}]}})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "Axis"})).unwrap();
+    s.execute("path.rename", json!({"name": "Axis", "to": "layer"})).unwrap();
+    assert_eq!(symmetry(&s).as_ref().and_then(PaintingSymmetry::path_source), Some("Axis"), "not turned into the layer sentinel");
+}
