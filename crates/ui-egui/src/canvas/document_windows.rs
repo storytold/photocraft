@@ -162,6 +162,14 @@ pub(crate) fn records_zoom(settled: bool, start: &View, after: &View) -> bool {
     settled || sizes_to_window(start) || sizes_to_window(after)
 }
 
+/// Whether a pass of a floating window can wrap it: there are no OS windows (nothing to size), or the
+/// OS has reported the window's geometry. A window the OS reopens, as every floating one is when Standard
+/// Screen Mode returns from a full-screen mode, reports it only a pass or two later; until then its zoom
+/// change stays pending, so the zoom set in full screen still fits the window (#18198).
+pub(crate) fn reported(viewports_available: bool, has_geometry: bool) -> bool {
+    !viewports_available || has_geometry
+}
+
 /// Whether the camera the canvas drew this pass is the zoom its view asks for: an animated zoom draws
 /// the eases in between, and a floating window fits the zoom the canvas comes to rest at (#18194).
 pub(crate) fn settled(drawn_zoom: f64, pixels_per_point: f32, view_zoom: f32) -> bool {
@@ -550,6 +558,10 @@ pub fn extra_windows(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
                 // yet to be shown does, keeps the change pending for the pass that draws it (#18194). So does
                 // an ease still running: the wrap waits for the zoom it lands on, unless it eases a Fit or
                 // Fill, whose consumed request no later pass can see.
+                // A window the OS has not reported yet could not wrap: its change stays pending too (#18198).
+                let os = WindowHost::of(ui.ctx());
+                let has_geometry = os.facts(ui.ctx().viewport_id()).is_some_and(|facts| facts.outer.is_some() && facts.scale.is_some());
+                let settled = settled && reported(os.viewports_available(), has_geometry);
                 if records_zoom(settled, &start, &after) {
                     ui.ctx().data_mut(|d| d.insert_temp(zoom_key, (document, after.zoom)));
                 }
@@ -983,6 +995,10 @@ pub(super) fn document_window_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui,
 #[cfg(test)]
 #[path = "../zoom_fit_fill_floating_window_tests.rs"]
 mod zoom_fit_fill_floating_window_tests;
+
+#[cfg(test)]
+#[path = "../screen_mode_return_resize_window_tests.rs"]
+mod screen_mode_return_resize_window_tests;
 
 #[cfg(test)]
 #[path = "../zoom_ctrl_alt_inverts_resize_tests.rs"]
