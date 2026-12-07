@@ -222,7 +222,7 @@ fn a_file_dropped_while_splash_is_shown_opens_once_when_workspace_appears() {
     let mut h = harness(0);
     let now = h.ctx.input(|i| i.time);
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = now - crate::splash::SPLASH_APPEAR_DELAY - 0.1;
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
     h.run_steps(2);
@@ -242,5 +242,29 @@ fn a_file_dropped_while_splash_is_shown_opens_once_when_workspace_appears() {
 
     h.run_steps(3);
     assert_eq!(doc_names(&h), vec!["photo.png".to_string()], "dropped file must not open more than once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_dropped_while_splash_is_shown_over_a_document_opens_instead_of_placing() {
+    let (dir, file) = png_file("splash-over-doc");
+    let mut h = harness(1);
+    let canvas = h.state().drop_canvas_rect.expect("the canvas is shown");
+    let layers = h.state().session.active().unwrap().doc.layers.len();
+    let now = h.ctx.input(|i| i.time);
+    let mut splash = crate::splash::SplashState::new();
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
+    h.state_mut().splash = Some(splash);
+    h.state_mut().system_ready_override = Some(false);
+    h.run_steps(2);
+
+    drop_at(&mut h, &file, canvas.center());
+    assert!(doc_names(&h) == vec!["doc-1.png".to_string()], "dropped file waits until the workspace appears");
+
+    h.state_mut().system_ready_override = Some(true);
+    h.run_steps(4);
+    assert!(h.state().splash.is_none(), "splash must dismiss once system is ready");
+    assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "photo.png".to_string()], "splash drop opens as a document instead of placing onto the canvas");
+    assert_eq!(h.state().session.documents()[0].doc.layers.len(), layers, "existing document must not receive a placed layer");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -355,7 +355,7 @@ impl PhotocraftApp {
                 if !app.pending_splash_drops.is_empty() {
                     let ctx = ui.ctx().clone();
                     for files in std::mem::take(&mut app.pending_splash_drops) {
-                        canvas::open_window_drop(app, &ctx, files);
+                        app.open_dropped(&ctx, files.files, crate::file_open::DropTo::Window);
                     }
                 }
                 notices::show(app, ui);

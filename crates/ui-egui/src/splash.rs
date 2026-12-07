@@ -21,8 +21,8 @@ pub const SPLASH_SAFETY_TIMEOUT: f64 = 5.0;
 /// State for managing the startup splash screen overlay and display timing.
 #[derive(Clone, Debug)]
 pub struct SplashState {
-    /// Start time of the splash display in seconds (from egui `time`).
-    pub start_time: f64,
+    /// Start time of the splash display in seconds (from egui `time`), or `None` before the first tick.
+    pub start_time: Option<f64>,
     /// Total duration before safety timeout automatically finishes the splash (in seconds).
     pub duration: f64,
     /// Whether the splash screen has been explicitly dismissed by the user or system.
@@ -43,7 +43,7 @@ impl SplashState {
     /// Creates a new startup splash screen state.
     pub fn new() -> Self {
         Self {
-            start_time: 0.0,
+            start_time: None,
             duration: SPLASH_SAFETY_TIMEOUT,
             dismissed: false,
             #[cfg(test)]
@@ -53,8 +53,8 @@ impl SplashState {
 
     /// Ensures that `start_time` is initialized to the current time on the first tick before checks.
     pub fn ensure_started(&mut self, now: f64) {
-        if self.start_time <= 0.0 {
-            self.start_time = now;
+        if self.start_time.is_none() {
+            self.start_time = Some(now);
         }
     }
 
@@ -63,10 +63,10 @@ impl SplashState {
         if self.dismissed {
             return false;
         }
-        if self.start_time <= 0.0 {
+        let Some(start_time) = self.start_time else {
             return true;
-        }
-        let elapsed = now - self.start_time;
+        };
+        let elapsed = now - start_time;
         // Never wait for an artificial timer; active only while startup is ongoing and under safety timeout.
         elapsed < self.duration
     }
@@ -76,19 +76,23 @@ impl SplashState {
     /// It appears only if startup takes longer than [`SPLASH_APPEAR_DELAY`] to prevent
     /// visual flashing on fast launches.
     pub fn should_render(&self, now: f64) -> bool {
-        if self.dismissed || self.start_time <= 0.0 {
+        if self.dismissed {
             return false;
         }
-        let elapsed = now - self.start_time;
+        let Some(start_time) = self.start_time else {
+            return false;
+        };
+        let elapsed = now - start_time;
         elapsed >= SPLASH_APPEAR_DELAY && elapsed < self.duration
     }
 
     /// Returns the remaining duration until the splash screen should appear, or `None` if it has already appeared or is dismissed.
     pub fn time_until_appearance(&self, now: f64) -> Option<std::time::Duration> {
-        if self.dismissed || self.start_time <= 0.0 {
+        if self.dismissed {
             return None;
         }
-        let elapsed = now - self.start_time;
+        let start_time = self.start_time?;
+        let elapsed = now - start_time;
         if elapsed < SPLASH_APPEAR_DELAY {
             let remaining = (SPLASH_APPEAR_DELAY - elapsed).max(0.0);
             Some(std::time::Duration::from_secs_f64(remaining))
@@ -107,7 +111,7 @@ impl SplashState {
         let now = ctx.input(|i| i.time);
         self.ensure_started(now);
 
-        let elapsed = (now - self.start_time).max(0.0);
+        let elapsed = self.start_time.map_or(0.0, |start_time| (now - start_time).max(0.0));
 
         // Any explicit user click or keypress after appear delay dismisses the splash screen.
         let dismissed_by_user = ctx.input(|i| i.pointer.any_click() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
@@ -255,7 +259,7 @@ mod tests {
         assert!(splash.is_active(0.0));
         assert!(splash.is_active(0.5));
 
-        splash.start_time = 1.0;
+        splash.start_time = Some(1.0);
         assert!(splash.is_active(1.5));
         assert!(splash.is_active(5.0));
 
@@ -264,7 +268,7 @@ mod tests {
 
         // Dismiss immediately deactivates splash
         let mut dismissible = SplashState::new();
-        dismissible.start_time = 1.0;
+        dismissible.start_time = Some(1.0);
         dismissible.dismiss();
         assert!(!dismissible.is_active(1.5));
     }
@@ -273,7 +277,7 @@ mod tests {
     #[test]
     fn splash_appears_only_after_delay_threshold() {
         let mut splash = SplashState::new();
-        splash.start_time = 1.0;
+        splash.start_time = Some(1.0);
 
         // Startup faster than appear delay does not render splash
         assert!(!splash.should_render(1.0 + SPLASH_APPEAR_DELAY * 0.5));
@@ -290,7 +294,7 @@ mod tests {
     #[test]
     fn splash_dismisses_immediately_without_waiting_for_timer() {
         let mut splash = SplashState::new();
-        splash.start_time = 1.0;
+        splash.start_time = Some(1.0);
         assert!(splash.is_active(1.2));
 
         // When ready, caller immediately dismisses; does not wait for any fixed timer duration
@@ -303,12 +307,12 @@ mod tests {
     #[test]
     fn splash_ensure_started_enables_render_and_timeout() {
         let mut splash = SplashState::new();
-        assert_eq!(splash.start_time, 0.0);
+        assert_eq!(splash.start_time, None);
         assert!(!splash.should_render(1.0));
 
         // First tick calls ensure_started(1.0)
         splash.ensure_started(1.0);
-        assert_eq!(splash.start_time, 1.0);
+        assert_eq!(splash.start_time, Some(1.0));
 
         // Before appear delay: should not render
         assert!(!splash.should_render(1.05));
@@ -318,6 +322,20 @@ mod tests {
 
         // After safety timeout: is_active becomes false
         assert!(!splash.is_active(1.0 + SPLASH_SAFETY_TIMEOUT + 0.1));
+    }
+
+    /// Verifies that a first tick at timestamp `0.0` initializes both the appear delay and safety timeout.
+    #[test]
+    fn splash_ensure_started_at_zero_initializes_delay_and_timeout() {
+        let mut splash = SplashState::new();
+        splash.ensure_started(0.0);
+        assert_eq!(splash.start_time, Some(0.0));
+
+        let remaining = splash.time_until_appearance(0.0).expect("appear delay must be scheduled from 0.0");
+        assert!((remaining.as_secs_f64() - SPLASH_APPEAR_DELAY).abs() < 1e-6);
+        assert!(!splash.should_render(0.0));
+        assert!(splash.should_render(SPLASH_APPEAR_DELAY + 0.01));
+        assert!(!splash.is_active(SPLASH_SAFETY_TIMEOUT + 0.1));
     }
 
     /// Verifies that [`SplashState::default`] initializes state identically to [`SplashState::new`].
@@ -369,7 +387,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::PhotocraftApp::setup_context(&ctx, Default::default());
         let mut splash = SplashState::new();
-        splash.start_time = 0.01;
+        splash.start_time = Some(0.01);
         let mut output = crate::i18n::with_language(lang, || {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1024.0, 768.0))), time: Some(0.5), ..Default::default() };
             ctx.run_ui(input, |ui| splash.show(&ctx, ui))

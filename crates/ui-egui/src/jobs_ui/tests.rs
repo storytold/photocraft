@@ -1055,7 +1055,7 @@ fn splash_active_blocks_escape_job_cancellation() {
 
     let now = h.ctx.input(|i| i.time);
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = now;
+    splash.start_time = Some(now);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
 
@@ -1085,7 +1085,7 @@ fn splash_injected_input_allows_escape_job_cancellation() {
     let ctx = h.ctx.clone();
     let now = ctx.input(|i| i.time);
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = now;
+    splash.start_time = Some(now);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
 
@@ -1114,7 +1114,7 @@ fn splash_dismisses_when_notices_arrive_to_not_hide_failures() {
     let mut h = app_harness();
     let now = h.ctx.input(|i| i.time);
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = now;
+    splash.start_time = Some(now);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
 
@@ -1133,7 +1133,7 @@ fn splash_dismisses_on_injected_input_or_pending_captures() {
     let mut h = app_harness();
     let now = h.ctx.input(|i| i.time);
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = now;
+    splash.start_time = Some(now);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
 
@@ -1148,7 +1148,7 @@ fn splash_dismisses_on_injected_input_or_pending_captures() {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut splash2 = crate::splash::SplashState::new();
-        splash2.start_time = h.ctx.input(|i| i.time);
+        splash2.start_time = Some(h.ctx.input(|i| i.time));
         h.state_mut().splash = Some(splash2);
         let (_req_tx, req_rx) = std::sync::mpsc::channel();
         let mut channel = craft::automation::control::ControlChannel::new(req_rx);
@@ -1176,7 +1176,7 @@ fn splash_shortcuts_gate_allows_shortcuts_during_appear_delay_and_suppresses_whe
     // 1. Splash is started but within appearance delay (< SPLASH_APPEAR_DELAY).
     // time_until_appearance is Some, should_render is false.
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = now;
+    splash.start_time = Some(now);
     assert!(splash.time_until_appearance(now).is_some());
     assert!(!splash.should_render(now));
     h.state_mut().splash = Some(splash);
@@ -1190,7 +1190,7 @@ fn splash_shortcuts_gate_allows_shortcuts_during_appear_delay_and_suppresses_whe
     assert!(!h.state().system_ready());
     let rendered_now = now + crate::splash::SPLASH_APPEAR_DELAY + 0.1;
     let mut splash_rendered = crate::splash::SplashState::new();
-    splash_rendered.start_time = now;
+    splash_rendered.start_time = Some(now);
     assert!(splash_rendered.time_until_appearance(rendered_now).is_none());
     assert!(splash_rendered.should_render(rendered_now));
     h.state_mut().splash = Some(splash_rendered);
@@ -1212,7 +1212,7 @@ fn splash_shortcuts_gate_allows_shortcuts_during_appear_delay_and_suppresses_whe
 
     // 5. Notices posted (e.g. during jobs_ui::tick) unblock shortcuts since splash will be dismissed
     let mut splash_active = crate::splash::SplashState::new();
-    splash_active.start_time = now;
+    splash_active.start_time = Some(now);
     h.state_mut().splash = Some(splash_active);
     crate::notices::post(h.state_mut(), String::from("Notice"), vec!["Warning".into()], craft::theme::variant::Tone::Neutral, None);
     assert!(!h.state().ui.notices.is_empty());
@@ -1240,7 +1240,7 @@ fn splash_shortcuts_unblocked_when_job_fails_with_notice_during_tick() {
 
     // Configure splash past appearance delay while system readiness is pending (e.g. font scan in flight).
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = now - crate::splash::SPLASH_APPEAR_DELAY - 0.1;
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
 
@@ -1255,7 +1255,7 @@ fn splash_shortcuts_unblocked_when_job_fails_with_notice_during_tick() {
     // Restore splash for Phase 2: background job completes with an error during tick.
     let now2 = ctx.input(|i| i.time);
     let mut splash2 = crate::splash::SplashState::new();
-    splash2.start_time = now2 - crate::splash::SPLASH_APPEAR_DELAY - 0.1;
+    splash2.start_time = Some(now2 - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
     h.state_mut().splash = Some(splash2);
 
     let r = h
@@ -1305,7 +1305,7 @@ fn splash_preserves_erase_key_release_across_boundary() {
     let ctx = h.ctx.clone();
     let start = ctx.input(|i| i.time);
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = start;
+    splash.start_time = Some(start);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
     assert!(!h.state().splash_shortcuts_blocked(&ctx, start), "shortcuts must be allowed during appear delay");
@@ -1515,7 +1515,7 @@ fn splash_accessibility_tree_exposes_indeterminate_progress_and_hides_workspace(
     let mut h = app_harness();
     let now = h.ctx.input(|i| i.time);
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = now - crate::splash::SPLASH_APPEAR_DELAY - 0.1;
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
     h.run_steps(2);
@@ -1563,7 +1563,7 @@ fn splash_dismissal_pass_paints_splash_and_blocks_workspace_input() {
     h.state_mut().ui.tool = crate::Tool::Move;
     let now = h.ctx.input(|i| i.time);
     let mut splash = crate::splash::SplashState::new();
-    splash.start_time = now - crate::splash::SPLASH_APPEAR_DELAY - 0.1;
+    splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
     h.state_mut().splash = Some(splash);
     h.state_mut().system_ready_override = Some(false);
     h.run_steps(2);
@@ -1636,7 +1636,7 @@ fn splash_visual_scaling_fits_within_viewport_and_card_across_dpi_and_font_sizes
 
         let now = h.ctx.input(|i| i.time);
         let mut splash = crate::splash::SplashState::new();
-        splash.start_time = now - crate::splash::SPLASH_APPEAR_DELAY - 0.1;
+        splash.start_time = Some(now - crate::splash::SPLASH_APPEAR_DELAY - 0.1);
         h.state_mut().splash = Some(splash);
         h.state_mut().system_ready_override = Some(false);
         h.run_steps(3);

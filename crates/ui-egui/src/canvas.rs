@@ -128,7 +128,7 @@ pub(crate) use tools::selection::floating_outline;
 pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
-pub(crate) use window_drop::{open as open_window_drop, take as take_window_drop};
+pub(crate) use window_drop::take as take_window_drop;
 
 /// One document view's cached display state.
 #[derive(Default)]
