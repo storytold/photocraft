@@ -983,6 +983,10 @@ mod lasso_outline_drag_cursor_tests;
 mod magic_wand_cursor_tests;
 
 #[cfg(test)]
+#[path = "lasso_straight_segment_cursor_tests.rs"]
+mod lasso_straight_segment_cursor_tests;
+
+#[cfg(test)]
 mod tests {
     use egui::Modifiers;
 
