@@ -301,6 +301,14 @@ fn a_snapshot_brings_back_the_symmetry_of_the_paths_it_restores() {
     s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
     s.execute("history.selectSnapshot", json!({"snapshot": 1})).unwrap();
     assert_eq!(in_force(&s).as_deref(), Some("vertical"));
+
+    // A snapshot whose work path gives no axis: symmetry is off, not the saved path's.
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": false, "knots": [[10, 10], [10, 10]]}]}})).unwrap();
+    s.execute("history.newSnapshot", json!({})).unwrap();
+    s.execute("path.set", json!({"name": "work", "path": line(300.0)})).unwrap();
+    s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    s.execute("history.selectSnapshot", json!({"snapshot": 2})).unwrap();
+    assert_eq!(in_force(&s), None);
 }
 
 #[test]
