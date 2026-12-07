@@ -32,8 +32,8 @@ pub struct DocState {
     /// Channels panel: targeted channel and eye toggles (view state, not history).
     pub channel_view: channel_cmds::ChannelView,
     /// The channel views undo brings back, by the step they belong to: the ids of the history
-    /// states New Channel or Calculations started from and made (#14683). View state, not history.
-    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView)>,
+    /// states New Channel or Calculations started from and made (#14683), and the view a step left when redo brings it back. View state, not history.
+    pub(crate) undo_channel_views: Vec<(u64, u64, channel_cmds::ChannelView, Option<channel_cmds::ChannelView>)>,
     /// The painting symmetry undo brings back, by the step it belongs to: the ids of the history
     /// states Delete Path started from and made, when the path deleted was its source (#17384).
     /// Tool state, not history.
@@ -396,6 +396,8 @@ pub struct ToolState {
     pub brush_saved_rev: u64,
     /// A layer mask is the edit target ([`ToolState::target_mask`]).
     pub mask_targeted: bool,
+    /// A regular alpha channel is using the layer-mask swatch pair without targeting a layer mask.
+    pub alpha_swatches: bool,
     /// The foreground/background pair of the edit target that isn't current: the layer pixels'
     /// colours while a mask is targeted, the mask's while the pixels are (#2166).
     pub other_colors: [[f32; 4]; 2],
@@ -500,28 +502,37 @@ impl ToolState {
         self.brush_rev = self.brush_rev.wrapping_add(1);
     }
 
-    /// Switch the edit target between layer pixels and a layer mask. Like Photoshop, the mask and
-    /// the pixels keep separate app-wide foreground/background pairs: changing the target puts
-    /// the current pair aside and brings back the other one, so colours picked while a mask is
-    /// targeted are remembered for masks (#2166). The mask pair starts at [`Self::MASK_COLORS`].
-    /// Returns whether the target changed.
+    /// Whether the current target uses the shared mask and regular-alpha swatches.
+    pub fn mask_swatches_active(&self) -> bool {
+        self.mask_targeted || self.alpha_swatches
+    }
+
+    /// Switch the layer-mask target. Returns whether it changed.
     pub fn target_mask(&mut self, mask: bool) -> bool {
-        if self.mask_targeted == mask {
-            return false;
-        }
+        let changed = self.mask_targeted != mask;
+        self.target_mask_with_alpha(mask, self.alpha_swatches);
+        changed
+    }
+
+    /// Switch swatch banks atomically when the channel target and layer-mask target change together.
+    pub(crate) fn target_mask_with_alpha(&mut self, mask: bool, alpha: bool) {
+        let was_mask_swatches = self.mask_swatches_active();
         self.mask_targeted = mask;
+        self.alpha_swatches = alpha;
+        if self.mask_swatches_active() == was_mask_swatches {
+            return;
+        }
         // In Quick Mask the pixel or mask pair is the one Quick Mask put aside.
         if self.quick_mask_on {
             let (pair, roles) = &mut self.quick_mask_aside;
             std::mem::swap(&mut self.other_colors, pair);
             std::mem::swap(&mut self.cmyk_roles[1], roles);
-            return true;
+            return;
         }
         self.cmyk_roles.swap(0, 1);
         let [fg, bg] = std::mem::replace(&mut self.other_colors, [self.foreground, self.background]);
         self.foreground = fg;
         self.background = bg;
-        true
     }
 
     /// Enter or leave Quick Mask. As in the reference application, Quick Mask keeps its own
@@ -565,6 +576,7 @@ impl Default for ToolState {
             brush_rev: 0,
             brush_saved_rev: 0,
             mask_targeted: false,
+            alpha_swatches: false,
             other_colors: Self::MASK_COLORS,
             cmyk_picks: Vec::new(),
             cmyk_roles: [[None; 2]; 2],
@@ -581,6 +593,8 @@ impl Default for ToolState {
 pub struct CopiedStyle {
     pub effects: photocraft_doc::Effects,
     pub blend: photocraft_color::BlendMode,
+    /// The layer opacity set by Paste Layer Style.
+    pub opacity: f32,
     pub fill: f32,
     pub advanced: photocraft_doc::AdvancedBlending,
     pub blend_if: photocraft_doc::BlendIf,
