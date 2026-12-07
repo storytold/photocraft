@@ -767,9 +767,10 @@ pub(crate) fn finish(app: &mut PhotocraftApp, stroke: PaintStroke) {
 /// leaves the brush behind the pointer, most after a quick stroke, and the next ⇧-click line
 /// continues from the paint, not from where the pointer came up (#17941). The same smoothing the
 /// commit applies (the session brush's, at the stroke's zoom), run over the same timed points.
-/// `None` for other tools and for a ⇧-click line, which isn't smoothed.
+/// `None` for other tools, for the Eraser in Block mode (its block isn't smoothed) and for a ⇧-click line,
+/// which isn't smoothed.
 fn brush_end(app: &PhotocraftApp, d: &PaintStroke) -> Option<[f64; 3]> {
-    if d.line || !matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) {
+    if d.line || !matches!(d.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) || crate::eraser_ui::block_mode(app, d.tool) {
         return None;
     }
     let points: Vec<_> = d.points.iter().enumerate().map(|(i, p)| app.stylus.stroke_point(i, p)).collect();
