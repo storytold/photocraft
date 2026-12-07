@@ -76,7 +76,8 @@ fn apply_oracle(oracle: &mut HashMap<(i32, i32), OraclePixel>, dab: &DabInput) {
             let old = p.cov;
             let new = if dab.ceil > old { old + v * (dab.ceil - old) } else { old };
             if let Some(color) = &dab.color {
-                let k = if old > 0.0 { v / (v + old * (1.0 - v)) } else { 1.0 };
+                let under_a = if dab.ceil > old { old / dab.ceil } else { 1.0 };
+                let k = if old > 0.0 { v / (v + under_a * (1.0 - v)) } else { 1.0 };
                 for (channel, out) in p.color.iter_mut().enumerate() {
                     let under = if old > 0.0 { *out / old } else { 0.0 };
                     *out = (under + (color[channel] - under) * k) * new;
@@ -187,6 +188,16 @@ fn later_dab_colour_lies_over_earlier_dabs_at_the_ceiling() {
         let [old, new] = colour(&map);
         assert!(old > 0.1 && new > 0.1, "a soft later dab mixes over the earlier colour (ceiling {ceil}): {old}, {new}");
     }
+
+    // Below the ceiling, the same soft dabs mix the same colour at any opacity.
+    let soft_mix = |ceil: f32| {
+        let mut map = CoverageMap::new(2);
+        map.accumulate(px, &[0.5], ceil, Some(&[1.0, 0.0]), None);
+        map.accumulate(px, &[0.5], ceil, Some(&[0.0, 1.0]), None);
+        colour(&map)[1]
+    };
+    let (full, half) = (soft_mix(1.0), soft_mix(0.5));
+    assert!((full - half).abs() < 1e-5, "the mix below the ceiling does not depend on the opacity: {full} vs {half}");
 }
 
 fn pixel_index_for_tile(x: i32, y: i32) -> usize {
