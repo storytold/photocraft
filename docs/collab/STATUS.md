@@ -2,6 +2,31 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.6 — 2026-12-07 — ревью CodeRabbit: 9 тредов разобраны, дельта применяется атомарно
+
+- Второй раунд CodeRabbit (19:08Z): 6 тредов на #16984 и 3 на #16985, все
+  закрыты ответом после правки; 0 unresolved.
+- #16984, head `e7fc07dd88`: `with_timeline`
+  (`cmd/timeline_cmds.rs:31-45`) назван прямым обходом `edit_with`, `timeline.*`
+  и видео-слои явно исключены из v1; в план добавлен engine-side observation
+  hook (у `edit_with` `pub(crate)`, адаптер не может подписаться сам); для
+  свойств слоя — проверка конфликта по каждому полю до инверсии; в конверт
+  `paint.stroke` добавлен нормализованный `color` и прочее session-dependent
+  состояние кисти; offline v1 ограничен reconnect/catch-up по `lastVersion`,
+  очередь команд — следующая версия; в `study.md` §4/§9 `execute` — вход
+  команд, `edit_with` — шов мутации документа.
+- #16985, head `fd14ec3f0e`: `apply` пишет на копию `Document` и публикует её
+  только после успеха всех тайлов; preflight проверяет слой/формат/default/
+  shape/индексы и делает fallible-чтение тайла до первой записи; запись через
+  `try_tile_mut`, отказ scratch-read — `ApplyError::Storage`; `image_fingerprint`
+  хеширует mode/sample/alpha, а не только байтовую ширину; reset-only изменение
+  очищает redo. +3 регрессионных теста (всего 13).
+- Дрейф: `origin/main` `e7bc473d1b`, `git merge-tree` rc0 на обеих ветках.
+- Гейты не запускались: хост agents отклоняет вход (нет `~/.ssh/id_craft_build`,
+  пароль отказан), `cargo test/clippy/fmt` не выполнялись; зелёным не считается.
+  Пункт `photocraft-gates-rebase` остаётся в очереди; обход — восстановить ключ
+  или прогнать гейты на другом хосте, затем ребейз.
+
 ## 5.5 — 2026-12-07 — house rules: AGENTS.md синхронизирован с каноном bb36ef2
 
 - Shared-блок `craft-agents` в `AGENTS.md` обновлён с источника `5b1a2b19`
@@ -123,9 +148,11 @@
 0. Как только `agents` снова доступен: `cargo test/clippy/fmt -p
    photocraft-collab-adapter` и `cargo xtask layers` для #16985 (гейты этого
    прохода не запускались).
-1. Свойства слоя дельтами (`visible`, `opacity`, `blend`, `name`, `locks`,
-   порядок) и их инверсии в `UndoLog`; structural-конверт: создание/удаление
-   слоя, маска, смарт-объект; выдача `LayerId` сервером (ADR-0002).
+1. Engine-side observation hook на `edit_with` (пара `before`/`after` наружу,
+   без открытия сессии), затем seam-трейт Session в адаптере. Свойства слоя
+   дельтами (`visible`, `opacity`, `blend`, `name`, `locks`, порядок) и их
+   инверсии в `UndoLog`; structural-конверт: создание/удаление слоя, маска,
+   смарт-объект; выдача `LayerId` сервером (ADR-0002).
 2. Seam-трейт Session + mock-relay (как `wordcraft-collab-adapter`), затем
    снапшот `.pcraft` из авторитетного документа и commit-callback.
 3. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
