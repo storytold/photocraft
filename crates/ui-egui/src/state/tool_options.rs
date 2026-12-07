@@ -755,6 +755,80 @@ impl Default for ToolOptions {
     }
 }
 
+/// The Path Options colour and width of Preferences › Guides, Grid & Slices, and the gear's colour and thickness, as
+/// last linked: the side that differs from it changed since.
+#[derive(Clone, Copy, PartialEq)]
+struct PathOptionsLink {
+    color: photocraft_engine::prefs::PathOptionsColor,
+    width: f64,
+    gear_color: Option<[u8; 3]>,
+    gear_thickness: Option<f32>,
+}
+
+impl Default for PathOptionsLink {
+    fn default() -> Self {
+        let page = photocraft_engine::prefs::GuidesGridAndSlices::default();
+        let gear = PathOptionsSettings::default();
+        PathOptionsLink { color: page.path_options_color, width: page.path_options_width, gear_color: gear.color, gear_thickness: gear.thickness }
+    }
+}
+
+/// The gear's thickness as the page's width: no thickness (the theme's line) is the page's 1 px.
+fn width_of(thickness: Option<f32>) -> f64 {
+    thickness.map_or(1.0, f64::from)
+}
+
+/// The page's width as the gear's thickness: 1 px keeps the theme's line, so the default draws as before.
+fn thickness_of(width: f64) -> Option<f32> {
+    let (lo, hi) = PathOptionsSettings::THICKNESS_RANGE.into_inner();
+    (width != 1.0).then(|| (width as f32).clamp(lo, hi))
+}
+
+impl ToolOptions {
+    /// Keeps Preferences › Guides, Grid & Slices › Path Options and the path tools' gear Path Options one setting
+    /// (#18995): whichever side changed since the last frame is written to the other, the page first when both did.
+    /// Each side is written only where it differs, so nothing loops. A gear colour no page entry has stays the gear's;
+    /// the page then holds `custom`, which a pick on the page replaces.
+    pub(crate) fn sync_path_options(app: &mut crate::PhotocraftApp) {
+        use photocraft_engine::prefs::PathOptionsColor;
+        let id = egui::Id::unique("photocraft.path-options-link");
+        let page = &app.session.prefs().guides_grid_and_slices;
+        let gear = app.ui.tool_options.path_options;
+        let now = PathOptionsLink { color: page.path_options_color, width: page.path_options_width, gear_color: gear.color, gear_thickness: gear.thickness };
+        let ctx = app.ctx().clone();
+        let last = ctx.data(|d| d.get_temp::<PathOptionsLink>(id)).unwrap_or_default();
+        if now == last {
+            return;
+        }
+        let mut next = now;
+        if (now.color, now.width) != (last.color, last.width) {
+            if PathOptionsColor::of(now.gear_color) != now.color && now.color != PathOptionsColor::Custom {
+                next.gear_color = now.color.rgb();
+            }
+            if width_of(now.gear_thickness) as f32 != now.width as f32 {
+                next.gear_thickness = thickness_of(now.width);
+            }
+            if (next.gear_color, next.gear_thickness) != (now.gear_color, now.gear_thickness) {
+                let options = &mut app.ui.tool_options.path_options;
+                options.color = next.gear_color;
+                options.thickness = next.gear_thickness;
+            }
+        } else {
+            next.color = PathOptionsColor::of(now.gear_color);
+            if width_of(now.gear_thickness) as f32 != now.width as f32 {
+                next.width = width_of(now.gear_thickness);
+            }
+            if (next.color, next.width) != (now.color, now.width) {
+                app.session.prefs.remember(|p| {
+                    p.guides_grid_and_slices.path_options_color = next.color;
+                    p.guides_grid_and_slices.path_options_width = next.width;
+                });
+            }
+        }
+        ctx.data_mut(|d| d.insert_temp(id, next));
+    }
+}
+
 #[cfg(test)]
 #[path = "../cam_transform_on_drop_default_tests.rs"]
 mod cam_transform_on_drop_default_tests;

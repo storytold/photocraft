@@ -118,6 +118,46 @@ choice!(CheckerSize { None = "none", Small = "small", Medium = "medium", Large =
 choice!(CheckerColors { Light = "light", Medium = "medium", Dark = "dark", Red = "red", Orange = "orange", Green = "green", Blue = "blue", Purple = "purple", Custom = "custom" } default Light);
 choice!(GuideLineStyle { Lines = "lines", Dashed = "dashedLines" } default Lines);
 choice!(LineStyle { Lines = "lines", Dashed = "dashedLines", Dots = "dots" } default Lines);
+choice!(
+    /// Guides, Grid & Slices › Path Options: the colour the path tools draw paths in, the same setting as the path
+    /// tools' gear (`Default` is the theme's overlay line). `Custom` is kept last and is never listed or settable: it
+    /// stands for a colour the gear picked that no named entry has, which the gear keeps.
+    PathOptionsColor { Default = "default", LightBlue = "lightBlue", LightRed = "lightRed", Green = "green", MediumBlue = "mediumBlue", Yellow = "yellow", Magenta = "magenta", Cyan = "cyan", LightGray = "lightGray", Black = "black", Custom = "custom" } default Default
+);
+choice!(
+    /// Guides, Grid & Slices › Control Color. Stored and settable only: controls keep the theme's look.
+    ControlColor { Classic = "classic", Default = "default", Green = "green", Chartreuse = "chartreuse", Yellow = "yellow", Orange = "orange", Red = "red", Magenta = "magenta", Purple = "purple", Indigo = "indigo", Fuchsia = "fuchsia", Seafoam = "seafoam", White = "white", Black = "black" } default Default
+);
+
+impl PathOptionsColor {
+    /// The choices `prefs.set` takes and the dropdown lists: every name but `custom`.
+    pub fn listed() -> &'static [&'static str] {
+        Self::NAMES.split_last().map_or(&[], |(_, listed)| listed)
+    }
+
+    /// The sRGB bytes of a named colour (our own values, the artboard guide palette's); `None` for `Default` (the
+    /// theme's line) and `Custom` (the gear's own colour).
+    pub fn rgb(self) -> Option<[u8; 3]> {
+        Some(match self {
+            Self::Default | Self::Custom => return None,
+            Self::LightBlue => [0x4a, 0x84, 0xff],
+            Self::LightRed => [0xff, 0x4a, 0x4a],
+            Self::Green => [0x4a, 0xff, 0x4a],
+            Self::MediumBlue => [0x4a, 0x4a, 0xff],
+            Self::Yellow => [0xff, 0xff, 0x4a],
+            Self::Magenta => [0xff, 0x4a, 0xff],
+            Self::Cyan => [0x4a, 0xff, 0xff],
+            Self::LightGray => [0xe6, 0xe6, 0xe6],
+            Self::Black => [0, 0, 0],
+        })
+    }
+
+    /// The entry of the path tools' colour: `Default` for none, the named entry with these bytes, else `Custom`.
+    pub fn of(color: Option<[u8; 3]>) -> Self {
+        let Some(rgb) = color else { return Self::Default };
+        Self::NAMES.iter().filter_map(|name| Self::parse(name)).find(|named| named.rgb() == Some(rgb)).unwrap_or(Self::Custom)
+    }
+}
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
 choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
@@ -1105,6 +1145,12 @@ pub struct GuidesGridAndSlices {
     pub subdivisions: u32,
     pub slice_color: String,
     pub show_slice_numbers: bool,
+    /// Path › Path Options: the path tools' path colour, linked to their gear's Color.
+    pub path_options_color: PathOptionsColor,
+    /// Path › width in pixels, linked to the gear's Thickness; 1 is the gear's own default line.
+    pub path_options_width: f64,
+    /// Controls › Control Color.
+    pub control_color: ControlColor,
 }
 
 fn artboard_guide_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
@@ -1131,6 +1177,9 @@ impl Default for GuidesGridAndSlices {
             subdivisions: 4,
             slice_color: "#38b5ff".into(),
             show_slice_numbers: true,
+            path_options_color: PathOptionsColor::Default,
+            path_options_width: 1.0,
+            control_color: ControlColor::Default,
         }
     }
 }
