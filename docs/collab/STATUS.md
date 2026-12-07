@@ -2,6 +2,36 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.10 — 2026-12-07 — ревью 5.10: 11 тредов закрыты, structural-план и память истории
+
+- #16985 `4b72f8c389` (от `74cb582da7`): 11 нерезолвленных тредов CodeRabbit
+  закрыты ответами с коммитом; #16984 без изменений (`8b89d1229b`, 0 из 32).
+- `structure::apply_set` применяет create/move в порядке зависимостей (фикс-точка
+  по родителю и якорю), удаления — последними; `apply_move` проверяет родителя,
+  а не устаревший нижний якорь, поэтому пакет соседних moves и inverse-перемещения
+  сходятся.
+- `Create` несёт только новые идентичности (`keep_only_added`): существующий
+  ребёнок новой группы приходит своим `Move`; повтор сравнивает payload-поддерево.
+  `apply_create` отвергает повтор id среди потомков.
+- `apply_delete` отвергает слой, чей родитель уже другой; отсутствующий —
+  идемпотентный успех. Пиксельную половину delete видит undo по записанному
+  поддереву, не провод: id-only конверт сохранён.
+- `resets` не проглатываются: `ApplyError::Reset` до записи чего-либо. Reorder,
+  сопутствующий structural-правке, diff-ится от стека, который дал
+  structural-план (`delta::diff` → staged), а не от исходного.
+- Structural-сравнения принудительно читают тайлы (`try_bytes`); ошибка чтения —
+  `Storage`, а не совпадение или различие; `StructuralStep::matches` стал fallible.
+- `UndoLog` хранит только изменённые пиксели тайла (`indices` + packed
+  before/after), не два полных `TileImage`; `ActorHistory::undo_steps` для теста.
+- +11 тестов (крейт: 39): дубли ребёнка, create над движущимся якорем, delete
+  после move, пакет moves, reorder+create, reset, inverse moves, id потомка,
+  delete перемещённого, память шага.
+- Дрейф: `origin/main` `45b6c8d9c2`; `git merge-tree` rc0 на `collab/adapter` и
+  `collab/docs`. #16985 MERGEABLE/CLEAN, #16984 MERGEABLE/UNSTABLE (CodeRabbit
+  skipping, fork-раны не запускаются).
+- Гейты не запускались: `agents` отвергает пароль и `id_craft_fork`, ключа
+  `~/.ssh/id_craft_build` нет; код зелёным не считается (`photocraft-gates-rebase`).
+
 ## 5.9 — 2026-12-07 — ревью CodeRabbit: 7 тредов разобраны, redo и история наблюдаются
 
 - #16985 `44fe4a6bc9` (от `371e7df260`): redo берёт исходную пару свойств
@@ -233,11 +263,12 @@
    photocraft-collab-adapter -p photocraft-engine-core`, `cargo clippy -p
    photocraft-collab-adapter -p photocraft-engine-core --all-targets -- -D
    warnings`, `cargo fmt --check` на весь workspace (как CI), `cargo xtask
-   layers` для #16985 (гейты этого прохода не запускались).
+   layers` для #16985 на голове `4b72f8c389` (гейты не запускались).
 1. Seam-трейт Session + mock-relay (как `wordcraft-collab-adapter`), undo после
    reconnect, затем снапшот `.pcraft` из авторитетного документа и
-   commit-callback. Structural-конверт сделан в 5.8 (`collab/adapter`
-   `371e7df260`), ревью-фиксы — в 5.9 (`44fe4a6bc9`).
+   commit-callback. Structural-конверт — 5.8 (`371e7df260`), ревью-фиксы —
+   5.9 (`44fe4a6bc9`), structural-план и память истории — 5.10
+   (`4b72f8c389`).
 2. Сверить с контрактами `craft-crdt` (#345) и `craft-libs#160`, когда они
    появляются в пине; заменить локальный seam на общий, не меняя документную
    половину адаптера.
