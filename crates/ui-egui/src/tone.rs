@@ -374,9 +374,10 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
         };
         // Keep pixels in both scopes. Masked-out pixels also stay out of the total count,
         // which still includes transparent pixels inside the counted area.
-        if masked {
+        if masked || dissolve.is_some() {
             let w = band.rect.width().max(1) as usize;
-            let keep_mask = |i: usize, value: f32| {
+            let keep_mask = |i: usize| {
+                let value = if masked { revealed[i] } else { 1.0 };
                 if let Some(opacity) = dissolve {
                     let x = (band.rect.x0 + (i % w) as i32).saturating_mul(k as i32);
                     let y = (band.rect.y0 + (i / w) as i32).saturating_mul(k as i32);
@@ -386,11 +387,11 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
                 }
             };
             if let Some(pass) = &mut sel_pass {
-                for (i, (keep, value)) in pass.iter_mut().zip(&revealed).enumerate() {
-                    *keep &= keep_mask(i, *value);
+                for (i, keep) in pass.iter_mut().enumerate() {
+                    *keep &= keep_mask(i);
                 }
             } else {
-                sel_pass = Some(revealed.iter().enumerate().map(|(i, &value)| keep_mask(i, value)).collect());
+                sel_pass = Some((0..band.px.len()).map(keep_mask).collect());
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1449,6 +1450,30 @@ mod tests {
         assert!(black + white > 0, "Dissolve inverts some pixels through the faint mask");
         let hist = compute_histograms(doc, HistSource::BelowLayer(id), ToneSpace::Rgb, HistScope::WholeInput);
         assert_eq!((hist[0][0], hist[0][255]), (black as u32, white as u32));
+    }
+
+    #[test]
+    fn dissolves_count_the_same_input_with_or_without_a_reveal_all_mask() {
+        let (mut s, id) = masked_adjustment(64, 64, 32, true);
+        s.edit("partial-dissolve", |doc, _| {
+            let layer = doc.layer_mut(id).unwrap();
+            layer.blend = BlendMode::Dissolve;
+            layer.opacity = 0.5;
+            layer.mask = Some(photocraft_doc::LayerMask::reveal_all());
+            Ok(())
+        })
+        .unwrap();
+        let source = HistSource::BelowLayer(id);
+        let before = compute_histograms(&s.active().unwrap().doc, source, ToneSpace::Rgb, HistScope::WholeInput);
+        assert!(before.pixel_count > 0 && before.pixel_count < 64 * 64, "Dissolve applies to part of the canvas");
+        s.edit("remove-mask", |doc, _| {
+            doc.layer_mut(id).unwrap().mask = None;
+            Ok(())
+        })
+        .unwrap();
+        let after = compute_histograms(&s.active().unwrap().doc, source, ToneSpace::Rgb, HistScope::WholeInput);
+        assert_eq!(before.ch, after.ch, "removing an all-white mask leaves the input bins unchanged");
+        assert_eq!(before.pixel_count, after.pixel_count);
     }
 
     #[test]
