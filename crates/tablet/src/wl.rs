@@ -205,6 +205,14 @@ impl Tool {
     }
 
     fn change(&mut self, button: Button, pressed: bool) {
+        // Completed contacts without a position have no place to click. Remove all queued
+        // changes for that button, keeping just one release if its earlier press was emitted.
+        if !pressed && self.pos.is_none() {
+            self.changes.retain(|&(b, _)| b != button);
+            if !self.held[button.index()] {
+                return;
+            }
+        }
         // A press comes with a move, so a tap with no motion still reads the contact's pressure.
         if button == Button::Primary && pressed {
             self.moved = true;
@@ -233,7 +241,7 @@ impl Tool {
             // first motion, which says where to press. What was let go before then is dropped.
             if !self.left {
                 for button in Button::ALL {
-                    if self.changes.iter().rev().find(|&&(b, _)| b == button).is_some_and(|&(_, pressed)| !pressed) {
+                    if !self.held[button.index()] && self.changes.iter().rev().find(|&&(b, _)| b == button).is_some_and(|&(_, pressed)| !pressed) {
                         self.changes.retain(|&(b, _)| b != button);
                     }
                 }
@@ -417,6 +425,81 @@ mod tests {
         run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Frame]);
         run(&mut tool, &[ToolEvent::Up, ToolEvent::Frame]);
         let a = run(&mut tool, &[ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
+        assert!(matches!(a.as_slice(), [Action::Move { .. }]), "{a:?}");
+    }
+
+    #[test]
+    fn contacts_released_before_first_motion_are_not_replayed() {
+        for starts_again in [false, true] {
+            let mut tool = pen();
+            assert!(run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Frame]).is_empty());
+            assert!(run(&mut tool, &[ToolEvent::Up]).is_empty());
+            if starts_again {
+                assert!(run(&mut tool, &[ToolEvent::Down, ToolEvent::Frame]).is_empty());
+            }
+            let a = run(&mut tool, &[ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
+            if starts_again {
+                assert!(matches!(a.as_slice(), [Action::Move { .. }, Action::Button { button: Button::Primary, pressed: true }]), "{a:?}");
+            } else {
+                assert!(matches!(a.as_slice(), [Action::Move { .. }]), "{a:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tip_held_through_a_reentry_is_released() {
+        let mut tool = pen();
+        let a = run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Motion { x: 1.0, y: 2.0 }, ToolEvent::Frame]);
+        assert!(matches!(a.as_slice(), [Action::Move { .. }, Action::Button { button: Button::Primary, pressed: true }]), "{a:?}");
+        // Out and back in before a frame, then the tip lifts before the first new position.
+        assert!(run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::ProximityIn { on_window: true }, ToolEvent::Up, ToolEvent::Frame]).is_empty());
+        let a = run(&mut tool, &[ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
+        assert!(
+            matches!(a.as_slice(), [Action::Move { sample, .. }, Action::Button { button: Button::Primary, pressed: false }] if sample.pressure == 0.0),
+            "{a:?}"
+        );
+    }
+
+    #[test]
+    fn a_new_contact_ending_during_reentry_is_not_replayed() {
+        for touching in [false, true] {
+            let mut tool = pen();
+            let a = run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Down, ToolEvent::Motion { x: 1.0, y: 2.0 }, ToolEvent::Frame]);
+            assert!(matches!(a.as_slice(), [Action::Move { .. }, Action::Button { button: Button::Primary, pressed: true }]));
+            assert!(run(&mut tool, &[ToolEvent::ProximityOut, ToolEvent::ProximityIn { on_window: true }, ToolEvent::Up, ToolEvent::Down]).is_empty());
+            if !touching {
+                assert!(run(&mut tool, &[ToolEvent::Up]).is_empty());
+            }
+            assert!(run(&mut tool, &[ToolEvent::Frame]).is_empty());
+            let a = run(&mut tool, &[ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
+            if touching {
+                assert!(
+                    matches!(
+                        a.as_slice(),
+                        [
+                            Action::Move { .. },
+                            Action::Button { button: Button::Primary, pressed: false },
+                            Action::Button { button: Button::Primary, pressed: true }
+                        ]
+                    ),
+                    "{a:?}"
+                );
+            } else {
+                assert!(
+                    matches!(a.as_slice(), [Action::Move { sample, .. }, Action::Button { button: Button::Primary, pressed: false }] if sample.pressure == 0.0),
+                    "{a:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn barrel_button_released_before_first_motion_is_not_replayed() {
+        let mut tool = pen();
+        assert!(
+            run(&mut tool, &[ToolEvent::ProximityIn { on_window: true }, ToolEvent::Button { code: BTN_STYLUS, pressed: true }, ToolEvent::Frame]).is_empty()
+        );
+        let a = run(&mut tool, &[ToolEvent::Button { code: BTN_STYLUS, pressed: false }, ToolEvent::Motion { x: 3.0, y: 4.0 }, ToolEvent::Frame]);
         assert!(matches!(a.as_slice(), [Action::Move { .. }]), "{a:?}");
     }
 
