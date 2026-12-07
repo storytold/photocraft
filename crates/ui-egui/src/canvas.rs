@@ -77,7 +77,7 @@ pub(crate) mod tools;
 mod transform_controls;
 pub(crate) use transform_controls::PlacedBoxMemo;
 pub(crate) mod viewport_pages;
-mod window_drop;
+pub(crate) mod window_drop;
 
 pub(crate) use cursor_policy::alt_samples;
 pub(crate) use display::GPU_OUTPUT;

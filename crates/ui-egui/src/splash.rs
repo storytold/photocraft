@@ -113,11 +113,9 @@ impl SplashState {
         let dismissed_by_user = ctx.input(|i| i.pointer.any_click() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
         if dismissed_by_user && elapsed > SPLASH_APPEAR_DELAY {
             self.dismiss();
-            ctx.request_repaint();
-            return;
         }
 
-        // Request repaint while splash is active for smooth progress animation.
+        // Request repaint while splash is active (and on the dismissal pass so the workspace renders next).
         ctx.request_repaint();
 
         let tokens = Env::of(ui).tokens.clone();

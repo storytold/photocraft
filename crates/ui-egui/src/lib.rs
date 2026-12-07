@@ -453,6 +453,8 @@ pub struct PhotocraftApp {
     pub(crate) system_ready_override: Option<bool>,
     /// Startup splash screen showing loading progress before workspace is presented.
     pub splash: Option<splash::SplashState>,
+    /// OS files dropped while the startup splash replaced the workspace; delivered once when the workspace appears.
+    pub(crate) pending_splash_drops: Vec<craft::ui::contract::OsFiles>,
     /// Screen rect of the main canvas last frame (for overlays and the navigator).
     pub last_canvas_rect: egui::Rect,
     /// The egui layer the main canvas was drawn on last frame: preset drops target it.

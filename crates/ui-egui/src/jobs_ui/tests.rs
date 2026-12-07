@@ -1553,6 +1553,43 @@ fn splash_accessibility_tree_exposes_indeterminate_progress_and_hides_workspace(
     assert!(h.query_by_label("File").is_some(), "workspace File menu must return after splash dismissal");
 }
 
+/// Verifies that dismissing a visible splash still paints it on the dismissal pass (no blank frame)
+/// and blocks the dismissal key from reaching the workspace while scheduling the workspace next pass.
+#[test]
+fn splash_dismissal_pass_paints_splash_and_blocks_workspace_input() {
+    use egui::accesskit::Role;
+
+    let mut h = app_harness();
+    h.state_mut().ui.tool = crate::Tool::Move;
+    let now = h.ctx.input(|i| i.time);
+    let mut splash = crate::splash::SplashState::new();
+    splash.start_time = now - crate::splash::SPLASH_APPEAR_DELAY - 0.1;
+    h.state_mut().splash = Some(splash);
+    h.state_mut().system_ready_override = Some(false);
+    h.run_steps(2);
+
+    assert_eq!(h.query_all_by_role(Role::ProgressIndicator).count(), 1, "splash must be visible before dismissal");
+    assert!(h.query_by_label("File").is_none(), "workspace must be hidden while splash is visible");
+
+    // Dismiss the visible splash with a single key-down event so `h.step()` runs only the dismissal pass.
+    h.key_down(egui::Key::B);
+    h.step();
+
+    // On the dismissal pass itself: splash is cleared and scheduled for next frame, but still painted here.
+    assert!(h.state().splash.is_none(), "splash state must clear on dismissal");
+    assert_eq!(h.query_all_by_role(Role::ProgressIndicator).count(), 1, "splash must still paint on the dismissal pass");
+    assert!(h.query_by_label("PhotoCraft").is_some(), "splash title must remain on the dismissal pass");
+    assert!(h.query_by_label("File").is_none(), "workspace must not render on the dismissal pass");
+    assert_eq!(h.state().ui.tool, crate::Tool::Move, "dismissal keypress must not leak to workspace shortcuts");
+
+    // Next pass presents the workspace without executing the dismissal key.
+    h.key_up(egui::Key::B);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_role(Role::ProgressIndicator).count(), 0, "splash must be gone after repaint");
+    assert!(h.query_by_label("File").is_some(), "workspace must appear on the scheduled repaint");
+    assert_eq!(h.state().ui.tool, crate::Tool::Move, "tool must remain Move after dismissal");
+}
+
 /// Verifies that splash layout and typography scale cleanly across DPI factors, `UiFontSize`
 /// settings, themes, and tight logical viewports without clipping or overlapping nodes.
 #[test]

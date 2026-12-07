@@ -104,6 +104,9 @@ impl PhotocraftApp {
                 ctx.request_repaint();
             } else if splash.should_render(now) {
                 splash.show(ctx, ui);
+                if let Some(files) = canvas::window_drop::take(ui, ctx.content_rect()) {
+                    self.pending_splash_drops.push(files);
+                }
                 if splash.dismissed {
                     self.splash = None;
                     ctx.request_repaint();
@@ -348,6 +351,12 @@ impl PhotocraftApp {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
                     crate::panel_docking::show(app, ui, panels_hidden);
+                }
+                if !app.pending_splash_drops.is_empty() {
+                    let ctx = ui.ctx().clone();
+                    for files in std::mem::take(&mut app.pending_splash_drops) {
+                        canvas::window_drop::open(app, &ctx, files);
+                    }
                 }
                 notices::show(app, ui);
                 smart_svg_ui::host(app, &ui.ctx().clone());

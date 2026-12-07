@@ -215,3 +215,32 @@ fn a_file_dropped_where_the_canvas_was_during_a_batch_preview_opens() {
     assert_eq!(doc_names(&h), vec!["doc-1.png".to_string(), "photo.png".to_string()], "the file opens");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_file_dropped_while_splash_is_shown_opens_once_when_workspace_appears() {
+    let (dir, file) = png_file("splash");
+    let mut h = harness(0);
+    let now = h.ctx.input(|i| i.time);
+    let mut splash = crate::splash::SplashState::new();
+    splash.start_time = now - crate::splash::SPLASH_APPEAR_DELAY - 0.1;
+    h.state_mut().splash = Some(splash);
+    h.state_mut().system_ready_override = Some(false);
+    h.run_steps(2);
+
+    assert!(h.state().splash.is_some(), "splash must be active and visible");
+    assert!(doc_names(&h).is_empty(), "no document open initially");
+
+    let middle = h.ctx.content_rect().center();
+    drop_at(&mut h, &file, middle);
+    assert!(h.state().splash.is_some(), "dropping a file must keep splash until system is ready");
+    assert!(doc_names(&h).is_empty(), "dropped file waits until the workspace appears");
+
+    h.state_mut().system_ready_override = Some(true);
+    h.run_steps(4);
+    assert!(h.state().splash.is_none(), "splash must dismiss once system is ready");
+    assert_eq!(doc_names(&h), vec!["photo.png".to_string()], "dropped file opens once when workspace appears");
+
+    h.run_steps(3);
+    assert_eq!(doc_names(&h), vec!["photo.png".to_string()], "dropped file must not open more than once");
+    let _ = std::fs::remove_dir_all(&dir);
+}

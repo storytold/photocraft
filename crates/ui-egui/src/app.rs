@@ -108,6 +108,7 @@ impl PhotocraftApp {
             #[cfg(test)]
             system_ready_override: None,
             splash: None,
+            pending_splash_drops: Vec::new(),
             last_canvas_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
             last_canvas_layer: egui::LayerId::background(),
             document_arrange_area: None,
