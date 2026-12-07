@@ -126,17 +126,16 @@ fn an_empty_layer_is_left_alone() {
 }
 
 /// The whole-region float pass that the tiled Clear and background Fill replaced (#3463).
-fn reference_fill_or_clear(s: &Surface, area: Rect, selection: Option<&Surface>, fill: Option<([f32; 4], bool)>) -> Surface {
+fn reference_fill_or_clear(s: &Surface, area: Rect, coverage: Option<&[f32]>, fill: Option<([f32; 4], bool)>) -> Surface {
     let mut s = s.clone();
     let fmt = s.format();
     let n = fmt.channels();
     if fill.is_none() && !fmt.alpha {
         return s;
     }
-    let w = area.width() as usize;
     let mut region = s.read_region(area);
     for (i, px) in region.chunks_exact_mut(n).enumerate() {
-        let k = selection.map_or(1.0, |sel| sel.sample_channel(area.x0 + (i % w) as i32, area.y0 + (i / w) as i32, 0));
+        let k = coverage.map_or(1.0, |samples| samples[i]);
         match fill {
             Some((color, lock)) => {
                 if k > 0.0 {
@@ -183,6 +182,12 @@ fn tiled_clear_and_fill_match_one_pass_over_the_area() {
     let sr = Rect::new(0, 0, 600, 400);
     soft.write_region(sr, &(0..sr.height()).flat_map(|_| (0..sr.width()).map(|x| (1.0 - (x as f32 - 256.0).max(0.0) / 300.0).max(0.0))).collect::<Vec<_>>());
     let canvas = Rect::new(0, 0, 700, 600);
+    // Each reference pass uses the same decoded selection, in row-major order.
+    let soft_area = soft.content_bounds();
+    let mut soft_coverage = Vec::with_capacity(soft_area.width() as usize * soft_area.height() as usize);
+    for y in soft_area.y0..soft_area.y1 {
+        soft_coverage.extend((soft_area.x0..soft_area.x1).map(|x| soft.sample_channel(x, y, 0)));
+    }
     // Pixel formats and fill settings are independent: a run takes a quarter of their combinations,
     // a different quarter each day.
     let sweep = photocraft_testkit::Sweep::new(4);
@@ -194,12 +199,13 @@ fn tiled_clear_and_fill_match_one_pass_over_the_area() {
     for fmt in formats {
         let s = clear_layer(fmt);
         for sel in [None, Some(&soft)] {
-            let area = sel.map_or(canvas, |m| m.content_bounds());
+            let area = sel.map_or(canvas, |_| soft_area);
+            let coverage = sel.map(|_| soft_coverage.as_slice());
             let what = format!("{fmt:?} selection {}", sel.is_some());
             if runs() {
                 let mut got = s.clone();
                 try_clear_surface(&mut got, area, sel).unwrap();
-                assert!(same_pixels(&got, &reference_fill_or_clear(&s, area, sel, None)), "clear {what}");
+                assert!(same_pixels(&got, &reference_fill_or_clear(&s, area, coverage, None)), "clear {what}");
                 if fmt.alpha {
                     assert!(!same_pixels(&got, &s), "clear {what} changes the layer");
                 }
@@ -208,7 +214,7 @@ fn tiled_clear_and_fill_match_one_pass_over_the_area() {
                 for lock in [true, false].into_iter().filter(|_| runs()) {
                     let mut got = s.clone();
                     try_fill_surface(&mut got, area, color, sel, lock).unwrap();
-                    assert!(same_pixels(&got, &reference_fill_or_clear(&s, area, sel, Some((color, lock)))), "fill {color:?} lock {lock} {what}");
+                    assert!(same_pixels(&got, &reference_fill_or_clear(&s, area, coverage, Some((color, lock)))), "fill {color:?} lock {lock} {what}");
                 }
             }
         }
