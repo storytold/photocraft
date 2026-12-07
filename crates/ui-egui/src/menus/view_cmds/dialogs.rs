@@ -798,15 +798,16 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             rows.push(on_target(choice("sourceLayer", tl!("Layer"), layers, &layer)));
             // The Channel list follows the chosen source layer (#14484): the layer the dialog opens on keeps
             // `sourceChannel`, every other layer has a row of its own, and only the chosen layer's is shown.
-            let shared = (apply_image_target_channels(d, &load, chans.len()), chans[0].clone());
+            let alphas = apply_image_alpha_options(d);
+            let shared = (apply_image_target_channels(&load, chans.len(), &alphas), chans[0].clone());
             for (id, _, source) in &entries {
-                let (list, default) = apply_image_layer_channels(d, *source, shared.clone());
-                let row = if *id == layer {
-                    choice("sourceChannel", tl!("Channel"), list, &default).visible_when(DEFAULT_CHANNEL_SHOWN, true)
+                let (list, default) = apply_image_layer_channels(d, *source, &alphas, shared.clone());
+                let (key, shown) = if *id == layer {
+                    ("sourceChannel".to_string(), DEFAULT_CHANNEL_SHOWN.to_string())
                 } else {
-                    choice(&target_channel_key(id), tl!("Channel"), list, &default).visible_when(target_channel_shown_key(id), true)
+                    (target_channel_key(id), target_channel_shown_key(id))
                 };
-                rows.push(row);
+                rows.push(apply_image_source_channel_row(&key, list, &default, &alphas).visible_when(shown, true));
             }
             rows.extend(apply_image_other_source_rows(app));
             rows.extend([
@@ -930,12 +931,19 @@ fn apply_image_source_rows(app: &PhotocraftApp) -> Vec<Param> {
 /// The target's own Channel options: `load` (the Load Selection list: its first `chans` entries the composite, the
 /// colours and the alphas, then transparency, mask and selection) with the alpha channels as
 /// [`apply_image_alpha_options`], so an alpha named as a built-in channel keeps its own option.
-fn apply_image_target_channels(doc: &photocraft_doc::Document, load: &[String], chans: usize) -> Vec<(String, Label)> {
-    let builtins = chans.saturating_sub(doc.channels.len());
+fn apply_image_target_channels(load: &[String], chans: usize, alphas: &[(String, Label)]) -> Vec<(String, Label)> {
+    let builtins = chans.saturating_sub(alphas.len());
     let mut list = channels(load.get(..builtins).unwrap_or_default());
-    list.extend(apply_image_alpha_options(doc));
+    list.extend_from_slice(alphas);
     list.extend(channels(load.get(chans..).unwrap_or_default()));
     list
+}
+
+/// Mark the first alpha option by ID so an alpha named like a built-in still gets its own divider.
+fn apply_image_source_channel_row(key: &str, list: Vec<(String, Label)>, default: &str, alphas: &[(String, Label)]) -> Param {
+    let alpha_start = alphas.first().and_then(|(alpha, _)| list.iter().position(|(id, _)| id == alpha));
+    let row = choice(key, tl!("Channel"), list, default);
+    if let Some(index) = alpha_start { row.separated_at(index) } else { row }
 }
 
 /// The Layer and Channel rows of each source document other than the target (#14480): its Layer list (as the
@@ -952,9 +960,10 @@ fn apply_image_other_source_rows(app: &PhotocraftApp) -> Vec<Param> {
         }
         let composite = names.first().cloned().unwrap_or_default();
         let mut list = channels(&names);
-        list.extend(apply_image_alpha_options(doc));
+        let alphas = apply_image_alpha_options(doc);
+        list.extend_from_slice(&alphas);
         rows.push(choice(&source_layer_key(i), tl!("Layer"), layers, &layer).visible_when(source_shown_key(i), true));
-        rows.push(choice(&source_channel_key(i), tl!("Channel"), list, &composite).visible_when(source_shown_key(i), true));
+        rows.push(apply_image_source_channel_row(&source_channel_key(i), list, &composite, &alphas).visible_when(source_shown_key(i), true));
     }
     rows
 }
@@ -1166,6 +1175,7 @@ const DEFAULT_CHANNEL_SHOWN: &str = "__sourceChannelShown";
 fn apply_image_layer_channels(
     doc: &photocraft_doc::Document,
     layer: Option<&photocraft_doc::Layer>,
+    alphas: &[(String, Label)],
     shared: (Vec<(String, Label)>, String),
 ) -> (Vec<(String, Label)>, String) {
     let mode = doc.pixel_format().mode;
@@ -1196,7 +1206,7 @@ fn apply_image_layer_channels(
     if layer.is_some_and(|l| doc.background().is_none_or(|bg| bg.id != l.id)) {
         options.push(("transparency".to_string(), Label::from(tl!("Transparency"))));
     }
-    options.extend(apply_image_alpha_options(doc));
+    options.extend_from_slice(alphas);
     (options, shared.1)
 }
 
