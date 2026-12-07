@@ -106,15 +106,27 @@ fn modified_right_clicks_and_keyboard_context_keep_the_live_edit() {
         if mods == Modifiers::CTRL {
             testing::on_a_mac(&app);
         }
-        let before_overlay = craft::ui::runtime::overlay::top(app.ctx());
-        testing::secondary_click(&mut app, ON_IMAGE, mods);
-        let menu = app.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind);
         if mods == Modifiers::COMMAND {
-            // Command shows the full Type transform, which owns context requests over its outside regions.
-            assert!(menu.is_none(), "the app canvas menu does not replace the Type transform menu");
+            // The full Type transform is drawn only while Command is held. A regular simulated
+            // click releases the modifier and removes that menu's anchor before the assertion.
+            let before_overlay = craft::ui::runtime::overlay::top(app.ctx());
+            let at = testing::to_screen(&app, ON_IMAGE);
+            let host = WindowHost::of(app.ctx());
+            host.inject_click(ViewportId::ROOT, at, PointerButton::Secondary, 1, Mods { cmd: true, ..Mods::NONE }, true);
+            settle(&mut app, &host);
+            host.inject_release(ViewportId::ROOT, Some(at), Released::Button(PointerButton::Secondary));
+            settle(&mut app, &host);
+            assert!(craft::ui::runtime::pointer::mods(app.ctx()).cmd, "Command is still held while inspecting the popup");
+            assert_eq!(app.ui.text_edit.as_ref().map(|edit| edit.layer), Some(layer.0));
+            assert_eq!(app.session.active().unwrap().history.past_len(), history);
+            assert!(app.ui.canvas_tool_menu.is_none(), "the app canvas menu does not replace the Type transform menu");
             let overlay = craft::ui::runtime::overlay::top(app.ctx());
             assert!(overlay.is_some() && overlay != before_overlay, "the Type transform opens its own context menu");
+            host.inject_release(ViewportId::ROOT, None, Released::All);
+            settle(&mut app, &host);
         } else {
+            testing::secondary_click(&mut app, ON_IMAGE, mods);
+            let menu = app.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind);
             assert!(matches!(menu, Some(MenuKind::TypeEdit { .. })), "{mods:?}: {menu:?}");
         }
         assert_eq!(app.ui.text_edit.as_ref().map(|edit| edit.layer), Some(layer.0));
