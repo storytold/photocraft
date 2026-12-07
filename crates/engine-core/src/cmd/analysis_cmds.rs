@@ -182,6 +182,7 @@ pub(crate) struct Checkpoint {
     journal: usize,
     samplers: Vec<[f64; 2]>,
     symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
+    last_symmetry: Option<crate::symmetry_cmds::PaintingSymmetry>,
 }
 
 impl Checkpoint {
@@ -205,6 +206,7 @@ impl Checkpoint {
             // no longer has. So is the painting symmetry, which a rotation moves with the pixels.
             samplers: st.color_samplers.clone(),
             symmetry: st.symmetry.clone(),
+            last_symmetry: st.last_symmetry.clone(),
         })
     }
 
@@ -221,6 +223,7 @@ impl Checkpoint {
         st.coalesce = self.coalesce;
         st.color_samplers = self.samplers;
         st.symmetry = self.symmetry;
+        st.last_symmetry = self.last_symmetry;
         st.revision += 1;
         st.record_unknown_damage();
         // A failed compound does not make an otherwise untouched document dirty.
