@@ -710,9 +710,10 @@ pub(crate) fn adjust_as_filter(kind: &str, p: &Value, surf: &Surface, histogram_
     } else {
         let mode = surf.format().mode;
         let Ok(adj) = crate::adjust_params::from_params(kind, p, None, mode) else { return Ok(None) };
-        // Legacy Brightness/Contrast pivots at the mean luma of the pixels it adjusts (#14346).
-        let pivot = crate::pixels::legacy_contrast_pivot(&out, &adj, None, mode);
-        if crate::pixels::adjust_surface_pivoted(&mut out, &adj, None, mode, pivot).is_err() {
+        // Legacy Brightness/Contrast keeps its fixed pivot here, like an adjustment layer: the mean
+        // luma pivot of #14346 is measured on the destructive command only, and moving a smart
+        // filter would re-render saved documents with no reference evidence for it.
+        if crate::pixels::adjust_surface(&mut out, &adj, None, mode).is_err() {
             return Ok(None);
         }
     }

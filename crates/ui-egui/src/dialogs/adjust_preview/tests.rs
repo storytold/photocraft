@@ -764,3 +764,26 @@ fn captured_subset_preview_stays_on_the_command_path_when_the_panel_changes() {
         assert!(on_layer(&mut app, 0), "explicit composite target overrides the panel too");
     }
 }
+
+/// Legacy Brightness/Contrast on an 8-bit RGB layer pivots at the mean luma of the pixels, which the
+/// layer's fixed pivot can't draw: its preview runs the real command through the CPU proxy, with its
+/// own reason, so it matches OK (#14346). Other depths and the non-legacy curve keep the layer path.
+#[test]
+fn legacy_brightness_contrast_previews_through_the_command() {
+    let open = |depth: SampleType, legacy: bool| {
+        let (doc, target) = document(ColorMode::Rgb, depth, false);
+        let mut app = app_with(doc, target);
+        app.render_path.assume_gpu = true;
+        let id = crate::adjust_dialog::open(&mut app, "image.adjustments.brightnessContrast").unwrap();
+        edit(&mut app, id, &json!({"legacy": legacy, "contrast": 40}));
+        app
+    };
+    let mut app = open(SampleType::U8, true);
+    let doc = app.session.active().unwrap().doc.id.0;
+    assert!(!on_layer(&mut app, 0), "the mean-luma pivot isn't the layer's");
+    assert_eq!(app.render_path.current(doc), Some(&crate::render_path::CpuReason::AdjustPreview("Use Legacy pivots at the mean luma")));
+    for (depth, legacy) in [(SampleType::U8, false), (SampleType::U16, true)] {
+        let mut app = open(depth, legacy);
+        assert!(on_layer(&mut app, 0), "{depth:?} legacy={legacy} keeps the layer path");
+    }
+}

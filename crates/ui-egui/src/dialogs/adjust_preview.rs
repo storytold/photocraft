@@ -252,7 +252,7 @@ pub(crate) fn targets_channel(app: &PhotocraftApp, idx: usize, kind: &str, param
 
 /// Whether the command applies Brightness/Contrast `kind` with `params` about the mean luma of
 /// `target`'s pixels, as Use Legacy does on an 8-bit RGB layer of an RGB document.
-fn pivots_at_mean_luma(doc: &Document, target: LayerId, kind: &str, params: &Value) -> bool {
+pub(crate) fn pivots_at_mean_luma(doc: &Document, target: LayerId, kind: &str, params: &Value) -> bool {
     let legacy = params.get("legacy").and_then(Value::as_bool) == Some(true);
     let Some(LayerContent::Raster(s)) = doc.layer(target).map(|l| &l.content) else { return false };
     let f = s.format();
@@ -287,7 +287,8 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
     // preview.
     // Legacy Brightness/Contrast on 8-bit RGB pivots at the mean luma of the pixels (#14346), which
     // the layer's fixed pivot can't draw: it keeps the proxy too.
-    let channel_target = targets_channel(app, idx, &kind, &params) || pivots_at_mean_luma(&st.doc, target, &kind, &params);
+    let mean_pivot = pivots_at_mean_luma(&st.doc, target, &kind, &params);
+    let channel_target = targets_channel(app, idx, &kind, &params) || mean_pivot;
     let session = PreviewSession::new(doc_id.0, revision, target.0).and(u64::from(channel_target));
     let h = settings_hash(&[kind.as_bytes(), params.to_string().as_bytes(), &[u8::from(preview)]]);
     if let Some(p) = &app.adjust_preview
@@ -304,7 +305,8 @@ fn update(app: &mut PhotocraftApp, idx: usize) -> Option<&AdjustPreview> {
         // why (#7487), in the preview's own slot. A channel target's proxy is by design, not a
         // fallback.
         let gpu_refuses = app.gpu.as_ref().zip(base.as_ref()).is_some_and(|(g, b)| !g.supports(b));
-        match (!channel_target).then(|| unsupported(&doc, target)).flatten().or(gpu_refuses.then_some("the GPU can't draw the result")) {
+        let why = (!channel_target).then(|| unsupported(&doc, target)).flatten().or(gpu_refuses.then_some("the GPU can't draw the result"));
+        match why.or(mean_pivot.then_some(tl!("Use Legacy pivots at the mean luma"))) {
             Some(why) => crate::render_path::adjust_preview_cpu(app, doc_id.0, why),
             None => crate::render_path::adjust_preview_ok(app),
         }

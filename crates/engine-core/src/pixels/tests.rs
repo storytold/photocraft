@@ -578,3 +578,42 @@ fn legacy_pivot_over_budget_uses_the_stored_tiles_it_adjusts() {
     adjust_surface_pivoted(&mut out, &adj, None, ColorMode::Rgb, Some(pivot)).unwrap();
     assert!((out.rgba(0, 0)[0] - pivot).abs() < 0.01, "{:?}", out.rgba(0, 0));
 }
+
+#[test]
+fn legacy_pivot_weights_each_pixel_by_its_alpha() {
+    // White opaque on the left, black at a quarter alpha on the right: the faint pixels barely
+    // count (255 * 255 / (255 + 64) = 204); coverage alone would give 128.
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(0, 0, 10, 10), &[1.0, 1.0, 1.0, 1.0]);
+    s.fill_rect(Rect::new(10, 0, 20, 10), &[0.0, 0.0, 0.0, 64.0 / 255.0]);
+    let pivot = legacy_contrast_pivot(&s, &legacy_bc(-100.0), None, ColorMode::Rgb).unwrap() * 255.0;
+    assert!((pivot - 204.0).abs() < 1.0, "{pivot}");
+}
+
+#[test]
+fn legacy_pivot_is_exact_across_tiles_when_the_mean_is_a_half() {
+    // Columns alternate grey 100 and 101 over many tiles: the mean is exactly 100.5 and rounds up,
+    // the same for every tile order and thread count (no floating-point reduction).
+    let (w, h) = (700, 70);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    for y in 0..h {
+        for x in 0..w {
+            let g = (100 + x % 2) as f32 / 255.0;
+            s.write_pixel(x, y, &[g, g, g, 1.0]);
+        }
+    }
+    let adj = legacy_bc(-100.0);
+    // Serial reference in whole levels: 30 * 100 + 59 * 100 + 11 * 100 per pixel, summed in order.
+    let (mut sum, mut n) = (0u64, 0u64);
+    for _ in 0..h {
+        for x in 0..w {
+            sum += 100 * (100 + (x % 2) as u64);
+            n += 100;
+        }
+    }
+    let reference = ((2 * sum + n) / (2 * n)) as f32 / 255.0;
+    assert_eq!(reference, 101.0 / 255.0);
+    for _ in 0..20 {
+        assert_eq!(legacy_contrast_pivot(&s, &adj, None, ColorMode::Rgb), Some(reference));
+    }
+}

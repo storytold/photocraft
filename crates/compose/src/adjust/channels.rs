@@ -25,6 +25,8 @@ pub(super) fn legacy_brightness_contrast(brightness: f32, contrast: f32) -> impl
 /// brightness added first; below it the curve is [`legacy_brightness_contrast_at`].
 pub(super) fn legacy_brightness_contrast_pivoted(brightness: f32, contrast: f32, pivot: f32) -> impl Fn(f32) -> f32 {
     let threshold = contrast >= 100.0;
+    // Brightness is whole levels: a fractional one (from JSON) rounds, so the threshold and the curve agree.
+    let brightness = brightness.round();
     let curve = legacy_brightness_contrast_at(brightness, contrast, pivot);
     // The threshold compares whole levels: the same level on both sides is white, whatever
     // rounding the division by 255 left on each.

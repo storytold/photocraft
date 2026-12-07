@@ -102,7 +102,7 @@ pub fn adjust_surface(s: &mut Surface, adj: &Adjustment, selection: Option<&Surf
 
 /// The pivot (0..1) the destructive legacy Brightness/Contrast scales contrast about on `s`
 /// (#14346): the mean luma 0.30 R + 0.59 G + 0.11 B, in whole 8-bit levels, of the pixels the
-/// adjustment changes: those with alpha inside the selection, each weighted by its coverage. `None` unless `adj` is
+/// adjustment changes, each weighted by its alpha times its selection coverage. `None` unless `adj` is
 /// legacy Brightness/Contrast on an 8-bit RGB layer of an RGB document (other modes and depths
 /// keep the fixed pivot) or when no pixel counts.
 pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: photocraft_color::ColorMode) -> Option<f32> {
@@ -132,33 +132,37 @@ pub fn legacy_contrast_pivot(s: &Surface, adj: &Adjustment, selection: Option<&S
         tile_rects(r).filter(|t| !t.is_empty()).collect()
     };
     let n = fmt.channels();
-    // Each pixel counts by its selection coverage, so a feathered edge weighs what it is selected.
+    // Each pixel counts by its alpha times its selection coverage, both in whole 0..=255 steps,
+    // so a feathered or faint edge weighs what it is. Everything is summed as exact integers: the
+    // parallel reduce then gives the same pivot on every run, whatever order the tiles finish in.
     let (sum, count) = rects
         .into_par_iter()
         .map(|tr| {
             let w = tr.width() as usize;
             let raw = s.read_region(tr);
             let mut coverage = vec![1.0f32; w];
-            let (mut sum, mut count) = (0.0f64, 0.0f64);
+            let (mut sum, mut count) = (0u64, 0u64);
             for (j, row) in raw.chunks_exact(w.max(1) * n).enumerate() {
                 if let Some(sel) = selection {
                     sel.sample_row_strided(tr.y0.saturating_add(j as i32), tr.x0, 1, 0, &mut coverage);
                 }
                 for (px, &k) in row.chunks_exact(n).zip(&coverage) {
                     let c = to_rgba(&fmt, px);
-                    if k > 0.0 && c[3] > 0.0 {
-                        let level = |v: f32| f64::from((v.clamp(0.0, 1.0) * 255.0).round());
-                        let k = f64::from(k.min(1.0));
-                        sum += k * (0.30 * level(c[0]) + 0.59 * level(c[1]) + 0.11 * level(c[2]));
-                        count += k;
+                    let step = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u64;
+                    let weight = step(k) * step(c[3]);
+                    if weight > 0 {
+                        sum += weight * (30 * step(c[0]) + 59 * step(c[1]) + 11 * step(c[2]));
+                        count += weight;
                     }
                 }
             }
             photocraft_raster::scratch::give(raw);
             (sum, count)
         })
-        .reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-    (count > 0.0).then(|| (sum / count).round() as f32 / 255.0)
+        .reduce(|| (0, 0), |a, b| (a.0.saturating_add(b.0), a.1.saturating_add(b.1)));
+    // The mean in whole levels, a half rounding up: one integer division, no float sum.
+    let d = count.checked_mul(100)?;
+    (d > 0).then(|| ((sum.saturating_mul(2) + d) / d.saturating_mul(2)).min(255) as f32 / 255.0)
 }
 
 /// [`adjust_surface`] with legacy Brightness/Contrast's contrast about `pivot` (see

@@ -976,3 +976,16 @@ fn legacy_contrast_100_threshold_compares_whole_levels() {
         }
     }
 }
+
+#[test]
+fn legacy_contrast_100_threshold_rounds_a_fractional_brightness() {
+    let white_at = |v: u32, b: f32| {
+        let mut buf = Buffer::filled(crate::Rect::new(0, 0, 1, 1), [v as f32 / 255.0, v as f32 / 255.0, v as f32 / 255.0, 1.0]);
+        apply_legacy_brightness_contrast_pivoted(&mut buf, b, 100.0, 100.0 / 255.0);
+        buf.px[0][0] > 0.5
+    };
+    for b in [0.4, -0.4] {
+        assert!(white_at(100, b), "brightness {b} is a whole 0");
+        assert!(!white_at(99, b), "brightness {b} is a whole 0");
+    }
+}
