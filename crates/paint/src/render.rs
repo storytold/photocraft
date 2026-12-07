@@ -73,6 +73,17 @@ pub(crate) fn set_parallel_min_pixels(n: usize) {
     PARALLEL_MIN_PIXELS.store(n, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether writing `pixels` back to a surface is worth the thread pool (never on the web).
+fn parallel_write(pixels: usize) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return parallel(pixels);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = pixels;
+        false
+    }
+}
+
 /// `f` over `items`, in parallel when `pixels` are worth it.
 fn for_each_item<T: Send>(items: &mut [T], pixels: usize, f: impl Fn(&mut T) + Sync) {
     #[cfg(not(target_arch = "wasm32"))]
@@ -1696,13 +1707,21 @@ impl StrokeRenderer {
             for_each_item(&mut items, batch.len() * (COV_TILE * COV_TILE) as usize, |item| {
                 photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || composite_tile(item))
             });
-            for (_, tr, region) in items {
-                if !tr.is_empty() {
-                    target.write_region(tr, &region);
-                    dmg = dmg.union(&tr);
+            // The tiles' rectangles are disjoint, so their writes go to the target in parallel
+            // too: one thread converting a big dab's pixels back took as long as compositing
+            // them on all cores (#2619).
+            let written: Vec<(Rect, &[f32])> = items.iter().filter(|(_, tr, _)| !tr.is_empty()).map(|(_, tr, region)| (*tr, &region[..])).collect();
+            let written_pixels = written.iter().map(|(tr, _)| tr.width() as usize * tr.height() as usize).sum();
+            if parallel_write(written_pixels) {
+                target.write_regions_par(&written);
+            } else {
+                for (tr, region) in &written {
+                    target.write_region(*tr, region);
                 }
-                pool.push(region);
             }
+            dmg = written.iter().fold(dmg, |d, (tr, _)| d.union(tr));
+            drop(written);
+            pool.extend(items.into_iter().map(|(_, _, region)| region));
         }
         self.regions.0 = pool;
         if all { bounds } else { dmg }

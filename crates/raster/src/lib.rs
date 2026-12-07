@@ -1311,6 +1311,53 @@ impl Surface {
         self.put_tiles(tiles);
     }
 
+    /// [`Surface::write_region`] for many regions at once, the tiles they touch converted on all
+    /// cores (serially on the web). The regions must not overlap: each tile then receives the same
+    /// bytes whatever order its regions are written in. A region whose data length doesn't match
+    /// its rectangle is skipped.
+    ///
+    /// This enters Rayon, like [`Surface::write_region_par`].
+    pub fn write_regions_par(&mut self, regions: &[(Rect, &[f32])]) {
+        self.note_mutation();
+        let n = self.channels();
+        let sample = self.format.sample;
+        let mut by_tile: BTreeMap<TileCoord, Vec<usize>> = BTreeMap::new();
+        for (i, (r, data)) in regions.iter().enumerate() {
+            let len = (r.width() as usize).saturating_mul(r.height() as usize).saturating_mul(n);
+            if r.is_empty() || data.len() != len {
+                continue;
+            }
+            for tc in r.tiles() {
+                by_tile.entry(tc).or_default().push(i);
+            }
+        }
+        let fmt = self.format;
+        let mut blank: Option<Arc<Tile>> = None;
+        let mut tiles: Vec<(TileCoord, Arc<Tile>, Vec<usize>)> = by_tile
+            .into_iter()
+            .map(|(c, idx)| {
+                let t = self.tiles.remove(&c).unwrap_or_else(|| blank.get_or_insert_with(|| Arc::new(Tile::filled(&fmt, &self.default_pixel))).clone());
+                (c, t, idx)
+            })
+            .collect();
+        let write = |(tc, t, idx): &mut (TileCoord, Arc<Tile>, Vec<usize>)| {
+            let t = Arc::make_mut(t);
+            for &i in idx.iter() {
+                if let Some((r, data)) = regions.get(i) {
+                    write_tile(t, *tc, *r, data, r.width() as usize, n, sample);
+                }
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            tiles.par_iter_mut().for_each(write);
+        }
+        #[cfg(target_arch = "wasm32")]
+        tiles.iter_mut().for_each(write);
+        self.put_tiles(tiles.into_iter().map(|(c, t, _)| (c, t)));
+    }
+
     /// Take the tiles covering `r` out of the surface (missing ones filled with the default
     /// pixel), so they can be edited elsewhere, e.g. in parallel: `Arc::unwrap_or_clone` copies a
     /// tile only if an undo snapshot still shares it. Give them back with [`Surface::put_tiles`].
