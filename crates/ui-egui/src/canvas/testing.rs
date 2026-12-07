@@ -142,15 +142,23 @@ pub(crate) fn hold_ime_reset_answer(app: &PhotocraftApp) {
 
 /// Runs frames until the window host has delivered everything queued.
 fn settle(app: &mut PhotocraftApp) {
+    settle_within(app, MAX_FRAMES);
+}
+
+/// [`settle`] with a budget of `frames` frames, for a queue that rests the pointer longer than [`MAX_FRAMES`] covers.
+fn settle_within(app: &mut PhotocraftApp, frames: usize) {
     let host = WindowHost::of(&ctx(app));
-    for _ in 0..MAX_FRAMES {
+    for _ in 0..frames {
         run_frame(app);
         if host.injected_idle() {
             return;
         }
     }
-    panic!("the injected input was not taken in {MAX_FRAMES} frames");
+    panic!("the injected input was not taken in {frames} frames");
 }
+
+/// Frames the test context runs in a second (its frames advance at 60 Hz).
+const FRAMES_PER_SECOND: f64 = 60.0;
 
 /// The active document's main canvas view as its last pass showed it, rect included.
 pub(crate) fn view(app: &PhotocraftApp) -> Option<CanvasView> {
@@ -307,9 +315,11 @@ pub(crate) fn window(app: &mut PhotocraftApp, size: egui::Vec2) {
 pub(crate) fn control(app: &mut PhotocraftApp, method: &str, params: serde_json::Value) -> serde_json::Value {
     shown(app);
     let ctx = ctx(app);
+    // A `ui.pointer` event's `wait` rests the pointer for that many seconds of frames, on top of the steps themselves.
+    let rest: f64 = params["events"].as_array().map_or(0.0, |events| events.iter().filter_map(|e| e["wait"].as_f64()).sum());
     let (request, _receiver) = crate::control::ControlRequest::new(method, params);
     let crate::control::Reply::Done(reply) = crate::control::handle(app, &ctx, &request) else { panic!("{method}: expected an immediate reply") };
-    settle(app);
+    settle_within(app, MAX_FRAMES + (rest * FRAMES_PER_SECOND).ceil() as usize);
     reply
 }
 
