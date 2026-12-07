@@ -518,6 +518,17 @@ impl PhotocraftApp {
                 }
             }
         }
+        // A new document opens on a zoom stop below its fit only in a docked tab (#17927); one that opens in a floating
+        // window keeps the exact fit it had.
+        for (i, id) in ids.iter().enumerate() {
+            if !self.view_docs.contains(id)
+                && crate::view_cmds::document_is_floating(self, *id)
+                && self.ui.views[i].pending == [craft::ui::canvas::ViewRequest::Open]
+            {
+                self.ui.views[i].clear_pending();
+                self.ui.views[i].place(craft::ui::canvas::ViewCommands::FitOnScreen);
+            }
+        }
         self.canvases.retain(|(doc, _), _| ids.contains(doc));
         self.raster_logs.retain(|(doc, _), _| ids.contains(doc));
         self.navigator_textures.retain(|doc, _| ids.contains(doc));

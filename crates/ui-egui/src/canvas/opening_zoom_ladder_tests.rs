@@ -60,3 +60,17 @@ fn the_canvas_opens_a_new_document_on_a_zoom_stop_and_fit_on_screen_still_fits()
     assert!(opened < fit && scheme.step(opened, 1, size) > fit, "opened at {opened}, below the fit {fit} by less than a stop");
     assert!((scheme.rung_at_or_below(opened, size) - opened).abs() < 1e-6, "{opened} is a stop");
 }
+
+#[test]
+fn a_document_that_opens_in_a_floating_window_keeps_the_exact_fit() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 3000, "height": 2000})).unwrap();
+    app.sync_views();
+    assert_eq!(app.ui.views[0].pending, [ViewRequest::Open], "a docked tab opens on a zoom stop");
+    app.session.prefs.edit(|prefs| prefs.workspace.open_documents_as_tabs = false);
+    app.run("file.new", json!({"width": 3000, "height": 2000})).unwrap();
+    app.sync_views();
+    let floating = app.session.active_index().unwrap();
+    assert!(crate::view_cmds::document_is_floating(&app, app.session.documents()[floating].doc.id), "the new document floats");
+    assert_eq!(app.ui.views[floating].pending, [ViewRequest::Place(ViewCommands::FitOnScreen)], "a floating window keeps the exact fit");
+}
