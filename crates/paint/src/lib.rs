@@ -532,6 +532,9 @@ mod brush_spacing_elliptic_tip_tests;
 mod brush_pose_no_pen_tests;
 
 #[cfg(test)]
+mod brush_pose_tilt_rotation_fallback_tests;
+
+#[cfg(test)]
 mod brush_flip_jitter_tests;
 
 #[cfg(test)]
