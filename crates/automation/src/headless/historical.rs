@@ -10,6 +10,7 @@ use super::{AutomationError, Filesystem, Headless, files};
 pub(super) struct Owned {
     requested: String,
     save_path: Option<String>,
+    origin: String,
 }
 
 fn bad(message: &str) -> AutomationError {
@@ -39,13 +40,13 @@ impl Headless {
         let Filesystem::Workspace(workspace) = &self.filesystem else {
             return Err(bad("historical source holds require an automation read-root workspace"));
         };
-        let (bytes, save_path) = workspace.read_with_save_path(requested)?;
+        let (bytes, save_path, origin) = workspace.read_document(requested)?;
         let mut options = *options;
         if options.historical_xcf_order == HistoricalXcfOrder::Default {
             options.historical_xcf_order = HistoricalXcfOrder::RequireExplicit;
         }
         match self.session.with_native_xcf_import_authority(|| files::open_bytes_with_options(name(requested), &bytes, &options)) {
-            Ok(opened) => self.admit_opened(requested, opened, save_path),
+            Ok(opened) => self.admit_opened(requested, opened, save_path, &origin),
             Err(AutomationError::Import(photocraft_io::IoError::HistoricalXcfSampleOrderRequired(question))) => {
                 // The engine owns the sole source queue and shares its byte/count
                 // limits with GUI questions and PSD approvals. This sidecar is
@@ -55,7 +56,8 @@ impl Headless {
                     return Err(bad("too many historical source decisions are waiting"));
                 }
                 self.historical_opens.try_reserve(1).map_err(|_| bad("cannot reserve historical request ownership"))?;
-                let owned = Owned { requested: owned_string(requested)?, save_path };
+                let origin = origin.to_str().ok_or_else(|| bad("automation source paths must be valid UTF-8"))?;
+                let owned = Owned { requested: owned_string(requested)?, save_path, origin: owned_string(origin)? };
                 let id = self.session.retain_authorized_historical_xcf_bytes(name(requested), Arc::new(bytes), question, &options)?;
                 self.historical_opens.insert(id, owned);
                 Ok(
@@ -98,11 +100,12 @@ impl Headless {
         }
         let requested = owned_string(&owned.requested)?;
         let save_path = owned.save_path.as_deref().map(owned_string).transpose()?;
+        let origin = owned_string(&owned.origin)?;
         let (bytes, mut options) = self.session.historical_xcf_open_bytes(id).ok_or_else(|| bad("historical source request is no longer available"))?;
         let order = order.ok_or_else(|| bad("choose little-endian or big-endian, or cancel"))?;
         options.historical_xcf_order = HistoricalXcfOrder::Explicit(order);
         let opened = self.session.with_native_xcf_import_authority(|| files::open_bytes_with_options(name(&requested), &bytes, &options))?;
-        let result = self.admit_opened(&requested, opened, save_path)?;
+        let result = self.admit_opened(&requested, opened, save_path, Path::new(&origin))?;
         // Failed decode/admission remains retryable. A successful admission or
         // an explicit owned cancellation consumes this one request only.
         self.session.cancel_historical_xcf_open(id);
