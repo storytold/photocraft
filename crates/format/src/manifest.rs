@@ -139,6 +139,10 @@ pub struct PatternM {
     /// (`photocraft_doc::Pattern::source_mode`); absent in older files, which recorded no source.
     #[serde(default)]
     pub source_mode: Option<ColorMode>,
+    /// The colour table of the Indexed document it was defined from
+    /// (`photocraft_doc::Pattern::source_table`); absent for other sources and in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_table: Option<photocraft_doc::ColorTable>,
     pub surface: SurfaceM,
 }
 
@@ -377,6 +381,10 @@ pub struct ChannelM {
     pub opacity: f32,
     #[serde(default)]
     pub indicates: photocraft_doc::ColorIndicates,
+    /// The plane stores the gray the channel shows (#17641). Files without it stored selection
+    /// strength (white = selected) under Selected Areas too; loading inverts those planes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown_gray: bool,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
