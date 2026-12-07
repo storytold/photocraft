@@ -13,6 +13,15 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(error);
         }
+        // The Selection Brush paints with its round tip whatever sampled tip a preset left in its brush, so
+        // ⇧[ / ⇧] step its hardness there too (#20341); the painting tools keep the no-op for sampled tips.
+        if matches!(id, "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
+            && self.ui.tool == state::Tool::SelectionBrush
+            && self.session.tools.brush.tip.bitmap().is_some()
+        {
+            let next = photocraft_engine::brush_key_cmds::hardness_step(self.session.tools.brush.hardness, id == "tools.increaseBrushHardness");
+            return self.run_command("tools.setBrush", json!({"hardness": next}));
+        }
         if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
             return result;
         }
@@ -73,9 +82,23 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        // A new symmetry ends the sessions that frame the one it replaced, so their move can't land
+        // on it: the handles and a Transform Symmetry box. A command that fails keeps them.
+        if r.is_ok() && matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable") {
+            self.ui.symmetry_transform = None;
+            if crate::symmetry_ui::in_box(self) {
+                transform_tool::cancel(self);
+            }
+        }
+        // A command that took the selection away puts the Selection Brush's bar back on Add at once, so a later
+        // step of the same action that selects again doesn't find Subtract left on (#16848).
+        if selected && !crate::tool_feedback::has_selection(self) {
+            crate::retouch_ui::settle_selection_brush_mode(self);
+        }
         r
     }
 
@@ -86,9 +109,6 @@ impl PhotocraftApp {
         crate::panels::apply_data_set_ui::end_preview(self);
         if !vector_ui::cancel_stale(self) {
             return Err(self.ui.status.clone());
-        }
-        if matches!(id, "paint.setSymmetry" | "paint.symmetryFromPath" | "paint.symmetryDisable") {
-            self.ui.symmetry_transform = None;
         }
         let clip_read = std::mem::take(&mut self.clip_read_for_paste);
         if self.automation_input
@@ -341,6 +361,7 @@ impl PhotocraftApp {
                     | "select.magneticLasso"
                     | "select.magicWand"
                     | "select.quick"
+                    | "select.brush"
                     | "select.object"
                     | "select.loadSelection"
                     | "select.loadLuminosity"

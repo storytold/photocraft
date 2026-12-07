@@ -33,6 +33,7 @@ pub mod perspective_ui;
 pub mod place_action_bar;
 pub mod puppet_ui;
 pub mod retouch_ui;
+pub mod selection_brush_preview;
 pub mod shape_controls;
 pub(super) mod shape_gradient_ui;
 pub(super) mod shape_options;
@@ -84,6 +85,8 @@ mod gradient_preset_picker_tests;
 #[cfg(test)]
 mod line_tool_defaults_tests;
 #[cfg(test)]
+mod magnetic_lasso_alt_segment_cursor_tests;
+#[cfg(test)]
 mod note_import_show_tests;
 #[cfg(test)]
 mod object_selection_gear_tests;
@@ -93,6 +96,8 @@ mod object_selection_mode_tests;
 mod path_selection_ctrl_direct_tests;
 #[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
+#[cfg(test)]
+mod symmetry_unsupported_alert_tests;
 
 #[cfg(test)]
 mod art_history_reset_tip_tests;

@@ -298,6 +298,7 @@ select.refineEdge
 select.focusArea
 layer.removeBackground
 paint.setSymmetry
+paint.transformSymmetry
 paint.symmetryFromPath
 paint.symmetryDisable
 edit.cut
@@ -411,6 +412,7 @@ paint.smudge
 paint.historyBrush
 paint.artHistoryBrush
 paint.adjustmentBrush
+select.brush
 paint.redEye
 image.imageSize
 image.canvasSize
@@ -488,6 +490,7 @@ file.automate.conditionalModeChange
 file.automate.batch
 file.scripts.imageProcessor
 file.scripts.loadFilesIntoStack
+file.scripts.loadMultipleDicomFiles
 file.scripts.flattenAllLayerEffects
 file.scripts.flattenAllMasks
 file.export.layersToFiles

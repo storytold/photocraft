@@ -502,6 +502,8 @@ impl LayerTree for PhotoLayers {
         // white the three fields are not editable either (Photoshop, #19801). The overlay view and
         // a filter mask's view leave them live.
         p.editable = !self.doc().is_background(l.id) && !self.mask_shown_alone;
+        // An Indexed Color document takes no layer locks: the Lock row is greyed (#17606).
+        p.locks_enabled = self.doc().mode != ColorMode::Indexed;
         Some(p)
     }
 
@@ -869,8 +871,9 @@ pub(crate) fn row_menu_rows(app: &PhotocraftApp, tree: &PhotoLayers, target: &Me
             let mut out =
                 commands(crate::layer_menu_ui::row_entries(l, target.on_selection, has_selection, background, clip_base, tree.doc().mode), target.on_selection);
             if !short_background {
-                out.push(Entry::separator());
-                out.push(Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
+                let at =
+                    out.iter().position(|entry| entry.value().is_some_and(|value| value == "layer.selectLinkedLayers")).map_or(out.len(), |index| index + 1);
+                out.insert(at, Entry::new(RENAME.to_string(), tl!("Rename Layer…").to_string()));
             }
             if !target.on_selection
                 && let LayerContent::Text(text) = &l.content
@@ -1068,3 +1071,7 @@ mod layers_row_menu_type_entries_tests;
 #[cfg(test)]
 #[path = "layers_row_menu_adjustment_entries_tests.rs"]
 mod layers_row_menu_adjustment_entries_tests;
+
+#[cfg(test)]
+#[path = "layers_indexed_lock_row_tests.rs"]
+mod layers_indexed_lock_row_tests;
