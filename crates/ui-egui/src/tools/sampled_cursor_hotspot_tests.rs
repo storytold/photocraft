@@ -187,3 +187,41 @@ fn inert_shape_dynamics_reuses_registered_rings_and_jitter_changes_the_cache_gat
     assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, Some(PixelFormat::RGBA8)));
     assert_ne!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None));
 }
+
+#[test]
+fn publishing_a_full_stored_tip_invalidates_registration_and_then_reuses_its_rings() {
+    use photocraft_paint::tile::{PREVIEW_SIDE, StoredTile};
+    use std::sync::Arc;
+
+    let full = GrayTile::from_fn(10, 9, |x, y| {
+        if x == 0 && y == 0 {
+            1.0 / 65535.0
+        } else if x.abs_diff(5) <= 3 && y.abs_diff(4) <= 3 {
+            1.0
+        } else {
+            0.0
+        }
+    });
+    let preview = full.preview(PREVIEW_SIDE);
+    assert!(preview.data.iter().all(|value| *value == 0 || *value == u16::MAX));
+    assert!(full.data.iter().any(|value| *value != 0 && *value != u16::MAX));
+    let stored = StoredTile { key: "synthetic-lazy-tip".into(), width: 10, height: 9, preview: Arc::new(preview), full: None };
+    let mut app = app(8);
+    *app.session.tools.brush = BrushSettings { size: 10.0, tip: TipShape::Stored(stored).into(), ..Default::default() };
+    assert_eq!(photocraft_paint::outline::sampled_cursor_offset(&app.session.tools.brush, Some(PixelFormat::RGBA8)), Some([0.0, 0.1]));
+    sync_tip(&mut app);
+    let preview_rings = normal(&app);
+    sync_tip(&mut app);
+    assert!(preview_rings.same(&normal(&app)), "an unchanged preview reuses its rings");
+
+    let TipShape::Stored(stored) = &mut *app.session.tools.brush.tip else { panic!("a stored tip") };
+    // Match preset-store publication without changing the content key or dimensions.
+    stored.full = Some(Arc::new(full));
+    assert!(photocraft_paint::outline::sampled_cursor_offset(&app.session.tools.brush, Some(PixelFormat::RGBA8)).is_none());
+    sync_tip(&mut app);
+    let loaded_rings = normal(&app);
+    assert!(!preview_rings.same(&loaded_rings), "publishing the full bitmap invalidates the preview registration");
+    assert_eq!(app.brush_tip.as_ref().unwrap().1, build(&app.session.tools.brush, None), "the grey full bitmap uses the legacy registration");
+    sync_tip(&mut app);
+    assert!(loaded_rings.same(&normal(&app)), "an unchanged loaded bitmap keeps its cached rings");
+}

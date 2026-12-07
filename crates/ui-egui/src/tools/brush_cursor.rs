@@ -25,6 +25,9 @@ use crate::state::Tool;
 #[derive(Clone, PartialEq)]
 pub(crate) struct TipKey {
     tip: TipShape,
+    // StoredTile equality intentionally ignores full publication. Loading it can change both the traced outline
+    // and sampled registration even when its content key, dimensions and eligibility fields stay the same.
+    bitmap_loaded: bool,
     angle: f32,
     roundness: f32,
     hardness: f32,
@@ -51,6 +54,7 @@ impl TipKey {
     fn of(b: &BrushSettings, format: Option<photocraft_color::PixelFormat>) -> Self {
         Self {
             tip: (*b.tip).clone(),
+            bitmap_loaded: b.tip.is_loaded(),
             angle: b.angle,
             roundness: b.roundness,
             hardness: b.hardness,
