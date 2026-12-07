@@ -27,8 +27,8 @@ photocraft-io = { workspace = true }
 photocraft-format = { workspace = true }
 photocraft-automation = { workspace = true }
 photocraft-ui-egui = { workspace = true }
-# Pen tablet pressure/tilt on macOS and X11 (the workspace's one isolated unsafe helper crate).
-photocraft-tablet = { workspace = true }
+# Pen tablet input on macOS, Windows (Ink and WinTab), X11 and Wayland.
+craft-tablet = { workspace = true }
 # The framework facade: `craft::host` (Wake, window services), `craft::menu` (the macOS menu bar)
 # and `craft::automation` (the control server, the agent link and the launcher's agents switch).
 craft = { workspace = true, features = ["ui", "menu", "automation-agents", "control-agents"] }
@@ -70,7 +70,7 @@ fmv-macos-events = "=0.1.0"
 # Safe AppKit calls only: turn off AppKit's title bar dragging (mac_window.rs) and find where the
 # pointer is when files are dropped (cursor.rs; winit 0.30 drops carry no position), and play the
 # system alert sound for Beep When Done (services.rs, NSBeep). Already in
-# Cargo.lock (winit, photocraft-tablet); pinned exactly to the same versions.
+# Cargo.lock (winit, craft-tablet); pinned exactly to the same versions.
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSGeometry"] }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSApplicationScripting", "NSEvent", "NSGraphics", "NSResponder", "NSView", "NSWindow"] }
@@ -87,6 +87,10 @@ plist = { version = "=1.10.3", features = ["enable_unstable_features_that_may_br
 # Drop position on X11 (`cursor.rs`): pure-Rust X client, already in Cargo.lock; pinned exactly.
 [target.'cfg(target_os = "linux")'.dependencies]
 craft-cms = { workspace = true }
+# craft-tablet's Wayland reader (craft-wayland) uses libwayland-client; `dlopen` loads it at run time, so the app
+# still starts (and builds) without it, as it did with PhotoCraft's own tablet crate. winit's own `wayland-dlopen`
+# feature is off in the app's build. The version winit 0.30 already uses (Cargo.lock), pinned exactly.
+wayland-backend = { version = "=0.3.17", default-features = false, features = ["client_system", "dlopen"] }
 # The print portal's PDF: a private (0600) temporary file, removed when the dialog is done.
 tempfile = "3"
 x11rb = { version = "=0.13.2", default-features = false, features = ["image", "randr", "xkb"] }

@@ -1408,6 +1408,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-appkit"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=55d63bb68344966b3a8632aac80aa32f4d768bfa#55d63bb68344966b3a8632aac80aa32f4d768bfa"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "craft-atomic"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5#5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5"
@@ -1632,7 +1644,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5#5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5"
 dependencies = [
  "block2 0.6.2",
- "craft-appkit",
+ "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5)",
  "craft-atomic",
  "craft-behavior",
  "craft-browse",
@@ -2104,7 +2116,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-process",
- "craft-appkit",
+ "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5)",
  "craft-atomic",
  "craft-docpath",
  "craft-host",
@@ -2272,6 +2284,22 @@ dependencies = [
  "craft-theme",
  "craft-ui",
  "egui",
+]
+
+[[package]]
+name = "craft-tablet"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=55d63bb68344966b3a8632aac80aa32f4d768bfa#55d63bb68344966b3a8632aac80aa32f4d768bfa"
+dependencies = [
+ "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=55d63bb68344966b3a8632aac80aa32f4d768bfa)",
+ "craft-wayland",
+ "craft-win32 0.1.0 (git+https://github.com/storytold/craft-libs?rev=55d63bb68344966b3a8632aac80aa32f4d768bfa)",
+ "log",
+ "raw-window-handle",
+ "windows 0.62.2",
+ "wintab",
+ "wintab-sys",
+ "x11rb",
 ]
 
 [[package]]
@@ -2587,6 +2615,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-wayland"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=55d63bb68344966b3a8632aac80aa32f4d768bfa#55d63bb68344966b3a8632aac80aa32f4d768bfa"
+dependencies = [
+ "raw-window-handle",
+ "rustix 1.1.6",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
 name = "craft-webp"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5#5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5"
@@ -2604,16 +2644,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-win32"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=55d63bb68344966b3a8632aac80aa32f4d768bfa#55d63bb68344966b3a8632aac80aa32f4d768bfa"
+dependencies = [
+ "windows-sys 0.61.2",
+ "winsafe",
+]
+
+[[package]]
 name = "craft-window"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5#5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5"
 dependencies = [
- "craft-appkit",
+ "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5)",
  "craft-atomic",
  "craft-behavior",
  "craft-host",
  "craft-settings",
- "craft-win32",
+ "craft-win32 0.1.0 (git+https://github.com/storytold/craft-libs?rev=5482de7ecaec1a22ddb1b363ba3ba9ef60b071f5)",
  "egui",
  "muda",
  "objc2 0.6.5",
@@ -6520,6 +6569,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-nightly",
  "craft-svg",
+ "craft-tablet",
  "craft-update",
  "craft-xml",
  "eframe",
@@ -6542,7 +6592,6 @@ dependencies = [
  "photocraft-geom",
  "photocraft-io",
  "photocraft-raster",
- "photocraft-tablet",
  "photocraft-ui-egui",
  "plist",
  "rfd",
@@ -6552,6 +6601,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "wayland-backend",
  "winit",
  "winresource",
  "winsafe",
@@ -7002,27 +7052,6 @@ dependencies = [
  "rayon",
  "zune-core",
  "zune-jpegxl",
-]
-
-[[package]]
-name = "photocraft-tablet"
-version = "0.24.3"
-dependencies = [
- "block2 0.6.2",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "raw-window-handle",
- "rustix 1.1.6",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "windows 0.62.2",
- "wintab",
- "wintab-sys",
- "x11rb",
 ]
 
 [[package]]
