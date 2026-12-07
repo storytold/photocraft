@@ -293,11 +293,12 @@ fn claim_single_instance(
     }
 }
 
-/// The display server to open the window on: Xwayland for a pen on Wayland, which gives this app
-/// no pen input (#639). Exits with the package to install when its libraries are missing.
+/// The display server to open the window on: the session's own (native Wayland with a pen too,
+/// see `tablet.rs`), or Xwayland by preference. Exits with the package to install when its
+/// libraries are missing.
 #[cfg(target_os = "linux")]
 fn linux_display_session(display_server: photocraft_engine::prefs::LinuxDisplayServer) -> linux_libs::DisplaySession {
-    let session = tablet::display_session();
+    let session = linux_libs::session_from_env(|name| std::env::var(name).ok());
     // Preferences › Performance › Linux display server = X11: Xwayland on a Wayland session too,
     // where native file drops work (winit 0.30 has none on Wayland, #386). Only when Xwayland can
     // run the window ($DISPLAY set, X11 libraries installed); otherwise the session's own.
@@ -909,6 +910,12 @@ fn main() -> eframe::Result {
             }
             #[cfg(target_os = "linux")]
             tablet::spawn_x11(&app.stylus.feed, display);
+            // Native Wayland: the tablet protocol on winit's connection gives the pen's moves,
+            // presses and readings, which the poll hands to the window's input each frame.
+            #[cfg(target_os = "linux")]
+            if let Some(poll) = tablet::install_wayland(cc, &app.stylus.feed, display) {
+                app.services.tablet_poll = Some(poll);
+            }
             app.services.right_button_down = tablet::right_button_service();
             app.services.pen_end = tablet::pen_end_service();
             // Paths on the command line (Linux/Windows file associations, `photocraft a.psd`).
