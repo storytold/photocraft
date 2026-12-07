@@ -141,6 +141,7 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
     let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == document) else { return };
     held.kept = Some((settings.clone(), original));
     held.raw.demosaic = demosaic;
+    held.raw.initial_auto = raw.initial_auto.clone();
     if !thumbnail {
         return;
     }
@@ -169,6 +170,7 @@ pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraR
     {
         let (proxy, ..) = super::convert::box_proxy(surf, area, w, h);
         photocraft_algo::camera_raw::auto_tone(&proxy, &mut p);
+        raw.initial_auto = Some(std::sync::Arc::new(p.clone()));
     }
     (p, None)
 }
@@ -226,10 +228,11 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
     let documents: Vec<_> = std::iter::once(raw.document).chain(others.clone().map(|held| held.raw.document)).collect();
     let stored: Vec<Stored> = if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
-        let shown_edited = settings != original || raw.demosaic != raw.developed_with;
-        let held_edited = others
-            .clone()
-            .any(|held| held.kept.as_ref().is_some_and(|(settings, original)| settings != original) || held.raw.demosaic != held.raw.developed_with);
+        let shown_edited = settings != raw.initial_auto.as_deref().unwrap_or(original) || raw.demosaic != raw.developed_with;
+        let held_edited = others.clone().any(|held| {
+            held.kept.as_ref().is_some_and(|(settings, original)| settings != held.raw.initial_auto.as_deref().unwrap_or(original))
+                || held.raw.demosaic != held.raw.developed_with
+        });
         if shown_edited || held_edited {
             app.ui.status = tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits.").to_string();
             app.ui.status_error = true;

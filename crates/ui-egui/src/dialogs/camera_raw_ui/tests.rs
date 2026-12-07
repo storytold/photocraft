@@ -840,6 +840,8 @@ fn a_raw_whose_background_develop_fails_comes_back_to_the_filmstrip() {
     let ids: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
     let (kept, from) = (cr!(exposure: 0.5, contrast: 20.0), cr!(contrast: 5.0));
     app.raw_shelf[1].raw.bytes = Some(std::sync::Arc::new(b"not a raw file".to_vec()));
+    let initial_auto = cr!(contrast: 8.0);
+    app.raw_shelf[1].raw.initial_auto = Some(std::sync::Arc::new(initial_auto.clone()));
     app.raw_shelf[1].kept = Some((kept.clone(), from.clone()));
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
@@ -858,6 +860,7 @@ fn a_raw_whose_background_develop_fails_comes_back_to_the_filmstrip() {
     let left: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
     assert_eq!(left, vec![ids[1]], "only the failed raw comes back");
     assert_eq!(app.raw_shelf[0].kept, Some((kept, from)), "with its settings");
+    assert_eq!(app.raw_shelf[0].raw.initial_auto.as_deref(), Some(&initial_auto));
     app.background_jobs = false;
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     assert_eq!(shown(&app).contrast, 20.0);
@@ -887,9 +890,19 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         }
     }
     let method = photocraft_io::raw::Demosaic::Ahd;
-    let mut raw =
-        RawOpen { document, name: "pattern.dng".into(), path: None, bytes: None, decoded: None, developed_with: method, demosaic: method, crop: None };
+    let mut raw = RawOpen {
+        document,
+        name: "pattern.dng".into(),
+        path: None,
+        bytes: None,
+        decoded: None,
+        developed_with: method,
+        demosaic: method,
+        crop: None,
+        initial_auto: None,
+    };
     let (unshown, _) = filmstrip::first_settings(&app, &mut raw);
+    assert_eq!(raw.initial_auto.as_deref(), Some(&unshown));
     open_raw(&mut app, &ctx, raw).unwrap();
     let current = shown(&app);
     let tone = |p: &CameraRaw| [p.exposure, p.contrast, p.highlights, p.shadows, p.whites, p.blacks];
@@ -930,7 +943,8 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 developed_with: Default::default(),
                 demosaic: Default::default(),
                 decoded: None,
-                crop: None
+                crop: None,
+                initial_auto: None,
             }
         )
         .is_err()

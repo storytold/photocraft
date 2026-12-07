@@ -131,49 +131,60 @@ fn ignore_sidecar_choice_skips_open_routes_but_keeps_explicit_file_import() {
 
 #[test]
 fn ignore_sidecar_done_closes_an_untouched_filmstrip() {
-    let (mut app, dng, dir, first_path, written) = raw_with_sidecar("ignored-done-defaults", None);
-    let ctx = app.ctx().clone();
-    let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
-    std::fs::write(&second_path, &dng).unwrap();
-    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
-    let docs = app.session.documents().len();
-    app.open_file(&first_path, &dng).unwrap();
-    app.open_file(&second_path, &dng).unwrap();
-    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
-    assert_eq!(app.raw_shelf.len(), 2);
-    assert_eq!(app.session.documents().len(), docs + 2);
-
-    let reply = done(&mut app, &ctx).unwrap();
-
-    assert_eq!(reply, json!({"done": true, "saved": []}));
-    assert_eq!(app.ui.status, tl!("Nothing to save: these raws are at their default settings"));
-    assert!(!app.ui.status_error);
-    assert!(app.raw.is_none() && app.raw_shelf.is_empty());
-    assert_eq!(app.session.documents().len(), docs);
-    assert!(written.lock().unwrap().is_empty());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn ignore_sidecar_done_keeps_mixed_edited_and_default_raws_open() {
-    for (tag, edit_held) in [("ignored-done-shown-edit", false), ("ignored-done-held-edit", true)] {
+    for (tag, auto_tone) in [("ignored-done-defaults", false), ("ignored-done-auto", true)] {
         let (mut app, dng, dir, first_path, written) = raw_with_sidecar(tag, None);
         let ctx = app.ctx().clone();
         let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
         std::fs::write(&second_path, &dng).unwrap();
-        app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+        app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.applyAutoTone": auto_tone}})).unwrap();
+        let docs = app.session.documents().len();
         app.open_file(&first_path, &dng).unwrap();
         app.open_file(&second_path, &dng).unwrap();
         filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        assert_eq!(shown(&app).is_identity(), !auto_tone, "the first raw starts with the chosen defaults");
+        filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+        assert_eq!(shown(&app).is_identity(), !auto_tone, "the second raw starts with the chosen defaults");
+        filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+        assert_eq!(app.raw_shelf.len(), 2);
+        assert_eq!(app.session.documents().len(), docs + 2);
+
+        let reply = done(&mut app, &ctx).unwrap();
+
+        assert_eq!(reply, json!({"done": true, "saved": []}));
+        assert_eq!(app.ui.status, tl!("Nothing to save: these raws are at their default settings"));
+        assert!(!app.ui.status_error);
+        assert!(app.raw.is_none() && app.raw_shelf.is_empty());
+        assert_eq!(app.session.documents().len(), docs);
+        assert!(written.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn ignore_sidecar_done_keeps_mixed_edited_and_default_raws_open() {
+    for (tag, edit_held, auto_tone) in
+        [("ignored-done-shown-edit", false, false), ("ignored-done-held-edit", true, false), ("ignored-done-held-auto-edit", true, true)]
+    {
+        let (mut app, dng, dir, first_path, written) = raw_with_sidecar(tag, None);
+        let ctx = app.ctx().clone();
+        let second_path = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+        std::fs::write(&second_path, &dng).unwrap();
+        app.run("prefs.set", json!({"values": {"rawDefaults.ignoreXmpSidecars": true, "rawDefaults.applyAutoTone": auto_tone}})).unwrap();
+        app.open_file(&first_path, &dng).unwrap();
+        app.open_file(&second_path, &dng).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        let first_contrast = shown(&app).contrast;
+        let changed_contrast = |contrast| if contrast == 20.0 { 35.0 } else { 20.0 };
         if edit_held {
-            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": changed_contrast(first_contrast)}}})).unwrap().unwrap();
         }
         filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+        let second_contrast = shown(&app).contrast;
         if !edit_held {
-            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 20}}})).unwrap().unwrap();
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": changed_contrast(second_contrast)}}})).unwrap().unwrap();
         }
-        let shown_contrast = if edit_held { 0.0 } else { 20.0 };
-        let held_contrast = if edit_held { 20.0 } else { 0.0 };
+        let shown_contrast = if edit_held { second_contrast } else { changed_contrast(second_contrast) };
+        let held_contrast = if edit_held { changed_contrast(first_contrast) } else { first_contrast };
         assert_eq!(shown(&app).contrast, shown_contrast);
         let docs = app.session.documents().len();
 

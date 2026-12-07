@@ -37,6 +37,8 @@ pub struct RawOpen {
     /// The crop of the file's sidecar (in the raw's stored orientation): Open re-develops and
     /// crops to it. The settings have no crop, so the dialog previews the whole frame.
     pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
+    /// The settings initially shown when RAW Defaults applies Auto. Reset still uses the original settings.
+    pub(super) initial_auto: Option<std::sync::Arc<CameraRaw>>,
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
@@ -82,6 +84,7 @@ pub fn queue_open_dialog(
         decoded: None,
         // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop.
         crop: path.and_then(|path| read_configured_sidecar(app, path)).and_then(|(_, report, _)| report.crop),
+        initial_auto: None,
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
@@ -409,6 +412,7 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         developed_with: method,
         demosaic: method,
         crop: None,
+        initial_auto: None,
     };
     let mut params = CameraRaw::default();
     let sidecar = path.and_then(|path| read_configured_sidecar(app, path)).map(|(loaded, report, _)| {

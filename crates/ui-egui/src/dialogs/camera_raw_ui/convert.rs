@@ -238,9 +238,10 @@ fn open_session(
     let mut subject = name.clone();
     let mut demosaic = None;
     let mut film = None;
-    if let Some(start) = raw {
+    if let Some(mut start) = raw {
         if start.auto_tone {
             photocraft_algo::camera_raw::auto_tone(&source.proxy, &mut settings);
+            start.raw.initial_auto = Some(Arc::new(settings.clone()));
         }
         source.set_raw_curve(tone_curve(&start.raw));
         subject = start.raw.name.clone();
