@@ -300,3 +300,28 @@ fn a_refused_nested_group_leaves_a_floating_selection_floating() {
     assert!(crate::float_cmds::floating(d.s.active().unwrap()).is_some(), "the piece still floats");
     assert_eq!(steps(&d.s), before, "no history step");
 }
+
+/// A hidden active group keeps today's behaviour: it becomes a board at its own bounds and takes
+/// no other selected layer in (the layer would vanish with the hidden group).
+#[test]
+fn a_hidden_active_group_takes_no_other_layer_in() {
+    let mut d = document(8);
+    d.s.execute("layer.hideLayers", json!({"layer": d.group.0})).unwrap();
+    select(&mut d.s, &[d.group, d.green], d.group);
+    d.s.execute(CMD, json!({})).unwrap();
+    assert_eq!(board(&d.s, d.group), Some([100, 100, 500, 350]), "the board covers the group alone");
+    assert_eq!(children(&d.s, d.group), ["Red", "Blue"], "Green stays out");
+    assert!(d.s.active().unwrap().doc.layers.iter().any(|l| l.id == d.green), "Green is still top-level");
+}
+
+/// A subgroup of the active group counts as another selected group even though the descendant
+/// filter would drop it: the command then takes no other layer in.
+#[test]
+fn a_selected_subgroup_of_the_active_group_blocks_taking_other_layers_in() {
+    let mut d = document(8);
+    let sub = d.s.edit("Sub", |doc, _| Ok(doc.insert_above(Some(d.red), Layer::group("Sub", vec![])))).unwrap();
+    select(&mut d.s, &[d.group, sub, d.green], d.group);
+    d.s.execute(CMD, json!({})).unwrap();
+    assert_eq!(board(&d.s, d.group), Some([100, 100, 500, 350]), "the board is not widened to Green");
+    assert!(d.s.active().unwrap().doc.layers.iter().any(|l| l.id == d.green), "Green is still top-level");
+}

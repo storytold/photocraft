@@ -539,13 +539,15 @@ pub(crate) fn from_group_does_nothing(s: &Session, p: &Value) -> bool {
 /// artboard included (not measured in the reference), it takes none in, as before.
 fn selected_with_group(s: &Session, doc: &Document, id: LayerId) -> Vec<LayerId> {
     let sel = crate::layer_multi_cmds::selected(s);
-    if !sel.contains(&id) {
+    // A hidden group keeps today's behaviour: it takes none in (they would vanish with it).
+    if !sel.contains(&id) || !doc.layer(id).is_some_and(|l| l.visible) {
+        return Vec::new();
+    }
+    // Checked on the whole selection, before `top_level` drops a subgroup inside a selected layer.
+    if sel.iter().any(|o| *o != id && doc.layer(*o).is_some_and(Layer::is_group)) {
         return Vec::new();
     }
     let others: Vec<LayerId> = crate::layer_multi_cmds::top_level(doc, &sel).into_iter().filter(|o| *o != id).collect();
-    if others.iter().any(|o| doc.layer(*o).is_some_and(Layer::is_group)) {
-        return Vec::new();
-    }
     let others: Vec<LayerId> = others.into_iter().filter(|o| doc.layers.iter().any(|t| t.id == *o) && !doc.is_background(*o)).collect();
     let mut ordered: Vec<(Vec<usize>, LayerId)> = others.into_iter().filter_map(|o| Some((doc.path_of(o)?, o))).collect();
     ordered.sort();
