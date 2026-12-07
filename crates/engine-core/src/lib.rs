@@ -195,6 +195,12 @@ pub fn active_layer_of(s: &Session) -> std::result::Result<&photocraft_doc::Laye
 /// callback sees. The snapshots are the copy-on-write ones the history already keeps, so an
 /// observer that does not clone them costs no document copy. A callback must not panic; it runs
 /// on the thread that made the edit.
+///
+/// [`Session::undo`], [`Session::redo`] and [`Session::rollback`] are edits too: the pair they
+/// deliver is the state before and after the history step, labelled with the step's own label.
+/// A mirror therefore follows history navigation instead of staying at the state the undone edit
+/// left. Live sessions still route their history through the adapter's per-actor log
+/// (ADR-0010); the notification keeps a mirror correct when the native path is used.
 pub type EditObserver = std::sync::Arc<dyn Fn(&str, &Arc<Document>, &Arc<Document>) + Send + Sync>;
 
 #[derive(Default)]

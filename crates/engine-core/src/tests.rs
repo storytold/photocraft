@@ -1610,3 +1610,30 @@ fn edit_observers_see_the_before_and_after_pair_and_can_be_cleared() {
     .unwrap();
     assert_eq!(seen.lock().unwrap().len(), 1, "a cleared observer is not called");
 }
+
+#[test]
+fn edit_observers_see_undo_and_redo_pairs() {
+    let mut s = session_with_doc();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    s.add_edit_observer(std::sync::Arc::new(move |label, before, after| {
+        sink.lock().unwrap().push((label.to_string(), before.layers[0].name.clone(), after.layers[0].name.clone()));
+    }));
+
+    s.edit("rename", |doc, _| {
+        doc.layers[0].name = "Renamed".into();
+        Ok(())
+    })
+    .unwrap();
+
+    assert!(s.undo());
+    assert!(s.redo());
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3, "the edit, its undo and its redo are each observed once");
+    assert_eq!(seen[0].0, "rename");
+    assert_eq!(seen[0].2, "Renamed");
+    assert_eq!(seen[1].0, "rename", "undo keeps the step's label");
+    assert_eq!((seen[1].1.as_str(), seen[1].2.as_str()), ("Renamed", seen[0].1.as_str()));
+    assert_eq!((seen[2].1.as_str(), seen[2].2.as_str()), (seen[0].1.as_str(), "Renamed"));
+}

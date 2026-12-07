@@ -444,6 +444,28 @@ fn undo_refuses_a_field_another_actor_changed() {
     assert!(log.history(actor_a).unwrap().can_undo());
 }
 
+/// Undo applies the swapped field pair, redo the original one: a swapped redo would find the
+/// document already at its "after" value and silently keep the undone state.
+#[test]
+fn redo_reapplies_the_after_property_value() {
+    let mut doc = document();
+    let a = layer(&doc, 0);
+    let mut log = UndoLog::default();
+    let actor = Actor(3);
+
+    let before = doc.clone();
+    doc.layer_mut(a).unwrap().opacity = 0.5;
+    let change = diff(&before, &doc).unwrap();
+    assert!(change.properties.iter().any(|p| matches!(p, PropertyDelta::Opacity { .. })));
+    log.record(actor, 1, &before, &change, &doc).unwrap();
+
+    log.undo(actor, &mut doc).unwrap();
+    assert_eq!(doc, before, "undo restores the value the step changed");
+
+    log.redo(actor, &mut doc).unwrap();
+    assert_eq!(doc.layer(a).unwrap().opacity, 0.5, "redo reapplies the step's own value");
+}
+
 /// Reordering siblings is one delta for the parent's list; undo restores the list and redo puts it
 /// back. Undo refuses when another actor reordered the same group after the step.
 #[test]
@@ -461,9 +483,11 @@ fn order_delta_round_trips_and_conflicts_per_group() {
     let mut log = UndoLog::default();
     let actor_a = Actor(1);
     log.record(actor_a, 1, &before, &change, &doc).unwrap();
+    let reordered = doc.clone();
     log.undo(actor_a, &mut doc).unwrap();
     assert_eq!(doc, before);
     log.redo(actor_a, &mut doc).unwrap();
+    assert_eq!(doc, reordered, "redo restores the order the step left, not the undone one");
 
     // Another actor reorders the same root, so A's step is no longer the list left behind.
     let actor_b = Actor(2);

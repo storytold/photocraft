@@ -327,7 +327,17 @@ fn inverse(step: &UndoStep, side: Side) -> Result<ChangeSet, UndoRefusal> {
             })
             .collect(),
         structure,
-        properties: step.properties.iter().map(PropertyDelta::swapped).collect(),
+        // Undo applies the swapped pair (after -> before); redo applies the original pair
+        // (before -> after). Swapping for both directions would make redo a no-op: the document
+        // already holds the "after" value, so `props::apply` would succeed without changing it.
+        properties: step
+            .properties
+            .iter()
+            .map(|property| match side {
+                Side::Before => property.swapped(),
+                Side::After => property.clone(),
+            })
+            .collect(),
         ..Default::default()
     })
 }

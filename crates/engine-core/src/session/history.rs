@@ -26,7 +26,9 @@ impl Session {
         // The step being undone: the layers whose visibility it changed get it back.
         let changed = st.history.current_visibility().to_vec();
         let doc = st.doc.clone();
-        match st.history.undo(doc) {
+        // The label of the step being undone, delivered to edit observers with the pair below.
+        let label = st.history.undo_label().unwrap_or("undo").to_owned();
+        let (taken, observed) = match st.history.undo(doc) {
             // Undo Clear History: the list comes back, the document is the same one. Not an
             // edit: keep a clean document clean (the revision still moves for the panels).
             Some((d, layers)) if Arc::ptr_eq(&d, &st.doc) => {
@@ -39,7 +41,7 @@ impl Session {
                 }
                 st.last_damage = Some(photocraft_geom::Rect::EMPTY);
                 st.record_damage();
-                true
+                (true, None)
             }
             Some((mut d, layers)) => {
                 // Save As changes file identity outside history, just like the saved path.
@@ -58,10 +60,18 @@ impl Session {
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
-                true
+                (true, Some((before, Arc::clone(&st.doc))))
             }
-            None => false,
+            None => (false, None),
+        };
+        // History navigation is a completed edit like any other: an observer that mirrors the
+        // document must see the pair, or it stays at the state the undone edit left.
+        if let Some((before, after)) = observed {
+            for observer in &self.edit_observers {
+                observer(&label, &before, &after);
+            }
         }
+        taken
     }
 
     /// Restore the next document state and its selection/visibility bookkeeping through the ordinary history path.
@@ -81,7 +91,9 @@ impl Session {
         let Some(st) = self.active_mut() else { return false };
         st.coalesce = None;
         let doc = st.doc.clone();
-        match st.history.redo(doc) {
+        // The label of the step being redone, delivered to edit observers with the pair below.
+        let label = st.history.redo_label().unwrap_or("redo").to_owned();
+        let (taken, observed) = match st.history.redo(doc) {
             Some((mut d, layers)) => {
                 if d.name != st.doc.name {
                     Arc::make_mut(&mut d).name.clone_from(&st.doc.name);
@@ -98,10 +110,16 @@ impl Session {
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
-                true
+                (true, Some((before, Arc::clone(&st.doc))))
             }
-            None => false,
+            None => (false, None),
+        };
+        if let Some((before, after)) = observed {
+            for observer in &self.edit_observers {
+                observer(&label, &before, &after);
+            }
         }
+        taken
     }
 }
 
@@ -128,7 +146,9 @@ impl Session {
         // The step taken back (and the later states it moved, in non-linear history): the layers
         // whose visibility it changed get it back, the unrecorded changes stay, as for Undo.
         let changed = st.history.current_visibility().to_vec();
+        let label = st.history.undo_label().unwrap_or("rollback").to_owned();
         let Some((mut d, layers)) = st.history.rollback() else {
+            // `undo` delivers its own observer pair with the step's label.
             let undone = self.undo();
             if undone && let Some(st) = self.active_mut() {
                 st.history.clear_redo();
@@ -149,6 +169,10 @@ impl Session {
         st.bump_revision(keep_clean);
         st.last_damage = damage;
         st.record_damage();
+        let after = Arc::clone(&st.doc);
+        for observer in &self.edit_observers {
+            observer(&label, &before, &after);
+        }
         true
     }
 }
