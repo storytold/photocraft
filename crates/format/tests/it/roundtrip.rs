@@ -684,26 +684,30 @@ fn zip_incremental_only_new_tiles() {
 
 #[test]
 fn directory_incremental_and_gc() {
-    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    let mut doc = Document::new("Incremental save", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let mut kept = Layer::raster("Keep", doc.pixel_format());
+    kept.surface_mut().unwrap().write_pixel(2, 2, &[1.0, 0.0, 0.0, 1.0]);
+    let mut removed = Layer::raster("Remove", doc.pixel_format());
+    removed.surface_mut().unwrap().write_pixel(2, 2, &[0.0, 1.0, 0.0, 1.0]);
+    let obsolete = removed.id;
+    doc.layers.extend([kept, removed]);
+
     let dir = temp_dir("gc");
     let mut w = PcraftWriter::new();
     let s1 = w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-    assert_eq!(s1.tiles_written, s1.tiles_total);
+    assert_eq!((s1.tiles_written, s1.tiles_total), (2, 2));
     let s2_same_writer = w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-    assert_eq!(s2_same_writer.tiles_written, 0);
-    assert_eq!(s2_same_writer.tiles_reused, s2_same_writer.tiles_total);
+    assert_eq!((s2_same_writer.tiles_written, s2_same_writer.tiles_reused), (0, 2));
     // A fresh writer still skips files already on disk.
     let s2 = PcraftWriter::new().save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-    assert_eq!(s2.tiles_written, 0);
-    assert_eq!(s2.objects_removed, 0);
-    // Delete a layer: its unique tiles get garbage-collected.
-    let paint = doc.layers[1].id;
-    doc.remove(paint);
+    assert_eq!((s2.tiles_written, s2.tiles_reused, s2.objects_removed), (0, 2, 0));
+    // Delete a layer: its unique tile is collected and the other is reused.
+    doc.remove(obsolete);
     let s3 = w.save_dir(&doc, &dir, &SaveOptions::default()).unwrap();
-    assert!(s3.objects_removed > 0, "{s3:?}");
+    assert_eq!((s3.tiles_written, s3.tiles_reused, s3.objects_removed), (0, 1, 1));
     assert_eq!(load_path(&dir).unwrap(), doc);
     let files = std::fs::read_dir(dir.join("tiles")).unwrap().count();
-    assert_eq!(files, s3.tiles_total);
+    assert_eq!(files, 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
