@@ -48,6 +48,8 @@ fn fixture_with_exposure_version(refusal: Option<&str>, stage_mask: bool, exposu
     w.string("Outer mask");
     w.end();
     let mask_pixels = w.slot();
+    // Since v26 a channel ends with an effect-pointer list, even when it is empty.
+    w.ptr(0);
     let mask = hierarchy(&mut w, 2, 1, 4, &[0.5f32.to_be_bytes(), 1f32.to_be_bytes()].concat(), craft_xcf::Compression::None);
     w.patch(mask_pixels, mask);
     fn effect(w: &mut W, operation: &str, version: Option<&str>, args: &[(&str, f32)], mask: bool) {
