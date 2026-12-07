@@ -1313,6 +1313,7 @@ fn ui_thread_step(s: &mut Session, id: &str, p: Value) -> Res<(f64, f64, bool)> 
     };
     let total = ms(t0);
     // Vanishing Point reports the dabs its clone strokes stamped: none would leave them untimed.
+    let stamped = result.get("dabs").and_then(Value::as_u64) != Some(0);
     let changed = result.get("changed").and_then(Value::as_bool);
     if changed == Some(false) || !stamped || (changed != Some(true) && patches(s, layer)? == before) {
         return Err(format!("{id} did not change the layer: {result}"));
