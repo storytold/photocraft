@@ -288,6 +288,21 @@ pub(crate) fn draws(preset: &PresetSymmetry, named: &NamedPath) -> bool {
         && close(preset.center[0], drawn.center[0])
         && close(preset.center[1], drawn.center[1])
         && (turn < 1e-6 || period - turn < 1e-6)
+        && draws_every_axis(preset, &named.path, period)
+}
+
+/// Whether each subpath of `path` runs along the matching axis of `preset`: a non-uniform scale
+/// moves Dual's second axis and Radial's and Mandala's further spokes off the even spacing the
+/// symmetry keeps, while the first axis and the count still match.
+fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64) -> bool {
+    let directions = preset.directions();
+    path.subpaths.len() == directions.len()
+        && path.subpaths.iter().zip(directions).all(|(subpath, [dx, dy])| {
+            let (Some(a), Some(b)) = (subpath.knots.first(), subpath.knots.last()) else { return false };
+            let drawn = (b.anchor.y - a.anchor.y).atan2(b.anchor.x - a.anchor.x).to_degrees();
+            let off = (drawn - dy.atan2(dx).to_degrees()).rem_euclid(period);
+            off < 1e-6 || period - off < 1e-6
+        })
 }
 
 /// Whether the saved path `named` still gives a symmetry to mirror across.
