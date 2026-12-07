@@ -7,7 +7,7 @@ use photocraft_doc::{
 };
 use photocraft_paint::{
     StrokePoint,
-    symmetry::{MAX_COORDINATE, PresetSymmetry, SymmetryMode},
+    symmetry::{self, MAX_COORDINATE, PresetSymmetry, SymmetryMode},
 };
 use serde_json::{Value, json};
 
@@ -70,6 +70,7 @@ impl PaintingSymmetry {
     pub fn inspect(&self) -> Value {
         match self {
             Self::Path(axis) => json!({"mode":"path", "source":axis.source, "segments":axis.segments.len()}),
+            Self::Preset(p, bound) if p.has_axes() => json!({"mode":p.mode.id(), "center":p.center, "rotation":p.rotation, "axes":p.axes, "path":bound}),
             Self::Preset(p, bound) => json!({"mode":p.mode.id(), "center":p.center, "rotation":p.rotation, "path":bound}),
         }
     }
@@ -97,7 +98,10 @@ impl PaintingSymmetry {
                 // A non-uniform Image Size leaves a turned dual preset's two axes non-perpendicular,
                 // which it can't represent: the new axes split the difference, each turned off its
                 // mapped axis by the same angle. Maps that keep right angles give no difference.
-                if let Some(&second) = directions.get(1) {
+                // Radial's and Mandala's further axes are not perpendicular: they follow the first.
+                if p.mode == SymmetryMode::Dual
+                    && let Some(&second) = directions.get(1)
+                {
                     let off = (mapped(second) - axis - std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::PI);
                     let off = if off > std::f64::consts::FRAC_PI_2 { off - std::f64::consts::PI } else { off };
                     axis += off / 2.0;
@@ -114,7 +118,15 @@ impl PaintingSymmetry {
 }
 
 fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
-    let fail = || EngineError::Other("symmetry requires a valid mode, a finite [x,y] centre and a finite rotation".into());
+    let fail = || {
+        EngineError::Other(format!(
+            "symmetry requires a valid mode, a finite [x,y] centre, a finite rotation, and {}..={} radial or {}..={} mandala segments",
+            symmetry::RADIAL_SEGMENTS.start(),
+            symmetry::RADIAL_SEGMENTS.end(),
+            symmetry::MANDALA_AXES.start(),
+            symmetry::MANDALA_AXES.end()
+        ))
+    };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let mode = p.get("mode").and_then(Value::as_str).and_then(SymmetryMode::from_id).ok_or_else(fail)?;
     let center = match p.get("center") {
@@ -132,10 +144,19 @@ fn set_preset(s: &mut Session, p: &Value) -> Result<Value> {
     // Only an unturned preset starts on the canvas diagonal: that is the start the issue measured.
     // A caller that names a turn — Transform Symmetry sends its preview back through here — keeps
     // the turn it was given, so the canvas angle is never added a second time.
-    let preset = match rotation_given {
+    let mut preset = match rotation_given {
         true => PresetSymmetry::new(mode, center, rotation).ok_or_else(fail)?,
         false => PresetSymmetry::for_canvas(mode, center, 0.0, [st.doc.size.width, st.doc.size.height]).ok_or_else(fail)?,
     };
+    if preset.has_axes() {
+        // Re-picking Radial or Mandala without a count keeps the document's current one.
+        let current = st.symmetry.as_ref().and_then(PaintingSymmetry::preset).filter(|c| c.mode == mode).map(|c| c.axes);
+        let axes = match p.get("axes") {
+            None => current.unwrap_or(preset.axes),
+            Some(v) => v.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(fail)?,
+        };
+        preset = preset.with_axes(axes).ok_or_else(fail)?;
+    }
     // The symmetry menu places a new symmetry as its own history state, as the reference does (#17381),
     // and as a new path "<Type> Symmetry N" in the Paths panel that becomes the active one (#17376).
     if p.get("history").and_then(Value::as_bool) == Some(true) {
@@ -178,6 +199,8 @@ fn type_name(mode: SymmetryMode) -> &'static str {
         SymmetryMode::Horizontal => "Horizontal",
         SymmetryMode::Dual => "Dual Axis",
         SymmetryMode::Diagonal => "Diagonal",
+        SymmetryMode::Radial => "Radial",
+        SymmetryMode::Mandala => "Mandala",
     }
 }
 
@@ -205,8 +228,9 @@ pub fn preset_path(preset: &PresetSymmetry, canvas: [u32; 2]) -> Option<Path> {
     (!subpaths.is_empty()).then(|| Path::new(subpaths))
 }
 
-/// The straight symmetry a path drawn by [`preset_path`] stands for: its first axis gives the centre
-/// (the axis' middle) and the turn. `None` for a path with no nonzero first axis.
+/// The symmetry a path drawn by [`preset_path`] stands for: its first axis gives the centre (the
+/// axis' middle; a Radial ray's start) and the turn, and Radial's and Mandala's segment count is
+/// the path's axis count. `None` for a path with no nonzero first axis or a count out of range.
 fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
     let knots = &path.subpaths.first()?.knots;
     let (a, b) = (knots.first()?.anchor, knots.last()?.anchor);
@@ -216,9 +240,15 @@ fn preset_of_path(mode: SymmetryMode, path: &Path) -> Option<PresetSymmetry> {
     let initial = match mode {
         SymmetryMode::Horizontal => 0.0,
         SymmetryMode::Diagonal => 45.0,
-        SymmetryMode::Vertical | SymmetryMode::Dual => 90.0,
+        SymmetryMode::Radial => 270.0,
+        SymmetryMode::Vertical | SymmetryMode::Dual | SymmetryMode::Mandala => 90.0,
     };
-    PresetSymmetry::new(mode, [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0], (b.y - a.y).atan2(b.x - a.x).to_degrees() - initial)
+    let center = if mode == SymmetryMode::Radial { [a.x, a.y] } else { [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0] };
+    let preset = PresetSymmetry::new(mode, center, (b.y - a.y).atan2(b.x - a.x).to_degrees() - initial)?;
+    match preset.has_axes() {
+        true => preset.with_axes(u8::try_from(path.subpaths.len()).ok()?),
+        false => Some(preset),
+    }
 }
 
 /// The painting symmetry the saved path `named` gives: a type's path mirrors across its whole axes,
@@ -250,9 +280,38 @@ pub fn is_symmetry_of(symmetry: Option<&PaintingSymmetry>, named: &NamedPath) ->
 pub(crate) fn draws(preset: &PresetSymmetry, named: &NamedPath) -> bool {
     let Ok(PaintingSymmetry::Preset(drawn, _)) = symmetry_of_path(named) else { return false };
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1.0);
-    // The axes are lines: a turn of half a circle draws the same ones.
-    let turn = (preset.rotation - drawn.rotation).rem_euclid(180.0);
-    preset.mode == drawn.mode && close(preset.center[0], drawn.center[0]) && close(preset.center[1], drawn.center[1]) && (turn < 1e-6 || 180.0 - turn < 1e-6)
+    // The axes are lines: a turn of half a circle draws the same ones. Radial's rays need a whole one.
+    let period = if preset.mode == SymmetryMode::Radial { 360.0 } else { 180.0 };
+    let turn = (preset.rotation - drawn.rotation).rem_euclid(period);
+    preset.mode == drawn.mode
+        && preset.axes == drawn.axes
+        && close(preset.center[0], drawn.center[0])
+        && close(preset.center[1], drawn.center[1])
+        && (turn < 1e-6 || period - turn < 1e-6)
+        && draws_every_axis(preset, &named.path, period)
+}
+
+/// Whether the subpaths of `path` run along the axes of `preset`, in any order (a reflection keeps
+/// the axes and reverses their order): a non-uniform scale moves Dual's second axis and Radial's and
+/// Mandala's further spokes off the even spacing the symmetry keeps, while the first axis and the
+/// count still match.
+fn draws_every_axis(preset: &PresetSymmetry, path: &Path, period: f64) -> bool {
+    let along = |angle: f64, [dx, dy]: [f64; 2]| {
+        let off = (angle - dy.atan2(dx).to_degrees()).rem_euclid(period);
+        off < 1e-6 || period - off < 1e-6
+    };
+    let drawn: Option<Vec<f64>> = path
+        .subpaths
+        .iter()
+        .map(|subpath| {
+            let (a, b) = (subpath.knots.first()?.anchor, subpath.knots.last()?.anchor);
+            Some((b.y - a.y).atan2(b.x - a.x).to_degrees())
+        })
+        .collect();
+    let (Some(drawn), directions) = (drawn, preset.directions()) else { return false };
+    drawn.len() == directions.len()
+        && drawn.iter().all(|&angle| directions.iter().any(|&d| along(angle, d)))
+        && directions.iter().all(|&d| drawn.iter().any(|&angle| along(angle, d)))
 }
 
 /// Whether the saved path `named` still gives a symmetry to mirror across.
@@ -859,7 +918,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Set Painting Symmetry",
             menu: &[],
             shortcut: None,
-            params: r#"{"mode":"vertical|horizontal|dual|diagonal","center":[x,y]?,"rotation":degrees?,"history":bool?} (history: true records a New Symmetry Path state and adds the path "<Type> Symmetry N" as the active symmetry path, as the symmetry menu does; without it the symmetry is a tool setting with no state and no path. With no rotation, Diagonal uses an axis through the chosen center, parallel to the canvas diagonal. For Diagonal, an explicit rotation is an offset from the fixed 45° axis, so 0 gives 45°.)"#,
+            params: r#"{"mode":"vertical|horizontal|dual|diagonal|radial|mandala","center":[x,y]?,"rotation":degrees?,"axes":segments?,"history":bool?} (history: true records a New Symmetry Path state and adds the path "<Type> Symmetry N" as the active symmetry path, as the symmetry menu does; without it the symmetry is a tool setting with no state and no path. With no rotation, Diagonal uses an axis through the chosen center, parallel to the canvas diagonal. For Diagonal, an explicit rotation is an offset from the fixed 45° axis, so 0 gives 45°. axes is the Segment Count: radial 2..=12 (default 5) paints that many turned copies, mandala 3..=10 (default 3) twice as many, each turn also mirrored.)"#,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document open".into()),
             run: set_preset,
             journal: true,
