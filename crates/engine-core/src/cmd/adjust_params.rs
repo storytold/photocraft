@@ -86,7 +86,10 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
         let sel = doc.selection.clone();
         let mode = doc.mode;
         let surf = paint_surface(doc, id, p)?;
-        pixels::adjust_surface(surf, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
+        // Legacy Brightness/Contrast scales contrast about the mean luma of the pixels it
+        // changes (#14346).
+        let pivot = pixels::legacy_contrast_pivot(surf, &adj, sel.as_ref(), mode);
+        pixels::adjust_surface_pivoted(surf, &adj, sel.as_ref(), mode, pivot).map_err(EngineError::Other)?;
         Ok(())
     })?;
     Ok(Value::Null)

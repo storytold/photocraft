@@ -43,6 +43,11 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
     for (key, value) in map {
         let (valid, expected) = match (schema.param(key), key.as_str()) {
             (Some(p), _) if DIALOG_RANGES.contains(&(id, key.as_str())) => (value.is_number() || (value.is_null() && p.optional()), "a number".into()),
+            // Use Legacy widens Contrast to -100..100 (see `adjust_params::from_params`), past the
+            // documented -50..100 of the modern mode (#14346).
+            (Some(_), "contrast") if id == "image.adjustments.brightnessContrast" && map.get("legacy") == Some(&Value::Bool(true)) => {
+                (value.as_f64().is_some_and(|n| (-100.0..=100.0).contains(&n)), "a number in -100..100".into())
+            }
             (Some(_), "shapeId" | "shapeName") if id == "filter.blur.shapeBlur" => (value.as_str().is_some_and(|s| !s.is_empty()), "a nonempty string".into()),
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
                 (crate::vector_cmds::parse_path(value).is_ok_and(|path| !path.is_empty() && path.control_bounds().is_some()), "a nonempty vector path".into())

@@ -20,6 +20,16 @@ pub(super) fn legacy_brightness_contrast(brightness: f32, contrast: f32) -> impl
     legacy_brightness_contrast_at(brightness, contrast, LEGACY_PIVOT)
 }
 
+/// The legacy curve of the destructive command on 8-bit RGB (#14346): contrast about `pivot`,
+/// the mean luma of the pixels being adjusted. Contrast 100 is a threshold at the pivot, with
+/// brightness added first; below it the curve is [`legacy_brightness_contrast_at`].
+pub(super) fn legacy_brightness_contrast_pivoted(brightness: f32, contrast: f32, pivot: f32) -> impl Fn(f32) -> f32 {
+    let b = brightness / 255.0;
+    let threshold = contrast >= 100.0;
+    let curve = legacy_brightness_contrast_at(brightness, contrast, pivot);
+    move |v: f32| if threshold { if v + b >= pivot { 1.0 } else { 0.0 } } else { curve(v) }
+}
+
 /// [`legacy_brightness_contrast`] with contrast pivoting at `pivot`.
 fn legacy_brightness_contrast_at(brightness: f32, contrast: f32, pivot: f32) -> impl Fn(f32) -> f32 {
     let b = brightness / 255.0;

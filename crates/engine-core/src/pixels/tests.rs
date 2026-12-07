@@ -11,7 +11,7 @@ fn one_pass(s: &Surface, adj: &Adjustment, selection: Option<&Surface>, mode: Co
     let mut s = s.clone();
     let r = s.content_bounds();
     if !r.is_empty() {
-        let out = adjusted(&s, r, adj, selection, mode);
+        let out = adjusted(&s, r, adj, selection, mode, None);
         s.write_region(r, &out);
     }
     s
