@@ -197,8 +197,9 @@ pub(super) fn replace_blending(p: &Value) -> Option<Option<Descriptor>> {
             "blendClippedLayersAsGroup" | "transparencyShapesLayer" => value.as_bool(),
             "blendInteriorEffectsAsGroup" | "layerMaskHidesEffects" | "vectorMaskHidesEffects" => value.as_bool().map(|on| !on),
             "knockout" => value.as_str().map(|k| k == "none"),
-            // No channels, or a Blend If entry that isn't an object, is not the default.
-            "channels" => value.as_array().filter(|c| !c.is_empty()).map(|c| c.iter().all(|on| on.as_bool() == Some(true))),
+            // Only a channel listed as false is turned off, so an empty list is the default too. A
+            // Blend If entry that isn't an object is not.
+            "channels" => value.as_array().map(|c| c.iter().all(|on| on.as_bool() == Some(true))),
             "blendIf" => value.as_array().map(|list| list.iter().all(|e| e.is_object() && full_range(e.get("thisLayer")) && full_range(e.get("underlying")))),
             _ => None,
         }?;

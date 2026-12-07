@@ -276,12 +276,11 @@ fn steps_the_file_cannot_hold_are_still_refused() {
     assert!(photocraft_engine::atn_cmds::export("S", &[&a], &[], false).is_ok());
 }
 
-/// #17071 review: no channels, a Blend If entry that isn't a range pair, and a box 10⁶ px wide drawn
-/// into 100 px with its bottom right off by a pixel (a distortion) are refused too.
+/// #17071 review: a Blend If entry that isn't a range pair, and a box 10⁶ px wide drawn into 100 px
+/// with its bottom right off by a pixel (a distortion) are refused too.
 #[test]
-fn empty_channels_malformed_blend_if_and_a_small_distortion_are_refused() {
+fn malformed_blend_if_and_a_small_distortion_are_refused() {
     let cases = [
-        ("layer.layerStyle.replace", layer_style_ok(LayerId(2), json!({"channels": []}))),
         ("layer.layerStyle.replace", layer_style_ok(LayerId(2), json!({"blendIf": ["x"]}))),
         ("edit.transform", json!({"rect": [0.0, 0.0, 1.0e6, 100.0], "quad": [[0.0, 0.0], [100.0, 0.0], [101.0, 100.0], [0.0, 100.0]]})),
     ];
@@ -294,6 +293,16 @@ fn empty_channels_malformed_blend_if_and_a_small_distortion_are_refused() {
         .map(|(id, params)| format!("{id} {params}"))
         .collect();
     assert!(exported.is_empty(), "saved, should be refused: {exported:#?}");
+}
+
+/// #17071 review: an empty `channels` list turns no channel off, as `[true, true, true]` doesn't
+/// (`layer.layerStyle.blendingOptions` excludes only the channels listed as false), so the step
+/// saves and plays back the same.
+#[test]
+fn a_layer_style_step_with_no_channels_listed_saves_and_plays_the_same() {
+    let mut recorded = record(&[("layer.layerStyle.replace", |layer| layer_style_ok(layer, json!({"channels": []})))]);
+    let (native, loaded, _) = save_load_play(&mut recorded);
+    same_result(&native, &loaded, 2.0 / 255.0);
 }
 
 /// A loaded Set of a layer's effects saves back as it was recorded, settings the effects reader
