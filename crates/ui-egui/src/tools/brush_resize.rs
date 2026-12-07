@@ -8,7 +8,7 @@
 //! journal entry (Rule 1) and, the brush being tool state, no history step. Krita's ⇧+drag (the
 //! request in #231) is not used: ⇧ is Photoshop's straight-line modifier for painting tools.
 
-use craft::behavior::{GesturePhase, PointerButton};
+use craft::behavior::{CancelReason, GesturePhase, PointerButton};
 use craft::keymap::Mods;
 use craft::ui::canvas::{ToolContext, ToolPointer};
 use craft::ui::canvas_controls::CanvasControlWords;
@@ -162,9 +162,14 @@ impl PaintResize {
         self.apply(app, step);
     }
 
-    /// Escape or a lost pointer: the values the resize started from go back.
-    pub(crate) fn cancel(&mut self, app: &mut PhotocraftApp, _cx: &mut ToolContext<'_>) {
+    /// Ends the resize. Escape keeps the values the drag reached (#17615); a lost pointer (and every
+    /// other cancel) puts back the values the resize started from. The drag already wrote each step
+    /// into the brush, so Escape only drops the gesture.
+    pub(crate) fn cancel(&mut self, app: &mut PhotocraftApp, reason: CancelReason) {
         let step = self.resize.cancel();
+        if reason == CancelReason::Escape {
+            return;
+        }
         self.apply(app, step);
     }
 
@@ -278,6 +283,10 @@ mod brush_hud_disable_opacity_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "brush_resize_escape_tests.rs"]
+mod brush_resize_escape_tests;
 
 #[cfg(test)]
 #[path = "brush_resize_background_eraser_opacity_row_tests.rs"]

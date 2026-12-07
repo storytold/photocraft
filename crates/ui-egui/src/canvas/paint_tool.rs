@@ -573,7 +573,7 @@ impl CanvasTool for PaintTool<'_> {
         });
     }
 
-    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+    fn cancel(&mut self, reason: CancelReason, _cx: &mut ToolContext<'_>) {
         let Self { scope, state } = self;
         scope.with_app(|app| {
             // Escape ends a Selection Brush stroke where it is and keeps it: what was painted up to the
@@ -611,7 +611,7 @@ impl CanvasTool for PaintTool<'_> {
                 }
             }
             state.bucket = None;
-            with_resize(app, |r, app| r.cancel(app, cx));
+            with_resize(app, |r, app| r.cancel(app, reason));
             // A cancelled right-press (Escape) ends the HUD whoever opened it; the held button's release is then no gesture.
             crate::color_hud::close(&mut app.ui);
         });
