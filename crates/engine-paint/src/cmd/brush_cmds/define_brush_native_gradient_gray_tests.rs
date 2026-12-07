@@ -74,6 +74,7 @@ fn gradient_capture_is_selection_bounded_and_preparation_refusals_do_not_mutate_
         assert_eq!(actual.len(), 4);
         s.execute("image.mode.grayscale", json!({})).unwrap();
         let expected = capture(&mut s, "brush.defineFromSelection");
+        assert_eq!(actual.len(), expected.len());
         assert!(actual.iter().zip(expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0));
     }
 }

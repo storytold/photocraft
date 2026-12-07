@@ -62,3 +62,18 @@ fn source_buffer_size_overflow_is_a_fallible_error() {
         GrayAlloc { transform: &transform, mode: ColorMode::Cmyk, selection: None, gradients: &[] }.surface(&source, Rect::new(0, 0, i32::MAX, i32::MAX));
     assert!(matches!(result, Err(AllocError::Allocation(AllocationError::SizeOverflow))));
 }
+
+#[test]
+fn source_reads_skip_only_exactly_zero_combined_layer_coverage() {
+    let rect = Rect::new(0, 0, 2, 1);
+    let mut source = Surface::new(PixelFormat::new(ColorMode::Lab, SampleType::F32, true));
+    source.fill_rect(rect, &[0.6, 0.5, 0.5, 1.0]);
+    source.write_pixel(0, 0, &[f32::NAN, 0.5, 0.5, 1.0]);
+    let transform = Transform::new(Builtin::LabD50.profile(), Builtin::GrayGamma22.profile(), Intent::RelativeColorimetric, true).unwrap();
+    let alloc = GrayAlloc { transform: &transform, mode: ColorMode::Lab, selection: None, gradients: &[] };
+    let output = alloc.surface_with_coverage(&source, rect, Some(&[0.0, 1.0])).unwrap().unwrap();
+    assert_eq!(output.px[0], [0.0; 4]);
+    assert!(output.px[1].iter().all(|value| value.is_finite()));
+    assert!(matches!(alloc.surface_with_coverage(&source, rect, Some(&[0.25, 1.0])), Err(AllocError::Source(_))));
+    assert!(matches!(alloc.surface(&source, rect), Err(AllocError::Source(_))));
+}

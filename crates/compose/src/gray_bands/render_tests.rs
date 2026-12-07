@@ -81,3 +81,34 @@ fn unsupported_style_sources_refuse_before_delivering_a_wrong_gray_band() {
     assert!(matches!(result, Err(Error::Source(_))));
     assert_eq!(bands, 0);
 }
+
+#[test]
+fn a_zero_layer_mask_hides_nonfinite_native_pixels_but_visible_pixels_still_fail() {
+    let mut doc = Document::new("Masked Lab", Size::new(2, 1), ColorMode::Lab, SampleType::F32);
+    let mut base = Layer::raster("Finite base", doc.pixel_format());
+    base.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.6, 0.5, 0.5, 1.0]);
+    doc.layers.push(base);
+    let transform = Transform::new(Builtin::LabD50.profile(), Builtin::GrayGamma22.profile(), Intent::RelativeColorimetric, true).unwrap();
+    let capture = |doc: &Document| {
+        let mut pixels = Vec::new();
+        render(doc, doc.bounds(), 0, &transform, |band| {
+            pixels.extend_from_slice(&band.px);
+            Ok::<_, ()>(())
+        })
+        .map(|()| pixels)
+    };
+    let expected = capture(&doc).unwrap();
+    let mut overlay = Layer::raster("Masked NaN", doc.pixel_format());
+    // Keep a visible finite sibling so layer-bound culling cannot hide the invalid sample.
+    overlay.surface_mut().unwrap().fill_rect(doc.bounds(), &[0.6, 0.5, 0.5, 1.0]);
+    overlay.surface_mut().unwrap().write_pixel(0, 0, &[f32::NAN, 0.5, 0.5, 1.0]);
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.write_pixel(0, 0, &[0.0]);
+    overlay.mask = Some(mask);
+    doc.layers.push(overlay);
+    assert_eq!(capture(&doc).unwrap(), expected, "a fully hidden invalid source does not change the finite base");
+    doc.layers.last_mut().unwrap().mask.as_mut().unwrap().surface.write_pixel(0, 0, &[0.5]);
+    assert!(matches!(capture(&doc), Err(Error::Source(_))), "partial coverage still contributes and must fail");
+    doc.layers.last_mut().unwrap().mask.as_mut().unwrap().enabled = false;
+    assert!(matches!(capture(&doc), Err(Error::Source(_))), "a disabled mask hides nothing");
+}

@@ -201,6 +201,11 @@ pub(crate) trait BufferAlloc {
     fn surface(&self, _surface: &Surface, _rect: Rect) -> Result<Option<Buffer>, Self::Error> {
         Ok(None)
     }
+    /// A source conversion can ignore samples the layer's combined mask hides completely.
+    /// Ordinary rendering keeps its existing source read and later mask application.
+    fn surface_with_coverage(&self, surface: &Surface, rect: Rect, _coverage: Option<&[f32]>) -> Result<Option<Buffer>, Self::Error> {
+        self.surface(surface, rect)
+    }
     /// Project fill metadata before validating its cached pixels, matching Mode conversion.
     fn fill(&self, _fill: &photocraft_doc::Fill) -> Option<photocraft_doc::Fill> {
         None

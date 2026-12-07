@@ -271,7 +271,7 @@ fn unit_reach(style: GradientStyle, angle: f32, frame: Rect) -> f32 {
     let (w, h) = frame_dims(frame);
     let (chord, len) = gradient_units(angle, w, h);
     match style {
-        GradientStyle::Linear => chord,
+        GradientStyle::Linear | GradientStyle::ShapeBurst => chord,
         GradientStyle::Reflected => chord / 2.0,
         GradientStyle::Radial | GradientStyle::Angle | GradientStyle::Diamond => len / 2.0,
     }
@@ -284,7 +284,7 @@ pub fn handles(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32),
     let dir = [co, -s];
     let reach = unit_reach(style, angle, frame) * scale.max(1e-3);
     match style {
-        GradientStyle::Linear => {
+        GradientStyle::Linear | GradientStyle::ShapeBurst => {
             let h = reach / 2.0;
             ([c[0] - dir[0] * h, c[1] - dir[1] * h], [c[0] + dir[0] * h, c[1] + dir[1] * h])
         }
@@ -309,7 +309,7 @@ pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: R
     let angle = if len > 1e-4 { (-dy).atan2(dx).to_degrees() } else { fallback_angle };
     let len = len.max(MIN_LEN);
     let c = match style {
-        GradientStyle::Linear => [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
+        GradientStyle::Linear | GradientStyle::ShapeBurst => [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
         _ => from,
     };
     let (w, h) = frame_dims(frame);
@@ -392,6 +392,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A Shape Burst fill (a PSD can carry one) has Linear's handles, so the overlay sits on the ramp.
+    #[test]
+    fn shape_burst_fill_handles_are_linear_handles() {
+        let frame = Rect::new(0, 0, 40, 20);
+        assert_eq!(handles(GradientStyle::ShapeBurst, 0.0, 1.0, (0.0, 0.0), frame), handles(GradientStyle::Linear, 0.0, 1.0, (0.0, 0.0), frame));
+        let (from, to) = ([5.0, 4.0], [30.0, 12.0]);
+        assert_eq!(from_handles(GradientStyle::ShapeBurst, from, to, frame, 0.0), from_handles(GradientStyle::Linear, from, to, frame, 0.0));
     }
 
     #[test]

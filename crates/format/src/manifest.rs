@@ -381,6 +381,10 @@ pub struct ChannelM {
     pub opacity: f32,
     #[serde(default)]
     pub indicates: photocraft_doc::ColorIndicates,
+    /// The plane stores the gray the channel shows (#17641). Files without it stored selection
+    /// strength (white = selected) under Selected Areas too; loading inverts those planes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown_gray: bool,
 }
 
 fn is_zero_u32(v: &u32) -> bool {

@@ -165,6 +165,9 @@ impl BufferAlloc for GrayAlloc<'_> {
         FallibleBufferAlloc.scalar_filled(rect, value).map_err(AllocError::Allocation)
     }
     fn surface(&self, surface: &Surface, rect: Rect) -> Result<Option<Buffer>, Self::Error> {
+        self.surface_with_coverage(surface, rect, None)
+    }
+    fn surface_with_coverage(&self, surface: &Surface, rect: Rect, coverage: Option<&[f32]>) -> Result<Option<Buffer>, Self::Error> {
         let format = surface.format();
         if format.mode != self.mode {
             return Err(AllocError::Source("brush source surface does not match the document's native colour model".into()));
@@ -178,7 +181,10 @@ impl BufferAlloc for GrayAlloc<'_> {
             let alpha = if format.alpha { pixel.get(channels - 1).copied().unwrap_or(0.0) } else { 1.0 };
             let x = rect.x0.saturating_add((i % width) as i32);
             let y = rect.y0.saturating_add((i / width) as i32);
-            if alpha == 0.0 || self.selection.is_some_and(|mask| mask.sample_channel(x, y, 0) == 0.0) {
+            if alpha == 0.0
+                || self.selection.is_some_and(|mask| mask.sample_channel(x, y, 0) == 0.0)
+                || coverage.and_then(|mask| mask.get(i)).is_some_and(|value| *value == 0.0)
+            {
                 continue;
             }
             if pixel.iter().any(|v| !v.is_finite()) {
