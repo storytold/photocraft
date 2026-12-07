@@ -62,8 +62,15 @@ enum Exit {
 #[test]
 fn thumbnail_text_edit_restores_move_and_brush_on_all_normal_exits() {
     for start in [Tool::Move, Tool::Brush] {
+        let mut h = harness(start, "horizontal");
+        let other = Some(layer_id(h.state(), OTHER));
         for exit in [Exit::Escape, Exit::CommitButton, Exit::CommandEnter, Exit::CancelButton, Exit::AnotherLayer] {
-            let mut h = harness(start, "horizontal");
+            if h.state().session.active().unwrap().active_layer != other {
+                let at = name_point(&h, OTHER);
+                click(&mut h, at, Modifiers::NONE);
+            }
+            assert_eq!(h.state().session.active().unwrap().active_layer, other);
+            assert_eq!(h.state().ui.tool, start);
             open_thumbnail_edit(&mut h, Tool::Type);
             match exit {
                 Exit::Escape => {
