@@ -11,6 +11,33 @@ those, since a file no module reaches never compiles and CI's unreached-rs guard
 `branch` modes.
 """
 import glob, os, re, subprocess
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def repo_path(path):
+    """Resolve a local input, including symlinks, within this tool's checkout."""
+    resolved = Path(path).resolve()
+    if not resolved.is_relative_to(REPO_ROOT):
+        raise ValueError("path must stay inside the PhotoCraft checkout")
+    return resolved
+
+
+def commit_id(ref):
+    """Resolve one Git commit. The revision goes to `git cat-file --batch-check` on standard input and
+    never into the argument list, so Git cannot read it as an option; it prints the commit ID, or
+    `<revision> missing`."""
+    if not ref or any(c in ref for c in "\r\n\0"):
+        raise ValueError("expected one Git revision")
+    result = subprocess.run(
+        ["git", "cat-file", "--batch-check=%(objectname)"],
+        input=os.fsencode(f"{ref}^{{commit}}\n"), capture_output=True, check=True,
+    )
+    oid = result.stdout.strip()
+    if re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", oid) is None:
+        raise ValueError("Git did not resolve the revision to a commit ID")
+    return oid.decode("ascii")
 
 CFG_TEST = re.compile(r"#\[cfg\((?:test|all\(test\b[^\]]*\))\)\]")
 MOD_DECL = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([a-z]+\))?\s+)?mod\s+([a-z0-9_]+)\s*;")
@@ -111,9 +138,9 @@ def module_file(parent, name, attrs, inline=(), root=False):
         if not inline:
             d = os.path.dirname(parent)
         f = os.path.normpath(os.path.join(d, p.group(1)))
-        return f if os.path.isfile(f) else None
+        return f if repo_path(f).is_file() else None
     for f in (os.path.join(d, name + ".rs"), os.path.join(d, name, "mod.rs")):
-        if os.path.isfile(f):
+        if repo_path(f).is_file():
             return f
     return None
 
@@ -137,7 +164,7 @@ def test_regions(root_file):
         f, is_test, root = todo.pop()
         if f in regions:
             continue
-        src = open(f).read()
+        src = repo_path(f).read_text(encoding="utf-8")
         m = mask(src)
         regions[f] = None if is_test else []
         for d in MOD_DECL.finditer(m):
@@ -208,7 +235,14 @@ def git(*args, check=True):
 
 
 def git_show(ref, path):
-    r = subprocess.run(["git", "show", f"{ref}:{path}"], capture_output=True, text=True)
+    oid = commit_id(ref)
+    relative = Path(path)
+    if relative.is_absolute() or relative.drive or ".." in relative.parts:
+        raise ValueError("expected a checkout-relative Git path")
+    r = subprocess.run(
+        ["git", "show", f"{oid}:{relative.as_posix()}", "--"],
+        capture_output=True, text=True,
+    )
     return r.stdout if r.returncode == 0 else None
 
 
@@ -246,7 +280,11 @@ def edited_definitions(base, head, items, roots):
     """The `(file, item)` pairs of `items` that the branch `base..head` edits: a changed line names the
     item, or a hunk's old-side lines overlap the item's definition in `base`. `file` is relative to
     whichever of `roots` (directory prefixes ending in `/`) holds it."""
-    diff = subprocess.run(["git", "diff", "-U0", base, head, "--", *roots], capture_output=True, text=True, check=True).stdout
+    base, head = commit_id(base), commit_id(head)
+    diff = subprocess.run(
+        ["git", "diff", "-U0", base, head, "--", *roots],
+        capture_output=True, text=True, check=True,
+    ).stdout
     current = None
     hunks, ranges, paths = {}, {}, {}
     for line in diff.splitlines():

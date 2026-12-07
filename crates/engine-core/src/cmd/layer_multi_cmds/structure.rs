@@ -115,10 +115,25 @@ pub(crate) fn check_group_depth(doc: &Document, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Group from Layers is greyed while the Background or an artboard is among the selected layers,
-/// as in the menus (#14709, #18190).
-pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
+/// Grouping is unavailable in an Indexed Color document, whose one layer can't go into a group
+/// (#20028). Bitmap and Multichannel were not measured and keep today's behaviour.
+fn not_indexed(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document open")?.doc.mode {
+        photocraft_color::ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Group Layers (⌘G) needs a layer and refuses an Indexed Color document (#20028).
+pub(crate) fn can_group_layers(s: &Session) -> std::result::Result<(), String> {
     super::has_layer(s)?;
+    not_indexed(s)
+}
+
+/// Group from Layers is greyed while the Background or an artboard is among the selected layers,
+/// as in the menus (#14709, #18190), and in an Indexed Color document (#20028).
+pub(super) fn can_group_from_layers(s: &Session) -> std::result::Result<(), String> {
+    can_group_layers(s)?;
     let d = s.active().ok_or("no document open")?;
     if d.selected_layers().iter().any(|id| d.doc.is_background(*id)) {
         return Err("the Background layer can't go into a group".into());
@@ -419,25 +434,28 @@ pub fn delete_selected(s: &mut Session) -> Result<Value> {
 /// this path, #2777).
 pub fn duplicate_selected(s: &mut Session, in_place: bool, label: &str) -> Result<Value> {
     let sel = selected(s);
-    duplicate_layers(s, sel, in_place, label, false)
+    duplicate_layers(s, sel, in_place, None, label, false)
 }
 
 /// [`duplicate_selected`] that also copies every layer linked to a selected one, as the Move
 /// tool's ⌥-drag does in the reference application (#18137): the copies stay linked among
 /// themselves as a set (a copy alone from its link group is unlinked), never with the originals,
-/// so moving the copies leaves every original where it was.
-pub fn duplicate_selected_with_links(s: &mut Session, in_place: bool, label: &str) -> Result<Value> {
+/// so moving the copies leaves every original where it was. `name` names the copy when there is
+/// exactly one, as `layer.duplicate`'s `name` does for one layer.
+pub fn duplicate_selected_with_links(s: &mut Session, in_place: bool, name: Option<&str>, label: &str) -> Result<Value> {
     let sel = selected(s);
     let sel = s.active().map(|d| super::move_targets(&d.doc, &sel)).unwrap_or(sel);
-    duplicate_layers(s, sel, in_place, label, true)
+    duplicate_layers(s, sel, in_place, name, label, true)
 }
 
 /// Copies `sel` as one block ([`duplicate_selected`]); `as_set` links the copies only among
-/// themselves, also a lone copy ([`relink_copy_set`]).
-fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, label: &str, as_set: bool) -> Result<Value> {
+/// themselves, also a lone copy ([`relink_copy_set`]). `name` renames a lone copy.
+fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, name: Option<&str>, label: &str, as_set: bool) -> Result<Value> {
     let old_active = s.active().and_then(|d| d.active_layer);
     let add_copy = crate::commands::layer_panel_option(s, "addCopyToCopiedLayersAndGroups", true);
     let mut shift = (0i32, 0i32);
+    // The name typed for a lone copy, when it differs from the one Duplicate gives it (#9023).
+    let mut typed = None;
     let (copies, active) = s.edit(label, |doc, active| {
         let ids = top_level(doc, &sel);
         // The copies go above the topmost selected original as one block, keeping their
@@ -468,6 +486,13 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, label: &
             }
             copies.push(nid);
         }
+        if let (Some(name), [only]) = (name.filter(|n| !n.is_empty()), copies.as_slice())
+            && let Some(copy) = doc.layer_mut(*only)
+            && copy.name != name
+        {
+            copy.name = name.to_string();
+            typed = Some((*only, copy.name.clone()));
+        }
         let relink = if as_set { relink_copy_set } else { relink_copies };
         relink(doc, &copies)?;
         // The block can put a group's copy deeper than the group itself.
@@ -478,6 +503,9 @@ fn duplicate_layers(s: &mut Session, sel: Vec<LayerId>, in_place: bool, label: &
         Ok((copies, a))
     })?;
     crate::artboard_cmds::follow_shift(s, shift);
+    if let Some((id, name)) = typed {
+        crate::type_cmds::note_typed_name(s, id, &name);
+    }
     let out = copies.iter().map(|l| l.0).collect::<Vec<_>>();
     reselect(s, copies, active);
     Ok(json!({"layers": out, "layer": active.map(|l| l.0)}))

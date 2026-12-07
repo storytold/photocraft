@@ -8,7 +8,7 @@ completed main run, which runs every test; refresh after large test changes. The
 runs (pull requests leave packages out of the Windows tests) and incomplete runs unless given --force.
 Each platform present must have all its timing shards succeed and report complete timings. Individual
 shards can be empty. A run without Windows shards refreshes the Linux rows only and keeps the Windows
-ones. Needs an authenticated `gh`.
+ones. Needs a GitHub token: GH_TOKEN or GITHUB_TOKEN, else the one `gh auth token` prints.
 
 Rows, tab-separated:
     bin   <os> <binary-id> <test count> <total seconds>
@@ -19,22 +19,29 @@ the build job plans the other shards with them.
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 TIMES = Path(__file__).resolve().parent.parent / '.config' / 'ci-test-times.tsv'
 TEST_ROW_SECONDS = 1.0
+API = 'https://api.github.com'
+TIMEOUT = 60
+JOBS_PER_PAGE = 100
 # The gate's shard jobs per OS, and the shards whose tests the plan does not balance.
 JOBS = {
     'linux': (re.compile(r'^gate / test (\d+)/(\d+) \((?:ubuntu-[^)]+|artcraft-k8s-main)\)$'), {1}),
     'windows': (re.compile(r'^windows / test (\d+)/(\d+) \(windows'), set()),
 }
-# Colour codes; `gh run view --log` prints the escape character as the two characters `^[`.
+# Colour codes; the API's logs carry the escape character, which `gh run view --log` prints as the two characters `^[`.
 ANSI = re.compile(r'(?:\x1b|\^\[)\[[0-9;]*m')
 # nextest's final status line of a test: `PASS [   1.673s] (   1/4515) <binary-id> <test name>`.
-RESULT = re.compile(r'\b(?:PASS|FAIL|FLAKY|LEAK|LEAK-FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGBUS|SIGILL|ABORT) \[\s*([\d.]+)s\] (?:\(\s*\d+/\d+\) )?(\S+) (.+?)\s*$')
+RESULT = re.compile(r'\b(?:PASS|FAIL|FLAKY|LEAK|LEAK-FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGBUS|SIGILL|ABORT) \[\s*([\d.]+)s\] (?:\(\s*\d+/\d+\) )?(\S+) (.*\S|.)\s*$')
 BOUNDARY = re.compile(
     r'\b(?:Nextest run ID [a-f0-9-]{36} with nextest profile: (?P<profile>\S+)[ \t]*$'
     r'|Summary\s+\[\s*[\d.]+s\]\s+(?P<total>\d+) tests? run: (?P<passed>\d+) passed\b)', re.MULTILINE
@@ -138,8 +145,78 @@ def vanished(old_text, fresh):
             if old.get(os_name, set()) - new.get(os_name, set())}
 
 
-def gh(*args):
-    return subprocess.run(['gh', *args], check=True, capture_output=True, text=True).stdout
+def repository(value):
+    match = re.fullmatch(r'([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)', value)
+    if match is None or match[2] in ('.', '..'):
+        raise argparse.ArgumentTypeError('expected a GitHub owner/repository')
+    return match[1], match[2]
+
+
+def run_id(value):
+    if re.fullmatch(r'[1-9][0-9]*', value) is None:
+        raise argparse.ArgumentTypeError('expected a positive numeric GitHub Actions ID')
+    return int(value)
+
+
+def github_token():
+    for name in ('GH_TOKEN', 'GITHUB_TOKEN'):
+        token = os.environ.get(name, '').strip()
+        if token:
+            return token
+    try:
+        token = subprocess.run(['gh', 'auth', 'token'], check=True, capture_output=True, text=True, timeout=TIMEOUT).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        token = ''
+    if not token:
+        sys.exit('no GitHub token: set GH_TOKEN or GITHUB_TOKEN, or log in with `gh auth login`')
+    return token
+
+
+def api_get(token, path):
+    """The body of one GET of `path` under the API, as text."""
+    request = urllib.request.Request(API + path, headers={
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'photocraft-ci-test-times',
+    })
+    # Not an ordinary header: urllib would send that one on to a redirect's host. The job log answers
+    # 302 with a plain-text URL on another host, which takes no GitHub token.
+    request.add_unredirected_header('Authorization', f'Bearer {token}')
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            return response.read().decode('utf-8', 'replace').replace('\r\n', '\n')
+    except urllib.error.HTTPError as error:
+        sys.exit(f'GitHub API {path}: HTTP {error.code} {error.reason}')
+    except (urllib.error.URLError, OSError) as error:
+        sys.exit(f'GitHub API {path}: {getattr(error, "reason", error)}')
+
+
+def repo_path(repo):
+    owner, name = repo
+    return f'/repos/{urllib.parse.quote(owner, safe="")}/{urllib.parse.quote(name, safe="")}'
+
+
+def fetch_run(token, repo, run):
+    """The run and its jobs, with the names `gh run view --json databaseId,event,headBranch,status,jobs` used."""
+    base = f'{repo_path(repo)}/actions/runs/{urllib.parse.quote(str(int(run)), safe="")}'
+    info = json.loads(api_get(token, base))
+    jobs = []
+    page = 1
+    while True:
+        data = json.loads(api_get(token, f'{base}/jobs?per_page={JOBS_PER_PAGE}&page={page}'))
+        jobs += data['jobs']
+        if not data['jobs'] or len(jobs) >= data['total_count']:
+            break
+        page += 1
+    return {
+        'databaseId': info['id'], 'event': info['event'], 'headBranch': info['head_branch'], 'status': info['status'],
+        'jobs': [{'databaseId': job['id'], 'name': job['name'], 'status': job['status'], 'conclusion': job['conclusion'] or ''}
+                 for job in jobs],
+    }
+
+
+def fetch_log(token, repo, job_id):
+    return api_get(token, f'{repo_path(repo)}/actions/jobs/{urllib.parse.quote(str(int(job_id)), safe="")}/logs')
 
 
 def timing_jobs(os_name, jobs):
@@ -171,11 +248,12 @@ def timing_jobs(os_name, jobs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('run')
-    parser.add_argument('--repo', default='storytold/photocraft')
+    parser.add_argument('run', type=run_id)
+    parser.add_argument('--repo', type=repository, default='storytold/photocraft')
     parser.add_argument('--force', action='store_true', help='allow an incomplete run or one other than a main push or nightly run')
     args = parser.parse_args()
-    run = json.loads(gh('run', 'view', args.run, '-R', args.repo, '--json', 'databaseId,event,headBranch,status,jobs'))
+    token = github_token()
+    run = fetch_run(token, args.repo, args.run)
     reason = refusal(run)
     if reason and not args.force:
         sys.exit(reason)
@@ -187,7 +265,10 @@ def main():
     for os_name, jobs in selected.items():
         times = {}
         for job in jobs:
-            log = gh('run', 'view', '-R', args.repo, '--job', str(job['databaseId']), '--log')
+            job_id = job['databaseId']
+            if type(job_id) is not int or job_id <= 0:
+                sys.exit('cannot refresh timings: invalid job ID')
+            log = fetch_log(token, args.repo, job_id)
             try:
                 found = complete_timings(log)
             except ValueError as error:

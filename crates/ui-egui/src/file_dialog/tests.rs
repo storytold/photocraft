@@ -1504,10 +1504,10 @@ fn save_a_copy_appends_copy_unless_the_preference_says_not_to() {
 }
 
 #[test]
-fn import_variable_data_sets_menu_asks_for_a_csv_and_imports_it() {
+fn parameterized_import_without_a_path_keeps_the_scripted_csv_picker() {
     let (mut app, files, _) = app();
     let ctx = egui::Context::default();
-    assert_eq!(crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({})).unwrap(), json!({"fileDialog": "open"}));
+    assert_eq!(crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap(), json!({"fileDialog": "open"}));
     let asked = last_request(&files);
     assert_eq!((asked.kind, asked.filters), (PickKind::Open, vec![FileFilter::new("Supported Files", &["csv", "txt"])]));
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"headline\nHello\nWorld\n".to_vec())]));
@@ -1753,7 +1753,19 @@ fn save_types_list_the_document_formats_then_the_rest_by_name() {
     let key = |name: &&str| name.to_ascii_lowercase();
     assert!(names[3..].is_sorted_by_key(key), "{:?}", &names[3..]);
     let names: Vec<&str> = filters::OPEN_FILTERS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names[..2], ["Photoshop", "PhotoCraft"]);
+    assert_eq!(names[..3], ["Photoshop", "Large Document Format", "PhotoCraft"]);
     let formats = names.iter().position(|name| *name == "Brushes").expect("the app's own resources");
-    assert!(names[2..formats].is_sorted_by_key(key), "{:?}", &names[2..formats]);
+    assert!(names[3..formats].is_sorted_by_key(key), "{:?}", &names[3..formats]);
+}
+
+/// File › Open lists `.psb` as its own type, right after the layered document format, so a folder
+/// of large documents can be narrowed to them (#14055); All Formats still matches it.
+#[test]
+fn psb_is_its_own_open_type_after_the_layered_format() {
+    let types = open_filters(PickRequest::open("document"), &[]).filters;
+    let names: Vec<&str> = types.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names[1..4], ["Photoshop", "Large Document Format", "PhotoCraft"]);
+    assert_eq!(types[2], FileFilter::new("Large Document Format", &["psb"]));
+    assert!(!types[1].extensions.iter().any(|e| e == "psb"), "{:?}", types[1]);
+    assert!(types[0].extensions.iter().any(|e| e == "psb"), "All Formats lost .psb");
 }

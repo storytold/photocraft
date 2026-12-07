@@ -403,8 +403,26 @@ fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------- smart object stack modes ----------
 
-fn stack_mode(s: &mut Session, p: &Value, mode: Option<StackMode>) -> Result<Value> {
+/// Re-rendering reads a linked file from disk. An untrusted session's gate judges that path
+/// first, so a refused file refuses the command rather than recording a mode it can't render
+/// (#18298). Embedded contents, including a PSD's embedded linked data, need no read. Dispatch
+/// asks this at admission, so a refusal leaves a floating selection floating, with no History step.
+pub(crate) fn authorize_stack_mode(s: &Session, cmd: &str, p: &Value) -> Result<()> {
+    if !cmd.starts_with("layer.smartObjects.stackMode.") {
+        return Ok(());
+    }
     let id = layer_param(s, p)?;
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    if let Some(LayerContent::Smart(sm)) = st.doc.layer(id).map(|l| &l.content) {
+        crate::smart_cmds::authorize_source(s, cmd, &st.doc, &sm.source)?;
+    }
+    Ok(())
+}
+
+fn stack_mode(s: &mut Session, p: &Value, cmd: &str, mode: Option<StackMode>) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    // The gate also runs at admission (before a floating selection drops); this covers direct calls.
+    authorize_stack_mode(s, cmd, p)?;
     // The History state of a mode is named after the rendering, with the entry's label; None keeps its own (#18295).
     let name = mode.map_or_else(|| "Stack Mode: None".to_string(), |mode| format!("Rendering Image Stack {}", mode.label()));
     s.edit(&name, |doc, _| {
@@ -428,7 +446,7 @@ macro_rules! stack_spec {
             shortcut: None,
             params: r##"{"layer":id?}"##,
             enabled: has_smart,
-            run: |s, p| stack_mode(s, p, $mode),
+            run: |s, p| stack_mode(s, p, concat!("layer.smartObjects.stackMode.", $id), $mode),
             journal: true,
         }
     };
@@ -794,8 +812,8 @@ fn scale_effects(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Dragging a layer's fx onto another layer in the Layers panel: all its effects (or just the one
 /// at `effect`) move there, or with `copy` are copied. Moving all effects replaces the target's
-/// style, as pasting a layer style does; a single effect replaces the target's effect of the same
-/// kind, else is added.
+/// style, as pasting a layer style does. A single effect is added to the target's; for a kind a
+/// layer holds only one of, it replaces the target's effect of that kind (#16909).
 fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.layerStyle.transferEffects";
     let id_of = |key: &str| p.get(key).and_then(Value::as_u64).map(LayerId).ok_or_else(|| bad(CMD, format!("`{key}` must be a layer id")));
@@ -829,7 +847,16 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
         if index.is_some() {
             dst.effects.enabled = true;
             for e in payload.items {
-                let same = dst.effects.items.iter().position(|x| std::mem::discriminant(x) == std::mem::discriminant(&e));
+                // A new stroke stops at ten, as `layer.layerStyle.stroke` with `add` does (#15140).
+                let is_stroke = |x: &Effect| matches!(x, Effect::Stroke(_));
+                if is_stroke(&e) && dst.effects.items.iter().filter(|x| is_stroke(x)).count() >= crate::layer_style::MAX_STROKES {
+                    return Err(bad(CMD, format!("a layer takes at most {} strokes", crate::layer_style::MAX_STROKES)));
+                }
+                let same = if crate::layer_style::allows_several(&e) {
+                    None
+                } else {
+                    dst.effects.items.iter().position(|x| std::mem::discriminant(x) == std::mem::discriminant(&e))
+                };
                 match same.and_then(|i| dst.effects.items.get_mut(i)) {
                     Some(slot) => *slot = e,
                     None => dst.effects.items.push(e),

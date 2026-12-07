@@ -30,8 +30,10 @@ pub(super) mod paint_picker;
 pub mod path_components;
 pub mod perspective_crop_ui;
 pub mod perspective_ui;
+pub mod place_action_bar;
 pub mod puppet_ui;
 pub mod retouch_ui;
+pub mod selection_brush_preview;
 pub mod shape_controls;
 pub(super) mod shape_gradient_ui;
 pub(super) mod shape_options;
@@ -92,6 +94,8 @@ mod object_selection_mode_tests;
 mod path_selection_ctrl_direct_tests;
 #[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
+#[cfg(test)]
+mod symmetry_unsupported_alert_tests;
 
 #[cfg(test)]
 mod art_history_reset_tip_tests;

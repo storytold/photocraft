@@ -117,9 +117,9 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<(bool, bool, bool, bool, bo
     ))
 }
 
-/// The ✓ and ⊘ cells show while a crop is pending or the frame was edited.
+/// The ✓ and ⊘ cells show for an edited frame or when accepting the default would trim off-canvas pixels.
 pub(crate) fn commits_shown(app: &PhotocraftApp) -> bool {
-    app.ui.tool == Tool::Crop && (super::pending(app) || app.canvas_tools.crop.tool.modified())
+    app.ui.tool == Tool::Crop && (super::pending(app) || app.canvas_tools.crop.tool.modified() || super::default_trim_frame(app).is_some())
 }
 
 /// ✓ crops, ⊘ discards.

@@ -17,7 +17,7 @@ impl BrushContext {
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
         let aliased = b.aliased && !dual;
         let wet = b.wet_edges && !dual && depth.is_none();
-        let measured_wet_hard_tip = if wet { self.measured_wet_hard_tip() } else { None };
+        let wet_hardness = if wet { self.wet_hardness() } else { None };
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
         let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
@@ -69,7 +69,9 @@ impl BrushContext {
                 let (mut val, rn) = match mips {
                     // Block: the whole-pixel square, hard (the Eraser's Block mode).
                     _ if aliased && b.square => {
-                        if dx.abs() >= r || dy.abs() >= r {
+                        let [bx0, by0, bx1, by1] = block_square(d.center.x, d.center.y, 2.0 * d.radius);
+                        let (px, py) = (f64::from(x), f64::from(y));
+                        if px < bx0 || px >= bx1 || py < by0 || py >= by1 {
                             continue;
                         }
                         (1.0, 0.0)
@@ -120,7 +122,7 @@ impl BrushContext {
                     val = mask_combine(b.texture.mode, val, self.texture_at(x, y), d.depth);
                 }
                 if wet {
-                    val = wet_coverage(val, rn, measured_wet_hard_tip);
+                    val = wet_coverage(val, rn, wet_hardness);
                 }
                 if let Some(slot) = depth.as_deref_mut().and_then(|dp| dp.get_mut(yy * w + xx)) {
                     *slot = (1.0 - rn).clamp(0.0, 1.0);
