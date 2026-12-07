@@ -1,6 +1,7 @@
 //! Fill › History refuses a source state of another colour mode or bit depth than the document,
 //! adding no state and changing no pixel, and fills again once they match (#17463). Both
-//! `edit.fill` with `contents: "history"` and ⌘⌥⌫ (`edit.fillHistory`) are checked.
+//! `edit.fill` with `contents: "history"` and ⌘⌥⌫ (`edit.fillHistory`) are checked. An Indexed Color document
+//! refuses History whatever the source (#17476).
 
 use serde_json::{Value, json};
 
@@ -28,10 +29,14 @@ fn params(key: &str) -> Value {
 }
 
 fn refused(s: &mut Session, case: &str) {
+    refused_with(s, case, "colour mode and bit depth");
+}
+
+fn refused_with(s: &mut Session, case: &str, why: &str) {
     for (cmd, key) in FILLS {
         let (before, n) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
         let e = s.execute(cmd, params(key)).expect_err(&format!("{case}: {cmd}")).to_string();
-        assert!(e.contains("colour mode and bit depth"), "{case}: {cmd}: {e}");
+        assert!(e.contains(why), "{case}: {cmd}: {e}");
         assert_eq!(s.active().unwrap().history.past_len(), n, "{case}: {cmd}: no state");
         assert!(s.active().unwrap().doc == before, "{case}: {cmd}: no pixel changed");
     }
@@ -52,13 +57,19 @@ fn fills(s: &mut Session, case: &str) {
 
 #[test]
 fn another_mode_or_depth_than_the_source_is_refused() {
-    let changes = ["image.mode.bits16", "image.mode.bits32", "image.mode.lab", "image.mode.grayscale", "image.mode.cmyk", "image.mode.indexedColor"];
+    let changes = ["image.mode.bits16", "image.mode.bits32", "image.mode.lab", "image.mode.grayscale", "image.mode.cmyk"];
     for change in changes {
         let mut s = session();
         s.execute(change, json!({})).unwrap();
         refused(&mut s, change);
     }
+    let mut s = session();
+    s.execute("image.mode.indexedColor", json!({})).unwrap();
+    refused_with(&mut s, "image.mode.indexedColor", INDEXED);
 }
+
+/// The refusal of History in any Indexed Color document (#17476).
+const INDEXED: &str = "not available in Indexed Color";
 
 #[test]
 fn a_matching_mode_and_depth_fills_again() {
@@ -70,7 +81,8 @@ fn a_matching_mode_and_depth_fills_again() {
     }
 }
 
-/// What counts is the source state: a source taken after the conversion fills.
+/// What counts is the source state: a source taken after the conversion fills. In Indexed Color History stays
+/// refused even then (#17476).
 #[test]
 fn a_source_set_to_the_converted_state_fills() {
     for change in ["image.mode.bits16", "image.mode.indexedColor"] {
@@ -80,7 +92,11 @@ fn a_source_set_to_the_converted_state_fills() {
         let converted = rows(&s) - 1;
         s.execute("edit.fill", json!({"color": "#ffffff"})).unwrap();
         s.execute("history.setSource", json!({"state": converted})).unwrap();
-        fills(&mut s, change);
+        if change == "image.mode.indexedColor" {
+            refused_with(&mut s, change, INDEXED);
+        } else {
+            fills(&mut s, change);
+        }
     }
 }
 
