@@ -863,7 +863,8 @@ impl LiveStroke {
             "paint.pencil" => true,
             other => return Err(bad(other, "live strokes are `paint.stroke` or `paint.pencil`")),
         };
-        let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, cmd)?, p, threshold_mode(s, p))) };
+        let brush =
+            if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(resolve_brush(s, p, cmd)?, p, threshold_mode(s, p))) };
         let (seed, fg) = (brush.seed, brush.color);
         let (layer, mut brush, zoom) = stroke_target(s, p, brush)?;
         let st = s.active().ok_or(EngineError::NoDocument)?;
