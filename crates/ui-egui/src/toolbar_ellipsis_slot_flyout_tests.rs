@@ -1,7 +1,8 @@
 //! #17831: without Extra Tools the toolbar's "•••" cell is a flyout slot like the others. A press held past the slots'
 //! flyout hold, or a right click, opens a flyout of the one "Edit Toolbar…" row, checked, to the right of the rail; the
-//! row opens the Edit Toolbar drawer. The release that ends the hold, a release away from the flyout and Escape run
-//! nothing, and the current tool stays. A plain click still opens the drawer (`toolbar_extras_slot_tools_tests`).
+//! row opens Customize Toolbar (#14616). The release that ends the hold, a release away from the flyout and Escape run
+//! nothing, and the current tool stays. A plain click selects the Edit Toolbar pseudo-tool instead (#17833,
+//! `toolbar_ellipsis_click_pseudo_tool_tests`).
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, PointerButton, Pos2, vec2};
@@ -85,6 +86,11 @@ fn rows(h: &Harness<'static, Box<PhotocraftApp>>) -> Vec<(String, Option<Toggled
         .collect()
 }
 
+/// Whether the Customize Toolbar dialog is open (the harness draws only the toolbar, the dialog host is not drawn).
+fn customize_open(h: &Harness<'static, Box<PhotocraftApp>>) -> bool {
+    h.state().framework.dialogs.is_open::<crate::prefs_ui::CustomizeToolbarDialog>()
+}
+
 #[test]
 fn a_hold_opens_one_checked_edit_toolbar_row_to_the_right() {
     let mut h = harness(COLUMN);
@@ -99,27 +105,27 @@ fn a_hold_opens_one_checked_edit_toolbar_row_to_the_right() {
     assert_eq!(name, EDIT, "the row is Edit Toolbar…");
     assert_eq!(*check, Some(Toggled::True), "checked, though Move is current");
     assert!(*left >= right - 0.5, "the flyout opens to the right of the rail: row at {left}, cell ends at {right}");
-    assert!(!h.state().ui.toolbar_drawer, "the release ending the hold opens no drawer");
+    assert!(!customize_open(&h), "the release ending the hold opens no Customize Toolbar");
     assert_eq!(h.state().ui.tool, Tool::Move, "and the current tool stays");
 }
 
 #[test]
-fn a_right_click_opens_the_flyout_and_its_row_opens_the_drawer() {
+fn a_right_click_opens_the_flyout_and_its_row_opens_customize_toolbar() {
     let mut h = harness(WIDE);
     let (at, _) = cell(&h);
     click(&mut h, at, PointerButton::Secondary);
     let open = rows(&h);
     assert_eq!(open.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(), [EDIT], "a right click opens the flyout at once");
-    assert!(!h.state().ui.toolbar_drawer, "and opens no drawer");
+    assert!(!customize_open(&h), "and opens no Customize Toolbar");
 
     click(&mut h, open[0].2, PointerButton::Primary);
-    assert!(h.state().ui.toolbar_drawer, "the row opens the Edit Toolbar drawer");
+    assert!(customize_open(&h), "the row opens Customize Toolbar (#14616)");
     assert!(rows(&h).is_empty(), "and closes the flyout");
     assert_eq!(h.state().ui.tool, Tool::Move, "the current tool stays");
 }
 
 #[test]
-fn a_hold_drag_released_on_the_row_opens_the_drawer() {
+fn a_hold_drag_released_on_the_row_opens_customize_toolbar() {
     let mut h = harness(WIDE);
     let (at, _) = cell(&h);
     hold(&mut h, at);
@@ -128,7 +134,7 @@ fn a_hold_drag_released_on_the_row_opens_the_drawer() {
     h.run_steps(2);
     pointer(&mut h, row, PointerButton::Primary, false);
     h.run_steps(4);
-    assert!(h.state().ui.toolbar_drawer, "releasing on the row opens the drawer");
+    assert!(customize_open(&h), "releasing on the row opens Customize Toolbar");
     assert!(rows(&h).is_empty(), "and closes the flyout");
     assert_eq!(h.state().ui.tool, Tool::Move, "the current tool stays");
 }
@@ -145,13 +151,13 @@ fn a_release_away_or_escape_closes_the_flyout_and_runs_nothing() {
     pointer(&mut h, away, PointerButton::Primary, false);
     h.run_steps(4);
     assert!(rows(&h).is_empty(), "releasing away from the flyout closes it");
-    assert!(!h.state().ui.toolbar_drawer, "and opens no drawer");
+    assert!(!customize_open(&h), "and opens no Customize Toolbar");
 
     click(&mut h, at, PointerButton::Secondary);
     assert!(!rows(&h).is_empty(), "a right click opens it again");
     h.key_press(Key::Escape);
     h.run_steps(4);
     assert!(rows(&h).is_empty(), "Escape closes it");
-    assert!(!h.state().ui.toolbar_drawer, "and opens no drawer");
+    assert!(!customize_open(&h), "and opens no Customize Toolbar");
     assert_eq!(h.state().ui.tool, Tool::Move, "the current tool stays");
 }

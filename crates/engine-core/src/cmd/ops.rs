@@ -112,6 +112,9 @@ pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.edit("Add Layer Mask", |doc, _| {
         let mask = doc.layer(from).ok_or(EngineError::NoLayer(from))?.mask.clone().ok_or_else(|| bad("the layer has no layer mask"))?;
+        if doc.is_background(to) {
+            return Err(bad("the Background cannot receive a layer mask drop"));
+        }
         if doc.layer(to).ok_or(EngineError::NoLayer(to))?.mask.is_some() && !replace {
             return Err(bad("the layer already has a layer mask (pass `replace`)"));
         }
@@ -119,8 +122,6 @@ pub(super) fn move_mask(s: &mut Session, p: &Value) -> Result<Value> {
         if !copy {
             check_all_unlocked(doc, from)?;
         }
-        // The Background can't hold a mask, so it becomes a normal layer first, as for Add Mask.
-        crate::extra_cmds::background_to_layer_for_mask(doc, to);
         doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?.mask = Some(mask);
         if !copy {
             doc.layer_mut(from).ok_or(EngineError::NoLayer(from))?.mask = None;
@@ -257,6 +258,10 @@ pub(super) fn merge_group(s: &mut Session, id: LayerId) -> Result<Value> {
     })?;
     Ok(json!({ "layer": id.0 }))
 }
+
+#[cfg(test)]
+#[path = "layer_mask_move_background_tests.rs"]
+mod layer_mask_move_background_tests;
 
 #[cfg(test)]
 mod tests {
