@@ -85,3 +85,16 @@ fn a_size_equal_to_the_reported_minimum_keeps_the_line_live() {
         }
     }
 }
+
+#[test]
+fn a_line_resized_to_the_minimum_stays_live_through_the_next_edit() {
+    let live = short_head();
+    let (_, min_h) = line_frame_min_size(&live).unwrap();
+    let mut sh = ShapeLayer { path: vector::shapes::live_path(&live), live: Some(live), ..ShapeLayer::default() };
+    let m = line_frame_scale(sh.live.as_ref().unwrap(), 100.0, min_h).unwrap();
+    transform_shape(&mut sh, &m);
+    assert!(sh.live.is_some());
+    // The stored head width may sit a few ulps under 1; a translation must keep it live.
+    transform_shape(&mut sh, &Affine { m: [1.0, 0.0, 0.0, 1.0, 5.0, 7.0] });
+    assert!(sh.live.is_some());
+}

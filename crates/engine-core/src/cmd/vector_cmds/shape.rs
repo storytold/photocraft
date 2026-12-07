@@ -309,6 +309,11 @@ fn is_line_frame_scale(live: &LiveShape, m: &[f64; 6]) -> bool {
     }
 }
 
+/// Relative tolerance of the arrow minimum-size checks in [`transform_shape`] (before and after
+/// the transform): a size equal to [`line_frame_min_size`] can land a few ulps under its minimum
+/// after the scale arithmetic, and is drawn the same once clamped.
+const MIN_TOL: f64 = 1e-9;
+
 /// Applies an affine transform to a shape's path, keeping the live shape when the transform
 /// is a translation plus axis-aligned scale (otherwise the shape stops being parametric).
 pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
@@ -321,13 +326,13 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         let original_length = (to[0] - from[0]).hypot(to[1] - from[1]);
 
         if !weight.is_finite()
-            || *weight < 0.1
+            || *weight < 0.1 * (1.0 - MIN_TOL)
             || !width.is_finite()
-            || *width < 1.0
+            || *width < 1.0 - MIN_TOL
             || !length.is_finite()
-            || *length < 1.0
+            || *length < 1.0 - MIN_TOL
             || !original_length.is_finite()
-            || original_length < 1.0
+            || original_length < 1.0 - MIN_TOL
         {
             sh.live = None;
         }
@@ -452,15 +457,14 @@ pub fn transform_shape(sh: &mut ShapeLayer, a: &Affine) {
         let line_length = (to[0] - from[0]).hypot(to[1] - from[1]);
         // A relative tolerance: a size equal to `line_frame_min_size` can land a few ulps under
         // the minimum after the scale arithmetic, and is drawn the same once clamped.
-        const TOL: f64 = 1e-9;
         if !weight.is_finite()
-            || *weight < 0.1 * (1.0 - TOL)
+            || *weight < 0.1 * (1.0 - MIN_TOL)
             || !width.is_finite()
-            || *width < 1.0 - TOL
+            || *width < 1.0 - MIN_TOL
             || !length.is_finite()
-            || *length < 1.0 - TOL
+            || *length < 1.0 - MIN_TOL
             || !line_length.is_finite()
-            || line_length < 1.0 - TOL
+            || line_length < 1.0 - MIN_TOL
         {
             sh.live = None;
         }
