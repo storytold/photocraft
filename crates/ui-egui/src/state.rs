@@ -283,6 +283,9 @@ pub struct UiState {
     /// Temporary symmetry-axis editing, exposed to automation but never restored from settings.
     #[serde(default, skip_deserializing)]
     pub symmetry_transform: Option<crate::symmetry_ui::Transform>,
+    /// The symmetry alert of a tool that paints without it showed this session (#17385); never saved.
+    #[serde(skip)]
+    pub symmetry_unsupported_warned: bool,
     /// The Properties panel's armed Levels/Curves eyedropper on an adjustment layer (`layer_picker`),
     /// exposed to automation but never restored from settings.
     #[serde(default, skip_deserializing)]
@@ -583,6 +586,7 @@ impl Default for UiState {
             cam_transform: None,
             transform: None,
             symmetry_transform: None,
+            symmetry_unsupported_warned: false,
             layer_picker: None,
             mask_target: false,
             vector_mask_target: false,

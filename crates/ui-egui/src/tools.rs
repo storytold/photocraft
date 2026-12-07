@@ -99,6 +99,9 @@ mod path_selection_ctrl_direct_tests;
 #[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
 #[cfg(test)]
+mod symmetry_unsupported_alert_tests;
+
+#[cfg(test)]
 mod quick_selection_angle_tests;
 
 #[cfg(test)]

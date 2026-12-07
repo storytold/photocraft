@@ -367,6 +367,9 @@ struct Preflight<'a, 'x> {
     rotate_view_stand_in: bool,
     /// Perspective Crop with nothing pending gives a primary ⌘ press to Move; with ⌥ as well it still draws its box.
     perspective_stand_in: bool,
+    /// The selected tool's own family tool takes the press: no dialog pick, open Free Transform or symmetry session
+    /// stands in for it, so a press is a stroke attempt of the selected tool.
+    own_tool: bool,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
@@ -489,8 +492,8 @@ impl CanvasTool for Preflight<'_, '_> {
 
 impl Preflight<'_, '_> {
     /// The refusals of a painting press: a hidden or locked target, a layer that must be rasterized first, a group, a
-    /// Clone Stamp with no source, the Spot Healing Brush's Alt-click. Each says why itself; true when the press is
-    /// refused.
+    /// Clone Stamp with no source, the Spot Healing Brush's Alt-click, and the first Mixer Brush stroke under a symmetry
+    /// (its one-time alert). Each says why itself; true when the press is refused.
     fn refused(&self, pointer: &ToolPointer, at: [f64; 2]) -> bool {
         let tool = self.tool;
         let pressure = pointer.sample.pressure;
@@ -510,6 +513,7 @@ impl Preflight<'_, '_> {
                 || crate::rasterize_prompt::intercept(app, tool, at[0], at[1], pressure)
                 || refuse_group(app, tool)
                 || crate::retouch_ui::clone_stamp_without_source(app, tool)
+                || (self.own_tool && crate::symmetry_ui::unsupported_tool_alert(app, tool, mods))
         })
     }
 }
@@ -707,6 +711,7 @@ fn with_rig<R>(
             alt_stand_in,
             rotate_view_stand_in,
             perspective_stand_in,
+            own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
