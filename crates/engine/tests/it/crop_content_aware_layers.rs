@@ -251,10 +251,11 @@ fn background_active_is_not_a_second_target() {
 /// group) and Delete Cropped Pixels off, its own branch of `fill_uncovered`.
 #[test]
 fn unmeasured_active_targets_and_delete_off_keep_the_legacy_target() {
+    let (mut s, ids) = scene();
+    let original = doc(&s).clone();
     for turned in [false, true] {
         let (x, y) = extension_sample();
         for (text, locked_group, delete) in [(true, false, true), (false, true, true), (false, false, false)] {
-            let (mut s, ids) = scene();
             let active = if text { ids.text } else { ids.quads };
             if locked_group {
                 s.edit("Group active", |d, _| {
@@ -274,6 +275,12 @@ fn unmeasured_active_targets_and_delete_off_keep_the_legacy_target() {
             crop(&mut s, p, true);
             pixel(doc(&s), ids.background, x, y, WHITE);
             unchanged(doc(&s), &plain, &[ids.quads, ids.small, ids.edge, ids.hidden, ids.text]);
+
+            s.execute("edit.undo", json!({})).unwrap();
+            if locked_group {
+                s.execute("edit.undo", json!({})).unwrap();
+            }
+            assert_eq!(doc(&s), &original, "restore the scene between crop cases");
         }
     }
 }
