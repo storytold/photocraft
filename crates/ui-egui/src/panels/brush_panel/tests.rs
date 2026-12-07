@@ -273,6 +273,7 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     let n = h.state().session.journal.len();
     h.run_steps(3);
     assert_eq!(h.state().session.journal.len(), n, "showing the bar issues nothing");
+    let initial_brush = (*h.state().session.tools.brush).clone();
     // Drag the Opacity field left: many frames, one journal entry.
     let label = caption_rect(&h, "Opacity");
     let start = egui::pos2(label.right() + 40.0, label.center().y);
@@ -306,9 +307,10 @@ fn options_bar_edits_are_one_set_brush_per_gesture() {
     assert_eq!(h.state().session.tools.brush.pressure_size, !was);
     assert_eq!(h.state().session.journal.len(), n + 2);
     assert_eq!(h.state().session.journal.last().unwrap().1["brush"], json!({"pressureSize": !was}));
-    // Replaying the journal gives the same brush.
+    // Replay the two sparse brush edits from the same preset the Options bar started with.
     let mut s = photocraft_engine::Session::new();
-    for (id, p) in &h.state().session.journal {
+    *s.tools.brush = initial_brush;
+    for (id, p) in &h.state().session.journal[n..] {
         s.execute(id, p.clone()).unwrap();
     }
     assert_eq!(*s.tools.brush, *h.state().session.tools.brush);
@@ -672,11 +674,13 @@ fn options_pane_does_not_repeat_the_selected_sections_name() {
 }
 
 #[test]
-fn f5_edits_the_default_brush_with_every_section() {
+fn f5_edits_a_brush_with_disabled_sections() {
     let mut h = app_harness();
+    // This test exercises enabling a section; the Brush preset enables it by default (#17626).
+    h.state_mut().run("tools.setBrush", json!({"brush": {"shapeDynamics": {"enabled": false}}})).unwrap();
     assert!(!crate::panels::panel_docking::is_shown(h.state(), "brushSettings"));
     let fresh = (*h.state().session.tools.brush).clone();
-    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the default round brush has no dynamics yet");
+    assert!(!fresh.shape_dynamics.enabled && !fresh.transfer.enabled, "the fixture starts with both tested sections disabled");
     h.key_press(egui::Key::F5);
     h.run_steps(3);
     assert!(crate::panels::panel_docking::is_shown(h.state(), "brushSettings"), "F5 shows Brush Settings");
