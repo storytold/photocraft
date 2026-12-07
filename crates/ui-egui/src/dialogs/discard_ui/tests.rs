@@ -682,12 +682,20 @@ fn window_close_commands(app: &mut PhotocraftApp) -> Vec<egui::ViewportCommand> 
     out.viewport_output.remove(&egui::ViewportId::ROOT).map(|o| o.commands).unwrap_or_default()
 }
 
-/// One frame with the window's close button pressed; whether the guard cancelled the close.
+/// One frame with the window's close button pressed; whether the guard held the close. A held close cancels it and
+/// raises the window, so the prompt shows. On macOS a close that goes through is cancelled too, to hand it to the
+/// platform's own quit (`craft_quit`, chosen at build time, so a test can't pin it away), and does not raise the window.
 fn press_window_close(app: &mut PhotocraftApp) -> bool {
     let commands = &window_close_commands(app);
     let cancelled = commands.iter().any(|c| matches!(c, egui::ViewportCommand::CancelClose));
-    assert_eq!(commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus)), cancelled);
-    cancelled
+    let raised = commands.iter().any(|c| matches!(c, egui::ViewportCommand::Focus));
+    if cfg!(target_os = "macos") {
+        assert!(!raised || cancelled, "a window raised for a prompt is also kept open");
+        raised
+    } else {
+        assert_eq!(raised, cancelled);
+        cancelled
+    }
 }
 
 #[test]
