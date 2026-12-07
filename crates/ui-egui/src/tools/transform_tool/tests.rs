@@ -336,16 +336,28 @@ fn free_transform_nudges_before_a_drag_when_started_from_layers() {
 
     crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::T, egui::Modifiers::COMMAND);
     let before = quad_of(open(h.state()));
-    let focused = focus::focused_rec(&h.ctx).map(|record| record.stop.id);
-    assert!(focus::has(&h.ctx, canvas), "opening the transform gives the canvas {canvas:?} the keyboard (focused: {focused:?})");
+    let pending_before_arrow = open(h.state()).canvas_focus_pending;
+    let focused_before_arrow = focus::focused_rec(&h.ctx).map(|record| record.stop.id);
+    let canvas_had_focus = focus::has(&h.ctx, canvas);
     crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::ArrowDown, egui::Modifiers::NONE);
-    let after = quad_of(open(h.state()));
-    for ([x, y], [moved_x, moved_y]) in before.into_iter().zip(after) {
+    let after = h.state().ui.transform.as_ref().map(quad_of);
+    let pending_after_arrow = h.state().ui.transform.as_ref().map(|transform| transform.canvas_focus_pending);
+    let focused_after_arrow = focus::focused_rec(&h.ctx).map(|record| record.stop.id);
+    let active_after_arrow = h.state().session.active().unwrap().active_layer;
+    if after.is_some() {
+        crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
+    }
+    let cancelled = after.is_some() && h.state().ui.transform.is_none();
+    eprintln!(
+        "canvas={canvas:?}, focus={focused_before_arrow:?} -> {focused_after_arrow:?}, pending={pending_before_arrow} -> {pending_after_arrow:?}, quad={before:?} -> {after:?}, active={layer:?} -> {active_after_arrow:?}, Escape cancelled={cancelled}"
+    );
+
+    assert!(canvas_had_focus, "opening the transform gives the canvas the keyboard");
+    for ([x, y], [moved_x, moved_y]) in before.into_iter().zip(after.expect("the arrow leaves the transform open")) {
         assert!((moved_x - x).abs() < 1e-6 && (moved_y - y - 1.0).abs() < 1e-6, "the arrow nudges the box one pixel down");
     }
-    assert_eq!(h.state().session.active().unwrap().active_layer, Some(layer));
-    crate::shortcut_dispatch::tests::tap(&mut h, egui::Key::Escape, egui::Modifiers::NONE);
-    assert!(h.state().ui.transform.is_none(), "Escape still cancels from the canvas");
+    assert_eq!(active_after_arrow, Some(layer));
+    assert!(cancelled, "Escape still cancels from the canvas");
 }
 
 // ---- Commit and cancel ----
