@@ -1,15 +1,20 @@
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import urllib.error
+import urllib.parse
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('test_times', Path(__file__).with_name('ci-test-times.py'))
 times = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(times)
 
-# As `gh run view --log` prints them: job, step, timestamp, and the escape character as `^[`.
+# As `gh run view --log` printed them: job, step, timestamp, and the escape character as `^[`. The
+# API's own logs have no job and step columns and carry the escape character itself.
 LOG = '\n'.join([
     'gate / test 4/4 (ubuntu-24.04)\tUNKNOWN STEP\t2026-11-19T16:21:04.4143043Z ^[[32;1m        PASS^[[0m [   1.673s] (   1/4515) '
     '^[[35;1mphotocraft-engine^[[0m ^[[36mcmd::retouch::tests^[[0m^[[36m::^[[0m^[[34;1mslow_one^[[0m',
@@ -34,6 +39,49 @@ EMPTY_LOG = '\n'.join(
     line.replace('1 test run: 1 passed', '0 tests run: 0 passed')
     for line in COMPLETE_LOG.splitlines() if 'PASS' not in line
 )
+
+
+class Body:
+    def __init__(self, data):
+        self.data = data if isinstance(data, bytes) else data.encode()
+
+    def read(self):
+        return self.data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class StubApi:
+    """`urlopen` as the REST API answers it: the run, its jobs by page, and one log per request."""
+
+    def __init__(self, run, jobs, logs):
+        self.run, self.logs, self.requests = run, logs, []
+        self.jobs = [
+            {'id': job['databaseId'], 'name': job['name'], 'status': 'completed', 'conclusion': job['conclusion'],
+             'started_at': '2026-12-02T07:00:00Z', 'completed_at': '2026-12-02T07:50:00Z', 'steps': []}
+            for job in jobs
+        ]
+
+    def __call__(self, request, timeout=None):
+        self.requests.append(request)
+        assert timeout, 'every request needs a timeout'
+        url = urllib.parse.urlsplit(request.full_url)
+        assert url.scheme == 'https' and url.netloc == 'api.github.com', request.full_url
+        parts = url.path.split('/')
+        if url.path == '/repos/storytold/photocraft/actions/runs/123':
+            return Body(json.dumps({'id': 123, **self.run, 'conclusion': 'success'}))
+        if url.path == '/repos/storytold/photocraft/actions/runs/123/jobs':
+            query = urllib.parse.parse_qs(url.query)
+            size, page = int(query['per_page'][0]), int(query['page'][0])
+            return Body(json.dumps({'total_count': len(self.jobs), 'jobs': self.jobs[(page - 1) * size:page * size]}))
+        if parts[:6] == ['', 'repos', 'storytold', 'photocraft', 'actions', 'jobs'] and parts[7] == 'logs':
+            assert parts[6] in {str(job['id']) for job in self.jobs}, request.full_url
+            return Body(next(self.logs))
+        raise AssertionError(f'unexpected request {request.full_url}')
 
 
 class TestTimes(unittest.TestCase):
@@ -71,23 +119,41 @@ class TestTimes(unittest.TestCase):
         self.assertEqual(times.vanished(old, {'linux': ['bin\tlinux\tgpu::it\t1\t2.00']}), {})
 
 
-    def refresh(self, jobs, table, *, error=None, log=LOG, force=False, status='completed'):
-        run = {'event': 'push', 'headBranch': 'main', 'status': status, 'jobs': jobs}
-        job_logs = [log] * len(jobs) if isinstance(log, str) else log
+    def test_non_numeric_run_is_rejected_before_fetching(self):
+        with patch.object(times.sys, 'argv', ['ci-test-times.py', 'not-a-run']):
+            with patch.object(times.urllib.request, 'urlopen') as gh:
+                with self.assertRaises(SystemExit) as failure:
+                    times.main()
+                self.assertEqual(failure.exception.code, 2)
+                gh.assert_not_called()
+
+    def test_incomplete_repository_name_is_rejected_before_fetching(self):
+        with patch.object(times.sys, 'argv', ['ci-test-times.py', '123', '--repo', 'owner']):
+            with patch.object(times.urllib.request, 'urlopen') as gh:
+                with self.assertRaises(SystemExit) as failure:
+                    times.main()
+                self.assertEqual(failure.exception.code, 2)
+                gh.assert_not_called()
+
+    def refresh(self, jobs, table, *, error=None, log=LOG, force=False, status='completed', requests=None):
+        job_logs = iter([log] * len(jobs) if isinstance(log, str) else log)
         args = ['ci-test-times.py', '123'] + (['--force'] if force else [])
+        api = StubApi({'event': 'push', 'head_branch': 'main', 'status': status}, jobs, job_logs)
         with TemporaryDirectory() as folder:
             path = Path(folder, 'ci-test-times.tsv')
             path.write_text(table)
             before = path.read_bytes()
             with patch.object(times, 'TIMES', path), patch.object(times.sys, 'argv', args):
-                with patch.object(times, 'gh', side_effect=[json.dumps(run), *job_logs]) as gh:
+                with patch.dict(os.environ, {'GH_TOKEN': 'test-token'}), patch.object(times.urllib.request, 'urlopen', api):
                     if error:
                         with self.assertRaisesRegex(SystemExit, error):
                             times.main()
                         self.assertEqual(path.read_bytes(), before)
                     else:
                         times.main()
-                    return path.read_text(), gh.call_count
+                    if requests is not None:
+                        requests.extend(api.requests)
+                    return path.read_text(), len(api.requests)
 
     def test_linux_timing_refresh_accepts_both_runner_names_and_preserves_windows(self):
         saved = 'bin\twindows\told\t1\t9.00\n'
@@ -98,7 +164,7 @@ class TestTimes(unittest.TestCase):
                     {'name': f'gate / test 2/2 ({runner})', 'conclusion': 'success', 'databaseId': 9},
                 ]
                 result, calls = self.refresh(jobs, saved, log=COMPLETE_LOG)
-                self.assertEqual(calls, 2)
+                self.assertEqual(calls, 3)
                 self.assertIn('bin\tlinux\tphotocraft-engine\t1\t1.67\n', result)
                 self.assertIn(saved, result)
 
@@ -116,7 +182,7 @@ class TestTimes(unittest.TestCase):
         for windows, error in scenarios:
             with self.subTest(error=error):
                 _, calls = self.refresh([linux, *windows], saved, error=error, force=True)
-                self.assertEqual(calls, 1)
+                self.assertEqual(calls, 2)
 
     def test_accepted_shard_without_timed_results_keeps_the_table(self):
         jobs = [{'name': 'windows / test 1/1 (windows-latest)', 'conclusion': 'success', 'databaseId': 10}]
@@ -129,7 +195,7 @@ class TestTimes(unittest.TestCase):
         ]
         saved = 'bin\twindows\told\t1\t9.00\n'
         result, calls = self.refresh(jobs, saved, log=[EMPTY_LOG, COMPLETE_LOG])
-        self.assertEqual(calls, 3)
+        self.assertEqual(calls, 4)
         self.assertIn('bin\twindows\tphotocraft-engine\t1\t1.67\n', result)
         self.assertNotIn(saved, result)
 
@@ -142,7 +208,7 @@ class TestTimes(unittest.TestCase):
         _, calls = self.refresh(
             jobs, saved, error='no timed test results across windows shards', log=[COMPLETE_LOG, EMPTY_LOG],
         )
-        self.assertEqual(calls, 3)
+        self.assertEqual(calls, 4)
 
     def test_incomplete_run_needs_force_even_when_all_shards_have_passed(self):
         jobs = [{'name': 'windows / test 1/1 (windows-latest)', 'conclusion': 'success', 'databaseId': 10}]
@@ -150,15 +216,15 @@ class TestTimes(unittest.TestCase):
         _, calls = self.refresh(
             jobs, saved, error='is in_progress, not completed', log=COMPLETE_LOG, status='in_progress',
         )
-        self.assertEqual(calls, 1)
-        result, calls = self.refresh(jobs, saved, log=COMPLETE_LOG, force=True, status='in_progress')
         self.assertEqual(calls, 2)
+        result, calls = self.refresh(jobs, saved, log=COMPLETE_LOG, force=True, status='in_progress')
+        self.assertEqual(calls, 3)
         self.assertIn('bin\twindows\tphotocraft-engine\t1\t1.67\n', result)
         _, calls = self.refresh(
             jobs, saved, error='invocation has no summary', log=COMPLETE_LOG.rsplit('\n', 1)[0],
             force=True, status='in_progress',
         )
-        self.assertEqual(calls, 2)
+        self.assertEqual(calls, 3)
 
     def test_partially_retrieved_successful_shard_keeps_the_table(self):
         jobs = [{'name': 'windows / test 1/1 (windows-latest)', 'conclusion': 'success', 'databaseId': 10}]
@@ -190,7 +256,7 @@ class TestTimes(unittest.TestCase):
             jobs, saved, error='photocraft-engine cmd::slow_one already reported by another windows shard',
             log=COMPLETE_LOG, force=True,
         )
-        self.assertEqual(calls, 3)
+        self.assertEqual(calls, 4)
 
     def test_the_same_timing_identity_on_different_platforms_is_valid(self):
         jobs = [
@@ -198,9 +264,65 @@ class TestTimes(unittest.TestCase):
             {'name': 'windows / test 1/1 (windows-latest)', 'conclusion': 'success', 'databaseId': 10},
         ]
         result, calls = self.refresh(jobs, '', log=COMPLETE_LOG)
-        self.assertEqual(calls, 3)
+        self.assertEqual(calls, 4)
         self.assertIn('bin\tlinux\tphotocraft-engine\t1\t1.67\n', result)
         self.assertIn('bin\twindows\tphotocraft-engine\t1\t1.67\n', result)
+
+    def test_requests_name_only_validated_pieces_and_keep_the_token_off_redirects(self):
+        jobs = [{'name': 'gate / test 2/2 (ubuntu-24.04)', 'conclusion': 'success', 'databaseId': 9}]
+        requests = []
+        self.refresh(jobs, '', log=COMPLETE_LOG, requests=requests)
+        self.assertEqual([request.full_url for request in requests], [
+            'https://api.github.com/repos/storytold/photocraft/actions/runs/123',
+            'https://api.github.com/repos/storytold/photocraft/actions/runs/123/jobs?per_page=100&page=1',
+            'https://api.github.com/repos/storytold/photocraft/actions/jobs/9/logs',
+        ])
+        for request in requests:
+            # An ordinary header would follow the log's redirect to another host.
+            self.assertNotIn('Authorization', request.headers)
+            self.assertEqual(request.unredirected_hdrs['Authorization'], 'Bearer test-token')
+
+    def test_every_page_of_jobs_is_read(self):
+        filler = [{'name': f'other job {n}', 'conclusion': 'success', 'databaseId': 1000 + n} for n in range(205)]
+        shard = {'name': 'gate / test 2/2 (ubuntu-24.04)', 'conclusion': 'success', 'databaseId': 9}
+        requests = []
+        result, _ = self.refresh([*filler, shard], '', log=COMPLETE_LOG, requests=requests)
+        self.assertIn('bin\tlinux\tphotocraft-engine\t1\t1.67\n', result)
+        self.assertEqual([request.full_url.rsplit('page=', 1)[1] for request in requests[1:-1]], ['1', '2', '3'])
+
+    def test_a_job_without_a_conclusion_is_named(self):
+        jobs = [{'name': 'windows / test 1/1 (windows-latest)', 'conclusion': None, 'databaseId': 10}]
+        _, calls = self.refresh(jobs, 'bin\twindows\told\t1\t9.00\n', error='ended without a conclusion', force=True)
+        self.assertEqual(calls, 2)
+
+    def test_crlf_logs_read_as_lf_logs_do(self):
+        jobs = [{'name': 'windows / test 1/1 (windows-latest)', 'conclusion': 'success', 'databaseId': 10}]
+        crlf, _ = self.refresh(jobs, '', log=COMPLETE_LOG.replace('\n', '\r\n'))
+        lf, _ = self.refresh(jobs, '', log=COMPLETE_LOG)
+        self.assertEqual(crlf, lf)
+
+    def test_an_api_error_stops_the_refresh_with_its_status(self):
+        error = urllib.error.HTTPError('https://api.github.com/x', 404, 'Not Found', {}, io.BytesIO())
+        with patch.object(times.sys, 'argv', ['ci-test-times.py', '123']), patch.dict(os.environ, {'GH_TOKEN': 'test-token'}):
+            with patch.object(times.urllib.request, 'urlopen', side_effect=error):
+                with self.assertRaisesRegex(SystemExit, r'/actions/runs/123: HTTP 404 Not Found'):
+                    times.main()
+
+    def test_token_comes_from_the_environment_before_gh(self):
+        with patch.dict(os.environ, {'GH_TOKEN': '', 'GITHUB_TOKEN': ' from-env '}):
+            with patch.object(times.subprocess, 'run') as gh:
+                self.assertEqual(times.github_token(), 'from-env')
+                gh.assert_not_called()
+
+    def test_token_falls_back_to_a_fixed_gh_call_or_fails_clearly(self):
+        with patch.dict(os.environ, {'GH_TOKEN': '', 'GITHUB_TOKEN': ''}):
+            done = times.subprocess.CompletedProcess([], 0, stdout='from-gh\n')
+            with patch.object(times.subprocess, 'run', return_value=done) as gh:
+                self.assertEqual(times.github_token(), 'from-gh')
+                self.assertEqual(gh.call_args.args, (['gh', 'auth', 'token'],))
+            with patch.object(times.subprocess, 'run', side_effect=FileNotFoundError):
+                with self.assertRaisesRegex(SystemExit, 'no GitHub token'):
+                    times.github_token()
 
 
 if __name__ == '__main__':

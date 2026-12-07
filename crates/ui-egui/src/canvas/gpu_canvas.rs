@@ -630,6 +630,10 @@ impl GpuCanvas {
 
     /// Replace the whole document image with a `format` texture of premultiplied `texels`.
     fn upload_full_as(&self, doc: u64, size: [u32; 2], format: wgpu::TextureFormat, texels: &[u8]) {
+        self.health.guard(Some(&self.rs.device), || self.upload_full_unguarded(doc, size, format, texels));
+    }
+
+    fn upload_full_unguarded(&self, doc: u64, size: [u32; 2], format: wgpu::TextureFormat, texels: &[u8]) {
         if size[0] == 0 || size[1] == 0 || texels.len() as u64 != size[0] as u64 * size[1] as u64 * texel_bytes(format) || !self.health.is_ok() {
             return;
         }
@@ -652,6 +656,10 @@ impl GpuCanvas {
     /// in its texture format (`size[0] * size[1]` texels: RGBA8 or RGBA16F). Returns false if the
     /// document isn't uploaded, the rectangle doesn't fit or the buffer has the wrong size.
     pub fn upload_rect(&self, doc: u64, origin: [u32; 2], size: [u32; 2], texels: &[u8]) -> bool {
+        self.health.guard(Some(&self.rs.device), || self.upload_rect_unguarded(doc, origin, size, texels)).unwrap_or(false)
+    }
+
+    fn upload_rect_unguarded(&self, doc: u64, origin: [u32; 2], size: [u32; 2], texels: &[u8]) -> bool {
         if !self.health.is_ok() {
             return false;
         }
@@ -668,6 +676,8 @@ impl GpuCanvas {
         if size[0] == 0 || size[1] == 0 {
             return true;
         }
+        #[cfg(test)]
+        test_hooks::panic_like_a_removed_device();
         d.write(queue, origin, size, size[0], texels);
         d.regenerate_mips(device, queue, res, [origin[0], origin[1], origin[0] + size[0], origin[1] + size[1]]);
         true
@@ -800,9 +810,11 @@ impl GpuCanvas {
         let bgl = &res.encode_bgl;
         // A float canvas keeps values above 1.0 (32-bit documents, for the 32-bit preview).
         let keep_hdr = i32::from(format == FORMAT_HIGH);
-        // Last-resort guard: a wgpu panic (e.g. polling a device lost mid-refresh) marks the
-        // device lost instead of taking the app and its documents down.
+        // Last-resort guard: a panic (e.g. polling a device lost mid-refresh) is recorded instead of
+        // taking the app and its documents down.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            test_hooks::panic_in_refresh();
             comp.render(device, queue, doc, region, |enc, out| {
                 for t in &d.tiles {
                     let [tx, ty, tw, th] = t.rect.map(|v| v as i32);
@@ -840,10 +852,15 @@ impl GpuCanvas {
                 }
             })
         }));
-        let Ok(result) = result else {
-            self.health.mark(photocraft_gpu::Fault::Lost("the GPU compositor stopped (internal error)".into()));
-            res.docs.remove(&key);
-            return Err(photocraft_gpu::Unsupported("GPU device lost".into()));
+        let result = match result {
+            Ok(result) => result,
+            Err(payload) => {
+                // A wgpu panic (a device lost mid-refresh) and a bug in the CPU work around it look alike: the device is
+                // asked, and only a lost one takes the loss path.
+                self.health.note_panic(payload.as_ref(), Some(device));
+                res.docs.remove(&key);
+                return Err(photocraft_gpu::Unsupported("the GPU compositor stopped (internal error)".into()));
+            }
         };
         // Lost during the refresh: its output can't be trusted.
         let result = match self.fault() {
@@ -966,6 +983,10 @@ impl GpuCanvas {
     /// band (each band converted and uploaded before the next is rendered), so a huge document
     /// never needs a full-size float composite or texture-format copy in memory.
     pub fn upload_composite(&self, key: u64, doc: &photocraft_doc::Document, display: Option<&photocraft_engine::display_color::CanvasDisplay>) {
+        self.health.guard(Some(&self.rs.device), || self.upload_composite_unguarded(key, doc, display));
+    }
+
+    fn upload_composite_unguarded(&self, key: u64, doc: &photocraft_doc::Document, display: Option<&photocraft_engine::display_color::CanvasDisplay>) {
         let size = [doc.size.width, doc.size.height];
         let Some(format) = self.prepare_texture(key, doc) else { return };
         let (device, queue) = (&self.rs.device, &self.rs.queue);
@@ -1058,6 +1079,10 @@ impl GpuCanvas {
     /// `size`³ RGBA8 texels, red fastest. RGB is the display colour for each lattice input;
     /// alpha 255 marks out-of-gamut colours for the gamut warning.
     pub fn set_display_lut(&self, doc: u64, output: u32, size: u32, rgba: Option<&[u8]>) {
+        self.health.guard(Some(&self.rs.device), || self.set_display_lut_unguarded(doc, output, size, rgba));
+    }
+
+    fn set_display_lut_unguarded(&self, doc: u64, output: u32, size: u32, rgba: Option<&[u8]>) {
         if !self.health.is_ok() {
             return;
         }
@@ -1083,6 +1108,10 @@ impl GpuCanvas {
     /// Set a separately sampled curve/matrix/curve display transform. CMS validates this
     /// representation and provides bounded tables; no profile interpretation lives in the UI.
     pub fn set_display_matrix_shaper(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper) {
+        self.health.guard(Some(&self.rs.device), || self.set_display_matrix_shaper_unguarded(doc, output, shaper));
+    }
+
+    fn set_display_matrix_shaper_unguarded(&self, doc: u64, output: u32, shaper: &craft::cms::GpuMatrixShaper) {
         if !self.health.is_ok() {
             return;
         }
@@ -1160,3 +1189,45 @@ mod sharp_gpu_tests;
 
 #[cfg(test)]
 mod tests;
+
+/// Test-only fault injection: makes the next rectangle upload panic, by default the way wgpu does
+/// when the driver removed the device between two polls (#13529), or with a message of the test's own.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static PANIC_NEXT_UPLOAD: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn arm_upload_panic() {
+        arm_upload_panic_with("Error in Queue::write_texture: Parent device is lost");
+    }
+
+    pub(crate) fn arm_upload_panic_with(message: &str) {
+        PANIC_NEXT_UPLOAD.with(|c| *c.borrow_mut() = Some(message.to_string()));
+    }
+
+    thread_local! {
+        static PANIC_NEXT_REFRESH: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn arm_refresh_panic_with(message: &str) {
+        PANIC_NEXT_REFRESH.with(|c| *c.borrow_mut() = Some(message.to_string()));
+    }
+
+    pub(super) fn panic_in_refresh() {
+        if let Some(message) = PANIC_NEXT_REFRESH.with(|c| c.borrow_mut().take()) {
+            std::panic::panic_any(message);
+        }
+    }
+
+    pub(super) fn panic_like_a_removed_device() {
+        if let Some(message) = PANIC_NEXT_UPLOAD.with(|c| c.borrow_mut().take()) {
+            std::panic::panic_any(message);
+        }
+    }
+}
+
+#[cfg(test)]
+mod lost_device_tests;

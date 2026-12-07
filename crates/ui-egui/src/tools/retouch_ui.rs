@@ -288,6 +288,10 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             Some(cp) => cp,
             None => return false,
         },
+        Tool::SelectionBrush => {
+            selection_brush_stroke(app, points, mods.alt);
+            return true;
+        }
         Tool::QuickSelection => {
             // Indexed Color and Bitmap: the reference application's alert with OK (#12934), and nothing runs.
             if let Some(why) = app.session.active().and_then(|st| photocraft_engine::smartselect_cmds::quick_mode_refusal(st.doc.mode)) {
@@ -336,11 +340,81 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
         }
         Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
+            use photocraft_engine::retouch_cmds::{HISTORY_BRUSH_MISSING_CHANNEL, HISTORY_BRUSH_MISSING_LAYER};
+            if tool == Tool::HistoryBrush && matches!(e.as_str(), HISTORY_BRUSH_MISSING_LAYER | HISTORY_BRUSH_MISSING_CHANNEL) {
+                app.ui.status.clear();
+                app.ui.status_error = false;
+                let _ = crate::dialogs::alerts::alert(app, tl!(&e).to_owned());
+            } else {
+                app.ui.status = e;
+                app.ui.status_error = true;
+            }
         }
     }
     true
+}
+
+/// A Selection Brush stroke (#20339): the drag's points painted into the selection with the tool's
+/// own brush (Size, Hardness and the options bar's Opacity, #16848). Alt held at the press does the
+/// other of Add and Subtract than the bar shows, as measured. A Bitmap document answers with an
+/// alert and nothing is selected.
+fn selection_brush_stroke(app: &mut PhotocraftApp, points: &[[f64; 3]], alt: bool) {
+    use photocraft_engine::selection_brush_cmds::BITMAP_REFUSAL;
+    if app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Bitmap) {
+        let _ = crate::dialogs::alerts::alert(app, tl!(BITMAP_REFUSAL));
+        return;
+    }
+    let s = selection_brush_settings(app, alt);
+    let xy: Vec<[f64; 2]> = points.iter().map(|q| [q[0], q[1]]).collect();
+    let p = json!({
+        "points": xy,
+        "size": s.size,
+        "hardness": s.hardness,
+        "opacity": s.opacity,
+        "mode": if s.subtract { "subtract" } else { "add" },
+    });
+    if let Err(e) = app.run("select.brush", p) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    // A Subtract stroke that removed everything puts the bar back on Add.
+    settle_selection_brush_mode(app);
+}
+
+/// What a Selection Brush stroke sends to `select.brush`, in its units (size px, hardness and opacity
+/// in per cent). The live preview (#20340) paints with the same values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SelectionBrushSettings {
+    pub(crate) size: f32,
+    pub(crate) hardness: f32,
+    pub(crate) opacity: f32,
+    pub(crate) subtract: bool,
+}
+
+/// The settings of a Selection Brush stroke now; `alt`: Alt held at the press, which flips the mode.
+pub(crate) fn selection_brush_settings(app: &PhotocraftApp, alt: bool) -> SelectionBrushSettings {
+    let brush = &app.session.tools.brush;
+    SelectionBrushSettings {
+        size: brush.size.round().clamp(1.0, 5000.0),
+        hardness: (brush.hardness * 100.0).round().clamp(0.0, 100.0),
+        opacity: (brush.opacity * 100.0).round().clamp(1.0, 100.0),
+        subtract: selection_brush_subtracts(app) != alt,
+    }
+}
+
+/// Whether the Selection Brush's options bar is on Subtract (#16848): chosen, and the document has
+/// a selection. Without one Subtract is greyed and the bar shows Add.
+pub(crate) fn selection_brush_subtracts(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.selection_brush_subtract && crate::tool_feedback::has_selection(app)
+}
+
+/// Puts the Selection Brush's bar back on Add once the selection is gone (Deselect, or a Subtract
+/// stroke that removed everything), as the reference application does: a later selection does not
+/// bring Subtract back.
+pub(crate) fn settle_selection_brush_mode(app: &mut PhotocraftApp) {
+    if app.ui.tool_options.selection_brush_subtract && !crate::tool_feedback::has_selection(app) {
+        app.ui.tool_options.selection_brush_subtract = false;
+    }
 }
 
 /// `paint.remove` params from the options bar (without the strokes). A Smart Object is never
@@ -956,6 +1030,10 @@ mod healing_indexed_alert_tests;
 mod clone_stamp_no_source_alert_tests;
 
 #[cfg(test)]
+#[path = "../healing_bar_angle_pressure_tests.rs"]
+mod healing_bar_angle_pressure_tests;
+
+#[cfg(test)]
 #[path = "remove_options_bar_labels_tests.rs"]
 mod remove_options_bar_labels_tests;
 
@@ -986,3 +1064,11 @@ mod remove_subtract_mode_tests;
 #[cfg(test)]
 #[path = "../spot_healing_alt_click_tests.rs"]
 mod spot_healing_alt_click_tests;
+
+#[cfg(test)]
+#[path = "../selection_brush_tool_tests.rs"]
+mod selection_brush_tool_tests;
+
+#[cfg(test)]
+#[path = "history_brush_mask_channel_alert_tests.rs"]
+mod history_brush_mask_channel_alert_tests;
