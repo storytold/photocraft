@@ -427,12 +427,18 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         && !id.ends_with(".list")
         // Only the Filter Gallery answers `{"list": true}` with its catalogue; other commands ignore it.
         && !(id == "filter.filterGallery" && params.get("list").and_then(Value::as_bool) == Some(true));
-    (edits && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)).then_some("not available in Bitmap mode")
+    (edits && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Bitmap)).then_some(match id {
+        "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
+        _ => "not available in Bitmap mode",
+    })
 }
 
 #[cfg(test)]
 mod bitmap_mode_tests {
     use serde_json::json;
+
+    const COLOR_BALANCE: &str = "image.adjustments.colorBalance";
+    const COLOR_BALANCE_ALERT: &str = r#"The command "Color Balance" is not currently available."#;
 
     /// #10484: Photoshop 2025 on a Bitmap document refuses Gaussian Blur, Add Noise, Levels and
     /// Brightness/Contrast, and runs Invert. They all ran.
@@ -462,6 +468,26 @@ mod bitmap_mode_tests {
         assert!(s.is_enabled("filter.blur.gaussianBlur"));
     }
 
+    #[test]
+    fn bitmap_color_balance_reports_its_alert_without_editing() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16, "mode": "grayscale", "background": "white"})).unwrap();
+        s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+        let before = s.active().unwrap();
+        let document = before.doc.clone();
+        let steps = before.history.past_len();
+
+        assert!(!s.is_enabled(COLOR_BALANCE));
+        assert_eq!(s.disabled_reason(COLOR_BALANCE).as_deref(), Some(COLOR_BALANCE_ALERT));
+        let err = s.execute(COLOR_BALANCE, json!({})).unwrap_err();
+        assert_eq!(err, crate::EngineError::Disabled(COLOR_BALANCE.into(), COLOR_BALANCE_ALERT.into()));
+
+        let after = s.active().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&document, &after.doc));
+        assert_eq!(after.history.past_len(), steps);
+        assert_eq!(s.disabled_reason("image.adjustments.levels").as_deref(), Some("not available in Bitmap mode"));
+    }
+
     /// `{"list": true}` answers a catalogue only where the command has one (the Filter Gallery);
     /// HDR Toning ignored it and edited the Bitmap document.
     #[test]
@@ -478,7 +504,11 @@ mod bitmap_mode_tests {
                 && !id.ends_with(".list");
             if edits {
                 let why = s.disabled_reason_with(id, &list);
-                assert!(why.as_deref().is_some_and(|w| w.contains("Bitmap mode")), "{id} with {{\"list\": true}}: {why:?}");
+                if id == COLOR_BALANCE {
+                    assert_eq!(why.as_deref(), Some(COLOR_BALANCE_ALERT), "{id} with {{\"list\": true}}");
+                } else {
+                    assert!(why.as_deref().is_some_and(|w| w.contains("Bitmap mode")), "{id} with {{\"list\": true}}: {why:?}");
+                }
             }
         }
         let e = s.execute("image.adjustments.hdrToning", json!({"list": true, "exposure": 1})).unwrap_err().to_string();
