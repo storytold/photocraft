@@ -500,6 +500,20 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     }
     let canvas_output = shown.output;
     // The active canvas now has a current keyboard stop. Take it once, after a layer box was shown.
+    #[cfg(test)]
+    let trace_focus = ctx.data(|data| data.get_temp::<bool>(egui::Id::new("trace-free-transform-focus")).unwrap_or(false));
+    #[cfg(test)]
+    if trace_focus && app.ui.transform.as_ref().is_some_and(|transform| transform.canvas_focus_pending) {
+        eprintln!(
+            "canvas={:?}, measuring={measuring}, primary={primary}, active={:?}, idx={idx}, dialog={}, popup={}, key_overlay={}, egui_focus={:?}",
+            canvas_output.response.id,
+            app.session.active_index(),
+            app.dialog_open(),
+            ctx.any_popup_open(),
+            overlay::any_open(ctx, OpenFilter::Keys),
+            ctx.memory(|memory| memory.focused()),
+        );
+    }
     if !measuring
         && primary
         && app.session.active_index() == Some(idx)
@@ -509,8 +523,17 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         && !overlay::any_open(ctx, OpenFilter::Keys)
     {
         let canvas = canvas_output.response.id;
-        if focus::focused_rec(ctx).is_some_and(|rec| rec.stop.id != canvas && !focus::takes_letters(&rec.stop.keys)) {
+        let focused = focus::focused_rec(ctx);
+        #[cfg(test)]
+        if trace_focus {
+            eprintln!("canvas focus gate accepted: registered={:?}", focused.as_ref().map(|rec| (rec.stop.id, focus::takes_letters(&rec.stop.keys))));
+        }
+        if focused.is_some_and(|rec| rec.stop.id != canvas && !focus::takes_letters(&rec.stop.keys)) {
             focus::request(ctx, FocusTarget::Id(canvas));
+            #[cfg(test)]
+            if trace_focus {
+                eprintln!("canvas focus immediately after request={:?}", ctx.memory(|memory| memory.focused()));
+            }
         }
         if let Some(transform) = app.ui.transform.as_mut() {
             transform.canvas_focus_pending = false;
