@@ -13,6 +13,15 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(error);
         }
+        // The Selection Brush paints with its round tip whatever sampled tip a preset left in its brush, so
+        // ⇧[ / ⇧] step its hardness there too (#20341); the painting tools keep the no-op for sampled tips.
+        if matches!(id, "tools.decreaseBrushHardness" | "tools.increaseBrushHardness")
+            && self.ui.tool == state::Tool::SelectionBrush
+            && self.session.tools.brush.tip.bitmap().is_some()
+        {
+            let next = photocraft_engine::brush_key_cmds::hardness_step(self.session.tools.brush.hardness, id == "tools.increaseBrushHardness");
+            return self.run_command("tools.setBrush", json!({"hardness": next}));
+        }
         if let Some(result) = crate::delete_group_alert::intercept(self, id, &params) {
             return result;
         }
@@ -30,7 +39,11 @@ impl PhotocraftApp {
         if gate.is_some() {
             self.session.authorize = gate;
         }
+        let hint = crate::smart_objects_edit_contents_hint::before(self, id);
         let result = self.run_command(id, params);
+        if let (Some(documents), Ok(reply)) = (hint, &result) {
+            crate::smart_objects_edit_contents_hint::after(self, documents, reply);
+        }
         if gate.is_some() {
             self.session.authorize = None;
         }
@@ -69,9 +82,15 @@ impl PhotocraftApp {
     }
 
     pub(crate) fn run_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        let selected = crate::tool_feedback::has_selection(self);
         self.run_depth += 1;
         let r = self.run_command_at_depth(id, params);
         self.run_depth -= 1;
+        // A command that took the selection away puts the Selection Brush's bar back on Add at once, so a later
+        // step of the same action that selects again doesn't find Subtract left on (#16848).
+        if selected && !crate::tool_feedback::has_selection(self) {
+            crate::retouch_ui::settle_selection_brush_mode(self);
+        }
         r
     }
 
@@ -337,6 +356,7 @@ impl PhotocraftApp {
                     | "select.magneticLasso"
                     | "select.magicWand"
                     | "select.quick"
+                    | "select.brush"
                     | "select.object"
                     | "select.loadSelection"
                     | "select.loadLuminosity"
@@ -465,6 +485,8 @@ impl PhotocraftApp {
         crate::distort_ui::cancel_stale(self);
         // A pen path under construction belongs to the document it was started on too.
         vector_ui::cancel_stale(self);
+        // Object Selection's analysis put aside by an Adjustment Brush hover goes with its document (#17619).
+        crate::object_finder::drop_stale_kept(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
         crate::menus::retain_transform_modes(self);
         // Where the document of view `i` is now. Views not tracked yet keep their index.
@@ -542,7 +564,8 @@ fn without_wrapper(before: &str) -> &str {
 
 /// The engine refusal in `error` that the status bar shows in the interface language: Brightness/
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
-/// filter greyed on a locked layer and Content-Aware Fill's output into a locked layer (#20560),
+/// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
+/// refused by a locked group around the layer (#20890),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
 /// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own error keeps the English text for automation. Global Light's and the
@@ -551,17 +574,19 @@ fn without_wrapper(before: &str) -> &str {
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;
     use photocraft_engine::adjust_cmds::{BRIGHTNESS_CONTRAST_EMPTY, BRIGHTNESS_CONTRAST_UNAVAILABLE};
+    use photocraft_engine::commands::GROUP_LOCKED;
     use photocraft_engine::edit_menu_cmds::{CAF_LOCKED_GROUP, CAF_LOCKED_OUTPUT};
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
-    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED, CAF_LOCKED_OUTPUT, CAF_LOCKED_GROUP]
+    [BRIGHTNESS_CONTRAST_UNAVAILABLE, BRIGHTNESS_CONTRAST_EMPTY, GLOBAL_LIGHT_BACKGROUND_ONLY, LAYER_LOCKED, CAF_LOCKED_OUTPUT, CAF_LOCKED_GROUP, GROUP_LOCKED]
         .into_iter()
         .find_map(|reason| {
             let before = error.strip_suffix(reason).filter(|before| before.is_empty() || before.ends_with(": "))?;
             let text = match reason {
                 GLOBAL_LIGHT_BACKGROUND_ONLY => tl!("the document has only the Background layer"),
                 LAYER_LOCKED => tl!("the layer is locked"),
-                CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill can only output to a new layer"),
+                CAF_LOCKED_OUTPUT => tl!("the layer is locked, so Content-Aware Fill cannot fill it"),
                 CAF_LOCKED_GROUP => tl!("the layer's group is locked, so Content-Aware Fill cannot add a layer to it"),
+                GROUP_LOCKED => tl!("Could not complete your request because its group is locked"),
                 _ => tl!(reason),
             };
             Some(format!("{}{text}", without_wrapper(before)))

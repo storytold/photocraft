@@ -9,17 +9,24 @@ use crate::{EngineError, Result, Session};
 
 const CMD: &str = "layer.new.layer";
 
-/// Internal per-invocation provenance: Alt-footer placement is not part of #19647’s measurement.
+/// Internal per-invocation provenance: the Layers panel footer's Alt+click dialog. It places the
+/// layer as the menu does (#20886), except in the cases #20886 did not measure, which keep their
+/// earlier placement: with [`FOOTER_CTRL`], and with Fill with neutral color.
 pub const FOOTER_ORIGIN: &str = "_fromLayersFooter";
+
+/// Internal provenance beside [`FOOTER_ORIGIN`]: the Alt+click also held Ctrl (⌘), the footer's
+/// "new layer below" modifier. Not measured with Alt (#20886), so the dialog keeps the placement it
+/// had before: beside the active layer, as Alt+click alone placed it.
+pub const FOOTER_CTRL: &str = "_fromLayersFooterCtrl";
 
 fn bad(msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: CMD.into(), msg: msg.into() }
 }
 
-fn footer_origin(p: &Value) -> Result<bool> {
-    match p.get(FOOTER_ORIGIN) {
+fn footer_origin(p: &Value, key: &str) -> Result<bool> {
+    match p.get(key) {
         None | Some(Value::Null) => Ok(false),
-        Some(value) => value.as_bool().ok_or_else(|| bad(format!("`{FOOTER_ORIGIN}` must be true or false"))),
+        Some(value) => value.as_bool().ok_or_else(|| bad(format!("`{key}` must be true or false"))),
     }
 }
 
@@ -37,7 +44,8 @@ fn check_mode_available(s: &Session, mode: BlendMode) -> Result<()> {
 
 /// Refuse an unavailable mode before dispatch can settle a floating selection or the UI can commit a transform.
 pub(crate) fn precheck_mode(s: &Session, p: &Value) -> Result<()> {
-    let _ = footer_origin(p)?;
+    let _ = footer_origin(p, FOOTER_ORIGIN)?;
+    let _ = footer_origin(p, FOOTER_CTRL)?;
     if let Some(mode) = p.get("mode").and_then(Value::as_str).and_then(crate::commands::parse_blend) {
         check_mode_available(s, mode)?;
     }
@@ -85,24 +93,29 @@ pub(crate) struct NewLayer {
     neutral: Option<[f32; 3]>,
     below: bool,
     from_footer: bool,
+    /// [`FOOTER_CTRL`] with [`FOOTER_ORIGIN`].
+    footer_ctrl: bool,
     name: Option<String>,
 }
 
 /// `layer.new.layer`: a pixel layer above the topmost selected layer (or inside it
-/// when it is an open group), joining the clip group it lands in. Explicit below
-/// and the Alt-footer dialog keep their active-layer placement.
+/// when it is an open group), joining the clip group it lands in, from the menu and the Layers
+/// panel's Alt+click dialog alike (#20886). Explicit below keeps its active-layer placement, and so
+/// do the dialog's cases #20886 did not measure: Ctrl+Alt-click and Fill with neutral color.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name } = parse(p)?;
+    let NewLayer { clip, mode, opacity, label, neutral, below, from_footer, footer_ctrl, name } = parse(p)?;
     if let Some(why) = s.active().and_then(|d| mode_refusal(d.doc.mode)) {
         return Err(EngineError::Other(why.into()));
     }
     check_mode_available(s, mode)?;
-    let top = if below || from_footer { None } else { s.active().and_then(|st| crate::layer_place::new_layer_selection_anchor(&st.doc, st.selected_layers())) };
+    let earlier_footer = from_footer && (footer_ctrl || neutral.is_some());
+    let top =
+        if below || earlier_footer { None } else { s.active().and_then(|st| crate::layer_place::new_layer_selection_anchor(&st.doc, st.selected_layers())) };
     let id = s.edit("New Layer", |doc, active| {
         // The edit has saved the original selection for Undo. Use the chosen
         // anchor for placement until the new layer becomes active.
         *active = top.or(*active);
-        let place = crate::layer_place::new_plain_layer(doc, *active, below, from_footer);
+        let place = crate::layer_place::new_plain_layer(doc, *active, below, earlier_footer);
         let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());
         let mut layer = Layer::raster(name, doc.pixel_format());
         layer.blend = mode;
@@ -191,8 +204,9 @@ pub(crate) fn parse(p: &Value) -> Result<NewLayer> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().ok_or_else(|| bad("`name` must be a string"))?.to_string()),
     };
-    let from_footer = footer_origin(p)?;
-    Ok(NewLayer { clip, mode, opacity, label, neutral, below, from_footer, name })
+    let from_footer = footer_origin(p, FOOTER_ORIGIN)?;
+    let footer_ctrl = from_footer && footer_origin(p, FOOTER_CTRL)?;
+    Ok(NewLayer { clip, mode, opacity, label, neutral, below, from_footer, footer_ctrl, name })
 }
 
 #[cfg(test)]
@@ -311,3 +325,7 @@ mod new_layer_neutral_fill_artboard_tests;
 #[cfg(test)]
 #[path = "new_layer_neutral_fill_nesting_tests.rs"]
 mod new_layer_neutral_fill_nesting_tests;
+
+#[cfg(test)]
+#[path = "new_layer_footer_alt_click_tests.rs"]
+mod new_layer_footer_alt_click_tests;

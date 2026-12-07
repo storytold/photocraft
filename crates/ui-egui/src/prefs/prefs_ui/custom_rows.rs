@@ -49,6 +49,7 @@ const DENSITY: &str = "interface.density";
 const RAW_XMP_SIDECARS: &str = "rawDefaults.writeXmpSidecars";
 const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
+const RAW_COLOR_SPACE: &str = "rawDefaults.colorSpace";
 const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
 const RAW_SHARPEN_AMOUNT: &str = "rawDefaults.sharpenAmount";
 const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
@@ -128,8 +129,10 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             APPEARANCE_MODE => self.appearance_row(ui, draft),
             RAW_RESOLUTION => raw_resolution_row(ui, draft),
             RECENT_FONTS => recent_fonts_row(ui, draft),
+            RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
+            super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
@@ -319,6 +322,38 @@ fn raw_resolution_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 }
 
 /// None is the saved off state. Show Screen as the disabled choice and start there when turned on.
+fn raw_color_space_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    use prefs::RawColorSpace;
+    let current: String = draft.get(RAW_COLOR_SPACE).unwrap_or_else(|| RawColorSpace::default().name().into_owned());
+    let mut picked = current.clone();
+    let builtin = [
+        (RawColorSpace::AdobeRgb, tl!("Adobe RGB (1998) compatible")),
+        (RawColorSpace::DisplayP3, tl!("Display P3")),
+        (RawColorSpace::ProPhoto, tl!("ProPhoto RGB")),
+        (RawColorSpace::Rec2020, tl!("Rec. 2020")),
+        (RawColorSpace::Srgb, tl!("sRGB IEC61966-2.1")),
+    ];
+    let mut choices: Vec<_> = builtin.into_iter().map(|(space, label)| Entry::new(space.name().into_owned(), label.to_string())).collect();
+    choices.push(Entry::separator());
+    choices.push(Entry::new(RawColorSpace::Lab.name().into_owned(), tl!("Lab Color").to_string()));
+    let installed = RawColorSpace::installed_rgb();
+    let missing = matches!(RawColorSpace::parse(&current), Some(RawColorSpace::Installed(path)) if !installed.iter().any(|p| p.path == path));
+    if !installed.is_empty() || missing {
+        choices.push(Entry::separator());
+    }
+    choices.extend(installed.into_iter().map(|profile| Entry::new(RawColorSpace::Installed(profile.path).name().into_owned(), profile.description)));
+    if missing {
+        choices.push(Entry::new(current.clone(), tl!("Saved RGB profile unavailable").to_string()).enabled(false));
+    }
+    let label = tl!("Color space");
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::bound(&mut picked), &choices).show(ui);
+    });
+    if picked != current {
+        draft.set(RAW_COLOR_SPACE, &picked);
+    }
+}
+
 fn raw_sharpen_for_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let stored: RawSharpen = draft.get(RAW_SHARPEN_FOR).unwrap_or_default();
     let was_on = stored != RawSharpen::None;

@@ -260,20 +260,10 @@ pub fn apply(app: &mut PhotocraftApp, r: Detection) {
 
 /// The frame of the window `ctx` draws, in OS points (as `Display::frame`). egui reports it in
 /// its own points, which include the UI zoom.
-fn display_geometry_scale(pixels_per_point: f32, native: f32) -> Option<f32> {
-    if !pixels_per_point.is_finite() || pixels_per_point <= 0.0 || !native.is_finite() || native <= 0.0 {
-        return None;
-    }
-    Some(if cfg!(target_os = "windows") { pixels_per_point } else { pixels_per_point / native })
-}
-
 fn window_frame(ctx: &egui::Context) -> Option<[f64; 4]> {
     let (r, native) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().native_pixels_per_point));
     let r = r?;
-    // Win32 supplies physical desktop pixels, including origins on mixed-DPI desktops.
-    // Convert the entire window rectangle back to that space. macOS and Linux keep their
-    // existing OS-point basis; do not normalize each physical monitor origin independently.
-    let f = f64::from(display_geometry_scale(ctx.pixels_per_point(), native?)?);
+    let f = f64::from(ctx.pixels_per_point() / native.filter(|n| *n > 0.0)?);
     let v = [f64::from(r.min.x) * f, f64::from(r.min.y) * f, f64::from(r.width()) * f, f64::from(r.height()) * f];
     v.iter().all(|x| x.is_finite()).then_some(v)
 }
@@ -340,7 +330,7 @@ fn displays_changed(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
     let native = ctx.input(|i| i.viewport().native_pixels_per_point).filter(|n| *n > 0.0);
     match (size, native) {
         (Some(s), Some(n)) => {
-            let Some(f) = display_geometry_scale(ctx.pixels_per_point(), n).map(f64::from) else { return false };
+            let f = f64::from(ctx.pixels_per_point() / n);
             (f64::from(s.x) * f - d.frame[2]).abs() > 2.0 || (f64::from(s.y) * f - d.frame[3]).abs() > 2.0
         }
         _ => false,
