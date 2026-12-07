@@ -12,7 +12,7 @@ use craft::cms::convert::CmykConverter;
 use craft::color_ui::ui::{ColorPickerDialog, ColorPickerResult, PickedColor};
 use craft::imaging::ui::adjust::TonePicker;
 use craft::theme::{ModelValues, Srgba};
-use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog};
 use craft::ui::runtime::requests::ColorRequest;
 use photocraft_doc::{DocId, LayerId};
@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use std::hash::Hash;
 
 use crate::PhotocraftApp;
+use crate::dialogs::{channel_options_ui, params};
 use crate::shape_fill_ui::ShapeTarget;
 
 /// What a picker's OK sets.
@@ -271,10 +272,12 @@ pub(crate) fn request_inks(fields: &DialogFields, key: &str, color: Srgba) -> Op
 /// Opens the colour child of `parent`'s `request`; its OK waits for [`answer_for`].
 pub(crate) fn open_for_request(app: &mut PhotocraftApp, parent: DialogId, request: ColorRequest) -> DialogId {
     let target = PickTarget::Request { parent, key: request.key.clone() };
-    let inks = request.color.and_then(|color| {
-        let dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent)?;
-        request_inks(dialog.fields(), &request.key, color)
-    });
+    let parent_dialog = app.framework.dialogs.get_by_id::<HostedParamDialog>(parent);
+    let inks = request.color.and_then(|color| request_inks(parent_dialog?.fields(), &request.key, color));
+    let is_layer_mask_color = request.key == "color"
+        && parent_dialog.and_then(StackDialog::key) == Some(channel_options_ui::COMMAND)
+        && params::captured(app, channel_options_ui::COMMAND)["channel"].as_str() == Some("mask");
+    let request = if is_layer_mask_color { request.title(tl!("Mask Color")) } else { request };
     let mut dialog = ColorPickerDialog::from_request(titled(request));
     if let Some(inks) = inks {
         dialog = dialog.kept(inks_model(inks));
@@ -496,6 +499,10 @@ pub(crate) mod testing {
         app.framework.dialogs.get_by_id::<ColorPickerDialog>(id)?.current()
     }
 }
+
+#[cfg(test)]
+#[path = "layer_mask_display_options_picker_title_tests.rs"]
+mod layer_mask_display_options_picker_title_tests;
 
 pub(crate) mod live_preview;
 

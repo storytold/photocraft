@@ -5,6 +5,8 @@ use crate::cmd::{
 };
 use photocraft_color::BlendMode;
 
+mod replace_adjustment;
+
 /// Layer menu, first run: new layers and groups to the solid color fill layer.
 pub fn specs_before_gradient() -> Vec<CommandSpec> {
     [creation(), duplication(), deletion_and_selection(), order_and_clipping(), masks(), merging(), solid_color_fill()].into_iter().flatten().collect()
@@ -12,7 +14,7 @@ pub fn specs_before_gradient() -> Vec<CommandSpec> {
 
 /// Layer menu, last run: adjustment layers, move and translate.
 pub fn specs_after_gradient() -> Vec<CommandSpec> {
-    [adjustments(), placement()].into_iter().flatten().collect()
+    [adjustments(), vec![replace_adjustment::spec()], placement()].into_iter().flatten().collect()
 }
 
 /// New layers and groups, and grouping the selected layers.
@@ -57,7 +59,7 @@ fn creation() -> Vec<CommandSpec> {
             ["Layer"],
             Some("Cmd+G"),
             r##"{"layer":id?,"name":text?,"color":"none|red|orange|yellow|green|seafoam|blue|indigo|magenta|fuchsia|violet|gray"="none","mode":str="passThrough" (blend mode),"opacity":0..100=100 (percent)} (no layer: every selected layer; the new group starts collapsed)"##,
-            has_layer,
+            crate::layer_multi_cmds::can_group_layers,
             crate::layer_multi_cmds::group_layers
         ),
     ]
@@ -413,13 +415,25 @@ fn adjustments() -> Vec<CommandSpec> {
         "Adjustment Properties",
         [],
         None,
-        r##"{"layer":id?, …params of that adjustment kind} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1,"target":"#rrggbb"?} or {"point",…,"color":[r,g,b] 0..1} (target = the picker's target colour; default the targetColors preference shadows/midtones/highlights, black/128 gray/white unless set by double-clicking the picker; black/white map the sample to the target, gray keeps the sample's luma and gives it the target's cast, neutral only with a neutral target) = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only)"##,
+        r##"{"layer":id?, …params of that adjustment kind, "historyName":"Reset"? (History state "Reset <kind>" instead of "Modify <kind> Layer")} (Levels, Curves: "eyedropper":{"point":"black|gray|white","at":[x,y],"size":1..101=1,"target":"#rrggbb"?} or {"point",…,"color":[r,g,b] 0..1} (target = the picker's target colour; default the targetColors preference shadows/midtones/highlights, black/128 gray/white unless set by double-clicking the picker; black/white map the sample to the target, gray keeps the sample's luma and gives it the target's cast, neutral only with a neutral target) = the Properties panel's Set Black/Neutral Gray/White Point, sampling the image below the layer, RGB and Grayscale (no gray) only)"##,
         has_layer,
         |s, p| {
+            // The Properties panel's Reset of a Vibrance layer is a state of its own, "Reset <kind>" (#19660).
+            let reset = match p.get("historyName") {
+                None | Some(Value::Null) => false,
+                Some(v) if v.as_str() == Some("Reset") => true,
+                Some(_) => return Err(bad("layer.setAdjustment", "`historyName` must be \"Reset\" or null")),
+            };
+            let mut rest = p.clone();
+            if let Some(o) = rest.as_object_mut() {
+                o.remove("historyName");
+            }
+            let p = &rest;
             let id = layer_param(s, p)?;
             let eyedropped = crate::adjust_params::layer_eyedropper(s, id, p)?;
             // Named after the layer's kind, with the label of its "New … Layer" state (#17623).
             let label = match s.active().and_then(|d| d.doc.layer(id)).map(|l| &l.content) {
+                Some(LayerContent::Adjustment(adj)) if reset => format!("Reset {}", adj.label()),
                 Some(LayerContent::Adjustment(adj)) => format!("Modify {} Layer", adj.label()),
                 // Any other layer is refused below, so this name is never recorded.
                 _ => "Modify Adjustment".to_string(),
