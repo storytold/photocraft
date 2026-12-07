@@ -618,6 +618,35 @@ fn an_old_files_shift_tool_switch_migration_is_saved_with_the_new_version() {
 }
 
 #[test]
+fn legacy_floating_panel_ids_allow_preferences_and_workspaces_to_save() {
+    // 0.23.1 gave the floating Properties pane this ID, outside TOML's integer range.
+    const PROPERTIES_ID: u64 = (1 << 63) | 0x5052_4f50;
+    let layout = json!({"docking": {"version": 2, "layout": {"root": {"Tabs": {"panels": ["canvas"], "active": 0}}, "floating": [
+        {"id": 1, "panels": ["history"], "active": 0, "rect": [40.0, 50.0, 220.0, 350.0]},
+        {"id": PROPERTIES_ID, "panels": ["properties"], "active": 0, "rect": [240.0, 50.0, 420.0, 350.0]}
+    ]}}});
+    let saved = json!({"panelLayout": layout, "workspaces": {"Retouch": layout}});
+    let (mut app, files) = app_with_legacy_json(&saved, Some(2));
+    let ctx = egui::Context::default();
+    app.run("prefs.set", json!({"values": {"performance.historyStates": 12}})).unwrap();
+    tick(&mut app, &ctx);
+    assert_eq!(stored(&files)["performance"]["historyStates"], 12, "the imported layout must allow other settings to save");
+
+    let reopened = app_on(&files);
+    assert_eq!(reopened.session.prefs().performance.history_states, 12);
+    let original = &reopened.ui.docking;
+    let retouch = reopened.workspaces.set.saved.iter().find(|workspace| workspace.name == "Retouch").unwrap();
+    for layout in [original.layout(), retouch.layout.layout()] {
+        let find = |name: &str| layout.floating.iter().find(|window| window.contains(name)).unwrap();
+        assert_eq!(find("history").id, 1, "valid IDs stay the same");
+        let properties = find("properties");
+        assert_ne!(properties.id, 1, "floating windows must keep distinct IDs");
+        assert!(i64::try_from(properties.id).is_ok());
+        assert_eq!(properties.rect.min.x, 240.0);
+    }
+}
+
+#[test]
 fn failed_preference_saves_are_retried() {
     let (mut app, files) = app_with_store();
     let ctx = egui::Context::default();
