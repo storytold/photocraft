@@ -19,7 +19,7 @@ use crate::state::Tool;
 /// The overlay's style for a document fill style: Radial and Angle share the circle the overlay draws.
 fn style_of(style: GradientStyle) -> OverlayStyle {
     match style {
-        GradientStyle::Linear => OverlayStyle::Linear,
+        GradientStyle::Linear | GradientStyle::ShapeBurst => OverlayStyle::Linear,
         GradientStyle::Radial => OverlayStyle::Radial,
         GradientStyle::Angle => OverlayStyle::Angle,
         GradientStyle::Reflected => OverlayStyle::Reflected,
