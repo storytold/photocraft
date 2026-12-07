@@ -121,6 +121,23 @@ fn f5_under_a_locked_workspace_closes_only_the_flyout() {
     assert!(app.ui.flyout.is_none() && !is_shown(&app, "brushSettings"), "unlocked, F5 closes the panel");
 }
 
+/// A flyout id left over after the column expanded does not make F5 under a lock look like a flyout toggle: Brush
+/// Settings is an expanded tab, so the refused close is reported and the panel stays shown.
+#[test]
+fn f5_under_a_lock_reports_the_refused_close_of_an_expanded_tab() {
+    let mut app = app();
+    show_panel(&mut app, "brushSettings", Some(true)).unwrap();
+    invoke(&mut app, "window.panel.iconic", json!({"panel": "brushSettings", "iconic": false}));
+    assert_eq!(app.ui.flyout.as_deref(), Some("brushSettings"), "the flyout id waits for the next dock pass");
+    assert!(is_front(&app, "brushSettings"), "Brush Settings is the expanded column's front tab");
+
+    app.workspaces.set.locked = true;
+    let ctx = app.ctx().clone();
+    let toggled = crate::menus::invoke(&mut app, &ctx, "window.panel.brushSettings", json!({}));
+    assert!(toggled.is_err(), "the locked workspace refuses the close: {toggled:?}");
+    assert!(is_front(&app, "brushSettings"), "Brush Settings still shows");
+}
+
 /// Docked in a short group, Brush Settings keeps its New, Reset and Update buttons inside the group's room: the pane
 /// scrolls instead.
 #[test]
