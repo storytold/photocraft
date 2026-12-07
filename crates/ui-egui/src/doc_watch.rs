@@ -14,8 +14,11 @@
 //! - **A half-written file** that can't be read leaves the document as it is and says why; the
 //!   writer's next version is read in its turn.
 //! - **Not while busy:** nothing is applied while a dialog or a file picker is open, a pointer
-//!   button is down, text is being edited, or a background job (a save among them) runs; the
-//!   next frame after looks again.
+//!   button is down or was let go this frame, a stroke is still being painted, text is being
+//!   edited, or a background job (a save among them) runs; the next frame after looks again.
+//! - **Only a file named by its full path** is watched. A document that automation opened by a
+//!   path relative to its read root names nothing outside automation, so it is not watched (a
+//!   file of that name in the working directory is another file).
 //!
 //! The web build has no files, so this module is desktop only.
 
@@ -37,8 +40,9 @@ pub(crate) struct DocWatch {
     /// The window's context once a frame has run: the watcher's [`Wake`] repaints it.
     ctx: Arc<OnceLock<egui::Context>>,
     watch: FileWatch<u64>,
-    /// The documents with a path, as last listed, and those of them whose path names a file on
-    /// disk: the files are looked up again only when the list changes.
+    /// The documents with a full path, as last listed, and those of them whose path names a file
+    /// on disk: the files are looked up again when the list changes, and while one is missing
+    /// (a writer that replaces the file removes it for a moment).
     listed: Vec<(u64, String)>,
     files: Vec<(u64, PathBuf)>,
     /// PhotoCraft read or wrote a document's file since the watcher's thread was last told: the
@@ -103,15 +107,22 @@ impl PhotocraftApp {
     /// Each frame: tells the watcher which files to watch and acts on the versions it found.
     pub(crate) fn tick_doc_watch(&mut self, ctx: &egui::Context) {
         let _ = self.doc_watch.ctx.get_or_init(|| ctx.clone());
-        let listed: Vec<(u64, String)> = self.session.documents().iter().filter_map(|d| Some((d.doc.id.0, d.path.clone()?))).collect();
-        let relist = listed != self.doc_watch.listed;
+        // A full path only: one relative to an automation read root names no file of the desktop's.
+        let listed: Vec<(u64, String)> =
+            self.session.documents().iter().filter_map(|d| Some((d.doc.id.0, d.path.clone()?))).filter(|(_, path)| Path::new(path).is_absolute()).collect();
+        let mut relist = listed != self.doc_watch.listed;
         if relist {
             let open = |id: &u64| listed.iter().any(|(doc, _)| doc == id);
             self.doc_watch.checking.retain(|id, _| open(id));
             self.doc_watch.ask.retain(|id, _| open(id));
-            // A path that names no file on disk (a test's made-up path) is not watched.
-            self.doc_watch.files = listed.iter().filter(|(_, path)| Path::new(path).is_file()).map(|(id, path)| (*id, path.into())).collect();
             self.doc_watch.listed = listed;
+        }
+        if relist || self.doc_watch.files.len() != self.doc_watch.listed.len() {
+            // A path that names no file on disk now is looked up again each frame until it does.
+            let files: Vec<(u64, PathBuf)> =
+                self.doc_watch.listed.iter().filter(|(_, path)| Path::new(path).is_file()).map(|(id, path)| (*id, path.into())).collect();
+            relist |= files != self.doc_watch.files;
+            self.doc_watch.files = files;
         }
         // When the list changed, and when PhotoCraft read or wrote a file since: handing the
         // list over is also how the watcher's thread learns of that version. Without it the
@@ -120,15 +131,18 @@ impl PhotocraftApp {
             self.doc_watch.watch.set(self.doc_watch.files.iter().cloned());
         }
         self.doc_watch.watch.tick();
-        // Not while a dialog or a picker may be working on a document, during a drag or a stroke,
-        // while text is edited, or while a job runs (a background save's file is PhotoCraft's own
-        // version, which the watcher learns of when the save ends); the changes wait in the watcher.
+        // Not while a dialog or a picker may be working on a document, during a drag or a stroke
+        // (until the frame after the button is let go: the canvas commits the stroke later in the
+        // release frame, and that makes the document one with unsaved changes), while text is
+        // edited, or while a job runs (a background save's file is PhotoCraft's own version, which
+        // the watcher learns of when the save ends); the changes wait in the watcher.
         if self.dialog_open()
             || self.file_dialog_open()
             || self.ui.text_edit.is_some()
             || crate::panels::apply_data_set_ui::previewing(self)
             || !self.session.jobs().is_empty()
-            || ctx.input(|i| i.pointer.any_down())
+            || self.live_stroke.is_some()
+            || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released())
         {
             return;
         }

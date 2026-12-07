@@ -136,3 +136,34 @@ fn the_same_bytes_rewritten_are_not_a_change() {
     assert_eq!(app.session.active().unwrap().revision, revision, "no reload");
     assert!(asking(&app).is_none() && !app.ui.status.contains("changed on disk"), "{}", app.ui.status);
 }
+
+// A writer that replaces the file removes it for a moment. A document whose file was missing
+// when the list of open documents changed is watched again once the file is back.
+#[test]
+fn a_file_missing_for_a_moment_is_watched_again() {
+    let (mut app, _dir, file) = app();
+    std::fs::remove_file(&file).unwrap();
+    // Another document opens meanwhile, so the open files are listed again.
+    let other = std::path::Path::new(&file).with_file_name("other.png").to_string_lossy().into_owned();
+    std::fs::write(&other, png(8, 8)).unwrap();
+    app.open_path(&other).unwrap();
+    frames(&mut app);
+    std::fs::write(&file, png(40, 12)).unwrap();
+    frames(&mut app);
+    write_elsewhere(&file, &png(64, 12));
+    frames(&mut app);
+    let st = app.session.documents().iter().find(|d| d.path.as_deref() == Some(file.as_str())).unwrap();
+    assert_eq!(st.doc.size.width, 64, "the version written after the file came back is shown");
+}
+
+// A document automation opened by a path relative to its read root is not watched: a file of
+// that name in the working directory is not the document's.
+#[test]
+fn a_relative_path_is_not_watched() {
+    let (mut app, _dir, _file) = app();
+    // A file that exists relative to the working directory of the tests (the crate's folder).
+    assert!(std::path::Path::new("Cargo.toml").is_file());
+    app.session.active_mut().unwrap().path = Some("Cargo.toml".into());
+    frames(&mut app);
+    assert!(app.doc_watch.files.is_empty(), "{:?}", app.doc_watch.files);
+}
