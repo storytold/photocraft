@@ -108,14 +108,17 @@ fn a_stored_zero_survives_edits_that_do_not_set_opacity() {
 }
 
 #[test]
-fn escape_restores_a_starting_zero_opacity() {
+fn a_lost_pointer_restores_a_starting_zero_opacity() {
     let mut a = app();
     drag_to_zero(&mut a);
     readout(&mut a, ToolEvent::Down { x: 100.0, y: 50.0, pressure: 1.0 });
     readout(&mut a, ToolEvent::Move { x: 100.0, y: 90.0, pressure: 1.0 });
     assert!(a.session.tools.brush.opacity > 0.0, "the drag raised the opacity");
-    testing::key(&mut a, egui::Key::Escape, Modifiers::NONE);
-    assert_eq!(a.session.tools.brush.opacity, 0.0, "Escape puts back 0 %, not the 1 % floor");
+    // A lost pointer puts the start values back; Escape keeps the values reached (#17615).
+    let mut resize = std::mem::take(&mut a.brush_resize);
+    resize.cancel(&mut a, craft::behavior::CancelReason::Blur);
+    a.brush_resize = resize;
+    assert_eq!(a.session.tools.brush.opacity, 0.0, "a lost pointer puts back 0 %, not the 1 % floor");
 }
 
 #[test]
