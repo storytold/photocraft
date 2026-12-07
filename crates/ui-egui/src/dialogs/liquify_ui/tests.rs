@@ -630,6 +630,35 @@ fn ok_with_preview_off_applies_the_warp() {
     assert_eq!(unpreviewed, commit_with(true).1, "the same warp as with Preview on");
 }
 
+/// Enter in the workspace applies the warp as one Liquify step (#16664). It goes through the held
+/// OK the app opens the workspace with, as the control channel's commit does; a refused apply keeps
+/// the workspace open with its strokes.
+#[test]
+fn enter_in_the_workspace_applies_the_warp() {
+    let mut app = app_with_layer();
+    let before = layer_pixels(&app);
+    let past = app.session.active().unwrap().history.past_len();
+    open_ws(&mut app).unwrap();
+    warp_stroke(&mut app, 40.0);
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+    crate::canvas::testing::frame(&mut app);
+    assert!(!is_open(&app) && app.liquify.is_none(), "the app's answer closes the workspace");
+    assert_ne!(layer_pixels(&app), before, "Enter warps the layer");
+    assert_eq!(app.session.active().unwrap().history.past_len(), past + 1, "one Liquify step");
+
+    // The layer is gone by the time Enter is pressed: the workspace stays open with the stroke.
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    open_ws(&mut app).unwrap();
+    warp_stroke(&mut app, 40.0);
+    app.session.execute("layer.delete", json!({"layer": layer.0})).unwrap();
+    let past = app.session.active().unwrap().history.past_len();
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+    crate::canvas::testing::frame(&mut app);
+    assert!(is_open(&app), "a refused Enter leaves the workspace open");
+    assert_eq!(strokes(&app), 1, "with its stroke");
+    assert_eq!(app.session.active().unwrap().history.past_len(), past);
+}
+
 /// Counts the proxy pixels outside the selection (document x >= 60) that differ from `original`, and those inside
 /// that do: the preview shows Liquify only inside the selection.
 fn assert_masked_to_left_half(d: &Engine, original: &[[u8; 4]]) {
