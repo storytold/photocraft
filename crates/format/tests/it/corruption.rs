@@ -39,6 +39,42 @@ fn older_bundles_without_text_metadata_still_load() {
 }
 
 #[test]
+fn older_selected_areas_channels_keep_the_selection_they_loaded() {
+    // #17641: a Selected Areas alpha used to store selection strength; it now stores the gray it shows.
+    let mut doc = rich_doc(ColorMode::Rgb, SampleType::U8);
+    // An empty one too: its conversion must not allocate the canvas.
+    let mut empty = photocraft_doc::AlphaChannel::new("Empty", photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8));
+    empty.indicates = photocraft_doc::ColorIndicates::SelectedAreas;
+    doc.channels.push(empty);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let old = rebuild(&bytes, |name, data| {
+        if name != "manifest.json" {
+            return Some(data);
+        }
+        let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        for ch in manifest["document"]["channels"].as_array_mut().unwrap() {
+            assert!(ch.as_object_mut().unwrap().remove("shown_gray").is_some(), "saved channels carry the marker");
+        }
+        Some(serde_json::to_vec(&manifest).unwrap())
+    });
+    let loaded = load_from_bytes(&old).unwrap();
+    let area = doc.bounds();
+    assert!(doc.channels.iter().any(|c| c.indicates == photocraft_doc::ColorIndicates::SelectedAreas && c.spot.is_none()));
+    for (was, now) in doc.channels.iter().zip(&loaded.channels) {
+        let (before, after) = (was.surface.read_region(area), now.surface.read_region(area));
+        if was.indicates == photocraft_doc::ColorIndicates::SelectedAreas && was.spot.is_none() {
+            assert!(before.iter().zip(&after).all(|(b, a)| (a + b - 1.0).abs() <= 0.5 / 255.0), "{}: the old strength becomes the shown gray", was.name);
+        } else {
+            assert_eq!(before, after, "{}: unchanged", was.name);
+        }
+    }
+    assert_eq!(loaded.quick_mask, doc.quick_mask, "the Quick Mask keeps storing selection strength");
+    let empty = loaded.channels.last().unwrap();
+    assert_eq!(empty.surface.tile_count(), 0, "the empty channel stays unallocated");
+    assert_eq!(empty.surface.sample_channel(0, 0, 0), 1.0, "and reads white, nothing selected");
+}
+
+#[test]
 fn truncation_never_panics_and_fails() {
     let b = sample();
     let step = (b.len() / 200).max(1);
