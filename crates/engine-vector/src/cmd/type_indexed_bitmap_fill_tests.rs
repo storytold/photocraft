@@ -94,7 +94,7 @@ fn indexed_type_paints_only_opaque_palette_colors_and_keeps_the_document_palette
             .edit("Indexed test image", |doc, active| {
                 let image = Layer::raster("Image", doc.pixel_format());
                 let id = image.id;
-                doc.layers = vec![image];
+                doc.layers = vec![image].into();
                 doc.color_table = Some(palette.clone());
                 *active = Some(id);
                 Ok(id)
