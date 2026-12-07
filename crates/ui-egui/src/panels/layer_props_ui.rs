@@ -54,12 +54,15 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f32>, h: Option<f32>,
 }
 
 /// `p` (from [`transform_params`]) with the same scale written on the box Free Transform opens on
-/// `id`, when a selection makes that box differ from the content box `p` measured. The edit
-/// stays the same; a saved action scales about the box's centre, so it must be the step's frame
-/// (#17071).
+/// `id`, when that box differs from the box `p` measured: a selection, linked layers (the box is
+/// the group's) or a shape's fractional path. The edit stays the same; a saved action scales
+/// about the box's centre, so it must be the step's frame (#17071).
 fn on_transform_box(doc: &photocraft_doc::Document, id: LayerId, mut p: Value) -> Value {
-    let Some(layer) = doc.layer(id).filter(|_| doc.selection.is_some()) else { return p };
-    let f = photocraft_engine::transform_cmds::transform_frame(doc, layer);
+    use photocraft_engine::transform_cmds::{box_targets, transform_frame_of};
+    if doc.layer(id).is_none() {
+        return p;
+    }
+    let f = transform_frame_of(doc, &box_targets(doc, &[id]));
     let frame = [f64::from(f.x0), f64::from(f.y0), f64::from(f.x1), f64::from(f.y1)];
     let num = |v: &Value| v.as_f64();
     let b: Option<Vec<f64>> = p["rect"].as_array().map(|r| r.iter().filter_map(num).collect());
@@ -566,5 +569,97 @@ mod tests {
         s.execute("layer.new.layer", json!({})).unwrap();
         let st = s.active().unwrap();
         assert_eq!(edit_tolerance(st.doc.layer(st.active_layer.unwrap()).unwrap(), step_px), 0.5, "a pixel layer keeps half a pixel");
+    }
+
+    /// Records `edit` (a W edit through [`transform_params`] and [`on_transform_box`]) on
+    /// `fixture`, saves it with Save Actions, loads and plays it on a fresh fixture. Returns
+    /// (live, played from the file).
+    fn save_load_play(
+        fixture: fn() -> photocraft_engine::Session,
+        edit: impl Fn(&photocraft_engine::Session) -> Value,
+    ) -> (photocraft_engine::Session, photocraft_engine::Session) {
+        let mut live = fixture();
+        live.execute("actions.record", json!({"name": "A"})).unwrap();
+        let p = edit(&live);
+        live.execute("edit.transform", p).unwrap();
+        live.execute("actions.stop", json!({})).unwrap();
+        let saved = live.execute("actions.save", json!({"action": "A"})).unwrap();
+        assert_eq!(saved["skipped"], json!([]), "{saved}");
+        let mut loaded = fixture();
+        loaded.execute("actions.load", json!({"data": saved["data"]})).unwrap();
+        loaded.execute("actions.play", json!({"action": "A"})).unwrap();
+        (live, loaded)
+    }
+
+    /// A W edit of a layer linked to another, with no selection, saved and played back, lands
+    /// where the live edit did: the step's box is the linked group's, the one playback scales
+    /// about (#17071 review).
+    #[test]
+    fn a_width_edit_of_a_linked_layer_saves_and_plays_back_the_same() {
+        fn fixture() -> photocraft_engine::Session {
+            let mut s = photocraft_engine::Session::new();
+            s.execute("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
+            let mut ids = Vec::new();
+            for (name, x) in [("A", 10), ("B", 210)] {
+                s.execute("layer.new.layer", json!({"name": name})).unwrap();
+                s.execute("select.rect", json!({"x": x, "y": 20, "width": 100, "height": 50})).unwrap();
+                s.execute("edit.fill", json!({"color": "#cc3322"})).unwrap();
+                s.execute("select.deselect", json!({})).unwrap();
+                ids.push(s.active().unwrap().active_layer.unwrap());
+            }
+            s.execute("layer.select", json!({"layer": ids[1].0, "mode": "add"})).unwrap();
+            s.execute("layer.select", json!({"layer": ids[0].0, "mode": "add"})).unwrap();
+            s.execute("layer.linkLayers", json!({})).unwrap();
+            s.execute("layer.select", json!({"layer": ids[0].0})).unwrap();
+            s
+        }
+        let (live, loaded) = save_load_play(fixture, |s| {
+            let id = s.active().unwrap().active_layer.unwrap();
+            let p = transform_params(id.0, [10.0, 20.0, 110.0, 70.0], Some(200.0), None, false, 0.5).unwrap();
+            on_transform_box(&s.active().unwrap().doc, id, p)
+        });
+        let bounds = |s: &photocraft_engine::Session| {
+            s.active()
+                .unwrap()
+                .doc
+                .layers
+                .iter()
+                .filter_map(|l| l.surface().map(|sf| sf.content_bounds()))
+                .map(|r| (r.x0, r.y0, r.x1, r.y1))
+                .collect::<Vec<_>>()
+        };
+        // The live edit is unchanged: A is 200 px wide from its own left edge.
+        assert!(bounds(&live).contains(&(10, 20, 210, 70)), "{:?}", bounds(&live));
+        assert_eq!(bounds(&loaded), bounds(&live));
+    }
+
+    /// A W edit of a shape whose path is fractional, with no selection, saved and played back,
+    /// lands where the live edit did: the step's box is the frame playback scales about, not the
+    /// path's (#17071 review).
+    #[test]
+    fn a_width_edit_of_a_fractional_shape_saves_and_plays_back_the_same() {
+        fn fixture() -> photocraft_engine::Session {
+            let mut s = photocraft_engine::Session::new();
+            s.execute("file.new", json!({"width": 800, "height": 600})).unwrap();
+            s.execute("shape.create", json!({"kind": "rect", "rect": [200, 150, 400.25, 100], "fill": "#3366cc"})).unwrap();
+            s
+        }
+        let (live, loaded) = save_load_play(fixture, |s| {
+            let st = s.active().unwrap();
+            let id = st.active_layer.unwrap();
+            let layer = st.doc.layer(id).unwrap();
+            let bb = frame(layer, photocraft_compose::bounds::content_bounds(layer.surface().unwrap()));
+            on_transform_box(&st.doc, id, transform_params(id.0, bb, Some(300.0), None, false, 0.01).unwrap())
+        });
+        let path = |s: &photocraft_engine::Session| {
+            let st = s.active().unwrap();
+            let LayerContent::Shape(sh) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("still a shape") };
+            sh.path.control_bounds().unwrap()
+        };
+        let (a, b) = (path(&live), path(&loaded));
+        assert!((a.0 - 200.0).abs() < 1e-6 && (a.2 - a.0 - 300.0).abs() < 1e-6, "live: {a:?}");
+        for (x, y) in [(a.0, b.0), (a.1, b.1), (a.2, b.2), (a.3, b.3)] {
+            assert!((x - y).abs() < 1e-3, "live {a:?}, played {b:?}");
+        }
     }
 }

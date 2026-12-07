@@ -180,7 +180,9 @@ fn relative_box(p: &Value) -> Option<Value> {
             }
             // Clockwise from the top left: a parallelogram, or the box was distorted.
             let [tl, tr, br, bl] = corners;
-            let tolerance = 1e-6 * (w + h).max(1.0);
+            // Measured where the corners land: a large frame drawn small must not hide a distortion.
+            let extent = (tr[0] - tl[0]).hypot(tr[1] - tl[1]) + (bl[0] - tl[0]).hypot(bl[1] - tl[1]);
+            let tolerance = 1e-6 * extent.max(1.0);
             if (tl[0] + br[0] - tr[0] - bl[0]).abs() > tolerance || (tl[1] + br[1] - tr[1] - bl[1]).abs() > tolerance {
                 return None;
             }

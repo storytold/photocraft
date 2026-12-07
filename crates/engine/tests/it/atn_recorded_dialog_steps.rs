@@ -265,6 +265,35 @@ fn steps_the_file_cannot_hold_are_still_refused() {
         vec![photocraft_engine::actions_cmds::ActionStep::new("edit.transform", json!({"matrix": [1.0, 0.0, 0.0, 1.0, 4.5, -2.0]}))],
     );
     assert!(photocraft_engine::atn_cmds::export("S", &[&a], &[], false).is_ok());
+    // The same wide box drawn exactly into 100 × 100 is a scale.
+    let a = photocraft_engine::actions_cmds::Action::new(
+        "A",
+        vec![photocraft_engine::actions_cmds::ActionStep::new(
+            "edit.transform",
+            json!({"rect": [0.0, 0.0, 1.0e6, 100.0], "quad": [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]}),
+        )],
+    );
+    assert!(photocraft_engine::atn_cmds::export("S", &[&a], &[], false).is_ok());
+}
+
+/// #17071 review: no channels, a Blend If entry that isn't a range pair, and a box 10⁶ px wide drawn
+/// into 100 px with its bottom right off by a pixel (a distortion) are refused too.
+#[test]
+fn empty_channels_malformed_blend_if_and_a_small_distortion_are_refused() {
+    let cases = [
+        ("layer.layerStyle.replace", layer_style_ok(LayerId(2), json!({"channels": []}))),
+        ("layer.layerStyle.replace", layer_style_ok(LayerId(2), json!({"blendIf": ["x"]}))),
+        ("edit.transform", json!({"rect": [0.0, 0.0, 1.0e6, 100.0], "quad": [[0.0, 0.0], [100.0, 0.0], [101.0, 100.0], [0.0, 100.0]]})),
+    ];
+    let exported: Vec<String> = cases
+        .iter()
+        .filter(|(id, params)| {
+            let a = photocraft_engine::actions_cmds::Action::new("A", vec![photocraft_engine::actions_cmds::ActionStep::new(*id, params.clone())]);
+            photocraft_engine::atn_cmds::export("S", &[&a], &[], false).is_ok()
+        })
+        .map(|(id, params)| format!("{id} {params}"))
+        .collect();
+    assert!(exported.is_empty(), "saved, should be refused: {exported:#?}");
 }
 
 /// A loaded Set of a layer's effects saves back as it was recorded, settings the effects reader
